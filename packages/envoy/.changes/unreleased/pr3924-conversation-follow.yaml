@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  The command bar's conversation, over the page and in the side panel, keeps following a run's
+  newest output while the person stays at its foot. A scroll the browser made stopped the
+  following before: the conversation's own scroll to its foot, read once more of the answer had
+  landed, stood short of the new foot, and the newest answer ended out of view. Only the person's
+  own input stops it now: a press in the conversation (on its scroll bar, or on a control it holds,
+  such as a waiting plan's "N more"), a key in it, a wheel or a touch's move, and the scrolls while
+  a press is held or within a second of the last input. The conversation's own scroll is never the
+  person's, whatever input came: a scroll that leaves the view where the conversation put it, as
+  its scroll to the foot does when read just after a press of Approve, Retry or Continue, stops
+  nothing. After the person's input, a scroll away from the foot stops the following and
+  "↓ New reply" shows at the next output, and a scroll back to the foot follows again. While it
+  follows with no plan waiting, the conversation keeps its foot in view as what it holds grows
+  between outputs, and its scroll turns the browser's own scroll anchoring off.

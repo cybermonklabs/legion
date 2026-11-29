@@ -1,12 +1,14 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
-// biome-ignore lint/style/noRestrictedImports: the conversation's own scroll event below, which user-event has no form for
+// biome-ignore lint/style/noRestrictedImports: the conversation's own scroll events below, and the wheel, the touch and the key a person scrolls it by, which user-event has no form for here
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { renderWithQueries } from "../../__tests__/query-provider";
+import { installResizeObserver } from "../../__tests__/scroll-box";
 import { answerRoute } from "../../__tests__/send-answers";
 import { api, type WriteBounds } from "../../api/client";
 import type { GoingPlanAnswer, GoingPlanRow, GoingRun, GoingUndoAnswer } from "../../api/types";
@@ -570,6 +572,9 @@ test("the conversation follows new output until the person scrolls up, and New r
     expect(view.scrollTop).toBe(1000);
     expect(screen.queryByTestId("going-new-reply")).toBeNull();
 
+    // The person turns the wheel up, and the browser reports the scroll it made: user-event has no
+    // form for either.
+    fireEvent.wheel(view, { deltaY: -900 });
     view.scrollTop = 100;
     fireEvent.scroll(view);
     act(() =>
@@ -622,6 +627,7 @@ test("a scroll the follow itself made, read after more output landed, keeps the 
     act(() => send?.("call", { kind: "read", label: "Reading DEMO-15", step: 2, tool: "read" }));
     expect(view.scrollTop).toBe(800);
     height = 1088;
+    // A scroll the browser makes, which user-event has no form for.
     fireEvent.scroll(view);
     act(() =>
       send?.("tool", {
@@ -636,6 +642,234 @@ test("a scroll the follow itself made, read after more output landed, keeps the 
     expect(screen.queryByTestId("going-new-reply")).toBeNull();
   } finally {
     stream.mockRestore();
+  }
+});
+
+/** The tool frame that ends the first step's read, which `followedRun` started. */
+const READ_DEMO_15 = {
+  items: ["DEMO-15"],
+  kind: "read",
+  label: "Read DEMO-15",
+  step: 2,
+  tool: "read",
+};
+
+/** The call frame that starts a second step's read. */
+const READING_DEMO_16 = { kind: "read", label: "Reading DEMO-16", step: 3, tool: "read" };
+
+/** Lays the conversation's scroll out as a browser does: 200 px tall around `content.height` px of
+ *  what it holds, which a test may change, with its `scrollTop` held between 0 and its foot. */
+function layOutView(view: HTMLElement, content: { height: number }): void {
+  let top = 0;
+  Object.defineProperty(view, "clientHeight", { configurable: true, value: 200 });
+  Object.defineProperty(view, "scrollHeight", { configurable: true, get: () => content.height });
+  Object.defineProperty(view, "scrollTop", {
+    configurable: true,
+    get: () => top,
+    set: (value: number) => {
+      top = Math.max(0, Math.min(value, content.height - 200));
+    },
+  });
+}
+
+/** The conversation of one working run that `followedRun` drew: `send` sends the run's next
+ *  frame, `stream.mockRestore` puts its stream back, and `view` is its scroll. */
+interface FollowedRun {
+  readonly send: (name: string, data: unknown) => void;
+  readonly stream: { readonly mockRestore: () => void };
+  readonly view: HTMLElement;
+}
+
+/** The conversation of one working run, laid out around `content` (`layOutView`) and followed to
+ *  the foot of its first step, 800 px down. */
+function followedRun(content: { height: number }): FollowedRun {
+  let onFrame: ((name: string, data: unknown) => void) | undefined;
+  const stream = spyOn(api, "streamGoingRunEvents").mockImplementation((_id, frame) => {
+    onFrame = frame;
+    return new Promise<void>(() => {});
+  });
+  openConversation({ id: "c-1", newest_at: new Date().toISOString(), runs: [record("working")] });
+  renderWithQueries(<Conversation />);
+  const view = screen.getByTestId("going-conversation-view");
+  layOutView(view, content);
+  const send = (name: string, data: unknown): void => {
+    act(() => onFrame?.(name, data));
+  };
+  send("call", { kind: "read", label: "Reading DEMO-15", step: 2, tool: "read" });
+  expect(view.scrollTop).toBe(800);
+  return { send, stream, view };
+}
+
+// Design v2, state 8, by the person's own input (the ruling at
+// dispatch://INFRA-1588/comment/f304b69f-323d-4032-92b2-730381827e8c): after a turn of the wheel,
+// the scroll the browser reports says where the person is. Away from the foot, the conversation
+// stays where they put it and "↓ New reply" shows at the next output; back at the foot, it follows
+// again, with no pill.
+test("after a turn of the wheel, a scroll away from the foot stops the follow, and a scroll back to the foot follows again", () => {
+  const content = { height: 1000 };
+  const run = followedRun(content);
+  try {
+    // The person turns the wheel up, and the browser reports the scroll it made: user-event has no
+    // form for either.
+    fireEvent.wheel(run.view, { deltaY: -300 });
+    run.view.scrollTop = 500;
+    fireEvent.scroll(run.view);
+    content.height = 1100;
+    run.send("tool", READ_DEMO_15);
+    expect(run.view.scrollTop).toBe(500);
+    expect(screen.getByTestId("going-new-reply")).toHaveTextContent("↓ New reply");
+
+    // They turn it down to the foot, and the browser reports that scroll too: the pill goes, and
+    // the next output is followed to the new foot.
+    fireEvent.wheel(run.view, { deltaY: 400 });
+    run.view.scrollTop = 900;
+    fireEvent.scroll(run.view);
+    expect(screen.queryByTestId("going-new-reply")).toBeNull();
+    content.height = 1200;
+    run.send("call", READING_DEMO_16);
+    expect(run.view.scrollTop).toBe(1000);
+    expect(screen.queryByTestId("going-new-reply")).toBeNull();
+  } finally {
+    run.stream.mockRestore();
+  }
+});
+
+/** One of the person's inputs in the conversation, by its `name`, made `around` the scroll the
+ *  browser reports after it (`scrolls`). */
+interface PersonInput {
+  readonly name: string;
+  readonly around: (user: UserEvent, view: HTMLElement, scrolls: () => void) => Promise<void>;
+}
+
+/** Each of the person's inputs besides the wheel: a press on what the conversation holds, as a
+ *  press of a waiting plan's "N more" is, whose press scrolls it; a drag of its scroll bar, held
+ *  over the scroll; a key; and a finger's move. */
+const PERSON_INPUTS: readonly PersonInput[] = [
+  {
+    name: "a press on what it holds",
+    around: async (user, view, scrolls) => {
+      await user.click(within(view).getByTestId("going-conversation-turns"));
+      scrolls();
+    },
+  },
+  {
+    name: "a drag of its scroll bar",
+    around: async (user, view, scrolls) => {
+      await user.pointer({ keys: "[MouseLeft>]", target: view });
+      scrolls();
+      await user.pointer({ keys: "[/MouseLeft]", target: view });
+    },
+  },
+  {
+    name: "a key",
+    around: async (_user, view, scrolls) => {
+      // user-event presses a key on the focused element alone, and nothing the view holds here
+      // takes the focus.
+      fireEvent.keyDown(view, { key: "PageUp" });
+      scrolls();
+    },
+  },
+  {
+    name: "a finger's move",
+    around: async (_user, view, scrolls) => {
+      // A touch, which user-event has no form for.
+      fireEvent.touchMove(view);
+      scrolls();
+    },
+  },
+];
+
+for (const { around, name: input } of PERSON_INPUTS) {
+  test(`after ${input} in the conversation, a scroll away from the foot stops the follow, and New reply shows at the next output`, async () => {
+    const user = userEvent.setup();
+    const content = { height: 1000 };
+    const run = followedRun(content);
+    try {
+      await around(user, run.view, () => {
+        run.view.scrollTop = 300;
+        // The scroll the browser reports, which user-event has no form for.
+        fireEvent.scroll(run.view);
+      });
+      content.height = 1100;
+      run.send("tool", READ_DEMO_15);
+      expect(run.view.scrollTop).toBe(300);
+      expect(screen.getByTestId("going-new-reply")).toHaveTextContent("↓ New reply");
+    } finally {
+      run.stream.mockRestore();
+    }
+  });
+}
+
+// The follow's own scroll after the person's input: a press in the conversation - Approve, Retry
+// or Continue - comes just before the output it brings, and the follow's scroll to the foot is
+// read once more output landed, short of the new foot. It left the view where the follow put it,
+// so it is the follow's own, and the conversation stays followed.
+test("after a press in the conversation, the follow's own scroll read short of a taller foot keeps the conversation followed", async () => {
+  const user = userEvent.setup();
+  const content = { height: 1000 };
+  const run = followedRun(content);
+  try {
+    await user.click(within(run.view).getByTestId("going-conversation-turns"));
+    content.height = 1088;
+    // The scroll the follow made, which the browser reports with the view where the follow put
+    // it: user-event has no form for a scroll the browser makes.
+    fireEvent.scroll(run.view);
+    run.send("tool", READ_DEMO_15);
+    expect(run.view.scrollTop).toBe(888);
+    expect(screen.queryByTestId("going-new-reply")).toBeNull();
+  } finally {
+    run.stream.mockRestore();
+  }
+});
+
+// What is the person's has a bound (`INPUT_COUNTS_MS`, a second): a scroll that long after their
+// last input, with no press held, is not theirs, and the conversation stays followed.
+test("a scroll more than a second after the person's last input keeps the conversation followed", async () => {
+  await onFakeClock(async () => {
+    const content = { height: 1000 };
+    const run = followedRun(content);
+    try {
+      // A turn of the wheel, which user-event has no form for.
+      fireEvent.wheel(run.view, { deltaY: -300 });
+      await tick(1000);
+      run.view.scrollTop = 500;
+      // A scroll the browser makes a second later, which user-event has no form for.
+      fireEvent.scroll(run.view);
+      content.height = 1100;
+      run.send("tool", READ_DEMO_15);
+      expect(run.view.scrollTop).toBe(900);
+      expect(screen.queryByTestId("going-new-reply")).toBeNull();
+    } finally {
+      run.stream.mockRestore();
+    }
+  });
+});
+
+// Design v2, state 8, between renders: what the conversation holds grows with no output of its
+// own - a block drawn, a chip's title read - and the view's size changes with its surface. While
+// it follows, with no plan waiting, its foot stays in view; once the person scrolled away, nothing
+// moves them.
+test("while it follows, the conversation keeps its foot in view as what it holds grows, and moves no person who scrolled away", () => {
+  const sizes = installResizeObserver();
+  let run: FollowedRun | undefined;
+  try {
+    const content = { height: 1000 };
+    run = followedRun(content);
+    content.height = 1060;
+    sizes.resize(run.view);
+    expect(run.view.scrollTop).toBe(860);
+
+    // The person turns the wheel up, and the browser reports the scroll it made: user-event has no
+    // form for either.
+    fireEvent.wheel(run.view, { deltaY: -500 });
+    run.view.scrollTop = 360;
+    fireEvent.scroll(run.view);
+    content.height = 1200;
+    sizes.resize(run.view);
+    expect(run.view.scrollTop).toBe(360);
+  } finally {
+    run?.stream.mockRestore();
+    sizes.restore();
   }
 });
 
@@ -661,7 +895,9 @@ test("another conversation opened under the same view starts followed at its foo
     Object.defineProperty(view, "clientHeight", { configurable: true, value: 200 });
     act(() => send?.("call", { kind: "read", label: "Reading DEMO-15", step: 2, tool: "read" }));
     expect(view.scrollTop).toBe(1000);
-    // The reader scrolls up, and the first conversation's next output leaves them behind.
+    // The reader turns the wheel up, and the first conversation's next output leaves them behind.
+    // A turn of the wheel and the scroll it makes, which user-event has no form for.
+    fireEvent.wheel(view, { deltaY: -900 });
     view.scrollTop = 100;
     fireEvent.scroll(view);
     act(() =>

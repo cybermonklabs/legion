@@ -1,6 +1,7 @@
 import {
   type ReactNode,
   type RefObject,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -71,6 +72,13 @@ const STATE_TEXT: Readonly<Record<RunState, string>> = {
 
 /** How near the foot of the conversation, in pixels, the person's scroll still follows it. */
 const FOOT_SLACK = 24;
+
+/** How long after the person's last input in the conversation - a press, a key, a wheel, or a
+ *  touch's move - a scroll of it is still theirs (`useFollow`): a wheel's smooth scroll and a
+ *  fling run on for some hundreds of milliseconds past their last event, and the scroll a press of
+ *  a plan card's "N more" makes comes in a frame after it; a scroll a second later is the
+ *  browser's, or the follow's own read once more output landed. */
+const INPUT_COUNTS_MS = 1_000;
 
 /** The attribute of the turn the conversation's scroll follows no further than: the newest
  *  run's, while its plan waits (design v3, state 6). */
@@ -614,10 +622,20 @@ function cutAbove(element: HTMLElement): boolean {
 /**
  * The scroll of the conversation (design v2, state 8): it follows new output - `output` counts
  * what came, and `anchor` names the plan that waits, "" for none - while the person is at its
- * foot, or, while a plan waits, at its turn's top (`followTop`). Once they scroll elsewhere it
- * stays where they are, and `behind` turns true at the next output, for the "↓ New reply" pill;
- * `follow` takes them back and follows again. `cut` says whether anything is scrolled out of view
- * above, where the conversation fades out under its header rather than show a bubble cut in half.
+ * foot, or, while a plan waits, at its turn's top (`followTop`), and with no plan waiting keeps
+ * its foot in view as what it holds grows between renders. Only the person's own input stops it:
+ * a press in it (on its scroll bar, or on a control it holds), a key in it, a wheel or a touch's
+ * move, while a press is held and for `INPUT_COUNTS_MS` after. After one, the scroll says where
+ * they are: elsewhere, it stays where they are, and `behind` turns true at the next output, for
+ * the "↓ New reply" pill; back at the foot, it follows again; `follow` takes them back and follows
+ * again. While it follows, a scroll no input of theirs made, and a scroll that leaves the view
+ * where the follow put it whatever input came, say nothing of where they are and stop nothing: the
+ * follow's own, read once more output had landed, stood 88 px short of the new foot (the tester's
+ * trace at `cc3ef63d`), and a press of Approve, Retry or Continue in the view comes just before
+ * the output it brings. The scroll keeps the browser's own anchoring off
+ * (`[overflow-anchor:none]`), so the browser makes no scroll of its own there as what it holds
+ * grows. `cut` says whether anything is scrolled out of view above, where the conversation fades
+ * out under its header rather than show a bubble cut in half.
  * How far the person follows is of one conversation (`conversation`, its id, "" for none): where
  * another opens under a view that stays, as the Inbox's Review opens one in the side panel, it
  * starts followed, at its foot or its waiting plan's turn, with nothing to be behind on.
@@ -636,8 +654,20 @@ function useFollow(
   const scroller = useRef<HTMLDivElement>(null);
   const following = useRef(true);
   const followed = useRef(conversation);
+  // When the person's last input in the view came, and whether they hold a press there now - a
+  // drag of its scroll bar among them.
+  const acted = useRef(Number.NEGATIVE_INFINITY);
+  const held = useRef(false);
   const [behind, setBehind] = useState(false);
   const [cut, setCut] = useState(false);
+  // The follow's own scroll, to `followTop`, and where the view stood after it: read back, so it
+  // is the place the browser clamped the scroll to.
+  const kept = useRef(Number.NaN);
+  const keep = useCallback((element: HTMLElement) => {
+    element.scrollTop = followTop(element);
+    kept.current = element.scrollTop;
+    setCut(cutAbove(element));
+  }, []);
   // biome-ignore lint/correctness/useExhaustiveDependencies: each new output, a plan that comes to wait, and another conversation are the reasons to follow
   useLayoutEffect(() => {
     if (followed.current !== conversation) {
@@ -648,12 +678,57 @@ function useFollow(
     const element = scroller.current;
     if (element === null) return;
     if (following.current) {
-      element.scrollTop = followTop(element);
-      setCut(cutAbove(element));
+      keep(element);
     } else {
       setBehind(true);
     }
   }, [conversation, output, anchor]);
+  useEffect(() => {
+    const element = scroller.current;
+    if (element === null) return undefined;
+    const listening = new AbortController();
+    const heard = { capture: true, passive: true, signal: listening.signal };
+    const input = () => {
+      acted.current = Date.now();
+    };
+    // A press anywhere in the view - on its scroll bar, or on a control it holds, such as a plan
+    // card's "N more", whose press scrolls it (`scrollToRow`) - is the person's until it is let go,
+    // wherever the pointer then is.
+    element.addEventListener(
+      "pointerdown",
+      () => {
+        held.current = true;
+        input();
+      },
+      heard
+    );
+    const released = () => {
+      if (!held.current) return;
+      held.current = false;
+      input();
+    };
+    window.addEventListener("pointerup", released, heard);
+    window.addEventListener("pointercancel", released, heard);
+    element.addEventListener("keydown", input, heard);
+    element.addEventListener("touchmove", input, heard);
+    element.addEventListener("wheel", input, heard);
+    // What the conversation holds grows between renders too - a block drawn, a chip's title read -
+    // and the view's own height changes with its surface: while it follows, its foot stays in
+    // view. Not while a plan waits: its card's "N more" line comes and goes as the person scrolls
+    // the card (`useHiddenRows`), and a follow there would take them back up to the plan's
+    // question from the rows they read.
+    const sizes = new ResizeObserver(() => {
+      if (!following.current || anchorTop(element) !== undefined) return;
+      if (element.scrollHeight - element.clientHeight - element.scrollTop > 1) keep(element);
+    });
+    sizes.observe(element);
+    const content = element.firstElementChild;
+    if (content !== null) sizes.observe(content);
+    return () => {
+      listening.abort();
+      sizes.disconnect();
+    };
+  }, [keep]);
   return {
     behind,
     cut,
@@ -661,17 +736,22 @@ function useFollow(
       following.current = true;
       setBehind(false);
       const element = scroller.current;
-      if (element !== null) element.scrollTop = followTop(element);
+      if (element !== null) keep(element);
     },
     onScroll: () => {
       const element = scroller.current;
       if (element === null) return;
+      setCut(cutAbove(element));
+      // While it follows, a scroll no input of the person's made says nothing of where they are:
+      // the browser's, or the follow's own read after more output landed. Nor does one that left
+      // the view where the follow put it, whatever input came: that is the follow's own too.
+      const theirs = held.current || Date.now() - acted.current < INPUT_COUNTS_MS;
+      if (following.current && (!theirs || element.scrollTop === kept.current)) return;
       const anchored = anchorTop(element);
       const atFoot =
         element.scrollHeight - element.scrollTop - element.clientHeight <= FOOT_SLACK ||
         (anchored !== undefined && Math.abs(element.scrollTop - anchored) <= FOOT_SLACK);
       following.current = atFoot;
-      setCut(cutAbove(element));
       if (atFoot) setBehind(false);
     },
     scroller,
@@ -789,8 +869,10 @@ export function ConversationView({
         // The scroll keeps no padding of its own at its foot: a browser pins what sticks there -
         // a waiting plan's Approve and Discard (`PlanCard`) - to the edge of the scroll's padding,
         // so a foot padding left a strip under them where the next row showed (review R1). What
-        // it holds keeps that space instead.
-        className={`min-h-0 flex-1 overflow-y-auto px-3 pt-3 ${scroll.cut ? "[mask-image:linear-gradient(to_bottom,transparent,#000_24px)]" : ""}`}
+        // it holds keeps that space instead. The browser's own scroll anchoring is off, as on the
+        // app's other scrolls that keep a place of their own (`app.tsx`'s navigation,
+        // `AgentThread.tsx`): the browser moves nothing there as what it holds grows (`useFollow`).
+        className={`min-h-0 flex-1 overflow-y-auto px-3 pt-3 [overflow-anchor:none] ${scroll.cut ? "[mask-image:linear-gradient(to_bottom,transparent,#000_24px)]" : ""}`}
         data-cut={scroll.cut ? "true" : undefined}
         data-testid="going-conversation-view"
         onScroll={scroll.onScroll}

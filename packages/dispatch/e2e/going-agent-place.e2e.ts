@@ -26,11 +26,11 @@ import {
   searchBox,
   sidePanel,
 } from "./going-locators";
-import { countStartedRuns } from "./going-panel";
+import { countStartedRuns, plainWords } from "./going-panel";
 import { COMPACT_VIEWPORT_WIDTH } from "./inbox-threads";
 import { gotoIssue } from "./issue-page";
 import { withIssuePage } from "./issue-page-option";
-import { expect, type Page, test } from "./test";
+import { expect, type Locator, type Page, test } from "./test";
 import { withAlice } from "./users";
 
 // Check c1 of dispatch://INFRA-1588/artifact/verification-md (spec R1): Ctrl-K opens the bar over
@@ -75,6 +75,11 @@ async function openFromTheList(page: Page, key: string): Promise<void> {
     .click();
   await expect(page).toHaveURL(new RegExp(`/issues/${key}`));
   await expect(sidePanel(page)).toBeVisible();
+}
+
+/** How far `view`, the conversation's scroll, stands above its foot, in pixels. */
+function aboveTheFoot(view: Locator): Promise<number> {
+  return view.evaluate((scroll) => scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop);
 }
 
 // SLOW(>=2s): a seeded issue and one open and close of the bar.
@@ -349,6 +354,87 @@ test("the panel stays open on navigation", async ({ browser }) => {
     await expect(sidePanel(page).getByText("Here beside you.")).toBeVisible({
       timeout: RUN_STEPS_MS,
     });
+  });
+});
+
+// Design v2, state 8, in the panel: the conversation follows a run's newest output while the
+// person stays at its foot, and only their own input stops it (the ruling at
+// dispatch://INFRA-1588/comment/f304b69f-323d-4032-92b2-730381827e8c). A turn of the wheel up
+// while the run works leaves the view where the wheel put it, and the run's next output shows
+// "↓ New reply" rather than scroll the view back down. Negative control: a follow that takes no
+// wheel for the person's input scrolls the view back to its foot at that output and shows no
+// pill, which this row finds.
+// SLOW(>=2s): a long answer in the panel, then a follow-up whose model calls stream for about
+// three seconds each, with a turn of the wheel between two of them.
+test("while a run works, a turn of the wheel up in the panel stops its follow, and the next output shows New reply", async ({
+  browser,
+}) => {
+  modelsLane();
+  test.setTimeout(120_000);
+  const { first, second } = await seedList();
+  const asked = "tell me all about the night sky";
+  const next = "which of these need a telescope";
+  // Each model call of the follow-up streams its four frames a second apart, so the run's outputs
+  // come seconds after each other and the wheel turns between two of them.
+  const pace = { chunk: 4096, delayMs: 1_000 };
+  await scriptChat({
+    default: prose("A short answer while the person pauses."),
+    runs: [
+      {
+        // Eight paragraphs of thirty words: taller than the panel's conversation, so it scrolls.
+        turns: [
+          say(Array.from({ length: 8 }, (_, at) => plainWords(`sky${at}x`, 30)).join("\n\n")),
+        ],
+        words: asked,
+      },
+      {
+        turns: [
+          { ...callTool("dispatch_read", { issue: first }), ...pace },
+          { ...callTool("dispatch_read", { issue: second }), ...pace },
+          { ...say("Both of them need one."), ...pace },
+        ],
+        words: next,
+      },
+    ],
+  });
+  await withAlice(browser, async (page) => {
+    await openBarOver(page, "/projects/CORE/issues");
+    await askTheAgent(page, asked);
+    await expectHandedToThePanel(page);
+    await expect(newestRun(page)).toHaveAttribute("data-state", "done", { timeout: RUN_STEPS_MS });
+    await conversationBox(page).fill(next);
+    await conversationBox(page).press("Enter");
+    await expect(sidePanel(page).getByTestId("going-run")).toHaveCount(2, {
+      timeout: RUN_STEPS_MS,
+    });
+    // The follow-up's first read ended while the person stayed at the foot, and the view followed
+    // it there; the conversation is taller than the view, so there is somewhere to scroll up to.
+    const finished = newestRun(page).locator('[data-testid="going-step"][data-running="false"]');
+    await expect(finished).toHaveCount(1, { timeout: RUN_STEPS_MS });
+    await expect(newestRun(page)).toHaveAttribute("data-state", "working");
+    const view = sidePanel(page).getByTestId("going-conversation-view");
+    await expect
+      .poll(() => aboveTheFoot(view), { message: "the view did not follow the run to its foot" })
+      .toBeLessThanOrEqual(24);
+    const overflow = await view.evaluate((scroll) => scroll.scrollHeight - scroll.clientHeight);
+    expect(overflow, "the conversation does not outgrow the panel").toBeGreaterThan(200);
+    await expect(sidePanel(page).getByTestId("going-new-reply")).toHaveCount(0);
+
+    // The wheel up, over the conversation. An output that lands between the wheel and the scroll
+    // it makes is followed before that scroll is read, so the wheel turns again until the view
+    // stands away from its foot.
+    await view.hover();
+    await expect(async () => {
+      await page.mouse.wheel(0, -400);
+      expect(await aboveTheFoot(view), "the wheel scrolled nothing").toBeGreaterThan(100);
+    }).toPass({ timeout: 10_000 });
+
+    // The run's next output: "↓ New reply", and the view where the wheel left it, away from its
+    // foot.
+    await expect(sidePanel(page).getByTestId("going-new-reply")).toHaveText("↓ New reply", {
+      timeout: RUN_STEPS_MS,
+    });
+    expect(await aboveTheFoot(view), "the output moved the view down").toBeGreaterThan(100);
   });
 });
 
