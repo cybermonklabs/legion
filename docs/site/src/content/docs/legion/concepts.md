@@ -577,14 +577,15 @@ Legion uses GitHub's own review mechanisms rather than labels:
   head's checks on GitHub itself before it approves, and the architect before it accepts; those
   reads are the ones that decide anything. Two settlements of the same head that name the same
   checks tell nobody twice, and a lingering tree is told nothing at all.
-  On a task whose run started on this release, a check that a CI job runs and that fails at the
+  On a task that takes a fix, a check that a CI job runs and that fails at the
   task's head, as Dispatch's state says, is not left to those roles: while the task's
   implementation step runs, the failure goes to that step; after it, Legion starts that step again
   as a **fix**, beside the step the issue stands in, in a working copy of its own. Until the fix
   ends, it and each step beside it push to a branch of their own, `legion-beside/<KEY>/…`, never to
   `legion/<KEY>`, and record their results at the pull request's head; the fix takes the others'
-  commits from there before its one push to `legion/<KEY>`, at its end, and Legion deletes those
-  branches. While the fix holds the branch, no merge forward is asked. A step that fails beside the
+  commits from there before its one push to `legion/<KEY>`, at its end. Legion deletes those
+  branches only once no step of the task can run again (below), not at the fix's end. While the
+  fix holds the branch, no merge forward is asked. A step that fails beside the
   fix holds the issue until the fix ends, and the fix's end decides what runs next. A review beside
   the fix decides at the head its step started at, and the fix's check holds neither its approval
   nor the owner's acceptance. On such a task a settlement's message is a report of the runs that

@@ -214,7 +214,7 @@ and a fail at one, is not met: send the issue back at once, naming the check and
 accept it, and do not wait for a later result or for GitHub that Dispatch could not read.
 A check with no result at an open head is not met either, and while its CI case has not ended
 there (`not_completed`, `absent`, `no_head`, `github_unreadable`, `read_failed`, `not_started`)
-you wait for its state, as the testing move waits for it: accept nothing meanwhile, and send the
+you wait for its state: accept nothing meanwhile, and send the
 issue back once that case ended with no pass, or once nothing will record a result there.
 Every open head counts, whichever of the issue's pull requests stands at it: a fail at the head of
 one open pull request is a fail of that check, and another open head reading yes does not answer it.

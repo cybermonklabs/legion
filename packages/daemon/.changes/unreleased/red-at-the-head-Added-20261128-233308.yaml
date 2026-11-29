@@ -10,8 +10,8 @@ body: |-
   with the first line that states the failure. It then runs the failed jobs once more, at most once
   for each head, in the head's own `pull_request` run, and ends its turn WAITING until the re-run
   settles. A fix whose failures are all outside the change commits nothing and ends with its
-  `implement` handoff at the head it started at. The prompt's rule against waiting for CI allows
-  only the waits that page gives.
+  `implement` handoff at the head it started at, unless the end push took a commit of a step beside
+  it. The prompt's rule against waiting for CI allows only the waits that page gives.
 time: 2026-11-28T23:33:08Z
 custom:
     Issue: red-at-the-head

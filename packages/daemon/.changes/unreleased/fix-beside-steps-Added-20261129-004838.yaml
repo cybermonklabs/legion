@@ -11,8 +11,10 @@ body: |-
   its issue for `fix`, and the fix's end decides what runs next. Every task whose last step passed
   is held before its retro while a fix of it runs (`fix`), and until each check a CI job runs
   passes at its head (`ci`). `retry_or_escalate` and `legion claims retry` answer either hold
-  `409 FIX_RUNNING` or `409 CI_PENDING` and change nothing. A check that fails at the task's end
-  starts a fix where none ran for it at that head; otherwise the owner gets one `ci-failed` notice.
+  `409 FIX_RUNNING` or `409 CI_PENDING` and change nothing. On a task that takes a fix and has an
+  implementation step, a check that fails at the task's end starts a fix where none ran for it at
+  that head. Otherwise the owner gets one `ci-failed` notice, as on a task whose only step is a
+  tester's.
   The testing step no longer reads every check: it leaves each check a CI job runs to the end of
   its task, so it waits on no such check whose job has not ended and fails on none.
   On a task that takes a fix, a CI settlement sends each reader a report of the runs that newly

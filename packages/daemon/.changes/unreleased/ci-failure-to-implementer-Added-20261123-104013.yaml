@@ -1,12 +1,14 @@
 kind: Added
 body: |-
-    A newer `check.state_changed` state of a check whose `ci_check` names a CI job, saying that its
-    job ended at the pull request's head without a pass, is told to the implementer alone at once,
-    in any phase and in the state event's own transaction: one role message naming the pull request,
+    On a task whose run takes no fix, one that started before this release, a newer
+    `check.state_changed` state of a check whose `ci_check` names a CI job, saying that its job
+    ended at the pull request's head without a pass, is told to the implementer alone at once, in
+    any phase and in the state event's own transaction: one role message naming the pull request,
     the check, the head, the job's case and the state. It starts no implementer and moves nothing. A
     second state that says the same failure, a state at a head the pull request has left, and a
-    lingering tree tell nobody. The CI settlement's message to the architect, the phase's worker and
-    the implementer stays as it was.
+    lingering tree tell nobody. On such a task the CI settlement's message to the architect, the
+    phase's worker and the implementer stays as it was. On a task that takes a fix, that message is
+    a report of the runs that newly ended at the head (the `fix-beside-steps` entry).
     The testing move leaves out each check a CI job runs, the one whose state names its job's case,
     and judges only the checks that no CI job runs. A failure of a check a CI job runs reaches the
     implementer by the message above, or, on a task that takes a fix, by the fix rule, and the end

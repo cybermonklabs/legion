@@ -22,13 +22,14 @@ body: |-
   In every heads scenario, the gh stand-in answers the reads an agent makes after it pushes. It
   answers the check runs and the status of a pull request's head by a short commit id of 7 or more
   characters. It answers a read of any other commit (`gh api …/commits/<ref>`, its check runs and
-  its status) from the run's own remote when the call comes, with GitHub's 422 for a commit that
-  the remote does not hold; a commit that the remote holds has no check runs yet. Each answer that
-  holds a pull request gives the head that its branch has in the remote at that time, as GitHub
-  moves a pull request onto each push to its branch. It also answers `gh run list -w`/`--workflow
-  <name>` with the runs of the workflow it names, by its name in any case or by its file
-  `<name>.yml`. A name that no run of the world carries gets gh's refusal: `could not find any
-  workflows named <name>` on stderr, and exit 1.
+  its status) from the run's own remote when the call comes. A read of the commit itself that the
+  remote does not hold gets GitHub's 422. A read of the check runs or the status of such a commit
+  gets no answer: it fails as a call that no route matches. A commit that the remote holds has no
+  check runs yet. Each answer that holds a pull request gives the head that its branch has in the
+  remote at that time, as GitHub moves a pull request onto each push to its branch. It also answers
+  `gh run list -w`/`--workflow <name>` with the runs of the workflow it names, by its name in any
+  case or by its file `<name>.yml`. A name that no run of the world carries gets gh's refusal:
+  `could not find any workflows named <name>` on stderr, and exit 1.
 
   The rig's scored Job, `scored-job.sh`, runs the new scenario beside `owner-walk`:
   `scored-job.sh fix-judge <head|control|main> --case <unrelated-test|touched-test> [--count <n>]`

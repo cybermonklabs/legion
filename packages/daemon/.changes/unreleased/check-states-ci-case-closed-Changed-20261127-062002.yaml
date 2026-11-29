@@ -1,14 +1,16 @@
 kind: Changed
 body: |-
-  Reading every check (`TestingLeavesCI` off, as the daemon wires it), the testing move waits on a
-  check a CI job runs whose job has not ended at the tested head, or whose end Dispatch could not
-  read, while its state names no result: the cases `not_completed`, `absent`, `no_head`,
-  `github_unreadable`, `read_failed` and `not_started`. Before, only `not_completed` waited, and the
-  other five sent the work back as a fail. The move reads `cicase.NotEnded` and the implementer's
-  message of a failed CI job reads `cicase.Ended`, the two halves of the closed list
-  `github.com/sjawhar/envoy/cicase` holds. The intake
-  refuses a `check.state_changed` whose `ci_case` is outside that list, as it refuses a state
-  outside `yes`, `no` and `unknown`.
+  A check a CI job runs whose job has not ended at a head, or whose end Dispatch could not read,
+  is read as running there, whatever its state: the cases `not_completed`, `absent`, `no_head`,
+  `github_unreadable`, `read_failed` and `not_started`. The hold before a task's retro waits on
+  such a check, and neither the fix rule nor the implementer's message of a failed CI job takes it
+  as a fail. Before, the testing move waited only on `not_completed`, and sent the work back on the
+  other five as a fail. The testing move now reads no check a CI job runs, the one whose state
+  names its job's case (the `fix-beside-steps` entry). The daemon's one rule of such a check reads
+  `cicase.NotEnded`, and the implementer's message of a failed CI job reads `cicase.Ended`, the two
+  halves of the closed list `github.com/sjawhar/envoy/cicase` holds. The intake refuses a
+  `check.state_changed` whose `ci_case` is outside that list, as it refuses a state outside `yes`,
+  `no` and `unknown`.
 time: 2026-11-27T06:20:02Z
 custom:
   Issue: check-states-ci-case-closed

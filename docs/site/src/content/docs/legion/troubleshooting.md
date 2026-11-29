@@ -1810,7 +1810,7 @@ These arrive as messages on the Dispatch issue:
   there without a pass, the daemon also tells the implementer alone at once, in any phase, in one
   message naming the check, the head and the job's case, and starts nothing; a second state that
   says the same failure, or one at a head the pull request has left, tells nobody.
-  On a task whose run started on this release, such a failure is not told so: while the task's
+  On a task that takes a fix, such a failure is not told so: while the task's
   implementation step runs it goes to that step, and after it Legion starts that step again as a
   fix, beside the step the issue stands in. The fix and each step beside it push to branches of
   their own until the fix ends, and the fix pushes `legion/<KEY>` once, at its end. On that task a
@@ -1846,7 +1846,12 @@ These arrive as messages on the Dispatch issue:
   round instead, and the reviewer's completion at the approved head with no review of its own ends
   the round on the person's approval. A completion at another head, or at none, leaves the round
   stuck, and the stuck notice names both heads: the reviewer has not read the approved code, and
-  its review of the head ends the round. A review-App
+  its review of the head ends the round. Beside a fix of the task, one that runs or ran since the
+  review step started, the review that ends the round can also be of X, the commit the review step
+  started at. A review-App review whose footer names X decides the round, also after a push of the
+  fix moved the head. A person's approval of X waits for the reviewer's completion at X, and a
+  completion at another head, or at none, leaves the round stuck with a notice that names X as the
+  head whose review ends it. A review-App
   review with no footer at all, whose footer is not valid JSON (an unquoted placeholder left in
   it, say), or whose
   footer names another session (the controller's, an architect's), is set aside and decides
