@@ -240,7 +240,7 @@ func overImagePixelLimit(width, height uint32) bool {
 
 // gifFirstFrameSize walks a GIF to its first frame as the pin does, each extension a chain of
 // sub-blocks; the pin reads the LZW code size as part of the frame header. Go's decoder walks
-// each extension its own way (image/gif reader.go readExtension, readGraphicControl), and Go
+// each extension its own way (image/gif reads some extensions by fixed sizes), and Go
 // bounds the frame it decodes only by the logical screen. agreed is false where the two walks
 // can part (gifExtensionAgrees), so that Go could decode another frame than the one checked.
 func gifFirstFrameSize(body []byte) (width, height uint32, complete, agreed bool) {
@@ -280,7 +280,7 @@ func gifFirstFrameSize(body []byte) (width, height uint32, complete, agreed bool
 	return 0, 0, false, true
 }
 
-// gifExtensionAgrees reports whether image/gif's readExtension leaves an extension with the given
+// gifExtensionAgrees reports whether image/gif's extension reader leaves an extension with the given
 // label where its chain of sub-blocks ends, as the pin's walk does; rest is what follows the label.
 func gifExtensionAgrees(label byte, rest []byte) bool {
 	switch label {
@@ -296,15 +296,14 @@ func gifExtensionAgrees(label byte, rest []byte) bool {
 	return false // Go stops at any other label ("gif: unknown extension").
 }
 
-// gifDecodeBound bounds what Go's GIF decoder allocates (image/gif reader.go): the first frame
-// at a byte a pixel, within the logical screen (newImageFromDescriptor), and as much again to
-// undo interlacing (uninterlace).
+// gifDecodeBound bounds what Go's GIF decoder allocates (image/gif): the first frame at a byte a
+// pixel, within the logical screen, and as much again for the copy that undoes interlacing.
 func gifDecodeBound(width, height uint64) uint64 {
 	return 2*width*height + decoderStateBytes
 }
 
-// pngDecodeBound bounds what Go's PNG decoder allocates (image/png reader.go decode and
-// readImagePass): the image, at the bytes a pixel of the type its color type and bit depth give
+// pngDecodeBound bounds what Go's PNG decoder allocates (image/png, as it decodes each pass):
+// the image, at the bytes a pixel of the type its color type and bit depth give
 // (Gray, Gray16 and Paletted at 1, 2 and 1; RGBA and NRGBA at 4; RGBA64 and NRGBA64 at 8; a
 // gray image that a tRNS chunk makes transparent is NRGBA or NRGBA64); for an Adam7 image also
 // the image of each pass, which together hold the same pixels; and each pass's current and
@@ -348,12 +347,11 @@ func pngIHDR(body []byte) []byte {
 }
 
 // jpegDecodeBound bounds what Go's JPEG decoder allocates (image/jpeg) from the frame header it
-// reads: the image of makeImg (scan.go), Gray or YCbCr over whole MCUs, the YCbCr chroma planes
-// at their subsampling, or at full size in flex mode, and the black plane of a 4-component image;
-// for a progressive image the coefficients processSOS keeps, 64 int32 (256 bytes) for each block
-// of each component; and the RGBA or CMYK image of 4 bytes a pixel that applyBlack builds for a
-// 4-component image, or convertToRGB for an RGB one, which needs R, G and B component ids or an
-// Adobe segment (isRGB).
+// reads: its image, Gray or YCbCr over whole MCUs, the YCbCr chroma planes at their subsampling,
+// or at full size in flex mode, and the black plane of a 4-component image; for a progressive
+// image the coefficients it keeps between scans, 64 int32 (256 bytes) for each block of each
+// component; and the RGBA or CMYK image of 4 bytes a pixel that it builds for a 4-component
+// image, or for an RGB one, which needs R, G and B component ids or an Adobe segment.
 func jpegDecodeBound(body []byte, width, height uint64) uint64 {
 	sof, progressive := jpegFrameHeader(body)
 	if len(sof) < 6 || (sof[5] != 1 && sof[5] != 3 && sof[5] != 4) || len(sof) < 6+3*int(sof[5]) {

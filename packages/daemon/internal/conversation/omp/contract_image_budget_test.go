@@ -32,7 +32,7 @@ func (r *ompRig) resume(path, prompt string) ([]byte, error) {
 // 'e.length')"). A Bash execution's or file mention's image with no data, which that count skips,
 // stops the unreadable-image step where it is sent inline ("… evaluating 'e.data.length'"); one
 // sent by URL, under the budget, does not. A computer result with no screenshot stops it on
-// either target ("… evaluating 'e.screenshot.image_url'" and, on Responses, the count clamp's
+// either target (the pin's error names its read of the screenshot's image_url and, on Responses, the count clamp's
 // "… 'e.providerMetadata.screenshot.image_url'"). A newest reply whose fallback boundary has no
 // from model stops the count clamp when it needs that reply's model ("… evaluating
 // 't.from.model'"); under the budget, with no record, the clamp does not ask. Where the pin

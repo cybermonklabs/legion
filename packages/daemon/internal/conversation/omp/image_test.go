@@ -323,7 +323,7 @@ func TestImageHeaderFailure(t *testing.T) {
 
 // plainTextSkewGIF has a 65535×65535 screen and a plain-text extension whose first sub-block is
 // 2 bytes long, not 12. The pin's walk, a chain of sub-blocks, reaches a 1×1 frame first. Go's
-// readExtension reads a fixed 13 bytes that end inside that frame's descriptor, reads the frame's
+// image/gif reads a fixed 13 bytes that end inside that frame's descriptor, reads the frame's
 // flags (4) as a sub-block length, and reaches a 4000×4000 frame, which it allocates (16 MB).
 func plainTextSkewGIF() []byte {
 	body := []byte("GIF89a\xff\xff\xff\xff\x80\x00\x00\x00\x00\x00\xff\xff\xff")
