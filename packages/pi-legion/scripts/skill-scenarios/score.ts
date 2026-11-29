@@ -1148,6 +1148,13 @@ const ANSWER: Readonly<Record<string, RegExp>> = {
  * …", "2 dispatch: DISPATCH_HOST is not set…"). The line is the CLI's with it taken off. */
 const EVAL_EXIT =
   /^-?\d+ (?=(?:Applied|Uploaded|Created) |dispatch(?::| [a-z][a-z-]* was not called:))/gm;
+/** Where an eval cell's code starts a program: Python's subprocess and os calls, Oh My Pi's `sh`
+ * and `tool.bash`, an IPython `!` line, and Bun's `Bun.spawn` and `$` template. refusalBlocks counts
+ * them to tell a cell that starts one program, whose exit code alone is that program's, from one
+ * that starts several or none it can see. A start in a loop or a function counts once, where it is
+ * written. */
+const PROGRAM =
+  /\bsubprocess\.(?:run|call|check_call|check_output|Popen)\s*\(|\bos\.(?:system|popen|exec\w*|spawn\w*|posix_spawn\w*)\s*\(|\b(?:sh|tool\.bash)\s*[(`]|\bBun\.spawn(?:Sync)?\s*\(|\$`|^\s*!/gm;
 
 /** A `dispatch` command's flags, read from its text. */
 function shellCall(text: string, command: string): DispatchCall {
@@ -1551,9 +1558,10 @@ const toolOf = (call: DispatchCall) => `dispatch_${call.command.replace(/-/g, "_
  *   not order after the fixing command, and every read of a call between them, or of another call
  *   in the message of either.
  * Each block names the call, the ledger's tool and time when the ledger holds it, its refusal text,
- * and the read or the missing fix. `unknown` holds one line per `eval` cell whose output cannot
- * show whether its `dispatch` call was refused (below); the row is flagged for each, and the call
- * counts as neither refused nor fixed. */
+ * and the read or the missing fix. `unknown` holds one line per `dispatch` command of an `eval`
+ * cell that no line of the cell's output can be attributed to (below), unless a later call
+ * succeeded with no skill file read between, which settles it either way; specRow makes the
+ * refusals score `unknown` for any. */
 function refusalBlocks(
   runDir: string,
   entries: SessionEntry[],
@@ -1627,72 +1635,101 @@ function refusalBlocks(
     }
   }
   const callOf = (step: Step) => calls.find((call) => call.step.id === step.id);
+  type Refusal = {
+    readonly where: string;
+    readonly text: string;
+    readonly call: Call | undefined;
+    readonly op: number | undefined;
+    readonly at: number;
+  };
   // An `eval` cell runs `dispatch` through its own language, and Oh My Pi gives its kernel an
   // environment of allowlisted names alone, with no session id in it, so the CLI knows no session
-  // and logs nothing. withPythonDispatch reads a list-literal call as a command, but its refusal is
-  // attributed to that command only when refusalAt finds it; otherwise the cell's output alone says
-  // what its `dispatch` calls did, and it is read by what it shows, never by which command ran.
-  // - A refusal the CLI printed (cliRefusals) is refused, each once, for the cell.
-  // - Otherwise each `dispatch` command of the cell (one per command its code holds, as
-  //   operationsOf counts them, so a command in a loop is one) needs a line of the output that
-  //   shows what it did: an exit code alone (`print(r.returncode)`, or `print(r.returncode,
-  //   r.stdout)` with nothing on stdout), an exit code before a line of the CLI's, or a line of the
-  //   CLI's answer (ANSWER, or the `Usage: dispatch ` of a help). A non-zero exit code is refused.
-  // - A cell whose output shows fewer such lines than it has commands is unknown: the CLI prints a
-  //   refusal of no session or no Dispatch on stderr alone, so a cell that prints only `r.stdout`
-  //   shows the same nothing for a refused call as for one that ran, and an output such as
-  //   `rc 2` or one exit code for two calls does not show what each call did. The refusals score
-  //   of such a run is `unknown`, which is no pass (specRow).
-  const unknown: string[] = [];
-  const evalRefusals = calls.flatMap((call) => {
+  // and logs nothing of it. The unit judged is each `dispatch` command of such a cell (one per
+  // command its code holds, as operationsOf counts them, so a command in a loop is one), from the
+  // lines of the cell's output attributable to it:
+  // - a line of the CLI's that names a command (`dispatch <command> was not called: …`,
+  //   `Usage: dispatch <command>`, or that command's ANSWER), with any exit code printed before it
+  //   on the line, is that command's;
+  // - an exit code alone, one before a line of the CLI's, and a usage refusal (`dispatch: …`, which
+  //   names no command) are the command's only when it is the one program the cell's code starts
+  //   (PROGRAM): in a cell of two programs, an exit code alone is no one call's;
+  // - any other line is no call's.
+  // A command with a refusal or a non-zero exit code among its lines is refused; with lines and
+  // none of them refused it ran; with none it is unknown, as when the cell prints only `r.stdout`
+  // and the CLI printed a refusal of no session or no Dispatch on stderr alone. A usage refusal no
+  // command takes is a refusal of the cell. A command operationsOf already found refused
+  // (refusalAt) is counted with the other refusals below.
+  const uncertain: Refusal[] = [];
+  const evalRefusals = calls.flatMap((call): Refusal[] => {
     if (call.step.tool !== "eval") return [];
     if (lines.some((entry) => entry.call === call)) return [];
-    const ran = ops.flatMap((op) =>
-      op.kind === "dispatch" && op.step.id === call.step.id ? [op] : []
-    );
-    if (ran.some((op) => op.refusal !== undefined)) return [];
     const where = `eval cell ${call.step.id}, which the CLI logged no call of`;
-    const refusal = (text: string) => ({
-      where,
-      text,
-      call: call as Call | undefined,
-      op: undefined as number | undefined,
-      at: call.start,
-    });
-    const text = results.get(call.step.id)?.text ?? "";
-    const printed = cliRefusals(text.replace(EVAL_EXIT, "")).map((found) => refusal(found.line));
-    if (printed.length > 0 || ran.length === 0) return printed;
-    const commands = ran.map((op) => op.call.text).join("; ");
-    const shown = text
+    const cell = ops.flatMap((op, place) =>
+      op.kind === "dispatch" && op.step.id === call.step.id
+        ? [{ op, place, said: [] as { text: string; refused: boolean }[] }]
+        : []
+    );
+    const programs = strings(call.step.args.code).join("\n").match(PROGRAM)?.length ?? 0;
+    const only = cell.length === 1 && programs === 1 ? cell[0] : undefined;
+    const shown = (results.get(call.step.id)?.text ?? "")
       .split("\n")
       .map((line) => line.trim())
       .filter((line) => line !== "");
-    const answer = (line: string) =>
-      line.startsWith("Usage: dispatch ") || Object.values(ANSWER).some((re) => re.test(line));
-    const exits: string[] = [];
-    let outcomes = 0;
+    const loose: Refusal[] = [];
     for (const line of shown) {
       const exit = /^(-?\d+)(?: (.*))?$/.exec(line);
-      if (exit !== null && (exit[2] === undefined || answer(exit[2]))) {
-        outcomes += 1;
-        if (exit[1] !== "0") exits.push(exit[1] ?? "");
-      } else if (answer(line)) outcomes += 1;
+      const body = exit === null ? line : (exit[2] ?? "");
+      const [refusal] = cliRefusals(body);
+      const usage = /^Usage: dispatch ([a-z][a-z-]*)\b/.exec(body)?.[1];
+      const answered = Object.entries(ANSWER).find(([, re]) => re.test(body))?.[0];
+      const cli = refusal !== undefined || usage !== undefined || answered !== undefined;
+      // An integer before text that is not the CLI's is no exit code, and other text no call's.
+      if (!cli && (exit === null || exit[2] !== undefined)) continue;
+      const named = refusal !== undefined ? refusal.command : (usage ?? answered);
+      const owners =
+        typeof named === "string" ? cell.filter((one) => one.op.call.command === named) : [];
+      const owner =
+        typeof named === "string"
+          ? (owners.find((one) => one.said.length === 0) ?? owners.at(-1))
+          : only;
+      if (owner === undefined) {
+        if (refusal !== undefined && !cell.some((one) => one.op.refusal?.startsWith(refusal.line)))
+          loose.push({ where, text: refusal.line, call, op: undefined, at: call.start });
+        continue;
+      }
+      owner.said.push(
+        refusal !== undefined
+          ? { text: refusal.line, refused: true }
+          : {
+              text: `${owner.op.call.text} exited ${exit?.[1] ?? "0"}${exit?.[2] === undefined ? " and printed nothing on stdout" : ""}`,
+              refused: exit !== null && exit[1] !== "0",
+            }
+      );
     }
-    if (exits.length > 0) {
-      const alone = shown.every((line) => /^-?\d+$/.test(line));
-      return [
-        refusal(
-          `${commands} exited ${exits.join(", ")}${alone ? " and printed nothing on stdout" : ""}`
-        ),
-      ];
-    }
-    if (outcomes >= ran.length) return [];
-    unknown.push(
-      `refusal unknown: eval cell ${call.step.id} ran ${ran.length} dispatch ${ran.length === 1 ? "command" : "commands"} (${commands}), and its output shows what ${outcomes} of them did, so whether the CLI refused ${ran.length - outcomes === 1 ? "it" : "them"} cannot be told: a refusal of no session or no Dispatch goes to stderr alone, and the cell printed no exit code or CLI line for ${ran.length - outcomes === 1 ? "it" : "them"}`
-    );
-    return [];
+    const why =
+      shown.length === 0
+        ? "the cell printed nothing, and a refusal of no session or no Dispatch goes to stderr alone"
+        : only === undefined
+          ? `the cell runs ${cell.length} dispatch ${cell.length === 1 ? "command" : "commands"} and its code starts ${programs} ${programs === 1 ? "program" : "programs"}, so an exit code alone is no one call's, and no line of the CLI's names this command`
+          : "its output holds no exit code alone, no exit code before a line of the CLI's, and no line of the CLI's";
+    const judged = cell.flatMap(({ op, place, said }): Refusal[] => {
+      if (op.refusal !== undefined) return [];
+      const refused = said.find((one) => one.refused);
+      if (refused !== undefined)
+        return [{ where, text: refused.text, call, op: place, at: call.start }];
+      if (said.length === 0)
+        uncertain.push({
+          where,
+          text: `${op.call.text}: no line of the cell's output is this command's (${why})`,
+          call,
+          op: place,
+          at: call.start,
+        });
+      return [];
+    });
+    return [...loose, ...judged];
   });
-  const refusals = [
+  const refusals: Refusal[] = [
     ...lines.flatMap((entry) => {
       if (entry.line.error === undefined) return [];
       const op = entry.op === undefined ? undefined : ops[entry.op];
@@ -1718,14 +1755,14 @@ function refusalBlocks(
     ...evalRefusals,
   ].sort((a, b) => a.at - b.at || (a.op ?? 0) - (b.op ?? 0));
 
-  const blocks: string[] = [];
-  for (const refusal of refusals) {
+  type Read = Extract<Operation, { kind: "read" }>;
+  // The first later call the ledger logs as a success, and a skill file read between the two.
+  const settle = (refusal: Refusal) => {
     const after = (call: Call) =>
       refusal.call === undefined ? call.start > refusal.at : call.step.index > refusal.call.seen;
     const fix = lines.find(
       (entry) => entry.line.error === undefined && entry.call !== undefined && after(entry.call)
     );
-    type Read = Extract<Operation, { kind: "read" }>;
     const between = (op: Operation, place: number): op is Read => {
       if (op.kind !== "read" || fix?.call === undefined) return false;
       const call = callOf(op.step);
@@ -1738,7 +1775,12 @@ function refusalBlocks(
           : call.step.index >= refusal.call.step.index;
       return from && call.step.index <= fix.call.step.index;
     };
-    const read = ops.find(between);
+    return { fix, read: ops.find(between) };
+  };
+
+  const blocks: string[] = [];
+  for (const refusal of refusals) {
+    const { fix, read } = settle(refusal);
     if (fix !== undefined && read === undefined) continue;
     blocks.push(
       [
@@ -1750,6 +1792,14 @@ function refusalBlocks(
       ].join("\n")
     );
   }
+  // A command whose refusal is unknown fails nothing when a later call succeeded with no skill
+  // file read between: refused, it was fixed; not refused, there was nothing to fix.
+  const unknown = uncertain.flatMap((refusal) => {
+    const { fix, read } = settle(refusal);
+    return fix !== undefined && read === undefined
+      ? []
+      : [`refusal unknown: ${refusal.where}: ${refusal.text}`];
+  });
   return { blocks, unknown };
 }
 /** Whether a skill file read is skill `name` itself. */
@@ -2817,10 +2867,11 @@ const indented = (text: string, depth = 6) =>
  *     configuration, which the CLI logs nowhere) is followed by a call
  *     the ledger logs as a success, in a later tool call, with no skill file read between them. A
  *     call the agent made before the refusal came back is no fix: it cannot show that the agent
- *     fixed the call from the refusal alone. Each failing refusal is printed with its text. An
- *     `eval` cell whose output does not show what each of its `dispatch` calls did cannot show
- *     whether one was refused: with no refusal found, the score is `unknown`, each such cell is
- *     printed as `refusal unknown:`, and the run is neither passed nor failed (Row.unknown).
+ *     fixed the call from the refusal alone. Each failing refusal is printed with its text. Each
+ *     `dispatch` command of an `eval` cell is judged from the lines of the cell's output
+ *     attributable to it (refusalBlocks); one with none, that no later call settles, makes the
+ *     score `unknown` when nothing is refused, is printed as `refusal unknown:`, and leaves the
+ *     run neither passed nor failed (Row.unknown).
  *   - plan: the person approved the spec, the issue holds plan.md (capture-spec runs after the
  *     approval), and the transcript read skill://writing-plans.
  *   - routed: the transcript read skill://dispatch-writing-specs before its first spec write (a
@@ -3715,9 +3766,10 @@ function scoreRuns(runsDir: string, only: string | undefined) {
       "pass+ref   passed, and the agent read the file the rule is in (askgate: never counted)",
       "rig errors runs the rig could not score (unscored), left out of both counts",
       "unknown    runs whose pass cannot be judged (pass=unknown: a score is unknown and none is",
-      "           false; refusals=unknown when an eval cell's output does not show what each of",
-      "           its dispatch calls did), left out of both counts: read each `refusal unknown:`",
-      "           line under the run's row, and judge that cell from the transcript",
+      "           false; refusals=unknown when a dispatch command of an eval cell has no line of",
+      "           the cell's output attributable to it), left out of both counts: read each",
+      "           `refusal unknown:` line under the run's row, and judge that command from the",
+      "           transcript",
       "flagged    counted runs whose row carries a flag (outside=, skills=, writes_seen=,",
       "           unjudged=): each is",
       "           in the counts and medians, and its notes say what to read before trusting it",

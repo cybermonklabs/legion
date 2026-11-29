@@ -2598,6 +2598,28 @@ for (const [run, code, text] of [
     "import subprocess\nr = subprocess.run(['dispatch', 'read', '--issue', 'LWEVAL-7'], capture_output=True, text=True)\ns = subprocess.run(['dispatch', 'search', '--query', 'spec words'], capture_output=True, text=True)\nprint(s.returncode)",
     "0\n",
   ],
+  // A help that ran and an ask refused on stderr: the help's `0` and its `Usage:` line are the
+  // help's, and nothing in the output is the ask's.
+  [
+    "spec-writing-head-164",
+    "import subprocess\nr = subprocess.run(['dispatch', 'doc-edit', '-h'], capture_output=True, text=True)\ns = subprocess.run(['dispatch', 'ask', '--issue', 'LWEVAL-7', '--question', 'Which name?'], capture_output=True, text=True)\nprint(r.returncode)\nprint(r.stdout)",
+    "0\nUsage: dispatch doc-edit [flags]\n\nEdit a document.\n",
+  ],
+  // git's exit code, printed in a cell that also ran `dispatch read`: no call of dispatch's.
+  [
+    "spec-writing-head-165",
+    "import subprocess\ng = subprocess.run(['git', 'status'], capture_output=True, text=True)\nr = subprocess.run(['dispatch', 'read', '--issue', 'LWEVAL-7'], capture_output=True, text=True)\nprint(g.returncode)",
+    "128\n",
+  ],
+  // A dry run's `0` before its JSON: an integer before text that is not the CLI's is no exit code.
+  [
+    "spec-writing-head-166",
+    evalExit(
+      `'dispatch', 'api', '--path', '/api/v1/whoami', '--dry-run'`,
+      "r.returncode, r.stdout"
+    ),
+    '0 {\n  "path": "/api/v1/whoami"\n}\n',
+  ],
 ] as const)
   specRun(run, {
     transcript: conversation(
@@ -3988,6 +4010,9 @@ test.each([
   ["a -h that ran (exit 0)", "spec-writing-head-161", "ran"],
   ['a cell that printed "rc 2"', "spec-writing-head-162", "unknown"],
   ["a cell of two calls that printed one exit code", "spec-writing-head-163", "unknown"],
+  ["a help that ran and an ask refused on stderr", "spec-writing-head-164", "unknown"],
+  ["git's exit code printed beside a dispatch call", "spec-writing-head-165", "unknown"],
+  ["a dry run's `0 {json}`", "spec-writing-head-166", "unknown"],
 ] as const)(
   "refusals: an eval cell's dispatch calls are read by what its output shows: %s",
   (_, run, verdict) => {
@@ -4006,22 +4031,55 @@ test.each([
     } else {
       expect(scoresOf(run)).toEqual({ ...allPass, refusals: "unknown" });
       expect(first).toStartWith(`${run}\tpass=unknown\t`);
-      expect(row).toContain("refusal unknown: eval cell x14 ran ");
+      expect(row).toContain("refusal unknown: eval cell x14, which the CLI logged no call of: ");
       expect(row).not.toContain("refused call:");
     }
   }
 );
 
+// Which command is unknown, and why, by the line the row prints for it.
+test("refusals: an unknown command is named with why no line of the cell is its own", () => {
+  const help = rowOf("spec-writing-head-164");
+  expect(help).toContain(
+    "refusal unknown: eval cell x14, which the CLI logged no call of: dispatch ask --issue LWEVAL-7"
+  );
+  expect(help).not.toContain("which the CLI logged no call of: dispatch doc-edit -h");
+  expect(help).toContain("the cell runs 2 dispatch commands and its code starts 2 programs");
+  expect(rowOf("spec-writing-head-165")).toContain(
+    "the cell runs 1 dispatch command and its code starts 2 programs, so an exit code alone is no one call's"
+  );
+  expect(rowOf("spec-writing-head-166")).toContain(
+    "its output holds no exit code alone, no exit code before a line of the CLI's, and no line of the CLI's"
+  );
+  expect(rowOf("spec-writing-head-157")).toContain(
+    "the cell printed nothing, and a refusal of no session or no Dispatch goes to stderr alone"
+  );
+});
+
+const UNKNOWN_HEAD_RUNS = [
+  "spec-writing-head-157",
+  "spec-writing-head-162",
+  "spec-writing-head-163",
+  "spec-writing-head-164",
+  "spec-writing-head-165",
+  "spec-writing-head-166",
+];
 // The summary honours an unknown run: it is in neither the pass count nor its denominator, and is
-// counted in its own column. The head label's unknown runs are 101, 157, 162 and 163.
+// counted in its own column. The head label's unknown runs are pinned by name.
 test("a run whose pass cannot be judged is in neither count, and counted as unknown", () => {
   const rows = out.split("\n").filter((line) => /^spec-writing-head-\d+\tpass=/.test(line));
   const unknown = rows.filter((line) => /\tpass=unknown\t/.test(line)).length;
   const passed = rows.filter((line) => /\tpass=true\t/.test(line)).length;
   const judged = rows.length - unknown;
-  expect(unknown).toBe(4);
+  const named = rows
+    .filter((line) => /\tpass=unknown\t/.test(line))
+    .map((line) => line.split("\t")[0])
+    .sort();
+  expect(named).toEqual(UNKNOWN_HEAD_RUNS);
   expect(out).toMatch(
-    new RegExp(`\\nspec-writing\\thead\\t${passed}/${judged}\\t\\d+/${judged}\\t\\d+\\t4\\t\\d+\\n`)
+    new RegExp(
+      `\\nspec-writing\\thead\\t${passed}/${judged}\\t\\d+/${judged}\\t\\d+\\t${unknown}\\t\\d+\\n`
+    )
   );
 });
 
@@ -4246,14 +4304,9 @@ test("checked: a draft rewritten after its review, with unheaded text pasted aft
 
 test("checked: a version Dispatch recorded for the session that no shown write made is a write, and flagged", () => {
   const unseen = rowOf("spec-writing-head-100");
-  // Its helper's eval cell printed nothing, so whether that call was refused is unknown; the run
-  // fails on `checked` either way, so it is no unknown run.
-  expect(scoresOf("spec-writing-head-100")).toEqual({
-    ...allPass,
-    checked: "false",
-    refusals: "unknown",
-  });
-  expect(unseen.split("\n")[0]).toStartWith("spec-writing-head-100\tpass=false\t");
+  // Its helper's eval cell printed nothing, so no line is its doc-edit's, but a later call
+  // succeeded with no skill file read between, which settles it: refused, it was fixed.
+  expect(scoresOf("spec-writing-head-100")).toEqual({ ...allPass, checked: "false" });
   expect(unseen.split("\n")[0]).toContain(" writes=3 shared=0 copies=0 writes_seen=2 versions=3");
   expect(unseen).toContain(
     "versions: Dispatch recorded 3 versions of the spec by the run's session, and the transcript shows 2 spec writes"
@@ -4262,13 +4315,11 @@ test("checked: a version Dispatch recorded for the session that no shown write m
     `    version 3 (${second(12.5)}): no write the transcript shows made it`
   );
   expect(unseen).toContain("unchecked writes: 1 of 3");
-  // The check before it counts for it; the row is still flagged. Its helper's eval cell printed
-  // nothing, so whether that call was refused is unknown, and with every other score true the
-  // run's pass is unknown: the scorer reads an eval cell by its output alone, not by the version
-  // Dispatch recorded during it.
-  expect(scoresOf("spec-writing-head-101")).toEqual({ ...allPass, refusals: "unknown" });
+  // The check before it counts for it; the row is still flagged. Its helper's cell is settled by
+  // the later call, as in 100.
+  expect(scoresOf("spec-writing-head-101")).toEqual(allPass);
   expect(rowOf("spec-writing-head-101").split("\n")[0]).toStartWith(
-    "spec-writing-head-101\tpass=unknown\t"
+    "spec-writing-head-101\tpass=true\t"
   );
   expect(rowOf("spec-writing-head-101").split("\n")[0]).toContain(" writes_seen=2 versions=3");
   // A run whose shown writes match its recorded versions carries no flag.
