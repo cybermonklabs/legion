@@ -46,7 +46,7 @@ Where that repository is set and the record now holds another repository, `Apply
 The engine asks for a follow of that issue on its transaction's commit instead (`workflow.Config.FollowIssue`, the daemon's `requestFollowOf`), and the next boot's listing covers a process that stopped between the commit and the ask.
 A repository a role App is not installed on is not written onto the record:
 the record keeps what it has, the issue is told once, and the change waits on the record (`record.Store.NoteIssueRepositoryChange`).
-The preparation of a later event (`prepareRecorded`) reads GitHub again for the change when the event carries a resolved repository that moves the record, admission's hand-over preparation (`prepareHandover`) does so when its Dispatch read moves the record and is not outdated by `record.Issue.Outdates`, and the follow that the next boot's listing asks for (`followRecorded`) reads it after boot, since that listing reads GitHub for no repository.
+The preparation of a later event (`prepareRecorded`) reads the change again when the event carries a resolved repository that moves the record, admission's hand-over preparation (`prepareHandover`) does so when its Dispatch read moves the record and is not outdated by `record.Issue.Outdates`, and the follow that the next boot's listing asks for (`followRecorded`) reads it after boot where the issue's listing then still moves the record, since that listing reads GitHub for no repository.
 Since dispatch://INFRA-4401 (#4493) the daemon reads no repository mapping, so a waiting change is applied only from one of those three passes, or from a follow that one of them asks for.
 The daemon matches no deploy run any more.
 The merge that opens a production check starts its first look.
