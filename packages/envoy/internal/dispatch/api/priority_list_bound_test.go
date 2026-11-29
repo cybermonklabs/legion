@@ -24,28 +24,34 @@ const (
 	priorityListQuantile = 0.9
 )
 
-// priorityListRequest is one of the two requests R1 holds: the list with no `limit`, as the
-// priorities page and a priority's own page send it, which runs the unpaged statement, and its
+// priorityListRequest is one of the three requests R1 holds: the list with no `limit`, as the
+// priorities page and a priority's own page send it, which runs the unpaged statement; the same
+// list of open work alone (`&open=true`), which runs the unpaged statement too; and the list's
 // first page of 50, which runs the paged one.
 type priorityListRequest struct {
 	name  string
 	query string
 	paged bool
+	// answers is how many issues the request answers: the list's length, or a page's total.
+	answers int
 }
 
 var priorityListRequests = []priorityListRequest{
-	{name: "the list"},
-	{name: "a page of 50", query: fmt.Sprintf("&limit=%d", priorityListPage), paged: true},
+	{name: "the list", answers: listCorpusLargest},
+	{name: "the open list", query: "&open=true", answers: listCorpusLargestOpen},
+	{name: "a page of 50", query: fmt.Sprintf("&limit=%d", priorityListPage), paged: true, answers: listCorpusLargest},
 }
 
 // TestAPriorityListAnswersWithinItsBoundOnEveryPlan holds GET /api/v1/issues?advances=<the
 // largest priority>, as the priorities page and a priority's own page send it with no `limit`,
-// and the same request's first page of 50, to 200 ms at the 90th percentile under each of the two
-// plans a connection runs a statement with (speedCustomPlans): the generic plan every run after
-// the fifth may take, and the plan made for its arguments. Each plan is forced on the connection
-// (newForcedPlan), so the plan measured is the one named whatever Postgres would choose, and the
-// connection runs with JIT off, as production's Cloud SQL does. The corpus is production's counts
-// (seedListCorpus), whose largest priority has 598 open issues.
+// the same request for open work alone (`&open=true`), and the first request's first page of 50,
+// to 200 ms at the 90th percentile under each of the two plans a connection runs a statement with
+// (speedCustomPlans): the generic plan every run after the fifth may take, and the plan made for
+// its arguments. Each plan is forced on the connection (newForcedPlan), so the plan measured is
+// the one named whatever Postgres would choose, and the connection runs with JIT off, as
+// production's Cloud SQL does. The corpus is production's counts (seedListCorpus), whose largest
+// priority holds listCorpusLargest issues, listCorpusLargestOpen of them open, so the open list
+// reads fewer rows than the list, as production's 989 open of 2,210 do.
 //
 // The reads are timed as the server answers them, sign-in and encoding included, on a server
 // whose pool holds one connection, and the connection is held to having run every read under the
@@ -87,11 +93,11 @@ func measurePriorityList(t *testing.T, corpus listCorpus, forced forcedPlan, req
 	answer, statement := listingRequest(t, forced.handler, forced.trace, target)
 	if request.paged {
 		page := decodeBody[model.IssueSummaryPage](t, answer)
-		if len(page.Issues) != priorityListPage || page.Total != listCorpusLargest {
-			t.Fatalf("%s answers %d issues of %d, want %d of %d", target, len(page.Issues), page.Total, priorityListPage, listCorpusLargest)
+		if len(page.Issues) != priorityListPage || page.Total != request.answers {
+			t.Fatalf("%s answers %d issues of %d, want %d of %d", target, len(page.Issues), page.Total, priorityListPage, request.answers)
 		}
-	} else if issues := decodeBody[[]model.IssueSummary](t, answer); len(issues) != listCorpusLargest {
-		t.Fatalf("%s answers %d issues, want %d", target, len(issues), listCorpusLargest)
+	} else if issues := decodeBody[[]model.IssueSummary](t, answer); len(issues) != request.answers {
+		t.Fatalf("%s answers %d issues, want %d", target, len(issues), request.answers)
 	}
 	warmed := forced.warm(t, target, time.Now(), time.Hour)
 

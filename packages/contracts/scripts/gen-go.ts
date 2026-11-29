@@ -43,6 +43,7 @@ import {
   ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS,
   ISSUE_LABEL_MAX,
   ISSUE_TITLE_MAX,
+  JSON_REQUEST_MAX_BYTES,
   KEPT_FORWARD_UNCONFIRMED_CAUSE,
   KNOWN_SESSIONS_MAX,
   LIVE_SOCKET_MAX_AGE_CLOSE,
@@ -92,6 +93,7 @@ import {
   SEARCH_QUERY_MAX,
   STEP_AGENT_TEXT_PATTERN,
   STEP_AGENT_TEXT_RULE_WORDS,
+  STEP_ANSWERS_MAX,
   STEP_INPUT_CODE,
   STEP_KINDS,
   STEP_OTHER_ISSUE_CODE,
@@ -678,6 +680,12 @@ const BrokerRequestReasonMax = ${BROKER_REQUEST_REASON_MAX}
 // refusal cannot drift apart.
 const DispatchHandoffBodyMax = ${DISPATCH_HANDOFF_BODY_MAX}
 
+// JSONRequestMaxBytes is the most bytes of a request's JSON body Dispatch reads on every route
+// whose body has no limit of its own; a body past it is 413 REQUEST_TOO_LARGE. Generated from
+// JSON_REQUEST_MAX_BYTES in packages/contracts so the server's refusal and the dashboard's bound
+// on a write of a priority's text cannot drift apart.
+const JSONRequestMaxBytes = ${JSON_REQUEST_MAX_BYTES}
+
 // MarkdownDocumentMaxBytes is the most bytes of markdown one document may hold, and
 // MarkdownDocumentTooLarge what the 413 CAP_EXCEEDED of an upload past it says. Generated from
 // MARKDOWN_DOCUMENT_MAX_BYTES and MARKDOWN_DOCUMENT_TOO_LARGE in packages/contracts so the
@@ -758,6 +766,11 @@ const StepAgentTextPattern = ${JSON.stringify(STEP_AGENT_TEXT_PATTERN.source)}
 // StepAgentTextRule says StepAgentTextPattern's rule in words, which Dispatch's refusal gives.
 // Generated from STEP_AGENT_TEXT_RULE_WORDS in packages/contracts.
 const StepAgentTextRule = ${JSON.stringify(STEP_AGENT_TEXT_RULE_WORDS)}
+
+// StepAnswersMax is the most models a step record's answers names, each with its count of calls.
+// Generated from STEP_ANSWERS_MAX in packages/contracts: Dispatch's step write refuses more, and the
+// Legion daemon, through github.com/sjawhar/envoy/steprecord, writes no more.
+const StepAnswersMax = ${STEP_ANSWERS_MAX}
 
 // StepTaskPattern is the form of the id of a task a step record names, which is also the id of a
 // plan_task block of an owner's plan: lowercase letters, digits and hyphens, the first a letter or

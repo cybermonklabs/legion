@@ -1868,7 +1868,9 @@ type BasisLearnedAt struct {
 // CheckPassStands is the one line that answers the gate's question for a check: whether a pass
 // of it stands at what it compared its results with, against the check's words now, and from
 // which roles. Roles is empty for every answer but PassStandsYes. A pass whose check's words
-// moved does not stand, and a retracted result counts for nothing.
+// moved does not stand, and a retracted result counts for nothing. A pass recorded by a session
+// that held no role of its recording issue (CheckResult.Role "") names no role: NoRole says
+// that such a pass stands, and no role "" is ever in Roles.
 //
 // A `before_merge` check compared with heads has subjects, the heads a pass must stand at: each
 // open pull request's head, or where the issue has none, the newest merged one's final head. A
@@ -1889,6 +1891,7 @@ type BasisLearnedAt struct {
 type CheckPassStands struct {
 	Answer   string              `json:"answer" enum:"yes,no,unknown"`
 	Roles    []string            `json:"roles,omitempty"`
+	NoRole   bool                `json:"no_role,omitempty"`
 	Reason   string              `json:"reason,omitempty" enum:"pass_and_fail,fail,no_result,not_placed,read_failed,program_not_named,no_deploy,deploy_not_merged,no_result_from_deploy"`
 	Subjects []PassStandsSubject `json:"subjects,omitempty"`
 	Results  []string            `json:"results,omitempty"`
@@ -1902,8 +1905,10 @@ type CheckPassStands struct {
 // PassStandsReasonPassAndFail where a pass and a fail that count at one commit of a `before_merge`
 // check, from any role, make that commit's state unknown, or with PassSubjectReasonReadFailed
 // where the check is one CI proves and GitHub's check runs at that head could not be read. Roles
-// names each role whose pass counts there, for PassStandsYes alone. Results holds the ids of the
-// results that decide the state: for PassStandsYes the newest pass of each role in Roles, for
+// names each role whose pass counts there, for PassStandsYes alone, and NoRole says that a pass of
+// a session that held no role counts there. Results holds the ids of the
+// results that decide the state: for PassStandsYes the newest pass of each role in Roles and,
+// where NoRole is set, the newest pass of a session with no role, for
 // PassStandsNo with PassSubjectReasonFail the newest fail, for PassStandsReasonPassAndFail the
 // newest pass and the newest fail, and for PassSubjectReasonNoResult and
 // PassSubjectReasonReadFailed none. CI is the read of a check CI proves at that head, in the
@@ -1913,6 +1918,7 @@ type PassStandsSubject struct {
 	Answer  string     `json:"answer" enum:"yes,no,unknown"`
 	Reason  string     `json:"reason,omitempty" enum:"fail,no_result,pass_and_fail,read_failed"`
 	Roles   []string   `json:"roles,omitempty"`
+	NoRole  bool       `json:"no_role,omitempty"`
 	Results []string   `json:"results,omitempty"`
 	CI      *CheckCI   `json:"ci,omitempty"`
 }
@@ -2049,7 +2055,13 @@ type SpecCheckRecorder struct {
 // version both moved, since a block respelled by another renderer version takes a new digest
 // and keeps its changed version (refs.BlockIndexing.KeepRespelled). CommitStands,
 // CheckWordsMoved and Retracted are read when the results are read and are absent from the
-// record's own answer.
+// record's own answer. Role is the role that the recording session held on IssueKey when the
+// result was recorded, as the Legion daemon published it (issue_role_holders), and "" for a
+// session or a person that held none, or for a session whose credential did not prove it on a
+// project that records proven sessions; the role a request names is never stored
+// (dispatch://INFRA-3994). A result Dispatch derives from a CI check run holds "ci" (the
+// producer, never a role a session held). A row recorded by an earlier release holds the role its
+// request named.
 type CheckResult struct {
 	ID              string    `json:"id"`
 	IssueKey        string    `json:"issue_key"`
@@ -2668,6 +2680,16 @@ type AskFollower struct {
 // ask.follower_removed: which session joined or left which ask, and who did it.
 type AskFollowerEventPayload struct {
 	AskID     string `json:"ask_id"`
+	SessionID string `json:"session_id"`
+	By        Actor  `json:"by"`
+}
+
+// ThreadFollowerEventPayload is the payload of thread.follower_added and thread.follower_removed:
+// which session joined or left which comment thread, named by its root comment, and who did it.
+// The types are not comment.* ones: every reader of a comment.* event reads a comment's own
+// fields from it (its id and body), and this names a thread and a session.
+type ThreadFollowerEventPayload struct {
+	CommentID string `json:"comment_id"`
 	SessionID string `json:"session_id"`
 	By        Actor  `json:"by"`
 }
@@ -4233,38 +4255,50 @@ type HandoffRecordedEventPayload struct {
 // step's place in the task from 1, and 0 for a retro and a merge, which Kind tells apart. Type is
 // "" for those two kinds, Agent the claim token of the role that ran it ("" for a merge GitHub
 // made), Session the claim's session and Model `<provider>/<model>`, or the model alone where the
-// agent named no provider, each "" where the daemon knew none. Generation is the issue's run, and
-// Attempt, which no write stores, the place of this run among the issue's runs of the same task,
-// step and kind, from 1. Result is passed, failed or stopped, "" while the run still runs;
-// ReturnedTo is the place a failed or stopped run returned its task to, 0 being the retro's and
-// the merge's place, and Report the handoff its ending role named, each null where the run has
-// none. Rating and RatingReason are a retro's alone: the rating, 1 to 5, that the agent that did
-// the retro gave the plan the issue ran, and its reason, each null where the record holds none
-// (PUT /api/v1/issues/{key}/steps/{id}/rating writes them). Experiment and Variant are the
-// experiment a draw put the issue in and the variant it drew there, each null where the record
+// agent named no provider, each "" where the daemon knew none. Model is the model that answered the
+// agent last. SetModel is the model the role set its agent to, "" where the record names none.
+// Answers is each model that answered the agent's calls during the run, with its count of calls.
+// It is null where the record does not know them, and [] for a run whose agent made no call.
+// Generation is the issue's run, and Attempt, which no write stores, the place of this run among
+// the issue's runs of the same task, step and kind, from 1. Result is passed, failed or stopped, ""
+// while the run still runs; ReturnedTo is the place a failed or stopped run returned its task to, 0
+// being the retro's and the merge's place, and Report the handoff its ending role named, each null
+// where the run has none. Rating and RatingReason are a retro's alone: the rating, 1 to 5, that the
+// agent that did the retro gave the plan the issue ran, and its reason, each null where the record
+// holds none (PUT /api/v1/issues/{key}/steps/{id}/rating writes them). Experiment and Variant are
+// the experiment a draw put the issue in and the variant it drew there, each null where the record
 // holds none (PUT /api/v1/issues/{key}/steps/{id}/experiment writes them).
 type StepRecord struct {
-	ID           string     `json:"id"`
-	Issue        string     `json:"issue"`
-	Task         string     `json:"task"`
-	Step         int        `json:"step"`
-	Kind         string     `json:"kind" enum:"step,retro,merge"`
-	Role         string     `json:"role"`
-	Type         string     `json:"type"`
-	Agent        string     `json:"agent"`
-	Session      string     `json:"session"`
-	Model        string     `json:"model"`
-	Generation   int64      `json:"generation"`
-	Attempt      int        `json:"attempt"`
-	StartedAt    *time.Time `json:"started_at"`
-	EndedAt      *time.Time `json:"ended_at"`
-	Result       string     `json:"result" enum:",passed,failed,stopped"`
-	ReturnedTo   *int       `json:"returned_to"`
-	Report       *string    `json:"report"`
-	Rating       *int       `json:"rating"`
-	RatingReason *string    `json:"rating_reason"`
-	Experiment   *string    `json:"experiment"`
-	Variant      *string    `json:"variant"`
+	ID           string       `json:"id"`
+	Issue        string       `json:"issue"`
+	Task         string       `json:"task"`
+	Step         int          `json:"step"`
+	Kind         string       `json:"kind" enum:"step,retro,merge"`
+	Role         string       `json:"role"`
+	Type         string       `json:"type"`
+	Agent        string       `json:"agent"`
+	Session      string       `json:"session"`
+	Model        string       `json:"model"`
+	SetModel     string       `json:"set_model"`
+	Answers      []StepAnswer `json:"answers"`
+	Generation   int64        `json:"generation"`
+	Attempt      int          `json:"attempt"`
+	StartedAt    *time.Time   `json:"started_at"`
+	EndedAt      *time.Time   `json:"ended_at"`
+	Result       string       `json:"result" enum:",passed,failed,stopped"`
+	ReturnedTo   *int         `json:"returned_to"`
+	Report       *string      `json:"report"`
+	Rating       *int         `json:"rating"`
+	RatingReason *string      `json:"rating_reason"`
+	Experiment   *string      `json:"experiment"`
+	Variant      *string      `json:"variant"`
+}
+
+// StepAnswer is one model that answered a step's agent, named as StepRecord.Model names one, with
+// its count of calls during the step, 1 or more.
+type StepAnswer struct {
+	Model string `json:"model"`
+	Calls int64  `json:"calls"`
 }
 
 // StepTask is one task of an issue: what the issue's newest plan says of it, and every run of its
@@ -4349,19 +4383,31 @@ type PlanRating struct {
 // whole seconds between them (each null where no record holds one, and the seconds null too where
 // that end is before that start), its count of step records of kind step that failed, and the
 // experiment a draw put it in and the variant it drew there, as the step records of its newest run
-// name them (each null where they name none).
+// name them (each null where they name none). SetModelSteps counts its step records that name an
+// agent against their set model.
 type FinishedIssue struct {
-	Issue           string       `json:"issue"`
-	Title           string       `json:"title"`
-	ClosedAt        time.Time    `json:"closed_at"`
-	Plan            *PlanRecord  `json:"plan"`
-	Ratings         []PlanRating `json:"ratings"`
-	StartedAt       *time.Time   `json:"started_at"`
-	EndedAt         *time.Time   `json:"ended_at"`
-	DurationSeconds *int64       `json:"duration_seconds"`
-	FailedSteps     int          `json:"failed_steps"`
-	Experiment      *string      `json:"experiment"`
-	Variant         *string      `json:"variant"`
+	Issue           string        `json:"issue"`
+	Title           string        `json:"title"`
+	ClosedAt        time.Time     `json:"closed_at"`
+	Plan            *PlanRecord   `json:"plan"`
+	Ratings         []PlanRating  `json:"ratings"`
+	StartedAt       *time.Time    `json:"started_at"`
+	EndedAt         *time.Time    `json:"ended_at"`
+	DurationSeconds *int64        `json:"duration_seconds"`
+	FailedSteps     int           `json:"failed_steps"`
+	Experiment      *string       `json:"experiment"`
+	Variant         *string       `json:"variant"`
+	SetModelSteps   SetModelSteps `json:"set_model_steps"`
+}
+
+// SetModelSteps counts the step records of one finished issue that name an agent, each record in
+// one count. On counts a record that names its set model, knows its answers and names no other
+// model, [] included. Off counts a record that names its set model, knows its answers and names
+// another model. Unknown counts every other record.
+type SetModelSteps struct {
+	On      int `json:"on"`
+	Off     int `json:"off"`
+	Unknown int `json:"unknown"`
 }
 
 // ProjectPlans is GET /api/v1/projects/{key}/plans: each finished issue of the project, newest

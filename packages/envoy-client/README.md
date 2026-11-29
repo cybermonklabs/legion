@@ -347,25 +347,33 @@ uses the stack runs only with `LEGION_E2E_ENVOY_STACK=1`.
 a real Dispatch server: it builds `./cmd/dispatch` with `go build` from `packages/envoy` into its
 own scratch directory, makes a database of its own on the server `DISPATCH_TEST_DATABASE_URL`
 names and drops it at the end, starts the server, which migrates that database as it boots, and
-answers its URL and the agent bearer token it minted for the run. Two tests run on it:
-`src/__tests__/design-gate-advice.live.test.ts`, which proves the design-gate clause end to end,
-and `src/__tests__/moved-approval-advice.live.test.ts`, which proves the moved-approval line of a
-document write's advice the same way; each is the real CLI entry `bin/dispatch.ts` writing to that
-server, the server's record and the client's sentence together. They share
-`@legion/envoy-client/test/dispatch-cli-live` (Bun only, not built, in `test/`), which holds the
-real CLI's `docEdit`, the person's and the machine's writes, and the issue and document a row
-writes about; each file keeps the constants and the sentences that are its own. A test that uses
-this stack runs only with `LEGION_E2E_DISPATCH_STACK=1`, and it needs `DISPATCH_TEST_DATABASE_URL`
-and `go` on `PATH`; with the variable set it fails rather than skips. So, to run them here:
+answers its URL and the agent bearer token it minted for the run. Among the tests that run on it,
+`src/__tests__/design-gate-advice.live.test.ts` proves the design-gate clause end to end,
+`src/__tests__/moved-approval-advice.live.test.ts` proves the moved-approval line of a document
+write's advice the same way, `src/__tests__/comment-mention.live.test.ts` proves a comment's
+`--mention`, and `src/__tests__/result-role.live.test.ts` proves that a recorded result stores the
+role its session holds on the issue, not the role the call names, and what the CLI prints of it;
+each is the real CLI writing to that server, the server's record and the client's sentence
+together. They share `@legion/envoy-client/test/dispatch-cli-live` (Bun only, not built, in
+`test/`), which holds the real CLI's `docEdit` and `read`, `runAs` (one run of the CLI as the
+session a row names, with its exit status and both streams), `holdRoles` (an issue's role holders,
+published as the Legion daemon publishes them), the person's and the machine's writes, and the
+issue and document a row writes about; each file keeps the constants and the sentences that are
+its own. The CLI each row runs is this checkout's entry `bin/dispatch.ts`, or the built `dispatch`
+whose absolute path `DISPATCH_CLI_ENTRY` names, such as another tree's build for a negative
+control. A test that uses this stack runs only with `LEGION_E2E_DISPATCH_STACK=1`, and it needs
+`DISPATCH_TEST_DATABASE_URL` and `go` on `PATH`; with the variable set it fails rather than skips.
+So, to run them here:
 
 ```sh
 cd packages/envoy-client
 LEGION_E2E_DISPATCH_STACK=1 DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" \
   bun test src/__tests__/design-gate-advice.live.test.ts \
-  src/__tests__/moved-approval-advice.live.test.ts
+  src/__tests__/moved-approval-advice.live.test.ts src/__tests__/comment-mention.live.test.ts \
+  src/__tests__/result-role.live.test.ts
 ```
 
-CI runs both in `ci.yaml`'s `envoy-session-stall` job, which is the one lane of this package with
+CI runs each in `ci.yaml`'s `envoy-session-stall` job, which is the one lane of this package with
 both a PostgreSQL and a Go.
 
 ## The listener's relay socket
@@ -2213,7 +2221,7 @@ would leave the human's Inbox unanswered and the approval refusal would find no 
 
 `dispatch request-approval` prints a refusal for the form of The Spec as Dispatch writes it, after its code (`SPEC_FORM: <error>`), and exits 1.
 A request that Dispatch records ends with one line on the form when a root of The Spec covers the document (the answer's `spec_form`): the count of each kind of text it read, or that it found no text of The Spec.
-Dispatch reads no list of terms yet, so the line names no terms.
+The line names no terms: `dispatch spec-form --terms` prints the list of terms of the root.
 
 `dispatch spec-form --issue <KEY> [--artifact <document>] [--version <N>]` prints the form of The Spec in one version of a document, as an approval request would judge it, and writes nothing (`specFormCommand`, `src/dispatch-commands/spec-form.ts`, over `GET /api/v1/artifacts/{id}/spec-form`).
 The version is the latest settled one by default.
@@ -2226,6 +2234,15 @@ With no `--artifact`, it reads the spec and the Verification document of the iss
 It reads them from the issue's own read, so for a key that names no issue it prints what `dispatch read` prints (`NOT_FOUND: not found`) and exits 1.
 `dispatch spec-form --root <KEY>` walks every issue under KEY with the issue list, one parent at a time, and prints one line for each issue and one for each spec and Verification document, with its version, its scope, the count of each kind of text and its findings.
 It ends with the count of issues and documents it read.
+
+`dispatch spec-form --issue <KEY> [--artifact <document>] --terms` prints the list of terms of the document's root in place of the findings.
+Each term has one line, `<term>: <definition> (<document> version <N> of <KEY>)`, which names the approved document that defines it.
+The lines keep the server's order, sorted by term.
+Before the list comes the line of each approved version under the root that Dispatch cannot read (the answer's `unread`).
+The list can lack the terms of such a version, also when the document read is that document, and the details carry `terms` and `unread` both.
+With no `--artifact`, it reads the list from the spec of the issue, or from its Verification document while the spec has no version.
+It reads them from the issue's own read too, so for a key that names no issue it prints what `dispatch read` prints and exits 1.
+A document that no root holds has no list, and `--terms` goes with no `--root`.
 
 `dispatch review --issue <KEY> [--artifact <document>] --version <N> --verdict <verdict>
 [--reason <text>]` records a person's review of one version of an issue's document: what the

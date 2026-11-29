@@ -1338,6 +1338,12 @@ The project's controller reads the same issue in the `silent` list of its period
 The rule is this: the claim's process is up and between turns, it holds no task, and its agent's last recorded step is older than `worker_silence_minutes`.
 That bound is 30 minutes by default, and the configuration refuses a value under 16 minutes when it loads.
 
+An issue the daemon records as waiting on another issue — one that gave its admission slot back for a Dispatch blocker that is not `done`, or for an open child its first phase waits for — is judged against `WaitSilenceBound`, 24 hours, in place of `worker_silence_minutes`.
+While that record stands, the daemon writes no start row for its worker, since the start would wait for the slot and hold the pod meanwhile.
+Past the 24 hours it writes one `worker-silent` notice that names that bound and says it sent nothing, and the controller's tick names the worker silent from then on.
+At the first pass after the issue takes a slot again the normal bound applies, so a worker quiet past `worker_silence_minutes` then gets its task at once.
+The idle backstop of that issue's released pod waits the same 24 hours from the release that armed it, in place of `backstop_minutes`.
+
 The daemon sends the worker its work again, chosen by the phase entry the issue's phase row names for the role: the work of that entry where the worker's claim was never given it, and the phase's task again where the claim is on that entry already.
 The notice says what the daemon wrote, which is that start row, so the worker is coming back and there is nothing to do.
 A suspension the operator or the controller holds over the agent is the one thing that refuses the start when the outbox runs it, and the notice says so as well.
@@ -2458,9 +2464,14 @@ notice comes once per handoff commit, from whichever read finds it first.
     so it tells nobody again. The earlier `CI settled` message of that head stands for it.
   - The daemon applied it on a tree that lingers after its root left the workflow, where the
     daemon tells nobody.
-  - The daemon applied it and woke the released worker of the issue's open phase with a task that
+  - The daemon applied it and woke the released worker of the issue's open phase, with a task that
     names the settlement: `wake: a released pod is coming back`, kind `checks`, whose `detail`
-    starts with the head's first 12 characters. That task is the worker's `CI settled` message.
+    starts with the head's first 12 characters. For an issue in `accepting` it woke instead the
+    released architect that owns its acceptance, which can be an architect above the issue: that
+    line's `issue` is then the owner's, not the issue's, and its `detail` starts
+    `the head of pull request #<n> of <issue>:`, naming the pull request and the issue it settled,
+    then the head's first 12 characters.
+    That task is the woken role's `CI settled` message.
     Each other released role's message ends `outbox role message finished undelivered: its role's
     pod is released, and the message is not worth a wake`, unless a project pause holds it for the
     role, when it waits for the role's launch.
