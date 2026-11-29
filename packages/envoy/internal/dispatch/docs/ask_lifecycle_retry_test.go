@@ -134,9 +134,13 @@ func TestSettlingAnIssuesDocumentsRetriesASettlementThatStoppedShort(t *testing.
 // the test moves it past each pause, once that pause alone is armed, and never to the budget's
 // end. A call that waits out the rest of its budget in a pause between two attempts fails
 // passRetryPause's wait, which then finds the budget's end armed where it expects the pause alone;
-// a call that waits after its last attempt never returns on a fake the test does not move to the
-// budget, and testwait.Receive fails naming it. Once the call has returned nothing is armed on
-// the clock, so it left no wait behind.
+// a call that waits on the clock after its last attempt returns at the earliest when the test's
+// context ends, at the shared wait's give-up, which is where testwait.Receive gives up on it and
+// fails the test. Once the call has returned nothing is armed on the clock, so it left no wait
+// behind. One faulty call still passes, since catching it needs a verdict on elapsed wall-clock
+// time, which this repository's tests do not hold: one that, after its last attempt, pauses on a
+// clock other than the service's (a wall-clock sleep or timer) and still returns before the
+// give-up.
 func TestSettlingAnIssuesDocumentsGivesUpOnASettlementThatNeverLands(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())

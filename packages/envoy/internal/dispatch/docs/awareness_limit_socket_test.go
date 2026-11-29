@@ -24,6 +24,11 @@ import (
 // show: the filter sits on the connection the upgrade hijacks, which gorilla may read through the
 // hijacked buffered reader instead, so the reader is reset onto the filter
 // (awarenessLimitWriter.Hijack) - without that the frame reaches ygo and the socket stays open.
+//
+// Each case reads the socket until the server closes it or the shared wait gives up
+// (awaitServerClose). One faulty server still passes, since catching it needs a verdict on elapsed
+// wall-clock time, which this repository's tests do not hold: one that closes a refused socket
+// only after a pause on a clock the test does not own, before the give-up.
 func TestADocumentSocketWhoseFirstMessageNamesNoDocumentIsClosedThroughARealUpgrade(t *testing.T) {
 	t.Parallel()
 	// 600 bytes claiming a document name of 100,000: the message names no document, let alone a
