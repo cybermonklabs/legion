@@ -304,6 +304,11 @@ packages/envoy:
       - dispatchblocks
       - internal/dispatch/legion/legiontest
       - internal/dispatch/legionfacts/independent
+      - internal/dispatch/evals/evalbench
+      - internal/dispatch/evals/evalbench/cmd
+      - internal/dispatch/evals/evalbench/measure
+      - internal/dispatch/evals/evalfixture
+      - internal/dispatch/evals/evalfixture/cmd
       - internal/dispatch/evals/independent
       - internal/dispatch/evals/independent/cmd
       - internal/dispatch/specform/ste

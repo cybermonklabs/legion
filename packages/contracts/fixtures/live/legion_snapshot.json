@@ -31,6 +31,8 @@
             "phase": "admitted",
             "phase_since": "2026-10-02T21:00:00Z",
             "slot": null,
+            "tree_slot": null,
+            "slot_since": null,
             "waiting_place": 1,
             "roles": [],
             "blocked_by": [],
@@ -69,6 +71,8 @@
             "phase": "implementing",
             "phase_since": "2026-10-02T21:00:00Z",
             "slot": 0,
+            "tree_slot": null,
+            "slot_since": null,
             "waiting_place": null,
             "roles": [
               "implementer"
@@ -125,6 +129,8 @@
             "phase": "awaiting_children",
             "phase_since": "2026-10-02T20:00:00Z",
             "slot": null,
+            "tree_slot": null,
+            "slot_since": null,
             "waiting_place": null,
             "roles": [],
             "blocked_by": [
@@ -253,7 +259,7 @@
     },
     "counts": {},
     "fields": {
-      "columns": "04f25ecf11168008",
+      "columns": "15dd56b86c33ee04",
       "header": "ea0562893a0b2073",
       "project": "5d73b467ffbc21f7",
       "settings": "3e3a6a1dba64899c"

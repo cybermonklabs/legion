@@ -1,0 +1,20 @@
+kind: Changed
+body: |-
+  The Dispatch API contract carries the eval routes, each in both OpenAPI documents, at
+  `/api/v1` and at the same path under `/api/v2`: `GET /api/v1/evals`, `GET` and
+  `POST /api/v1/projects/{key}/evals`, `GET /api/v1/projects/{key}/evals/{slug}`,
+  `POST /api/v1/projects/{key}/evals/{slug}/readings`, and `PUT` and
+  `DELETE /api/v1/projects/{key}/evals/{slug}/readings/{id}`, beside the items read
+  `GET /api/v1/projects/{key}/evals/{slug}/items` that both documents already carry. Their types
+  come with them: the list's (`EvalListResponse`, `EvalListItem`), the detail's
+  (`EvalDetailResponse`), the readings write's (`EvalReadingsInput`, `EvalReadingsResponse`,
+  `EvalReadingsRefusal`) and the register write's (`EvalRegisterInput`, `EvalRegisterResponse`),
+  and the `/api/v2` document's refusal codes gain `IDEMPOTENCY_KEY_REQUIRED` (400) and
+  `READING_APPEND_ONLY` (405). The link of an eval, a reading and an items row is named
+  `EvalLink` in both documents, where the items row's was `Link`, with the same members. The
+  `evals` live view (`DeliveryLiveView`) names a project, its window and the rest of the list
+  read's query, and its snapshots and deltas carry an `EvalListResponse`, its `items` sent by
+  eval id.
+time: 2026-11-29T16:30:00Z
+custom:
+    Issue: pr6294

@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  `LegionBoardCard` gains `slot_since` and `tree_slot`. `slot_since` is when Dispatch first
+  recorded the slot the card's issue holds of its own, null for an issue holding no slot of its
+  own; `tree_slot` is the slot of the issue's tree root for an issue that holds none of its own,
+  null for a root, for an issue holding its own slot and for a tree whose root holds none. The
+  `legion` live view's snapshots and deltas carry both on each card.
+time: 2026-11-29T16:30:00Z
+custom:
+    Issue: pr6294

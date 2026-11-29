@@ -23,6 +23,8 @@
             "phase": "admitted",
             "phase_since": "2026-10-02T21:00:00Z",
             "slot": 1,
+            "tree_slot": null,
+            "slot_since": null,
             "waiting_place": null,
             "roles": [
               "architect"
@@ -54,6 +56,8 @@
             "phase": "implementing",
             "phase_since": "2026-10-02T21:00:00Z",
             "slot": 0,
+            "tree_slot": null,
+            "slot_since": null,
             "waiting_place": null,
             "roles": [
               "implementer"
@@ -110,6 +114,8 @@
             "phase": "awaiting_children",
             "phase_since": "2026-10-02T20:00:00Z",
             "slot": null,
+            "tree_slot": null,
+            "slot_since": null,
             "waiting_place": null,
             "roles": [],
             "blocked_by": [
@@ -193,7 +199,7 @@
       }
     },
     "fields": {
-      "columns": "8cb7785e458412bd",
+      "columns": "67e23ab31ea6aa81",
       "header": "3465a82e58eabecb"
     }
   }

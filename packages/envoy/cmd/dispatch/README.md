@@ -1970,7 +1970,7 @@ The loops that run passes (`duty.RunWoken`) start two passes no closer together 
   Until a cut's first-paint fold commits, a read of the cut folds the day rows of the evals its mark names, so a read answers the move from its commit on whether or not that fold has run.
 
 - The eval list's stored figures (`eval_range_figures`, `eval_day_figures`, `20261120072042`, `internal/dispatch/evals/figures.go`) are folds of day rows, written beside them, which a read of a range the Evals tab offers looks up by key (`evals.ReadStoredFiguresIn`).
-  No route of this build reads them yet: the one eval route, `GET /api/v1/projects/{key}/evals/{slug}/items`, reads the day rows.
+  The eval list reads and the eval's own read (`GET /api/v1/projects/{key}/evals`, `GET /api/v1/evals` and `GET /api/v1/projects/{key}/evals/{slug}`, Routes below) read them; the eval's items, `GET /api/v1/projects/{key}/evals/{slug}/items`, read the day rows.
   They are kept for every cut a read folds: each project's own rows (`eval_days.repo` `''`, its own and those of the owner keys it reads under the published defaults), which a read that names no repository folds, and each repository's, which a read that names that one repository folds: the rows of that repository the project reads, and, of the repository it publishes as its default, its own Legion rows stored under `:default` (`evals.cutOf`), which no other cut folds.
   A write that folds its moved days inline folds the day's own row and every stored range that contains it, in each cut the rows reach, and writes only figures that changed.
   The refresher's walks fold the days of their batch at its end.
@@ -3158,7 +3158,7 @@ and `eval_readings`, one row per value logged under an eval, keyed by `id`, with
 No write updates a version: a change of a definition or of a series writes the next version.
 The one update of a reading is the `superseded_at` that its correction sets, and a check refuses a reading with neither a value nor the reason it has none (`eval_readings_value_or_reason`).
 The package `internal/dispatch/evals` writes these tables (`Store.Register`, `Store.WriteReadings` and the catalogue seed, `Store.Ensure`) and reads them.
-The seed runs in the transaction that creates a project and in the eval day-row refresher's passes (Background loops, above), so every project holds the catalogue's computed evals; no route of this build registers an eval or writes a reading, and `GET /api/v1/projects/{key}/evals/{slug}/items` reads them.
+The seed runs in the transaction that creates a project and in the eval day-row refresher's passes (Background loops, above), so every project holds the catalogue's computed evals; the register write (`POST /api/v1/projects/{key}/evals`) registers an eval or writes its next version, the readings write (`POST /api/v1/projects/{key}/evals/{slug}/readings`) writes readings, and the eval reads read them (Routes, below).
 The foreign key takes `SHARE ROW EXCLUSIVE` on `projects` for the migration's short transaction, so a project write waits for it and a project read does not.
 Nothing existing is read or rewritten, the previous release neither reads nor writes the new tables, and the census answers `0`.
 
@@ -3173,7 +3173,7 @@ It also creates the function `eval_owner_readers`, the readers of a key that car
 No project key starts with `:` (`projects_key_check`, `^[A-Z][A-Z0-9]{1,9}$`, `0001`), so an owner key never names a project.
 `eval_days` is stored with `fillfactor = 80`, and autovacuum vacuums it after every 1,000 inserts with its index cleanup on.
 The migration's header gives the measurements behind both settings.
-The day builders of `internal/dispatch/evals` (`delivery_days.go`, `legion_days.go`, `Store.WriteUnownedP0Day`) and its readings write store rows in the first four tables, and its window reads read them (`DayWindowIn`, `EvalDaysIn`, `CountedIn`): the eval day-row refresher runs the day builders (Background loops, above), and `GET /api/v1/projects/{key}/evals/{slug}/items` reads the rows and their members.
+The day builders of `internal/dispatch/evals` (`delivery_days.go`, `legion_days.go`, `Store.WriteUnownedP0Day`) and its readings write store rows in the first four tables, and its window reads read them (`DayWindowIn`, `EvalDaysIn`, `CountedIn`): the eval day-row refresher runs the day builders (Background loops, above), the readings write (Routes, below) keeps a logged eval's rows, the eval reads fold the rows, and `GET /api/v1/projects/{key}/evals/{slug}/items` reads the rows and their members.
 The refresher publishes each project's default repository in `eval_days_defaults` in a page's commit (`internal/dispatch/evals/defaults.go`), so a person's write of a default repository moves no read until that commit, and a read of a project folds its own rows and the owner keys the published defaults make it read (`eval_project_owners`).
 The foreign key and the trigger take `SHARE ROW EXCLUSIVE` on `projects` for the migration's short transaction, so a project write waits for it and a project read does not.
 Nothing existing is read or rewritten, the previous release neither reads nor writes the new tables, and the census answers `0`.
@@ -3186,8 +3186,8 @@ On `eval_days`, three statement triggers, after insert, update and delete, recor
 They ignore `updated_at` and `built_by` when they compare an updated row with the row before it, and they record the cause the transaction names in `dispatch.eval_days_cause` as `run_kind`.
 The change of an owner key's row is recorded once for each project whose read folds that row, under the project's key, and the first write of a key records the key in `eval_day_owners`.
 Only `20261117100001` defines `delivery_changes_kind_check`, and it admits the three kinds already, so these migrations change no constraint.
-Only `internal/dispatch/evals` inserts rows into these tables: the seed writes versions and the eval day-row refresher writes day rows, whose triggers record their changes, and no route of this build writes a reading.
-No live view reads the three kinds (`touchedBy`, `internal/dispatch/api/delivery_live_hub_intake.go`).
+Only `internal/dispatch/evals` inserts rows into these tables: the seed and the register write write versions, the readings write writes readings and a logged eval's day rows, and the eval day-row refresher writes day rows, whose triggers record their changes.
+An `evals` live view reads the three kinds: a change marks the views of its project, and an `eval_days` change of no eval, which the refresher logs where the deploy repository its rows are recorded under moved, marks every one (`touchedBy`, `internal/dispatch/api/delivery_live_hub_intake.go`); no other view reads them.
 Each `create trigger` takes `SHARE ROW EXCLUSIVE` on its table for the migration's short transaction, which holds the table's writes and no read.
 The three migrations read and rewrite no stored row, the previous release writes none of these tables, and each census answers `0`.
 
@@ -3207,7 +3207,7 @@ None of the tables holds a foreign key.
 The triggers take `SHARE ROW EXCLUSIVE` on `eval_days` and `eval_day_members` for the migration's short transaction, which holds the two tables' writes and no read.
 Nothing existing is read or rewritten, the previous release neither reads nor writes the new tables, and the census answers `0`.
 
-Migration `20261120072042_eval_figures` creates the eval list's stored figures (`internal/dispatch/evals/figures.go`; Background loops, above, says who writes them, and no route reads them yet):
+Migration `20261120072042_eval_figures` creates the eval list's stored figures (`internal/dispatch/evals/figures.go`; Background loops, above, and Routes, below, say who writes and reads them):
 `eval_range_figures`, keyed by `(project_key, repo, days, end_day, eval_id, deploy_repo)`, the fold of one range's day rows of an eval in one cut and the oldest `updated_at` among those rows;
 `eval_day_figures`, keyed by `(project_key, repo, day, eval_id, deploy_repo)`, one day's figures of an eval's headline series in one cut and the stamp of the rows they fold (`rows_stamp`), with `eval_day_figures_eval_day` on `(project_key, eval_id, day)`, the read of an eval's stored days of every cut over a span of days;
 `eval_figures_built`, keyed by project, the day through which the project's figures are built, which the first whole figures walk of any build sets;
@@ -6120,6 +6120,9 @@ Each item below names a path with its method and identity, then its purpose.
   At each connection of the hub's listener to Postgres, the hub reads every `legion` and `legion_issue` view again, so a notification sent while the listener was down leaves no view stale.
   Dispatch never refuses a `legion_issue` view for a project that names no daemon: its body then says `configured` `false`.
   A well-formed view has one refusal, an `error` frame with the route's code `NOT_FOUND`, for a key that names no issue.
+  An `evals` view, `{kind: "evals", project, window, query}`, names one project, and its snapshot and deltas carry the body of `GET /api/v1/projects/{key}/evals` for the same window and query (`readEvalsView`), so a delta lands on that route's answer.
+  A change of the project's eval readings, versions or day rows moves it after the hub's quiet; a settings rewrite, a rebuild and a publishing of the default repositories move it at once; and it is read again when the refresher's age its body states reaches the next step. No other change moves it, and no eval change moves any other view.
+  A frame that names no project is `INVALID_FRAME`; a key that is no project key, or a query the list route refuses, is refused with the route's code (`PROJECT_NOT_FOUND`, `INVALID_QUERY`); a well-formed key that no project row holds is told so once with `PROJECT_NOT_FOUND`, and the view stays open.
   An events subscription resumes after a decimal event id;
   its `events_start` says `replay_complete: true` when that id is at or below the log's head and the gap fits the replay's bounds (at most 256 events whose frames total at most 1 MiB), so every event after it is replayed before it goes live and a client may skip the refresh it would owe the gap, and `false` with no resume, past either bound, or above the head (a log that was reset).
   An events subscription that falls 64 events behind the relay catches up from the log within the same bounds and goes on;
@@ -6305,6 +6308,100 @@ Each item below names a path with its method and identity, then its purpose.
   While the consumer holds an observation stamped after its pass's moment, which a daemon whose clock leads Dispatch's writes, `facts_cursor_age_seconds` is the time since its last pass that held none, so it grows with the hold until a pass reads that observation.
   `404 LEGION_NOT_CONFIGURED` when the project names no daemon, `400 INVALID_PROJECT` for a key that is not a project key, `404 PROJECT_NOT_FOUND` for a project that does not exist.
 
+- `/api/v1/projects/{key}/evals?from=&to=&compare_from=&compare_to=&kind=&repo=&limit=&offset=` (GET; cookie, trusted header, or bearer)
+
+  GET reads one page of the project's evals, `{items, total, limit, offset}` by slug, `limit` 1 to 200 (default 50).
+  Each item is an eval's current definition (every field of `eval_versions`, read through `evals_current`), its owner, each listed series with its statistics over the window and over the compare range, the change between them, `data_since`, the via-repository count and, for a headline series, a per-day array, and the verdict of its target (null where the target is off).
+  The window is `[from, to)` (RFC3339, a moment of the UTC years 1 to 9999, the last 7 days by default, at most 84 days); `compare_from` and `compare_to` come together or not at all, each range at most 84 days and the two of any length; each range is the UTC days it covers, which the answer's `window` and `compare` state, and which end by 9999-12-31, since no JSON answer writes a later time.
+  Every statistic is folded from the stored day rows of those days (`eval_days`), never from the population again: a computed eval through the one fold its `source` names (`evals.FoldStatistics`, `internal/dispatch/evals/statistics.go`), a logged eval through its series' `agg`.
+  One route row serves it at this path and at `/api/v2/projects/{key}/evals`, with the same answer.
+
+  - A window and a compare range each of a length the Evals tab offers (7, 14, 28 or 84 days, or one day longer, as the live view reads), of the project's own rows (no `repo` named) or of one repository's (one `repo` named), are looked up in the stored figures of that cut, folds of those day rows kept ahead of the read (Background loops, above), which answer the same bytes; any other read, a read that names two or more repositories among them, an eval a move of a default repository moved rows of in the cut until the refresher has folded it again, and an eval whose project's figures are not built yet or were folded under another definition, folds the day rows.
+    Both fold each eval's rows in one order, whatever order the database answers them in: by day, and within a day by the key each row is stored under (the project's own, or an owner key it reads), then by its repository and then by its series, so a sum of floats, whose bits depend on the order of its parts, answers the same bytes.
+
+  - Each row records which writer made it (`eval_days.writer`), and an eval folds its own writer's rows alone: a computed eval the rows the computation wrote (the refresher and the day builders), a logged eval those the readings write kept, so an eval whose source changes, which only the seed does when it makes computed a slug a reading registered first, never folds a row the other writer made.
+
+  - A series with no day row reads every statistic `null`, never 0, and a range that starts before a series' first day (`data_since`) reads `null` too, its per-day array still answering the days that exist.
+
+  - A figure the fold of a range takes past what a float holds (two days each summing 1e308) reads `null` too, as does a change between two such figures: each day row is finite, since the readings write refuses one that would not be, but their sum need not be.
+
+  - `kind` keeps one kind (`delivery`, `ci`, `legion` or `experiment`:
+    the Legion numbers, which `legion/metrics` computes, are the evals of kind `legion`, of one project here and across projects through `GET /api/v1/evals?kind=legion`), and `repo`, repeated, folds those repositories' rows in place of the project's own;
+    `freshness` is the oldest `updated_at` of the rows folded and the day-row refresher's age.
+    Every statement of the read sends the `repo` list among its parameters, so a read names at most 100 repositories, a repeated one counted once, each of at most 512 bytes (the bound of a reading's `attributes.repo`):
+    about 50 KiB of the 256 KiB a statement's parameters take at most.
+    A longer list or name is `400 INVALID_QUERY` naming the bound, on the eval's own read and its items as on the list.
+
+  - A `last` series answers the value measured last, and of two rows' values measured at one moment (the rows of two repositories on one day) the one written later, by the write that began later and then the later reading of one write (`eval_days.last_recorded_at`, `last_reading`), the order the project's own row breaks a tie of its readings by, so a read of repositories breaks the tie as the project's read does.
+
+  - The read of the day rows names each eval and, for each series whose samples or last write it reads, the pair (eval, series): a page of 200 evals of 234 series of 512-byte names would name about 49 MB of pairs, so it goes in one statement where its parameters take at most 256 KiB and otherwise in one for each run of evals that does (`evals.DayWindowIn`), the rows of each eval coming from its own run's statement; the list read runs every one of them in its one repeatable-read snapshot (below), so all of them read the moment its other reads read.
+
+  - `400 INVALID_QUERY` names a malformed key, and a key the route does not take (any but those above and the global `session` parameter, so a caller still sending the old `scope=` is told rather than answered every issue), and `404 PROJECT_NOT_FOUND` an unknown project.
+    The route writes nothing, so the project check of a write (`403 PROJECT_SCOPE`, above) is not made on it, and no credential is refused it `403 PROJECT_SCOPE`.
+
+  - One answer is one database moment: the project, the page, the deploy repository its rows are recorded under and every read its values are stated from run in one read-only repeatable-read transaction, so a refresher pass that commits while it reads is in the whole answer or in none of it; the eval's detail and its items (below) read the same way.
+
+- `/api/v1/projects/{key}/evals` (POST; cookie, trusted header, or bearer)
+
+  POST registers an eval or writes the next version of its definition, `{slug, ...}` with each field it sets, every other copied forward from the newest version (`target: null` turns the target off), and `doc_text` replacing the eval's method in its section of the project's `evals-md`; it answers `201` with the version written, or `200` where the body changed nothing.
+  A version that lists or unlists a logged eval's series lists or unlists the series' stored day rows in the same transaction, so a window that spans the change folds every day of it.
+  A write that writes the eval's section, one carrying `doc_text` or the first write of an eval, writes it in the same transaction, so the section exists once the version commits; it first takes the owner lock of the project's `evals-md` (`evals.lockDocument`: `store.LockOwner` of the document, the advisory lock every writer of the document queues on, which assigns no transaction id while no earlier build is in the fleet, so a queued write holds back no live event reader, `events.Horizon`), or, where the project has none, the lock every creation of a project document takes (`docs.LockProjectArtifacts`), and then reads and renders the section in its read phase, before it stores anything, queueing the document's writes on the transaction's ledger, which sends them after the eval's own rows in one batch.
+  A `doc_text` write of an eval that already has a section reads that section under the same lock, which tells whether the method it sends is the one the section holds (`evals.Store.holdsMethod`).
+  One route row serves it at this path and at `/api/v2/projects/{key}/evals`, with the same answer.
+
+  - `source` is `logged`: only the seeded catalogue makes an eval computed, so another source is `400 EVAL_FIELD_INVALID` naming `source`, and no write leaves a logged eval computed with no builder of its rows.
+
+  - A series' `min_n` is the fewest timed results a job needs before pr-ci ranks it among its slowest jobs (`sort=median` of the eval's items, below), the one read that reads a `min_n`, so it is taken on pr-ci's job series (`job:*`) alone and is `400 EVAL_FIELD_INVALID` naming `series[i].min_n` on any other series, a logged eval's included, rather than stored and ignored.
+
+  - A write names each series once, with every field it sets of it: a series named twice is `400 EVAL_SERIES_INVALID` naming the second entry's `series[i].series`, since each entry that changes a series would store a version, log a change and relist its day rows in the one transaction that holds the eval's lock.
+
+  - `doc_block` names a block of the project's `evals-md`, read under the lock the write takes on that document: one the document does not hold, or any `doc_block` where the project has no such document, is `400 EVAL_FIELD_INVALID` naming `doc_block`, since the eval would have no method and the seed would replace the field at the next boot.
+
+  - On a computed eval the write sets only how the number is judged and who answers for it: `target`, `target_inclusive` and `target_judges`, the `min_n` of pr-ci's job series, `owner_role`, `person`, `issue_key`, `links`, `state`, `replaced_by` and the method (`doc_text`, or `doc_block`), each of which the seed carries forward rather than reverts.
+
+  - A write that names one of those fields records on the version it writes that a person set that field (`eval_versions.set_by_person`, a series' `min_n` in `eval_series.set_by_person`), whether or not it moves the field's value, and every version after it carries the record forward:
+
+  - so `target: null` on an eval whose target is already off writes a version (`201`) rather than nothing, and the seed, which fills the catalogue's target, `min_n` and method on an eval it takes over, fills none of them where that record names them, since a write accepted and then undone by the next boot would be no write at all.
+
+  - The eval's code defines the rest, so a write naming its `name`, `question`, `number_rule`, `decision`, `failure_modes`, `unit`, `direction`, `kind` or `source`, any field of a series but `min_n`, or a series the eval does not hold, is `400 EVAL_FIELD_COMPUTED` naming that field and stores nothing; a logged eval takes every other field.
+
+  - A link `{rel, href, label}` takes the server's `recorded_at`; an `href` that is not an absolute URL is `400 LINK_HREF_NOT_ABSOLUTE`, and one whose scheme is not `http` or `https` (`javascript:`, `data:`, `mailto:`, `urn:` among them) `400 LINK_HREF_NOT_HTTP`, since a page draws the link for a person to click; the server never fetches it.
+
+  - A slug or a series' name holds at most 512 bytes (`400 EVAL_KEY_TOO_LONG`), which keeps every index entry of the registry well inside what Postgres holds (`evals.maxKeyBytes`); each refusal of the write names its field in `field`.
+
+  - A refusal's body is `{code, error, field}`, its `error` at most 1,024 bytes and its `field` 128 as JSON encodes them, a value of the body it names (a slug, a key) cut to fit with a trailing `…`, so the answer the write's `Idempotency-Key` keeps stays small whatever the body (`evals.boundText`).
+
+  - The body is a JSON object of the keys above, each spelled exactly as the route names it at every depth (`series[i]`, `links[i]`, `failure_modes[i]`, `actor`) and each named once in its object: a key spelled otherwise (`Target`) or named twice (`{"slug": "a", "slug": "b"}`) is `400 INVALID_JSON` naming the key, cut to 128 bytes, and where it stands (`the body`, `series[0]`, `series[1].links[0]`), since Go's JSON decoding matches the first to a field without regard to case and takes the last value of the second; one key in two objects (`unit` at the top and in a series) is taken.
+
+  - A target lies in its range (`evals.CheckTarget`).
+    A target that names no judge, or a target of an eval other than the six delivery evals, lies in the range its eval's unit holds, read from the unit and never from the slug: from 0 to 1 in `ratio`, and 0 or more in `count`, `issues`, `deploys`, `deploys/day`, `rounds`, `minutes`, `hours`, `seconds`, `milliseconds`, their short spellings `min`, `h`, `s` and `ms`, and `bytes`, since no reading in them is below 0; any other unit, or none, takes any finite number.
+    A target of a delivery eval (`deploy-frequency`, `change-fail-rate`, `merge-to-production`, `pr-open-to-merge`, `deploy-run-success`, `unowned-p0`) whose `target_judges` name statistics lies in the range of each judge instead, whatever the eval's unit (`evals.deliveryJudgeRanges`): from 0 to 1 for a rate (`runs.rate`, `per_deploy.rate`, `per_pr.rate`, `upper_bound.rate`), and 0 or more for every other judge, a count, a sum, a per-day count or a quantile in minutes, so `deploy-run-success`, in `ratio`, takes 300 judged by `runs.concluded` and refuses 300 judged by `runs.rate`, or by both.
+    A target outside its range judges every reading alike (-3 deploys a day is met by every day, a share of 7 by none), so the write is `400 EVAL_FIELD_INVALID` naming `target`, its `error` naming the judge or the unit, judged on the version the write leaves: a target the body names, and an older target a change of the unit or of the judges carries forward (`unit: ratio` on an eval whose target is 90, or `target_judges: ["runs.rate"]`, or `[]`, on `deploy-run-success` holding 300 judged by `runs.concluded`).
+    A write that names none of the target, the unit and the judges and stores no version of the definition, such as a series' `min_n` alone, is not judged by the target the eval holds.
+
+  - The write takes no query key but the global `session` parameter, once: any other, and `session` named twice, is `400 INVALID_QUERY` naming it, before the write reads its body.
+
+  - A logged eval holds at most 234 series, listed or not (`evals.MaxEvalSeries`): the most whose stored range row, with every key and name at 512 bytes, is written in one statement whose parameters take at most 256 KiB (`evals.statementBytes`; the Bind message that carries them is a little larger), since a row past that bound is sent whole in a statement of its own.
+
+  - A write that names more series than that, or that adds a series to a logged eval that would then hold more, is `400 EVAL_SERIES_LIMIT` naming the first series past the bound in `field`; the series are counted under the eval's lock, so two writes cannot pass the bound together, and a write that adds no series is not refused for the series the eval holds.
+
+  - A version of the definition, or of one series, takes at most 32 KiB as JSON (`evals.MaxVersionBytes`), judged once the fields the body leaves out are copied forward, under the eval's lock and before the write stores anything: a write that would store a larger one is `400 EVAL_VERSION_TOO_LARGE` naming the version's largest field in `field` as the body spells it (`question`, `series[3].links`, or `actor` for the writer a bearer caller names), so no run of writes each within the bound leaves a version past it.
+
+  - The answer's one item is `{definition, series, series_total, wrote}`: `series` lists the eval's series by name, as many as keep the answer within 258,048 bytes (`evals.MaxAnswerBytes`: 256 KiB less 4,096 for the other parameters of the statement that keeps it), the most the write's `Idempotency-Key` keeps in one statement, so a repeat under the key is answered the same answer; `series_total` counts every series the eval holds.
+    A definition and six series at 32 KiB each fit within that bound, so `series` lists at least one series of an eval that holds any.
+
+  - `404 PROJECT_NOT_FOUND` names an unknown project.
+    A project-scoped credential writes an eval of any project that is not private and of a private project it names (`access.CredentialCovers`, the project check of a `scopeProject` write);
+    a private project it does not name, and a key no project holds, are `403 PROJECT_SCOPE` with one message.
+
+- `/api/v1/projects/{key}/evals/{slug}` (GET; cookie, trusted header, or bearer)
+
+  One eval's versions, newest first, in the list read's envelope and item shape: the newest carries the window's values (the same window, compare range and `repo` keys), every older version its definition alone.
+  `doc_text` is the method the eval's section of the project's `evals-md` holds, read by the version's `doc_block`.
+  `400 INVALID_QUERY` names a malformed key or one the route does not take, as the list read does; `404 EVAL_NOT_FOUND` for a slug no eval of the project holds.
+  The project, the eval, its versions and its values are read in one snapshot, as the list read's are; `doc_text`, the document's text, is read beside them from the document, which an open room holds.
+  One route row serves it at this path and at `/api/v2/projects/{key}/evals/{slug}`, with the same answer.
+
 - `/api/v1/projects/{key}/evals/{slug}/items?from=&to=&compare_from=&compare_to=&series=&row_kind=&row=&repo=&sort=&limit=&offset=` (GET; cookie, trusted header, or bearer)
 
   The rows behind an eval's numbers, `{items, total, limit, offset}`, every row `{row_key, row_kind, cols, measured_at, source, href, links, range}` whatever its kind, `range: compare` for a row of the compare range.
@@ -6315,6 +6412,56 @@ Each item below names a path with its method and identity, then its purpose.
   `400 INVALID_QUERY` names a malformed key, one the route does not take, or a `limit` outside 1 to 200; `404 PROJECT_NOT_FOUND` names a project that does not exist, and `404 EVAL_NOT_FOUND` a slug no eval of the project holds.
   Every read of one answer, the project, the eval, the settings the rows stand built under, its day rows, the items they counted and the pull requests, runs, issues and readings behind them, runs in one read-only repeatable-read transaction, so a refresher pass that commits while the answer reads is in the whole answer or in none of it.
   One route row serves it at this path and at `/api/v2/projects/{key}/evals/{slug}/items`, with the same answer.
+
+- `/api/v1/projects/{key}/evals/{slug}/readings` (POST; cookie, trusted header, or bearer)
+
+  Log one batch of readings of one eval, `{readings, actor?}`, stored in one transaction or not at all; an `Idempotency-Key` is required (`400 IDEMPOTENCY_KEY_REQUIRED`), and a repeat under it is answered the first write's answer.
+  A slug no eval holds registers its eval with the caller as owner, no target and state `active`; a reading under a computed eval's slug is stored and answered by its items, and never folded into its value.
+  The write that registers its eval writes the eval's section of `evals-md` as a register write does (above): under the document's owner lock, which every writer of the document takes, with the section read and rendered before the write stores anything, and committed in the same transaction as the eval's version.
+  The server sets `recorded_by` and `recorded_at`, and a row carrying either is refused; a row whose value would take a sum of its day row (its values, or each weighted by its `n`) past what a float holds is refused `READING_DAY_OVERFLOW`, since no read could answer it.
+  A refused batch stores nothing and answers `400 {code, error, rows, rows_omitted?}`: `code` is the first refused row's, `rows` the first 206 errors of the refused rows (`evals.MaxRefusedRows`) by row index, a row's errors each beside its others, each `{index, code, field?, error}` with its own code, and `rows_omitted` how many errors `rows` leaves out, absent where it names every one, so `rows` and `rows_omitted` together count every refusal.
+  One route row serves it at this path and at `/api/v2/projects/{key}/evals/{slug}/readings`, with the same answer.
+
+  - Each `error` holds at most 1,024 bytes and each `field` 128 as JSON encodes them, cut to fit with a trailing `…`, so the answer, which the write's `Idempotency-Key` keeps in one statement, stays under 256 KiB whatever the body: 206 is the most row errors at those bounds that fit there, (262,144 − 4,096 for the statement's other parameters − 1,125 for the body's other members) / 1,247 for one row error.
+
+  - The `201` is `{items, total, limit, offset, definition, registered}`: `total` counts every reading the write stored, and `items` lists the first of them in the batch's order, `limit` how many, as many as keep the answer within 258,048 bytes (`evals.MaxAnswerBytes`), the most the write's `Idempotency-Key` keeps in one statement, so a repeat under the key is answered the same answer rather than `ANSWER_NOT_KEPT`.
+    The ids of the readings it leaves out are read from the eval's items (`GET .../evals/{slug}/items`, each reading's `cols.id`).
+    A definition takes at most 32 KiB (above), which leaves most of the answer to the readings; one reading can take more than the whole bound as JSON (a note of some hundred kilobytes), so `items` can list none while `total` counts them.
+
+  - A row's `measured_at` lies from 2025-01-01T00:00:00Z (`evals.MeasuredAtFloor`) to 24 hours after the server's time, else the row is refused `MEASURED_AT_OUT_OF_RANGE`: the refresher writes a logged eval's zero rows from its first day on, and one reading at 0001-01-01 made it write 739,934 rows.
+
+  - A row's `series`, `row_kind`, `row_key` and `attributes.repo`, and the slug, hold at most 512 bytes each (`EVAL_KEY_TOO_LONG`), and a link's `href` is an absolute `http` or `https` URL (`LINK_HREF_NOT_ABSOLUTE`, `LINK_HREF_NOT_HTTP`).
+
+  - So that each stored row of a logged eval is written in one statement whose parameters take at most 256 KiB, a logged eval holds at most 234 series (`evals.MaxEvalSeries`) and a day row of it at most 21,626 values (`evals.MaxDaySamples`), each derived from that bound and the 512-byte keys: a batch whose new series would make the eval hold more than 234 is refused `EVAL_SERIES_LIMIT` at its one row whose series first passes the bound (`field` `series`, the message naming how many the eval would hold), so the refusal of thousands of new series stays a short answer; and a row whose value would make its day row hold more than 21,626 values, where it held fewer, is refused `READING_DAY_SAMPLES_LIMIT` (`field` `measured_at`); a correction, which adds no value to its day, is taken on a full day.
+
+  - The write keeps its day rows in statements whose parameters stay within that bound: the insert, the lock and the update of the rows it touches are each cut into runs of the rows in their keys' byte order.
+
+  - So does the rest of the write: its readings are inserted in runs whose parameters stay within that bound, in the batch's order, each reading counted as the bytes the insert sends of it (a null `value`, `n`, `ci_low`, `ci_high` or `ci_level` as its length alone), so a batch whose readings fit one statement is inserted in one, and a reading whose fields alone would take more than the parameters of one statement of the write hold (a note or attributes of some hundred kilobytes) is refused `READING_TOO_LARGE`, naming its largest field; the ids of the readings it corrects are locked, superseded and read in runs of that bound, the locks in id order across them; and the standing readings of the days it folds again are read in runs of its day rows' keys.
+
+  - However many statements insert a batch's readings, the write logs one `eval_readings` change of its eval, spanning their `measured_at` (migration 20261117100012), as it logs one `eval_days` change.
+
+  - A version the write registers takes at most 32 KiB as JSON, as a register write's does: a row whose new series, which takes the row's `unit`, would take more is refused `EVAL_VERSION_TOO_LARGE` (`field` `unit`), and a first reading of a slug whose writer, the `actor` a bearer caller names, would make the eval's first version take more is refused `EVAL_VERSION_TOO_LARGE` naming `actor`.
+
+  - A correction is a new reading naming the one it replaces in `replaces`; a `PUT` or `DELETE` of a stored reading is refused (below).
+
+  - The write takes no query key but the global `session` parameter, once: any other, and `session` named twice, is `400 INVALID_QUERY` naming it.
+
+  - The body is `{readings, actor?}`, `actor`'s keys spelled as the register write's are, and every object of it names each of its keys once, the readings themselves and their `attributes` and `links` among them: another key, a key spelled otherwise, or one named twice in any of them is `400 INVALID_JSON` naming the key and where it stands (`the body`, `actor`, `readings[0]`, `readings[0].attributes`), before any row is read, since the registry's read of a row and Postgres's `jsonb` would each keep the last value; a reading's own keys are otherwise the registry's to read (`READING_INVALID` and the codes above).
+
+  - The day rows of a logged eval are kept in the write's own transaction, recording the server's build (`main.buildCommit`, or the process's own build name where the image build stamped none) as the build that wrote them: a day the batch replaces a reading of is folded again from the readings that stand, and any other day the batch reaches has the batch's readings added to it.
+
+- `/api/v1/projects/{key}/evals/{slug}/readings/{id}` (PUT, DELETE; cookie, trusted header, or bearer)
+
+  Refused, whatever the id names: `405 READING_APPEND_ONLY`, since a reading is append-only and a correction is a new reading naming the one it replaces in `replaces` (above).
+  The routes write nothing and read no row.
+  One route row of each method serves it at this path and at `/api/v2/projects/{key}/evals/{slug}/readings/{id}`, with the same answer.
+
+- `/api/v1/evals?project=&from=&to=&compare_from=&compare_to=&kind=&repo=&limit=&offset=` (GET; cookie, trusted header, or bearer)
+
+  The project read across projects, in its envelope and item shape: `project`, repeated, names the projects read in the order named, and with none named every project the store holds is read, by key; no project is picked for the caller.
+  The page runs across the projects.
+  `400 INVALID_QUERY` names a malformed key or one the route does not take, as the project read does; `404 PROJECT_NOT_FOUND` names a project no row holds.
+  One route row serves it at this path and at `/api/v2/evals`, with the same answer.
 
 - `/api/v1/issues/{key}/legion` (GET; cookie, trusted header, or bearer)
 

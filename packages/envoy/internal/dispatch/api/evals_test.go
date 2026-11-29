@@ -215,6 +215,149 @@ func holdsPRSize(t *testing.T, body []byte) bool {
 	})
 }
 
+// TestEveryEvalRouteAnswersTheSameAtV1AndV2: each of the eight eval routes, one row of the
+// INFRA-979 tree that one declaration serves at /api/v1 and at /api/v2
+// (TestEveryEvalRouteIsOneRowOfTheINFRA979TreeAtBothVersions), answers one good request and one it
+// refuses the same at both, the request sent at /api/v1 and then at /api/v2 with nothing written
+// between: the same status and the same body. Two members are set aside: a read's refresher age
+// (freshness.refresher_age_seconds), which the clock moves between two reads, and the id and
+// recorded_at of the reading a readings write stores, which each write mints anew. The register
+// write's good request names what the eval already holds, so each version answers it 200 with the
+// version that stands. A reading's PUT and DELETE refuse every request: their good request names a
+// stored reading (405 READING_APPEND_ONLY), and the other names no caller (401).
+func TestEveryEvalRouteAnswersTheSameAtV1AndV2(t *testing.T) {
+	t.Parallel()
+	handler, _ := newTestHandlerWithStore(t)
+	createTestProject(t, handler, "EVL")
+	now := time.Now().UTC()
+	readings := "/projects/EVL/evals/pr-size/readings"
+	registration := map[string]any{"slug": "pr-size", "name": "PR size", "unit": "lines"}
+	logged := evalRequest(t, handler, http.MethodPost, "/api/v1"+readings,
+		map[string]any{"readings": []any{reading("lines", 120, now.Add(-time.Hour))}}, "same-first-reading")
+	if logged.Code != http.StatusCreated {
+		t.Fatalf("log the first reading: status %d, body %s", logged.Code, logged.Body.String())
+	}
+	registered := evalRequest(t, handler, http.MethodPost, "/api/v1/projects/EVL/evals", registration, "same-registration")
+	if registered.Code != http.StatusCreated {
+		t.Fatalf("register: status %d, body %s", registered.Code, registered.Body.String())
+	}
+	first := decodeBody[evalReadingsResponse](t, logged)
+	if len(first.Items) != 1 {
+		t.Fatalf("the first reading's write lists %d readings, want it", len(first.Items))
+	}
+	stored := readings + "/" + first.Items[0].ID
+	query := url.Values{
+		"from": {now.Add(-24 * time.Hour).Format(time.RFC3339)}, "to": {now.Add(time.Hour).Format(time.RFC3339)},
+		"compare_from": {now.Add(-72 * time.Hour).Format(time.RFC3339)}, "compare_to": {now.Add(-48 * time.Hour).Format(time.RFC3339)},
+	}.Encode()
+	batch := map[string]any{"readings": []any{reading("lines", 80, now.Add(-2*time.Hour))}}
+	age := []string{"freshness.refresher_age_seconds"}
+	cases := []struct {
+		name string
+		// method and path are the request's, path below the version prefix.
+		method, path string
+		body         any
+		// login is the caller, none where it is empty; keyed sends an Idempotency-Key, one of its
+		// own at each version.
+		login  string
+		keyed  bool
+		status int
+		// aside are the members set aside before the two bodies are compared (setAside).
+		aside []string
+		// holds is a good answer that holds pr-size or its first reading (holdsPRSize).
+		holds bool
+	}{
+		{name: "the cross-project list", method: http.MethodGet, path: "/evals?project=EVL&" + query, login: "alice", status: http.StatusOK, aside: age, holds: true},
+		{name: "the cross-project list of a project no row holds", method: http.MethodGet, path: "/evals?project=NONE", login: "alice", status: http.StatusNotFound},
+		{name: "the project's list", method: http.MethodGet, path: "/projects/EVL/evals?" + query, login: "alice", status: http.StatusOK, aside: age, holds: true},
+		{name: "the project's list over a window that is no time", method: http.MethodGet, path: "/projects/EVL/evals?from=yesterday", login: "alice", status: http.StatusBadRequest},
+		{name: "a register write that changes nothing", method: http.MethodPost, path: "/projects/EVL/evals", body: registration, login: "alice", keyed: true, status: http.StatusOK, holds: true},
+		{name: "a register write naming its slug twice", method: http.MethodPost, path: "/projects/EVL/evals", body: json.RawMessage(`{"slug": "pr-size", "name": "PR size", "slug": "pr-ci"}`), login: "alice", keyed: true, status: http.StatusBadRequest},
+		{name: "the eval's versions", method: http.MethodGet, path: "/projects/EVL/evals/pr-size?" + query, login: "alice", status: http.StatusOK, aside: age, holds: true},
+		{name: "the versions of a slug no eval holds", method: http.MethodGet, path: "/projects/EVL/evals/no-such-eval", login: "alice", status: http.StatusNotFound},
+		{name: "the eval's items", method: http.MethodGet, path: "/projects/EVL/evals/pr-size/items?" + query, login: "alice", status: http.StatusOK, holds: true},
+		{name: "the items in a sort no table has", method: http.MethodGet, path: "/projects/EVL/evals/pr-size/items?sort=fastest", login: "alice", status: http.StatusBadRequest},
+		{name: "a readings write", method: http.MethodPost, path: readings, body: batch, login: "alice", keyed: true, status: http.StatusCreated, aside: []string{"items[].id", "items[].recorded_at"}},
+		{name: "a readings write with no Idempotency-Key", method: http.MethodPost, path: readings, body: batch, login: "alice", status: http.StatusBadRequest},
+		{name: "a PUT of a stored reading", method: http.MethodPut, path: stored, body: reading("lines", 90, now.Add(-time.Hour)), login: "alice", status: http.StatusMethodNotAllowed},
+		{name: "a PUT of a stored reading with no caller", method: http.MethodPut, path: stored, body: reading("lines", 90, now.Add(-time.Hour)), status: http.StatusUnauthorized},
+		{name: "a DELETE of a stored reading", method: http.MethodDelete, path: stored, login: "alice", status: http.StatusMethodNotAllowed},
+		{name: "a DELETE of a stored reading with no caller", method: http.MethodDelete, path: stored, status: http.StatusUnauthorized},
+	}
+	for index, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var answers [2][]byte
+			for at, prefix := range []string{versionPrefix(apiV1), versionPrefix(apiV2)} {
+				key := ""
+				if c.keyed {
+					key = fmt.Sprintf("same-%d-%d", index, at)
+				}
+				response := keyedRequest(t, handler, c.method, prefix+c.path, c.body, c.login, key)
+				if response.Code != c.status {
+					t.Fatalf("%s %s: status %d, body %s, want %d", c.method, prefix+c.path, response.Code, response.Body.String(), c.status)
+				}
+				if c.holds && !holdsPRSize(t, response.Body.Bytes()) {
+					t.Errorf("%s %s holds no item of pr-size: %.300s", c.method, prefix+c.path, response.Body.String())
+				}
+				answers[at] = setAside(t, response.Body.Bytes(), c.aside)
+			}
+			if v1, v2 := answers[0], answers[1]; string(v1) != string(v2) {
+				at := firstByteDifference(v1, v2)
+				t.Errorf("%s %s answered %d at both versions, but differently from byte %d:\n/api/v1 %.300s\n/api/v2 %.300s",
+					c.method, c.path, c.status, at, v1[at:], v2[at:])
+			}
+			t.Logf("%s %s: %d, %d bytes at both versions (%v set aside)", c.method, c.path, c.status, len(answers[0]), c.aside)
+		})
+	}
+}
+
+// setAside is body with the members paths name taken out, each path the names of its members
+// joined by dots, a name ending in [] standing for every element of that array ("items[].id"),
+// failing where the body holds none of a path's members; with no path it is body as sent.
+func setAside(t *testing.T, body []byte, paths []string) []byte {
+	t.Helper()
+	if len(paths) == 0 {
+		return body
+	}
+	var answer any
+	if err := json.Unmarshal(body, &answer); err != nil {
+		t.Fatalf("decode %.120s: %v", body, err)
+	}
+	for _, path := range paths {
+		if dropMembers(answer, strings.Split(path, ".")) == 0 {
+			t.Fatalf("the answer holds no %s to set aside: %.300s", path, body)
+		}
+	}
+	return []byte(mustJSON(t, answer))
+}
+
+// dropMembers takes the member path names out of value wherever value holds it, and answers how
+// many it took out.
+func dropMembers(value any, path []string) int {
+	object, ok := value.(map[string]any)
+	if !ok || len(path) == 0 {
+		return 0
+	}
+	name, each := strings.CutSuffix(path[0], "[]")
+	member, held := object[name]
+	switch {
+	case !held:
+		return 0
+	case len(path) == 1 && !each:
+		delete(object, name)
+		return 1
+	case each:
+		elements, _ := member.([]any)
+		dropped := 0
+		for _, element := range elements {
+			dropped += dropMembers(element, path[1:])
+		}
+		return dropped
+	default:
+		return dropMembers(member, path[1:])
+	}
+}
+
 // TestTheEvalRoutesRefuseWithStableCodes: each bad request is refused with its stable
 // code, a readings write refused for a row lists that row by its index, row 0 among them, and every
 // other refusal lists no row, and no refused write stores a reading or a version. A register write
