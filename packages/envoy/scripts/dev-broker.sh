@@ -116,10 +116,8 @@
 # (BROKER_EXCHANGE_ACCOUNTS). The token its pod exchanges for holds the scope read alone, the
 # project scope none, the service READ_SERVICE and the session READ_SESSION, and names no person
 # and no project. Dispatch serves such a token on every GET route it classes as a read and
-# answers it 403 READ_ONLY_TOKEN on every other route, which
-# packages/dispatch/e2e/read-token-live.ts drives against this stack and a
-# `bun run dispatch:local` Dispatch. A read entry fixes its session, so its pod needs no
-# registration below, and the broker refuses one with 409 SESSION_FIXED.
+# answers it 403 READ_ONLY_TOKEN on every other route. A read entry fixes its session, so its pod
+# needs no registration below, and the broker refuses one with 409 SESSION_FIXED.
 #
 # Two job entries are listed beside them, each a job that writes for no person. JOB_ACCOUNT is a job
 # pod (BROKER_EXCHANGE_JOB_ACCOUNTS): its pod token, job-token, exchanges under JOB_SESSION for a
@@ -1037,10 +1035,10 @@ dev-broker: ready.
   exchanges the same way for a token that only reads: service $READ_SERVICE, session
   $READ_SESSION, no person and no project (BROKER_EXCHANGE_READ_ACCOUNTS). Its entry fixes that
   session, so its pod needs no registration and a registration of it is refused 409
-  SESSION_FIXED. To drive it against a Dispatch, start one from packages/dispatch with
+  SESSION_FIXED. A Dispatch started from packages/dispatch with
   DISPATCH_E2E_AGENT_SECRETS_URL=$PUBLIC_URL and
-  DISPATCH_E2E_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=$ACCOUNT_TOKEN_FILE before bun run dispatch:local,
-  and run e2e/read-token-live.ts as its header says.
+  DISPATCH_E2E_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=$ACCOUNT_TOKEN_FILE before bun run dispatch:local
+  reads this broker and serves that token.
 
   The job token exchanges the same way, naming no session, under $JOB_SESSION for a token that
   names $JOB_ACCOUNT as its service, no person, and the project $EXCHANGE_PROJECT

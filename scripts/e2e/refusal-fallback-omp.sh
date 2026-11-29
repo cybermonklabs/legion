@@ -139,8 +139,8 @@ export REFUSAL_FALLBACK_NATS_URL
 note "JetStream on $REFUSAL_FALLBACK_NATS_URL"
 pass
 
-# The driver prints a section per expectation of its own, as verification-results.sh's does, so this
-# check names the run rather than opening one.
+# The driver prints a section per expectation of its own, so this check names the run rather than
+# opening one.
 check=runs
 status=0
 bun "$driver" "$cooldown_ms" "$drive_ms" "$evidence" || status=$?

@@ -127,8 +127,7 @@ jobs:
       # One service for every proof here. Each script names the PostgreSQL it migrates with a
       # variable of its own, and reads no other, so the three names below are one service, as
       # ci.yaml's daemon-go job sets its three. Each job takes a runner and a service of its own, so
-      # two proofs never share a database. dispatch-claimant-delivery.sh resets the `public`
-      # schema of the database DATABASE_URL names, which is why it insists on a loopback host.
+      # two proofs never share a database.
       LEGION_TEST_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       LEGION_E2E_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
@@ -143,8 +142,8 @@ jobs:
           persist-credentials: false
 
       # Only a proof whose own header asks for a package pays for it: stage1-skeleton.sh needs
-      # tmux, which the daemon refuses to start without, and dispatch-claimant-delivery.sh needs
-      # psql, which it resets its schema with. A proof with no package installs none.
+      # tmux, which the daemon refuses to start without, and dispatch-broker.sh and
+      # nats-callout-sessions.sh need psql. A proof with no package installs none.
       - name: Install this proof's packages
         if: matrix.apt != ''
         env:
@@ -155,8 +154,8 @@ jobs:
           # shellcheck disable=SC2086
           sudo apt-get install -y --no-install-recommends $PACKAGES
 
-      # dispatch-claimant-delivery.sh runs its driver and the fake Envoy listener with bun, and
-      # both import this repository's packages.
+      # A proof that runs a Bun program gets bun and this repository's packages, which its
+      # programs import (nats-callout-sessions.sh's clients, for one).
       - if: matrix.bun
         uses: ./.github/actions/setup-bun
       - if: matrix.bun

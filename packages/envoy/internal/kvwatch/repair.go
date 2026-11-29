@@ -12,8 +12,7 @@ import (
 // read's scan timed out, or a re-read failed to start.
 const rereadDelay = 5 * time.Second
 
-// The causes a re-read names in the line it logs when it fails to start (reread). A timed-out
-// scan's wording is the refill rig's key (internal/testnats/cmd/refillrig).
+// The causes a re-read names in the line it logs when it fails to start (reread).
 const (
 	timedOutCause    = "a timed-out scan"
 	recreatedCause   = "a recreated bucket"

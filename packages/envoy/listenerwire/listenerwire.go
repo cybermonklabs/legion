@@ -8,11 +8,10 @@
 // (LegionHandoffSubject), and the envelope and the states they carry. The
 // listener (cmd/listener) writes and reads these types, and so does each of its Go clients: the
 // broker's wake (internal/cipher/wake), Dispatch's client (internal/dispatch/envoy), the load-test
-// harness's listener client (loadtest/listenerclient), the refill rig
-// (internal/testnats/cmd/refillrig), and the Legion daemon's publisher, controller probe and agent
-// registry writer, which are another module and so need this package public. LegionHandoff is not
-// an HTTP body: the listener publishes it on the bus, and the daemon's hand-off reader
-// (internal/intake) decodes it.
+// harness's listener client (loadtest/listenerclient), and the Legion daemon's publisher,
+// controller probe and agent registry writer, which are another module and so need this package
+// public. LegionHandoff is not an HTTP body: the listener publishes it on the bus, and the
+// daemon's hand-off reader (internal/intake) decodes it.
 //
 // It imports the standard library and httpoutage, which imports nothing else (deps_test.go), so a
 // client links nothing of the server by reading its bodies, and clients_test.go holds each of those

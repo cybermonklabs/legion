@@ -1,9 +1,7 @@
 // Command natsfloor answers, for each nats-server version it is given, whether the floor the Envoy
 // listener and the Legion daemon refuse a server by takes it: natsversion.Refusal, the one rule.
-// It is that rule for a caller that is not Go, so none holds a copy of it: the host smoke of
-// claude-envoy (packages/claude-envoy/scripts/smoke-session-title.sh), which refuses to start a
-// nats-server the listener would refuse, and the pin scanner of the live proofs
-// (scripts/e2e/lib/nats-image.test.ts), which refuses a host install below the floor.
+// It is that rule for a caller that is not Go, so none holds a copy of it: the pin scanner of the
+// live proofs (scripts/e2e/lib/nats-image.test.ts), which refuses a host install below the floor.
 //
 //	natsfloor VERSION...  one line per version: "taken\tVERSION" or "refused\tVERSION\tREASON"
 //	natsfloor -releases   natsversion.FixedReleases, the releases every refusal names

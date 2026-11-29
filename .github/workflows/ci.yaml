@@ -80,7 +80,6 @@ env:
       "envoy-smoke": "envoy_smoke",
       "envoy-e2e-local": "envoy_e2e_local",
       "envoy-session-stall": "envoy_session_stall",
-      "envoy-refill": "envoy_refill",
       "ci-filters": "ci_filters",
       "ci-images": "ci_images",
       "tool-fallback": "tool_fallback",
@@ -195,7 +194,6 @@ jobs:
       envoy_smoke: ${{ steps.scope.outputs.every_job && 'true' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || contains(github.event.pull_request.labels.*.name, 'lane:envoy_smoke')) && steps.filter.outputs.envoy_smoke || 'false' }}
       envoy_e2e_local: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.envoy_e2e_local }}
       envoy_session_stall: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.envoy_session_stall }}
-      envoy_refill: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.envoy_refill }}
       go_notices: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.go_notices }}
       ci_filters: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.ci_filters }}
       ci_images: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.ci_images }}
@@ -944,8 +942,6 @@ jobs:
       checks: write
     uses: ./.github/workflows/ci-job-envoy-e2e-local.yaml
     with:
-      # why: .github/ci-notes/ci.md#two-jobs-that-call-one-file
-      job: envoy-e2e-local
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
   # why: .github/ci-notes/ci.md#the-session-stall-suites-the-session-state-rig-and-the-live-dispatch-stack
@@ -958,20 +954,6 @@ jobs:
       checks: write
     uses: ./.github/workflows/ci-job-envoy-session-stall.yaml
     with:
-      ci-ok-changes: ${{ toJSON(needs.changes) }}
-
-  # why: .github/ci-notes/ci.md#what-the-refill-live-proof-shows
-  envoy-refill:
-    needs: changes
-    if: needs.changes.outputs.envoy_refill == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-    uses: ./.github/workflows/ci-job-envoy-e2e-local.yaml
-    with:
-      # why: .github/ci-notes/ci.md#two-jobs-that-call-one-file
-      job: envoy-refill
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
   # why: .github/ci-notes/ci.md#what-the-ci-filters-job-holds-every-filter-and-every-workflow-file-to
@@ -1148,7 +1130,6 @@ jobs:
       - envoy-smoke
       - envoy-e2e-local
       - envoy-session-stall
-      - envoy-refill
       - ci-filters
       - proof-sdk-offline
       - worker-image

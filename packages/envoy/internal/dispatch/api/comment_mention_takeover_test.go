@@ -471,10 +471,8 @@ func TestACommentDuringAListenerTakeOverReachesThePrimaryDocumentAuthorOnce(t *t
 // listener being replaced mid-send (retryableDeliveryFailure), so the mention's sender tries
 // again inside the take-over window and settles with the last try's answer. That sender is this
 // branch's lane, which runs after the comment's 201 rather than inside the request, so the
-// attempt settles about one window after the response: the proof the repository runs over the
-// real binary (scripts/e2e/dispatch-claimant-delivery.sh, mention-failed-claimant and
-// mention-failed-follower) waits that long for the row, and the outbox publishes the session's
-// own copy once it is failed.
+// attempt settles about one window after the response, and the outbox publishes the session's own
+// copy once it is failed.
 func TestAMentionWhoseSendsTheListenerRefusesSettlesFailedAfterTheTakeOverWindow(t *testing.T) {
 	t.Parallel()
 	const window = 2 * time.Second

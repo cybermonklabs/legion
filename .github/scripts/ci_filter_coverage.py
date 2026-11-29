@@ -354,11 +354,10 @@ def called_workflows(document: dict) -> dict:
 
 # The input a workflow several jobs of ci.yaml call reads to run, under each caller, the jobs of it
 # for that caller and no other: ci-job-test.yaml holds `test` and `tooling-checks`, the two halves
-# of what was one job, ci-job-envoy-e2e-local.yaml holds `envoy-e2e-local` for one caller and
-# `envoy-refill-legs` and `envoy-refill`, which restates the legs' result, for the other, and
-# ci.yaml's job of each id passes its own id. A file that several jobs call and that holds no job
-# named for any of them (dispatch-browser.yaml, which dispatch-browser, dispatch-browser-pr and
-# dispatch-references call with a lane each) runs every job under every caller.
+# of what was one job, and ci.yaml's job of each id passes its own id. A file that several jobs
+# call and that holds no job named for any of them (dispatch-browser.yaml, which dispatch-browser,
+# dispatch-browser-pr and dispatch-references call with a lane each) runs every job under every
+# caller.
 CALLER_INPUT = "job"
 
 
@@ -366,10 +365,10 @@ def caller_ifs(name: str) -> tuple:
     """The `if:`s, each as squash writes it, that run a job of a file several ci.yaml jobs call
     under job `name` alone: the bare comparison of CALLER_INPUT with that id, and the same
     comparison behind `!cancelled()`, which a job that restates the result of jobs it needs
-    carries (envoy-refill of ci-job-envoy-e2e-local.yaml, after its legs), since GitHub skips a
-    job whose needs did not all succeed unless its `if:` calls a status function. No other form is
-    read as admitting one caller, however GitHub would read it: a term beside the comparison, such
-    as an `||`, could admit another."""
+    carries (as check-ci-filters.test.sh's legs_and_restater fixture's tooling-checks does, after
+    its legs), since GitHub skips a job whose needs did not all succeed unless its `if:` calls a
+    status function. No other form is read as admitting one caller, however GitHub would read it:
+    a term beside the comparison, such as an `||`, could admit another."""
     compare = f"inputs.{CALLER_INPUT} == '{name}'"
     return compare, f"${{{{ !cancelled() && {compare} }}}}"
 
@@ -380,8 +379,8 @@ def called_job_owners(callers: list, name: str, jobs: dict) -> list:
     named for one of them under that one alone, since its `if:` admits only that caller's
     CALLER_INPUT (check_called_jobs holds both halves of that). Once the file holds a job named for
     any of its callers, so that each caller passes its own id, another job whose `if:` is one of
-    one caller's caller_ifs runs under that caller alone too, as envoy-refill-legs runs under
-    envoy-refill; any other job runs under every caller."""
+    one caller's caller_ifs runs under that caller alone too, as the legs_and_restater fixture's
+    tooling-checks-legs runs under tooling-checks; any other job runs under every caller."""
     if len(callers) < 2:
         return list(callers)
     if name in callers:

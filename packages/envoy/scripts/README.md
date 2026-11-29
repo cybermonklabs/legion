@@ -57,99 +57,6 @@ NATS server is a process of this checkout's own build, stopped on exit with the
 listener and the two fake clients. CI runs it as the `envoy-e2e-local` job of
 `.github/workflows/ci.yaml` on every change its `envoy_e2e_local` filter matches.
 
-## e2e-refill.sh
-
-Proves on the real listener and a NATS server of its own (`internal/testnats/cmd/natsd`, its file
-store under the output directory) that the listener keeps its copy of a bucket while it reads the
-bucket again, and that its two list routes refuse, with no active-sessions sample, while it cannot
-stand behind that copy (INFRA-261). `internal/testnats/cmd/refillrig` does the work a shell cannot
-do quickly: it seeds the session and interest buckets, through the listener's
-`POST /v1/interests/subscribe` and straight into the buckets, deletes and recreates a bucket,
-polls `GET /v1/sessions`, `GET /v1/interests/` and `/metrics` as fast as they answer, and judges
-each scenario from those polls beside the listener's own log lines.
-
-```bash
-packages/envoy/scripts/e2e-refill.sh [--scenario reread|interrupt|refuse|recreate-live|all]
-```
-
-The listener's watcher reads its bucket's stream every 2 s, so it finds a recreated bucket itself
-and starts the read of the new bucket at once. The `reread` and `interrupt` scenarios observe that
-read of a whole bucket, so the rig stops the listener (`SIGSTOP`) while it deletes, creates and
-fills the bucket, and continues it once the bucket is full, just after a tick of the listener's
-30 s self-health monitor, so no tick falls while the listener is stopped.
-
-- `reread`: registers 3,000 `old` and 3,000 `both` sessions, then recreates the session bucket
-  holding `both` with changed titles and 3,000 `new`, the interest bucket the same way with changed
-  directories, and the session bucket again with the very records it holds (only its creation time
-  changes). Each new bucket carries 100,000 delete markers among its records, so the read outlasts
-  many list answers. Every `old` and `both` row must be listed until the read's completed
-  `cache warm-up` line, a delivered row never goes back, and the list is exactly the bucket after
-  it.
-- `interrupt`: on a 41,000-record session bucket, stops NATS the moment the read of the new bucket
-  begins (its `bucket was recreated; its cache is re-read` line), either with `SIGSTOP` until the
-  scan times out (or the watcher ends) and then `SIGCONT`, or with `SIGKILL` and a restart
-  (`--interrupt-by stop|restart`, both by default). Nothing may be removed until a later read,
-  which the listener starts itself, completes and sweeps; the verdict names which incomplete
-  outcome the log shows.
-- `recreate-live`: recreates the session bucket under a running listener, 26 to 28 s before a
-  self-health tick, so the tick cannot be what reads it, in two shapes: an old stream shorter than
-  the new one, and one longer (the old bucket's records written three times). The old bucket has a
-  60 s `MaxAge` (the listener adopts a bucket's), 1,000 `same` and 1,000 `chg` sessions, and `hb`,
-  whose old record expires 3.5 s after the recreate; the new one holds `same` unchanged, `chg` with
-  changed titles, 1,000 `new` and `hb` renewed. The recreate lands between two of the watcher's
-  stream probes, and NATS is stopped for 4 s from the watcher's `bucket was recreated under its
-  watcher` line, so `hb`'s old record expires after the copy stopped following and before the read
-  delivers its renewal. Each shape passes when the watcher logs that finding and completes the read
-  of the new bucket before the tick, with no self-health failure or rebuild; every `GET
-  /v1/sessions` answer lists every record of the old copy, `hb` included, until the read completes;
-  none answered before a line says the copy stopped following lists records only the new bucket has
-  while lacking others it held (a consumer nats.go moved onto the new stream resumes past the
-  sequences the old one covered); and once the read and the fill are done the list is exactly the
-  new bucket. A listener that finds a recreate only by the self-health tick's `Check` fails both
-  shapes: the longer one shows nothing of the new bucket before the tick, the shorter one part of
-  it. `refillrig recreate -fill-log` records when each record of the fill was acknowledged, so a
-  read that begins before the fill is done is judged against what the bucket held. NATS sends the
-  first 2 MB of the new bucket at once, without waiting for the listener (the push consumer's
-  flow-control window). In an agent pod with 2 CPUs it had sent all 3,001 records about 18 ms after
-  the read began, and the stop on the finding line came 0.2 to 24 ms after that line. A stop that
-  comes after the send holds nothing back, and the shape is `INVALID`: the one at 24 ms was. So a
-  shape that is `INVALID` runs again on a fresh NATS and listener, up to three attempts in all, with
-  a later attempt's evidence in `recreate-live/<shape>-attempt-<n>`. A missed window is never a
-  pass, so another attempt changes no judgement. A `PASS` or `FAIL` on a later attempt says so and
-  quotes the `INVALID` reason of each earlier attempt. Three `INVALID` attempts give `INVALID`, with
-  all three reasons.
-- `refuse`: a start on 40,000-record buckets, where every list answer is the refilling `503` with
-  `Retry-After: 5` or the whole bucket and no gauge has a sample while its list refuses; NATS down
-  past the 2-minute stale bound, where both lists answer the refilling `503` and `/metrics` has
-  neither gauge's sample, then a complete `200` within 30 s of NATS's return with both gauges equal
-  to the lists; and empty buckets, which answer `200 []` and `0` samples. The outage waits out the
-  real bound, which the listener has no setting for, so the scenario takes about four minutes.
-  `--during-refuse <command>` runs while both lists refuse and `--after-refuse <command>` once they
-  are whole again, each with `bash -c`, `ENVOY_URL` and `REFILL_RIG_ROLE`, `REFILL_RIG_HOLDER` (a
-  registered session whose topics make it that role's holder), `REFILL_RIG_SESSIONS` and
-  `REFILL_RIG_DIR` exported, so another client (an MCP host, Dispatch) is checked in the same
-  window; their output is in `refuse/during-refuse.log` and `refuse/after-refuse.log`.
-
-Each scenario prints `verdict <scenario> PASS <what it saw>`, `FAIL <reason>`, or
-`INVALID <reason>` when the run missed the window it was there to observe (no poll inside the read,
-a scan that finished before the interruption, a read that began before the bucket was filled, a
-self-health tick inside the read of `recreate-live`), which is never a pass. `recreate-live` runs an
-`INVALID` shape again, up to three attempts (above). It exits 0 when every verdict passes, 1 on a
-`FAIL`, and 4 on an `INVALID` with no `FAIL`. `--listener-bin` and `--natsd-bin` run other builds,
-such as the merge base's for a negative control. The evidence (each scenario's listener and NATS
-logs and every poll, one JSON line each) goes to `--out` (default `$TMPDIR/envoy-e2e-refill`).
-`E2E_REFILL_NATS_PORT` (14232) and `E2E_REFILL_PORT` (19030) move the ports.
-
-A record's set and variant are in what the listener keeps of it: the session id names the set, a
-session row's title (`refill <set> <index> v<n>`) and an interest row's directory
-(`/refill/<set>/v<n>`) name the variant. The listener drops a registration's topic that no stream
-subject captures, so no seeded record carries its variant in a topic. `refillrig register` asks for
-each session's own consumer, as a plugin does: the listener refuses a registration that asks for
-none unless it comes from `@sjawhar/pi-envoy` 14.1.0 or later, and the rig names no plugin.
-
-A full run takes about ten minutes. CI runs it as the `envoy-refill` job of
-`.github/workflows/ci.yaml` on every change its `envoy_refill` filter matches.
-
 ## dev-airlock.sh
 
 Brings up the whole local surface the airlock's checks run on, with no container
@@ -226,17 +133,6 @@ options reaching the brokers, the enrolment written beside the session key, the 
 the usage error, and the cleanup stopping everything it started — with no real Postgres, no network
 and no Go build; CI runs it in the `envoy-go-checks` job
 (`.github/workflows/ci-job-envoy-go-checks.yaml`).
-
-`dev-airlock-lease.test.sh` proves the renewer works on the real stack: it starts
-the stack with one broker and `BROKER_LEASE_SECONDS=91`, the shortest lease the
-broker starts with at its default sweep, holds one 30-minute grant of
-`AIRLOCK_DEMO_TOKEN`, and calls S through the proxy front at once and again three
-leases later. Both calls must reach S with the real value, and the session must still
-be the one enrolled, with a later lease. It prints a `PASS:` or `FAIL:` line for each
-and ends `dev-airlock-lease: passed` or `dev-airlock-lease: failed (<n> of <m>)`. It
-needs what `dev-airlock.sh` needs, takes the stack's start plus about five minutes,
-and is not part of CI. Without the renewer, the second call is refused 407 "grant is
-expired, revoked, or its session ended".
 
 ## proxy-chain-check.sh
 

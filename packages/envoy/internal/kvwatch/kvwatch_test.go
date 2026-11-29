@@ -691,8 +691,7 @@ func TestAReplacedWatcherEndingRecordsNothing(t *testing.T) {
 // of a new epoch, and the cache keeps its copy through that read: a key only the old bucket held
 // is still there while the read runs, a key of the new bucket appears as it is delivered, and only
 // the read's completion removes what the new bucket does not hold. Until then the copy is served,
-// within its stale bound, rather than emptied. The recreate is logged, in the words the refill rig
-// reads.
+// within its stale bound, rather than emptied. The recreate is logged.
 func TestARewatchOntoARecreatedBucketKeepsTheCopyUntilTheReadCompletes(t *testing.T) {
 	uri := testnats.URL(t)
 	conn, kv := bucket(t, uri)

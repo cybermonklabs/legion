@@ -435,7 +435,7 @@ class Step:
 
     # The file and the step's name, which is what an EXCEPTIONS entry declares: a step name is
     # unique within the file that holds it, while a job id is ci.yaml's and the name of the step
-    # may be another file's too (release-envoy-infra.yaml has its own "Unit test envoy-infra").
+    # may be another file's too.
     # A matrix row is keyed on its step's own name, not the row: the rows of a legs step run
     # disjoint shares of one step's tests, so a pair one row runs is a pair that step runs, and an
     # entry declared on the step holds for whichever row its tests fall in.

@@ -57,8 +57,7 @@ GATE = gate("dispatch_ui", "dispatch-ui", reads=reads(
     ("packages/envoy-client/test/fake-dispatch.ts", f"`packages/dispatch/e2e/__tests__/delivery-live-probe.test.ts#startFakeDispatch` and `packages/dispatch/e2e/__tests__/local-instance-support.test.ts#startFakeDispatch` import @legion/envoy-client/test/fake-dispatch, and {DISPATCH_UI_HARNESS} runs both"),
     (TEST_FIXTURES_SRC, f"packages/dispatch's web and e2e/__tests__ suites import @legion/test-fixtures, and {at('dispatch-ui', 'Test dispatch dashboard')} and {DISPATCH_UI_HARNESS} run them; packages/proof-editor/tests/build-upstream-tarball.test.ts imports its temporary-directories fixture, and {at('dispatch-ui', 'Test proof editor')} runs it"),
 ) + envoy_client_dep("`packages/envoy-client/test/fake-dispatch.ts#DispatchServiceError` imports ../src/dispatch-http, which the two suites "
-                     "above import, and `packages/dispatch/e2e/read-token-live.ts#brokerCredential` imports "
-                     "@legion/envoy-client/broker-credential, so this job's program holds envoy-client's sources "
+                     "above import, so this job's program holds envoy-client's sources "
                      "(check-ts-filters.sh measures it)")
   + dispatch_api_types(DISPATCH_UI_TYPECHECK) + bun_job("dispatch-ui"))
 GATE = with_reads(GATE, [

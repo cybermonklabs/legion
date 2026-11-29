@@ -73,17 +73,6 @@
       "jj": true
     },
     {
-      "script": "dispatch-claimant-delivery.sh",
-      "go_version_file": "packages/envoy/go.mod",
-      "apt": ["postgresql-client"],
-      "bun": true,
-      "omp": false,
-      "evidence_variable": "",
-      "timeout_minutes": 25,
-      "why_hosted": "DATABASE_URL is required and must name a loopback host; its prerequisite loop takes go, bun, curl, psql and openssl, and it starts no container",
-      "jj": false
-    },
-    {
       "script": "dispatch-broker.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": ["postgresql-client"],
@@ -315,17 +304,6 @@
       "jj": true
     },
     {
-      "script": "verification-results.sh",
-      "go_version_file": "packages/envoy/go.mod",
-      "apt": ["postgresql-client"],
-      "bun": true,
-      "omp": false,
-      "evidence_variable": "",
-      "timeout_minutes": 20,
-      "why_hosted": "DATABASE_URL is required and must name a loopback host; its prerequisite loop takes go, bun, curl, psql and openssl, and it starts no container",
-      "jj": false
-    },
-    {
       "script": "shared-clone-kind.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],
@@ -394,10 +372,6 @@
     {
       "script": "envoy-session-delivery.sh",
       "needs": "an issue pod and a model provider, so it is run by hand and never in CI: a loopback Postgres with pgvector (LEGION_TEST_PG_DSN), the model gateway key file (/var/run/model-gateway-key/key, or SESSION_DELIVERY_MODEL_KEY_FILE), go, bun and the checkout's node_modules, jq, curl, socat 1.8.0 or later, setsid, psql, git, tar, pgrep, mkfifo and python3"
-    },
-    {
-      "script": "envoy-session-states.sh",
-      "needs": "a Legion pod: its own model route for both agent runtimes (LEGION_E2E_MODEL_BASE_URL, LEGION_E2E_MODEL_KEY_FILE, LEGION_E2E_MODEL_ID and LEGION_E2E_CLAUDE_MODEL), the worker image's Oh My Pi and Claude Code pin, and a loopback PostgreSQL with pgvector (ENVOY_SESSION_STATES_PG_DSN); it starts its own NATS, listeners and Dispatch"
     },
     {
       "script": "leak-guard-image-job.sh",

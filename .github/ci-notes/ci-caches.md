@@ -76,8 +76,8 @@ Nine Go families, each one a restore step of ci.yaml's run names, keyed on the r
 architecture and on the Go version the family's own module installs (go-envoy-infra on the hash
 of its module files too, for the reason its job gives): go-notices (lint's notices step),
 go-daemon (typecheck, daemon-go, plugin-pack, step-models-chain and pi-legion), go-envoy
-(envoy-go-build, envoy-go-checks, listener-server-change, envoy-e2e-local, envoy-session-stall
-and envoy-refill, and the embedder job of .github/workflows/dispatch-browser.yaml), go-envoy-test
+(envoy-go-build, envoy-go-checks, listener-server-change, envoy-e2e-local, both jobs of
+envoy-session-stall, and the embedder job of .github/workflows/dispatch-browser.yaml), go-envoy-test
 (envoy-go,
 envoy-go-claim-model, which builds the API's test binary of that set, the multiprocess and
 visual jobs of .github/workflows/dispatch-browser.yaml, which run on its full lane alone, the
@@ -637,12 +637,12 @@ module-file hash), and runs only after a fill.
 
 What the envoy-infra job builds is what envoy-infra-build, envoy-infra-go and the release build
 build: the vet with both live-test tags, for linux and for darwin, the natslive binaries of the
-three packages envoy-infra-go's live step runs, and the test binaries of each leg's reader. On
-ubuntu-24.04-arm, envoy-infra-build's unit step's race build, through the script that step runs
-(scripts/race-unit.sh, which the fill runs in its compile mode), so the entry holds what that step
-links; check-ci-filters.sh holds this leg to that call and to no race build of its own. On
-ubuntu-24.04, release-envoy-infra.yaml's plain `go test ./...`. Compiled, not run: the live tests
-need nats-server, Postgres and container images, and the unit tests nothing a build cache keeps. The
+three packages envoy-infra-go's live step runs, and, on ubuntu-24.04-arm, envoy-infra-build's unit
+step's race build, through the script that step runs (scripts/race-unit.sh, which the fill runs in
+its compile mode), so the entry holds what that step links; check-ci-filters.sh holds this leg to
+that call and to no race build of its own. The release build runs no test, so the ubuntu-24.04 leg
+builds no unit-test binary. Compiled, not run: the live tests need nats-server, Postgres and
+container images, and the unit tests nothing a build cache keeps. The
 darwin vet is in the fill because, built cold, it is the step that brought the one envoy-infra-go
 job those halves were near its time limit.
 

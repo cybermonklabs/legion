@@ -3638,7 +3638,7 @@ check "exits 0" "$(is "$status" 0)"
 # commands, its env and its gated steps to that caller's filter. That reading holds only while the
 # job runs under that caller alone: each caller has a job of the file named for it, that job's
 # `if:` is exactly `inputs.job == '<its id>'` (or that comparison behind `!cancelled()`, for a job
-# that restates jobs it needs, as envoy-refill restates its legs), and the caller passes
+# that restates jobs it needs, as legs_and_restater below builds), and the caller passes
 # `job: <its own id>`. check_called_jobs holds all three, and each case below up to the report
 # steps' one breaks one.
 
@@ -3854,9 +3854,9 @@ check "and names the step that is now gated on a filter no gate of its job decla
   "$(has "$out" "::error file=.github/workflows/shared.yaml::job tooling-checks step \"Run the tooling-checks steps\" is gated on filter app, but no file of .github/ci-gates declares a gate of app for job tooling-checks's steps in .github/workflows/shared.yaml")"
 check "and those are its two problems" "$(contains "$out" '^::error::2 CI filter problem(s)$')"
 
-# envoy-refill's caller runs two jobs of ci-job-envoy-e2e-local.yaml: envoy-refill-legs, whose
-# `if:` admits that caller alone, and envoy-refill, which restates the legs' result behind
-# `!cancelled()`, so a leg that failed still reaches it. legs_and_restater <root> gives
+# A caller of a shared file may run two jobs of it: legs, whose `if:` admits that caller alone, and
+# the job of its own id, which restates the legs' result behind `!cancelled()`, so a leg that
+# failed still reaches it. legs_and_restater <root> gives
 # split_callers' fast caller that shape: its go test step moves into tooling-checks-legs, a
 # matrix job under `if: inputs.job == 'tooling-checks'`, and tooling-checks waits for those legs
 # under the second `if:` and reports. The fast gate's citation follows the step into the legs.

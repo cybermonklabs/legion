@@ -518,9 +518,10 @@ Dispatch serves a read-only token on the GET routes it classes as reads, and ans
 `403 READ_ONLY_TOKEN` on every other route of its route table and on `GET /ws/live`. A read-only
 token that carries a cut reads as of its cut on each route that answers `as_of`, and
 `GET /api/v1/whoami` names the cut. Every other read and `GET /ws/live` answer it
-`403 AS_OF_TOKEN_NOT_SERVED`. `packages/dispatch/e2e/read-token-live.ts` shows each of these
-against this stack. Leave the stack running. `bun run dispatch:local` runs until Ctrl-C, so it
-takes a shell of
+`403 AS_OF_TOKEN_NOT_SERVED`.
+
+A local Dispatch that reads this broker serves those tokens. Leave the stack running.
+`bun run dispatch:local` runs until Ctrl-C, so it takes a shell of
 its own: open a new one and paste the dev broker's exports into it too, as you pasted them into
 the second shell. A shell without them expands `$AGENT_SECRETS_URL` and
 `$AGENT_SECRETS_ACCOUNT_TOKEN_FILE` to nothing, and Dispatch then starts with no broker. In that new
@@ -532,44 +533,7 @@ $ DISPATCH_E2E_AGENT_SECRETS_URL=$AGENT_SECRETS_URL DISPATCH_E2E_AGENT_SECRETS_A
 ```
 
 Its `Run a spec against it` line prints the variables a command reaches it by. Leave it running
-there, and run the script in the second shell, which already holds the exports, from
-`packages/dispatch`, with those variables and the broker's `AGENT_SECRETS_URL` and
-`DEV_BROKER_DIR`:
-
-```console
-$ <the variables that line prints> AGENT_SECRETS_URL=$AGENT_SECRETS_URL DEV_BROKER_DIR=$DEV_BROKER_DIR bun e2e/read-token-live.ts
-seeded EXAMPLE: issue EXAMPLE-1
-ok   GET /api/v1/issues/EXAMPLE-1 [read entry's token]: 200 - (want 200)
-ok   POST /api/v1/issues/EXAMPLE-1/comments [read entry's token]: 403 READ_ONLY_TOKEN (want 403 READ_ONLY_TOKEN)
-ok   GET /ws/live [read entry's token]: 403 READ_ONLY_TOKEN (want 403 READ_ONLY_TOKEN)
-ok   GET /api/v1/issues/EXAMPLE-1 [example entry's read token]: 200 - (want 200)
-ok   POST /api/v1/issues/EXAMPLE-1/comments [example entry's read token]: 403 READ_ONLY_TOKEN (want 403 READ_ONLY_TOKEN)
-ok   GET /ws/live [example entry's read token]: 403 READ_ONLY_TOKEN (want 403 READ_ONLY_TOKEN)
-ok   GET /api/v1/issues/EXAMPLE-1/comments [alice]: 0 comment(s) with this run's body (want 0)
-ok   POST /api/v1/issues/EXAMPLE-1/comments [example entry's token]: 201 - (want 2xx)
-ok   POST /v1/oauth/introspect [machine login's read token]: the answer machine-login (want machine-login)
-ok   GET /api/v1/issues/EXAMPLE-1 [machine login's read token]: 200 - (want 200)
-ok   GET /ws/live [machine login's read token]: 403 READ_ONLY_TOKEN (want 403 READ_ONLY_TOKEN)
-ok   POST /v1/oauth/introspect [machine login's read token with a cut]: the answer machine-login-with-a-cut (want machine-login-with-a-cut)
-ok   GET /api/v1/whoami [machine login's read token with a cut]: 200 cut 2026-11-18T09:30:00.123456Z (want 200 cut 2026-11-18T09:30:00.123456Z)
-ok   GET /api/v1/issues/EXAMPLE-1 [machine login's read token with a cut]: 404 NOT_FOUND (want 404)
-ok   GET /api/v1/issues/EXAMPLE-1/references [machine login's read token with a cut]: 403 AS_OF_TOKEN_NOT_SERVED (want 403 AS_OF_TOKEN_NOT_SERVED)
-ok   GET /ws/live [machine login's read token with a cut]: 403 AS_OF_TOKEN_NOT_SERVED (want 403 AS_OF_TOKEN_NOT_SERVED)
-```
-
-The script creates the project `EXAMPLE` and an issue in that Dispatch. It trades the read entry's
-token, then the account entry's token with `scope=read`, and sends each a read, a comment and a
-`GET /ws/live`. It reads the issue's comments as alice, and then sends the same comment with the
-account entry's ordinary token, which may write `EXAMPLE`. It logs a machine in, approved through
-this stack, and trades that machine login's token with `scope=read`, then with `scope=read` and
-the cut the golden answers name. It checks each answer of the broker's introspection against
-`packages/envoy/internal/ciphertoken/testdata/narrowed-answers.json`, sends the first token a read
-and a `GET /ws/live`, and sends the cut token its `GET /api/v1/whoami`, the issue read, a read of
-the issue's references and a `GET /ws/live`. The issue read answers `404`, because the script
-made the issue after the cut. The references hold no past answer. It prints one line for each
-request, with its status and its code, and exits 1
-when any answer is not the one it wants. Project `EXAMPLE` then exists, so a second run needs
-`bun run dispatch:local` started again, which empties the instance.
+there.
 
 ## Exchange a job's token
 
@@ -602,9 +566,10 @@ URL, `ACTIONS_ID_TOKEN_REQUEST_TOKEN` the file's content and
 GitHub.
 
 `packages/dispatch/e2e/job-token-live.ts` drives both, with `dispatch api`, against a local
-Dispatch that reads this broker, started as the read-token section starts it. The script creates
-project `EXAMPLE` too, so start `bun run dispatch:local` again first if `read-token-live.ts` ran
-against it. Then, from `packages/dispatch`:
+Dispatch that reads this broker, started as the read entry's section starts it. Run it in the
+second shell, which already holds the exports, from `packages/dispatch`, with the variables the
+Dispatch's `Run a spec against it` line prints and the broker's `AGENT_SECRETS_URL` and
+`DEV_BROKER_DIR`:
 
 ```console
 $ <the variables that line prints> AGENT_SECRETS_URL=$AGENT_SECRETS_URL DEV_BROKER_DIR=$DEV_BROKER_DIR bun e2e/job-token-live.ts

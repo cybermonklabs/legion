@@ -750,8 +750,6 @@ jobs:
           done <<< "$flags"
           if [ "$RUNNER_ARCH" = ARM64 ]; then
             scripts/race-unit.sh compile
-          else
-            go test -c -o /dev/null ./...
           fi
           go test -c -o /dev/null -tags natslive ./core/ ./seed/ ./gcp/
         working-directory: packages/envoy/infra
