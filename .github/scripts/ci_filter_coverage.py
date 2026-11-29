@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import atexit
 import bisect
+import errno
 import functools
 import hashlib
 import itertools
@@ -1799,7 +1800,13 @@ def step_texts(step: dict):
         if "run" in inner:
             yield str(inner["run"])
         elif (uses := str(inner.get("uses", ""))).startswith("./"):
-            folder = (REPO / uses).resolve()
+            normal = os.path.normpath(REPO / uses)
+            try:
+                folder = Path(os.path.realpath(normal, strict=True))
+            except OSError as exc:
+                if exc.errno == errno.ELOOP:
+                    raise
+                folder = Path(os.path.realpath(normal))
             if not folder.is_relative_to(REPO) or folder in seen:
                 continue
             seen.add(folder)

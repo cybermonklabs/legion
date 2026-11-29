@@ -4373,6 +4373,68 @@ replace "$root/.github/ci-gates/app.py" "$(script_run build.sh 'at("app", "Build
 run_check "$root"
 check "passes once the Run cites that step" "$(is "$status" 0)"
 
+# A uses: path loses each .. as text before a link in it is followed, as the runner reads it. So
+# ./.github/actions/hop/../x is the action in .github/actions/x, though hop links to
+# .github/actions/other/inner, whose parent holds another action named x. The first runs build.sh;
+# the other runs other.sh, which no Run cites for the step.
+echo "case: a step uses a composite action through a link and a .. after it"
+root=$(fixture script-step-action-link-dotdot)
+script_job "$root" build.sh "Build the app"
+script_job "$root" other.sh
+mkdir -p "$root/.github/actions/x" "$root/.github/actions/other/x" "$root/.github/actions/other/inner"
+ln -s other/inner "$root/.github/actions/hop"
+cat > "$root/.github/actions/x/action.yml" <<'YAML'
+name: Build
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: sh build.sh -v
+YAML
+cat > "$root/.github/actions/other/x/action.yml" <<'YAML'
+name: Other build
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: sh other.sh -v
+YAML
+replace "$root/.github/workflows/ci.yaml" "$report_step" \
+  "$build_step"$'      - name: Build through the linked action\n        uses: ./.github/actions/hop/../x\n'"$report_step"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the script of the action in .github/actions/x" \
+  "$(contains "$out" "^$(uncited_refusal "$ci_path" app "Build through the linked action" build.sh app)")"
+check "and not the script of the action beside the link's target" \
+  "$(is "$(has "$out" "$(uncited_refusal "$ci_path" app "Build through the linked action" other.sh app)")" false)"
+replace "$root/.github/ci-gates/app.py" "$(script_run build.sh 'at("app", "Build the app")')" \
+  "$(script_run build.sh 'at("app", "Build the app")' 'at("app", "Build through the linked action")')"
+run_check "$root"
+check "passes once the Run cites that step" "$(is "$status" 0)"
+
+# A link that loops in a uses: path fails the check on every python3: the walk resolves the path
+# strictly, and main() fails closed on the error that raises, naming the path.
+echo "case: a step uses a composite action through a link that loops"
+root=$(fixture script-step-action-link-loop)
+script_job "$root" build.sh "Build the app"
+mkdir -p "$root/.github/actions"
+ln -s hop "$root/.github/actions/hop"
+replace "$root/.github/workflows/ci.yaml" "$report_step" \
+  "$build_step"$'      - name: Build through the looping link\n        uses: ./.github/actions/hop\n'"$report_step"
+run_check "$root"
+check "fails (exit $status, expected 1)" "$(is "$status" 1)"
+check "names the looping path" \
+  "$(contains "$out" "^OSError: \[Errno [0-9]*\] Too many levels of symbolic links: '.*/script-step-action-link-loop/\.github/actions/hop'\$")"
+
+# A uses: path that names no folder adds no text to its step, and fails nothing.
+echo "case: a step uses a composite action that is not there"
+root=$(fixture script-step-action-nowhere)
+script_job "$root" build.sh "Build the app"
+replace "$root/.github/workflows/ci.yaml" "$report_step" \
+  "$build_step"$'      - name: Build through an action that is not there\n        uses: ./.github/actions/nowhere\n'"$report_step"
+run_check "$root"
+check "passes" "$(is "$status" 0)"
+
 # A step's walk reads each local action once: in a chain of 30 actions that each use the next
 # twice, a walk that read an action again on each path would read the last one 2^29 times.
 echo "case: a chain of 30 composite actions each uses the next twice"
