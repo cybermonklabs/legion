@@ -98,6 +98,7 @@ import {
   askCard,
   askControls,
   backToList,
+  headControls,
   inboxList,
   inboxPane,
   inboxRow,
@@ -6372,10 +6373,14 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
   const [personWord, person] = step === 0 ? ["bo", "bob"] : ["car", "carol"];
   const [repositoryWord, repositoryLeft, repositoryPicked] =
     step === 0 ? ["acme/gadgets", [], /^acme\/gadgets$/] : ["inh", ["Inherit"], /^acme\/widgets$/];
-  // The Inbox's two Snoozes. A row's Snooze is in the head of the pane its row opens, for the
-  // row picked: the reading column's, or below its width the reading view's (INFRA-5200).
+  // The head of the pane a row opens, for the row picked: the reading column's, or below its
+  // width the reading view's (INFRA-5200), whose head's controls a phone draws under the view's
+  // More (#6159's `PhoneReadingView`), outside the pane, which each list's reach opens there
+  // (`headControls`).
+  const paneHead = inboxPane(page).or(readingView(page).locator("[data-inbox-more-menu]"));
+  // The Inbox's two Snoozes. A row's Snooze is in the head of the pane its row opens.
   const snoozed = seed.snoozes[step] ?? { after: "", bulk: "", row: "" };
-  const rowSnooze = listTrigger(inboxPane(page), /^Snooze /);
+  const rowSnooze = listTrigger(paneHead, /^Snooze /);
   const bulkSnooze = listTrigger(
     page.getByRole("toolbar", { name: "Selected rows" }),
     "Snooze selected asks"
@@ -6420,7 +6425,7 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
   const priorityOf = (scope: Locator) => listTrigger(scope, `Priority of ${prioritized.issue}`);
   const listPriority = priorityOf(main.locator(`[data-issue-row="${prioritized.issue}"]`));
   const cardPriority = priorityOf(main.locator(`[data-board-card="${prioritized.issue}"]`));
-  const inboxPriority = priorityOf(inboxPane(page));
+  const inboxPriority = priorityOf(paneHead);
   // The Delivery page over the fixture's custom range, so the Window starts on Custom range….
   const deliveryPage = `/delivery?${DELIVERY_WINDOW}&mode=list`;
   const deliveryWindow = listTrigger(main, "Window");
@@ -6540,6 +6545,7 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
         await page.goto("/");
         await expect(inboxRow(page, snoozed.row)).toBeVisible();
         await selectRow(page, snoozed.row);
+        await headControls(page);
       },
       trigger: rowSnooze,
       value: later,
@@ -6577,6 +6583,7 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
         await page.goto("/");
         await expect(inboxRow(page, prioritized.ask)).toBeVisible();
         await selectRow(page, prioritized.ask);
+        await headControls(page);
       },
       trigger: inboxPriority,
       value: shown(inboxPriority),
@@ -12914,13 +12921,15 @@ test("the Inbox bar's Dismiss with the row marked last cut by 70% at the list's 
 
 // Below 1280 px the Inbox's reading view replaces the list, which the page keeps mounted under
 // `hidden` (#5223). A focus put in the hidden list falls to the page's body. The selection bar's
-// hand-off therefore uses the reading view's row, checkbox and scroller. At 390x664, with one row
-// marked in the list and another open, Clear selection removes the bar while it holds focus.
-// Focus lands on the open row's checkbox, wholly in view and unobscured, not in the hidden list.
-// The `webkit` and `firefox` projects include this case (e2e/playwright.config.ts) because those
-// engines remove the focused Clear selection control without firing `focusout`.
+// hand-off therefore uses the reading view's row and scroller: since #6159 an opened item draws
+// no Select box of its own, and the landing is the view's scroller (the architect's ruling,
+// dispatch://INFRA-3135/comment/24595f9b-6084-4b5a-891f-136c6a1a8727, condition 4). At 390x664,
+// with one row marked in the list and another open, Clear selection removes the bar while it holds
+// focus. Focus lands on the open row's scroller, wholly in view and unobscured, not in the hidden
+// list. The `webkit` and `firefox` projects include this case (e2e/playwright.config.ts) because
+// those engines remove the focused Clear selection control without firing `focusout`.
 // SLOW(>=2s): six asks seeded, and a reading view opened before the press.
-test("at 390 with a row marked and another row's reading view open, Clear selection on the Inbox bar lands the focus on the view's own checkbox for the open row, wholly in sight @firefox @webkit", async ({
+test("at 390 with a row marked and another row's reading view open, Clear selection on the Inbox bar lands the focus on the view's scroller for the open row, wholly in sight @firefox @webkit", async ({
   page,
 }) => {
   test.setTimeout(120_000);
@@ -12936,8 +12945,9 @@ test("at 390 with a row marked and another row's reading view open, Clear select
   const ids = await page
     .locator("[data-inbox-row]")
     .evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-inbox-row") ?? ""));
-  // The last two rows, away from the top of the list, over which the bar stands below `sm`
-  // (`SelectionBar`): the row opened by a click is not under it.
+  // The last two rows of six, away from the top of the list and above the bar, which stands at
+  // the foot of a phone's Inbox (`SelectionBar`'s `foot`): the row opened by a click is not under
+  // it.
   const marked = ids[4] ?? "";
   const open = ids[5] ?? "";
   await inboxRow(page, marked).getByRole("checkbox").first().check();
@@ -12947,20 +12957,22 @@ test("at 390 with a row marked and another row's reading view open, Clear select
   const view = readingView(page);
   await expect(view).toHaveAttribute("data-inbox-reading-row", open);
   await expect(inboxList(page)).toBeHidden();
-  // The row marked is the hidden one, and the view's own checkbox neither is marked nor holds the
-  // focus before the press.
-  const mark = view.getByRole("checkbox", { name: /^Select / });
-  await expect(mark).not.toBeChecked();
-  await expect(mark).not.toBeFocused();
+  // The row marked is the hidden one, and the open row's own checkbox, in the hidden list, is not
+  // marked. The view's scroller, which opening the row focused, has given the focus up to the
+  // bar's Clear selection before the press.
+  const openMark = inboxRow(page, open).locator('input[type="checkbox"]').first();
+  const scroller = paneScroller(page);
+  await expect(openMark).not.toBeChecked();
   await expect(bar).toContainText("1 selected");
 
   await bar.getByRole("button", { name: "Clear selection" }).focus();
+  await expect(scroller).not.toBeFocused();
   await page.keyboard.press("Enter");
   await expect(bar).toHaveCount(0);
-  await expect(mark).toBeFocused();
+  await expect(scroller).toBeFocused();
   await nextFrames(page);
-  // Read once the landing has settled: the focus and where its checkbox stands in the window.
-  const sight = await mark.evaluate((box) => {
+  // Read once the landing has settled: the focus and where the scroller stands in the window.
+  const sight = await scroller.evaluate((box) => {
     const rect = box.getBoundingClientRect();
     const drawn = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
     return {
@@ -12968,7 +12980,8 @@ test("at 390 with a row marked and another row's reading view open, Clear select
       focused: document.activeElement === box,
       height: window.innerHeight,
       left: rect.left,
-      onTop: drawn === box,
+      // The scroller holds the item: what is drawn at its middle is its own, and nothing over it.
+      onTop: drawn !== null && box.contains(drawn),
       right: rect.right,
       top: rect.top,
       width: window.innerWidth,
@@ -12981,7 +12994,7 @@ test("at 390 with a row marked and another row's reading view open, Clear select
       sight.left >= 0 &&
       sight.bottom <= sight.height &&
       sight.right <= sight.width,
-    `the view's checkbox ${sight.focused ? "holds" : "does not hold"} the focus and stands at ` +
+    `the view's scroller ${sight.focused ? "holds" : "does not hold"} the focus and stands at ` +
       `${Math.round(sight.left)}-${Math.round(sight.right)} x ${Math.round(sight.top)}-` +
       `${Math.round(sight.bottom)} in ${sight.width}x${sight.height}, ` +
       `${sight.onTop ? "drawn over by nothing" : "under another element"}`

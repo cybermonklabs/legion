@@ -430,7 +430,7 @@ const parallelProjects = [
   // nothing; that the project List's box keeps its frame after Take out of epic lands; and that with
   // Take out of epic's writes held and both marks unticked the List keeps the focus on the list.
   // The Inbox's reading view (INFRA-5200): `table-controls` covers Clear selection at 390 with
-  // one row marked and another row's reading view open. Focus lands on the view's own checkbox.
+  // one row marked and another row's reading view open. Focus lands on the view's scroller.
   // HTML drag and drop, which the engine dispatches to the element under the pointer by its own
   // rule and which the target must take with `preventDefault` for a drop to land: `priorities`'
   // one drag row, which drags a row of the priorities table by its grip and reads the order back.
@@ -558,7 +558,7 @@ const parallelProjects = [
   // nothing; that the project List's box keeps its frame after Take out of epic lands; and that with
   // Take out of epic's writes held and both marks unticked the List keeps the focus on the list.
   // The Inbox's reading view (INFRA-5200): `table-controls` covers Clear selection at 390 with
-  // one row marked and another row's reading view open. Focus lands on the view's own checkbox.
+  // one row marked and another row's reading view open. Focus lands on the view's scroller.
   // HTML drag and drop, where Firefox starts no drag whose `dragstart` carries no data, so the
   // grip writes the id it moves into the drag: `priorities`' one drag row, which drags a row of the
   // priorities table by its grip and reads the order back.
