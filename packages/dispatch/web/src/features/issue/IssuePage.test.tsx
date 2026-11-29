@@ -12,6 +12,7 @@ import { correction } from "../../__tests__/correction-feed";
 import { fakeDocumentRuntime, markedText } from "../../__tests__/document-runtime";
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
+import { heldNotDisabled } from "../../__tests__/held-press";
 import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-details";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { pickNamed } from "../../__tests__/list-picks";
@@ -2895,9 +2896,12 @@ test("IssuePage closes an issue and reopens it into Backlog", async () => {
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-1", { status: "done" }, keyedAttempt)
     );
-    // While the write is in flight the control is disabled: no second close can be queued.
+    // While the write is in flight the control is held: no second close can be queued.
     expect(
-      (screen.getByRole("button", { name: "Close issue" }) as HTMLButtonElement).disabled
+      heldNotDisabled(
+        screen.getByRole<HTMLButtonElement>("button", { name: "Close issue" }),
+        "Close issue"
+      )
     ).toBe(true);
     await act(async () => {
       closeSave.resolve({ ...issue, closed_at: "2026-09-12T10:00:00Z", status: "done" });
@@ -2906,7 +2910,7 @@ test("IssuePage closes an issue and reopens it into Backlog", async () => {
 
     expect(await screen.findByText("This issue is closed.")).toBeTruthy();
     const closedStatus = screen.getByLabelText("Status") as HTMLSelectElement;
-    expect(closedStatus.disabled).toBe(true);
+    expect(heldNotDisabled(closedStatus, "Status")).toBe(true);
     expect(closedStatus.value).toBe("done");
 
     await user.click(screen.getByRole("button", { name: "Reopen issue" }));
@@ -2914,7 +2918,10 @@ test("IssuePage closes an issue and reopens it into Backlog", async () => {
       expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { status: "backlog" }, keyedAttempt)
     );
     expect(
-      (screen.getByRole("button", { name: "Reopen issue" }) as HTMLButtonElement).disabled
+      heldNotDisabled(
+        screen.getByRole<HTMLButtonElement>("button", { name: "Reopen issue" }),
+        "Reopen issue"
+      )
     ).toBe(true);
     await act(async () => {
       reopenSave.resolve({ ...issue, status: "backlog" });

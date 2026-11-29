@@ -1,6 +1,7 @@
-import { type FormEvent, type ReactNode, useEffect, useRef } from "react";
+import { type FormEvent, type ReactNode, useCallback, useEffect, useRef } from "react";
 import { Link } from "react-router-dom";
 
+import { focusOnMount } from "../../components/focus-place";
 import { TruncatedText } from "../../components/TruncatedText";
 import { inputMethodKey } from "../../lib/input-method-key";
 import {
@@ -174,6 +175,23 @@ interface DetailsEditorProps extends Omit<HeaderFormProps, "onSaved"> {
   onEditingChange: (editing: boolean) => void;
 }
 
+/** Focus the returning opener once, only when Save closes its editor. */
+function useFocusAfterSave(onEditingChange: DetailsEditorProps["onEditingChange"]) {
+  const returning = useRef(false);
+  const openerRef = useCallback((button: HTMLButtonElement | null) => {
+    if (button === null || !returning.current) return;
+    returning.current = false;
+    focusOnMount(button);
+  }, []);
+  return {
+    openerRef,
+    onSaved: () => {
+      returning.current = true;
+      onEditingChange(false);
+    },
+  };
+}
+
 /**
  * The value of the Message route row of today's issue header's Details. Its groups, in this
  * order: the route - a control that opens its editor, which a `session:` route draws as the agent
@@ -187,6 +205,7 @@ export function IssueRouteDetails({
 }: DetailsEditorProps): ReactNode {
   const { drafts, isClosed } = form;
   const agentText = useAgentText();
+  const { onSaved, openerRef } = useFocusAfterSave(onEditingChange);
   // A `session:` route is an agent: its button names it as `AgentName` does, with the agent's own
   // live link beside it. A role route is its address.
   const routeSession = sessionOfAddress(drafts.route);
@@ -204,6 +223,7 @@ export function IssueRouteDetails({
       className={`inline-flex min-h-11 min-w-0 max-w-full items-center truncate rounded-full px-3 py-2 text-left text-sm outline-none focus-visible:ring-2 xl:px-2 ${surfaceMutedStrongBg} ${textSecondaryOnSurface} ${textSecondaryHoverToPrimary} ${focusVisibleRing}`}
       disabled={isClosed}
       onClick={() => onEditingChange(true)}
+      ref={openerRef}
       title={drafts.route === "" ? undefined : drafts.route}
       type="button"
     >
@@ -213,7 +233,7 @@ export function IssueRouteDetails({
   return (
     <>
       {editing ? (
-        <IssueRouteForm {...form} onSaved={() => onEditingChange(false)} />
+        <IssueRouteForm {...form} onSaved={onSaved} />
       ) : routeSession === undefined ? (
         routeButton(drafts.route === "" ? "No route" : drafts.route)
       ) : (
@@ -244,8 +264,9 @@ export function IssueParentDetails({
   project,
   ...form
 }: DetailsEditorProps & { parent: string | null; project: string }): ReactNode {
+  const { onSaved, openerRef } = useFocusAfterSave(onEditingChange);
   if (editing) {
-    return <IssueParentForm {...form} onSaved={() => onEditingChange(false)} project={project} />;
+    return <IssueParentForm {...form} onSaved={onSaved} project={project} />;
   }
   return (
     <span className="flex min-w-0 flex-wrap items-center gap-2">
@@ -265,6 +286,7 @@ export function IssueParentDetails({
         className={`inline-flex min-h-11 shrink-0 items-center rounded-full px-3 py-2 text-left text-sm outline-none focus-visible:ring-2 xl:px-2 ${surfaceMutedStrongBg} ${textSecondaryOnSurface} ${textSecondaryHoverToPrimary} ${focusVisibleRing}`}
         disabled={form.isClosed}
         onClick={() => onEditingChange(true)}
+        ref={openerRef}
         type="button"
       >
         {parent === null ? "None" : "Edit"}

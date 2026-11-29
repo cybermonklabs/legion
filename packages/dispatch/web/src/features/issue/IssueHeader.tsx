@@ -22,6 +22,7 @@ import type {
   UserState,
 } from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
+import { heldPress } from "../../components/held-press";
 import { PinButton } from "../../components/PinButton";
 import { QueryError } from "../../components/QueryError";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
@@ -246,8 +247,7 @@ export function IssueHeader({
       keys: [],
       label: "Close issue",
       run: () => requestStatus("done"),
-      // `disabled={statusBusy}` on the button, and `isClosed` decides whether it is rendered at
-      // all; a row offered while a status write is in flight would submit a second one.
+      // The button is held while statusBusy; the palette must refuse a second write too.
       when: () => !isClosed && !statusBusy,
     },
     {
@@ -281,6 +281,8 @@ export function IssueHeader({
     routeUnread.route !== (issue.route ?? "");
   const pendingStatus =
     checkingStatus ?? (statusSaving ? updateIssue.variables?.status : undefined);
+  const statusRefused = isClosed || statusBusy;
+  const statusSavingId = useId();
   const selectableStatuses = isClosed ? issueStatuses : openIssueStatuses;
   const openAsks = (issue.open_asks ?? []).filter((ask) => ask.state === "open");
   // The detail carries waiting_on on every open ask; a response without it cannot say whose
@@ -554,8 +556,7 @@ export function IssueHeader({
           <button
             aria-label="Reopen issue"
             className={`min-h-11 rounded-lg px-3 py-2 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`}
-            disabled={statusBusy}
-            onClick={() => requestStatus("backlog")}
+            {...heldPress(statusBusy, () => requestStatus("backlog"))}
             title="Reopen into Backlog"
             type="button"
           >
@@ -635,7 +636,13 @@ export function IssueHeader({
               </h1>
             )}
             <PinButton
-              disabled={updateState.isPending}
+              busy={
+                updateState.isPending
+                  ? updateState.variables
+                    ? "Pinning issue…"
+                    : "Unpinning issue…"
+                  : undefined
+              }
               label={state.pinned ? "Unpin issue" : "Pin issue"}
               onClick={() => pinGuard.guard(() => updateState.mutate(!state.pinned))}
               pinned={state.pinned}
@@ -655,10 +662,13 @@ export function IssueHeader({
                 className={`hidden h-2 w-2 rounded-full sm:block ${statusPillDot}`}
               />
               <select
+                aria-describedby={statusSaving ? statusSavingId : undefined}
+                aria-disabled={statusRefused || undefined}
                 aria-label="Status"
-                className={`min-w-0 appearance-none font-inherit outline-none disabled:cursor-not-allowed disabled:opacity-50 ${bgTransparent} ${statusPill.text}`}
-                disabled={isClosed || statusBusy}
-                onChange={(event) => requestStatus(event.target.value)}
+                className={`min-w-0 appearance-none font-inherit outline-none refused:cursor-not-allowed refused:opacity-50 ${bgTransparent} ${statusPill.text}`}
+                onChange={(event) => {
+                  if (!statusRefused) requestStatus(event.currentTarget.value);
+                }}
                 value={pendingStatus ?? issue.status}
               >
                 {selectableStatuses.map((status) => (
@@ -730,8 +740,7 @@ export function IssueHeader({
                 <button
                   aria-label={`Release the claim on ${issue.key}`}
                   className={`min-h-11 shrink-0 rounded-lg px-2 py-2 text-sm font-medium sm:px-3 md:min-h-8 md:py-1 xl:px-2 ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`}
-                  disabled={releaseClaim.isPending}
-                  onClick={() => releaseClaim.mutate()}
+                  {...heldPress(releaseClaim.isPending, () => releaseClaim.mutate())}
                   title="Release this claim so another agent can take the issue"
                   type="button"
                 >
@@ -780,8 +789,7 @@ export function IssueHeader({
               <button
                 aria-label="Close issue"
                 className={`min-h-11 shrink-0 rounded-lg px-2 py-2 text-sm font-medium sm:px-3 md:min-h-8 md:py-1 xl:px-2 ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`}
-                disabled={statusBusy}
-                onClick={() => requestStatus("done")}
+                {...heldPress(statusBusy, () => requestStatus("done"))}
                 type="button"
               >
                 {pendingStatus === "done" ? (
@@ -804,7 +812,11 @@ export function IssueHeader({
         </p>
       )}
       {statusSaving ? (
-        <span className={`mt-1 block text-xs ${textMutedOnSurface}`} role="status">
+        <span
+          className={`mt-1 block text-xs ${textMutedOnSurface}`}
+          id={statusSavingId}
+          role="status"
+        >
           {pendingStatus === "done"
             ? "Closing…"
             : pendingStatus === "backlog" && isClosed

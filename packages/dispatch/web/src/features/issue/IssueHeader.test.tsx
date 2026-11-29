@@ -7,13 +7,15 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { settle } from "../../__tests__/fake-clock";
+import { pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import { userStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { IssueDetails, UserIssueState, UserState } from "../../api/types";
-import { patchAnswer } from "../issue-page/issue-fixtures";
+import type { Issue, IssueDetails, UserIssueState, UserState } from "../../api/types";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
+import { patchAnswer, sessionClaim } from "../issue-page/issue-fixtures";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { IssueHeader } from "./IssueHeader";
@@ -73,7 +75,7 @@ const issue: IssueDetails = {
   verification_artifact_id: "",
 };
 
-/** These rows are about the pin: the header's priority write never runs, and `issue` has none. */
+/** The header's priority write never runs, and the test issue has none. */
 const idlePriorityWrite: IssuePriorityWrite = {
   failed: false,
   pending: false,
@@ -92,13 +94,19 @@ const unpinned: UserState = { [issue.key]: unpinnedState };
 /** The pin's PUT's answer: Dispatch's state of the issue once it took the pin. */
 const pinnedState: UserIssueState = { ...unpinnedState, pinned: true, seq: 1 };
 
-/** The header given the viewer's state of `issue`. */
-function Header({ state }: { state: UserIssueState }): ReactNode {
+/** The header given the issue and the viewer's state of it. */
+function Header({
+  state,
+  shown = issue,
+}: {
+  state: UserIssueState;
+  shown?: IssueDetails;
+}): ReactNode {
   return (
     <IssueHeader
       documentArtifact={undefined}
-      isClosed={false}
-      issue={issue}
+      isClosed={shown.closed_at !== null}
+      issue={shown}
       priorityWrite={idlePriorityWrite}
       state={state}
     />
@@ -154,6 +162,179 @@ function renderHeader(client: QueryClient, ui: ReactNode) {
     user: userEvent.setup(),
   };
 }
+
+/** Draws a header with a held issue PATCH that the test answers on cleanup. */
+function renderHeldPatch(shown = issue) {
+  const client = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const save = Promise.withResolvers<Issue>();
+  const patch = answerIssuePatches().mockReturnValue(save.promise);
+  const view = renderHeader(client, <Header shown={shown} state={unpinnedState} />);
+  return {
+    ...view,
+    patch,
+    finish: async () => {
+      try {
+        await act(async () => {
+          const input = patch.mock.calls[0]?.[1];
+          save.resolve(input === undefined ? shown : patchAnswer(shown, input));
+        });
+        await waitFor(() => expect(client.isMutating()).toBe(0));
+      } finally {
+        view.unmount();
+        patch.mockRestore();
+      }
+    },
+  };
+}
+
+test.each([
+  [
+    "Reopen keeps the focus while the status write runs",
+    "Reopen issue",
+    "backlog",
+    { ...issue, closed_at: issue.updated_at, status: "done" },
+  ],
+  ["Close issue keeps the focus while the status write runs", "Close issue", "done", issue],
+] as const)("%s", async (_title, name, status, shown) => {
+  const view = renderHeldPatch(shown);
+  try {
+    const button = view.q.getByRole("button", { name });
+    await pressHeld(view.user, button, { name, sent: () => view.patch.mock.calls.length });
+    expect(view.patch).toHaveBeenCalledWith(issue.key, { status }, keyedAttempt);
+  } finally {
+    await view.finish();
+  }
+});
+
+test("the Status select keeps the focus while the status write runs", async () => {
+  const view = renderHeldPatch();
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  try {
+    const select = view.q.getByRole<HTMLSelectElement>("combobox", { name: "Status" });
+    act(() => select.focus());
+    await view.user.selectOptions(select, "todo");
+    await waitFor(() =>
+      expect(view.patch).toHaveBeenCalledWith(issue.key, { status: "todo" }, keyedAttempt)
+    );
+    expect(document.activeElement === select ? "Status" : document.activeElement?.tagName).toBe(
+      "Status"
+    );
+    expect(select).toHaveAttribute("aria-disabled", "true");
+
+    await view.user.selectOptions(select, "backlog");
+    expect(view.patch).toHaveBeenCalledTimes(1);
+    expect(select).toHaveValue("todo");
+    expect(document.activeElement).toBe(select);
+  } finally {
+    stopFocusFixup();
+    await view.finish();
+  }
+});
+
+test("Release keeps the focus while the claim is released", async () => {
+  const client = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const agents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const save = Promise.withResolvers<IssueDetails>();
+  const release = spyOn(api, "releaseIssueClaim").mockReturnValue(save.promise);
+  const view = renderHeader(
+    client,
+    <Header shown={{ ...issue, claim: sessionClaim }} state={unpinnedState} />
+  );
+  try {
+    const name = `Release the claim on ${issue.key}`;
+    await pressHeld(view.user, view.q.getByRole("button", { name }), {
+      name,
+      sent: () => release.mock.calls.length,
+    });
+    expect(release).toHaveBeenCalledWith(issue.key, keyedAttempt);
+  } finally {
+    try {
+      await act(async () => {
+        save.resolve(issue);
+      });
+      await waitFor(() => expect(client.isMutating()).toBe(0));
+    } finally {
+      view.unmount();
+      release.mockRestore();
+      agents.mockRestore();
+    }
+  }
+});
+
+test("Pin issue keeps the focus while the pin write runs", async () => {
+  const client = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const view = renderHeader(client, <Header state={unpinnedState} />);
+  try {
+    const name = "Pin issue";
+    await pressHeld(view.user, view.q.getByRole("button", { name }), {
+      name,
+      sent: () => view.putIssueState.mock.calls.length,
+    });
+    expect(view.putIssueState).toHaveBeenCalledWith(issue.key, { pinned: true }, keyedAttempt);
+  } finally {
+    try {
+      await act(async () => {
+        view.pinSave.resolve(pinnedState);
+      });
+      await waitFor(() => expect(client.isMutating()).toBe(0));
+    } finally {
+      view.unmount();
+    }
+  }
+});
+
+test.each([
+  {
+    title: "Save route gives the focus to the route button once the editor closes",
+    opener: "Messages default to no route",
+    field: "Message route",
+    save: "Save route",
+    value: "role:legion-controller-core",
+    input: { route: "role:legion-controller-core" },
+    reopened: "Messages default to role:legion-controller-core",
+  },
+  {
+    title: "Save parent gives the focus to the parent button once the editor closes",
+    opener: "None, set parent issue",
+    field: "Parent",
+    save: "Save parent",
+    value: "CORE-2",
+    input: { parent: "CORE-2" },
+    reopened: "None, set parent issue",
+  },
+])("$title", async ({ opener, field, save, value, input, reopened }) => {
+  const view = renderHeldPatch();
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  try {
+    const details = view.q.getByRole("button", { name: "Details" });
+    if (details.getAttribute("aria-expanded") !== "true") await view.user.click(details);
+    const button = view.q.getByRole("button", { name: opener });
+    act(() => button.focus());
+    await view.user.keyboard("{Enter}");
+    expect(view.q.getByRole("textbox", { name: field })).toHaveFocus();
+    await view.user.paste(value);
+    await view.user.tab();
+    const saveButton = view.q.getByRole("button", { name: save });
+    expect(saveButton).toHaveFocus();
+    await view.user.keyboard("{Enter}");
+
+    await waitFor(() => expect(view.patch).toHaveBeenCalledWith(issue.key, input, keyedAttempt));
+    expect(saveButton).not.toBeInTheDocument();
+    const next = view.q.getByRole("button", { name: reopened });
+    expect(document.activeElement === next ? reopened : document.activeElement?.tagName).toBe(
+      reopened
+    );
+  } finally {
+    stopFocusFixup();
+    await view.finish();
+  }
+});
 
 // The pin's answer went into the cache under a read of the viewer's state asked while the PUT was
 // out, and that read's answer, of the state from before Dispatch took the pin, landed over it: the

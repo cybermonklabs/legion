@@ -12,6 +12,7 @@ import {
   secondaryButtonText,
   textMutedHoverToSecondary,
 } from "../theme/classes";
+import { heldPress } from "./held-press";
 import { useTooltips } from "./tooltips";
 
 /** The one pin glyph: an outline that fills with `currentColor` once pinned. */
@@ -35,16 +36,17 @@ function PinIcon({ pinned }: { pinned: boolean }): ReactNode {
  *  target on every breakpoint, so a turn's height never depends on its asynchronously rendered
  *  Markdown body (`ViewportAnchor` compensates React commits, not that later DOM swap). */
 export function PinButton({
+  busy,
   className,
-  disabled = false,
   label,
   onClick,
   pinned,
   quiet = false,
   title,
 }: {
+  /** Describes the write while it holds the button, without replacing the toggle's name. */
+  busy?: string;
   className?: string;
-  disabled?: boolean;
   label: string;
   onClick: () => void;
   pinned: boolean;
@@ -71,14 +73,14 @@ export function PinButton({
         : `${pageLineBorder} ${pageMutedText}`;
   return (
     <button
+      aria-description={busy}
       aria-label={label}
       aria-pressed={pinned}
-      className={`flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg disabled:cursor-not-allowed disabled:opacity-50 ${
+      className={`flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg refused:cursor-not-allowed refused:opacity-50 ${
         quiet ? "" : "md:min-h-8 md:min-w-8"
       } ${look} ${className ?? ""}`}
-      disabled={disabled}
-      onClick={onClick}
-      title={tooltips ? (title ?? label) : undefined}
+      {...heldPress(busy !== undefined, onClick)}
+      title={tooltips ? (busy ?? title ?? label) : undefined}
       type="button"
     >
       <PinIcon pinned={pinned} />
