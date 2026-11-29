@@ -45,10 +45,12 @@ test("the compiled manifest reads check.branches without creating it and can cre
     "check",
   ]);
   const version = compiledBlockSchema.version;
-  const owner = compiledBlockSchema.types.find(({ name }) => name === "plan_task")?.attributes.owner;
+  const owner = compiledBlockSchema.types.find(({ name }) => name === "plan_task")?.attributes
+    .owner;
   expect(owner?.creatable_since).toBeDefined();
   expect(owner?.creatable_since ?? Infinity).toBeLessThanOrEqual(version);
-  const branches = compiledBlockSchema.types.find(({ name }) => name === "check")?.attributes.branches;
+  const branches = compiledBlockSchema.types.find(({ name }) => name === "check")?.attributes
+    .branches;
   expect(branches).toMatchObject({ creatable_since: version + 1, kind: "string", since: version });
   const withoutIt = (schema: BlockSchema): BlockSchema => ({
     ...schema,

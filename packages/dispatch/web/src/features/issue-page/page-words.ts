@@ -154,8 +154,8 @@ export const BLOCK_TYPE_NAMES = joinWords("BLOCK_TYPE_NAMES", {
  * entry holding an empty table would invite a row to draw a blank badge.
  *
  * The ask's three states are the `state` choices of the `ask` block (`blocks.json`). The
- * check's seven are `checkState`'s (`tree-drafts.ts`), and the page
- * must tell all seven apart, so each keeps a word of its own.
+ * check's eight are `checkStanding`'s (`statement-rules.ts`), and the page
+ * must tell all eight apart, so each keeps a word of its own.
  *
  * A decision's states are spec R2's, "wherever a decision is drawn": `waiting_review` is an
  * agent's decision that waits for a person's review, `kept` one a person kept as it reads now -
@@ -1337,7 +1337,7 @@ export const FILE_WORDS = joinWords("FILE_WORDS", {
  * The `data-glyph` token of each shape the page draws: one per node type, one per state of the
  * three types that have states, and one per kind of author. No two types share a token and no
  * two states of one type's surface share one, so a reader who tells shapes apart tells the
- * nodes apart; a state's token carries its type, which keeps the check's seven states distinct
+ * nodes apart; a state's token carries its type, which keeps the check's eight states distinct
  * from the ask's own as well, including the `retracted` both of them hold.
  *
  * The four ways an ask is closed carry four tokens drawing the one closed shape

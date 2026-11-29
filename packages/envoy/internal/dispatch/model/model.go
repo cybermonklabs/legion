@@ -1938,13 +1938,16 @@ type BasisLearnedAt struct {
 // that such a pass stands, and no role "" is ever in Roles.
 //
 // A `before_merge` check compared with heads has subjects, the heads a pass must stand at: each
-// open pull request's head, or where the issue has none, the newest merged one's final head. A
-// pass stands only when one stands at each subject, and Subjects says the state of each. Reason
+// open pull request's head in the check's scope, or if none is open, the final head of the one
+// that merged last. A check that names branches includes only pull requests on those branches.
+// A pass stands only when one stands at each subject, and Subjects says the state of each. Reason
 // is PassStandsReasonPassAndFail where the answer is unknown because a pass and a fail that count
 // at one commit, from any role, make that commit's state unknown (R4), and
 // PassStandsReasonReadFailed where it is unknown because a read Dispatch makes did not answer:
-// the check runs of a check CI proves that has no subject, or the time each merged pull request of
-// an issue with none open merged, so that Dispatch cannot tell which of them is the newest.
+// the check runs of a check CI proves that has no subject, or the time a pull request in scope
+// merged, so Dispatch cannot tell which merged last. Reason is not_yet_due where the check names
+// no branch and a pull request on a branch another check names is open. It is
+// no_pull_request_on_branches where no open or merged pull request matches the check's branches.
 //
 // An `after_merge` or a `default_branch` check is decided by its newest result that counts
 // (R19): Reason is PassStandsReasonFail where that result is a fail, PassStandsReasonNoResult
@@ -1954,10 +1957,9 @@ type BasisLearnedAt struct {
 // answer. Results names the results that decide the answer, where the rule that answers names
 // them, and Commit is their commit, absent where Results is empty.
 type CheckPassStands struct {
-	Answer string   `json:"answer" enum:"yes,no,unknown"`
-	Roles  []string `json:"roles,omitempty"`
-	NoRole bool     `json:"no_role,omitempty"`
-	// Reason distinguishes a check that is not yet due or has no matching pull request from a failure.
+	Answer   string              `json:"answer" enum:"yes,no,unknown"`
+	Roles    []string            `json:"roles,omitempty"`
+	NoRole   bool                `json:"no_role,omitempty"`
 	Reason   string              `json:"reason,omitempty" enum:"pass_and_fail,fail,no_result,not_placed,read_failed,program_not_named,no_deploy,deploy_not_merged,no_result_from_deploy,no_pull_request_on_branches,not_yet_due"`
 	Subjects []PassStandsSubject `json:"subjects,omitempty"`
 	Results  []string            `json:"results,omitempty"`

@@ -111,7 +111,7 @@ func TestPodUpdateAsksEachRoleOnceOnItsOwnTopicOverTenSweeps(t *testing.T) {
 	rows := map[claim.Role]int{}
 	for _, ask := range rig.asks() {
 		rows[ask.Role]++
-		text := supervise.UpdateTask(ask.Role, podUpdateRound, recordedReasons(podUpdateDrift), podUpdateStart.Add(podUpdateGrace))
+		text := supervise.UpdateTask(podUpdateRound, recordedReasons(podUpdateDrift), podUpdateStart.Add(podUpdateGrace))
 		if ask.Round != podUpdateRound || ask.Pod != podUpdatePod || ask.Text != text {
 			t.Errorf("the ask to the %s = %+v, want round %s of pod %s with the round's text:\n%s", ask.Role, ask, podUpdateRound, podUpdatePod, text)
 		}
@@ -193,9 +193,6 @@ func TestPodUpdateTellsEveryRoleToCommitAndPush(t *testing.T) {
 				t.Errorf("the ask to the %s does not hold %q", role, says)
 			}
 		}
-		if says := "1. You create no commit, so you push nothing."; strings.Contains(text, says) {
-			t.Errorf("the ask to the %s holds obsolete instruction %q", role, says)
-		}
 	}
 }
 
@@ -235,7 +232,7 @@ func TestPodUpdateALaterSweepThatReadsOtherDriftKeepsTheRoundsTerms(t *testing.T
 		t.Fatalf("the sweeps enqueued %d asks, want one for each of the %d roles: %+v", len(asks), len(roles), asks)
 	}
 	for _, ask := range asks {
-		if text := supervise.UpdateTask(ask.Role, podUpdateRound, recordedReasons(podUpdateDrift), podUpdateStart.Add(podUpdateGrace)); ask.Text != text {
+		if text := supervise.UpdateTask(podUpdateRound, recordedReasons(podUpdateDrift), podUpdateStart.Add(podUpdateGrace)); ask.Text != text {
 			t.Errorf("the ask to the %s says:\n%s\nwant the round's own terms:\n%s", ask.Role, ask.Text, text)
 		}
 	}

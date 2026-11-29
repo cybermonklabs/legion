@@ -358,26 +358,34 @@ test.skipIf(skipGo)(
   GO_BOUND
 );
 
-test.skipIf(skipGo)("the reviewer's record names its pull request and accepts completion", async () => {
-  const head = "1".repeat(40);
-  await withStandin(
-    freshDir(),
-    [PROJECT, "LWEVAL-4", "reviewer", ...REPO, "--pull-request", "1001", head],
-    async (standin) => {
-      const answered = await fetch(`${standin.url}/legion/v1/issues/LWEVAL-4/record`);
-      expect(answered.status).toBe(200);
-      expect(LegionIssueRecordResponse.parse(await answered.json())).toMatchObject({
-        phase: "reviewing",
-        pullRequest: { repo: REPOSITORY, number: 1001, head, state: "open", mergeState: "clean" },
-      });
-      const grantId = await grant(standin, await register(standin));
-      const complete = await post(standin, "/legion/v1/handoff/complete", {
-        grantId, verdict: "pass", summary: "Reviewed", handoffId: "review-record", handoffVersion: 1,
-      });
-      expect(complete.status).toBe(200);
-    }
-  );
-}, GO_BOUND);
+test.skipIf(skipGo)(
+  "the reviewer's record names its pull request and accepts completion",
+  async () => {
+    const head = "1".repeat(40);
+    await withStandin(
+      freshDir(),
+      [PROJECT, "LWEVAL-4", "reviewer", ...REPO, "--pull-request", "1001", head],
+      async (standin) => {
+        const answered = await fetch(`${standin.url}/legion/v1/issues/LWEVAL-4/record`);
+        expect(answered.status).toBe(200);
+        expect(LegionIssueRecordResponse.parse(await answered.json())).toMatchObject({
+          phase: "reviewing",
+          pullRequest: { repo: REPOSITORY, number: 1001, head, state: "open", mergeState: "clean" },
+        });
+        const grantId = await grant(standin, await register(standin));
+        const complete = await post(standin, "/legion/v1/handoff/complete", {
+          grantId,
+          verdict: "pass",
+          summary: "Reviewed",
+          handoffId: "review-record",
+          handoffVersion: 1,
+        });
+        expect(complete.status).toBe(200);
+      }
+    );
+  },
+  GO_BOUND
+);
 
 // Catches: what the claim owes answered 404, or answered from anything but the phase the record
 // holds its issue in. The phase reminder (pi-shared/src/phase-reminder.ts) asks `claims/owed`

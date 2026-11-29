@@ -441,18 +441,19 @@ const specFormDocumentOwner = documentOwnerValidation(true);
  * goes beside it. The schema hands each callback the parsed arguments object.
  */
 function specFormRefusal(value: unknown): string | undefined {
-  const input = value as Readonly<Record<string, unknown>>;
-  if (input["root"] !== undefined) {
+  const input = value as Readonly<Record<string, unknown>> & {
+    readonly root?: unknown;
+    readonly version?: unknown;
+    readonly artifact?: unknown;
+  };
+  if (input.root !== undefined) {
     return SPEC_FORM_DOCUMENT_ARGUMENTS.every((name) => input[name] === undefined)
       ? undefined
       : SPEC_FORM_ROOT_RULE;
   }
   return brokenParts([
     [specFormDocumentOwner.check(value), specFormDocumentOwner.message],
-    [
-      input["version"] === undefined || typeof input["artifact"] === "string",
-      SPEC_FORM_VERSION_RULE,
-    ],
+    [input.version === undefined || typeof input.artifact === "string", SPEC_FORM_VERSION_RULE],
   ]);
 }
 
@@ -928,6 +929,7 @@ const CHECK_BRANCHES_RULE =
   "When present, a check's branches attribute must list one or more literal Git branch names " +
   "separated by whitespace. A write that adds or changes an invalid value is refused with " +
   "400 INVALID_CHECK_BRANCHES.";
+const CHECK_WRITE_RULES = `${CI_CHECK_RULE} ${CHECK_BRANCHES_RULE} `;
 
 /** Which check CI proves, written once for the two tools that record and read results, each
  *  ending it with its own punctuation. */
@@ -1237,22 +1239,26 @@ const DEPLOY_TIME =
   /^(\d{4})-(\d{2})-(\d{2})T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/;
 
 function deployRepoProblem(value: unknown): string | undefined {
-  const input = value as Record<string, unknown>;
-  return typeof input["repo"] !== "string" || !DEPLOY_REPO.test(input["repo"])
+  const input = value as { readonly repo?: unknown };
+  return typeof input.repo !== "string" || !DEPLOY_REPO.test(input.repo)
     ? "repo must be owner/repo"
     : undefined;
 }
 
 function deployProblem(value: unknown): string | undefined {
-  const input = value as Record<string, unknown>;
+  const input = value as {
+    readonly program?: unknown;
+    readonly commit?: unknown;
+    readonly deployed_at?: unknown;
+  };
   const repo = deployRepoProblem(input);
   if (repo !== undefined) return repo;
-  if (typeof input["program"] !== "string" || !DEPLOY_PROGRAM.test(input["program"]))
+  if (typeof input.program !== "string" || !DEPLOY_PROGRAM.test(input.program))
     return "program must be 1 to 64 lowercase letters, digits or hyphens";
-  if (typeof input["commit"] !== "string" || !DEPLOY_COMMIT.test(input["commit"]))
+  if (typeof input.commit !== "string" || !DEPLOY_COMMIT.test(input.commit))
     return "commit must be 40 lowercase hexadecimal characters";
-  if (input["deployed_at"] !== undefined) {
-    const value = input["deployed_at"];
+  if (input.deployed_at !== undefined) {
+    const value = input.deployed_at;
     if (typeof value !== "string") return "deployed_at must be RFC3339";
     const parts = DEPLOY_TIME.exec(value);
     const timestamp = Date.parse(value);
@@ -1274,8 +1280,10 @@ function resultProblem(value: unknown): string | undefined {
   const input = value as Record<string, unknown> & {
     readonly retract?: unknown;
     readonly reason?: unknown;
+    readonly project?: unknown;
+    readonly verdict?: unknown;
   };
-  if (input["project"] !== undefined) {
+  if (input.project !== undefined) {
     const others = RESULT_NOT_PROJECT_FIELDS.filter((field) => input[field] !== undefined);
     if (others.length > 0) {
       return `${RESULT_PROJECT_RULE} This call also carries ${others.join(", ")}.`;
@@ -1286,7 +1294,7 @@ function resultProblem(value: unknown): string | undefined {
     }
     return undefined;
   }
-  if (input["verdict"] === "could_not_run") {
+  if (input.verdict === "could_not_run") {
     return "verdict could_not_run goes with project alone: a role's result of a check of a Verification document is pass or fail.";
   }
   const carried = RESULT_RECORD_FIELDS.filter((field) => input[field] !== undefined);
@@ -1319,16 +1327,20 @@ const RESULTS_OWNER_RULE =
 /** The refusal of the first rule a `dispatch_results` call breaks, or undefined when it keeps
  *  them: one owner, and each form's own arguments alone. */
 function resultsProblem(value: unknown): string | undefined {
-  const input = value as Record<string, unknown>;
-  if ((input["issue"] === undefined) === (input["project"] === undefined)) {
+  const input = value as Record<string, unknown> & {
+    readonly issue?: unknown;
+    readonly project?: unknown;
+    readonly commit?: unknown;
+  };
+  if ((input.issue === undefined) === (input.project === undefined)) {
     return RESULTS_OWNER_RULE;
   }
-  if (input["project"] !== undefined) {
+  if (input.project !== undefined) {
     const issueOnly = ["at", "brief", "as_of"].filter((field) => input[field] !== undefined);
     if (issueOnly.length > 0) {
       return `With project, the read takes commit, check and json alone, and this call also carries ${issueOnly.join(", ")}.`;
     }
-    if (input["commit"] === undefined) {
+    if (input.commit === undefined) {
       return "With project, the read needs commit, the 40-character lowercase hex commit whose results it prints.";
     }
     return undefined;
@@ -1541,7 +1553,7 @@ export const dispatchToolSpecs = [
       "Create a native Dispatch issue for newly tracked work. Search first with dispatch search; if potentially duplicate issues exist, this returns 409 POSSIBLE_DUPLICATE unless --force is set after reading them, or, when the refusal cannot be recorded, creates the issue and names the near copy to read in the result. " +
       "Where the spec is large, or changed in a way you cannot check alone, a fresh read-only reader can find its gaps and check its factual claims; a Legion architect can use `plan-gap-analyst` and `plan-reviewer`. " +
       "A spec holding an ask block whose body breaks its content rule (one or more question paragraphs, then at most one bullet list of options, last) is refused with 400 INVALID_ASK_BLOCK. " +
-      `${CI_CHECK_RULE} ${CHECK_BRANCHES_RULE} ` +
+      CHECK_WRITE_RULES +
       "Create a project only when a person asks for one; work that spans projects goes in the project that owns most of it. " +
       `${RELATED_CHECK_RESULT} With --force, the result also names each issue whose title you forced past. ` +
       `Do not use it when an existing issue already covers the work; read or update that issue instead. ${ISSUE_REFERENCE}`,
@@ -2399,7 +2411,7 @@ export const dispatchToolSpecs = [
       "A delete whose find is a block's entire text removes the block (a list emptied of its items goes too); delete with block removes any block by id, and move with block relocates one. A delete or retype that would take an ask block out of the document while its ask is open is refused, with nothing sent. delete_row and delete_column take a table block and a zero-based index, preserving the table block id and refusing to remove cells with open asks or unresolved comments. " +
       'Insert and move anchors also accept "start", "end", "heading:<exact heading text>", and "block:<id>"; dispatch doc-read --blocks lists every block\'s id, type, opening words and token, and each table\'s rows and cells with the indexes delete_row and delete_column take (GET /api/v1/artifacts/{artifact UUID}/blocks serves the same list). ' +
       "Optionally require the state just read: precondition selects exactly one of a document token from dispatch doc-read, or block {id, token} values from dispatch doc-read --blocks. A block guard must include every block the batch changes; Dispatch resolves quote targets and rejects an uncovered batch rather than applying it. Use a document token for insert or move, which depend on document order. Prefer block tokens when the covered content blocks are independent sections. Tokens include inline marks, so a fresh human comment also makes a stale edit fail. PRECONDITION_FAILED means re-read; EDIT_QUEUE_FULL means back off before retrying. " +
-      `${CI_CHECK_RULE} ${CHECK_BRANCHES_RULE} ` +
+      CHECK_WRITE_RULES +
       "The result carries the document token this edit produced, so a chain of guarded edits passes each result's token as the next edit's precondition with no dispatch doc-read between them. " +
       "A batch that leaves the document exactly as it was mints no version, named or not, and the result says nothing changed and names each operation that did nothing. " +
       "A change a browser removes while the edit is in flight is never reported as applied: EDIT_LOST_TO_CONCURRENT_CHANGE means the write was refused and nothing was written, so re-read the document and decide again, as with PRECONDITION_FAILED; lost_ops on a successful result names operations whose text the live document no longer has, because the deletion landed after the version was written. " +
@@ -3035,7 +3047,7 @@ export const dispatchToolSpecs = [
       `Markdown is also refused with 413 CAP_EXCEEDED when it makes more than 65,536 elements (a block weighs 3, and an empty list item, quote, footnote definition or typed block 3 more for the empty paragraph it holds; a table cell 4, a hard line break 3, an image 3, a piece of inline HTML 2, an autolink 2, a footnote reference 2; inline syntax, marks, lines of text and backslash escapes or character references 1 each), or when a new version would leave the document's stored markdown (what its text reads back as) longer than ${MARKDOWN_DOCUMENT_MAX_BYTES / (1 << 20)} MiB or making more than 65,536 elements, and longer or heavier than before; shorten it or split it across documents. ` +
       "In a table row, write every | in a cell as \\|, in code too: a | after two backslashes ends the cell, and a row with more cells than its table is refused. " +
       "Markdown holding an ask block whose body breaks its content rule (one or more question paragraphs, then at most one bullet list of options, last) is refused with 400 INVALID_ASK_BLOCK; a new version of a document is held to it only for the asks it writes or changes. " +
-      `${CI_CHECK_RULE} ${CHECK_BRANCHES_RULE} ` +
+      CHECK_WRITE_RULES +
       `${OWNER_REFERENCE}`,
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE).optional(),

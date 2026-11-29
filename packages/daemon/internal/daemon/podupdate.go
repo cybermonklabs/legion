@@ -3754,9 +3754,10 @@ func (s *supervision) askRound(ctx context.Context, issue string, group []superv
 		return
 	}
 	reasons := s.roundTerms(group, round)
+	text := supervise.UpdateTask(round, reasons, *bound)
 	rows := make([]record.OutboxPayload, len(asking))
 	for i, c := range asking {
-		rows[i] = record.UpdateAsk{Role: c.Role, Round: round, Pod: pod, Text: supervise.UpdateTask(c.Role, round, reasons, *bound)}
+		rows[i] = record.UpdateAsk{Role: c.Role, Round: round, Pod: pod, Text: text}
 	}
 	written, err := s.plan.enqueue(ctx, issue, rows...)
 	if err != nil {

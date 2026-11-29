@@ -578,7 +578,7 @@ func requireAttributeReadAtN(t *testing.T, block, name string, n int, markdown, 
 		t.Errorf("a build at version %d writing a %s carrying %s = %v, want ErrUnknownElement naming it", before, block, name, err)
 	}
 	if err := stored.Validate(); !errors.Is(err, ErrUnknownElement) {
-		t.Errorf("a build at version %d reading a stored plan task carrying %s = %v, want ErrUnknownElement", before, name, err)
+		t.Errorf("a build at version %d reading a stored %s carrying %s = %v, want ErrUnknownElement", before, block, name, err)
 	}
 	restore()
 }

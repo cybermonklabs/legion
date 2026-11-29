@@ -11,7 +11,7 @@ export async function publishAttesterForge(
   { repo, pr, port }: AttesterForge,
   dir: string,
   issue: string,
-  title: string,
+  title: string
 ) {
   const branch = `legion/${issue}`;
   const git = (...argv: string[]) => {
@@ -27,20 +27,50 @@ export async function publishAttesterForge(
   const response = await fetch(`http://127.0.0.1:${port}/__fixture/repos`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ [repo]: {
-      installation_id: 901, contents: "read", pull_requests: "read", actions: "read",
-      branches: ["trunk", branch], default_branch: "trunk",
-      branch_commits: { trunk: baseCommits, [branch]: commits },
-      pulls: { [pr]: { title, body: `Dispatch: ${issue}`, state: "open", head_sha: head,
-        head_ref: branch, base_ref: "trunk", updated_at: now } },
-      commit_pulls: Object.fromEntries(commits.slice(baseCommits.length).map((commit) => [commit, [pr]])),
-      check_runs: { [head]: [{ id: 1, check_suite_id: 2, name: "unit", status: "completed",
-        conclusion: "success", completed_at: now }] },
-      workflow_runs: { [head]: [{ id: 3, check_suite_id: 2, event: "pull_request", name: "Checks" }] },
-    } }),
+    body: JSON.stringify({
+      [repo]: {
+        installation_id: 901,
+        contents: "read",
+        pull_requests: "read",
+        actions: "read",
+        branches: ["trunk", branch],
+        default_branch: "trunk",
+        branch_commits: { trunk: baseCommits, [branch]: commits },
+        pulls: {
+          [pr]: {
+            title,
+            body: `Dispatch: ${issue}`,
+            state: "open",
+            head_sha: head,
+            head_ref: branch,
+            base_ref: "trunk",
+            updated_at: now,
+          },
+        },
+        commit_pulls: Object.fromEntries(
+          commits.slice(baseCommits.length).map((commit) => [commit, [pr]])
+        ),
+        check_runs: {
+          [head]: [
+            {
+              id: 1,
+              check_suite_id: 2,
+              name: "unit",
+              status: "completed",
+              conclusion: "success",
+              completed_at: now,
+            },
+          ],
+        },
+        workflow_runs: {
+          [head]: [{ id: 3, check_suite_id: 2, event: "pull_request", name: "Checks" }],
+        },
+      },
+    }),
     signal: AbortSignal.timeout(5000),
   });
-  if (!response.ok) throw new Error(`scratch forge refused ${repo}: ${response.status} ${await response.text()}`);
+  if (!response.ok)
+    throw new Error(`scratch forge refused ${repo}: ${response.status} ${await response.text()}`);
 }
 
 if (import.meta.main) {

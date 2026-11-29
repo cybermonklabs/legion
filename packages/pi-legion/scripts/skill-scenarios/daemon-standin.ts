@@ -310,7 +310,14 @@ const stateParse = LegionStateResponse.safeParse({
         defaultBranch,
         workers: {},
         ...(each.key === issue && options.pullRequest !== undefined
-          ? { pullRequest: { ...options.pullRequest, repo: repository, state: "open", mergeState: "clean" } }
+          ? {
+              pullRequest: {
+                ...options.pullRequest,
+                repo: repository,
+                state: "open",
+                mergeState: "clean",
+              },
+            }
           : {}),
       },
     ])

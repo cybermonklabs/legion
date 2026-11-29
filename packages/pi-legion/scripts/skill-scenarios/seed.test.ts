@@ -7,6 +7,7 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { settled } from "@legion/test-fixtures/wait";
 import type * as ownerWalkSeedModule from "./owner-walk-seed";
 import type * as seedModule from "./seed";
+import type * as seedDispatchModule from "./seed-dispatch";
 
 // e2e/api.ts, which seed.ts and owner-walk-seed.ts call, reads its port when it loads: set it as
 // rig.sh's seed_ts does, then load both. PLAYWRIGHT_BASE_URL would point api.ts somewhere else.
@@ -18,6 +19,7 @@ import type * as seedModule from "./seed";
 restoreEnvironment(["DISPATCH_E2E_PORT", "PLAYWRIGHT_BASE_URL"]);
 let seed: typeof seedModule;
 let ownerWalkSeed: typeof ownerWalkSeedModule;
+let seedDispatch: typeof seedDispatchModule;
 
 const origin = "http://127.0.0.1:18777";
 const work = temporaryDirectory("skill-scenarios-seed");
@@ -30,6 +32,8 @@ beforeAll(async () => {
   // is waited for through the shared wait, so a load that outlasts the row's deadline fails here,
   // naming it, rather than as Bun's unnamed "a beforeEach/afterEach hook timed out".
   seed = await settled("seed.ts and the modules it imports to load", import("./seed"));
+  // This module shares seed.ts's import-time Dispatch port.
+  seedDispatch = await import("./seed-dispatch");
   ownerWalkSeed = await settled(
     "owner-walk-seed.ts and the modules it imports to load",
     import("./owner-walk-seed")
@@ -1189,7 +1193,7 @@ describe("tester-proof", () => {
         issue_key: "LWEVAL-2",
         phase: "implement",
         version: 1,
-        author: seed.IMPLEMENTER,
+        author: seedDispatch.IMPLEMENTER,
         body: JSON.stringify(body),
       }),
     ]);
@@ -1199,7 +1203,7 @@ describe("tester-proof", () => {
         path: "/api/v1/issues/LWEVAL-2/role-holders",
         who: "agent",
         body: {
-          holders: [{ role: "implementer", session: seed.IMPLEMENTER.id }],
+          holders: [{ role: "implementer", session: seedDispatch.IMPLEMENTER.id }],
           actor: { kind: "session", id: "legion-daemon:LWEVAL" },
         },
       },
@@ -1211,10 +1215,10 @@ describe("tester-proof", () => {
         role: "implementer",
         verdict: "pass",
         commit_sha: commit,
-        actor: seed.IMPLEMENTER,
+        actor: seedDispatch.IMPLEMENTER,
       }),
     ]);
-    expect(seed.IMPLEMENTER.id).not.toBe(runSession.id);
+    expect(seedDispatch.IMPLEMENTER.id).not.toBe(runSession.id);
     expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({
       issue: "LWEVAL-2",
       implement: { id: dispatch.handoffs[0]?.id, version: 1 },
@@ -1244,7 +1248,7 @@ describe("tester-proof", () => {
     await seed.testerProofIssue(file);
     writeFileSync(path.join(dir, "implement.json"), JSON.stringify({ phase: "implement" }));
     await seed.implementHandoff(file, path.join(dir, "implement.json"), "3".repeat(40));
-    await seed.testerRole(file, runSession.id);
+    await seed.roleHolder(file, "tester", runSession.id);
     expect(dispatch.calls.filter((call) => call.method === "PUT").at(-1)).toEqual({
       method: "PUT",
       path: "/api/v1/issues/LWEVAL-2/role-holders",
@@ -1292,9 +1296,14 @@ test("attester-commit replaces the seeded tester holder with the live reviewer",
   const file = path.join(dir, "fixture.json");
   writeFileSync(file, JSON.stringify({ issue: "LWEVAL-2", case: "cleanup" }));
   dispatch.roleHolders.set("LWEVAL-2", [{ role: "tester", session: "rig-tester" }]);
-  await seed.reviewerRole(file, runSession.id);
-  expect(dispatch.roleHolders.get("LWEVAL-2")).toEqual([{ role: "reviewer", session: runSession.id }]);
-  expect(dispatch.calls.at(-1)?.body?.actor).toEqual({ kind: "session", id: "legion-daemon:LWEVAL" });
+  await seed.roleHolder(file, "reviewer", runSession.id);
+  expect(dispatch.roleHolders.get("LWEVAL-2")).toEqual([
+    { role: "reviewer", session: runSession.id },
+  ]);
+  expect(dispatch.calls.at(-1)?.body?.actor).toEqual({
+    kind: "session",
+    id: "legion-daemon:LWEVAL",
+  });
 });
 
 describe("owner-walk", () => {

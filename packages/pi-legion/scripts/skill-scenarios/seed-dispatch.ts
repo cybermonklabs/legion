@@ -8,6 +8,8 @@ import { baseUrl, e2eAgentToken } from "../../../dispatch/e2e/api";
 export const PERSON = "alice";
 /** Dispatch's approval answer (packages/envoy/internal/dispatch/docs/approval_review.go). */
 export const APPROVE = "Approve";
+/** The fixture's implementer session, distinct from the session the run starts. */
+export const IMPLEMENTER = { kind: "session", id: "rig-implementer" } as const;
 
 /** `GET route` as the agent bearer, its JSON answer; a refusal names the route and Dispatch's answer. */
 async function agentGet<T>(route: string): Promise<T> {

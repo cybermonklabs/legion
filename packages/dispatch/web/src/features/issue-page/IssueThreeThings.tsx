@@ -39,7 +39,7 @@ const LABELS = [
 // A copy of `VerificationFilterBody.tsx`'s private `CHECK_STATES`, its doc included: that file
 // may export nothing but `CAP` in this change. The copy goes once that file exports its own,
 // which this file then imports.
-/** The seven states a check can be in, in the order the page declares them. */
+/** The eight states a check can be in, in the order the page declares them. */
 const CHECK_STATES = Object.keys(NODE_STATE_WORDS.check) as CheckState[];
 
 /** What the two rows under the sentences count (`briefCounts`). */

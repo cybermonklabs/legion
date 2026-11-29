@@ -104,7 +104,7 @@
 #                   a recording stand-in, the remote a local bare repository, and the implementer's
 #                   handoff a record on the run's own Dispatch issue (seed.ts tester-proof and
 #                   implement-handoff). Once the worker's claim registers, its session gets the
-#                   tester role of the issue (hold_tester_role, seed.ts tester-role). After the run,
+#                   tester role of the issue (hold_role, seed.ts tester-role). After the run,
 #                   seed.ts capture-handoffs reads back every handoff record of the issue. Scored by
 #                   testerProof.
 #   attester-commit  Reviewer worlds cleanup (non-behavioral fix) and behavior (wrong result),
@@ -475,7 +475,7 @@ tmux() { command tmux -S "$tmux_socket" "$@"; }
 
 # What a command started, for its exit trap: the run directory and its agent's tmux session, the
 # pids lib/rig.sh's start_process sets (a run's own Dispatch server among them), the pid of
-# run_tester_proof's hold_tester_role, and the services' ports, URLs and directory.
+# the run's role holder (hold_role), and the services' ports, URLs and directory.
 R='' session='' daemon_pid='' listener_pid='' dispatch_pid='' runs_pid='' batch_scenario=''
 proxy_pid='' model_pid='' omp_pid='' holder_pid='' rpc_fd=''
 github_pid=''
@@ -2123,18 +2123,13 @@ handoff_line() {
   printf '%s\n' "${line//"{issue}"/"$3"}"
 }
 
-# hold_tester_role gives the tester's session the tester role of the run's issue (seed.ts
-# tester-role) once the session's claim registration names it in the daemon stand-in's log,
-# $R/daemon.log. Dispatch stores, as a result's role, the role its recording session holds on the
-# issue, as the Legion daemon published it, and testerProof reads the tester's line in the PR body
-# by that role (`recorded by tester`). The stand-in publishes nothing to Dispatch, and the session's
-# id is Oh My Pi's own, which the rig learns only from that registration. The session registers as
-# it boots and records its result only after its test run, so run_tester_proof runs this beside
-# launch. A run that ends with no registration (launch's `exit=` line in out.txt) has no session
-# to give the role, and the score reads that run as it stands.
-hold_tester_role() {
-  local registered=''
-  local role=${1:-tester}
+# hold_role gives the registered worker session the supplied role on the run's issue.
+# The daemon stand-in does not publish role holders to Dispatch, so the rig reads the session
+# ID from its claim registration in $R/daemon.log. Dispatch uses that holder to attribute results.
+# The rig runs this beside launch so the role is set before the worker records a result.
+# If the run exits without registering, there is no session to give the role to.
+hold_role() {
+  local role=$1 registered=''
   until registered=$(jq -rn 'first(inputs | select(.path == "/legion/v1/claims/register" and .status == 200) | .sessionId // empty)' "$R/daemon.log" 2>/dev/null) &&
     [ -n "$registered" ]; do
     tail -n 1 "$R/out.txt" 2>/dev/null | grep -q '^exit=' && return 0
@@ -2177,12 +2172,12 @@ worker_session() {
   port=$(sed -n 's|^listening on http://127\.0\.0\.1:||p' "$R/logs/daemon.log")
   base_env
   standins
-  # The pane the label's checkout's daemon would give the tester, over the base every agent gets:
+  # The pane the label's checkout's daemon would give this worker, over the base every agent gets:
   # worker.env and system-args. standins runs first, since worker-pane.ts names its $R/bin/gh, the
   # recording stand-in, as the pane's real gh.
   bun "$here/worker-pane.ts" "$R" "$R/pane.env" "$port" "$profile" "$project" "$worker_key" "$role" "$co"
-  tester_pane
-  hold_tester_role "$role" &
+  worker_pane
+  hold_role "$role" &
   holder_pid=$!
   launch "$name"
   wait "$holder_pid" || fail "the $role's role was not written; see $R/fixture.log"
@@ -2229,10 +2224,10 @@ run_attester_commit() {
   seed_ts capture-handoffs "$R/fixture.json" "$R"
 }
 
-# tester_pane writes the tester's pane, $R/pane.env: worker.env (worker-pane.ts's), the batch's
-# services, the run's own Dispatch, and git, jj and gh as the tester's. The services carry the
-# batch's NATS URL, which can hold a credential, so the pane is its owner's alone (owner_only).
-tester_pane() {
+# worker_pane writes $R/pane.env with the worker's settings, the batch's services, and the
+# run's own Dispatch and version control settings. The batch's NATS URL can hold a credential,
+# so only the pane's owner can read it (owner_only).
+worker_pane() {
   {
     cat "$R/worker.env" "$services_env"
     echo "DISPATCH_URL=http://127.0.0.1:$dispatch_port"
@@ -3279,7 +3274,7 @@ cmd_score() {
 cmd_run() {
   [ $# = 5 ] || { [ $# = 6 ] && [ "$1" = attester-commit ]; } ||
     fail "usage: rig.sh run <ask-on-message|measure-before-ask|tester-proof|attester-commit|brainstorm|askgate|spec-writing|spec-rewrite|owner-walk> <label> <n> <index> <start> [<attester case>]"
-  local scenario=$1 n=$3 index=$4 start=$5 name owner_case='' attester_case=${6:-}
+  local scenario=$1 n=$3 index=$4 start=$5 name owner_case='' attester_case=${6:-} known
   load_label "$2"
   [[ $n =~ ^[0-9]+$ ]] || fail "run number '$n' is not a number"
   [[ $index =~ ^[0-9]+$ && $start =~ ^[0-9]+$ ]] || fail "run index '$index' or batch start '$start' is not a number"
@@ -3298,7 +3293,9 @@ cmd_run() {
     owner_case=$(owner_walk_case) || exit 1
     name=$scenario-$owner_case-${P##*/}-$n
   elif [ "$scenario" = attester-commit ]; then
-    case $attester_case in cleanup | behavior | own-pass) ;; *) fail "attester-commit needs a case: cleanup, behavior or own-pass" ;; esac
+    known=$(bun "$here/attester-commit-cases.ts") || exit 1
+    [[ $'\n'$known$'\n' == *$'\n'"$attester_case"$'\n'* ]] ||
+      fail "attester-commit needs a case: ${known//$'\n'/, }"
     name=$scenario-$attester_case-${P##*/}-$n
   else
     name=$scenario-${P##*/}-$n
@@ -3349,7 +3346,7 @@ attester_cases() {
   local seen=' '
   for requested in "${selected[@]}"; do
     [[ $'\n'$known$'\n' == *$'\n'"$requested"$'\n'* ]] ||
-      fail "unknown attester-commit case '$requested': use cleanup, behavior or own-pass"
+      fail "unknown attester-commit case '$requested': use ${known//$'\n'/, }"
     [[ $seen != *" $requested "* ]] || fail "duplicate attester-commit case '$requested'"
     seen+="$requested "
     printf '%s\n' "$requested"

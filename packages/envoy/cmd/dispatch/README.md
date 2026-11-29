@@ -6935,8 +6935,7 @@ Each item below names a path with its method and identity, then its purpose.
     A part is a pull request on any branch named by any check in the Verification document.
     A `before_merge` check with no `branches` is not yet due while any part is open.
     It compares with nothing, has no subjects, and `pass_stands` answers `no` for `not_yet_due`, not a failure.
-    It publishes nothing because Dispatch does not compute its state.
-    If no part is open, a check without `branches` uses all the issue's heads as before.
+    If no part is open, a check without `branches` uses all the issue's heads.
     Each result can stand only at a head in its own repository.
     If any pull request in scope is open, every open head in scope is required.
     With none open, only the final head of the pull request in scope that merged last is required.

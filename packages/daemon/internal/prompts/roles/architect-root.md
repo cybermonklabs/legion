@@ -277,8 +277,12 @@ wake too.
 Then
 `sign_off` (which moves the task to its next step, or to retro where your acceptance is its last
 step) or send it back with `request_backward_move` (`issue`, `to` the phase of an earlier step of
-the task, and `reason`), a parent whose pass names an older base commit,
-or none, to `testing` (`implementing` where no tester step comes before acceptance); a parent's code fix goes to a child.
+the task, and `reason`). Send a parent whose pass names an older base commit, or none, to
+`testing` if a tester step comes before acceptance. Otherwise send it to `reviewing` if a
+reviewer step comes before acceptance, or to `implementing` if neither step does.
+For `reviewing` or `implementing`, tell that role in the reason to run those checks on the head
+merged with the base tip in its own checkout, not push the merge, and record each result at the
+head with that base commit. A parent's code fix goes to a child.
 Your acceptance comment names each check with its result.
 The gate is the `before_merge` checks of the issue's own Verification document, read at the
 issue's own head: each needs a pass standing at that head, which

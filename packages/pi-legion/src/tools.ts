@@ -951,10 +951,11 @@ export function createLegionTool(deps: {
         "during the wait); it also refuses it while an issue beneath it is still in the workflow (SIGNOFF_CHILD_IN_WORKFLOW, naming " +
         "each one), since a parent is accepted only once no issue beneath it is still in the workflow, on a head that need not carry " +
         "its children's merges, once each check a role runs has a pass at that head whose observed line names a base commit carrying " +
-        "every needed child's merge; send one whose pass names an older base commit, or none, back to testing (implementing " +
-        "where no tester step comes before acceptance, with a reason that tells the implementer to run those checks on the head " +
-        "merged with the base tip, in a checkout of its own, push that merge nowhere and record each result at the head with that " +
-        "base commit) with request_backward_move. " +
+        "every needed child's merge. If a parent's pass names an older base commit or none, use request_backward_move. " +
+        "Send it to testing if a tester step comes before acceptance. Otherwise send it to reviewing if a reviewer step " +
+        "comes before acceptance, or to implementing if neither step does. For reviewing or implementing, tell that role " +
+        "in the reason to run those checks on the head merged with the base tip in its own checkout. Tell it not to push " +
+        "that merge and to record each result at the head with that base commit. " +
         "Run each one to done; unless its pull request has merged, the next admission pass moves the parent to awaiting_children " +
         "and it comes back by itself to the first step after the implementer's that its task runs, and otherwise you sign off again. " +
         "The daemon takes the owning architect's done, backlog, icebox or triage on a child as it takes a person's move. " +

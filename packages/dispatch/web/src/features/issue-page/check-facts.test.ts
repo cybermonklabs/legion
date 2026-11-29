@@ -133,7 +133,9 @@ test("check facts name the branches and say when none has a pull request of the 
   );
   expect(nodeFactLabel("branches")).toBe("branches");
   expect(facts.branches).toBe("legion/ACME-1-p1, legion/ACME-1-p2");
-  expect(facts.compared_nothing).toBe("No pull request of the issue is on a branch the check names.");
+  expect(facts.compared_nothing).toBe(
+    "No pull request of the issue is on a branch the check names."
+  );
   expect(factsByName(check()).branches).toBeUndefined();
 });
 

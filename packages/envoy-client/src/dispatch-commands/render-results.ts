@@ -29,7 +29,8 @@ const COMPARISON_REASONS: Readonly<
 > = {
   no_pull_request_or_branch: () => "the issue has no pull request and no branch to compare with",
   no_pull_request_on_branches: () => "no pull request of the issue is on a branch the check names",
-  not_yet_due: () => "the check names no branch and a part of the issue is open, so it is not yet due",
+  not_yet_due: () =>
+    "the check names no branch and a part of the issue is open, so it is not yet due",
   repository_unreadable: (repo = "the repository") => `Dispatch cannot read ${repo}`,
   read_failed: (repo) =>
     repo === undefined
@@ -365,11 +366,7 @@ function ciCheckLines(check: CheckBlock, ci: CheckCI, brief: boolean): string[] 
   const pullRequestLine = `  Pull request line: ${ci.line}`;
   const derived = check.results?.[0];
   if (derived === undefined) {
-    return [
-      `${head}: no result: ${ci.detail} ${check.text}`,
-      passStandsLine,
-      pullRequestLine,
-    ];
+    return [`${head}: no result: ${ci.detail} ${check.text}`, passStandsLine, pullRequestLine];
   }
   const stands = commitStandsText(derived.commit_stands, undefined);
   const outcome = derivedCase(check, ci, derived);

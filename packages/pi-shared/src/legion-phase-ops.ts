@@ -65,7 +65,8 @@ export function isPhaseOp(op: string): op is PhaseOp {
 }
 
 function namesCheck(args: Readonly<Record<string, unknown>>): boolean {
-  return args["check_opened_at"] !== undefined;
+  const { check_opened_at } = args;
+  return check_opened_at !== undefined;
 }
 
 /** A string field `op` requires: present, and not blank. The value is passed on as it was sent. */

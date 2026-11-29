@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+    A tester or reviewer may commit and push a fix that changes no behavior after a subagent of their own reviews the commit. They can record an earlier qualifying pass at the new head for a check the fix cannot affect. A pass from a session that made an implementation commit for the change does not count toward a tester's, reviewer's, or architect's decision. The daemon's pod-update request now tells reviewers, like every other role, to push their commits.
+time: 2026-11-29T08:00:04Z
+custom:
+    Issue: INFRA-6538

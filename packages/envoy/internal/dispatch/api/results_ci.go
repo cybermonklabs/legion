@@ -21,12 +21,12 @@ import (
 
 // results_ci.go answers a check CI proves (validCICheck) on the read of an issue's results. No
 // role records a result for such a check (refuseCheckProvedByCI), and nothing is stored for it
-// either: each read takes the head of each open pull request of the issue
-// (delivery.Attributor.HeadsAttributedTo), or where none is open the merged one that merged last
-// (delivery.NewestPullRequestHead), reads each such commit's check runs from GitHub once, in the
-// repository of that pull request's own row, and derives a result at each from the run its
-// `ci_check` names. The derived results go through the same comparisonReader a recorded result
-// does, so one rule judges where both kinds stand.
+// either. A check that is not yet due reads no CI. Each other check uses every open head in
+// scope, or if none is open, the final head of the pull request in scope that merged last.
+// The comparison supplies the scope when the document names branches and the read names no
+// commit. Otherwise issueCIHeads uses the issue's attributed pull requests. Dispatch reads
+// check runs once per repository and commit and derives a result from the run that `ci_check`
+// names. The same comparisonReader judges where derived and recorded results stand.
 
 // ciReadDeadline bounds the whole read of the check runs of every head of one results read, the
 // token mints and every page together: the route is read inside a role's turn and inside the
@@ -85,17 +85,9 @@ const (
 	ciCaseAbsent          = "absent"
 	ciCaseNoHead          = "no_head"
 	ciCaseUnreadable      = "github_unreadable"
-	// ciCaseJobRecorded is a run that passed or failed at a head where the check's CI job
-	// recorded a result of its own for the check (jobAtHeadRecorded): no_result, since the run's
-	// conclusion is the whole job's.
-	ciCaseJobRecorded = "job_recorded"
-	// ciCaseReadFailed is a check whose run Dispatch did not read because a read of its own did
-	// not answer: unread. Where the issue has no open pull request and Dispatch cannot tell which
-	// of its merged ones merged last (ciHeadsOf), it reads no head, since the head it would read
-	// may be an older merge's. At a head where the check's CI job recorded a result that names no
-	// repository, and Dispatch's read of the repository the issue resolves to did not answer
-	// (jobAtHeadUnresolved), whether that result or the run decides the head turns on the
-	// repository the read would have named.
+	// ciCaseReadFailed means a Dispatch read failed before it could read the check run.
+	// If Dispatch cannot order the merges (issueCIHeads or comparison.unordered), it reads no
+	// head because it cannot tell which pull request in scope merged last.
 	ciCaseReadFailed = model.ReasonReadFailed
 )
 
@@ -206,7 +198,7 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 					ciUnreadDetail(head, read.err), words)
 				continue
 			}
-			answer, result := ciAnswerOf(*p.check, p.name, head, read.runs[p.name], false, words)
+			answer, result := ciAnswerOf(*p.check, p.name, head, read.runs[p.name], words)
 			atHead[key] = answer
 			if result != nil {
 				p.check.Results = append(p.check.Results, *result)
@@ -233,9 +225,8 @@ func ciHeadKeyOf(repo, commit string) ciHeadKey {
 	return ciHeadKey{repo: repo, commit: commit}
 }
 
-// ciHeadsOf reads each repository and commit once for the check. The check's own
-// ci line is the one for the highest-numbered open pull request, or its sole
-// merged subject.
+// ciHeadsOf deduplicates subjects by repository and commit and sorts them by descending
+// pull request number. The first head supplies the check's CI line.
 func ciHeadsOf(subjects []headSubject) []delivery.NewestHead {
 	heads := make([]delivery.NewestHead, 0, len(subjects))
 	for _, subject := range subjects {
@@ -250,12 +241,13 @@ func ciHeadsOf(subjects []headSubject) []delivery.NewestHead {
 	return heads
 }
 
-// issueCIHeads preserves the issue-wide read for documents that name no branches
-// and explicit commit pins. Its merged fallback uses attributed pull requests only.
+// issueCIHeads returns every open head attributed to the issue, or if none is open, the final
+// head of the attributed pull request that merged last. The boolean says whether it could order
+// the merges when it needed to.
 func (s *server) issueCIHeads(ctx context.Context, issueKey string, reader *comparisonReader) ([]delivery.NewestHead, bool, error) {
 	for {
 		generation := reader.fills.generation
-		heads, err := s.deps.Attributor.HeadsAttributedTo(ctx, s.deps.Store.Pool, issueKey, reader.answers)
+		heads, err := reader.attributedHeads(ctx, issueKey)
 		if err != nil {
 			return nil, false, err
 		}
@@ -263,7 +255,7 @@ func (s *server) issueCIHeads(ctx context.Context, issueKey string, reader *comp
 			_, subjects := pullRequestBases(heads, nil, true, true)
 			return ciHeadsOf(subjects), true, nil
 		}
-		ordered := reader.mergedInOrder(ctx, heads)
+		ordered := reader.mergedInOrder(ctx, slices.Clone(heads))
 		if generation != reader.fills.generation {
 			continue
 		}
@@ -475,12 +467,9 @@ func ciRunOf(id int64, name string, object map[string]any) *ciRun {
 
 // ciAnswerOf decides one check CI proves from run, the run named name at head, nil where head
 // carries none: the `ci` member, which names head and, for a pass or a fail, the id of the result
-// derived from run, and that derived result, nil for every other case. recorded says that the
-// check's CI job recorded a result of its own for the check at head (jobAtHeadRecorded): a run
-// that passed or failed there is then the case job_recorded and derives nothing, since its
-// conclusion is the whole job's. words is the rule the pull-request body line keeps the run's name
-// and the check's words by.
-func ciAnswerOf(check model.CheckBlock, name string, head delivery.NewestHead, run *ciRun, recorded bool, words lineWords) (*model.CheckCI, *model.CheckResult) {
+// derived from run, and that derived result, nil for every other case. words controls how the
+// pull-request body line displays the run's name and the check's words.
+func ciAnswerOf(check model.CheckBlock, name string, head delivery.NewestHead, run *ciRun, words lineWords) (*model.CheckCI, *model.CheckResult) {
 	at := fmt.Sprintf("%s, the head of %s#%d", head.HeadSHA, head.Repo, head.Number)
 	switch {
 	case run == nil:
@@ -494,11 +483,6 @@ func ciAnswerOf(check model.CheckBlock, name string, head delivery.NewestHead, r
 	case ciConclusionNeutral, ciConclusionSkipped, ciConclusionCancelled:
 		return ciUnconcluded(check, name, &head, model.CIStateNoResult, run.conclusion,
 			fmt.Sprintf("CI run %s concluded %s at %s, which proves nothing.", run.name, run.conclusion, at), words), nil
-	}
-	if recorded {
-		return ciUnconcluded(check, name, &head, model.CIStateNoResult, ciCaseJobRecorded,
-			fmt.Sprintf("CI run %s concluded %s at %s, and its job recorded its own result of %s there: the conclusion of the whole job decides no check its job records.",
-				run.name, run.conclusion, at, check.BlockID), words), nil
 	}
 	verdict := model.CIStateFail
 	if run.conclusion == ciConclusionSuccess {

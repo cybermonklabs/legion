@@ -24,8 +24,11 @@ The pull request body's `Checks` lines are in `skill://legion-worker/references/
   A documented procedure counts only when it ran: reading it is not a run.
 
 - A `before_merge` result stands at a compared open or merged head in that result's repository.
-  The check needs a standing pass at every open head, across all its repositories.
-  When none is open, only the final head of the last pull request to merge is required.
+  A check that names `branches` needs a standing pass at every open head on those branches.
+  If none is open on those branches, it needs a pass at the final head of the last pull request to merge on them.
+  A check that names no branch needs a standing pass at every open head, across all its repositories.
+  If none is open, it needs a pass at the final head of the last pull request to merge.
+  While a pull request on a branch another check names is open, a check that names no branch is not yet due and needs no pass.
   An unordered merged set leaves the check not known.
   A result stands while no part of the check's block has changed.
   A pass and a fail at one required head read not known until one of them is retracted.

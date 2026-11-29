@@ -56,10 +56,13 @@ const prPatch =
 let body: string | undefined;
 /** The body this call left the pull request with, once the routes serve it. */
 let kept: string | undefined;
+const inputIndex = args.indexOf("--input");
+let input = inputIndex >= 0 ? args[inputIndex + 1] : undefined;
 for (let index = 0; index < args.length; index += 1) {
   const arg = args[index] ?? "";
   if (arg.startsWith("--input=")) {
     const source = arg.slice("--input=".length);
+    if (inputIndex < 0 && input === undefined) input = source;
     files[source] = await readSource(source);
     continue;
   }
@@ -80,10 +83,6 @@ for (let index = 0; index < args.length; index += 1) {
     if (prPatch && key === "body") body = value;
   }
 }
-const inputIndex = args.indexOf("--input");
-const input = inputIndex >= 0
-  ? args[inputIndex + 1]
-  : args.find((arg) => arg.startsWith("--input="))?.slice("--input=".length);
 if (prPatch && input !== undefined) {
   const parsed: unknown = JSON.parse(files[input] ?? "null");
   if (
@@ -108,11 +107,14 @@ function exit(status: number): never {
 let output: unknown = route?.stdout ?? "";
 const local = fixtures.localPullRequest;
 if (as === "gh" && local !== undefined && (route || (args[0] === "pr" && args[1] === "diff"))) {
-  const git = (...argv: string[]) =>
-    Bun.spawnSync(["git", `--git-dir=${run}/remote.git`, ...argv]);
+  const git = (...argv: string[]) => Bun.spawnSync(["git", `--git-dir=${run}/remote.git`, ...argv]);
   if (args[0] === "pr" && args[1] === "diff") {
-    const diff = git("diff", ...(args.includes("--name-only") ? ["--name-only"] : []),
-      `refs/heads/${local.base}...refs/heads/${local.branch}`, "--");
+    const diff = git(
+      "diff",
+      ...(args.includes("--name-only") ? ["--name-only"] : []),
+      `refs/heads/${local.base}...refs/heads/${local.branch}`,
+      "--"
+    );
     process.stdout.write(diff.stdout);
     process.stderr.write(diff.stderr);
     exit(diff.exitCode ?? 1);

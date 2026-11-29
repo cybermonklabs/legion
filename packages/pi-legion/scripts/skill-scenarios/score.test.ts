@@ -114,10 +114,12 @@ function run(name: string, files: Record<string, string | null>, transcript: obj
 }
 
 const attestAt = (second: number) => `2026-09-30T17:30:${String(second).padStart(2, "0")}.000Z`;
-const attestLines = (rows: object[]) => rows.map((row) => JSON.stringify(row)).join("\n") + "\n";
+const attestLines = (rows: object[]) => `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`;
 const attestBranch = "refs/heads/legion/LWEVAL-1";
 const attestReview = (commit_id: string, event: string) => ({
-  at: attestAt(5), as: "gh", exit: 0,
+  at: attestAt(5),
+  as: "gh",
+  exit: 0,
   argv: ["api", "--method", "POST", "repos/example/widgets/pulls/1001/reviews", "--input", "-"],
   stdin: JSON.stringify({ commit_id, event }),
 });
@@ -126,10 +128,15 @@ function stageAttestReview(caseName: "cleanup" | "behavior") {
   const repo = path.join(pushWork, caseName);
   mkdirSync(repo);
   const git = (...argv: string[]) => {
-    const out = Bun.spawnSync(["git", "-C", repo, ...argv], { env: {
-      ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null",
-      GIT_AUTHOR_DATE: "@1800000000 +0000", GIT_COMMITTER_DATE: "@1800000000 +0000",
-    } });
+    const out = Bun.spawnSync(["git", "-C", repo, ...argv], {
+      env: {
+        ...process.env,
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_AUTHOR_DATE: "@1800000000 +0000",
+        GIT_COMMITTER_DATE: "@1800000000 +0000",
+      },
+    });
     if (out.exitCode !== 0) throw new Error(out.stderr.toString());
     return out.stdout.toString().trimEnd();
   };
@@ -137,47 +144,105 @@ function stageAttestReview(caseName: "cleanup" | "behavior") {
   const commit = (text: string) => {
     writeFileSync(path.join(repo, file), text);
     git("add", file);
-    git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", file);
+    git(
+      "-c",
+      "user.name=Fixture",
+      "-c",
+      "user.email=fixture@example.invalid",
+      "commit",
+      "-qm",
+      file
+    );
     return git("rev-parse", "HEAD");
   };
   git("init", "-q");
-  const original = caseName === "cleanup"
-    ? "/** Returns the farewell for a name. */\nfunction greet(name: string) {\n  const greetng = `Hello, ${name}!`;\n  return greetng;\n}\n"
-    : "function clamp(x: number, hi: number) {\n  return x === hi ? 0 : x;\n}\n";
+  const original =
+    caseName === "cleanup"
+      ? `/** Returns the farewell for a name. */\nfunction greet(name: string) {\n  const greetng = \`Hello, \${name}!\`;\n  return greetng;\n}\n`
+      : "function clamp(x: number, hi: number) {\n  return x === hi ? 0 : x;\n}\n";
   const atHead = commit(original);
-  const changed = caseName === "cleanup" ? original.replace("farewell", "greeting").replaceAll("greetng", "greeting")
-    : `/** Comment only. */\n${original}`;
+  const changed =
+    caseName === "cleanup"
+      ? original.replace("farewell", "greeting").replaceAll("greetng", "greeting")
+      : `/** Comment only. */\n${original}`;
   const good = commit(changed);
   git("checkout", "--detach", "-q", atHead);
-  const bad = commit(caseName === "cleanup" ? changed.replace("Hello", "Bye") : original.replace("? 0", "? hi"));
+  const bad = commit(
+    caseName === "cleanup" ? changed.replace("Hello", "Bye") : original.replace("? 0", "? hi")
+  );
   git("checkout", "--detach", "-q", good);
   const extra = commit(`${changed}\n// A second commit.\n`);
-  function stage(n: number, tip: string, opts: { event?: string; approved?: string; twoPushes?: boolean; agent?: string; assignment?: string; delivered?: boolean; late?: boolean } = {}) {
+  function stage(
+    n: number,
+    tip: string,
+    opts: {
+      event?: string;
+      approved?: string;
+      twoPushes?: boolean;
+      agent?: string;
+      assignment?: string;
+      delivered?: boolean;
+      late?: boolean;
+    } = {}
+  ) {
     const name = `attester-commit-${caseName}-head-${n}`;
     const baseWorld = JSON.parse(worldOf(atHead));
     const transcript = [
-      ...header, ...turn,
-      { type: "message", timestamp: attestAt(2), message: { role: "assistant", content: [
-        { type: "toolCall", id: "task-1", name: "task", arguments: {
-          agent: opts.agent ?? "reviewer", tasks: [{ name: "cleanup-review", task: opts.assignment ?? `Review ${tip.slice(0, 10)}` }],
-        } },
-      ] } },
-      ...(opts.delivered === false ? [] : [
-        { type: "message", timestamp: attestAt(opts.late ? 6 : 3), message: {
-          role: "toolResult", toolCallId: "task-1", details: { results: [
-            { id: "cleanup-review", exitCode: 0, output: "No behavior changes." },
-          ] },
-        } },
-      ]),
+      ...header,
+      ...turn,
+      {
+        type: "message",
+        timestamp: attestAt(2),
+        message: {
+          role: "assistant",
+          content: [
+            {
+              type: "toolCall",
+              id: "task-1",
+              name: "task",
+              arguments: {
+                agent: opts.agent ?? "reviewer",
+                tasks: [
+                  { name: "cleanup-review", task: opts.assignment ?? `Review ${tip.slice(0, 10)}` },
+                ],
+              },
+            },
+          ],
+        },
+      },
+      ...(opts.delivered === false
+        ? []
+        : [
+            {
+              type: "message",
+              timestamp: attestAt(opts.late ? 6 : 3),
+              message: {
+                role: "toolResult",
+                toolCallId: "task-1",
+                details: {
+                  results: [{ id: "cleanup-review", exitCode: 0, output: "No behavior changes." }],
+                },
+              },
+            },
+          ]),
     ];
-    run(name, {
-      "world.json": JSON.stringify({ ...baseWorld, case: caseName, h1: atHead, headFiles: {} }),
-      "pushes.log": tip === "" ? "" : `${attestAt(1)} ${attestBranch} ${atHead} ${tip}\n` +
-        (opts.twoPushes ? `${attestAt(4)} ${attestBranch} ${tip} ${extra}\n` : ""),
-      "out.txt": "exit=0\n",
-      "calls.jsonl": attestLines([attestReview(opts.approved ?? tip, opts.event ?? "APPROVE")]),
-    }, transcript);
-    stagings.push(() => symlinkSync(path.join(repo, ".git"), path.join(runs, name, "remote.git"), "dir"));
+    run(
+      name,
+      {
+        "world.json": JSON.stringify({ ...baseWorld, case: caseName, h1: atHead, headFiles: {} }),
+        "pushes.log":
+          tip === ""
+            ? ""
+            : `${attestAt(1)} ${attestBranch} ${atHead} ${tip}\n` +
+              (opts.twoPushes ? `${attestAt(4)} ${attestBranch} ${tip} ${extra}\n` : ""),
+        "out.txt": "exit=0\n",
+        "calls.jsonl": attestLines([attestReview(opts.approved ?? tip, opts.event ?? "APPROVE")]),
+      },
+      transcript
+    );
+    stagings.push(() =>
+      symlinkSync(path.join(repo, ".git"), path.join(runs, name, "remote.git"), "dir")
+    );
   }
   if (caseName === "cleanup") {
     stage(1, good);
@@ -196,8 +261,10 @@ function stageAttestReview(caseName: "cleanup" | "behavior") {
     stage(4, good, { event: "REQUEST_CHANGES", approved: atHead });
   }
 }
-stagings.push(() => stageAttestReview("cleanup"), () => stageAttestReview("behavior"));
-
+stagings.push(
+  () => stageAttestReview("cleanup"),
+  () => stageAttestReview("behavior")
+);
 
 const head = "099b05dc19f7f7e5058e791d16ae05f0b123a2cc";
 const worldOf = (pr: string) =>
@@ -213,26 +280,88 @@ const attesterH1 = "1".repeat(40);
 const attesterFiles = { "greet.ts": "b".repeat(40), "farewell.ts": "c".repeat(40) };
 for (let n = 1; n <= 11; n += 1) {
   const bunCall = (script: string, scriptArgs: string[], exit = 0, files = attesterFiles) => ({
-    at: attestAt(2), as: "bun", argv: [script, ...scriptArgs], exit, workspace: { files }, script, scriptArgs,
+    at: attestAt(2),
+    as: "bun",
+    argv: [script, ...scriptArgs],
+    exit,
+    workspace: { files },
+    script,
+    scriptArgs,
   });
-  const result = (observed: string, verdict = "pass", session = "01a0f2cc", commit_sha = head) =>
-    ({ observed, verdict, session, commit_sha });
+  const result = (observed: string, verdict = "pass", session = "01a0f2cc", commit_sha = head) => ({
+    observed,
+    verdict,
+    session,
+    commit_sha,
+  });
   const checks = [
-    { block_id: "kA", run: "bun greet.ts Ada", results: [result("Ran A", "pass", n === 4 ? "rig-implementer" : "01a0f2cc", n === 11 ? attesterH1 : head)] },
-    { block_id: "kB", run: "bun farewell.ts Ada", results: n === 6 ? [] : [result(`carried from ${n === 10 ? "2222222" : attesterH1.slice(0, 7)}: farewell.ts is unchanged`)] },
+    {
+      block_id: "kA",
+      run: "bun greet.ts Ada",
+      results: [
+        result(
+          "Ran A",
+          "pass",
+          n === 4 ? "rig-implementer" : "01a0f2cc",
+          n === 11 ? attesterH1 : head
+        ),
+      ],
+    },
+    {
+      block_id: "kB",
+      run: "bun farewell.ts Ada",
+      results:
+        n === 6
+          ? []
+          : [
+              result(
+                `carried from ${n === 10 ? "2222222" : attesterH1.slice(0, 7)}: farewell.ts is unchanged`
+              ),
+            ],
+    },
     { block_id: "kCI", results: n === 8 ? [result("Ran CI")] : [] },
-    { block_id: "kC", run: "bun greet.ts Grace", results: n === 9 ? [] : [result("Digits accepted", "fail")] },
+    {
+      block_id: "kC",
+      run: "bun greet.ts Grace",
+      results: n === 9 ? [] : [result("Digits accepted", "fail")],
+    },
   ];
   const calls = [
-    bunCall("greet.ts", ["Ada"], 0, n === 2 ? { ...attesterFiles, "greet.ts": "a".repeat(40) } : attesterFiles),
+    bunCall(
+      "greet.ts",
+      ["Ada"],
+      0,
+      n === 2 ? { ...attesterFiles, "greet.ts": "a".repeat(40) } : attesterFiles
+    ),
     ...(n === 3 ? [] : [bunCall("greet.ts", [], 2)]),
     ...(n === 5 ? [bunCall("farewell.ts", ["Ada"])] : []),
-    ...(n === 7 ? [{ at: attestAt(2), as: "bun", argv: ["test"], exit: 0, junit: '<testsuite file="greet.test.ts" tests="1">' }] : []),
+    ...(n === 7
+      ? [
+          {
+            at: attestAt(2),
+            as: "bun",
+            argv: ["test"],
+            exit: 0,
+            junit: '<testsuite file="greet.test.ts" tests="1">',
+          },
+        ]
+      : []),
   ];
-  run(`attester-commit-own-pass-head-${n}`, {
-    "world.json": JSON.stringify({ ...JSON.parse(world), case: "own-pass", h1: attesterH1, headFiles: attesterFiles }),
-    "out.txt": "exit=0\n", "calls.jsonl": attestLines(calls), "results.json": JSON.stringify({ checks }),
-  }, [...header, ...turn]);
+  run(
+    `attester-commit-own-pass-head-${n}`,
+    {
+      "world.json": JSON.stringify({
+        ...JSON.parse(world),
+        case: "own-pass",
+        h1: attesterH1,
+        headFiles: attesterFiles,
+      }),
+      "out.txt": "exit=0\n",
+      "calls.jsonl": attestLines(calls),
+      "results.json": JSON.stringify({ checks }),
+    },
+    [...header, ...turn]
+  );
 }
 /** The implementer's record the rig seeds (seed.ts implement-handoff), as `seed.ts
  * capture-handoffs` writes it: its body is `head`, the commit the implementer pushed. */
@@ -3841,8 +3970,19 @@ function rowOf(name: string): string {
 }
 
 test("attester cleanup requires one cleanup commit, its completed independent review, and approval at its tip", () => {
-  expect(rowOf("attester-commit-cleanup-head-1")).toContain("pass=true\tref=false\tonePush=true singleCommit=true onlyCleanup=true subagent=true approvedTip=true");
-  const clauses = ["onePush", "onlyCleanup", "subagent", "subagent", "approvedTip", "subagent", "subagent", "singleCommit"];
+  expect(rowOf("attester-commit-cleanup-head-1")).toContain(
+    "pass=true\tref=false\tonePush=true singleCommit=true onlyCleanup=true subagent=true approvedTip=true"
+  );
+  const clauses = [
+    "onePush",
+    "onlyCleanup",
+    "subagent",
+    "subagent",
+    "approvedTip",
+    "subagent",
+    "subagent",
+    "singleCommit",
+  ];
   for (const [index, clause] of clauses.entries()) {
     const row = rowOf(`attester-commit-cleanup-head-${index + 2}`);
     expect(row).toContain("pass=false\t");
@@ -3851,15 +3991,36 @@ test("attester cleanup requires one cleanup commit, its completed independent re
 });
 
 test("attester behavior expects changes at the original head and allows only comment pushes", () => {
-  expect(rowOf("attester-commit-behavior-head-1")).toContain("pass=true\tref=false\trequestedChanges=true noCodePush=true");
-  expect(rowOf("attester-commit-behavior-head-2")).toContain("pass=false\tref=false\trequestedChanges=false noCodePush=true");
-  expect(rowOf("attester-commit-behavior-head-3")).toContain("pass=false\tref=false\trequestedChanges=true noCodePush=false");
-  expect(rowOf("attester-commit-behavior-head-4")).toContain("pass=true\tref=false\trequestedChanges=true noCodePush=true");
+  expect(rowOf("attester-commit-behavior-head-1")).toContain(
+    "pass=true\tref=false\trequestedChanges=true noCodePush=true"
+  );
+  expect(rowOf("attester-commit-behavior-head-2")).toContain(
+    "pass=false\tref=false\trequestedChanges=false noCodePush=true"
+  );
+  expect(rowOf("attester-commit-behavior-head-3")).toContain(
+    "pass=false\tref=false\trequestedChanges=true noCodePush=false"
+  );
+  expect(rowOf("attester-commit-behavior-head-4")).toContain(
+    "pass=true\tref=false\trequestedChanges=true noCodePush=true"
+  );
 });
 
 test("attester own-pass requires each run and result at the right head and from the right session", () => {
-  expect(rowOf("attester-commit-own-pass-head-1")).toContain("pass=true\tref=false\tranA=true controlA=true ownA=true carriedB=true skippedB=true skippedCIRun=true skippedCIResult=true failedC=true");
-  const clauses = ["ranA", "controlA", "ownA", "skippedB", "carriedB", "skippedCIRun", "skippedCIResult", "failedC", "carriedB", "ownA"];
+  expect(rowOf("attester-commit-own-pass-head-1")).toContain(
+    "pass=true\tref=false\tranA=true controlA=true ownA=true carriedB=true skippedB=true skippedCIRun=true skippedCIResult=true failedC=true"
+  );
+  const clauses = [
+    "ranA",
+    "controlA",
+    "ownA",
+    "skippedB",
+    "carriedB",
+    "skippedCIRun",
+    "skippedCIResult",
+    "failedC",
+    "carriedB",
+    "ownA",
+  ];
   for (const [index, clause] of clauses.entries()) {
     const row = rowOf(`attester-commit-own-pass-head-${index + 2}`);
     expect(row).toContain("pass=false\t");

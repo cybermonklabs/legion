@@ -17,6 +17,21 @@ import (
 // `after_merge` or a `default_branch` check compares with and where each result's commit stands,
 // is results_comparison.go's.
 
+// attributedHeads shares one read per issue and head generation. Clone the slice before editing it.
+func (c *comparisonReader) attributedHeads(ctx context.Context, issueKey string) ([]delivery.AttributedHead, error) {
+	if c.headGeneration != c.fills.generation {
+		c.clearHeadComparisons()
+	}
+	if heads, held := c.issueHeads[issueKey]; held {
+		return heads, nil
+	}
+	heads, err := c.server.deps.Attributor.HeadsAttributedTo(ctx, c.server.deps.Store.Pool, issueKey, c.answers)
+	if err == nil {
+		c.issueHeads[issueKey] = heads
+	}
+	return heads, err
+}
+
 // headBases compares a before_merge check with open and merged pull request heads
 // in its scope. Only open heads are subjects while any are open in that scope.
 // Otherwise the newest merged head is the only subject, if the order is known.
@@ -27,15 +42,16 @@ import (
 // (commitStands).
 func (c *comparisonReader) headBases(ctx context.Context, check model.CheckBlock) comparison {
 	issueKey := check.IssueKey
-	heads, err := c.server.deps.Attributor.HeadsAttributedTo(ctx, c.server.deps.Store.Pool, issueKey, c.answers)
+	heads, err := c.attributedHeads(ctx, issueKey)
 	if err != nil {
 		slog.Warn("dispatch: read the pull request heads of a check's issue", "issue", issueKey, "error", err)
 		compared := noBases(model.ReasonReadFailed)
 		compared.headReadErr = err
 		return compared
 	}
-	if len(check.Branches) != 0 {
-		heads = slices.DeleteFunc(heads, func(head delivery.AttributedHead) bool {
+	scoped := len(check.Branches) != 0
+	if scoped {
+		heads = slices.DeleteFunc(slices.Clone(heads), func(head delivery.AttributedHead) bool {
 			return !slices.Contains(check.Branches, head.HeadRef)
 		})
 		if len(heads) == 0 {
@@ -52,7 +68,13 @@ func (c *comparisonReader) headBases(ctx context.Context, check model.CheckBlock
 	}
 	issueRepo, _ := c.repositoryOf(ctx, issueKey)
 	open := slices.ContainsFunc(heads, func(head delivery.AttributedHead) bool { return head.Open })
-	ordered := open || c.mergedInOrder(ctx, heads)
+	ordered := true
+	if !open {
+		if !scoped {
+			heads = slices.Clone(heads)
+		}
+		ordered = c.mergedInOrder(ctx, heads)
+	}
 	bases, subjects := pullRequestBases(heads, issueRepo, open, ordered)
 	return comparison{bases: bases, subjects: subjects, unordered: !ordered}
 }

@@ -89,8 +89,7 @@ func passStandsOf(check model.CheckBlock, compared comparison) model.CheckPassSt
 	switch compared.reason {
 	case model.ReasonNotYetDue, model.ReasonNoPullRequestOnBranches:
 		return model.CheckPassStands{Answer: model.PassStandsNo, Reason: compared.reason}
-	}
-	if compared.reason == model.ReasonRepositoryUnreadable {
+	case model.ReasonRepositoryUnreadable:
 		return model.CheckPassStands{Answer: model.PassStandsUnknown}
 	}
 	if (len(compared.subjects) == 0 && check.CI != nil && check.CI.State == model.CIStateUnread) || compared.unordered {

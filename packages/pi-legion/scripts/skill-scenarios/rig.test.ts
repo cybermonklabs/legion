@@ -2587,7 +2587,7 @@ describe("owner_launch", () => {
   });
 });
 
-describe("tester_pane", () => {
+describe("worker_pane", () => {
   // Catches: a tester's pane readable by other users while it names the batch's NATS URL, which
   // the services file gives it. The pane starts as an earlier run's file at 0644, under umask 022.
   test("the tester's pane is its owner's alone, and carries the services' NATS URL", () => {
@@ -2601,9 +2601,9 @@ describe("tester_pane", () => {
     const result = bash(
       [
         "umask 022",
-        defs("owner_only", "tester_pane"),
+        defs("owner_only", "worker_pane"),
         "R=$1 services_env=$2 dispatch_port=1 work=/rig/work worker_repo=example/widgets",
-        "tester_pane",
+        "worker_pane",
       ].join("\n"),
       [R, services]
     );
@@ -3446,17 +3446,17 @@ writeFileSync(path.join(runs, name, "row.json"), JSON.stringify({ outcome: "scor
     const cases: [string, string, string][] = [
       [
         "a symlink to run 1, then a file under it",
-        String.raw`mkdir -p "$1/a" "$1/b/${run(3)}" && ln -s ${run(1)} "$1/a/${run(3)}" && echo planted >"$1/b/${run(3)}/world.json" && tar -cf "$1/p.tar" -C "$1/a" ${run(3)} && tar -rf "$1/p.tar" -C "$1/b" ${run(3)}/world.json && gzip -c "$1/p.tar" >"$2"`,
+        `mkdir -p "$1/a" "$1/b/${run(3)}" && ln -s ${run(1)} "$1/a/${run(3)}" && echo planted >"$1/b/${run(3)}/world.json" && tar -cf "$1/p.tar" -C "$1/a" ${run(3)} && tar -rf "$1/p.tar" -C "$1/b" ${run(3)}/world.json && gzip -c "$1/p.tar" >"$2"`,
         `holds '${run(3)}', a symlink`,
       ],
       [
         "a hard link",
-        String.raw`mkdir -p "$1/${run(3)}" && echo x >"$1/${run(3)}/a" && ln "$1/${run(3)}/a" "$1/${run(3)}/b" && tar --sort=name -czf "$2" -C "$1" ${run(3)}`,
+        `mkdir -p "$1/${run(3)}" && echo x >"$1/${run(3)}/a" && ln "$1/${run(3)}/a" "$1/${run(3)}/b" && tar --sort=name -czf "$2" -C "$1" ${run(3)}`,
         `holds '${run(3)}/b', a hard link`,
       ],
       [
         "a member beside its run",
-        String.raw`mkdir -p "$1/${run(3)}" "$1/${run(1)}" && echo planted >"$1/${run(1)}/world.json" && tar -czf "$2" -C "$1" ${run(3)} ${run(1)}/world.json`,
+        `mkdir -p "$1/${run(3)}" "$1/${run(1)}" && echo planted >"$1/${run(1)}/world.json" && tar -czf "$2" -C "$1" ${run(3)} ${run(1)}/world.json`,
         `holds '${run(1)}/world.json', which is not under ${run(3)}/`,
       ],
     ];
@@ -3705,17 +3705,17 @@ writeFileSync(path.join(runs, name, "row.json"), JSON.stringify({ outcome: "scor
     const planted: [string, string, string][] = [
       [
         "a symlink to run 1, then a file under it",
-        String.raw`mkdir -p "$1/a" "$1/b/${run(3)}" && ln -s ${run(1)} "$1/a/${run(3)}" && echo planted >"$1/b/${run(3)}/world.json" && tar -cf "$1/p.tar" -C "$1/a" ${run(3)} && tar -rf "$1/p.tar" -C "$1/b" ${run(3)}/world.json && gzip -c "$1/p.tar" >"$2"`,
+        `mkdir -p "$1/a" "$1/b/${run(3)}" && ln -s ${run(1)} "$1/a/${run(3)}" && echo planted >"$1/b/${run(3)}/world.json" && tar -cf "$1/p.tar" -C "$1/a" ${run(3)} && tar -rf "$1/p.tar" -C "$1/b" ${run(3)}/world.json && gzip -c "$1/p.tar" >"$2"`,
         `holds '${run(3)}', a symlink`,
       ],
       [
         "a row.json that is an absolute symlink",
-        String.raw`mkdir -p "$1/${run(3)}" && ln -s ${outside} "$1/${run(3)}/row.json" && tar -czf "$2" -C "$1" ${run(3)}`,
+        `mkdir -p "$1/${run(3)}" && ln -s ${outside} "$1/${run(3)}/row.json" && tar -czf "$2" -C "$1" ${run(3)}`,
         `holds '${run(3)}/row.json', a symlink`,
       ],
       [
         "a hard link",
-        String.raw`mkdir -p "$1/${run(3)}" && echo x >"$1/${run(3)}/a" && ln "$1/${run(3)}/a" "$1/${run(3)}/b" && tar --sort=name -czf "$2" -C "$1" ${run(3)}`,
+        `mkdir -p "$1/${run(3)}" && echo x >"$1/${run(3)}/a" && ln "$1/${run(3)}/a" "$1/${run(3)}/b" && tar --sort=name -czf "$2" -C "$1" ${run(3)}`,
         `holds '${run(3)}/b', a hard link`,
       ],
     ];

@@ -1,5 +1,8 @@
-# The reviewer's prompt as main has it: each reviewer prompt file this change edits, at the main
-# commit the change merged last, so the label differs from the head in those texts alone.
+# The reviewer's prompt files and the tool and skill texts it reads, at the pinned main commit.
 file 91be99d7ce574e3befc05583bf6e5f4df7208314 packages/daemon/internal/prompts/roles/reviewer.md
 file 91be99d7ce574e3befc05583bf6e5f4df7208314 packages/daemon/internal/prompts/roles/core/reviewer.md
 file 91be99d7ce574e3befc05583bf6e5f4df7208314 packages/daemon/internal/prompts/go/worker-common.md
+file 91be99d7ce574e3befc05583bf6e5f4df7208314 packages/pi-shared/src/legion-phase-ops.ts
+file 91be99d7ce574e3befc05583bf6e5f4df7208314 skills/legion-worker/SKILL.md
+file 91be99d7ce574e3befc05583bf6e5f4df7208314 skills/legion-worker/references/merge-gate.md
+file 91be99d7ce574e3befc05583bf6e5f4df7208314 skills/legion-worker/references/findings.md

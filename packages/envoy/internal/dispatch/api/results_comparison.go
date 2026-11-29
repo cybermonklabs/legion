@@ -148,6 +148,7 @@ type comparisonReader struct {
 	repos          map[string]repositoryAnswer
 	defaults       map[string]defaultBranchAnswer
 	bases          map[comparisonKey]comparison
+	issueHeads     map[string][]delivery.AttributedHead
 	partBranches   map[string]map[string]struct{}
 	headGeneration uint64
 	linkedBases    map[[3]string]comparison
@@ -289,6 +290,7 @@ func newComparisonReader(ctx context.Context, s *server, at string) *comparisonR
 		server: s, readOnly: readOnlyCredential(ctx) != nil, at: at, repos: map[string]repositoryAnswer{},
 		defaults:     map[string]defaultBranchAnswer{},
 		bases:        map[comparisonKey]comparison{},
+		issueHeads:   map[string][]delivery.AttributedHead{},
 		partBranches: map[string]map[string]struct{}{},
 		linkedBases:  map[[3]string]comparison{},
 		linkedMerges: map[string]linkedMergesAnswer{},
@@ -395,6 +397,7 @@ func (c *comparisonReader) comparedWith(ctx context.Context, check model.CheckBl
 // clearHeadComparisons keeps every head-derived memo on the same learned head generation.
 func (c *comparisonReader) clearHeadComparisons() {
 	clear(c.bases)
+	clear(c.issueHeads)
 	clear(c.linkedBases)
 	clear(c.linkedMerges)
 	clear(c.mergeSets)

@@ -86,10 +86,15 @@ test("a review POST records the JSON file passed with --input=", () => {
   const bodyFile = path.join(run, "review.json");
   const body = JSON.stringify({ event: "APPROVE", commit_id: "a".repeat(40) });
   writeFileSync(bodyFile, body);
-  expect(gh(run, "api", "-X", "POST", "repos/example/widgets/pulls/7/reviews", `--input=${bodyFile}`)).toEqual({
-    code: 0, stdout: '{"id":9}\n', stderr: "",
+  expect(
+    gh(run, "api", "-X", "POST", "repos/example/widgets/pulls/7/reviews", `--input=${bodyFile}`)
+  ).toEqual({
+    code: 0,
+    stdout: '{"id":9}\n',
+    stderr: "",
   });
   expect(JSON.parse(readFileSync(path.join(run, "calls.jsonl"), "utf8"))).toMatchObject({
-    files: { [bodyFile]: body }, exit: 0,
+    files: { [bodyFile]: body },
+    exit: 0,
   });
 });

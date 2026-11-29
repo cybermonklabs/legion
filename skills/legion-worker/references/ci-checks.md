@@ -67,4 +67,4 @@ When the head's checks have settled and no run of the name answers:
 ## What the evidence is
 
 The named job is the check's proof at the head, and no role repeats it, even when it is a unit or integration suite.
-It proves only that the job passed there: the tester, or the implementer with no tester step, still proves the real surface with the checks CI cannot run.
+It proves only that the job passed there: the tester, or the reviewer with no tester step, still proves the real surface with the checks CI cannot run.

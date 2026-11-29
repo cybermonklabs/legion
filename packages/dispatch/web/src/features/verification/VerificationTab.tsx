@@ -57,10 +57,10 @@ const PASS_STANDS_TEXT: Record<CheckBlock["pass_stands"]["answer"], string> = {
  *  appears by its code until it has words. */
 const REASON_WORDS: Record<
   NonNullable<CheckBlock["compared_nothing"]>,
-  string | ((repo: string | undefined) => string)
+  (repo: string | undefined) => string
 > = {
-  no_pull_request_on_branches: STATE_LINES.no_pull_request_on_branches,
-  not_yet_due: STATE_LINES.not_yet_due,
+  no_pull_request_on_branches: () => STATE_LINES.no_pull_request_on_branches,
+  not_yet_due: () => STATE_LINES.not_yet_due,
   no_pull_request_or_branch: () => "This issue holds no pull request and no branch.",
   not_merged: () => "The work has no merge that Dispatch knows.",
   read_failed: (repo) =>
@@ -81,8 +81,7 @@ function isKnownReason(reason: string): reason is keyof typeof REASON_WORDS {
  *  it in parentheses, so the answer still says which repository it is about. */
 function reasonWords(reason: string, repo?: string): string {
   if (isKnownReason(reason)) {
-    const words = REASON_WORDS[reason];
-    return typeof words === "function" ? words(repo) : words;
+    return REASON_WORDS[reason](repo);
   }
   return repo === undefined ? reason : `${reason} (${repo})`;
 }
@@ -311,8 +310,10 @@ function ComparedWith({ check }: { check: CheckBlock }): ReactNode {
  *  of names and values, then its results. */
 function Check({ check }: { check: CheckBlock }): ReactNode {
   const stands = check.pass_stands.answer;
-  const notYetDue = check.pass_stands.reason === "not_yet_due";
-  const passTone = notYetDue ? textMutedOnSurfaceMuted : PASS_STANDS_TEXT[stands];
+  const [label, tone] =
+    check.pass_stands.reason === "not_yet_due"
+      ? [NODE_STATE_WORDS.check["not-yet-due"], textMutedOnSurfaceMuted]
+      : [PASS_STANDS_LABELS[stands], PASS_STANDS_TEXT[stands]];
   const from = [
     ...(check.pass_stands.roles ?? []),
     ...(check.pass_stands.no_role === true ? ["a session with no role"] : []),
@@ -327,10 +328,10 @@ function Check({ check }: { check: CheckBlock }): ReactNode {
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
         <span className="inline-flex flex-wrap items-baseline gap-x-2">
           <span
-            className={`${pillShapeClassName} ${surfaceMutedBg} ${passTone}`}
+            className={`${pillShapeClassName} ${surfaceMutedBg} ${tone}`}
             data-testid="verification-check-pass-stands"
           >
-            {notYetDue ? NODE_STATE_WORDS.check["not-yet-due"] : PASS_STANDS_LABELS[stands]}
+            {label}
           </span>
           {from.length === 0 ? null : (
             <span
