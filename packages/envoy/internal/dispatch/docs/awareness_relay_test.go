@@ -25,11 +25,12 @@ import (
 // services on one database, as production's two tasks are, each with its own document socket and
 // its own room sync.
 //
-// Each process pair here runs on a clocktest fake that nothing moves (clocktest.Held). The relay
-// arms the bound on each of its sends (roomSyncSendTimeout) on the service's clock (relayClock),
-// so no relay send a test waits on times out, however loaded the machine
-// (dispatch://INFRA-3149/comment/2776650a-e552-42ee-bdd1-d8541530eaaa). Nothing these tests check
-// waits for a timer of the service's clock. The coalesce window (awarenessCoalesceWindow) is
+// Each process pair here runs on a clocktest fake that nothing moves (clocktest.Held). No send a
+// test waits on times out, however loaded the machine
+// (dispatch://INFRA-3149/comment/2776650a-e552-42ee-bdd1-d8541530eaaa): the relay arms the bound
+// on each of its sends (roomSyncSendTimeout) on the service's clock (relayClock), and the pair's
+// socket writes end at the test's give-up (process_pair_test.go). Nothing these tests check waits
+// for a timer of the service's clock. The coalesce window (awarenessCoalesceWindow) is
 // time.AfterFunc on the real clock.
 
 // The awareness client ids the readers below announce, as a Yjs provider announces its
