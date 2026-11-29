@@ -655,12 +655,13 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 	}
 }
 
-// A database main migrated to its newest migration, claim_left (20261127193428), holds the rows
-// main's daemon left: a queued outbox row of each kind main's kind check admits, read off that
-// check (the run retros' list of 20261126164240, retro_bound and the three state kinds among its
-// thirty-seven), and a claim whose retry forgot the session OpenAI refused for cyber policy, which
-// the claim still names as its abandoned session under the sentence classifyProviderError gives
-// the refusal. The upgrade applies the nine migrations numbered above main's newest,
+// A database main migrated to its newest migration, design_gate_verdict (20261127204213), holds
+// the rows main's daemon left: a queued outbox row of each kind main's kind check admits, read off
+// that check (the run retros' list of 20261126164240, retro_bound and the three state kinds among
+// its thirty-seven, which no later migration of main writes again), and a claim whose retry
+// forgot the session OpenAI refused for cyber policy, which the claim still names as its abandoned
+// session under the sentence classifyProviderError gives the refusal. The upgrade applies the nine
+// migrations numbered above main's newest,
 // 20261129042000 through 20261129042008: 20261129042006 adds claims.cyber_policy_sessions and
 // backfills it from the abandoned session, and 20261129042008 rewrites the kind check over the
 // queued rows. After the upgrade every seeded row stands, the outbox takes an agent_message row,
@@ -679,8 +680,8 @@ func TestADatabaseAtMainsNewestMigrationTakesTheAnswerLoopsMigrations(t *testing
 	)
 	var seeded []string
 	upgradeFrom(t, releaseDatabase{
-		name:   "main at b46f26ad862d",
-		newest: claimLeftVersion,
+		name:   "main at 5dd96109c02a",
+		newest: hashGateVersion,
 		seed: func(t *testing.T, store *Store) {
 			seeded = admittedOutboxKinds(t, store)
 			for _, kind := range seeded {
