@@ -95,9 +95,9 @@ The broker reads each typed secret’s value once for each new version or type, 
 
 - `internal/config` — env parsing
 
-- `internal/webhook` — the GitHub, Slack and Ghost Wispr webhook handlers, and the `ENVOY_WEBHOOKS` read at start-up
+- `internal/webhook` — the GitHub and Slack webhook handlers, and the `ENVOY_WEBHOOKS` read at start-up
 
-- `internal/verify` — GitHub, Slack and Ghost Wispr signature verification
+- `internal/verify` — GitHub and Slack signature verification
 
 - `cmd/listener` — per-machine listener service, which serves the webhook routes
 
@@ -142,10 +142,6 @@ the repository root show how CI runs each.
 `internal/dispatch/pmdoc` tests compare with the browser editor through bun scripts in
 `pmdoc/gen`: they need `bun` and a `bun install` at the repository root. Without `bun` they
 skip, except where `CI` is set, where they fail.
-
-`cmd/spec-check` tests run the repository's `.github/scripts/go-test-reads.sh`, which imports
-PyYAML, so `go test ./cmd/spec-check` needs `python3` with PyYAML (`pip install pyyaml`, or
-the `python3-yaml` package). Without it those tests fail.
 
 ## The edge listener
 

@@ -26,13 +26,14 @@ import (
 // Every read and write goes through the bucket's legacy nats.KeyValue, except what nats.go runs as
 // a watcher and the reads beside them: a watch of the bucket (WatchKeys), a key's history
 // (ReadHistory) and its stream's state (ReadStreamState) go through the same bucket's
-// jetstream.KeyValue instead, and the read of a key's newest message (newestMessage) makes
-// nats.go's legacy GetLastMsg call on that jetstream context's connection: the leader-answered
-// reads of one key (NewestFromLeader, and ReadFromLeader, GetFromLeader and GetLatestFromLeader
-// through it) and GetLatest's marker read (newestMarker) all make it. nats.go's legacy KV
-// watcher, which its legacy Watch, History and Keys all run, arms an init timer while its scan is
-// pending whose callback can send on the channels the subscription's end has just closed, a "send
-// on closed channel" panic in a goroutine nats.go owns (the `initDoneTimer.Reset` of
+// jetstream.KeyValue instead, and the reads of one key's messages on the bucket's stream make
+// nats.go's legacy GetLastMsg or GetMsg call on that jetstream context's connection: the
+// leader-answered reads of one key (leaderMessage, for NewestFromLeader, ReadFromLeader,
+// GetFromLeader and GetLatestFromLeader, and for GetRevisionFromLeader) and GetLatest's marker
+// read (newestMessage, for newestMarker) each make one. nats.go's legacy KV watcher, which its
+// legacy Watch, History and Keys all run, arms an init timer while its scan is pending whose
+// callback can send on the channels the subscription's end has just closed, a "send on closed
+// channel" panic in a goroutine nats.go owns (the `initDoneTimer.Reset` of
 // `(*kvs).WatchFiltered` in v1.55.0). The jetstream package's watcher has no
 // such timer and closes its updates only on the subscription goroutine's own exit (its own
 // `(*kvs).WatchFiltered`). So the legacy handle is held unexported and KeyValue forwards only the
@@ -53,13 +54,13 @@ type KeyValue struct {
 	// goes through.
 	watch jetstream.KeyValue
 	// streams is the same connection's jetstream context, which every read of the bucket's stream
-	// goes through (ReadStreamState), and whose connection the reads of a key's newest message
-	// take (newestMessage: GetFromLeader, and GetLatest's marker read): each read fetches the
-	// stream afresh. The jetstream handle's own Status stores the info it read in the handle's
-	// shared stream value with no lock (the `s.info = &cached` of nats.go's `(*stream).Info`,
-	// which `(*kvs).Status` calls on the stream `mapStreamToKVS` built that handle over), so two
-	// reads of one handle at once -- a watcher's stream probe beside its completion check -- race
-	// on it.
+	// goes through (ReadStreamState), and whose connection the reads of one key's messages take
+	// (leaderMessage, for the leader-answered reads, and newestMessage, for GetLatest's marker
+	// read): each read fetches the stream afresh. The jetstream handle's own Status stores the
+	// info it read in the handle's shared stream value with no lock (the `s.info = &cached` of
+	// nats.go's `(*stream).Info`, which `(*kvs).Status` calls on the stream `mapStreamToKVS` built
+	// that handle over), so two reads of one handle at once -- a watcher's stream probe beside its
+	// completion check -- race on it.
 	streams jetstream.JetStream
 	// owner is the client that owns the connection streams is on, found once when the handle is
 	// built (clientOwning), whose record of the server's refusals the handle's calls read
