@@ -38,39 +38,34 @@ func fillTextVersions(t *testing.T, database *store.Store) {
 	}
 }
 
-// fillTextVersionsPast runs the keyword table's fill, and waits until the reach it stores or
-// computes is at or past cut, so a search at cut reads the table and is not refused
-// (TextVersionsAt). A reach stays a second behind the database's clock, and behind every
-// transaction still open, so it first waits until that clock is a second past cut
-// (awaitDatabasePast), reading only the clock. Each read of the reach wait after it computes the
-// reach (TextVersionsReach), and runs the fill again only when the fill's cursor stands below the
-// newest event: for events past the cursor.
+// fillTextVersionsPast runs the keyword table's fill, and waits until the fill has stored a reach
+// at or past cut, so a search at cut reads the stored reach alone (TextVersionsAt): it is neither
+// refused nor made to compute the reach again. A reach stays a second behind the database's clock,
+// and behind every transaction still open, so it first waits until that clock is a second past
+// cut (awaitDatabasePast), reading only the clock. Each read of the wait after it runs the fill
+// again, whose every batch stores the reach it computes where that is later than the one stored.
 func fillTextVersionsPast(t *testing.T, database *store.Store, cut asof.Cut) {
 	t.Helper()
 	fillTextVersions(t, database)
-	// A stored or computed reach stands at least a second behind the database's clock
-	// (store.ComputeTextVersionsReach), so no read of the reach can find the cut before that clock
-	// is a second past it. This wait polls only the clock; the reach wait after it decides.
+	// A reach the fill stores stands at least a second behind the database's clock
+	// (store.ComputeTextVersionsReach), so no batch can store one at or past the cut before that
+	// clock is a second past it. This wait polls only the clock; the wait after it decides.
 	awaitDatabasePast(t, database, cut.Time().Add(time.Second))
-	testwait.Until(t, "the keyword table's fill to reach the cut "+cut.String()+" (the reach it stored or computed)", func() (string, bool) {
-		var behind bool
+	// Each read runs the fill, whose batch stores the reach it computes even when it reads no event
+	// (textversions' fill), and then reads the stored reach as TextVersionsAt does: the cursor row's,
+	// of rules no earlier than TextVersionsRules, null while none is stored.
+	testwait.Until(t, "the keyword table's fill to store a reach at or past the cut "+cut.String()+" (the reach it stored)", func() (string, bool) {
+		fillTextVersions(t, database)
+		var stored *time.Time
 		if err := database.Pool.QueryRow(t.Context(), `
-			select coalesce((select event_id from public.search_text_versions_fill where id = 1), 0)
-				< coalesce((select max(id) from public.events), 0)
-		`).Scan(&behind); err != nil {
-			t.Fatalf("read the keyword fill's cursor beside the newest event: %v", err)
+			select (select reach from public.search_text_versions_fill where id = 1 and rules >= $1)
+		`, store.TextVersionsRules).Scan(&stored); err != nil {
+			t.Fatalf("read the keyword table's stored reach: %v", err)
 		}
-		if behind {
-			fillTextVersions(t, database)
-		}
-		reach, reached, err := database.TextVersionsReach(t.Context())
-		if err != nil {
-			t.Fatalf("read the keyword table's reach: %v", err)
-		}
-		if !reached {
+		if stored == nil {
 			return "none", false
 		}
-		return reach.Format(time.RFC3339Nano), !reach.Before(cut.Time())
+		return stored.Format(time.RFC3339Nano), !stored.Before(cut.Time())
 	})
 }
 
