@@ -5,7 +5,8 @@ body: |-
   none. When a planner's task blocks stand at the top and there is no `default` block, the
   owner adds `default` and sets `parent` on each of the planner's blocks.
   The planner's and the owner's writes of `parent` need a Dispatch that serves block schema 8
-  or later, so deploy that Dispatch first. A Dispatch below 8 refuses each such upload of `plan.md`.
+  or later, so deploy that Dispatch first. A Dispatch below 8 refuses an upload that puts `parent`
+  into a `plan.md` that holds none.
 time: 2026-11-28T19:00:00Z
 custom:
     Issue: planner-blocks-under-task
