@@ -20,7 +20,8 @@ import (
 // package twice and in package twice_test. testdata/killed.jsonl is go test of the sleeping test
 // alone, with a time limit of 10 minutes, killed with SIGKILL once it logged its first line, as
 // the end of a job kills it: the report stops after that line. testdata/cached.jsonl is the second
-// of two runs of slow's passing test, which go test replayed from its test cache. testdata/spec
+// of two runs of slow's passing test, which go test replayed from its test cache, its summary line
+// reading "(cached)" in place of the elapsed time. testdata/spec
 // holds one check for each of those tests, one check of a test the report does not hold, one
 // check of runner bun, and one check of another job.
 
@@ -149,23 +150,31 @@ func TestATestTheJobsEndKilledCouldNotRun(t *testing.T) {
 	}
 }
 
-// TestATestOfAPackageReplayedFromTheCacheIsNotRecorded plans the check of web-checks over the
-// report whose package go test replayed from its test cache: the test did not run at the commit,
-// so the outcome is cached, the why says so, and the check gets no result.
-func TestATestOfAPackageReplayedFromTheCacheIsNotRecorded(t *testing.T) {
+// TestATestOfAPackageReplayedFromTheCacheKeepsItsOutcome plans the check of web-checks over the
+// report whose package go test replayed from its test cache. A build tool's reuse of an unchanged
+// run of the test counts as a run at the commit (The Spec R48), so the outcome is the pass that go
+// test replayed, with no why, and the check gets its result. The report must hold go test's
+// summary line of a replay, or the row would read a fresh run and prove nothing about a replay.
+func TestATestOfAPackageReplayedFromTheCacheKeepsItsOutcome(t *testing.T) {
 	t.Parallel()
+	content, err := os.ReadFile(filepath.Join("testdata", "cached.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(content), `"Output":"ok  \texample.com/acme/probe/slow\t(cached)\n"`) {
+		t.Fatalf("testdata/cached.jsonl holds no summary line of a package go test replayed from its test cache")
+	}
 	ran := readReport(t, "cached.jsonl")
 	got := planReports(specTree(t), "web-checks", ran)
 	want := []Planned{{
 		Check: "a-read-of-one-claim-ends-in-time", Test: "example.com/acme/probe/slow TestTheQuickReadEnds",
-		Outcome: "cached", Observed: "=== RUN   TestTheQuickReadEnds\n    slow_test.go:9: the read ended in 1 ms\n--- PASS: TestTheQuickReadEnds (0.00s)\n",
-		Why: "go test replayed the test's package from its test cache: the test did not run at this commit",
+		Outcome: "pass", Observed: "=== RUN   TestTheQuickReadEnds\n    slow_test.go:9: the read ended in 1 ms\n--- PASS: TestTheQuickReadEnds (0.00s)\n",
 	}}
 	if !slices.Equal(got, want) {
 		t.Errorf("planReports gives %+v\nwant %+v", got, want)
 	}
-	if recorded(want[0].Outcome) {
-		t.Errorf("a check whose test go test replayed from its cache is recorded, want no result")
+	if !recorded(want[0].Outcome) {
+		t.Errorf("a check whose test go test replayed from its cache is not recorded, want a result")
 	}
 }
 

@@ -25,9 +25,10 @@
 // would read as a flag. The reporter cuts nothing: the dispatch command is the one cut, which
 // keeps the start and the end of a text longer than a result keeps, with a note between them, and
 // sends a NUL as U+FFFD. <dispatch-cli> is split at white space, with no quoting, and is
-// "dispatch" when the flag is left out. A skip, a test the report does not hold, a test of a
-// package that go test replayed from its test cache and a test that ran twice get no call. Each
-// run writes its results again: a second run of the step at one
+// "dispatch" when the flag is left out. A skip, a test the report does not hold and a test that
+// ran twice get no call. A test of a package that go test replayed from its test cache gets the
+// call of the outcome go test replayed, since that reuse counts as a run at the commit (The Spec
+// R48). Each run writes its results again: a second run of the step at one
 // commit stores a second result of each check, and Dispatch keeps each and decides the state from
 // all of them. At one commit, a pass and a failure of one check make its state unknown, and a
 // later pass does not end the report of the failure (R7).
