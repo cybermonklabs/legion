@@ -33,7 +33,10 @@ import (
 // test's own (HoldReconnectUntilEnded), so the attempt ends only when the row releases the hold.
 // Then it lets the two requests go on and calls the forward's Wait. Each answers within the attempt
 // held then (HandshakeHold.AnswersWithinAttempt): the probe and the consumer request with the
-// responder's answer, the forward nil. Every inbox is gone once the hold is released.
+// responder's answer, the forward nil. Every inbox is gone once the hold is released. The client
+// redials shortReconnectWait apart (WithReconnectWait), so the hold takes its reconnect as soon as
+// nats.go makes it, and no verdict reads how long that took; each flush ends at the server's PONG,
+// within the shared wait (testnats.Context).
 //
 // The controls: the three inboxes are subscribed before the hold; once the three have answered,
 // AnswersWithinAttempt reads that the lock is still held and that no later attempt has reached the
@@ -43,7 +46,7 @@ import (
 // row's release, and the wait for their answers gives up, naming the first that gave none.
 func TestAClientsRequestAnsweredOnceItsLinkChangedEndsItsInboxOffItsGoroutine(t *testing.T) {
 	t.Parallel()
-	client, hold := heldHandshakeClient(t)
+	client, hold := heldHandshakeClient(t, WithReconnectWait(shortReconnectWait))
 	conn := client.Connection()
 	responder := testnats.Connect(t, testnats.URL(t))
 	subject := fmt.Sprintf("held-handshake.answer.%d", time.Now().UnixNano())
@@ -55,7 +58,7 @@ func TestAClientsRequestAnsweredOnceItsLinkChangedEndsItsInboxOffItsGoroutine(t 
 	}); err != nil {
 		t.Fatalf("subscribe the responder: %v", err)
 	}
-	if err := responder.Flush(); err != nil {
+	if err := responder.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the responder: %v", err)
 	}
 	stored := contracts.LegacyAgentSubject(fmt.Sprintf("ses_held_handshake_client_answer_%d", time.Now().UnixNano()))
@@ -100,10 +103,10 @@ func TestAClientsRequestAnsweredOnceItsLinkChangedEndsItsInboxOffItsGoroutine(t 
 	}
 	// The server takes the responder's answers before it answers the responder's flush, and sends
 	// them to the client before it answers the client's own flush.
-	if err := responder.Flush(); err != nil {
+	if err := responder.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("control: flush the responder: %v", err)
 	}
-	if err := conn.Flush(); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("control: flush the client's connection: %v", err)
 	}
 	testwait.Until(t, "the stream's acknowledgement to reach the forward's inbox (the reading is how many replies it holds)", func() (int, bool) {

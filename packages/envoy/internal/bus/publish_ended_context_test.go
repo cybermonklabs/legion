@@ -11,6 +11,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -163,9 +164,18 @@ func eventOf(t *testing.T, data []byte) string {
 // directly: publish must not be called at all. The text is pinned because a deployed filter may
 // match it. The control is the same call with a deadline ahead, which publishes, flushes and
 // confirms.
+//
+// A window that ends after the publish was made is not one that ended before it. The row's client
+// runs on a clocktest.Fake (WithClock), the window is a deadline context of that fake shown its
+// deadline (windowOnFake), and the publish stand-in moves the fake to the window's end before it
+// publishes: so the window is open at publishConfirmed's two checks and ends during the publish,
+// exactly there, however slow the machine. The flush that follows reads the window spent off the
+// client's clock (confirmFlushed) and answers the spent window's text, and not
+// ErrWindowEndedBeforePublish, which would tell the listener the forward never left this process.
 func TestAPublishConfirmedWithASpentDeadlinePublishesNothing(t *testing.T) {
 	t.Parallel()
-	client, err := ConnectOwningStream([]string{testnats.URL(t)})
+	fake := clocktest.New(time.Now())
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, WithClock(fake))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -200,26 +210,24 @@ func TestAPublishConfirmedWithASpentDeadlinePublishesNothing(t *testing.T) {
 		}
 	}
 
-	// A window that ends after the publish was made is not one that ended before it: the publish
-	// stand-in makes its publish only once the deadline has passed (it waits on the context's end, no
-	// span), so the publish happens and the flush that follows finds the window spent. The error is
-	// the spent window's, and not ErrWindowEndedBeforePublish, which would tell the listener the
-	// forward never left this process.
-	// A window, not a wait: the window must end while the publish is being made, and 100 ms is how
-	// long it lasts.
-	short, cancelShort := context.WithTimeout(context.Background(), 100*time.Millisecond)
-	defer cancelShort()
+	// A window that ends while the publish is being made: the stand-in moves the client's clock to
+	// the window's end, which ends the window's ctx there too, and then publishes. The window's
+	// length is the fake's alone, and nothing but the stand-in's move ends it.
+	const lateWindow = 4 * time.Second
+	windowEnds := fake.Now().Add(lateWindow)
+	ends, cancelEnds := fake.WithDeadline(context.Background(), windowEnds)
+	defer cancelEnds()
 	late := 0
-	lateErr := client.publishConfirmed(short, conn, &nats.Msg{Subject: subject, Data: []byte("{}")}, func(msg *nats.Msg) error {
-		<-short.Done()
+	lateErr := client.publishConfirmed(windowOnFake{Context: ends, at: windowEnds}, conn, &nats.Msg{Subject: subject, Data: []byte("{}")}, func(msg *nats.Msg) error {
+		fake.Set(windowEnds)
 		late++
 		return conn.PublishMsg(msg)
 	})
 	if late != 1 {
 		t.Fatalf("publishConfirmed with a deadline that passes during the publish called publish %d times, want 1", late)
 	}
-	if lateErr == nil || errors.Is(lateErr, ErrWindowEndedBeforePublish) {
-		t.Fatalf("publishConfirmed whose window ended after its publish = %v, want the spent window's error, not ErrWindowEndedBeforePublish", lateErr)
+	if lateErr == nil || errors.Is(lateErr, ErrWindowEndedBeforePublish) || lateErr.Error() != errWindowElapsed(subject).Error() {
+		t.Fatalf("publishConfirmed whose window ended after its publish = %v, want the spent window's error from its flush, %q, not ErrWindowEndedBeforePublish", lateErr, errWindowElapsed(subject))
 	}
 
 	// No span of its own: an answer can come late on a loaded machine with nothing wrong. forgedWait,
@@ -230,6 +238,81 @@ func TestAPublishConfirmedWithASpentDeadlinePublishesNothing(t *testing.T) {
 	}
 	if published != 1 {
 		t.Fatalf("publishConfirmed with a deadline ahead called publish %d times, want 1", published)
+	}
+}
+
+// windowOnFake is a publish window whose end is a moment on a clocktest.Fake: ctx, which a deadline
+// context of the fake's ends at that moment, or which never ends, reporting at as its deadline.
+// publishConfirmed reads a window's deadline off its ctx and compares it with the client's clock
+// (WithClock), and a fake's deadline context keeps its deadline to itself (clocktest), so a window
+// on a fake is shown it here.
+type windowOnFake struct {
+	context.Context
+	at time.Time
+}
+
+func (w windowOnFake) Deadline() (time.Time, bool) { return w.at, true }
+
+// What is left of a core publish's window is read off its client's clock (WithClock):
+// publishConfirmed compares the window's deadline with that clock before the publish (windowSpent)
+// and before its flush (confirmFlushed). The row's client is given a clocktest.Fake, and each window
+// is one nothing ends but that read: a context that never ends, shown a deadline on the fake
+// (windowOnFake) an hour on, so a flush made while the window is open is given what is left of that
+// hour by the fake, far longer than the server takes to answer it. Then:
+//   - with the fake where it began, the window is open: publishConfirmed publishes, and the server
+//     confirms the publish;
+//   - the check reads the window open while the fake stands just before its end, and spent once
+//     the fake reaches it (windowSpent, given the client's clock);
+//   - with the fake at the window's end, publishConfirmed answers the spent window's text with
+//     context.DeadlineExceeded, which is ErrWindowEndedBeforePublish as well, and does not publish;
+//   - with the fake moved to the end of a later window while the publish is being made, the flush
+//     reads that window spent and answers the spent window's text alone.
+//
+// The moves pass the period of the client's life check (lifeCheckEvery), whose check reads a live
+// connection and changes nothing. A client without the option, or with nil, reads the real clock,
+// as before: TestWithClockSetsTheClockOfAClientsTimers reads that such a client's clock is
+// clock.Real.
+func TestAPublishsWindowCheckRunsOnItsClientsClock(t *testing.T) {
+	t.Parallel()
+	const window = time.Hour
+	start := time.Now()
+	fake := clocktest.New(start)
+	client, _ := ownServerClient(t, WithClock(fake))
+	conn := client.Connection()
+	const subject = "notifications.team.window-clock"
+	published := 0
+	publish := func(msg *nats.Msg) error {
+		published++
+		return conn.PublishMsg(msg)
+	}
+	message := func() *nats.Msg { return &nats.Msg{Subject: subject, Data: []byte("{}")} }
+
+	end := start.Add(window)
+	open := windowOnFake{Context: context.Background(), at: end}
+	if err := client.publishConfirmed(open, conn, message(), publish); err != nil || published != 1 {
+		t.Fatalf("publishConfirmed with its window open by the client's clock answered %v and published %d time(s), want nil and once", err, published)
+	}
+
+	fake.Set(end.Add(-time.Nanosecond))
+	if err := windowSpent(open, client.ownClock(), end); err != nil {
+		t.Fatalf("the window read %v with the client's clock just before its end, want it open", err)
+	}
+	fake.Set(end)
+	if err := windowSpent(open, client.ownClock(), end); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("the window read %v with the client's clock at its end, want it spent", err)
+	}
+	spent := `bus: window elapsed before the publish to "` + subject + `" was flushed: ` + context.DeadlineExceeded.Error()
+	if err := client.publishConfirmed(open, conn, message(), publish); err == nil || err.Error() != spent || !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, ErrWindowEndedBeforePublish) || published != 1 {
+		t.Fatalf("publishConfirmed with the client's clock at its window's end answered %v and published %d time(s) in all, want %q wrapping context.DeadlineExceeded and ErrWindowEndedBeforePublish, and no second publish", err, published, spent)
+	}
+
+	later := end.Add(window)
+	err := client.publishConfirmed(windowOnFake{Context: context.Background(), at: later}, conn, message(), func(msg *nats.Msg) error {
+		fake.Set(later)
+		return publish(msg)
+	})
+	if err == nil || err.Error() != errWindowElapsed(subject).Error() || errors.Is(err, ErrWindowEndedBeforePublish) || published != 2 {
+		t.Fatalf("publishConfirmed whose window's end the client's clock reached during its publish answered %v and published %d time(s) in all, want the spent window's error from its flush, %q, and a second publish", err, published, errWindowElapsed(subject))
 	}
 }
 

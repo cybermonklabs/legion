@@ -107,10 +107,12 @@ func waitsForConnLock(id uint64) (state string, waits bool) {
 // client has heard of its reconnect, a new window sends twice, so the answers are the hold's and not
 // a client that cannot connect. The held attempt ends only when the row ends it
 // (HoldReconnectUntilEnded gives the client a connect timeout of the test's own), so no timer of
-// nats.go's ends a call the row waits for. The negative control is the pin as it was
-// (ensureConnWithContext, Stats and current() under pinning): its answers do not come while the
-// attempt is held, so the wait for them gives up, and its first sends do not both reach their wait
-// for a connection while the handshake is held.
+// nats.go's ends a call the row waits for. Each client redials shortReconnectWait apart
+// (WithReconnectWait), so the hold takes its reconnect as soon as nats.go makes it, and no verdict
+// reads how long that took. The two cases run at once, each on a client and a hold of its own. The
+// negative control is the pin as it was (ensureConnWithContext, Stats and current() under
+// pinning): its answers do not come while the attempt is held, so the wait for them gives up, and
+// its first sends do not both reach their wait for a connection while the handshake is held.
 func TestAWindowsPinIsNotHeldAcrossAHeldHandshake(t *testing.T) {
 	t.Parallel()
 	pinsAgain := func(t *testing.T, client *Client, hold *testnats.HandshakeHold) {
@@ -128,7 +130,8 @@ func TestAWindowsPinIsNotHeldAcrossAHeldHandshake(t *testing.T) {
 	}
 
 	t.Run("pinned before the hold", func(t *testing.T) {
-		client, hold := heldHandshakeClient(t, WithWindowClock(clocktest.Held()))
+		t.Parallel()
+		client, hold := heldHandshakeClient(t, WithWindowClock(clocktest.Held()), WithReconnectWait(shortReconnectWait))
 		w := client.WindowUntil(nil).(*window)
 		if err := firstSend(t, w, "control: the window's first send to pin the connection before the hold"); err != nil {
 			t.Fatalf("control: the window's first send could not pin the connection before the hold: %v", err)
@@ -145,7 +148,8 @@ func TestAWindowsPinIsNotHeldAcrossAHeldHandshake(t *testing.T) {
 	})
 
 	t.Run("first send during the hold", func(t *testing.T) {
-		client, hold := heldHandshakeClient(t, WithWindowClock(clocktest.Held()))
+		t.Parallel()
+		client, hold := heldHandshakeClient(t, WithWindowClock(clocktest.Held()), WithReconnectWait(shortReconnectWait))
 		if err := firstSend(t, client.WindowUntil(nil).(*window), "control: a window's first send to pin the connection before the hold"); err != nil {
 			t.Fatalf("control: a window could not pin the connection before the hold: %v", err)
 		}
@@ -214,7 +218,9 @@ func heardReconnects(client *Client) <-chan struct{} {
 // that caller would, so the client has heard of neither; then a disconnect hook, which runs on
 // nats.go's callback goroutine ahead of the reconnect's callback, holds the client between hearing of
 // the drop and hearing of the reconnect. Every step waits for an event: nats.go reconnected with the
-// reconnect counted, the hook entered, the client's reconnect hook run.
+// reconnect counted, the hook entered, the client's reconnect hook run. The client redials
+// shortReconnectWait apart (WithReconnectWait), so nats.go reconnects as soon as the hold is
+// restored, and no verdict reads how long that took.
 //
 // The controls: nats.go reads the connection connected, with the reconnect counted, before the
 // windows are checked; the client has heard of neither event at the first check, of the drop alone
@@ -224,7 +230,7 @@ func heardReconnects(client *Client) <-chan struct{} {
 // event since the pin for a loss refuses the new window once the client heard.
 func TestAWindowPinnedBeforeTheClientHearsOfAReconnectKeepsIt(t *testing.T) {
 	t.Parallel()
-	client, hold := heldHandshakeClient(t, WithWindowClock(clocktest.Held()))
+	client, hold := heldHandshakeClient(t, WithWindowClock(clocktest.Held()), WithReconnectWait(shortReconnectWait))
 	conn := client.Connection()
 	before := conn.Stats().Reconnects
 	old := client.WindowUntil(nil).(*window)

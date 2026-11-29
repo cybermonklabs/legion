@@ -525,7 +525,9 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 			if tick := w.client.beforeRequestFlush; tick != nil {
 				tick()
 			}
-			flushed <- confirmFlushed(context.Background(), w.conn, subject, before, deadline)
+			// The request's deadline is a moment of the wall clock (time.Now above, and the
+			// timer below), so what is left of it is read on the wall clock too.
+			flushed <- confirmFlushed(context.Background(), clock.Real(), w.conn, subject, before, deadline)
 		}()
 		// denied is the server's refusal of this very send, as the connection recorded it under
 		// the subject (deniedPublish). It is the only evidence of a denial the flush cannot name:

@@ -12,6 +12,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -104,10 +105,62 @@ func jetStreamGrantedClient(t *testing.T, allow ...string) *bus.Client {
 	return client
 }
 
+// deniedJetStreamClient connects a stream-owning bus client, with options, as a user NATS lets
+// publish only to the JetStream API and to inboxes, the grant jetStreamGrantedClient gives a user
+// it names no subject for: every publish to a stream subject is denied. The client reads the
+// user's seed from a lookup of the test's own (testnats.SeedOnly), so a test that calls it can run
+// in parallel.
+func deniedJetStreamClient(t *testing.T, options ...bus.ConnectOption) *bus.Client {
+	t.Helper()
+	seed, public := testnats.User(t)
+	uri := testnats.StartNkeyGranted(t, public, "$JS.API.>", "_INBOX.>").URL
+	client, err := bus.ConnectOwningStream([]string{uri}, append([]bus.ConnectOption{bus.WithEnvironment(testnats.SeedOnly(seed))}, options...)...)
+	if err != nil {
+		t.Fatalf("connect as the denied user: %v", err)
+	}
+	t.Cleanup(client.Close)
+	return client
+}
+
+// publishBound is the bound of a publish that names no deadline (the bus's publishBound, nats.go),
+// which a row reads armed on its client's fake (AwaitArmedCountAt): should the bus's bound part
+// from it, that wait gives up naming the deadline it waited for and every deadline armed.
+const publishBound = 5 * time.Second
+
+// publishRefusalsOf returns a channel that takes the server's refusal of each publish to subject
+// that client's connection reports, once the client's own handler of it has returned. That handler
+// records the refusal under its subject (onAsyncError), for the publish that earned it to name
+// (deniedPublish), so a refusal taken here is one the client has recorded.
+func publishRefusalsOf(client *bus.Client, subject string) <-chan error {
+	conn := client.Connection()
+	refused := make(chan error, 4)
+	handled := conn.ErrorHandler()
+	conn.SetErrorHandler(func(nc *natsgo.Conn, sub *natsgo.Subscription, err error) {
+		handled(nc, sub, err)
+		if errors.Is(err, natsgo.ErrPermissionViolation) && strings.Contains(err.Error(), `Permissions Violation for Publish to "`+subject+`"`) {
+			select {
+			case refused <- err:
+			default:
+			}
+		}
+	})
+	return refused
+}
+
 // A JetStream publish the server denies returns the denial, naming the subject, rather than an
 // unreachable NATS: the stream acknowledges a denied publish with nothing, so a publisher reading
 // the acknowledgement alone meets the window running out and reports an outage. A publish of the
 // same stream subject under a grant that covers it is accepted and retained.
+//
+// The denied publish names its denial once its wait for the acknowledgement has ended, at its
+// bound (publishBound, 5 s): Publish arms that bound on the client's clock (WithClock), and the
+// stored publish under it arms the same bound again on its acknowledgement clock
+// (WithPublishAcknowledgementClock), whose deadline is later by the time between the two, so the
+// first ends the wait. The row hands both options one clocktest.Fake, so neither bound runs on the
+// wall clock, and waits until the server's refusal of the publish has reached the client and the
+// client's handler has recorded it (publishRefusalsOf); then both bounds are armed on the fake
+// (AwaitArmedCountAt), and the row moves the fake to them, which ends the wait. Each wait is the
+// shared one's, and the row reads no duration.
 func TestPublishReportsAJetStreamPublishNATSDenies(t *testing.T) {
 	t.Parallel()
 	const topic = "notifications.dispatch.issue.ACME-1.message.created"
@@ -120,7 +173,17 @@ func TestPublishReportsAJetStreamPublishNATSDenies(t *testing.T) {
 		IssuedAt:      contracts.NowMillis(),
 	}
 
-	err := jetStreamGrantedClient(t).Publish(envelope)
+	start := time.Now()
+	fake := clocktest.New(start)
+	denied := deniedJetStreamClient(t, bus.WithClock(fake), bus.WithPublishAcknowledgementClock(fake))
+	refused := publishRefusalsOf(denied, topic)
+	answered := make(chan error, 1)
+	go func() { answered <- denied.Publish(envelope) }()
+	testwait.Receive(t, "control: the server's refusal of the denied publish, recorded by the client", refused)
+	end := start.Add(publishBound)
+	fake.AwaitArmedCountAt(t, "the denied publish's bound, on the client's clock and on its acknowledgement clock", end, 2)
+	fake.Set(end)
+	err := testwait.Receive(t, "the denied publish to answer once its bound ended", answered)
 	if !errors.Is(err, bus.ErrPublishDenied) || !errors.Is(err, natsgo.ErrPermissionViolation) {
 		t.Fatalf("denied JetStream publish returned %v, want ErrPublishDenied wrapping the permissions violation", err)
 	}
@@ -222,7 +285,9 @@ func TestARequestCoreNATSDeniesAnswersTheDenialAtOnce(t *testing.T) {
 // subscription valid and only records the refusal, so the listener's role lane, reconnected onto
 // a server restarted without its grant on notifications.role.>, would deliver nothing while its
 // /healthz answered healthy and subscribed. CoreSubOK is what that check reads
-// (cmd/listener/main.go, "role lane subscription inactive").
+// (cmd/listener/main.go, "role lane subscription inactive"). The client redials shortReconnectWait
+// apart (WithReconnectWait), so it reconnects to each restarted server as soon as nats.go dials it,
+// and the row waits for each reconnect's effect, reading no duration.
 func TestCoreSubOKIsFalseWhileTheServerRefusesTheResentSubscription(t *testing.T) {
 	t.Parallel()
 	const (
@@ -234,7 +299,7 @@ func TestCoreSubOKIsFalseWhileTheServerRefusesTheResentSubscription(t *testing.T
 	granted := testnats.SubscribeGrantConfig(public, subject, "_INBOX.>")
 	server, uri := testnats.StartConfig(t, granted, []string{"-js"}, false)
 	environment := testnats.SeedOnly(seed)
-	client, err := bus.Connect([]string{uri}, bus.WithEnvironment(environment))
+	client, err := bus.Connect([]string{uri}, bus.WithEnvironment(environment), bus.WithReconnectWait(shortReconnectWait))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -298,7 +363,9 @@ func TestCoreSubOKIsFalseWhileTheServerRefusesTheResentSubscription(t *testing.T
 // "<subject>" (sid "<sid>")`), naming no queue group: CoreSubOK reads it as refused while the
 // connection stays up, though nats.go keeps the subscription valid and leaves the refusal of a
 // queue subscription unrecorded. A restart onto a configuration that grants it again, to which the
-// client re-sends the subscription, makes it OK again.
+// client re-sends the subscription, makes it OK again. The client redials shortReconnectWait apart
+// (WithReconnectWait), so it reconnects to the restarted server as soon as nats.go dials it, and
+// the row waits for that reconnect's effect, reading no duration.
 func TestCoreSubOKIsFalseOnceAReloadRevokesTheSubscription(t *testing.T) {
 	t.Parallel()
 	const (
@@ -308,7 +375,7 @@ func TestCoreSubOKIsFalseOnceAReloadRevokesTheSubscription(t *testing.T) {
 	seed, public := testnats.User(t)
 	granted := testnats.SubscribeGrantConfig(public, subject, "_INBOX.>")
 	server, uri := testnats.StartConfig(t, granted, []string{"-js"}, false)
-	client, err := bus.Connect([]string{uri}, bus.WithEnvironment(testnats.SeedOnly(seed)))
+	client, err := bus.Connect([]string{uri}, bus.WithEnvironment(testnats.SeedOnly(seed)), bus.WithReconnectWait(shortReconnectWait))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -445,18 +512,18 @@ func TestResendRefusedCoreWaitsForTheMessagesTheRevokedSubscriptionHolds(t *test
 	}
 }
 
-// revokedCoreClient connects a client as a user the server first grants subject, subscribes it in
-// queue, and then has the server reload without the grant, which revokes the subscription. It
-// returns the client, the server, its granting configuration and a count of the subscriptions to
-// subject the server received after a point in its log. The client reads the user's seed from a
-// lookup of the test's own (testnats.SeedOnly), never from the process's environment, so a test
-// that calls it can run in parallel.
-func revokedCoreClient(t *testing.T, subject, queue string) (*bus.Client, *testnats.Server, string, func(from int) int) {
+// revokedCoreClient connects a client, with options, as a user the server first grants subject,
+// subscribes it in queue, and then has the server reload without the grant, which revokes the
+// subscription. It returns the client, the server, its granting configuration and a count of the
+// subscriptions to subject the server received after a point in its log. The client reads the
+// user's seed from a lookup of the test's own (testnats.SeedOnly), never from the process's
+// environment, so a test that calls it can run in parallel.
+func revokedCoreClient(t *testing.T, subject, queue string, options ...bus.ConnectOption) (*bus.Client, *testnats.Server, string, func(from int) int) {
 	t.Helper()
 	seed, public := testnats.User(t)
 	granted := testnats.SubscribeGrantConfig(public, subject, "_INBOX.>")
 	server, uri := testnats.StartConfig(t, granted, []string{"-DV", "-js"}, false)
-	client, err := bus.Connect([]string{uri}, bus.WithEnvironment(testnats.SeedOnly(seed)))
+	client, err := bus.Connect([]string{uri}, append([]bus.ConnectOption{bus.WithEnvironment(testnats.SeedOnly(seed))}, options...)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -508,11 +575,16 @@ func TestCoreSubOKStaysFalseThroughAResendTheServerRefuses(t *testing.T) {
 // unsubscribed the one the new server had just accepted. Here a disconnect hook holds nats.go's
 // callback goroutine, so the reconnect callback waits while the client is connected to the
 // restarted server, which grants the subscription: ResendRefusedCore sends nothing, and the server
-// receives nats.go's SUB alone and no UNSUB.
+// receives nats.go's SUB alone and no UNSUB. The client redials shortReconnectWait apart
+// (WithReconnectWait), so it reconnects to the restarted server as soon as nats.go dials it; the
+// row waits for nats.go to read the connection connected with a reconnect counted, and reads no
+// duration. nats.go counts a reconnect for each dial the relay of the stopped server accepts and
+// closes, so the count may pass one; only the dial that reached the restarted server sent the
+// subscription again.
 func TestResendRefusedCoreSendsNothingForTheRefusalOfTheSessionBeforeAReconnect(t *testing.T) {
 	t.Parallel()
 	const subject = "notifications.>"
-	client, server, granted, sent := revokedCoreClient(t, subject, "resend-session-test")
+	client, server, granted, sent := revokedCoreClient(t, subject, "resend-session-test", bus.WithReconnectWait(shortReconnectWait))
 	held, release := make(chan struct{}), make(chan struct{})
 	var hold, free sync.Once
 	let := func() { free.Do(func() { close(release) }) }
@@ -528,7 +600,7 @@ func TestResendRefusedCoreSendsNothingForTheRefusalOfTheSessionBeforeAReconnect(
 	server.Restart(t, granted)
 	testwait.Receive(t, "the restart's disconnect to reach the hook", held)
 	waitFor(t, "the client to reconnect while its reconnect callback waits", func() bool {
-		return client.Conn.Status() == natsgo.CONNECTED && client.Conn.Stats().Reconnects == 1
+		return client.Conn.Status() == natsgo.CONNECTED && client.Conn.Stats().Reconnects > 0
 	})
 	if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the reconnected connection: %v", err)

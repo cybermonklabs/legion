@@ -14,11 +14,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// shortReconnectWait is the reconnect wait (WithReconnectWait) of each client of this file,
-// connection_changed_test.go and publish_ended_context_test.go whose row waits for nats.go to
-// reconnect it: after a cut, a held handshake or a stopped server. Every row that sets it waits for
-// the reconnect it needs, and no verdict reads how long that took, the condition INFRA-3149 set on
-// the option.
+// shortReconnectWait is the reconnect wait (WithReconnectWait) of each client of this package's
+// tests whose row waits for nats.go to reconnect it: after a cut, a held handshake, a stopped or a
+// restarted server, in this file, connection_changed_test.go, publish_ended_context_test.go,
+// bounded_handshake_test.go, bounded_handshake_inbox_test.go, window_pin_handshake_test.go and
+// send_core_reconnect_test.go. Every row that sets it waits for the reconnect it needs, and no
+// verdict reads how long that took, the condition INFRA-3149 set on the option.
 const shortReconnectWait = 10 * time.Millisecond
 
 // A connection life ends as soon as its status listener receives a drop report. nats.go drops a

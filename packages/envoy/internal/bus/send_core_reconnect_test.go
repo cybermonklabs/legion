@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -29,7 +30,9 @@ import (
 // the subscription for the reconnect and put the flush's PING in its reconnect buffer; the relay
 // thaws once that PING is buffered, the reconnect finishes, the server accepts the subscription,
 // and the PING's PONG ends the flush. sendCore must answer with an error, not a verdict made across
-// the two sessions.
+// the two sessions. The client redials shortReconnectWait apart (WithReconnectWait), so it
+// reconnects as soon as the relay thaws and nats.go dials it, and the row waits for that reconnect,
+// reading no duration.
 //
 // The two tests after this one place a change of session inside a send that began on a connected
 // connection, with the hooks around sendCore's flush.
@@ -43,7 +46,7 @@ func TestSendCoreGivesNoVerdictForASendAReconnectOvertook(t *testing.T) {
 	refusing := testnats.SubscribeGrantConfig(public, "_INBOX.>")
 	granting := testnats.SubscribeGrantConfig(public, subject, "_INBOX.>")
 	server, uri := testnats.StartConfig(t, refusing, []string{"-DV", "-js"}, false)
-	client, err := Connect([]string{uri}, WithEnvironment(testnats.SeedOnly(seed)))
+	client, err := Connect([]string{uri}, WithEnvironment(testnats.SeedOnly(seed)), WithReconnectWait(shortReconnectWait))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -144,7 +147,8 @@ func TestSendCoreGivesNoVerdictForASendAReconnectOvertook(t *testing.T) {
 // client to reconnect and for the server to hold the subscription nats.go sent again, and has two
 // messages published to it. The handler holds the first, and the second waits behind it. sendCore
 // must end with errSendSuperseded and leave both messages to the handler: an unsubscribe would drop
-// the second.
+// the second. The client redials shortReconnectWait apart (WithReconnectWait), so the hook waits
+// for the reconnect only as long as nats.go takes, and no verdict reads how long that took.
 func TestSendCoreGivesNoVerdictAndDrainsASendItsConnectionReconnectedUnder(t *testing.T) {
 	t.Parallel()
 	const (
@@ -158,7 +162,7 @@ func TestSendCoreGivesNoVerdictAndDrainsASendItsConnectionReconnectedUnder(t *te
 	environment := testnats.SeedOnly(seed)
 	var conn *nats.Conn
 	hooked := false
-	client, err := Connect([]string{uri}, WithEnvironment(environment), WithBeforeCoreSendFlush(func() {
+	client, err := Connect([]string{uri}, WithEnvironment(environment), WithReconnectWait(shortReconnectWait), WithBeforeCoreSendFlush(func() {
 		hooked = true
 		reconnects := conn.Stats().Reconnects
 		server.Restart(t, granting)
@@ -238,7 +242,9 @@ func TestSendCoreGivesNoVerdictAndDrainsASendItsConnectionReconnectedUnder(t *te
 // As in the test above, a restart inside the send leaves the attempt with two messages, the
 // handler holding the first, and sendCore drains it. While the handler still holds it, the server
 // restarts again. Once the client has reconnected, the server must hold no subscription in the
-// attempt's queue group.
+// attempt's queue group. The client redials shortReconnectWait apart (WithReconnectWait), so each
+// restart's reconnect is waited for only as long as nats.go takes, and no verdict reads how long
+// that took.
 func TestAReleasedAttemptIsNotSentAgainByAReconnectDuringItsDrain(t *testing.T) {
 	t.Parallel()
 	const (
@@ -264,7 +270,7 @@ func TestAReleasedAttemptIsNotSentAgainByAReconnectDuringItsDrain(t *testing.T) 
 			t.Fatalf("flush the reconnected connection: %v", err)
 		}
 	}
-	client, err := Connect([]string{uri}, WithEnvironment(environment), WithBeforeCoreSendFlush(func() {
+	client, err := Connect([]string{uri}, WithEnvironment(environment), WithReconnectWait(shortReconnectWait), WithBeforeCoreSendFlush(func() {
 		restartAndReconnect("the connection to reconnect inside the send")
 		publisher, err := Dial("send-core-publisher", []string{uri}, environment)
 		if err != nil {
@@ -353,7 +359,9 @@ func drainWatchState(starter uint64) string {
 //
 // The controls, each of which fails the row as proving nothing: the reconnect's callback had not
 // begun when sendCore returned, the restarted server delivered both messages, and the watch was
-// running once sendCore had returned.
+// running once sendCore had returned. The client redials shortReconnectWait apart
+// (WithReconnectWait), so the hook waits for the reconnect only as long as nats.go takes, and no
+// verdict reads how long that took.
 func TestALateReconnectCallbackDoesNotCutAReleasedAttemptsDrain(t *testing.T) {
 	t.Parallel()
 	const (
@@ -366,7 +374,7 @@ func TestALateReconnectCallbackDoesNotCutAReleasedAttemptsDrain(t *testing.T) {
 	server, uri := testnats.StartConfig(t, granting, []string{"-DV", "-js"}, false)
 	environment := testnats.SeedOnly(seed)
 	var conn *nats.Conn
-	client, err := Connect([]string{uri}, WithEnvironment(environment), WithBeforeCoreSendFlush(func() {
+	client, err := Connect([]string{uri}, WithEnvironment(environment), WithReconnectWait(shortReconnectWait), WithBeforeCoreSendFlush(func() {
 		reconnects := conn.Stats().Reconnects
 		server.Restart(t, granting)
 		testwait.Until(t, "the connection to reconnect inside the send", func() (nats.Status, bool) {
@@ -475,6 +483,16 @@ func TestALateReconnectCallbackDoesNotCutAReleasedAttemptsDrain(t *testing.T) {
 // sendCore must end with errSendSuperseded. The server then starts again, granting the
 // subscription, and once the client has reconnected the server must have received no subscription
 // in the send's queue group.
+//
+// The client waits heldReconnectWait between nats.go's reconnect attempts, which the row never
+// waits out: with one server in its pool, nats.go sleeps that wait before its first attempt after
+// the drop (doReconnect), so it makes no dial between the server's stop and the control's read that
+// no reconnect was counted inside the send. The stopped server's relay accepts and closes each
+// dial, and nats.go v1.55.0 counts a reconnect as its dial succeeds, before the handshake, so a
+// dial landing there would make the control read a run that proves nothing; the bus's own second
+// only made such a dial unlikely, not impossible. Once the server is back, the row forces each next
+// attempt itself (Conn.ForceReconnect, which ends the sleep of a connection that is reconnecting)
+// until the connection reads connected, and no verdict reads how long that took.
 func TestSendCoreGivesNoVerdictForAnAnswerReadAfterItsConnectionDropped(t *testing.T) {
 	t.Parallel()
 	const (
@@ -486,7 +504,7 @@ func TestSendCoreGivesNoVerdictForAnAnswerReadAfterItsConnectionDropped(t *testi
 	server, uri := testnats.StartConfig(t, granting, []string{"-DV", "-js"}, false)
 	var conn *nats.Conn
 	hooked := false
-	client, err := Connect([]string{uri}, WithEnvironment(testnats.SeedOnly(seed)), WithAfterCoreSendFlush(func() {
+	client, err := Connect([]string{uri}, WithEnvironment(testnats.SeedOnly(seed)), WithReconnectWait(heldReconnectWait), WithAfterCoreSendFlush(func() {
 		hooked = true
 		server.Stop(t)
 		testwait.Until(t, "the connection to read the stop", func() (nats.Status, bool) {
@@ -516,8 +534,13 @@ func TestSendCoreGivesNoVerdictForAnAnswerReadAfterItsConnectionDropped(t *testi
 	}
 
 	server.Restart(t, granting)
-	testwait.Until(t, "the connection to reconnect", func() (nats.Status, bool) {
+	testwait.Until(t, "the connection to reconnect, each next attempt forced by the row (the reading is its status)", func() (nats.Status, bool) {
 		status := conn.Status()
+		if status == nats.RECONNECTING {
+			// Ends nats.go's sleep of heldReconnectWait at once; a closed connection refuses it,
+			// and the wait then fails naming the status it read.
+			_ = conn.ForceReconnect()
+		}
 		return status, status == nats.CONNECTED && conn.Stats().Reconnects > start
 	})
 	// nats.go reads CONNECTED before it sends the subscriptions again, so this flush's PONG comes
@@ -531,3 +554,8 @@ func TestSendCoreGivesNoVerdictForAnAnswerReadAfterItsConnectionDropped(t *testi
 		t.Fatalf("the restarted server received the send's subscription %d times; the client sent again a subscription it gave no verdict on", resent)
 	}
 }
+
+// heldReconnectWait is the reconnect wait (WithReconnectWait) of a client whose row must see
+// nats.go make no reconnect attempt of its own: an hour, past every test binary's -timeout, so
+// nats.go dials again only when the row forces the attempt (Conn.ForceReconnect).
+const heldReconnectWait = time.Hour

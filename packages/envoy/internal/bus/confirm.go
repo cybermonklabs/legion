@@ -10,6 +10,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/natsconn"
 )
 
@@ -73,52 +74,58 @@ func (e windowEndedBeforePublish) Unwrap() []error {
 // never after: a core publish is on its way to the subject the moment publish returns, so
 // answering failure behind it tells the caller a message failed that its subscribers receive - and
 // a core subject has no duplicate window, so the caller's retry delivers it twice. The deadline is
-// also read off the clock, since it can pass before ctx's timer marks ctx done; a ctx with no
-// deadline has the zero one, already spent, though every caller bounds its own. ctx is read twice
-// (windowSpent): before the read of conn's state, and again once that read has answered, since
-// the read is given ConnLockWait whatever ctx does and ctx can end in it. The check after publish
-// stays for a window that runs out during publish itself; that publish is not known to have left
-// this process, the same ambiguity a flush that runs out of the window has, and is answered the
-// same way. A cancel that lands after the second check goes unseen: the publish is made.
+// also read off the client's clock (WithClock), since it can pass before ctx's timer marks ctx
+// done; a ctx with no deadline has the zero one, already spent, though every caller bounds its own.
+// ctx is read twice (windowSpent): before the read of conn's state, and again once that read has
+// answered, since the read is given ConnLockWait whatever ctx does and ctx can end in it. The check
+// after publish stays for a window that runs out during publish itself; that publish is not known
+// to have left this process, the same ambiguity a flush that runs out of the window has, and is
+// answered the same way. A cancel that lands after the second check goes unseen: the publish is
+// made.
 func (c *Client) publishConfirmed(ctx context.Context, conn *nats.Conn, msg *nats.Msg, publish func(*nats.Msg) error) error {
+	clk := c.ownClock()
 	deadline, _ := ctx.Deadline()
-	if err := windowSpent(ctx, deadline); err != nil {
+	if err := windowSpent(ctx, clk, deadline); err != nil {
 		return windowEndedBeforePublish{fmt.Errorf("%w: %w", errWindowElapsed(msg.Subject), err)}
 	}
 	before, answered := observeWithin(ctx, conn)
 	if !answered {
 		return windowEndedBeforePublish{reconnectWaitEnded(ctx)}
 	}
-	if err := windowSpent(ctx, deadline); err != nil {
+	if err := windowSpent(ctx, clk, deadline); err != nil {
 		return windowEndedBeforePublish{fmt.Errorf("%w: %w", errWindowElapsed(msg.Subject), err)}
 	}
 	if err := publish(msg); err != nil {
 		return c.refused(err, len(msg.Data))
 	}
-	return confirmFlushed(ctx, conn, msg.Subject, before, deadline)
+	return confirmFlushed(ctx, clk, conn, msg.Subject, before, deadline)
 }
 
-// windowSpent is ctx's error, or context.DeadlineExceeded once deadline has passed by the clock
-// while ctx's timer has not yet marked ctx done, and nil while the window is open.
-func windowSpent(ctx context.Context, deadline time.Time) error {
+// windowSpent is ctx's error, or context.DeadlineExceeded once deadline has passed by clk, the
+// clock of the client that publishes (WithClock), while ctx's timer has not yet marked ctx done,
+// and nil while the window is open.
+func windowSpent(ctx context.Context, clk clock.Clock, deadline time.Time) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if !time.Now().Before(deadline) {
+	if !clk.Now().Before(deadline) {
 		return context.DeadlineExceeded
 	}
 	return nil
 }
 
-// confirmFlushed flushes conn with what is left until deadline as the flush's timeout, and confirms
-// that the server accepted the core publish to subject made on it after before was observed
-// (confirmPublished), reading conn's state within ctx. nats.go's FlushTimeout starts that timeout
-// only once it holds the connection lock, and then sends its PING and waits for the server's PONG.
-// So the timeout bounds what follows the lock, from the moment nats.go lets the flush take it, as
-// for every call that readWithin lists: a flush that waited X for the lock waits for the server's
-// answer until X after deadline.
-func confirmFlushed(ctx context.Context, conn *nats.Conn, subject string, before connState, deadline time.Time) error {
-	remaining := time.Until(deadline)
+// confirmFlushed flushes conn with what is left until deadline by clk as the flush's timeout, and
+// confirms that the server accepted the core publish to subject made on it after before was
+// observed (confirmPublished), reading conn's state within ctx. clk is the clock deadline is a
+// moment of: the publishing client's own (WithClock) for publishConfirmed, and the wall clock for a
+// window's Request, whose deadline is read off the wall clock. nats.go's FlushTimeout starts that
+// timeout only once it holds the connection lock, and then sends its PING and waits for the
+// server's PONG, on the wall clock. So the timeout
+// bounds what follows the lock, from the moment nats.go lets the flush take it, as for every call
+// that readWithin lists: a flush that waited X for the lock waits for the server's answer until X
+// after deadline.
+func confirmFlushed(ctx context.Context, clk clock.Clock, conn *nats.Conn, subject string, before connState, deadline time.Time) error {
+	remaining := deadline.Sub(clk.Now())
 	if remaining <= 0 {
 		return errWindowElapsed(subject)
 	}
