@@ -10,4 +10,4 @@ defaultFacets = ["static"]
 # The theorems about that implementation. Built and checked by `lake build`; no part of the archive.
 [[lean_lib]]
 name = "ClassifyProofs"
-roots = ["Classify.Proofs", "Classify.Redelivery"]
+roots = ["Classify.Proofs", "Classify.Redelivery", "Classify.Concluded"]
