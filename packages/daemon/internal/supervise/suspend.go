@@ -394,14 +394,13 @@ func suspendRequest(m *Machine, ev Event) (RequestSuspend, error) {
 // The runtime's stop comes first, before the suspension's record, while View says the process is
 // being stopped and the claim still shows the state it is leaving (makeStop). A stop the runtime
 // refuses is the suspension's refusal: nothing is let go and nothing is written, so the claim, its
-// row, its registration and the surviving process stand as they were, across a restart too (R3 of
-// dispatch://INFRA-4099's spec). A stop that landed is followed by the record, and only once that
-// write has landed or failed owed are the clean stop of the process's Envoy session sent, its
-// capability revoked and its session's registration stopped (suspended, stopMade). A record the
-// store then refuses acts on none of those: the claim is built again over its row, which still
-// records the process the runtime stopped, and the next observation finds that process gone and
-// recovers it as a daemon start over the same row would (rebuild; D12 of dispatch://INFRA-4099's
-// plan).
+// row, its registration and the surviving process stand as they were, across a restart too. A stop
+// that landed is followed by the record, and only once that write has landed or failed owed are the
+// clean stop of the process's Envoy session sent, its capability revoked and its session's
+// registration stopped (suspended, stopMade). A record the store then refuses acts on none of
+// those: the claim is built again over its row, which still records the process the runtime
+// stopped, and the next observation finds that process gone and recovers it as a daemon start over
+// the same row would (rebuild).
 func (m *Machine) suspendNow(ctx context.Context, request RequestSuspend, launch bool) error {
 	launch = launch || m.stopOwesLaunch()
 	if err := m.makeStop(ctx, processStop{loc: cloneLocator(m.claim.Locator)}); err != nil {
@@ -446,21 +445,20 @@ func (m *Machine) suspendedFor(ctx context.Context, request RequestSuspend, laun
 // transaction (persistStop); nil is a suspension of no pause, written as it always was.
 //
 // The suspension is written first, and only once that write has landed or failed owed does what
-// it ends outside the machine follow (afterRecord, D6 of dispatch://INFRA-4099's plan): the
-// process's capability revoked, its session's registration stopped, and, as stops says, the
-// runtime's stop of the process the claim recorded (Runtime.Suspend of the locator read before
-// letGo cleared it) and the clean stop of its Envoy session once that stop has returned
-// (sessionGone). suspendNow made the runtime's stop before the record (stopMade), so only the
-// clean stop follows it. Every other suspension that lets a process go — one over a process found
-// gone or replaced, a root's exit — stops it after the record, best effort: a stop the runtime
-// refuses then is logged at Error and recorded as a process possibly running (stopUnconfirmed),
-// the suspension stands, and no clean stop follows it (stopRecorded). A suspension over a process
-// a report found gone holds that clean stop for the record itself, ahead of the runtime's stop and
-// whatever that stop answers (stopSent, suspendOverADeadProcess). A suspension the store refuses
-// acts on none of it: the claim is built again over its row, and the decision answers the
-// refusal. A claim that records no process — a start this suspension cancelled, a wake parked
-// over none, a relaunch waiting — has nothing to stop, and revokes and stops what the let-go
-// leaves.
+// it ends outside the machine follow (afterRecord): the process's capability revoked, its session's
+// registration stopped, and, as stops says, the runtime's stop of the process the claim recorded
+// (Runtime.Suspend of the locator read before letGo cleared it) and the clean stop of its Envoy
+// session once that stop has returned (sessionGone). suspendNow made the runtime's stop before the
+// record (stopMade), so only the clean stop follows it. Every other suspension that lets a process
+// go — one over a process found gone or replaced, a root's exit — stops it after the record, best
+// effort: a stop the runtime refuses then is logged at Error and recorded as a process possibly
+// running (stopUnconfirmed), the suspension stands, and no clean stop follows it (stopRecorded). A
+// suspension over a process a report found gone holds that clean stop for the record itself, ahead
+// of the runtime's stop and whatever that stop answers (stopSent, suspendOverADeadProcess). A
+// suspension the store refuses acts on none of it: the claim is built again over its row, and the
+// decision answers the refusal. A claim that records no process — a start this suspension
+// cancelled, a wake parked over none, a relaunch waiting — has nothing to stop, and revokes and
+// stops what the let-go leaves.
 //
 // A launch its issue pod's gate holds leaves the gate as this suspension's at the end of the
 // decision, so the start the gate grants next names a suspension as what ended its wait
@@ -489,7 +487,7 @@ func (m *Machine) suspended(ctx context.Context, by SuspendSource, stop *PauseSt
 // and the hold with it (letGo), whether or not its write then failed; nothing is retried then, and
 // m.held is nil — which is how a caller tells the two apart. A write the store refused ends with
 // the claim built again over its row, the hold dropped with the rest of memory, as a restart drops
-// it, for whoever holds the request to ask again (D12 of dispatch://INFRA-4099's plan).
+// it, for whoever holds the request to ask again.
 func (m *Machine) suspendHeld(ctx context.Context) error {
 	request := m.held
 	if request == nil {
@@ -580,27 +578,26 @@ const (
 // stops everything — nothing is stopped, nothing is sent and the task is left as it stands — so
 // the caller's next request takes it back then, rather than this leaving a suspended claim holding
 // a task settle would retire as a finished turn. What becomes of the death's account turns on the
-// rule (D8 of dispatch://INFRA-4099's plan): a take-back whose write the rule owes keeps it, a true
-// account of the death, and owes the claim write that records it, as died keeps the account its
-// own failed take-back leaves; a take-back the rule refuses puts the last death's cause back, so
-// memory holds what the row holds.
+// rule: a take-back whose write the rule owes keeps it, a true account of the death, and owes the
+// claim write that records it, as died keeps the account its own failed take-back leaves; a
+// take-back the rule refuses puts the last death's cause back, so memory holds what the row holds.
 //
 // The clean stop of the dead process's Envoy session (sessionGone) waits for the suspension's
-// record, as every act outside the machine of a decision that ends its claim's process does (R3 of
-// dispatch://INFRA-4099's spec): it joins the acts that wait for that write (awaitRecord) as a
-// stop already made (processStop.made), ahead of the runtime's stop of the process, and goes once
-// the write has landed or failed owed, whatever the runtime's stop of a process already dead then
-// answers, since that process has ended either way. letProcessGoFor is told this decision sends it
-// (stopSent), so the one end is one stop. A suspension the store refuses sends none: the claim is
-// built again over its row, which still records the process live (settleRefusal), and the next
-// decision over that process — the death the sweep judges (died), or the suspension asked again
-// once a read finds the process gone — sends it then. Sent before the write, it would leave the
-// session stopped for a claim the store holds standing. The report that found the process gone may
-// be no death died judged: where the recovery's own read is the first to find it (ReadProcess) —
-// after a restart, or before any sweep has reported it — this is the one stop that death gets, and
-// without it the listener would keep the dead session's role and issue claims while the fresh
-// session forgets that session's id. Where died did judge the death, the stop goes again for a
-// registration already ended, which tells the listener nothing new.
+// record, as every act outside the machine of a decision that ends its claim's process does: it
+// joins the acts that wait for that write (awaitRecord) as a stop already made (processStop.made),
+// ahead of the runtime's stop of the process, and goes once the write has landed or failed owed,
+// whatever the runtime's stop of a process already dead then answers, since that process has ended
+// either way. letProcessGoFor is told this decision sends it (stopSent), so the one end is one
+// stop. A suspension the store refuses sends none: the claim is built again over its row, which
+// still records the process live (settleRefusal), and the next decision over that process — the
+// death the sweep judges (died), or the suspension asked again once a read finds the process gone —
+// sends it then. Sent before the write, it would leave the session stopped for a claim the store
+// holds standing. The report that found the process gone may be no death died judged: where the
+// recovery's own read is the first to find it (ReadProcess) — after a restart, or before any sweep
+// has reported it — this is the one stop that death gets, and without it the listener would keep
+// the dead session's role and issue claims while the fresh session forgets that session's id. Where
+// died did judge the death, the stop goes again for a registration already ended, which tells the
+// listener nothing new.
 //
 // What the dead process ended is recorded as its death once the take-back has landed (recordEnd,
 // endDied, under the same goneCause): the take-back's own mark is what tells the record that the
@@ -640,11 +637,11 @@ func (m *Machine) suspendOverADeadProcess(ctx context.Context, request RequestSu
 // suspension is held (endHeld), a project pause's stop of a relaunch parked over the process it
 // would replace (holdSuspendUntilReady), and a suspension that arrives over a process the daemon
 // has already found gone (suspendOverADeadProcess). Its stop is best effort, so it follows the
-// record: a suspension the store refuses stops nothing (D6 of dispatch://INFRA-4099's plan), and a
-// runtime that cannot stop the process once the suspension is written is logged and recorded
-// (stopUnconfirmed), the claim suspended all the same, as a failed claim is (fail): the claim runs
-// nothing either way, and a process the runtime would not stop goes on holding what it runs on,
-// which is the owner of a stalled worker's to hear (the daemon's stallBackstopRecord).
+// record: a suspension the store refuses stops nothing, and a runtime that cannot stop the process
+// once the suspension is written is logged and recorded (stopUnconfirmed), the claim suspended all
+// the same, as a failed claim is (fail): the claim runs nothing either way, and a process the
+// runtime would not stop goes on holding what it runs on, which is the owner of a stalled worker's
+// to hear (the daemon's stallBackstopRecord).
 //
 // Once the runtime's stop has returned it sends the clean stop of the process's Envoy session,
 // unless stops says this decision sends it itself (stopSent, suspended). launch is a launch the

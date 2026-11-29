@@ -50,13 +50,12 @@ type owedClaimWrite struct {
 	// after is what the decisions whose writes this mark owes do outside the machine once those
 	// writes are made (afterRecord): the stop of a process, a revocation, the stop of a
 	// registration, a forgotten session's report, a run of provider errors' notice. It holds them
-	// only while the window after a refused claim write holds every write back (errWritesWait, D5
-	// of dispatch://INFRA-4099's plan): the write that makes the owed write acts on them once it
-	// lands (settleOwedWrite) or fails owed with the store's own answer (recorded), and never on the
-	// window's own answer, so no act runs before its record's write was tried. The window's end
-	// makes that write if no other decision does (TimerWindowEnd, armWindowEnd). A refusal drops
-	// them with the mark, since the claim is built again over a row that still records what they
-	// would have ended.
+	// only while the window after a refused claim write holds every write back (errWritesWait): the
+	// write that makes the owed write acts on them once it lands (settleOwedWrite) or fails owed
+	// with the store's own answer (recorded), and never on the window's own answer, so no act runs
+	// before its record's write was tried. The window's end makes that write if no other decision
+	// does (TimerWindowEnd, armWindowEnd). A refusal drops them with the mark, since the claim is
+	// built again over a row that still records what they would have ended.
 	after afterRecord
 }
 
@@ -173,15 +172,14 @@ func (m *Machine) claimWriteFailed(method string, err error) error {
 // failure the rule owes is the caller's to keep, and a refusal is logged and told here as every
 // refusal is. A nil err is no failure, and is returned nil.
 //
-// Its callers are the writes of D8 of dispatch://INFRA-4099's plan whose owed failure keeps a mark
-// of their own or leaves memory as the row holds it: a delivery written with memory's change made
-// first keeps its unsaved mark (saved: putPending, rewritePending, settle, takeBackPending, the
-// failed send's record), and queue and interrupted change memory only once the store has taken
-// their write; a take-back a let-go obliges the next claim write to carry keeps that obligation
-// (writeCarried, carryPending); and an admission (revive) and a release of names (ReleaseNames)
-// write a claim to which nothing of their decision has been added yet, since each joins memory
-// only once its transaction lands, so a write that failed owed leaves memory as the row holds it
-// and nothing to make again.
+// Its callers are the writes whose owed failure keeps a mark of their own or leaves memory as the
+// row holds it: a delivery written with memory's change made first keeps its unsaved mark (saved:
+// putPending, rewritePending, settle, takeBackPending, the failed send's record), and queue and
+// interrupted change memory only once the store has taken their write; a take-back a let-go obliges
+// the next claim write to carry keeps that obligation (writeCarried, carryPending); and an
+// admission (revive) and a release of names (ReleaseNames) write a claim to which nothing of their
+// decision has been added yet, since each joins memory only once its transaction lands, so a write
+// that failed owed leaves memory as the row holds it and nothing to make again.
 func (m *Machine) writeFailed(method string, err error) error {
 	if err != nil {
 		m.sortWriteFailure(method, err)
@@ -204,12 +202,12 @@ func (m *Machine) sortWriteFailure(method string, err error) WriteFailure {
 }
 
 // refusedWrite logs a claim write the rule refused under RefusedWriteLine, at Error, tells the
-// daemon once through Deps.ClaimWriteRefused (D10 of dispatch://INFRA-4099's plan), and records the
-// refusal on the machine (Machine.refusal): no other claim write of the decision reaches the store,
-// and the decision ends by building the machine again over the claim's row (settleRefusal, D2).
-// The claim is memory's as it stands at the refusal, which is the claim the store refused; stored
-// is the state the row last held (Machine.rowState). more is what the caller adds to the line: what
-// a refused repair dropped with its mark (repair).
+// daemon once through Deps.ClaimWriteRefused, and records the refusal on the machine
+// (Machine.refusal): no other claim write of the decision reaches the store, and the decision ends
+// by building the machine again over the claim's row (settleRefusal). The claim is memory's as it
+// stands at the refusal, which is the claim the store refused; stored is the state the row last
+// held (Machine.rowState). more is what the caller adds to the line: what a refused repair dropped
+// with its mark (repair).
 //
 // A refusal already recorded is the answer every later claim write of the decision gives
 // (Machine.write), so it is the same refusal sorted again by the caller of that write, and is
@@ -407,7 +405,7 @@ func (m *Machine) dropOwedWrite(method string, err error) {
 //
 // What the decisions whose writes the mark owed do outside the machine, which the window after a
 // refused write held on the mark (owedClaimWrite.after), is done here too, first, since their
-// record is now written (act, D5 and D6 of dispatch://INFRA-4099's plan).
+// record is now written (act).
 func (m *Machine) settleOwedWrite(ctx context.Context, method string) {
 	if m.owedWrite == nil {
 		return
@@ -480,12 +478,12 @@ func (f WriteFailure) String() string {
 
 // RowRefusedError is a claim write the store refused itself, in Go, before it sent a statement:
 // a value that fits no column of its type, a value whose JSON does not encode, and a pause's stop
-// whose records the store does not take (D8 of dispatch://INFRA-4099's plan). The store judged the
-// row memory holds, as a server's CHECK does, so the rule refuses it (SortClaimWriteFailure);
-// without the type it would carry no SQLSTATE, the rule would owe it, and the repair would make
-// the same refused write at every decision of the claim. Rule is a short stable word naming the
-// check (RuleBigintFit, RuleInt4Fit, RuleJSONEncode, RulePauseStop), which stands where a server's
-// refusal names its constraint (refusalOf). Err is the store's own error, which this one wraps.
+// whose records the store does not take. The store judged the row memory holds, as a server's CHECK
+// does, so the rule refuses it (SortClaimWriteFailure); without the type it would carry no
+// SQLSTATE, the rule would owe it, and the repair would make the same refused write at every
+// decision of the claim. Rule is a short stable word naming the check (RuleBigintFit, RuleInt4Fit,
+// RuleJSONEncode, RulePauseStop), which stands where a server's refusal names its constraint
+// (refusalOf). Err is the store's own error, which this one wraps.
 type RowRefusedError struct {
 	Rule string
 	Err  error
@@ -526,15 +524,14 @@ const (
 
 // errWritesWait is the answer of a claim write the machine does not send to the store while the
 // writes of a refused claim wait out the probe interval after the read of its row (withheld,
-// Machine.writesWaitUntil, D5 of dispatch://INFRA-4099's plan). The row memory holds was not
-// judged, so the rule owes it, and the repair makes the write at the first decision after the
-// window. It is no write that landed or that the store failed: nothing the owed mark holds for a
-// write is settled by it.
+// Machine.writesWaitUntil). The row memory holds was not judged, so the rule owes it, and the
+// repair makes the write at the first decision after the window. It is no write that landed or that
+// the store failed: nothing the owed mark holds for a write is settled by it.
 var errWritesWait = errors.New("supervise: the claim's writes wait out the probe interval after a refused write")
 
-// WriteRefusal is one claim write the rule refused, as the machine tells it (Deps.ClaimWriteRefused,
-// D10 of dispatch://INFRA-4099's plan): the fields of RefusedWriteLine, and the claim the store
-// refused, whose state and generation are the line's refused state and generation.
+// WriteRefusal is one claim write the rule refused, as the machine tells it
+// (Deps.ClaimWriteRefused): the fields of RefusedWriteLine, and the claim the store refused, whose
+// state and generation are the line's refused state and generation.
 type WriteRefusal struct {
 	// Claim is the claim as memory held it at the refusal: the claim the write tried to record.
 	Claim Claim
@@ -554,14 +551,13 @@ type WriteRefusal struct {
 	Err error
 }
 
-// SortClaimWriteFailure is the one rule that sorts the failure of a claim write (R1 of
-// dispatch://INFRA-4099's spec): owed, when the failure can end while memory stays as it is, or
-// refused, when the row memory holds is what failed, so the same write would fail again for as
-// long as memory holds it. A claim write is a store call of a machine that writes the claim's row
-// or its pending delivery: PutClaim, PutDelivery, PutClaimAndDelivery, RetireDelivery, AdmitClaim,
-// ReleaseHolds and the pause's stop (Deps.PauseStopped). A nil error is no failure, and sorts as
-// the zero WriteFailure, which is neither kind; every caller sorts an error it has, and
-// sortWriteFailure is reached only with one.
+// SortClaimWriteFailure is the one rule that sorts the failure of a claim write: owed, when the
+// failure can end while memory stays as it is, or refused, when the row memory holds is what
+// failed, so the same write would fail again for as long as memory holds it. A claim write is a
+// store call of a machine that writes the claim's row or its pending delivery: PutClaim,
+// PutDelivery, PutClaimAndDelivery, RetireDelivery, AdmitClaim, ReleaseHolds and the pause's stop
+// (Deps.PauseStopped). A nil error is no failure, and sorts as the zero WriteFailure, which is
+// neither kind; every caller sorts an error it has, and sortWriteFailure is reached only with one.
 //
 // This rule decides what is owed once Machine.write has stopped trying, not whether it tries again
 // first: write makes a deadline cut of a write the database was handed once more in the same
@@ -616,13 +612,13 @@ type WriteRefusal struct {
 // unique index another row holds (23505), a foreign key (23503) — and is refused. A code shorter
 // than two characters has no class to read and judges nothing, so it is owed with the rest rather
 // than taken for a decision about the row. An error that unwraps to none of these types is owed
-// too: the network cut, and a write the claim-write deadline cut short before any answer (R5).
+// too: the network cut, and a write the claim-write deadline cut short before any answer.
 //
 // Read the other way round — the SQLSTATE first, the wrapper after — the rule refuses every
 // connection the server itself refused, because such an error does carry a PgError and its class
 // is whatever the refusal was: a rotated password's 28P01 would read as a statement judged, and
 // the write of a claim fact only memory holds would be dropped for a statement no server ever
-// read. That is this issue's own fault, reached through the rule written to end it. The outbox
+// read. That is the very fault the rule exists to end, reached through the rule itself. The outbox
 // reads the wrapper first for the same reason when it tells a statement Postgres refused from a
 // connection it refused (refusedStatement in packages/envoy's
 // internal/dispatch/outbox/lookups.go); it is another module, so the two are kept in step by
@@ -634,10 +630,9 @@ type WriteRefusal struct {
 // failure, so that splitting the batch keeps the ids that can still be read; a failure that fails
 // every run alike is the other answer, and what it does with each answer is its own. This rule
 // asks whether the row memory holds is what failed, because a refused claim write is put back to
-// the row the store holds (R2) and an owed one is made again: a read-only server, a missing
-// column and a missing table fail whatever the row holds, and end when the database or the
-// migration does, so here they are owed. It owes class 55 as well, which refusedStatement does not
-// name.
+// the row the store holds and an owed one is made again: a read-only server, a missing column and a
+// missing table fail whatever the row holds, and end when the database or the migration does, so
+// here they are owed. It owes class 55 as well, which refusedStatement does not name.
 //
 // The identities below are what pgx v5.11.0 returns, measured in this pod on 2026-11-07, and they
 // are the evidence the connection steps of this rule rest on; the server's own refusals of a

@@ -214,18 +214,18 @@ const (
 	// that end, and disarms it (endPodPark).
 	TimerPodStart TimerKind = "pod_start"
 	// TimerReread is the next try of the read of the claim's row after a refused claim write
-	// whose read failed or found no row (settleRefusal, D5 of dispatch://INFRA-4099's plan): until
-	// a read lands, the machine decides nothing, and this timer tries the read at each probe
-	// interval (awaitRead). It is decided before the table is read (handle), so its rows are named
-	// ignores: a read that lands builds the machine again and disarms it with every other timer.
+	// whose read failed or found no row (settleRefusal): until a read lands, the machine decides
+	// nothing, and this timer tries the read at each probe interval (awaitRead). It is decided
+	// before the table is read (handle), so its rows are named ignores: a read that lands builds
+	// the machine again and disarms it with every other timer.
 	TimerReread TimerKind = "reread"
-	// TimerWindowEnd is the end of the window after a refused claim write (Machine.writesWaitUntil,
-	// D5 of dispatch://INFRA-4099's plan), armed at the end of a decision in that window that left
-	// a claim write owed (armWindowEnd). What that decision does outside the machine and its
-	// durable report wait on the owed write (owedClaimWrite.after, owedClaimWrite.reports), and a
-	// decision that let the claim's process go is followed by no other event of the claim's. Its
-	// decision is the repair at the head of every decision (repair) and nothing more (handle), so
-	// its rows are named ignores.
+	// TimerWindowEnd is the end of the window after a refused claim write
+	// (Machine.writesWaitUntil), armed at the end of a decision in that window that left a claim
+	// write owed (armWindowEnd). What that decision does outside the machine and its durable report
+	// wait on the owed write (owedClaimWrite.after, owedClaimWrite.reports), and a decision that
+	// let the claim's process go is followed by no other event of the claim's. Its decision is the
+	// repair at the head of every decision (repair) and nothing more (handle), so its rows are
+	// named ignores.
 	TimerWindowEnd TimerKind = "window_end"
 )
 
@@ -1399,16 +1399,15 @@ func fillTable(t *builder) {
 		StateSuspended, StateFailed, StateRetired)
 
 	// The next try of the read of the claim's row after a refused claim write whose read failed
-	// (settleRefusal, D5 of dispatch://INFRA-4099's plan). While that read is owed, handle decides
-	// every event before the table (awaitRead), this timer's firing among them, so no state reaches
-	// a row of it: the read that lands builds the machine again, and the build arms no such timer.
+	// (settleRefusal). While that read is owed, handle decides every event before the table
+	// (awaitRead), this timer's firing among them, so no state reaches a row of it: the read that
+	// lands builds the machine again, and the build arms no such timer.
 	t.ignore(onRereadTimer, "no read of the claim is owed: a read after a refused claim write that landed built the machine again over the row, which leaves this timer disarmed",
 		slices.Concat(live, processless)...)
 
 	// The end of the window after a refused claim write, armed where a decision in that window left
 	// a claim write owed (armWindowEnd). handle decides it at the head of the decision, after the
-	// repair that makes the owed write, and before the table (D5 of dispatch://INFRA-4099's plan),
-	// so no state reaches a row of it.
+	// repair that makes the owed write, and before the table, so no state reaches a row of it.
 	t.ignore(onWindowEndTimer, "the window's end is decided by the repair at the head of its decision, which makes the claim write the window held, and by nothing else",
 		slices.Concat(live, processless)...)
 
@@ -2977,19 +2976,18 @@ func bootInterval(m *Machine, ctx context.Context, _ Event) error {
 // (endNeverReady, letGo) — what its agent never did is no turn, so a record comes only of
 // background work the process reported — and the relaunch that follows lets nothing more go.
 //
-// Whether the count spends the launch budget is read before anything is stopped
-// (relaunchSpends; D6 of dispatch://INFRA-4099's plan). A deadline whose count spends it ends the
-// process rather than replacing it: the claim fails over its live process, the failure written
-// before the process is stopped (fail), so a failure the store refuses stops nothing, and what the
-// process ended is recorded as the deadline's first (recordEnd). Such a deadline counts and fails
-// the claim itself (chargeRelaunch) and asks the tree lifecycle nothing more: its own check above
-// passed, and a failure launches nothing. A second check, relaunchAfterFailure's, that failed would
-// leave the claim live over its process, past its deadline, with no deadline armed
-// (relaunchRefused keeps a claim that still records its process as it is). A deadline that
-// relaunches stops the process first and relaunches it in the same decision, the relaunch's claim
-// write being its record, whichever write that is (suspendProcess): the revocation of the
-// process's capability and the stop of its session's registration follow that write once it lands
-// or fails owed, and a write the store refuses makes neither.
+// Whether the count spends the launch budget is read before anything is stopped (relaunchSpends). A
+// deadline whose count spends it ends the process rather than replacing it: the claim fails over
+// its live process, the failure written before the process is stopped (fail), so a failure the
+// store refuses stops nothing, and what the process ended is recorded as the deadline's first
+// (recordEnd). Such a deadline counts and fails the claim itself (chargeRelaunch) and asks the tree
+// lifecycle nothing more: its own check above passed, and a failure launches nothing. A second
+// check, relaunchAfterFailure's, that failed would leave the claim live over its process, past its
+// deadline, with no deadline armed (relaunchRefused keeps a claim that still records its process as
+// it is). A deadline that relaunches stops the process first and relaunches it in the same
+// decision, the relaunch's claim write being its record, whichever write that is (suspendProcess):
+// the revocation of the process's capability and the stop of its session's registration follow that
+// write once it lands or fails owed, and a write the store refuses makes neither.
 //
 // The deadline of a process of a claim that records a session and no file names an outcome of its
 // own where that process is one an earlier release started, whose registration the fence refused,
@@ -3615,9 +3613,8 @@ func (m *Machine) treeClosable(ctx context.Context) (bool, error) {
 // (endStopped), and noEnd for a close, which ends the claim's work on purpose. The release comes
 // first: one the runtime refuses returns its refusal and writes nothing, so the claim, its row, its
 // registration, the tree's cleanup reservation and the process it could not release stand as they
-// were, across a restart too, and the stop or the close can be asked again (R3 of
-// dispatch://INFRA-4099's spec). What the retirement ends outside the machine follows its record
-// (retire, releaseMade).
+// were, across a restart too, and the stop or the close can be asked again. What the retirement
+// ends outside the machine follows its record (retire, releaseMade).
 func (m *Machine) end(ctx context.Context, cause string) error {
 	if err := m.release(ctx); err != nil {
 		return err

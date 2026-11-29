@@ -8,19 +8,18 @@ import (
 )
 
 // A decision of the daemon that ends its claim's process acts outside the machine only once its
-// claim write has landed or failed owed (R3 of dispatch://INFRA-4099's spec, D6 of its plan): the
-// broker's revocation of the agent's capability, the stop of the pod's session registration, the
-// clean stop of the process's Envoy session, and the daemon's report of a forgotten session. Where
-// the runtime's stop of the process is best effort — a failure, an exit, a suspension over a
-// process found gone or replaced, a suspension with no process — that stop follows the write too,
-// and a stop the runtime then refuses leaves the record standing. A suspension of a live process
-// and a stop or a close (suspendNow, end) ask the runtime first, as they always have: a stop or a
-// release the runtime refuses is the decision's refusal and writes nothing, so the claim, its row,
-// its registration, the tree's cleanup reservation and the process stand as they were. A write the
-// store refuses acts on nothing, so the capability and the registration stay as the row the machine
-// is then built again over says they are (settleRefusal). A write the window after a refusal holds
-// back keeps those acts on the owed mark for the write that makes it, which the window's end makes
-// if no other decision does first (D5, TimerWindowEnd).
+// claim write has landed or failed owed: the broker's revocation of the agent's capability, the
+// stop of the pod's session registration, the clean stop of the process's Envoy session, and the
+// daemon's report of a forgotten session. Where the runtime's stop of the process is best effort —
+// a failure, an exit, a suspension over a process found gone or replaced, a suspension with no
+// process — that stop follows the write too, and a stop the runtime then refuses leaves the record
+// standing. A suspension of a live process and a stop or a close (suspendNow, end) ask the runtime
+// first, as they always have: a stop or a release the runtime refuses is the decision's refusal and
+// writes nothing, so the claim, its row, its registration, the tree's cleanup reservation and the
+// process stand as they were. A write the store refuses acts on nothing, so the capability and the
+// registration stay as the row the machine is then built again over says they are (settleRefusal).
+// A write the window after a refusal holds back keeps those acts on the owed mark for the write
+// that makes it, which the window's end makes if no other decision does first (TimerWindowEnd).
 
 // afterRecord is what a decision does outside the machine once its claim write has recorded it:
 // the acts letGo's memory changes leave to the record (letGo), the stop of the process the
@@ -132,7 +131,7 @@ func (m *Machine) awaitRecord(after afterRecord) {
 //     window's end makes that write if no other decision does first (armWindowEnd).
 //   - A write that failed owed acts at once, and first acts on whatever the mark held, since the
 //     write it held them for has now been tried and failed with the store's own answer: the
-//     decision stands, its write owed, as every decision of an owed write stands (R3).
+//     decision stands, its write owed, as every decision of an owed write stands.
 //   - A write the store refused drops them: the decision ends by building the machine again over
 //     the claim's row (settleRefusal), whose process, enrollment and registration are the ones
 //     these acts would have ended.
@@ -151,11 +150,11 @@ func (m *Machine) recorded(ctx context.Context, err error) {
 }
 
 // holdAfterRecord keeps after on the owed mark (owedClaimWrite.after) while the window after a
-// refused claim write holds the write back (D5 of dispatch://INFRA-4099's plan): the write that
-// makes the owed write acts on them (settleOwedWrite, recorded), and a refusal of it drops them with
-// the mark. An after that acts on nothing makes no mark: a write whose decision holds nothing for
-// its record changes memory only once the store takes it, or keeps a mark of its own (oweWrite, or
-// the delivery's unsaved), so a mark made here alone would owe a write that records nothing.
+// refused claim write holds the write back: the write that makes the owed write acts on them
+// (settleOwedWrite, recorded), and a refusal of it drops them with the mark. An after that acts on
+// nothing makes no mark: a write whose decision holds nothing for its record changes memory only
+// once the store takes it, or keeps a mark of its own (oweWrite, or the delivery's unsaved), so a
+// mark made here alone would owe a write that records nothing.
 func (m *Machine) holdAfterRecord(after afterRecord) {
 	if after.empty() {
 		return
@@ -176,11 +175,11 @@ func (m *Machine) actOnHeld(ctx context.Context) {
 	}
 }
 
-// act makes a decision's acts outside the machine, in the order D6 of dispatch://INFRA-4099's plan
-// gives them: the runtime's stop of each process still to be stopped, with the clean stop of its
-// Envoy session, the stop of a process a launch let go, the revocation of each enrollment, the stop
-// of the pod-session registration with the marks of the process's hello, and the report of a
-// forgotten session; and last the notice of a run of provider errors.
+// act makes a decision's acts outside the machine, in this order: the runtime's stop of each
+// process still to be stopped, with the clean stop of its Envoy session, the stop of a process a
+// launch let go, the revocation of each enrollment, the stop of the pod-session registration with
+// the marks of the process's hello, and the report of a forgotten session; and last the notice of a
+// run of provider errors.
 func (m *Machine) act(ctx context.Context, a afterRecord) {
 	for _, s := range a.stops {
 		m.stopRecorded(ctx, s)

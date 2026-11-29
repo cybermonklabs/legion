@@ -309,7 +309,7 @@ func (m *Machine) ReleaseNames(ctx context.Context) (ReleasedNames, error) {
 	// after a cut whose first try freed the names would free none and answer an empty Freed as a
 	// success, losing the names the first try freed. A refusal this section met stands for it
 	// too, and so does the window after a refused write's read, and the release reaches no store
-	// (withheld, D2 and D5 of dispatch://INFRA-4099's plan).
+	// (withheld).
 	if err = m.withheld(); err == nil {
 		releasing, cancel := m.bounded(ctx)
 		released.Freed, err = m.deps.Store.ReleaseHolds(releasing, c, free)

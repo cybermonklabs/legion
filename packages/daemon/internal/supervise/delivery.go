@@ -1694,14 +1694,14 @@ func (m *Machine) retroAfterCloseHolds(ctx context.Context, d Delivery) (bool, e
 // the wedge the owed write exists to end. One event is lost, the one whose decision met the
 // refusal; the claim decides the next and every one after it.
 //
-// Every other failure of the retirement is put to the rule (sortWriteFailure, D8 of
-// dispatch://INFRA-4099's plan). A refusal is returned with memory as the row holds it: the
-// claim still holds the task. A failure the rule owes leaves the retirement standing, as every
-// decision whose write is owed stands: memory drops the task as a landed retirement does, and the
-// owed mark keeps the retirement (owedClaimWrite.retire), so the repair at the claim's next
-// decision makes Store.RetireDelivery, which deletes the delivery the row still holds, rather
-// than a write of the claim alone, which would leave it there for a restart to send again. The
-// decision still fails with the error, as every decision whose write is owed does.
+// Every other failure of the retirement is put to the rule (sortWriteFailure). A refusal is
+// returned with memory as the row holds it: the claim still holds the task. A failure the rule owes
+// leaves the retirement standing, as every decision whose write is owed stands: memory drops the
+// task as a landed retirement does, and the owed mark keeps the retirement (owedClaimWrite.retire),
+// so the repair at the claim's next decision makes Store.RetireDelivery, which deletes the delivery
+// the row still holds, rather than a write of the claim alone, which would leave it there for a
+// restart to send again. The decision still fails with the error, as every decision whose write is
+// owed does.
 //
 // A retirement that landed is the repair of any claim write the machine owed: the store wrote
 // the claim beside the delete, so the row is no longer behind memory (settleOwedWrite), and a

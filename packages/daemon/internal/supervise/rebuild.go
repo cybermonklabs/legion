@@ -8,12 +8,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-// A claim write the store refused makes memory the stored row again (R2 of dispatch://INFRA-4099's
-// spec): the refusal stands for the rest of its decision (Machine.refusal), and the decision ends
-// by reading the claim's row and building the machine again over it, as a daemon start builds one
-// (settleRefusal). A read that lands opens a window of one probe interval in which no claim write
-// reaches the store (withheld); a read that fails holds every decision until a read lands
-// (awaitRead). The decisions D1 to D5 and D9 of that issue's plan are the design this file builds.
+// A claim write the store refused makes memory the stored row again: the refusal stands for the
+// rest of its decision (Machine.refusal), and the decision ends by reading the claim's row and
+// building the machine again over it, as a daemon start builds one (settleRefusal). A read that
+// lands opens a window of one probe interval in which no claim write reaches the store (withheld);
+// a read that fails holds every decision until a read lands (awaitRead).
 
 // RereadLine is the line of a claim read again after a refused claim write, at Info
 // (settleRefusal, reread): the refused write's own line (RefusedWriteLine) says what was refused,
@@ -41,7 +40,7 @@ type claimRefusal struct {
 
 // refused is the claim write the store refused in the decision now running, nil for none: the
 // answer of every claim write the decision makes after it, none of which reaches the store
-// (Machine.write, and withheld, which every claim write asks; D2 of dispatch://INFRA-4099's plan).
+// (Machine.write, and withheld, which every claim write asks).
 func (m *Machine) refused() error {
 	if m.refusal == nil {
 		return nil
@@ -51,10 +50,10 @@ func (m *Machine) refused() error {
 
 // withheld is the answer of a claim write the machine does not send to the store, nil for one it
 // sends: the refusal the decision met (refused), and, in the window after a read of the row that
-// landed (writesWait, D5 of dispatch://INFRA-4099's plan), errWritesWait. The rule owes that one
-// (SortClaimWriteFailure), so the decision goes on over memory as it stands, and the first
-// decision after the window makes the write (repair). Every claim write asks it first: the writes
-// through writeClaim, revive's admission and ReleaseNames' release.
+// landed (writesWait), errWritesWait. The rule owes that one (SortClaimWriteFailure), so the
+// decision goes on over memory as it stands, and the first decision after the window makes the
+// write (repair). Every claim write asks it first: the writes through writeClaim, revive's
+// admission and ReleaseNames' release.
 func (m *Machine) withheld() error {
 	if err := m.refused(); err != nil {
 		return err
@@ -128,7 +127,7 @@ func (m *Machine) windowEnded(timer Timer) {
 // settleRefusal ends a decision in which the store refused a claim write (Machine.refusal), and
 // returns at once in one that met none: it clears the refusal, so it runs once whichever of its two
 // callers comes first — handle's own defer, which runs before every other end of a decision of an
-// event, and unlock, the end of every other locked section (D2 of dispatch://INFRA-4099's plan).
+// event, and unlock, the end of every other locked section.
 //
 // It gives back first what the refused decision held (giveBackHeld), then reads the claim and its
 // pending delivery from the store and builds the machine again over the row it read (reread).
@@ -147,17 +146,17 @@ func (m *Machine) settleRefusal(ctx context.Context) {
 // of it again while it is owed (awaitRead). store is the refused write's store call, which each
 // line names.
 //
-// A read that lands builds the machine again over the row it read (rebuild, D3), and opens the
-// window of D5 of dispatch://INFRA-4099's plan: until a probe interval from now no claim write
-// reaches the store (Machine.writesWaitUntil, withheld). So a claim whose every write is refused
-// tries one write in each probe interval, and a launch in the window starts no process, since a
-// launch's first step is its launching write and the launch ends where that write fails (writeTry).
-// No launch is dropped for it: one whose launching write the window held is tried again at the
-// probe interval, a request's whose admission it would hold is made at the window's end
-// (reviveAfterWindow), and a release of an uncertain launch waits for that end
-// (ReleaseUncertainLaunch), which the boot's sweep tries again. No act of a decision is dropped
-// either: one whose write the window held and left owed keeps its acts and its report on the owed
-// mark, and the window's end makes that write (TimerWindowEnd, armWindowEnd).
+// A read that lands builds the machine again over the row it read (rebuild), and opens a window:
+// until a probe interval from now no claim write reaches the store (Machine.writesWaitUntil,
+// withheld). So a claim whose every write is refused tries one write in each probe interval, and a
+// launch in the window starts no process, since a launch's first step is its launching write and
+// the launch ends where that write fails (writeTry). No launch is dropped for it: one whose
+// launching write the window held is tried again at the probe interval, a request's whose admission
+// it would hold is made at the window's end (reviveAfterWindow), and a release of an uncertain
+// launch waits for that end (ReleaseUncertainLaunch), which the boot's sweep tries again. No act of
+// a decision is dropped either: one whose write the window held and left owed keeps its acts and
+// its report on the owed mark, and the window's end makes that write (TimerWindowEnd,
+// armWindowEnd).
 //
 // A read that fails, or that finds no row, builds nothing: the read is owed (Machine.rereadOwed)
 // and tried again at the probe interval (TimerReread), and the claim decides nothing until one
@@ -192,11 +191,11 @@ func (m *Machine) reread(ctx context.Context, store string) {
 }
 
 // awaitRead is handle while a read of the claim's row is owed after a refused claim write
-// (Machine.rereadOwed, D5 of dispatch://INFRA-4099's plan): it decides nothing over the memory
-// that decision left. The read's own timer tries the read (reread). A request is answered a wait
-// until that timer's next try (rereadWait), and so is the end of a compaction, whose answer is
-// what Machine.Compact reads of it; the caller asks again then. Every other event is dropped,
-// counted by its kind (Machine.rereadDropped), and named in the line of the read that lands.
+// (Machine.rereadOwed): it decides nothing over the memory that decision left. The read's own timer
+// tries the read (reread). A request is answered a wait until that timer's next try (rereadWait),
+// and so is the end of a compaction, whose answer is what Machine.Compact reads of it; the caller
+// asks again then. Every other event is dropped, counted by its kind (Machine.rereadDropped), and
+// named in the line of the read that lands.
 func (m *Machine) awaitRead(ctx context.Context, ev Event) error {
 	if timer, ok := ev.(Timer); ok && timer.Kind == TimerReread {
 		if pass, err := m.fence(ctx, ev); !pass {
@@ -229,16 +228,16 @@ func (m *Machine) rereadWait() error {
 		m.claim.Token, next.UTC().Format(time.RFC3339)))
 }
 
-// giveBackHeld is the first half of the rebuild (D3 of dispatch://INFRA-4099's plan), run before
-// the read so that a read that fails leaves nothing held either: what the refused decision held,
-// given back through each one's own owner. That is every timer (disarmAll, which gives up a paced
-// wake's place through the wake's placeTimer), the wake, a relaunch left waiting, the held
-// suspension, a stale-plugin relaunch's mark and the plugin intent, the send in flight and the
-// prompts outstanding (forgetSend, forgetOutstanding), and what the refused decision was to do
-// outside the machine once its record was written (Machine.awaitingRecord, D6): the refused write
-// acts on nothing. The outcomes of that send and of those prompts are then fenced as a daemon
-// start fences them (fenceOutcome): an outcome of another generation or of another delivery than
-// the rebuilt claim's pending one is stale, and one of that delivery at its generation is taken.
+// giveBackHeld is the first half of the rebuild, run before the read so that a read that fails
+// leaves nothing held either: what the refused decision held, given back through each one's own
+// owner. That is every timer (disarmAll, which gives up a paced wake's place through the wake's
+// placeTimer), the wake, a relaunch left waiting, the held suspension, a stale-plugin relaunch's
+// mark and the plugin intent, the send in flight and the prompts outstanding (forgetSend,
+// forgetOutstanding), and what the refused decision was to do outside the machine once its record
+// was written (Machine.awaitingRecord): the refused write acts on nothing. The outcomes of that
+// send and of those prompts are then fenced as a daemon start fences them (fenceOutcome): an
+// outcome of another generation or of another delivery than the rebuilt claim's pending one is
+// stale, and one of that delivery at its generation is taken.
 //
 // The start parked at the issue pod's gate, the refresh credit and the wake wait the daemon was
 // told of stay in their fields: unlock gives them back against the claim the decision leaves, as it
@@ -253,11 +252,11 @@ func (m *Machine) giveBackHeld() {
 	m.awaitingRecord = afterRecord{}
 }
 
-// rebuild is the second half of the rebuild (D3 and D4 of dispatch://INFRA-4099's plan): the
-// machine built again over row, the claim and its pending delivery as the store holds them, through
-// the build NewMachine builds every machine through (build), so it holds what a daemon start
-// builds over that row but for what it keeps of memory. Every field of Machine is built or kept,
-// and TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt holds the kept list beside this one.
+// rebuild is the second half of the rebuild: the machine built again over row, the claim and its
+// pending delivery as the store holds them, through the build NewMachine builds every machine
+// through (build), so it holds what a daemon start builds over that row but for what it keeps of
+// memory. Every field of Machine is built or kept, and
+// TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt holds the kept list beside this one.
 //
 // Kept as they are, each for its reason:
 //
@@ -282,13 +281,13 @@ func (m *Machine) giveBackHeld() {
 //   - podPark, refreshCredit, queueTold: kept to the end of the decision, and settled there by
 //     unlock against the rebuilt claim (giveBackHeld).
 //   - askDelivered: a publish of an update round's ask that happened and whose mark the store
-//     refused (PublishUpdateAsk, D9), which the row read again does not hold.
+//     refused (PublishUpdateAsk), which the row read again does not hold.
 //
-// Set by the rebuild, the state of the rule itself (D5): refusal, cleared as the rebuild begins
+// Set by the rebuild, the state of the rule itself: refusal, cleared as the rebuild begins
 // (settleRefusal); rereadOwed and rereadDropped, set while no read of the row has landed and
-// cleared by the read that lands; writesWaitUntil, the end of the window that read opens
-// (reread). The timer of the window's end (TimerWindowEnd) is no part of a rebuilt machine: the
-// rebuild disarms every timer, and only a decision in the window that leaves a write owed arms it
+// cleared by the read that lands; writesWaitUntil, the end of the window that read opens (reread).
+// The timer of the window's end (TimerWindowEnd) is no part of a rebuilt machine: the rebuild
+// disarms every timer, and only a decision in the window that leaves a write owed arms it
 // (armWindowEnd).
 //
 // Kept in part:
@@ -313,17 +312,17 @@ func (m *Machine) giveBackHeld() {
 // owed mark held for its write (owedClaimWrite.after): the row records the process, the
 // enrollment and the registration those acts would have ended.
 //
-// Two things differ from a daemon start's machine on purpose (D4). A process memory records and
-// the row does not — a start whose locator write was refused — is stopped, and it becomes the
-// process the claim last ran (previous): no row names it, and in this daemon's run no orphan sweep
-// stops it. A stop the runtime refuses is logged at Error and leaves stopUnconfirmed set. A
-// process a refused decision let go after the runtime stopped it, which the row still records
-// (suspendNow, end), is no such process: memory's claim records none any more, so it is not
-// stopped again. And a row that names a launch no process carries (Claim.UnfinishedLaunch) — a
-// live state with no process, or a released launch, the two shapes a daemon start repairs as
-// unfinished — is left to be launched again at the probe interval (relaunchLater), uncharged and
-// paced, since nothing else would relaunch it; the launch's first step is its own claim write
-// (writeTry), so a store that refuses every write starts no process.
+// Two things differ from a daemon start's machine on purpose. A process memory records and the row
+// does not — a start whose locator write was refused — is stopped, and it becomes the process the
+// claim last ran (previous): no row names it, and in this daemon's run no orphan sweep stops it. A
+// stop the runtime refuses is logged at Error and leaves stopUnconfirmed set. A process a refused
+// decision let go after the runtime stopped it, which the row still records (suspendNow, end), is
+// no such process: memory's claim records none any more, so it is not stopped again. And a row that
+// names a launch no process carries (Claim.UnfinishedLaunch) — a live state with no process, or a
+// released launch, the two shapes a daemon start repairs as unfinished — is left to be launched
+// again at the probe interval (relaunchLater), uncharged and paced, since nothing else would
+// relaunch it; the launch's first step is its own claim write (writeTry), so a store that refuses
+// every write starts no process.
 func (m *Machine) rebuild(ctx context.Context, row Claim) {
 	process, enrollment := m.claim.Locator, m.claim.Enrollment
 	m.keepRowsProcess(row)

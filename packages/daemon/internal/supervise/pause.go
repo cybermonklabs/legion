@@ -308,7 +308,7 @@ func resumePause(m *Machine, ctx context.Context, ev Event) error {
 // write is made as an owed one, the reports and any earlier stop with it. A daemon that hands no
 // stop transaction writes the claim through the plain write. It is the record of the pause's stop,
 // so what the suspension does outside the machine once its record is written follows its answer
-// (recorded, D6 of dispatch://INFRA-4099's plan).
+// (recorded).
 func (m *Machine) persistStop(ctx context.Context, stop PauseStop) error {
 	if m.deps.PauseStopped == nil {
 		return m.persist(ctx)

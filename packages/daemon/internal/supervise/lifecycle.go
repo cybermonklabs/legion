@@ -46,8 +46,8 @@ import (
 // exactly as it was. A failure the rule owes owes nothing: nothing of this decision has reached
 // memory before the admission lands (admitted runs after it), so memory is what the row holds.
 //
-// A revive in the window after a refused claim write's read (D5 of dispatch://INFRA-4099's plan)
-// makes no write and is made again at the window's end (reviveAfterWindow).
+// A revive in the window after a refused claim write's read makes no write and is made again at the
+// window's end (reviveAfterWindow).
 func (m *Machine) revive(ctx context.Context, exempt bool, place *wakepace.Place, admitted func()) error {
 	if until, waits := m.writesWait(); waits {
 		m.reviveAfterWindow(until, exempt, admitted)
@@ -59,8 +59,7 @@ func (m *Machine) revive(ctx context.Context, exempt bool, place *wakepace.Place
 		return err
 	}
 	c := m.stored()
-	// A refusal this decision met stands for the admission too, which reaches no store (D2 of
-	// dispatch://INFRA-4099's plan).
+	// A refusal this decision met stands for the admission too, which reaches no store.
 	bound, err := Claim{}, m.withheld()
 	if err == nil {
 		bound, err = m.deps.Store.AdmitClaim(ctx, c)
@@ -85,18 +84,18 @@ func (m *Machine) revive(ctx context.Context, exempt bool, place *wakepace.Place
 	return m.launchAfter(ctx, false, exempt, true, place, noEnd)
 }
 
-// reviveAfterWindow is a revive that met the window after a refused claim write's read (D5 of
-// dispatch://INFRA-4099's plan). Its admission reaches no store before until, the window's end, and
-// a launch with no admission starts nothing, so the revive is made again then, as the request
-// asked it (exempt, admitted), over the claim as the request found it: the state is put back
-// first, so the admission writes what the request's own would have written, and one the tree
-// lifecycle refuses leaves the claim exactly as it was (revive). Until then the claim waits
-// launching with no process (relaunchLater), as a launch whose launching write the window held
-// waits (writeTry): a second request finds a launch under way, as it would with no window, a stop
-// ends the wait (letGo), a suspension is held and ends it at its turn (holdSuspendUntilReady,
-// relaunchAgain), and a restart, which loses the wait with the rest of memory, takes the claim up
-// from its row. The place in the pacing a request carried is given up as its decision ends
-// (leaveUntaken), and the launch takes a place of its own at its turn.
+// reviveAfterWindow is a revive that met the window after a refused claim write's read. Its
+// admission reaches no store before until, the window's end, and a launch with no admission starts
+// nothing, so the revive is made again then, as the request asked it (exempt, admitted), over the
+// claim as the request found it: the state is put back first, so the admission writes what the
+// request's own would have written, and one the tree lifecycle refuses leaves the claim exactly as
+// it was (revive). Until then the claim waits launching with no process (relaunchLater), as a
+// launch whose launching write the window held waits (writeTry): a second request finds a launch
+// under way, as it would with no window, a stop ends the wait (letGo), a suspension is held and
+// ends it at its turn (holdSuspendUntilReady, relaunchAgain), and a restart, which loses the wait
+// with the rest of memory, takes the claim up from its row. The place in the pacing a request
+// carried is given up as its decision ends (leaveUntaken), and the launch takes a place of its own
+// at its turn.
 //
 // The request is answered with no error, since its launch is the machine's to make now. A wait
 // would leave the launch to the requester, and a request the daemon posts to the machine has none

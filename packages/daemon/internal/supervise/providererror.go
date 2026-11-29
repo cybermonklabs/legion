@@ -411,10 +411,10 @@ func providerErrorTask(cause string) string {
 // to send (providerErrorTurnEnded).
 //
 // The notice reports the decision's result, the run's count, so it waits for the claim write that
-// records that count (awaitRecord, afterRecord.told; D10 of dispatch://INFRA-4099's plan): it goes
-// once that write lands or fails owed (tellProviderErrorRun), and a write the store refuses drops
-// it. The claim is then built again over the row, whose run is one turn short of the count, so the
-// next such turn reaches the count again and tells the run once.
+// records that count (awaitRecord, afterRecord.told): it goes once that write lands or fails owed
+// (tellProviderErrorRun), and a write the store refuses drops it. The claim is then built again
+// over the row, whose run is one turn short of the count, so the next such turn reaches the count
+// again and tells the run once.
 func (m *Machine) tellOfProviderErrors(model, cause, next string) {
 	if m.claim.ProviderErrorRun != providerErrorRunTold || m.deps.ProviderErrorRunReached == nil {
 		return
