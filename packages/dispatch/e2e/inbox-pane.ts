@@ -1,7 +1,7 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
-import { hasReadingPane } from "./reading-pane";
-import { settledState } from "./settled";
+import { hasReadingPane, isPhone } from "./reading-pane";
+import { expandedState, settledState } from "./settled";
 
 /**
  * The Inbox's reading column (INFRA-575) and, below its width, its reading view (INFRA-5200),
@@ -101,11 +101,37 @@ export async function askCard(page: Page, askId: string): Promise<Locator> {
   return inboxPane(page).getByTestId(`ask-${askId}`);
 }
 
-/** The box holding a question's own controls - its priority, "Assign to me", its Snooze and the
- *  owner link beside them: the pane's head, at either width. */
+/** The open row's head: the box holding its controls - a question's priority, "Assign to me",
+ *  its Snooze and the owner link beside them, a thread's Open page, copy button and Dismiss. In
+ *  the pane at either width; on a phone under the reading view's More, which this presses open
+ *  when it is closed. The strip that holds More slides away while the item is scrolled down, so
+ *  this scrolls the item up a little first, as a reader does to bring it back. */
+export async function headControls(page: Page): Promise<Locator> {
+  if (!isPhone(page)) return inboxPane(page).locator("header").first();
+  const more = readingView(page).getByRole("button", { exact: true, name: "More" });
+  if ((await expandedState("the reading view's More", more)) === "shut") {
+    const strip = readingView(page).locator("[data-inbox-reading-bar]");
+    const place = await settledState("the reading view's strip", [
+      ["away", readingView(page).locator("[data-inbox-reading-bar][data-inbox-strip-hidden]")],
+      [
+        "shown",
+        readingView(page).locator("[data-inbox-reading-bar]:not([data-inbox-strip-hidden])"),
+      ],
+    ]);
+    if (place === "away") {
+      await paneScroller(page).evaluate((scroller) => scroller.scrollBy(0, -8));
+      await expect(strip).not.toHaveAttribute("data-inbox-strip-hidden", "");
+    }
+    await more.click();
+  }
+  await expect(more).toHaveAttribute("aria-expanded", "true");
+  return readingView(page).locator("[data-inbox-more-menu] header");
+}
+
+/** A question's own head (`headControls`), once its row is picked. */
 export async function askControls(page: Page, askId: string): Promise<Locator> {
   await selectRow(page, askId);
-  return inboxPane(page).locator("header").first();
+  return headControls(page);
 }
 
 /** The box the Inbox's rows scroll in: the list column, which scrolls in itself beside the

@@ -250,24 +250,9 @@ func holdLoadPastANotification(t *testing.T) heldLoad {
 	fake := clocktest.New(time.Now())
 	catchUps := service.catchUps
 	catchUps.now = fake.Now
-	// Registered after the service's shutdown, the cleanup that lets the load go runs first.
-	load := service.srv.OnLoadDocument
-	reached := make(chan struct{})
-	release := make(chan struct{})
-	letLoad := sync.OnceFunc(func() { close(release) })
-	testcleanup.Add(t, letLoad)
-	var holding atomic.Bool
-	service.srv.OnLoadDocument = func(ctx context.Context, room string, doc *crdt.Doc) error {
-		if room == artifactID && holding.CompareAndSwap(false, true) {
-			close(reached)
-			<-release
-		}
-		return load(ctx, room, doc)
-	}
 	notes := runCatchUps(t, service)
-	loaded := make(chan error, 1)
-	go func() { loaded <- service.warmLiveDocument(context.Background(), artifactID) }()
-	testwait.Receive(t, "the room's load to reach its hook", reached)
+	// Registered after the service's shutdown, the cleanup that lets the load go runs first.
+	letLoad, loaded := holdRoomLoad(t, service, artifactID)
 
 	if _, err := database.Pool.Exec(context.Background(), `select pg_notify($1, $2)`, documentChangedChannel, artifactID); err != nil {
 		t.Fatalf("announce another process's change: %v", err)
