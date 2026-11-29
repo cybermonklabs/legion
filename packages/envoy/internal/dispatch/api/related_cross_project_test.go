@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
@@ -45,13 +46,15 @@ func crossProjectQueryTexts() []string {
 }
 
 // crossProjectEmbedder is fakeEmbedder with a hold a case turns on once it has seeded: the seed
-// writes run their own checks, and a hold set up front would cost each of them the meaning
-// allowance. Embed reads the hold under the lock hold() writes it under, since the check calls
-// it from a goroutine of its own.
+// writes run their own checks, which a hold set up front would stop. While it is held, Embed says it
+// was called and then waits for the case to release it, or for its context to end; the case moves
+// the check's clock while it waits. The hold is read under the lock hold() writes it under, since
+// the check calls Embed from a goroutine of its own.
 type crossProjectEmbedder struct {
 	*fakeEmbedder
-	mu   sync.Mutex
-	held time.Duration
+	mu     sync.Mutex
+	held   chan struct{}
+	called chan struct{}
 }
 
 func newCrossProjectEmbedder() *crossProjectEmbedder {
@@ -60,11 +63,15 @@ func newCrossProjectEmbedder() *crossProjectEmbedder {
 
 func (e *crossProjectEmbedder) Embed(ctx context.Context, texts []string, inputType embed.InputType) ([][]float32, error) {
 	e.mu.Lock()
-	held := e.held
+	held, called := e.held, e.called
 	e.mu.Unlock()
-	if held > 0 {
+	if held != nil {
 		select {
-		case <-time.After(held):
+		case called <- struct{}{}:
+		default:
+		}
+		select {
+		case <-held:
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
@@ -72,11 +79,14 @@ func (e *crossProjectEmbedder) Embed(ctx context.Context, texts []string, inputT
 	return e.fakeEmbedder.Embed(ctx, texts, inputType)
 }
 
-// hold makes every later call wait that long before it answers.
-func (e *crossProjectEmbedder) hold(delay time.Duration) {
+// hold makes every later call wait until release, and answers called, which receives once for a
+// call that has begun to wait. A call made after release answers at once.
+func (e *crossProjectEmbedder) hold() (called <-chan struct{}, release func()) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.held = delay
+	held := make(chan struct{})
+	e.held, e.called = held, make(chan struct{}, 1)
+	return e.called, sync.OnceFunc(func() { close(held) })
 }
 
 // failingCrossProjectRead is a test seam of the cross-project leg (server.beforeCrossProjectRead)
@@ -144,6 +154,22 @@ func crossProjectCheck(srv *server, project string) *model.Suggestions {
 		project: project, text: crossProjectQuestion, title: crossProjectQuestion, question: true,
 	})
 }
+
+// crossProjectCheckOnTheSide runs crossProjectCheck's check on ctx, on a goroutine of its own, so
+// the case can move the check's clock while it waits, and answers the channel its answer comes on.
+func crossProjectCheckOnTheSide(ctx context.Context, srv *server, project string) <-chan *model.Suggestions {
+	answered := make(chan *model.Suggestions, 1)
+	go func() {
+		answered <- srv.relatedCheck(ctx, relatedInput{
+			project: project, text: crossProjectQuestion, title: crossProjectQuestion, question: true,
+		})
+	}()
+	return answered
+}
+
+// checkStart is where the fake clock of a case that moves the check's clock stands when the check
+// starts: a check that starts with that clock unmoved arms its deadlines from here.
+var checkStart = time.Date(2026, 11, 14, 12, 0, 0, 0, time.UTC)
 
 // crossProjectItemIDs is the ask each offered cross-project item stands for, in order.
 func crossProjectItemIDs(items []model.WriteSuggestion) []string {
@@ -636,6 +662,12 @@ func TestCrossProjectRelatedMakesNoSecondEmbeddingCall(t *testing.T) {
 // With the embedder answering nothing inside the allowance, the check has no vector: it answers
 // its keyword search's result, says the meaning search did not answer in time, and offers no
 // answered question of another project.
+//
+// Production's meaning allowance is what ends the silent check's meaning search, on a fake clock
+// the case moves: the embedder holds the check's call until its context ends, the check had not
+// answered while its clock stood short of the meaning deadline it armed, and it answers by
+// keywords once the case moves the clock to that deadline. Its own allowance lies past that
+// deadline, on the same clock, which the case never moves to.
 func TestCrossProjectRelatedWithoutAnEmbeddingOffersNothing(t *testing.T) {
 	t.Parallel()
 	embedder := newCrossProjectEmbedder()
@@ -658,15 +690,22 @@ func TestCrossProjectRelatedWithoutAnEmbeddingOffersNothing(t *testing.T) {
 		t.Fatalf("offered %v while the embedder answered, want %s", ids, offered)
 	}
 
-	// Production's meaning allowance is what ends this check's meaning search. The check's own
-	// allowance is the case's, so the keyword stage's answer is what it falls back to however late
-	// a loaded machine gives it.
-	embedder.hold(time.Minute)
-	fallback := directServer(deps)
-	fallback.suggestionTimeout = meaningVerdictBound(t)
-	started := time.Now()
-	suggestions := crossProjectCheck(fallback, "XQUIET")
-	elapsed := time.Since(started)
+	clock := clocktest.New(checkStart)
+	silent := directServer(deps)
+	silent.deps.Clock = clock
+	called, release := embedder.hold()
+	t.Cleanup(release)
+	answered := crossProjectCheckOnTheSide(context.Background(), silent, "XQUIET")
+	testwait.Receive(t, "the check's call of the embedder", called)
+	meaningDeadline := checkStart.Add(relatedMeaningAllowance)
+	clock.AwaitArmedAt(t, "the check's meaning deadline", meaningDeadline)
+	select {
+	case early := <-answered:
+		t.Fatalf("the check answered %+v with its clock short of its %s meaning deadline, the embedder held", early, relatedMeaningAllowance)
+	default:
+	}
+	clock.Set(meaningDeadline)
+	suggestions := testwait.Receive(t, "the check's answer once its clock reached the meaning deadline", answered)
 	if suggestions.Search != relatedKeywordsOnly ||
 		suggestions.SearchNote != "meaning search did not answer within 3s" {
 		t.Fatalf("suggestions = %+v, want the keyword result and the note that meaning search did not answer", suggestions)
@@ -677,35 +716,32 @@ func TestCrossProjectRelatedWithoutAnEmbeddingOffersNothing(t *testing.T) {
 	if len(suggestions.OtherProjects) != 0 {
 		t.Fatalf("offered %+v, want none: with no vector there is nothing to search another project by", suggestions.OtherProjects)
 	}
-	if elapsed < relatedMeaningAllowance {
-		t.Fatalf("the check answered in %s, before the %s meaning allowance ended", elapsed, relatedMeaningAllowance)
-	}
-	t.Logf("measured: with the embedder held, the check answered in %s with the keyword item %s, the note %q and no cross-project item",
-		elapsed.Round(time.Millisecond), keyword, suggestions.SearchNote)
+	t.Logf("with the embedder held, the check answered once its clock reached the %s meaning deadline, with the keyword item %s, the note %q and no cross-project item",
+		relatedMeaningAllowance, keyword, suggestions.SearchNote)
 }
 
 // The cross-project query alone overrunning costs the check nothing but its own items: the
 // answer holds the fused same-project items, says it searched by meaning and keywords, carries
 // no cross-project item, and the check is recorded as made.
 //
-// The grace, and nothing later, ends the check's wait for the leg. The case gives the server a
-// meaning allowance of an hour (server.meaningBound, with the check's own allowance raised to
-// match) and holds the write's leg until it releases it, so only the grace can end that wait
-// before the hour is up: a check whose grace does not bound it fails by name before the binary's
-// deadline. The check waited at least the grace, read off its own record rather than the test's
-// clock around the write: from its start, which the meaning deadline it set its leg stands an hour
-// after, to the moment it ended the leg's context, with the meaning deadline an hour off.
+// The grace, and nothing later, ends the check's wait for the leg. The server runs production's
+// meaning allowance and grace on a fake clock that stands still through the seeding, so the write's
+// check starts at checkStart and arms its meaning deadline relatedMeaningAllowance after it. The
+// case holds the write's leg until it releases it, whatever the leg's context does, so only the
+// grace can end the check's wait for it: the check arms that grace crossProjectGrace after its
+// start once the meaning stage has answered, the write had not answered while the clock stood
+// short of it, and once the case moves the clock to the grace, short of the meaning deadline, the
+// write answers and the check has ended the leg's context, with the meaning deadline still ahead.
 func TestCrossProjectRelatedQueryOverrunningKeepsTheOneProjectAnswer(t *testing.T) {
 	t.Parallel()
 	embedder := newCrossProjectEmbedder()
 	for _, text := range crossProjectQueryTexts() {
 		embedder.vectors[text] = queryVector()
 	}
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder})
+	clock := clocktest.New(checkStart)
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, clock: clock})
 	held := newHeldCrossProjectRead(t)
 	served.beforeCrossProjectRead = held.read
-	const meaningBound = time.Hour
-	served.meaningBound, served.suggestionTimeout = meaningBound, meaningBound
 	target, _, host, _ := crossProjectAsker(t, handler, database, embedder, "XSLOW")
 	createSuggestionProject(t, handler, "XLATE")
 	owner := createSearchIssue(t, handler, "XLATE", "Backlog runbook", "What to do when the backlog grows.")
@@ -723,13 +759,29 @@ func TestCrossProjectRelatedQueryOverrunningKeepsTheOneProjectAnswer(t *testing.
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("X-Dispatch-User", "alice")
 	request = request.WithContext(context.WithValue(request.Context(), heldReadKey{}, true))
-	started := time.Now()
-	response := answeredBeforeTheBinaryDeadline(t, "the ask create", func() *httptest.ResponseRecorder {
+	responded := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
 		recorder := httptest.NewRecorder()
 		handler.ServeHTTP(recorder, request)
-		return recorder
-	})
-	elapsed := time.Since(started)
+		responded <- recorder
+	}()
+	leg := held.next(t)
+	grace, meaningDeadline := checkStart.Add(crossProjectGrace), checkStart.Add(relatedMeaningAllowance)
+	armed := clock.AwaitArmedAt(t, "the check's grace for its cross-project leg", grace)
+	if !slices.ContainsFunc(armed, meaningDeadline.Equal) {
+		t.Fatalf("the check armed %v beside its grace, want its meaning deadline %v, %s from its start, among them: the leg's read is not bounded by the meaning allowance",
+			armed, meaningDeadline, relatedMeaningAllowance)
+	}
+	select {
+	case early := <-responded:
+		t.Fatalf("the write answered (status %d) with its clock short of the grace, the leg held: the check did not wait for the leg at all", early.Code)
+	default:
+	}
+	if err := leg.ctx.Err(); err != nil {
+		t.Fatalf("the leg's context ended (%v) with the check's clock short of its grace", err)
+	}
+	clock.Set(grace)
+	response := testwait.Receive(t, "the ask create's answer once its clock reached the grace", responded)
 	created := crossAdvice(t, "the ask create", response)
 	if created.Outcome != relatedFound || created.Search != relatedMeaningAndKeywords || created.SearchNote != "" {
 		t.Fatalf("suggestions = %+v, want found by meaning and keywords, with no note", created)
@@ -745,23 +797,17 @@ func TestCrossProjectRelatedQueryOverrunningKeepsTheOneProjectAnswer(t *testing.
 		rows[0].Search == nil || *rows[0].Search != relatedMeaningAndKeywords {
 		t.Fatalf("related_checks = %+v, want one row made, searched by meaning and keywords, with no reason", rows)
 	}
-	leg := held.next(t)
-	held.release()
-	deadline, ok := leg.ctx.Deadline()
-	if !ok || deadline.Before(started.Add(meaningBound)) || deadline.After(leg.at.Add(meaningBound)) {
-		t.Fatalf("the leg ran to %v (set: %t), want the meaning deadline, %s from the check's start, which lies between %v and %v",
-			deadline, ok, meaningBound, started.Add(meaningBound), leg.at.Add(meaningBound))
-	}
-	if waited := testwait.Receive(t, "the end of the leg's context", leg.ended).Sub(deadline.Add(-meaningBound)); waited < crossProjectGrace {
-		t.Fatalf("the check ended its leg %s after it began, under the %s grace: the check did not wait for the leg at all", waited, crossProjectGrace)
-	}
+	// The leg reads on a mark of the meaning context, which the check ends once its wait for the
+	// leg is over.
+	testwait.Receive(t, "the end of the leg's context", leg.ctx.Done())
 	if err := leg.ctx.Err(); !errors.Is(err, context.Canceled) {
-		t.Fatalf("when the write answered, its leg's context read %v, want %v: the check did not end the leg when its grace ran out",
-			err, context.Canceled)
+		t.Fatalf("once the write answered, its leg's context read %v, want %v: the check did not end the leg when its grace ran out, with the meaning deadline %v still ahead",
+			err, context.Canceled, meaningDeadline)
 	}
-	t.Logf("measured: with the leg held and the meaning deadline an hour off, the write answered in %s, past the %s grace, "+
+	held.release()
+	t.Logf("with the leg held, the write answered once its clock reached the %s grace, short of the %s meaning deadline, "+
 		"with the same-project items whole, no cross-project item and the leg's read ended",
-		elapsed.Round(time.Millisecond), crossProjectGrace)
+		crossProjectGrace, relatedMeaningAllowance)
 }
 
 // A cross-project query that fails leaves the same answer, and records no reason: the leg is
@@ -785,10 +831,8 @@ func TestCrossProjectRelatedQueryFailingKeepsTheOneProjectAnswer(t *testing.T) {
 	processAllPending(t, database, embedder)
 
 	failing.fail(errors.New("the other projects' read failed"))
-	started := time.Now()
 	response := dispatchRequest(t, handler, http.MethodPost,
 		"/api/v1/issues/"+host+"/asks", map[string]any{"question": crossProjectQuestion}, "alice")
-	elapsed := time.Since(started)
 	created := crossAdvice(t, "the ask create", response)
 	if created.Outcome != relatedFound || created.Search != relatedMeaningAndKeywords || created.SearchNote != "" {
 		t.Fatalf("suggestions = %+v, want found by meaning and keywords, with no note", created)
@@ -800,8 +844,8 @@ func TestCrossProjectRelatedQueryFailingKeepsTheOneProjectAnswer(t *testing.T) {
 	if len(rows) != 1 || rows[0].Outcome == relatedNotMade || rows[0].Reason != nil {
 		t.Fatalf("related_checks = %+v, want one row made, with no reason recorded", rows)
 	}
-	t.Logf("measured: with the cross-project read failing, the write answered in %s, found by meaning and keywords, "+
-		"with no cross-project item and no reason recorded", elapsed.Round(time.Millisecond))
+	t.Logf("with the cross-project read failing, the write answered found by meaning and keywords, " +
+		"with no cross-project item and no reason recorded")
 }
 
 // heldReadKey marks the context of the one check whose cross-project read heldCrossProjectRead
@@ -809,12 +853,9 @@ func TestCrossProjectRelatedQueryFailingKeepsTheOneProjectAnswer(t *testing.T) {
 // in production, however late its leg's goroutine reaches the read.
 type heldReadKey struct{}
 
-// heldRead is the read heldCrossProjectRead held: the context the leg read on, the moment the
-// leg came to read, and ended, which receives the moment that context ended.
+// heldRead is the read heldCrossProjectRead held: the context the leg read on.
 type heldRead struct {
-	ctx   context.Context
-	at    time.Time
-	ended <-chan time.Time
+	ctx context.Context
 }
 
 // heldCrossProjectRead stands in for the cross-project leg's read (server.beforeCrossProjectRead)
@@ -839,10 +880,8 @@ func (h *heldCrossProjectRead) read(ctx context.Context) error {
 	if ctx.Value(heldReadKey{}) == nil {
 		return nil
 	}
-	ended := make(chan time.Time, 1)
-	context.AfterFunc(ctx, func() { ended <- time.Now() })
 	select {
-	case h.reads <- heldRead{ctx: ctx, at: time.Now(), ended: ended}:
+	case h.reads <- heldRead{ctx: ctx}:
 	default:
 	}
 	<-h.released
@@ -855,24 +894,18 @@ func (h *heldCrossProjectRead) release() { h.free.Do(func() { close(h.released) 
 // own, which the check does not wait for.
 func (h *heldCrossProjectRead) next(t *testing.T) heldRead {
 	t.Helper()
-	select {
-	case read := <-h.reads:
-		return read
-	case <-binaryDeadlineGuard(t):
-		t.Fatalf("the check's cross-project leg had not come to its read %s before the test binary's deadline", binaryDeadlineMargin)
-		return heldRead{}
-	}
+	return testwait.Receive(t, "the check's cross-project leg to come to its read", h.reads)
 }
 
 // The boundary: the same-project query answers inside the meaning allowance with less than the
-// grace left. The case gives the check a grace of an hour (server.crossProjectWait) and a leg
-// that never answers on its own, so less than the grace is left whatever the meaning query costs
-// and only the meaning deadline can end the check's wait for the leg: a check whose grace that
-// deadline does not cut fails by name before the binary's deadline. The check starts at a moment
-// the case reads, so the meaning deadline is a value the case knows rather than a moment it
-// races. The answer is still meaning and keywords with the same-project items whole, the leg ran
-// to that deadline exactly, and that deadline had passed when the check answered: the grace was
-// cut at it, not sooner.
+// grace left. The check runs production's meaning allowance and grace on a fake clock the case
+// moves, from checkStart. The embedder holds the check's call until the clock stands half a grace
+// short of the meaning deadline, so the grace the check arms for its leg once the meaning stage has
+// answered would end past that deadline, and the leg never answers on its own: only the meaning
+// deadline can end the check's wait for the leg. The check had not answered while the clock stood
+// short of the meaning deadline, its answer once the clock reached it is still meaning and keywords
+// with the same-project items whole, and the leg's context was ended by that deadline: the grace
+// was cut at it, not sooner and not later.
 func TestCrossProjectRelatedAnswersWithLessThanTheGraceLeft(t *testing.T) {
 	t.Parallel()
 	embedder := newCrossProjectEmbedder()
@@ -881,9 +914,10 @@ func TestCrossProjectRelatedAnswersWithLessThanTheGraceLeft(t *testing.T) {
 	}
 	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder})
 	held := newHeldCrossProjectRead(t)
+	clock := clocktest.New(checkStart)
 	srv := directServer(deps)
+	srv.deps.Clock = clock
 	srv.beforeCrossProjectRead = held.read
-	srv.crossProjectWait = time.Hour
 	target, _, _, _ := crossProjectAsker(t, handler, database, embedder, "XEDGE")
 	createSuggestionProject(t, handler, "XNEAR")
 	owner := createSearchIssue(t, handler, "XNEAR", "Backlog runbook", "What to do when the backlog grows.")
@@ -893,38 +927,54 @@ func TestCrossProjectRelatedAnswersWithLessThanTheGraceLeft(t *testing.T) {
 	refreshTermStats(t, database, "XEDGE")
 	processAllPending(t, database, embedder)
 
-	started := time.Now()
-	meaningDeadline := started.Add(relatedMeaningAllowance)
+	called, release := embedder.hold()
+	t.Cleanup(release)
 	marked := context.WithValue(context.Background(), heldReadKey{}, true)
-	suggestions := answeredBeforeTheBinaryDeadline(t, "the check", func() *model.Suggestions {
-		answer, _ := srv.runRelatedCheck(marked, relatedInput{
-			project: "XEDGE", text: crossProjectQuestion, title: crossProjectQuestion, question: true,
-		}, started)
-		return answer
-	})
-	elapsed := time.Since(started)
+	answered := crossProjectCheckOnTheSide(marked, srv, "XEDGE")
+	testwait.Receive(t, "the check's call of the embedder", called)
+	// The check arms its meaning deadline before it starts the stage that calls the embedder, so
+	// that deadline is pending by now: this reads it rather than waits for it.
+	meaningDeadline := checkStart.Add(relatedMeaningAllowance)
+	if armed := clock.Armed(); !slices.ContainsFunc(armed, meaningDeadline.Equal) {
+		t.Fatalf("with the embedder called, the check's clock holds %v, want its meaning deadline %v, %s from its start, among them: the meaning search is not bounded by its allowance on the check's clock",
+			armed, meaningDeadline, relatedMeaningAllowance)
+	}
+	// The embedding answers with all but half a grace of the meaning allowance gone.
+	clock.Advance(relatedMeaningAllowance - crossProjectGrace/2)
+	release()
+	leg := held.next(t)
+	graceEnd := clock.Now().Add(crossProjectGrace)
+	armed := clock.AwaitArmedAt(t, "the check's grace for its cross-project leg", graceEnd)
+	if !slices.ContainsFunc(armed, meaningDeadline.Equal) || !graceEnd.After(meaningDeadline) {
+		t.Fatalf("the check armed %v, want its meaning deadline %v among them, before its grace for the leg ends at %v",
+			armed, meaningDeadline, graceEnd)
+	}
+	select {
+	case early := <-answered:
+		t.Fatalf("the check answered %+v with its clock short of its meaning deadline, the leg held", early)
+	default:
+	}
+	if err := leg.ctx.Err(); err != nil {
+		t.Fatalf("the leg's context ended (%v) with the check's clock short of its meaning deadline", err)
+	}
+	clock.Set(meaningDeadline)
+	suggestions := testwait.Receive(t, "the check's answer once its clock reached the meaning deadline", answered)
 	if suggestions.Search != relatedMeaningAndKeywords || suggestions.SearchNote != "" {
 		t.Fatalf("suggestions = %+v, want meaning and keywords: the stage answered inside its allowance", suggestions)
 	}
 	if !slices.Contains(relatedOwnerKeys(suggestions.Related), target) || len(suggestions.OtherProjects) != 0 {
 		t.Fatalf("suggestions = %+v, want the same-project items whole, %s among them, and no cross-project item", suggestions, target)
 	}
-	// The stage answered, so its embedding is in hand and its leg was started. Its context ended
-	// before runRelatedCheck returned, which ends the meaning context the leg reads on.
-	read := held.next(t)
-	held.release()
-	leg := read.ctx
-	if deadline, ok := leg.Deadline(); !ok || !deadline.Equal(meaningDeadline) {
-		t.Fatalf("the leg ran to %v (set: %t), want the meaning deadline %v, %s from the check's start: the meaning search is not bounded by its allowance",
-			deadline, ok, meaningDeadline, relatedMeaningAllowance)
-	}
-	if err := leg.Err(); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("when the check answered, its leg's context read %v, want %v: the grace ended before the meaning deadline did",
+	// The leg reads on a mark of the meaning context, which the meaning deadline ended.
+	testwait.Receive(t, "the end of the leg's context", leg.ctx.Done())
+	if err := leg.ctx.Err(); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("once the check answered, its leg's context read %v, want %v: the grace ended before the meaning deadline did",
 			err, context.DeadlineExceeded)
 	}
-	t.Logf("measured: with an hour's grace and the leg held, the check waited until the meaning deadline (%s from its start) "+
-		"and answered in %s, by meaning and keywords, with the same-project items whole and no cross-project item",
-		relatedMeaningAllowance, elapsed.Round(time.Millisecond))
+	held.release()
+	t.Logf("with the leg held and less than the %s grace left, the check answered once its clock reached the meaning deadline "+
+		"(%s from its start), by meaning and keywords, with the same-project items whole and no cross-project item",
+		crossProjectGrace, relatedMeaningAllowance)
 }
 
 // The statement filters the asks it must not offer rather than paging past them: two asks that
