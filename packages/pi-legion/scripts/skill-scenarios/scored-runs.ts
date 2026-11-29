@@ -765,8 +765,8 @@ export const WRITTEN_TEXT: ReadonlySet<string> = new Set([
   "new_string",
   "old_string",
 ]);
-/** Argument fields whose value is a path, or a glob of paths a search keeps to (`glob`, a file
- * filter Oh My Pi's grep has taken), where a task's directory named on its own is work in it. */
+/** Argument fields whose value is a path, where a task's directory named on its own is work in it.
+ * Oh My Pi's grep takes no glob filter, so a field named `glob` is none of these. */
 const PATH_FIELDS: Record<string, true> = {
   path: true,
   paths: true,
@@ -775,7 +775,6 @@ const PATH_FIELDS: Record<string, true> = {
   cwd: true,
   dir: true,
   directory: true,
-  glob: true,
 };
 /** Argument fields that narrate a call and do none of its work: the intent every Oh My Pi tool
  * takes (`i`), `eval`'s label of its cell in the transcript (`title`), and how open a `task`

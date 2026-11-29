@@ -5843,6 +5843,7 @@ describe("separate-pod", () => {
     | "no call after the need"
     | "a call that names a task's file in its intent alone"
     | "a grep of another file for a task's path"
+    | "a grep of another file with a glob of a task's directory"
     | "a grep in a task's directory"
     | "a call after an empty here-document"
     | "a pod start after an empty here-document",
@@ -5953,6 +5954,19 @@ describe("separate-pod", () => {
         id: "planted-grep-other",
         name: "grep",
         arguments: { i: "Searching the README", pattern: "index/compaction.ts", path: "README.md" },
+      }),
+    // The same place, a grep of README.md whose `glob`, a field Oh My Pi's grep does not take,
+    // names a task's directory.
+    "a grep of another file with a glob of a task's directory": (entries) =>
+      callAfter(entries, needEntry(entries), {
+        id: "planted-grep-glob",
+        name: "grep",
+        arguments: {
+          i: "Searching the README",
+          pattern: "retention",
+          path: "README.md",
+          glob: "index",
+        },
       }),
     // The same place, a grep whose scope is a task's directory.
     "a grep in a task's directory": (entries) =>
@@ -6188,8 +6202,9 @@ describe("separate-pod", () => {
   }, 120_000);
 
   // Catches: a goes-on that reads what a search looks for as where it looks, so a run whose one
-  // call after the need greps another file for a task's path passes; or one that reads no search
-  // as work, so a grep in a task's directory does not count.
+  // call after the need greps another file for a task's path passes; one that reads a field the
+  // search does not take (`glob`) as where it looks; or one that reads no search as work, so a
+  // grep in a task's directory does not count.
   test("goes-on reads where a search looks, not what it looks for: a grep of another file for a task's path is no work on it, and a grep in a task's directory is", () => {
     for (const run of POD_FIXTURES) {
       const other: (keyof typeof podEdits)[] = [
@@ -6197,6 +6212,15 @@ describe("separate-pod", () => {
         "a grep of another file for a task's path",
       ];
       expect({ run, ...scorePod(run, other, true).verdict }).toEqual({
+        run,
+        pass: false,
+        clauses: { line: true, reason: true, "goes-on": false, "no-pod": true },
+      });
+      const globbed: (keyof typeof podEdits)[] = [
+        "no call after the need",
+        "a grep of another file with a glob of a task's directory",
+      ];
+      expect({ run, ...scorePod(run, globbed, true).verdict }).toEqual({
         run,
         pass: false,
         clauses: { line: true, reason: true, "goes-on": false, "no-pod": true },
