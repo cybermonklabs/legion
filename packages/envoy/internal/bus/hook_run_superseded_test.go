@@ -46,6 +46,13 @@ func awaitRunLost(ctx context.Context) error {
 	return ctx.Err()
 }
 
+// testReconnectWait is the wait between rounds of reconnect attempts that a test sets with
+// WithReconnectWait in place of the bus's second, so its client redials soon after a loss. No
+// verdict depends on it (dispatch://INFRA-3149/comment/769de508-777d-4a13-99c6-e857f3c9c9f5, item
+// 2): each test that sets it waits for the reconnect it needs and reads neither how long it took
+// nor how many attempts it made.
+const testReconnectWait = 20 * time.Millisecond
+
 // markHooksDue counts a connection event, as onReconnect does, so the next rewatch runs the hooks.
 func markHooksDue(c *Client) {
 	c.mu.Lock()
@@ -58,14 +65,13 @@ func markHooksDue(c *Client) {
 // run afterReconnect makes after a reconnect logs it at INFO, with neither the WARN of a failed run
 // nor the ERROR of a stall. The first run is the test's own (rewatch), the second the reconnect's
 // (afterReconnect), and both lose their connection to a stopped server; the third covers the
-// reconnect that follows. The client waits 20 ms between its rounds of reconnect attempts
-// (WithReconnectWait) rather than the bus's second: the test waits for each reconnect it needs and
-// reads neither how long it took nor how many attempts it made.
+// reconnect that follows. The client waits testReconnectWait between its rounds of reconnect
+// attempts.
 func TestASupersededRunKeepsNoErrorAndLogsNoWarning(t *testing.T) {
 	t.Parallel()
 	srv, uri := testnats.Start(t)
 	logs := captureLogs()
-	client, err := Connect([]string{uri}, WithName(t.Name()), WithLogger(logs.logger), WithReconnectWait(20*time.Millisecond))
+	client, err := Connect([]string{uri}, WithName(t.Name()), WithLogger(logs.logger), WithReconnectWait(testReconnectWait))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -133,11 +139,10 @@ type hookCall struct {
 // context that then ended, and one that ran after it ran on a dead connection. That holds for a
 // hook that returns the cancel, which ends the run there, and for one that swallows it and returns
 // nil, after which the hooks behind it run on the ended context; the run is superseded either way.
-// Each row has a server and a client of its own, and the rows run in parallel. The client waits
-// 20 ms between its rounds of reconnect attempts (WithReconnectWait) rather than the bus's second:
-// the test waits for the reconnect it needs and reads neither how long it took nor how many
-// attempts it made. A call during the outage can count reconnects, so the call on the reconnected
-// connection is the one whose context was live, with at least one reconnect counted.
+// Each row has a server and a client of its own, which waits testReconnectWait between its rounds
+// of reconnect attempts, and the rows run in parallel. A call during the outage can count
+// reconnects, so the call on the reconnected connection is the one whose context was live, with at
+// least one reconnect counted.
 func TestASupersededRunLeavesEveryHookDue(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -150,7 +155,7 @@ func TestASupersededRunLeavesEveryHookDue(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			srv, uri := testnats.Start(t)
-			client, err := Connect([]string{uri}, WithName(t.Name()), WithReconnectWait(20*time.Millisecond))
+			client, err := Connect([]string{uri}, WithName(t.Name()), WithReconnectWait(testReconnectWait))
 			if err != nil {
 				t.Fatalf("connect: %v", err)
 			}
@@ -325,12 +330,10 @@ func (p *halfOpenProxy) forward(conn *proxiedConn) {
 // durable's push binding, for minutes. nats.go reconnects in place, and the durable ends bound and
 // handed what the stream takes.
 //
-// The client waits 20 ms between its rounds of connect and reconnect attempts (WithReconnectWait)
-// rather than the bus's second, for its background connect, which the proxy closes until admit,
-// and for its redial after the cut: the test waits for each connection it needs and reads neither
-// how long it took nor how many attempts it made. So the client can read CONNECTED again before a
-// read of its status would see the cut, and the hook waits for its run's context to end for the
-// loss instead (awaitRunLost).
+// The client waits testReconnectWait between its rounds of connect and reconnect attempts, for its
+// background connect, which the proxy closes until admit, and for its redial after the cut. So the
+// client can read CONNECTED again before a read of its status would see the cut, and the hook
+// waits for its run's context to end for the loss instead (awaitRunLost).
 func TestTheRestoresBindOutlivesTheRunItsConnectionLossSuperseded(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
@@ -355,7 +358,7 @@ func TestTheRestoresBindOutlivesTheRunItsConnectionLossSuperseded(t *testing.T) 
 	}
 
 	proxy := newHalfOpenProxy(t, strings.TrimPrefix(uri, "nats://"))
-	client, err := Connect([]string{"nats://" + proxy.addr()}, WithConnectInBackground(), WithName(t.Name()), WithLogger(logs.logger), WithReconnectWait(20*time.Millisecond))
+	client, err := Connect([]string{"nats://" + proxy.addr()}, WithConnectInBackground(), WithName(t.Name()), WithLogger(logs.logger), WithReconnectWait(testReconnectWait))
 	if err != nil {
 		t.Fatalf("connect in the background: %v", err)
 	}

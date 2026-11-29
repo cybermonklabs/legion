@@ -3,7 +3,6 @@ package bus_test
 import (
 	"context"
 	"errors"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -122,7 +121,8 @@ func TestDrainClosesTheConnectionAtItsDeadline(t *testing.T) {
 func TestDrainDoesNotReconnect(t *testing.T) {
 	t.Parallel()
 	clientLogs := captureBusLogs()
-	client, _ := connectWithHandler(t, nil, bus.WithLogger(clientLogs.logger))
+	const name = "drain-does-not-reconnect"
+	client, _ := connectWithHandler(t, nil, bus.WithName(name), bus.WithLogger(clientLogs.logger))
 	if _, err := client.SubscribeCore("notifications.role.>", func(*natsgo.Msg) {}, "drain-test"); err != nil {
 		t.Fatalf("subscribe role lane: %v", err)
 	}
@@ -132,10 +132,9 @@ func TestDrainDoesNotReconnect(t *testing.T) {
 	// Each of these lines is the last a recovery writes as it returns (recoverUntilHealthy): the
 	// stopped one logs its cancellation, and one that reconnected logs its success.
 	waitFor(t, "the recovery the drain's close started to end", func() bool {
-		written := clientLogs.String()
-		return strings.Contains(written, "envoy nats recovery cancelled") ||
-			strings.Contains(written, "envoy nats recovery successful") ||
-			strings.Contains(written, "envoy nats recovery: already healthy")
+		return clientLogs.count(name, "envoy nats recovery cancelled") > 0 ||
+			clientLogs.count(name, "envoy nats recovery successful") > 0 ||
+			clientLogs.count(name, "envoy nats recovery: already healthy") > 0
 	})
 	if client.Connected() {
 		t.Fatal("the client reconnected after Drain closed its connection")
@@ -375,16 +374,14 @@ func TestADrainWhileReconnectingRunsItsHooksOnAnEndedContext(t *testing.T) {
 // budget, would spend it on a subscription that delivers nothing yet. Drain returns once the
 // connection has drained, and the close ends the bind, which binds nothing: nats.go ends a request
 // still waiting at a close with ErrConnectionClosed, where the lost lookup left to itself ends with
-// its context's DeadlineExceeded once its 10 s have passed. The client waits 20 ms between its
-// rounds of reconnect attempts (WithReconnectWait) rather than the bus's second: the test waits for
-// the reconnect it needs and reads neither how long it took nor how many attempts it made, and the
-// bind's lookup keeps JetStream's 10 s wait, so the lost lookup still holds the bind in flight at
-// the drain.
+// its context's DeadlineExceeded once its 10 s have passed. The client waits testReconnectWait
+// between its rounds of reconnect attempts, and the bind's lookup keeps JetStream's 10 s wait, so
+// the lost lookup still holds the bind in flight at the drain.
 func TestDrainDoesNotWaitForABindInFlight(t *testing.T) {
 	t.Parallel()
 	_, uri := startNATS(t)
 	proxy := startRelayProxy(t, uri)
-	client, err := bus.ConnectOwningStream([]string{proxy.url()}, bus.WithReconnectWait(20*time.Millisecond))
+	client, err := bus.ConnectOwningStream([]string{proxy.url()}, bus.WithReconnectWait(testReconnectWait))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

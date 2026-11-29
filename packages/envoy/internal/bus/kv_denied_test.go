@@ -60,12 +60,6 @@ func TestADeniedBucketLookupIsNotSentAgain(t *testing.T) {
 	}
 }
 
-// refusalAnswerBound is how long a request the server refuses may take to end with that refusal.
-// The refusal is one round trip, which takes milliseconds; a request that read the refusal only
-// once its own wait ran out took RequestTimeout, ten seconds, so a bound of three seconds tells
-// the two apart on a loaded machine.
-const refusalAnswerBound = 3 * time.Second
-
 // grantedClient is a client of a single server whose one user may publish only to allow, the
 // connection a start opens its buckets on (a client's, so the server's refusals are recorded),
 // with the user's seed handed to the client alone (WithEnvironment) and the client's own timers on
@@ -471,15 +465,6 @@ func TestARefusalOfAnotherSubjectDoesNotAnswerAnUnansweredLookup(t *testing.T) {
 		t.Fatalf("the start's error %q carries %s, a subject no step of it publishes to", err, deleteSubject)
 	}
 }
-
-// refusalRecordWait is the window TestAWatchIsAnsweredByItsOwnCreateAndNotByAnotherConsumersRefusal
-// gives a refusal to answer a held watch before it lets the watch's own create through, and
-// refusalRecordPoll is the pace of that row's wait on the connection's record: 20 ms costs nothing
-// beside a wait of seconds.
-const (
-	refusalRecordWait = 5 * time.Second
-	refusalRecordPoll = 20 * time.Millisecond
-)
 
 // refusalOfAnotherSubject has the connection earn the server's refusal of subject, which its grant
 // does not cover, while the step under test waits for an answer, and returns the refusal the client

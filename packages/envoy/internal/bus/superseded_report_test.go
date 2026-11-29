@@ -41,9 +41,7 @@ func (c *steppedClock) Advance(d time.Duration) {
 // ERROR, as a failed one does. Both callers that report a run are held to it: the run after a
 // reconnect (afterReconnect) and the recovery's (recoverUntilHealthy). The clock is the client's
 // own (WithReconnectErrClock), which the hook moves past the grace while its run is under way. The
-// client waits 20 ms between its rounds of reconnect attempts (WithReconnectWait) rather than the
-// bus's second: the test waits for each reconnect it needs and reads neither how long it took nor
-// how many attempts it made.
+// client waits testReconnectWait between its rounds of reconnect attempts.
 func TestSupersededRunsPastTheRepairGraceRaiseTheStallError(t *testing.T) {
 	t.Parallel()
 	const (
@@ -90,7 +88,7 @@ func TestSupersededRunsPastTheRepairGraceRaiseTheStallError(t *testing.T) {
 				srv, uri := testnats.Start(t)
 				clock := &steppedClock{now: time.Now()}
 				logs := captureLogs()
-				client, err := Connect([]string{uri}, WithName(t.Name()), WithReconnectErrClock(clock.Now), WithLogger(logs.logger), WithReconnectWait(20*time.Millisecond))
+				client, err := Connect([]string{uri}, WithName(t.Name()), WithReconnectErrClock(clock.Now), WithLogger(logs.logger), WithReconnectWait(testReconnectWait))
 				if err != nil {
 					t.Fatalf("connect: %v", err)
 				}

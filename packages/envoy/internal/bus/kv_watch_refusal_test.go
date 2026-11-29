@@ -31,23 +31,23 @@ type watchBuilt struct {
 	err     error
 }
 
-// heldWatch is a jetstream handle whose watches wait for let before they make the real watch,
-// and hand what the real watch returned to built as well as to their caller. A row keeps the
-// watch's own consumer create back while the connection earns another request's refusal, and reads
-// what the construction returned even when the call under test stopped waiting for it. let may be
-// called more than once; startHeldWatch also calls it as the test ends, so a row that fails while
-// the create is held leaves no watch waiting.
+// heldWatch is a jetstream handle whose watches wait for release before they make the real
+// watch, and hand what the real watch returned to built as well as to their caller. A row keeps
+// the watch's own consumer create back while the connection earns another request's refusal, and
+// reads what the construction returned even when the call under test stopped waiting for it.
+// release may be called more than once; startHeldWatch also calls it as the test ends, so a row
+// that fails while the create is held leaves no watch waiting.
 type heldWatch struct {
 	jetstream.KeyValue
-	started chan struct{}
-	release chan struct{}
-	let     func()
-	built   chan watchBuilt
+	started  chan struct{}
+	released chan struct{}
+	release  func()
+	built    chan watchBuilt
 }
 
 func (h *heldWatch) hold(watch func() (jetstream.KeyWatcher, error)) (jetstream.KeyWatcher, error) {
 	close(h.started)
-	<-h.release
+	<-h.released
 	watcher, err := watch()
 	h.built <- watchBuilt{watcher: watcher, err: err}
 	return watcher, err
@@ -87,9 +87,9 @@ func startHeldWatch(t *testing.T, deny string, watch func(context.Context, KeyVa
 	if err != nil {
 		t.Fatalf("create the bucket: %v", err)
 	}
-	release := make(chan struct{})
-	held := &heldWatch{KeyValue: kv.WatchHandle(), started: make(chan struct{}), release: release, let: sync.OnceFunc(func() { close(release) }), built: make(chan watchBuilt, 1)}
-	t.Cleanup(held.let)
+	released := make(chan struct{})
+	held := &heldWatch{KeyValue: kv.WatchHandle(), started: make(chan struct{}), released: released, release: sync.OnceFunc(func() { close(released) }), built: make(chan watchBuilt, 1)}
+	t.Cleanup(held.release)
 	handle := NewKeyValue(kv.Legacy(), held, kv.Streams())
 	answered := make(chan watchBuilt, 1)
 	go func() {
@@ -197,7 +197,7 @@ func TestAWatchIsAnsweredByItsOwnCreateAndNotByAnotherConsumersRefusal(t *testin
 			t.Run("no refusal", func(t *testing.T) {
 				t.Parallel()
 				_, held, answered, _ := startHeldWatch(t, other, watch.call)
-				held.let()
+				held.release()
 				got := testwait.Receive(t, "the answer of the watch the grant allows", answered)
 				if got.err != nil {
 					t.Fatalf("a watch the grant allows = %v, want its watcher", got.err)
@@ -210,7 +210,7 @@ func TestAWatchIsAnsweredByItsOwnCreateAndNotByAnotherConsumersRefusal(t *testin
 				client, held, answered, reads := startHeldWatch(t, other, watch.call)
 				refusedAt := refuse(t, client, other)
 				early := func(got watchBuilt) {
-					held.let()
+					held.release()
 					if built := testwait.Receive(t, "what the watch's own create built", held.built); built.err == nil {
 						stopWatch(built.watcher)
 					}
@@ -241,7 +241,7 @@ func TestAWatchIsAnsweredByItsOwnCreateAndNotByAnotherConsumersRefusal(t *testin
 					early(got)
 				default:
 				}
-				held.let()
+				held.release()
 				got := testwait.Receive(t, "the watch's answer once its own create was let through", answered)
 				if got.err != nil {
 					t.Fatalf("a watch the grant allows = %v, want its watcher", got.err)
@@ -258,7 +258,7 @@ func TestAWatchIsAnsweredByItsOwnCreateAndNotByAnotherConsumersRefusal(t *testin
 			t.Run("its own create is refused", func(t *testing.T) {
 				t.Parallel()
 				_, held, answered, reads := startHeldWatch(t, watch.own, watch.call)
-				held.let()
+				held.release()
 				got := testwait.Receive(t, "the answer of the watch whose own create the grant refuses", answered)
 				if !errors.Is(got.err, ErrPublishDenied) {
 					t.Fatalf("a watch whose own create the grant refuses = %v, want ErrPublishDenied", got.err)
@@ -294,7 +294,7 @@ func TestAWatchIsAnsweredByItsOwnCreateAndNotByAnotherConsumersRefusal(t *testin
 				if early {
 					got = testwait.Receive(t, "the answer of the watch whose read took the refusal", answered)
 				}
-				held.let()
+				held.release()
 				if !early {
 					got = testwait.Receive(t, "the watch's answer once its own create was let through", answered)
 				}
