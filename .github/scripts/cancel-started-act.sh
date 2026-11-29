@@ -162,7 +162,8 @@ removal_act() {
       echo "would cancel $id"
       continue
     fi
-    # The line the report attributes this cancel by, written before the call.
+    # Logged before the call, so the log names every run the act tried to cancel; `cancelled
+    # <id>`, after GitHub accepted it, is the line the report attributes this act's cancels by.
     echo "cancel $id"
     refused=0
     gh_wait_reset --stderr "$words" gh api --silent --method POST \

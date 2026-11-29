@@ -44,7 +44,8 @@ cat > "$work/bin/gh" <<GH
 # holds the line \`cancel <run id>\`. As gh 2.106.0 does, it refuses a job log, which holds the
 # runner's colour codes, unless the call passes --allow-escape-sequences; and it puts the
 # answer's status line and rate-limit headers in front of a \`gh api -i\` answer, with
-# <work>/budget (10000 when absent) as X-RateLimit-Remaining.
+# <work>/budget (10000 when absent) as X-RateLimit-Remaining and <work>/budget-limit (15000 when
+# absent) as X-RateLimit-Limit.
 set -euo pipefail
 echo "\$*" >> "$work/calls"
 case "\$*" in
@@ -150,7 +151,7 @@ chmod +x "$work/bin/sleep" "$work/bin/git"
 # repository with no branch.
 fresh() {
   rm -f "$work"/*.count "$work"/*.refuse "$work"/*.words "$work"/*.body "$work/calls" \
-    "$work/posts" "$work/out" "$work/pause.refs" "$work/budget"
+    "$work/posts" "$work/out" "$work/pause.refs" "$work/budget" "$work/budget-limit"
   rm -rf "$work/cache"
   git -C "$bare" for-each-ref --format='delete %(refname)' refs/heads | git -C "$bare" update-ref --stdin
 }
