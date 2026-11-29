@@ -95,7 +95,13 @@
       "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.*",
       "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.*",
       "$JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS",
-      "$JS.ACK.ENVOY_NOTIFICATIONS.*.>"
+      "$JS.ACK.ENVOY_NOTIFICATIONS.*.>",
+      "$JS.API.STREAM.INFO.KV_legion_tasks",
+      "$JS.API.DIRECT.GET.KV_legion_tasks.>",
+      "$JS.API.STREAM.MSG.GET.KV_legion_tasks",
+      "$JS.API.CONSUMER.CREATE.KV_legion_tasks.>",
+      "$JS.API.CONSUMER.DELETE.KV_legion_tasks.>",
+      "$JS.FC.KV_legion_tasks.>"
     ],
     "deny": [
       "notifications.dispatch.>",
