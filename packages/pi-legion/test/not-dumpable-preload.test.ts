@@ -153,6 +153,23 @@ test.skipIf(notLinux)(
   }
 );
 
+// The pod's own BUN_OPTIONS, which the shim's word follows (shimwire.PreloadedAgentEnv), goes on to
+// every command as the pod wrote it: Bun reads a quoted value as one word with its spaces, so the
+// module takes out its own word alone and leaves the rest of the text untouched.
+test.skipIf(notLinux)(
+  "the agent keeps the rest of BUN_OPTIONS as the pod wrote it, a quoted value's run of spaces included",
+  async () => {
+    const other = "--smol --title='legion  agent'";
+    const report = reportOf(await runAgent(`${other} --preload=${bunOptionsPath(MODULE)}`));
+    expect(report.dumpable).toBe(0);
+    const kept = { BUN_OPTIONS: other, LEGION_NOT_DUMPABLE_PARENT: null };
+    expect({ processEnv: report.processEnv, cEnv: report.cEnv }).toEqual({
+      processEnv: kept,
+      cEnv: kept,
+    });
+  }
+);
+
 test.skipIf(notLinux)(
   "control: the agent's module with its prctl call taken out refuses to start, naming the 1 it read",
   async () => {
