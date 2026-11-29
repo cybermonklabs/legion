@@ -1728,9 +1728,7 @@ func TestTheClaimSkipsPendingCommandsAndBackedOffRows(t *testing.T) {
 		return
 	}
 	// A skipped subtest does not fail its parent, so a size that skipped leaves its zero claimCost
-	// here: no plan to log and no figure to compare. The row compared such sizes once, read the
-	// first plan of an empty list and panicked, which ended the whole test binary
-	// (TestTheClaimRowSkipsWithoutADatabase).
+	// here: no plan to log and no figure to compare.
 	if measured < len(costs) {
 		t.Skipf("measured %d of the %d backlog sizes, so there are no two figures to compare: each size that did not measure skipped, and its own skip says why",
 			measured, len(costs))
@@ -1787,11 +1785,10 @@ func TestTheClaimSkipsPendingCommandsAndBackedOffRows(t *testing.T) {
 
 // TestTheClaimSkipsPendingCommandsAndBackedOffRows skips, and does not panic, in a run with no
 // database. Each size it measures opens a database through storetest.Open, which skips that size
-// when DISPATCH_TEST_DATABASE_URL is unset, and a skipped subtest does not fail its parent. The
-// row once went on to log and compare two sizes it never measured, read the first plan of an
-// empty list and panicked; a panic ends the whole test binary, so in a run without a database
-// every other test of the package lost its result too. CI sets the variable, so no other test
-// runs the row without one.
+// when DISPATCH_TEST_DATABASE_URL is unset, and a skipped subtest does not fail its parent. A
+// panic in the row ends the whole test binary, so in a run without a database every other test
+// of the package would lose its result too. CI sets the variable, so no other test runs the row
+// without one.
 //
 // The row runs again alone, in a run of this test binary of its own with the variable taken out
 // of that run's environment: the variable belongs to the process, and unsetting it here would
