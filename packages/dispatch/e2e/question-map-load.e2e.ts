@@ -54,6 +54,7 @@ import {
   editArtifact,
   getAsk,
   getIssue,
+  patchIssue,
 } from "./api";
 import { expect, type Page, type Request, type Response, test } from "./test";
 import { asUser } from "./users";
@@ -110,6 +111,7 @@ const CLASSES = [
   "b_spec_version",
   "b_ask_without_block",
   "b_block_ask_opened",
+  "b_close_and_reopen",
   "a_spec_version",
   "a_block_ask_answer",
 ] as const;
@@ -340,10 +342,9 @@ async function setHidden(page: Page, hidden: boolean): Promise<void> {
 }
 
 // SLOW(>=2s): the shape's issue is seeded through the API (24 comments at `ci`), the page loads
-// it, and each of ten class windows and the hidden and shown steps waits for real writes, their
+// it, and each of twelve class windows and the hidden and shown steps waits for real writes, their
 // frames and the page's refreshes, and runs the page clock past the refresh interval twice: 6 to
-// 9 s at `ci` on the base build with eight windows, before the class of a question block added to
-// B's spec.
+// 9 s at `ci` on the base build with the eight windows of the first four classes.
 test("question-map requests for each event, by event class, and the entry chunk in brotli", async ({
   browser,
 }) => {
@@ -489,6 +490,22 @@ test("question-map requests for each event, by event class, and the entry chunk 
           },
         ];
       },
+      // Issue B closed and reopened: the close withdraws B's open asks and the reopen restores
+      // them, and each ask event of a block ask names B's spec as the block's document.
+      b_close_and_reopen: async (round) => {
+        await patchIssue(b.key, { status: "done" }, BOB);
+        await patchIssue(b.key, { status: "todo" }, BOB);
+        return [
+          {
+            match: (event) => event.type === "ask.resolved" && event.document === specB,
+            what: `the close's withdrawal of a block ask of B, round ${round}`,
+          },
+          {
+            match: (event) => event.type === "ask.opened" && event.document === specB,
+            what: `the reopen's restoration of a block ask of B, round ${round}`,
+          },
+        ];
+      },
       b_spec_version: async (round) => {
         await writeVersion(specB, `B's version note ${round}.`);
         return [versionOf(specB, `B's version of round ${round}`)];
@@ -519,6 +536,7 @@ test("question-map requests for each event, by event class, and the entry chunk 
       b_spec_version: { a_spec_events: [], documents: [], events: [], requests: [] },
       b_ask_without_block: { a_spec_events: [], documents: [], events: [], requests: [] },
       b_block_ask_opened: { a_spec_events: [], documents: [], events: [], requests: [] },
+      b_close_and_reopen: { a_spec_events: [], documents: [], events: [], requests: [] },
       a_spec_version: { a_spec_events: [], documents: [], events: [], requests: [] },
       a_block_ask_answer: { a_spec_events: [], documents: [], events: [], requests: [] },
     };
@@ -620,6 +638,9 @@ test("question-map requests for each event, by event class, and the entry chunk 
       .toEqual(none);
     expect
       .soft(windows.b_block_ask_opened.requests, "requests for a question block added to B's spec")
+      .toEqual(none);
+    expect
+      .soft(windows.b_close_and_reopen.requests, "requests for B's close and reopen")
       .toEqual(none);
     for (const name of CLASSES) {
       for (const [round, documents] of windows[name].documents.entries()) {
