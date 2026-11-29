@@ -27,6 +27,7 @@ import {
   assigneeOptions,
   clearAssigneeFilter,
   closeAssigneeFilter,
+  inboxSearchBox,
   openAssigneeFilter,
   openFilterFields,
   pickAssignee,
@@ -45,7 +46,7 @@ import { expectInboxCount, replyRowId, seedCommentThread } from "./inbox-threads
 import { keyboardFollowsFocus } from "./phone-keyboard";
 import { setCreatedAt } from "./seed";
 import { navigateInApp } from "./sends";
-import { expect, type Locator, test } from "./test";
+import { expect, type Locator, type TestInfo, test } from "./test";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
 
@@ -1989,9 +1990,10 @@ test("on a phone a question is asked back, another snoozed and a third declined 
 const PHONE_SCREEN = { height: 844, width: 390 };
 /** What a phone's keyboard, with its row of suggestions, takes of that screen. */
 const PHONE_KEYBOARD = 336;
-/** Where an opened item's own words start on a phone: under the one line of Back, the title, the
- *  arrows and More, each 44 px, and the page's 4 px inset. */
-const ONE_LINE = 64;
+/** How far down a phone's screen the first row, or an opened item's own words, may start. */
+const CONTENT_STARTS_BY = 56;
+/** The most of a phone's screen the Inbox may hold still: one strip of one control's height. */
+const FROZEN_AT_MOST = 44;
 
 /** Where an element's edges are on the screen. */
 function edges(locator: Locator): Promise<{ bottom: number; top: number }> {
@@ -2001,22 +2003,44 @@ function edges(locator: Locator): Promise<{ bottom: number; top: number }> {
   });
 }
 
-// The phone's own Inbox: a row says who wrote, about what, and what they
-// wrote; an opened item keeps one line above its own words, with no Dispatch bar, no Inbox
-// heading and no Select; its arrows step to the next and the previous item; and with the keyboard
-// up the line, the question and the box stay on screen and the box takes what is typed. The
-// screenshots it takes are the design's record on the pull request.
-// SLOW(>=2s): two questions and a thread seeded, then the list, three opened items and the
-// keyboard.
-test("on a phone a row says who wrote and what, and an opened item keeps one line above it, steps to the next and the previous item, and keeps its question and box above the keyboard @phone @phone-only", async ({
-  browser,
-}, testInfo) => {
+/** How much of the screen, from its top to `visible`, an element covers. */
+async function covered(locator: Locator, visible: number): Promise<number> {
+  const { bottom, top } = await edges(locator);
+  return Math.max(0, Math.min(bottom, visible) - Math.max(top, 0));
+}
+
+/** Writes a row's measured numbers into its results and its log, for the pull request. */
+async function recordNumbers(testInfo: TestInfo, numbers: Record<string, number>): Promise<void> {
+  const body = JSON.stringify(numbers);
+  console.log(`phone numbers: ${testInfo.title}: ${body}`);
+  await testInfo.attach("phone-numbers", { body, contentType: "application/json" });
+}
+
+/** Two questions and a reply on a phone's screen: a short one, an urgent one long enough to
+ *  scroll, and a comment thread. */
+async function seedPhoneInbox(): Promise<{
+  longFirstLine: string;
+  longId: string;
+  shortId: string;
+  shortQuestion: string;
+  thread: string;
+}> {
   await createProject({ key: "CORE", name: "Core" });
   const lease = await createIssue({ project: "CORE", title: "Lease handover" });
-  const question = "Ship the lease handover before the freeze, or hold it for the audit?";
-  const ask = await createAsk(lease.key, { question }, session);
+  const shortQuestion = "Ship the lease handover before the freeze, or hold it for the audit?";
+  const short = await createAsk(lease.key, { question: shortQuestion }, session);
   const replay = await createIssue({ project: "CORE", title: "Replay budget" });
-  await createAsk(replay.key, { question: "How far back does a replay go?" }, session);
+  const longFirstLine = "How far back does a replay go, and what does it read first?";
+  const notes = Array.from(
+    { length: 12 },
+    (_, index) =>
+      `Note ${index + 1}: the replay reads the ledger, then the mirror, and each keeps a clock of its own that drifts.`
+  );
+  const long = await createAsk(
+    replay.key,
+    { question: [longFirstLine, ...notes].join("\n\n"), urgency: "high" },
+    session
+  );
   const thread = replyRowId(
     await seedCommentThread(
       replay.key,
@@ -2024,7 +2048,18 @@ test("on a phone a row says who wrote and what, and an opened item keeps one lin
       "Two hours from tonight, after the freeze lifts."
     )
   );
+  return { longFirstLine, longId: long.id, shortId: short.id, shortQuestion, thread };
+}
 
+// The phone's list: one bar of 44 px holds the page's name, Search and Options, and the first row
+// starts within 56 px of the screen's top. Search opens its box in that bar, and Options opens
+// Filter, Mark all read and View under it; neither shows until it is pressed. A question's row
+// names who asked and shows the question; a thread's row names who replied.
+// SLOW(>=2s): two questions and a thread seeded, then the bar's two controls opened and closed.
+test("on a phone the Inbox lists its first row within 56 px of the top, under one bar of 44 px that holds Search and Options @phone @phone-only", async ({
+  browser,
+}, testInfo) => {
+  const seed = await seedPhoneInbox();
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
@@ -2032,40 +2067,124 @@ test("on a phone a row says who wrote and what, and an opened item keeps one lin
     await page.goto("/");
     const rows = page.locator("[data-inbox-row]");
     await expect(rows).toHaveCount(3);
+    const bar = page.locator("[data-inbox-phone-bar]");
+    await expect(bar).toBeVisible();
+    await expect(page.locator("header:visible")).toHaveCount(1);
+    await expect(inboxSearchBox(page)).toHaveCount(0);
+    for (const name of ["Filter", "Mark all read", "View"]) {
+      await expect(page.getByRole("button", { exact: true, name })).toBeHidden();
+    }
+    const barEdges = await edges(bar);
+    const firstRow = await edges(rows.first());
+    const numbers = {
+      barHeight: barEdges.bottom - barEdges.top,
+      firstRowTop: firstRow.top,
+    };
+    await recordNumbers(testInfo, numbers);
+    expect(numbers.barHeight).toBeLessThanOrEqual(FROZEN_AT_MOST);
+    expect(numbers.firstRowTop).toBeLessThanOrEqual(CONTENT_STARTS_BY);
 
-    // A question's row names who asked on its first line, and shows the question; a thread's row
-    // names who replied under its subject.
-    const askRow = inboxRow(page, ask.id);
+    const askRow = inboxRow(page, seed.shortId);
     await expect(askRow).toContainText("e2e-session-title");
-    await expect(askRow.locator("[data-inbox-row-text]")).toContainText(question);
-    await expect(inboxRow(page, thread)).toContainText("Which window suits the replay?");
-    await expect(inboxRow(page, thread).locator("[data-inbox-row-text]")).toContainText("replied");
+    await expect(askRow.locator("[data-inbox-row-text]")).toContainText(seed.shortQuestion);
+    await expect(inboxRow(page, seed.thread).locator("[data-inbox-row-text]")).toContainText(
+      "replied"
+    );
     await assertPageFits(page);
     await page.screenshot({ path: testInfo.outputPath("phone-inbox-list.png") });
 
-    // An opened item keeps one line above its own words.
-    await askRow.locator("time").first().click();
+    // Search opens its box in the bar, which stays one line, and closes it again.
+    await bar.getByRole("button", { exact: true, name: "Search" }).click();
+    await expect(inboxSearchBox(page)).toBeFocused();
+    const searching = await edges(bar);
+    expect(searching.bottom - searching.top).toBeLessThanOrEqual(FROZEN_AT_MOST);
+    await bar.getByRole("button", { exact: true, name: "Close search" }).click();
+    await expect(inboxSearchBox(page)).toHaveCount(0);
+
+    // Options holds the bar's fields and controls under it.
+    const options = bar.getByRole("button", { exact: true, name: "Inbox options" });
+    await options.click();
+    for (const name of ["Filter", "View"]) {
+      await expect(page.getByRole("button", { exact: true, name })).toBeVisible();
+    }
+    await expect(page.getByRole("link", { exact: true, name: "Answered by you" })).toBeVisible();
+    await options.click();
+    await expect(page.getByRole("button", { exact: true, name: "Filter" })).toBeHidden();
+  } finally {
+    await alice.close();
+  }
+});
+
+// The phone's opened item: its own words start within 56 px of the screen's top, an urgent
+// question's too, under one strip of 44 px that slides away as the item scrolls down and comes
+// back as it scrolls up. The arrows step through the rows in the list's order, and More holds the
+// item's controls. The screenshots it takes are the design's record on the pull request.
+// SLOW(>=2s): two questions and a thread seeded, then three opened items, two scrolls and the
+// arrows through all three.
+test("on a phone an opened item's words start within 56 px of the top, under one strip of 44 px that slides away on scroll @phone @phone-only", async ({
+  browser,
+}, testInfo) => {
+  const seed = await seedPhoneInbox();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize(PHONE_SCREEN);
+    await page.goto("/");
+    const rows = page.locator("[data-inbox-row]");
+    await expect(rows).toHaveCount(3);
     const view = readingView(page);
-    await expect(view).toHaveAttribute("data-inbox-reading-row", ask.id);
-    const box = view.getByTestId(`ask-${ask.id}`).getByRole("textbox", { name: "Your answer" });
-    await expect(box).toBeVisible();
-    await expect(page.getByRole("button", { exact: true, name: "Open navigation" })).toHaveCount(0);
+    const strip = view.locator("[data-inbox-reading-bar]");
+
+    await inboxRow(page, seed.shortId).locator("time").first().click();
+    await expect(view).toHaveAttribute("data-inbox-reading-row", seed.shortId);
+    const shortWords = view.getByTestId(`ask-${seed.shortId}`).getByText(seed.shortQuestion);
+    await expect(shortWords).toBeVisible();
     await expect(page.getByRole("heading", { exact: true, level: 1, name: "Inbox" })).toHaveCount(
       0
     );
     await expect(view.getByRole("checkbox", { name: /^Select / })).toHaveCount(0);
-    expect((await edges(paneScroller(page))).top).toBeLessThanOrEqual(ONE_LINE);
     await assertPageFits(page);
     await page.screenshot({ path: testInfo.outputPath("phone-inbox-question.png") });
+    const shortTop = (await edges(shortWords)).top;
+    const shortFrozen = await covered(strip, PHONE_SCREEN.height);
+
+    // An urgent question's words start as high, its urgency a mark in the strip.
+    await backToList(page);
+    await inboxRow(page, seed.longId).locator("time").first().click();
+    await expect(view).toHaveAttribute("data-inbox-reading-row", seed.longId);
+    const longWords = view.getByTestId(`ask-${seed.longId}`).getByText(seed.longFirstLine);
+    await expect(longWords).toBeVisible();
+    await expect(strip).toContainText("HIGH");
+    await page.screenshot({ path: testInfo.outputPath("phone-inbox-urgent-question.png") });
+    const urgentTop = (await edges(longWords)).top;
+
+    // Down, the strip slides away and nothing of the screen is held still; up, it comes back.
+    await paneScroller(page).evaluate((scroller) => scroller.scrollBy(0, 400));
+    await expect(strip).toHaveAttribute("data-inbox-strip-hidden", "");
+    await expect.poll(() => covered(strip, PHONE_SCREEN.height)).toBe(0);
+    await page.screenshot({ path: testInfo.outputPath("phone-inbox-scrolled-down.png") });
+    await paneScroller(page).evaluate((scroller) => scroller.scrollBy(0, -120));
+    await expect(strip).not.toHaveAttribute("data-inbox-strip-hidden", "");
+    await expect.poll(async () => (await edges(strip)).top).toBe(0);
+
+    const numbers = {
+      frozenWhenScrolledDown: 0,
+      shortQuestionTop: shortTop,
+      stripHeight: shortFrozen,
+      urgentQuestionTop: urgentTop,
+    };
+    await recordNumbers(testInfo, numbers);
+    expect(numbers.shortQuestionTop).toBeLessThanOrEqual(CONTENT_STARTS_BY);
+    expect(numbers.urgentQuestionTop).toBeLessThanOrEqual(CONTENT_STARTS_BY);
+    expect(numbers.stripHeight).toBeLessThanOrEqual(FROZEN_AT_MOST);
 
     // The arrows step through the rows in the order the list draws them, each in place.
     const order = await rows.evaluateAll((drawn) =>
       drawn.map((row) => row.getAttribute("data-inbox-row") ?? "")
     );
-    const at = order.indexOf(ask.id);
-    const next = view.getByRole("button", { exact: true, name: "Next item" });
-    const previous = view.getByRole("button", { exact: true, name: "Previous item" });
-    for (const id of order.slice(at + 1)) {
+    const next = strip.getByRole("button", { exact: true, name: "Next item" });
+    const previous = strip.getByRole("button", { exact: true, name: "Previous item" });
+    for (const id of order.slice(order.indexOf(seed.longId) + 1)) {
       await next.click();
       await expect(view).toHaveAttribute("data-inbox-reading-row", id);
     }
@@ -2076,37 +2195,68 @@ test("on a phone a row says who wrote and what, and an opened item keeps one lin
     }
     await expect(previous).toBeDisabled();
 
-    // The thread opened, with its controls under More.
+    // A thread's controls are under More, over the item.
     await backToList(page);
-    await inboxRow(page, thread).locator("time").first().click();
-    await expect(view).toHaveAttribute("data-inbox-reading-row", thread);
-    expect((await edges(paneScroller(page))).top).toBeLessThanOrEqual(ONE_LINE);
+    await inboxRow(page, seed.thread).locator("time").first().click();
+    await expect(view).toHaveAttribute("data-inbox-reading-row", seed.thread);
     await page.screenshot({ path: testInfo.outputPath("phone-inbox-thread.png") });
-    await view.getByRole("button", { exact: true, name: "More" }).click();
+    await strip.getByRole("button", { exact: true, name: "More" }).click();
     await expect(
-      view.locator(`[data-inbox-more-menu] [data-inbox-dismiss="${thread}"]`)
+      view.locator(`[data-inbox-more-menu] [data-inbox-dismiss="${seed.thread}"]`)
     ).toBeVisible();
     await page.screenshot({ path: testInfo.outputPath("phone-inbox-thread-more.png") });
+  } finally {
+    await alice.close();
+  }
+});
 
-    // With the keyboard up the top line, the question and the box stay on what is left of the
-    // screen, and the box takes what is typed.
-    await backToList(page);
-    await askRow.locator("time").first().click();
+// The phone's opened item with the keyboard up: at most one strip of 44 px is held still, the
+// question starts within 56 px of the top and stays above the keyboard, and so does the box,
+// which takes what is typed.
+// SLOW(>=2s): two questions and a thread seeded, then one item opened and typed in.
+test("on a phone with the keyboard up an opened item holds at most 44 px still and keeps its question and box above the keyboard @phone @phone-only", async ({
+  browser,
+}, testInfo) => {
+  const seed = await seedPhoneInbox();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize(PHONE_SCREEN);
+    await page.goto("/");
+    await expect(page.locator("[data-inbox-row]")).toHaveCount(3);
+    await inboxRow(page, seed.shortId).locator("time").first().click();
+    const view = readingView(page);
+    const card = view.getByTestId(`ask-${seed.shortId}`);
+    const box = card.getByRole("textbox", { name: "Your answer" });
     await expect(box).toBeVisible();
+
     const above = PHONE_SCREEN.height - PHONE_KEYBOARD;
     await keyboardFollowsFocus(page, above);
     await box.click();
     await box.pressSequentially("Hold it for the audit.");
     await expect(box).toHaveValue("Hold it for the audit.");
     await expect.poll(async () => (await edges(box)).bottom).toBeLessThanOrEqual(above);
-    expect((await edges(view.locator("[data-inbox-reading-bar]"))).top).toBeGreaterThanOrEqual(0);
-    const words = view.getByTestId(`ask-${ask.id}`).getByText(question);
-    expect((await edges(words)).top).toBeGreaterThanOrEqual(0);
-    expect((await edges(words)).bottom).toBeLessThanOrEqual(above);
+    const words = card.getByText(seed.shortQuestion);
+    const frozen = await covered(view.locator("[data-inbox-reading-bar]"), above);
+    const wordsEdges = await edges(words);
+    const boxEdges = await edges(box);
+    const numbers = {
+      boxBottom: boxEdges.bottom,
+      frozen,
+      questionBottom: wordsEdges.bottom,
+      questionTop: wordsEdges.top,
+      visibleHeight: above,
+    };
+    await recordNumbers(testInfo, numbers);
     await page.screenshot({
       clip: { height: above, width: PHONE_SCREEN.width, x: 0, y: 0 },
       path: testInfo.outputPath("phone-inbox-keyboard.png"),
     });
+    expect(numbers.frozen).toBeLessThanOrEqual(FROZEN_AT_MOST);
+    expect(numbers.questionTop).toBeGreaterThanOrEqual(numbers.frozen);
+    expect(numbers.questionTop).toBeLessThanOrEqual(CONTENT_STARTS_BY);
+    expect(numbers.questionBottom).toBeLessThanOrEqual(above);
+    expect(numbers.boxBottom).toBeLessThanOrEqual(above);
   } finally {
     await alice.close();
   }

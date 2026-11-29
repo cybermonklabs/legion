@@ -190,9 +190,9 @@ const SCROLL_SLACK = 4;
  * scrolling in itself with its answer box, under one strip of 44 px that lies over its top.
  *
  * - **Strip**, one line that never wraps: Back, the item's title, which is the one element that
- *   shortens, the pane head's mark (an approval's state), the previous and the next item, and
- *   **More**. Each control is a glyph and no word. It slides away as the reader scrolls the item
- *   down and comes back as they scroll up, and each row opens with it in place.
+ *   shortens, the item's marks (a question's urgency, an approval's state), the previous and the
+ *   next item, and **More**. Each control is a glyph and no word. It slides away as the reader
+ *   scrolls the item down and comes back as they scroll up, and each row opens with it in place.
  * - **More**: the pane head's controls (`PaneHead`), in a panel over the item under the strip. A
  *   press outside it, the strip sliding away, a step to another row, and the head's own moves in
  *   the item (Skip to the answer, Next change) close it. A control's refusal or dialog stays in
@@ -296,7 +296,7 @@ function PhoneReadingView({
           <span aria-hidden="true">←</span>
         </button>
         <ReadingViewTitle row={row} />
-        <span className="flex shrink-0 items-center empty:hidden" ref={setMark} />
+        <span className="flex shrink-0 items-center gap-1 empty:hidden" ref={setMark} />
         <button
           aria-label="Previous item"
           className={squareControl}

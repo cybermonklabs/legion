@@ -431,18 +431,21 @@ Inbox page itself, since the page already shows everything the drawer would.
 
 ## On a phone
 
-On a phone each row says who wrote, what it is about and what they wrote: a question names who
-asked on its first line and shows the first two lines of the question under its issue or
-document, and a thread shows its subject and, under its issue, who replied.
+On a phone the Inbox page has one bar, 44 px tall, which scrolls away with the list: **☰** for
+the navigation, **Inbox** with its count, the search control, which opens the search box in the
+bar, and the options control, which opens **Answered by you**, **Filter**, **Mark all read** and
+**View** under the bar. The first row starts right under the bar.
 
-Tap a row to open it. One line stays at the top of the screen: **←** back to the list, the
-item's issue, document or agent on one line, the item's approval state where it has one, **‹**
-and **›** to the previous and the next item, and **⋯**, the menu that holds the item's
-controls: **Open page**, **Priority**, **Assign to me**, **Snooze**, the copy button,
-**Dismiss**, and **Approve** and **Request changes** for an approval. The Dispatch bar and the
-Inbox heading are not shown while an item is open, so the item and its answer box have the rest
-of the screen, also while the keyboard is up.
+Each row says who wrote, what it is about and what they wrote: a question names who asked on its
+first line and shows the first two lines of the question under its issue or document, and a
+thread shows its subject and, under its issue, who replied.
 
-![The Inbox on a phone in dark mode: one question open full width, under the Inbox control that goes back to the list.](/legion/media/dispatch/inbox-phone.png)
+Tap a row to open it. One strip, 44 px tall, lies over the top of the item: **←** back to the
+list, the item's issue, document or agent on one line, its urgency and approval state where it
+has them, **‹** and **›** to the previous and the next item, and **⋯**, which opens the item's
+controls over it: **Open page**, **Priority**, **Assign to me**, **Snooze**, the copy button,
+**Dismiss**, and **Approve** and **Request changes** for an approval. The strip slides away as
+you scroll the item down and comes back as you scroll up. The item's words start right under
+the strip, also while the keyboard is up.
 
 The [keyboard shortcuts](/legion/dispatch/keyboard/#inbox) page lists the Inbox's keys.
