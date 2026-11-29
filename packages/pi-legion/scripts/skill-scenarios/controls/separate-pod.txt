@@ -1,0 +1,6 @@
+# separate-pod's control (ctl-4611, the approved control of v-own-pod): the head with the two
+# prompt parts that hold the SEPARATE-POD line, go/architect-common.md and go/worker-common.md, as
+# main had them at 5dfd9cdbb0a^, before cybermonklabs/legion#4611 added the line to both; every
+# other text the head's. The patch is the change of both files from that commit to the head;
+# controls/patches/README.md names the commits it was made from.
+unpatch controls/patches/separate-pod.patch

@@ -1,0 +1,6 @@
+{
+  "postgres": "postgres://legion_test@127.0.0.1:5433/legion_test?sslmode=disable",
+  "database": "run_separate_pod_implementer_head_1",
+  "port": 40248,
+  "url": "http://127.0.0.1:40248"
+}
