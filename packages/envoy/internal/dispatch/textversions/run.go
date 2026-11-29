@@ -80,16 +80,16 @@ type Config struct {
 	// Logger is where the fill logs; nil is slog.Default.
 	Logger *slog.Logger
 
-	// clock is what the fill's timers run on and its times are read from: the standby's ticker of
+	// Clock is what the fill's timers run on and its times are read from: the standby's ticker of
 	// standbyRetry, the bounds of its take and release of the hold, the hold's renewals and its loss
 	// deadline (duty.HoldOptions.Clock), the passes' waits (await), the check of the hold's loss
 	// deadline (lost), the caught-up line's pace, the filler's re-reads of the horizon and its rest
 	// after a batch, and the pause before each batch: the times it asks whether the answers reads
 	// are slow at and its waits between asks (newPauser), so any read Latency records must be timed
-	// on this clock too. Nil, as every serving process leaves it, is the wall clock (clock.Real); a
-	// test of this package sets a clocktest.Fake, so the waits it asserts come at the moments it
-	// moves the fake to.
-	clock clock.Clock
+	// on this clock too. Nil is the wall clock (clock.Real), and no deployment sets it: cmd/dispatch
+	// passes none, as it passes no Logger. A test sets a clocktest.Fake, so the waits it asserts
+	// come at the moments it moves the fake to.
+	Clock clock.Clock
 	// waiting, when set, is called in await before it waits for the next pass, with the wait due
 	// then, zero for none, on the fill's own goroutine. awaitingServing, when set, is called in run
 	// before it waits for Serving. Nil, as every serving process leaves them, calls nothing; a test
@@ -126,7 +126,7 @@ func Run(ctx context.Context, cfg Config) error {
 }
 
 // runner is one process's fill under the hold: its Config, the filler its passes run, whose clock
-// (Config.clock) its timers run on too, whose holder it takes the hold as and whose logger it logs
+// (Config.Clock) its timers run on too, whose holder it takes the hold as and whose logger it logs
 // to, and when it last logged where the fill stands.
 type runner struct {
 	cfg        Config
@@ -151,7 +151,7 @@ func newRunner(cfg Config) (*runner, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	c := cfg.clock
+	c := cfg.Clock
 	if c == nil {
 		c = clock.Real()
 	}
