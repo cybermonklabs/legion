@@ -4932,7 +4932,7 @@ each pass also reads again the open pull requests the earlier cases left in `acm
   Three more phases follow: a person links `T7` to `#10107`; `B8` moves to `acme/attribution-second`; and a person makes the issue that the branch of a new pull request `#15001` names, whose key the driver reads beforehand from a probe issue
 
   at each boundary, every `B(k)` and `T(k)` read through `GET /api/v1/issues/{key}/results` names each pull request under the one issue the rule gives it, `dispatch results` for `B0`, `B50` and `T0` names the same pull requests, and the reads of GitHub are 0.
-  The rule gives each pull request to `B(k)` by its branch; after the link, `#10107` to `T7`; after the move, the 50 pull requests of `B8` to `T8` by the body.
+  The rule gives each pull request to `B(k)` by its branch; after the link, `#10107` to `T7`; after the move, the 50 pull requests of `B8` to nobody: their branch still names `B8`, an issue of another repository, and the walk stops at the first source that names an issue (#6058), so the body's `T8` is not reached.
   The new issue takes the key the probe foretold and compares with `#15001` alone
 
 - `key-reading-changes` — 5,000 merged pull requests of its own, `#20001` to `#25000` (k = (n − 20000) % 100), on `legion/<B(k) in lower case>` with the body `Follows T(k). Work of B(k).`, and the rows of `rule-reaches-each-row`.

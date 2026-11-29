@@ -3933,10 +3933,13 @@ async function olderRowsAfterTheSetBack(pass: string): Promise<string | undefine
 // each one to B(k) at the read, with no read of GitHub, whatever its row stores. Three more
 // phases: a person links T7 to #10107, B8 moves to a second repository, and a person
 // makes the issue that the branch of a new pull request #15001 names. Each reads every B(k) and
-// T(k) again, and none reads GitHub.
+// T(k) again, and none reads GitHub. After the move the branch of B8's 50 pull requests still names
+// B8, an issue Dispatch holds, of another repository: the walk stops at the branch, the first
+// source that names an issue (#6058), so they are credited to nobody, not to the body's T8.
 
 /** The issue the rule gives pull request `number` of rule-reaches-each-row, after the steps that
- *  `rule` records; on the second reading (`readingB`), a branch in lower case names nothing. */
+ *  `rule` records, and undefined where it gives nobody; on the second reading (`readingB`), a
+ *  branch in lower case names nothing, so the body's T(k) is the first source that names one. */
 function ruleOwner(
   rule: NonNullable<SevenChecksState["rule"]>,
   number: number,
@@ -3944,7 +3947,8 @@ function ruleOwner(
 ): string | undefined {
   const k = (number - 10000) % 100;
   if (rule.linked === true && number === 10107) return rule.T[7];
-  if (readingB || (rule.moved === true && k === 8)) return rule.T[k];
+  if (readingB) return rule.T[k];
+  if (rule.moved === true && k === 8) return undefined;
   return rule.B[k];
 }
 
@@ -4090,7 +4094,8 @@ async function ruleLink(): Promise<string | undefined> {
 
 /** rule-reaches-each-row: B8 moves to a second repository, which it names as its own repository
  *  (any owner/name is one), so its branch key holds no pull request of the project's default
- *  repository, and the body gives T8 its 50 pull requests. */
+ *  repository. The branch still names B8, the first source that names an issue, so the walk stops
+ *  there and its 50 pull requests are credited to nobody (#6058), not to the body's T8. */
 async function ruleMove(): Promise<string | undefined> {
   const rule = sevenPart("rule");
   await asPerson("PATCH", issuePath(String(rule.B[8])), { repo: attributionSecondRepo });
