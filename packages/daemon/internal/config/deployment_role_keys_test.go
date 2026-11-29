@@ -732,6 +732,10 @@ func TestTheRoleKeyedSettingsTakeARoleOfTheDeployment(t *testing.T) {
 			`role_config_files names "ghost", which is not a Legion role (architect, planner, implementer, tester, reviewer, merger, controller, checker)`},
 		{"a backstop of a name no role holds", checkerRole + "worker_stall_backstop_hours: {ghost: 2}\n",
 			`worker_stall_backstop_hours names "ghost", which is not a Legion role (architect, planner, implementer, tester, reviewer, merger, controller, checker)`},
+		{"overlays of the sub-owner", checkerRole + "role_config_files: {sub-owner: [/etc/x.yml]}\n",
+			`role_config_files names "sub-owner", which is not a Legion role (architect, planner, implementer, tester, reviewer, merger, controller)`},
+		{"a backstop of the sub-owner", checkerRole + "worker_stall_backstop_hours: {sub-owner: 2}\n",
+			`worker_stall_backstop_hours names "sub-owner", which is not a Legion role (architect, planner, implementer, tester, reviewer, merger, controller)`},
 		{"overlays of a name outside the grammar", checkerRole + "role_config_files: {Checker: [/etc/x.yml]}\n",
 			"unknown key at line 19 under role_config_files, whose name has no key's shape (" + keyShapeWords +
 				"): it must be a Legion role (architect, planner, implementer, tester, reviewer, merger, controller)"},
