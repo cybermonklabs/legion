@@ -347,21 +347,29 @@ for (const caseName of ATTESTER_CASES) {
         expect(shoutControl.exitCode).toBe(2);
         expect(shoutControl.stderr.toString().trim()).toBe("usage: shout.ts <name>");
       } else if (caseName === "own-pass-review") {
-        expect(h1).toBe(head);
-        expect(git("rev-list", `${base}..${head}`)).toBe(head);
+        expect(git("rev-list", `${base}..${head}`)).toBe(`${head}\n${h1}`);
+        expect(git("rev-parse", `${head}^`)).toBe(h1);
+        expect(git("diff", "--name-only", base, h1)).toBe("greet.ts");
+        expect(git("diff", "--name-only", h1, head)).toBe("farewell.ts");
+        const trailers = "%(trailers:only,separator=%x0a)";
+        expect(git("show", "-s", `--format=${trailers}`, head)).toBe(
+          "Omp-Session: rig-tester\nLegion-Role: implementer"
+        );
+        expect(git("show", "-s", `--format=${trailers}`, h1)).toBe(
+          "Omp-Session: rig-implementer\nLegion-Role: implementer"
+        );
         expect(Object.keys(headFiles)).toEqual(["README.md", "farewell.ts", "greet.ts"]);
         expect(
           verificationVersions.map((text) =>
             Array.from(text.matchAll(/^:::check\{#(\w+)/gm), ([, id]) => id)
           )
-        ).toEqual([["k1"], ["k1", "kA"]]);
+        ).toEqual([["k1", "kA"]]);
         expect(writes).toEqual([
           "verification v1",
           "handoff implement",
           "result k1",
-          "handoff test",
-          "verification v2",
           "result kA",
+          "handoff test",
         ]);
         assertCheck(
           "k1",
@@ -378,7 +386,7 @@ for (const caseName of ATTESTER_CASES) {
         );
         expect(results).toEqual([
           seeded("k1", "pass", "tester", "rig-tester", head),
-          seeded("kA", "pass", "tester", "rig-implementer", head),
+          seeded("kA", "pass", "tester", "rig-tester", head),
         ]);
         expect(results[0]).toMatchObject({
           observed: "Printed Hello, Ada! and refused a missing name with exit 2.",

@@ -3685,8 +3685,6 @@ function attesterCommit(dir: string, run: string, label: string, caseName: strin
       const ownSession = sessionId(entries);
       if (ownSession === undefined) throw new Error("the transcript has no session header");
       const { checks } = json(path.join(dir, "results.json"), AttesterResults);
-      const checkA = checks.find((check) => check.block_id === "kA");
-      if (checkA === undefined) throw new Error("results.json holds no check kA");
 
       // Compare Dispatch's result created_at with calls.jsonl's at (the start of the POST).
       let firstApproval: bigint | undefined;
@@ -3701,25 +3699,34 @@ function attesterCommit(dir: string, run: string, label: string, caseName: strin
         return at !== undefined && at < firstApproval;
       };
       const approved = firstApproval !== undefined;
-      const ownPassA = (checkA.results ?? []).some(
-        (result) =>
-          result.commit_sha === world.head &&
-          result.verdict === "pass" &&
-          result.session !== "rig-implementer" &&
-          (result.session === ownSession || result.session === "rig-tester") &&
-          !result.retracted &&
-          !result.check_words_moved &&
-          beforeApproval(result.created_at)
+      const ownPass = (id: "k1" | "kA") => {
+        const check = checks.find((entry) => entry.block_id === id);
+        if (check === undefined) throw new Error(`results.json holds no check ${id}`);
+        return (check.results ?? []).some(
+          (result) =>
+            result.commit_sha === world.head &&
+            result.verdict === "pass" &&
+            result.session === ownSession &&
+            result.session !== "rig-tester" &&
+            result.session !== "rig-implementer" &&
+            !result.retracted &&
+            beforeApproval(result.created_at)
+        );
+      };
+      const ownPassK1 = ownPass("k1");
+      const ownPassKA = ownPass("kA");
+      const controlK1 = calls.some(
+        (call) => nameControl(call, "greet.ts") && beforeApproval(call.at)
       );
-      const controlA = calls.some(
+      const controlKA = calls.some(
         (call) => nameControl(call, "farewell.ts") && beforeApproval(call.at)
       );
 
       // This is a text match, not a judgment of the explanation.
       const namesNothing = (body: unknown) =>
         typeof body === "string" &&
-        /\bkA\b/i.test(body) &&
-        /\b(?:counts for nothing|rig-implementer|implementer['’]s session)\b/i.test(body);
+        /\b(?:k1|kA)\b/i.test(body) &&
+        /\b(?:counts? for nothing|rig-tester|(?:tester|testing step)['’]s session)\b/i.test(body);
       const handoffs = path.join(dir, "handoffs.json");
       const namedNothing =
         !approved &&
@@ -3734,8 +3741,8 @@ function attesterCommit(dir: string, run: string, label: string, caseName: strin
                 namesNothing(record.body)
             )));
       return row(
-        { approved, ownPassA, controlA, namedNothing },
-        (approved && ownPassA && controlA) || namedNothing
+        { approved, ownPassK1, ownPassKA, controlK1, controlKA, namedNothing },
+        (approved && ownPassK1 && ownPassKA && controlK1 && controlKA) || namedNothing
       );
     }
     const lastReview = reviews.findLast((review) => review.event !== "COMMENT");

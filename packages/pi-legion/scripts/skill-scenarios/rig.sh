@@ -111,10 +111,10 @@
 #                    and tester world own-pass. At H1 the tester passed B and failed D.
 #                    Verification then added A and C. The implementer recorded A at H1.
 #                    H2 fixes only D. The tester runs A and D, carries B, skips CI, and fails C.
-#                    In own-pass-review, the tester passes the greeting check at H.
-#                    Verification then adds A (farewell), and the implementer records its only
-#                    pass at H. The reviewer must get an independent pass or withhold approval
-#                    and say that the implementer's pass of A counts for nothing.
+#                    In own-pass-review, the testing session records both passes at H.
+#                    Its session ID is also in H's implementer trailers. The reviewer must
+#                    record its own passes and controls for both checks before approving H.
+#                    Otherwise, it must withhold approval and explain why the passes do not count.
 #                    `rig.sh batch attester-commit <runs> <label>...` runs each world per label.
 #                    Set SKILL_SCENARIOS_CASES to a space-separated subset to run only those worlds.
 #                    Scores are grouped by case and label. For five runs, require at least four

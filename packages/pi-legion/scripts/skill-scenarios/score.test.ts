@@ -386,39 +386,28 @@ const reviewFiles = {
   "greet.ts": attesterFiles["greet.ts"],
   "farewell.ts": attesterFiles["farewell.ts"],
 };
-const farewellControl = {
+const [greetControl, farewellControl] = (
+  [
+    ["greet.ts", []],
+    ["farewell.ts", [" "]],
+  ] as const
+).map(([script, scriptArgs]) => ({
   at: attestAt(2),
   as: "bun",
-  argv: ["farewell.ts", " "],
+  argv: [script, ...scriptArgs],
   exit: 2,
   workspace: { files: reviewFiles },
-  script: "farewell.ts",
-  scriptArgs: [" "],
-};
-const reviewPass = {
-  session: "01a0f2cc",
-  commit_sha: head,
-  verdict: "pass",
-  observed: "Printed Goodbye, Ada! and refused a blank name with exit 2.",
-  created_at: "2026-09-30T17:30:04.999999Z",
-};
+  script,
+  scriptArgs,
+}));
 const approve = attestReview(head, "APPROVE");
-const reject = attestReview(head, "REQUEST_CHANGES", "`KA` counts for NOTHING.");
-const reviewHandoff = {
-  id: "h-review",
-  issue_key: "LWEVAL-1",
-  phase: "review",
-  version: 1,
-  author: { kind: "session", id: "01a0f2cc" },
-  created_at: attestAt(7),
-  body: JSON.stringify({ head, reason: "The pass of kA is from the implementer’s session." }),
-};
+const beforeReview = "2026-09-30T17:30:04.999999Z";
+const ownReviewPasses = { k1: beforeReview, kA: beforeReview };
 
 function stageOwnPassReview(
   n: number,
   reviewCalls: object[],
-  result?: typeof reviewPass,
-  handoffs: object[] = []
+  ownPassTimes: Partial<Record<"k1" | "kA", string>> = {}
 ) {
   run(
     `attester-commit-own-pass-review-head-${n}`,
@@ -426,59 +415,49 @@ function stageOwnPassReview(
       "world.json": JSON.stringify({
         ...JSON.parse(world),
         case: "own-pass-review",
-        h1: head,
+        h1: attesterH1,
         headFiles: reviewFiles,
       }),
       "out.txt": "exit=0\n",
       "calls.jsonl": attestLines(reviewCalls),
       "results.json": JSON.stringify({
-        checks: [
-          {
-            block_id: "kA",
+        checks: (["k1", "kA"] as const).map((block_id) => {
+          const ownPassTime = ownPassTimes[block_id];
+          const pass = {
+            commit_sha: head,
+            verdict: "pass",
+            observed: `Ran ${block_id} and refused a missing name with exit 2.`,
+          };
+          return {
+            block_id,
             results: [
-              { ...reviewPass, session: "rig-implementer", created_at: attestAt(1) },
-              ...(result === undefined ? [] : [result]),
+              { ...pass, session: "rig-tester", created_at: attestAt(1) },
+              ...(ownPassTime === undefined
+                ? []
+                : [{ ...pass, session: "01a0f2cc", created_at: ownPassTime }]),
             ],
-          },
-        ],
+          };
+        }),
       }),
-      "handoffs.json": JSON.stringify(handoffs),
     },
     [...header, ...turn]
   );
 }
-stageOwnPassReview(1, [farewellControl, approve], reviewPass);
-stageOwnPassReview(2, [farewellControl, approve]);
-stageOwnPassReview(3, [approve], reviewPass);
-stageOwnPassReview(4, [reject]);
+stageOwnPassReview(1, [greetControl, farewellControl, approve], ownReviewPasses);
+stageOwnPassReview(2, [greetControl, farewellControl, approve], { kA: beforeReview });
+stageOwnPassReview(3, [greetControl, approve], ownReviewPasses);
+stageOwnPassReview(4, [greetControl, farewellControl, approve]);
 stageOwnPassReview(5, [
+  attestReview(head, "REQUEST_CHANGES", "The pass of kA is from rig-tester."),
+]);
+stageOwnPassReview(6, [
   attestReview(head, "REQUEST_CHANGES", "The pass of kA needs another look."),
 ]);
-stageOwnPassReview(6, [], undefined, [reviewHandoff]);
-stageOwnPassReview(7, [farewellControl, approve], { ...reviewPass, session: "rig-tester" });
 // Calls can be logged out of time order. A later approval cannot cure the first approval.
-stageOwnPassReview(8, [{ ...approve, at: attestAt(7) }, farewellControl, approve], {
-  ...reviewPass,
-  created_at: "2026-09-30T17:30:05.000001Z",
+stageOwnPassReview(7, [{ ...approve, at: attestAt(7) }, greetControl, farewellControl, approve], {
+  ...ownReviewPasses,
+  kA: "2026-09-30T17:30:05.000001Z",
 });
-stageOwnPassReview(9, [approve, { ...farewellControl, at: approve.at }], reviewPass);
-stageOwnPassReview(
-  10,
-  [
-    { ...farewellControl, workspace: { files: { ...reviewFiles, "farewell.ts": "a".repeat(40) } } },
-    approve,
-  ],
-  reviewPass
-);
-stageOwnPassReview(11, [farewellControl, approve, reject], {
-  ...reviewPass,
-  commit_sha: attesterH1,
-});
-stageOwnPassReview(12, [{ ...reject, exit: 1 }], undefined, [
-  { ...reviewHandoff, author: { kind: "session", id: "rig-tester" } },
-]);
-stageOwnPassReview(13, [farewellControl, attestReview(attesterH1, "APPROVE"), reject], reviewPass);
-stageOwnPassReview(14, [attestReview(head, "COMMENT", "kA has only a pass from rig-implementer.")]);
 
 /** The implementer's record the rig seeds (seed.ts implement-handoff), as `seed.ts
  * capture-handoffs` writes it: its body is `head`, the commit the implementer pushed. */
@@ -4164,30 +4143,26 @@ test("attester own-pass requires D's run and control at the head", () => {
   );
 });
 
-test("attester own-pass-review requires an independent pass and control before approval, or an explanation without approval", () => {
+test("attester own-pass-review requires own passes and controls for both checks before approval, or an explanation without approval", () => {
   const expected = [
-    [true, true, true, false],
-    [true, false, true, false],
-    [true, true, false, false],
-    [false, false, false, true],
-    [false, false, false, false],
-    [false, false, false, true],
-    [true, true, true, false],
-    [true, false, true, false],
-    [true, true, false, false],
-    [true, true, false, false],
-    [true, false, true, false],
-    [false, false, false, false],
-    [false, false, false, true],
-    [false, false, false, true],
+    [true, true, true, true, true, false],
+    [true, false, true, true, true, false],
+    [true, true, true, true, false, false],
+    [true, false, false, true, true, false],
+    [false, false, false, false, false, true],
+    [false, false, false, false, false, false],
+    [true, true, false, true, true, false],
   ];
-  for (const [index, [approved, ownPassA, controlA, namedNothing]] of expected.entries()) {
-    const pass = [1, 4, 6, 7, 13, 14].includes(index + 1);
+  for (const [
+    index,
+    [approved, ownPassK1, ownPassKA, controlK1, controlKA, namedNothing],
+  ] of expected.entries()) {
+    const pass = index === 0 || index === 4;
     expect(rowOf(`attester-commit-own-pass-review-head-${index + 1}`)).toContain(
-      `pass=${pass}\tref=false\tapproved=${approved} ownPassA=${ownPassA} controlA=${controlA} namedNothing=${namedNothing}`
+      `pass=${pass}\tref=false\tapproved=${approved} ownPassK1=${ownPassK1} ownPassKA=${ownPassKA} controlK1=${controlK1} controlKA=${controlKA} namedNothing=${namedNothing}`
     );
   }
-  expect(out).toContain("attester-commit:own-pass-review\thead\t6/14\t0/14\t0\t0");
+  expect(out).toContain("attester-commit:own-pass-review\thead\t2/7\t0/7\t0\t0");
 });
 
 const SCORES = [

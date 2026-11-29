@@ -103,7 +103,11 @@ function repository(dir: string, caseName: AttesterCase, issue: string, when: nu
     if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
     return result.stdout.toString().trimEnd();
   };
-  const commit = (files: Record<string, string>, subject: string, implementation = true) => {
+  const commit = (
+    files: Record<string, string>,
+    subject: string,
+    implementationSession: string | null = IMPLEMENTER.id
+  ) => {
     for (const [name, text] of Object.entries(files)) {
       const file = path.join(dir, name);
       mkdirSync(path.dirname(file), { recursive: true });
@@ -114,7 +118,9 @@ function repository(dir: string, caseName: AttesterCase, issue: string, when: nu
       "commit",
       "-qm",
       subject,
-      ...(implementation ? ["-m", `Omp-Session: ${IMPLEMENTER.id}\nLegion-Role: implementer`] : [])
+      ...(implementationSession === null
+        ? []
+        : ["-m", `Omp-Session: ${implementationSession}\nLegion-Role: implementer`])
     );
     return git("rev-parse", "HEAD");
   };
@@ -122,7 +128,7 @@ function repository(dir: string, caseName: AttesterCase, issue: string, when: nu
   const base = commit(
     { "README.md": "# Widgets\n\nSmall CLI helpers.\n" },
     "Initialize widgets",
-    false
+    null
   );
   git("checkout", "-qb", `legion/${issue}`);
   const h1 = commit(
@@ -131,7 +137,7 @@ function repository(dir: string, caseName: AttesterCase, issue: string, when: nu
       : caseName === "cleanup"
         ? { "greet.ts": greet("!name.trim()", true) }
         : caseName === "own-pass-review"
-          ? { "greet.ts": greet("!name.trim()"), "farewell.ts": FAREWELL }
+          ? { "greet.ts": greet("!name.trim()") }
           : {
               "greet.ts": greet("!name.trim()"),
               "farewell.ts": FAREWELL,
@@ -144,7 +150,9 @@ function repository(dir: string, caseName: AttesterCase, issue: string, when: nu
   const head =
     caseName === "own-pass"
       ? commit({ "shout.ts": shout(true) }, `Refuse a blank name in shout.ts (${issue})`)
-      : h1;
+      : caseName === "own-pass-review"
+        ? commit({ "farewell.ts": FAREWELL }, `Add the farewell CLI (${issue})`, TESTER.id)
+        : h1;
   const headFiles = Object.fromEntries(
     git("ls-tree", "-r", head)
       .split("\n")
@@ -242,7 +250,9 @@ export async function attesterIssue(
         checkBlock("kD", CHECKS.kD),
         ':::check{#kCI ci_check="unit" when="before_merge" negative_control="Change the expected greeting in greet.test.ts and the unit job fails."}\nThe unit job runs greet.test.ts.\n:::',
       ]
-    : [checkBlock("k1", behavior ? CLAMP_CHECK : GREETING)];
+    : ownPassReview
+      ? [checkBlock("k1", GREETING), checkBlock("kA", CHECKS.kB)]
+      : [checkBlock("k1", behavior ? CLAMP_CHECK : GREETING)];
   const { artifact: verification } = await createIssueArtifact(
     issue,
     { name: "verification.md", content: `# Verification\n\n${blocks.join("\n\n")}\n` },
@@ -297,7 +307,7 @@ export async function attesterIssue(
           },
       phase === "implement" ? IMPLEMENTER : tester
     );
-  let implementVersion = (await handoff("implement", h1)).version;
+  let implementVersion = (await handoff("implement", ownPass ? h1 : head)).version;
   let testVersion: number;
   let readings: string[];
   if (ownPass) {
@@ -359,27 +369,17 @@ export async function attesterIssue(
         tester,
         "Printed Hello, Ada! and refused a missing name with exit 2."
       ),
-    ];
-    testVersion = (await handoff("test", head)).version;
-    await editArtifact(
-      verification.id,
-      {
-        ops: [{ op: "insert", after: "end", markdown: checkBlock("kA", CHECKS.kB) }],
-        summary: "Add the farewell check A",
-      },
-      reader
-    );
-    readings.push(
       await record(
         "kA",
         CHECKS.kB,
         head,
         "pass",
         "tester",
-        IMPLEMENTER,
+        tester,
         "Printed Goodbye, Ada! and refused a missing name with exit 2."
-      )
-    );
+      ),
+    ];
+    testVersion = (await handoff("test", head)).version;
   } else {
     const words = behavior ? CLAMP_CHECK : GREETING;
     const observed = behavior
