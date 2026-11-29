@@ -377,35 +377,20 @@ func TestAnOwnerReleasedByTheReleaseBeforeIsWokenAndToldOnce(t *testing.T) {
 
 // An acceptance that the release before started, with no owner-step and no told mark, whose
 // owner is up and silent past the bound, is told once by the first silent pass after the boot:
-// the real sweep (tellSilentPhaseWorkers), with the open runs the workflow reads (openRuns),
+// the real sweep (acceptanceRig.sweep), with the open runs the workflow reads (openRuns),
 // applying its facts through the engine. The next pass tells nothing more: the owner-step waits.
 //
 // The control: the sweep of the release before skips the architect, and nothing tells it.
 func TestAnAcceptanceInFlightAtTheUpgradeIsToldOnce(t *testing.T) {
 	t.Parallel()
 	base := time.Now().UTC().Truncate(time.Second)
-	r := newOwnerRig(t, ownerAt{state: supervise.StateIdle, stepped: base.Add(-3 * time.Hour), started: base.Add(-2 * time.Hour)})
-	engine := r.engine(base)
-	w := &workflowRuntime{pool: r.pool, records: r.records}
-	owner := supervise.Claim{Token: r.token, Project: "legion", Tree: r.issue.Tree, Issue: r.issue.Key, Role: claim.RoleArchitect, Generation: 1,
-		ServingGeneration: 1, State: supervise.StateIdle, Step: supervise.StepRecord{At: base.Add(-3 * time.Hour)}}
-	s := &supervision{cfg: config.Config{WorkerSilence: ownerBound, WorkerBackground: 4 * time.Hour}, log: quietLogger(),
-		plan: plan{clock: &heldClock{at: base}},
-		applySweepFacts: func(ctx context.Context, facts []sweptFact) error {
-			for _, fact := range facts {
-				if _, err := intake.ApplyFact(ctx, r.pool, "supervise", fact.ID, fact.Fact, engine); err != nil {
-					return err
-				}
-			}
-			return nil
-		},
-		openRuns: w.openRuns,
-	}
-	s.tellSilentPhaseWorkers(r.ctx, []supervise.Claim{owner})
+	stepped := base.Add(-3 * time.Hour)
+	r := newOwnerRig(t, ownerAt{state: supervise.StateIdle, stepped: stepped, started: base.Add(-2 * time.Hour)})
+	r.sweep(base, stepped)
 	if told, _ := r.told(); told != 1 {
 		t.Fatalf("the first silent pass after the boot queued %d owner-steps, want one", told)
 	}
-	s.tellSilentPhaseWorkers(r.ctx, []supervise.Claim{owner})
+	r.sweep(base.Add(time.Minute), stepped)
 	if told, _ := r.told(); told != 1 {
 		t.Fatalf("the next pass left %d owner-steps, want the one already queued", told)
 	}

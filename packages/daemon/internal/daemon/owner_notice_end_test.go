@@ -50,14 +50,15 @@ func (r *acceptanceRig) minted(at, stepped time.Time) []sweptFact {
 }
 
 // sweepWith is the real sweep at the moment at over the owner's claim, idle and silent since
-// stepped, handing what it mints to apply.
+// stepped, handing what it mints to apply. The supervisor's store answers the sweep's read of the
+// issues waiting on another issue (issuesReleasedForWait) from the rig's own store.
 func (r *acceptanceRig) sweepWith(at, stepped time.Time, apply func(context.Context, []sweptFact) error) {
 	r.t.Helper()
 	w := &workflowRuntime{pool: r.pool, records: r.records}
 	owner := supervise.Claim{Token: r.token, Project: "legion", Tree: r.issue.Tree, Issue: r.issue.Key, Role: claim.RoleArchitect, Generation: 1,
 		ServingGeneration: 1, State: supervise.StateIdle, Step: supervise.StepRecord{At: stepped}}
 	s := &supervision{cfg: config.Config{WorkerSilence: ownerBound, WorkerBackground: 4 * time.Hour}, log: quietLogger(),
-		plan: plan{clock: &heldClock{at: at}}, applySweepFacts: apply, openRuns: w.openRuns}
+		plan: plan{clock: &heldClock{at: at}}, supervisor: &supervisor{store: r.st}, applySweepFacts: apply, openRuns: w.openRuns}
 	s.tellSilentPhaseWorkers(r.ctx, []supervise.Claim{owner})
 }
 
