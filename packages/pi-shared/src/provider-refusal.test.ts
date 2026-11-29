@@ -222,6 +222,7 @@ const CALLS = 50;
  * work when each prefix starts a scan to the end. The bound falls between them. */
 const LINEAR_GROWTH_BOUND = 3;
 
+/** The real time one call of the classifier on `text` takes, in milliseconds. */
 function workOf(text: string): number {
   const started = performance.now();
   classifyProviderError(text);
@@ -242,9 +243,9 @@ describe("an error text a provider chose the length of", () => {
    * never shorter. The least time estimates the call's own work, and a slower or busier host
    * slows both texts alike.
    *
-   * In this pod on Bun 1.4.4 while idle, going from 250 to 500 repetitions took 1.96 to 2.06
-   * times the work with the bounded patterns and 3.85 to 5.09 times with both Google patterns
-   * unbounded (`[^)]*`). */
+   * Measured idle on Bun 1.4.4 in a Legion issue pod (two CPUs, gVisor), going from 250 to 500
+   * repetitions took 1.96 to 2.06 times the work with the bounded patterns and 3.85 to 5.09
+   * times with both Google patterns unbounded (`[^)]*`). */
 
   test("classifies a long text that almost matches a Google filter in linear time", () => {
     for (const prefix of [
