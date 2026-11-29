@@ -1257,9 +1257,9 @@ func TestAcceptOrphanedSuggestionIs409(t *testing.T) {
 	documentClock := clocktest.New(time.Now())
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Settle: 20 * time.Millisecond, Clock: documentClock})
+		documentService = docs.New(docs.Deps{Store: database, Clock: documentClock})
 		t.Cleanup(func() {
-			if err := docstest.Shutdown(t, context.Background(), documentService); err != nil {
+			if err := docstest.Shutdown(t, testwait.Context(t), documentService); err != nil {
 				t.Errorf("shutdown document service: %v", err)
 			}
 		})
@@ -1306,9 +1306,9 @@ func TestResolveOrphanedSuggestionSucceeds(t *testing.T) {
 	documentClock := clocktest.New(time.Now())
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Settle: 20 * time.Millisecond, Clock: documentClock})
+		documentService = docs.New(docs.Deps{Store: database, Clock: documentClock})
 		t.Cleanup(func() {
-			if err := docstest.Shutdown(t, context.Background(), documentService); err != nil {
+			if err := docstest.Shutdown(t, testwait.Context(t), documentService); err != nil {
 				t.Errorf("shutdown document service: %v", err)
 			}
 		})
@@ -1361,9 +1361,9 @@ func TestReopenOrphanedSuggestionSucceeds(t *testing.T) {
 	documentClock := clocktest.New(time.Now())
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Settle: 20 * time.Millisecond, Clock: documentClock})
+		documentService = docs.New(docs.Deps{Store: database, Clock: documentClock})
 		t.Cleanup(func() {
-			if err := docstest.Shutdown(t, context.Background(), documentService); err != nil {
+			if err := docstest.Shutdown(t, testwait.Context(t), documentService); err != nil {
 				t.Errorf("shutdown document service: %v", err)
 			}
 		})
@@ -1425,16 +1425,15 @@ func waitForArtifactVersion(t *testing.T, handler http.Handler, artifactID strin
 }
 
 // documentSettleReach is how far ahead of a document service's fake clock (docs.Deps.Clock) a
-// deadline may stand for awaitSettledOn to move the clock to it, as time passing would. It is past
-// the settle delay of every service whose settlements these tests run, 20 ms (newTestServer's
-// default, and Deps.Settle of the orphaned-suggestion tests' own services), and a settlement that
-// stops short, or that writes into the document, arms the next one as far again. It is short of
-// the service's other timers on that clock, which no settlement of these tests waits on and which
-// must not fire: a mark's wait (MarkWait, a second where the service sets none) and the compaction
-// queue's first check of a room (compactTail, two minutes) stand further ahead, and a room query's
-// wait for the other processes' answers stands exactly 500 ms ahead (roomQueryWait), which the
-// reach leaves out, and arms only where another process holds the room, which none does here.
-const documentSettleReach = 500 * time.Millisecond
+// deadline may stand for awaitSettledOn to move the clock to it, as time passing would:
+// production's settle delay (docs.DefaultSettle), which every service on a fake clock runs, so a
+// deadline standing exactly that far ahead is moved to. A settlement that stops short, or that
+// writes into the document, arms the next one as far again. The compaction queue's first check
+// of a room (compactTail, two minutes) stands further ahead and never fires here. A mark's wait
+// (MarkWait, a second where the service sets none) and a room query's wait for the other
+// processes' answers (roomQueryWait, 500 ms) stand within reach, but no test that moves a fake
+// arms either: none verifies a mark, and no other process holds its rooms.
+const documentSettleReach = docs.DefaultSettle
 
 // settleReading is one reading of awaitSettledOn: what its read answered, and how far ahead of
 // each clock, in the order awaitSettledOn was given them, every deadline armed on it stood.
@@ -1465,7 +1464,7 @@ func awaitSettledOn[T any](t *testing.T, what string, read func() (T, bool), clo
 				for _, at := range armed {
 					reading.Ahead[index] = append(reading.Ahead[index], at.Sub(now))
 				}
-				if len(armed) == 0 || armed[0].Sub(now) >= documentSettleReach {
+				if len(armed) == 0 || armed[0].Sub(now) > documentSettleReach {
 					return time.Time{}, false
 				}
 				return armed[0], true
@@ -1570,45 +1569,51 @@ func TestAnUploadKeepsTheCreditOfAnEditItsUploaderMakesWhileItWrites(t *testing.
 // An upload that changes the document clears every credit pending at its write's room read, so no
 // later version credits an edit the upload was written over, whether its replacement dropped that
 // edit or kept it. An upload that changes nothing clears nothing (LEGION-503).
+//
+// The three rows share one server and run beside each other. Each row files its issue in a project
+// of its own, since the near-copy gate compares an issue with the open issues of its project
+// (duplicateGate), and each reads only its own document: a pending credit belongs to one document
+// (its room and its stored pending authors), and the version a row checks is the answer to its
+// own edit.
 func TestAnUploadClearsPendingCreditOnlyWhenItChangesTheDocument(t *testing.T) {
 	t.Parallel()
 	session := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
 	alice := model.Actor{Kind: "user", ID: "alice", Proven: true}
+	documentService, handler, _ := browserDocumentService(t)
 	for _, test := range []struct {
 		name        string
+		project     string
 		replacement string
 		find        string
 		want        []model.Actor
 	}{
 		// Bob's replacement drops Alice's paragraph: no version may credit an edit none holds.
-		{name: "a replacement that drops her edit", replacement: "after\n", find: "after", want: []model.Actor{session}},
+		{name: "a replacement that drops her edit", project: "DROPS", replacement: "after\n", find: "after", want: []model.Actor{session}},
 		// Bob's replacement keeps Alice's paragraph and adds his own. It changed the document, so it
 		// clears every credit pending at its room read, hers included (Deep's probe C).
-		{name: "a replacement that keeps her edit", replacement: "before\n\nAlice wrote this.\n\nBob's own.\n", find: "before", want: []model.Actor{session}},
+		{name: "a replacement that keeps her edit", project: "KEEPS", replacement: "before\n\nAlice wrote this.\n\nBob's own.\n", find: "before", want: []model.Actor{session}},
 		// Bob uploads the live text unchanged. His write changed nothing, so it clears nothing, and
 		// the next version credits Alice (Deep's probe D).
-		{name: "an unchanged re-upload", replacement: "before\n\nAlice wrote this.\n", find: "before", want: []model.Actor{session, alice}},
+		{name: "an unchanged re-upload", project: "SAME", replacement: "before\n\nAlice wrote this.\n", find: "before", want: []model.Actor{session, alice}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			documentService, handler, _ := browserDocumentService(t)
-			issue := createInteractionIssue(t, handler, "TEST", "Overwritten author", "before")
+			t.Parallel()
+			issue := createInteractionIssue(t, handler, test.project, "Overwritten author", "before")
 			path := "/api/v1/issues/" + issue.Key + "/artifacts"
-			upload := func(content string) {
+			upload := func(content string) model.Artifact {
 				t.Helper()
-				if response := dispatchRequest(t, handler, http.MethodPost, path, map[string]any{
+				response := dispatchRequest(t, handler, http.MethodPost, path, map[string]any{
 					"name": "notes.md", "content": content,
 					"precondition": uploadBaseNamed(t, handler, path, "notes.md"),
-				}, "bob"); response.Code != http.StatusCreated {
+				}, "bob")
+				if response.Code != http.StatusCreated {
 					t.Fatalf("bob uploads %q: status=%d body=%s", content, response.Code, response.Body.String())
 				}
+				return decodeBody[struct {
+					Artifact model.Artifact `json:"artifact"`
+				}](t, response).Artifact
 			}
-			upload("before\n")
-			var notes model.Artifact
-			for _, artifact := range decodeBody[[]model.Artifact](t, dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")) {
-				if artifact.Name == "notes.md" {
-					notes = artifact
-				}
-			}
+			notes := upload("before\n")
 			if notes.ID == "" {
 				t.Fatal("uploaded document is missing")
 			}

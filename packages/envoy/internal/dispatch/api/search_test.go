@@ -480,17 +480,25 @@ func TestSearchListsAnIssueFirstForItsOwnKey(t *testing.T) {
 // Each kind lists only its best contracts.SearchKindDepth matches: total counts every match and
 // reachable the rows the pages can return. Consecutive offsets walk those rows in one order, and
 // an offset past them answers no rows with the same counts.
+//
+// The messages are written in one statement on the test's database rather than posted one by
+// one: the subject is how search pages and counts them, not the route that creates them, whose
+// rows TestSearchFindsEveryKindWithSnippetsAndHrefs searches through that route. A row written so
+// is the row search reads of a posted one. The messages_search trigger (migrations 0061 and 0087)
+// fills its vector from its body on insert; the message arm reads that vector and the issue the
+// row is on; and a message no graph_nodes row names is visible to every reader (refs.VisibleEnd).
+// Every message ranks the same and carries its issue's updated_at as its recency, so the order
+// the offsets walk is the messages' ids, whatever created_at they share.
 func TestSearchPagesTheFusedOrderAndCountsEveryMatch(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "SRCH", "Navigation", "")
-	for i := range contracts.SearchKindDepth + 1 {
-		response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
-			"body": fmt.Sprintf("Sextant reading %d.", i),
-		}, "alice")
-		if response.Code != http.StatusCreated {
-			t.Fatalf("create message %d: status=%d body=%s", i, response.Code, response.Body.String())
-		}
+	if _, err := database.Pool.Exec(context.Background(), `
+		insert into messages (issue_key, author, body)
+		select $1, '{"kind":"user","id":"alice"}', 'Sextant reading ' || n || '.'
+		from generate_series(1, $2::int) n
+	`, issue.Key, contracts.SearchKindDepth+1); err != nil {
+		t.Fatalf("seed %d messages: %v", contracts.SearchKindDepth+1, err)
 	}
 
 	page := func(offset int) model.SearchResponse {

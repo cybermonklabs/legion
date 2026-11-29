@@ -221,7 +221,8 @@ type testServerOptions struct {
 	// other timers with them: a mark's wait (MarkWait), a room query's wait, the compaction queue's
 	// checks, an issue close's settlement budget and Shutdown's drain budget. Nil is clock.Real(),
 	// and a test that waits for a settlement passes a clocktest.Fake it moves through the
-	// settlements armed on it (awaitSettledOn).
+	// settlements armed on it (awaitSettledOn). A server on it runs production's settle
+	// (docs.DefaultSettle): settle set beside it fails the server's build.
 	documentClock clock.Clock
 	// streamHeartbeat replaces the sockets' fifteen-second heartbeat.
 	streamHeartbeat time.Duration
@@ -381,7 +382,13 @@ func newTestServer(t testing.TB, options testServerOptions) (http.Handler, *stor
 func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Handler, *store.Store, Deps, *server) {
 	t.Helper()
 	settle := options.settle
-	if settle == 0 {
+	switch {
+	case options.documentClock != nil && settle != 0:
+		// A server on a fake settle clock runs production's settle (docs.DefaultSettle), which the
+		// test moves the clock through; a shortened settle beside it is the shortening of a product
+		// timer that the fake clock is there to replace.
+		t.Fatalf("testServerOptions sets settle %s beside documentClock: a server on a fake settle clock runs production's settle, so leave settle zero", settle)
+	case options.documentClock == nil && settle == 0:
 		settle = 20 * time.Millisecond
 	}
 	lifetime := options.lifetime
@@ -416,8 +423,8 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 	t.Cleanup(func() {
 		if options.documentClock != nil {
 			// Shutdown's drain budget runs on documentClock, which nobody moves past it, so the
-			// shared wait bounds the shutdown in its place (docstest.Shutdown).
-			if err := docstest.Shutdown(t, context.Background(), documentService); err != nil {
+			// shared wait bounds the shutdown in its place (docstest.Shutdown, testwait.Context).
+			if err := docstest.Shutdown(t, testwait.Context(t), documentService); err != nil {
 				t.Errorf("shutdown document service: %v", err)
 			}
 			return
