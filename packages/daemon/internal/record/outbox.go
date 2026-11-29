@@ -1942,12 +1942,31 @@ func (WorkspaceRemove) OutboxKind() OutboxKind { return OutboxKindWorkspaceRemov
 // exception is a row a project's pause held for a role a pause stopped: without the pause the role
 // would have had the message, so the row is published to the role after the resume, and that
 // publish wakes it (internal/daemon's outbox.roleMessage, R4 of dispatch://INFRA-3759).
+// A conflict notice (Conflict set) describes an ongoing conflict, not a past event. Its row waits
+// for the recipient's session, wakes a released role, and is checked against the current issue,
+// pull request and the notice's owner on the record (PullRequest.ConflictNotice) at each attempt.
 type RoleMessage struct {
-	Role string `json:"role"`
-	Body string `json:"body"`
+	Role     string            `json:"role"`
+	Body     string            `json:"body"`
+	Conflict *ConflictDelivery `json:"conflict,omitempty"`
 }
 
 func (RoleMessage) OutboxKind() OutboxKind { return OutboxKindRoleMessage }
+
+// ConflictDelivery identifies the conflict and phase a conflict notice's row still applies to:
+// the issue generation, the phase the issue stood at when the notice was assigned, and the pull
+// request and head of the conflict. SentLaunch is the launch of the owner's claim the workflow
+// sent the row again at (workflow's tellConflictAgain), 0 for the first row, as
+// MergeForwardMessage.SentLaunch is for a merge-forward ask. A queued row is matched by these
+// fields by name, SentLaunch aside (Store.QueuedConflictNotice).
+type ConflictDelivery struct {
+	Generation uint64      `json:"generation"`
+	Phase      phase.Phase `json:"phase"`
+	Repo       string      `json:"repo"`
+	Number     int         `json:"number"`
+	Head       string      `json:"head"`
+	SentLaunch uint64      `json:"sentLaunch,omitempty"`
+}
 
 // GatedStepsPublish is the design-gate steps the deployment gates, written onto the Dispatch
 // project row so a person reading Dispatch sees what holds a tree's work without reading the
@@ -2795,6 +2814,12 @@ func MergeForwardHolds(pr *PullRequest, at phase.Phase, role claim.Role) bool {
 	return reaches && worker == role && role != asked.Asked()
 }
 
+// ConflictNotice is the informational message for a confirmed conflict that has no merge request.
+func ConflictNotice(pr *PullRequest) string {
+	return fmt.Sprintf("Pull request https://github.com/%s/pull/%d at %s conflicts with %s. No merge forward request is open.",
+		pr.Repo, pr.Number, pr.HeadSHA, pr.Base)
+}
+
 // MergeForwardMessage is one message of a merge forward (PullRequest.MergeForward,
 // dispatch://INFRA-4374 R1) to one role of the issue, on that role's own Envoy topic. The daemon
 // acts on a confirmed conflict without moving the issue out of its phase: it asks the implementer,
@@ -3552,6 +3577,12 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 		if value.Body == "" {
 			return fmt.Errorf("role message requires body")
+		}
+		if c := value.Conflict; c != nil {
+			if _, valid := claim.Token(value.Role).Role(); !valid || c.Generation == 0 ||
+				c.Phase == "" || c.Repo == "" || c.Number <= 0 || c.Head == "" {
+				return fmt.Errorf("conflict notice requires a role token, generation, phase, repository, pull request and head")
+			}
 		}
 	case GatedStepsPublish:
 		if value.Project == "" {

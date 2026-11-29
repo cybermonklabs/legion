@@ -60,6 +60,17 @@ func (e *Engine) putPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRe
 	if err != nil {
 		return err
 	}
+	// A conflict notice is of one head (record.PullRequest.ConflictNotice), and a write that moves
+	// the head ends it: a head that moves away and comes back is told of its conflict afresh
+	// (tellConfirmedConflict) rather than finding the old head's delivery standing. The move is
+	// read here, between the head recorded and the head written, and not in classify, whose head
+	// run replays its steps from an anchor at an older head. pr is passed by value, so a caller's
+	// copy of a pull request this write moved still carries the old head's notice, and a later
+	// write of that copy, at the new head, ends it again. The three writes that bypass this helper
+	// move no head.
+	if notice := pr.ConflictNotice; notice != nil && (notice.Head != pr.HeadSHA || (recorded != nil && recorded.HeadSHA != pr.HeadSHA)) {
+		pr.ConflictNotice = nil
+	}
 	if err := e.store.PutPullRequest(ctx, tx, pr); err != nil {
 		return err
 	}
@@ -222,6 +233,11 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 		carried := classify.Reopen(*recorded, fact.HeadSHA)
 		pr.ReviewSeen = recorded.ReviewSeen
 		pr.Pushes, pr.Moves, pr.Run, pr.SettledHeads = carried.Pushes, carried.Moves, carried.Run, carried.SettledHeads
+		// Keep a delivered notice if the same head reopens. A queued notice may have ended
+		// when the pull request closed, so a fresh conflict confirmation can assign it again.
+		if notice := recorded.ConflictNotice; notice != nil && notice.Delivered && notice.Head == pr.HeadSHA {
+			pr.ConflictNotice = notice
+		}
 		// The reopen keeps the base and the push onto it the next read still owes an answer for: a
 		// pull request reopens onto the base it was opened on, and a fact that names none (a
 		// listener that predates the field) must not forget the recorded one.
