@@ -9,7 +9,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -349,6 +351,95 @@ func TestAnEnvelopeWritesGitHubsHeadAndStateAndNotItsOwn(t *testing.T) {
 	}
 	if attributed, err := unrenamed().HeadAttributedTo(ctx, pool, issue, forged); err != nil || attributed {
 		t.Errorf("HeadAttributedTo(%s, the unknown pull request's head) = %v, %v; want false", issue, attributed, err)
+	}
+}
+
+// #6176's first test, carried from the reconcile's backfill of a merged pull request's
+// attribution inputs, which this branch removed, to the read that every reader of commit messages
+// here makes (fetchCommitMessagesWithToken), at the intake: a page of a pull request's commits past
+// githubapp's generic 1 MiB response limit (100 commits of 20,000-character messages, about 2 MB)
+// is read whole (commitPageLimit), and the stored texts hold the messages of both pages.
+func TestTheIntakeReadsACommitsPagePastOneMiB(t *testing.T) {
+	fastPageRetries(t)
+	pool, ctx := deliveryTestPool(t)
+	seedDeliveryProject(t, ctx, pool)
+	fake := newFakeGitHub(t)
+	github := serveGitHubPulls(t, fake, "acme/widgets")
+	const number = 6176
+	head := fakeSHA("e", number)
+	at := time.Date(2026, 11, 29, 1, 0, 0, 0, time.UTC)
+	github.set("acme/widgets", number, "open", head, "topic", "", at)
+	messages := make([]string, 101)
+	for i := range 100 {
+		messages[i] = "feat: a long step\n\n" + strings.Repeat("x", 20_000)
+	}
+	messages[0] += "\n\nOmp-Session: ses-first"
+	messages[100] = "fix: the last step\n\nOmp-Session: ses-last"
+	github.mu.Lock()
+	github.messages = map[int][]string{number: messages}
+	github.mu.Unlock()
+	intake := newIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), nil, nil, unrenamed())
+	if _, err := intake.handlePullRequestEnvelope(ctx, nil, prEnvelope("acme/widgets", number, "opened", head, "topic", "", at)); err != nil {
+		t.Fatalf("handle the opened envelope of #%d: %v", number, err)
+	}
+	var stored []string
+	if err := pool.QueryRow(ctx, `select commit_messages from pull_request_texts where repo = 'acme/widgets' and number = $1`, number).Scan(&stored); err != nil {
+		t.Fatalf("read the stored messages of #%d: %v", number, err)
+	}
+	if pages := github.commitReads.Load(); pages != 2 || !slices.Equal(stored, messages) {
+		t.Fatalf("#%d after its event: %d pages of commits read and %d messages stored, want 2 pages and its 101 messages", number, pages, len(stored))
+	}
+}
+
+// #6176's second test, carried the same way: a page of commits past commitPageLimit is given up,
+// with the client's *githubapp.ResponseTooLargeError naming that page's path and the limit, and
+// the head is written with its messages unread and no read time, so a later read reads it again;
+// the next pull request's read is not held up by it. On main the test drove the backfill pass and
+// read its attempt's cause and last_error; that pass is gone from this branch, and the intake's
+// failed read of the messages writes its error to the log (storePullRequestFacts).
+func TestTheIntakeGivesUpACommitsPagePastItsLimitAndReadsTheNext(t *testing.T) {
+	fastPageRetries(t)
+	logs := captureLogsAt(t, slog.LevelDebug)
+	pool, ctx := deliveryTestPool(t)
+	seedDeliveryProject(t, ctx, pool)
+	fake := newFakeGitHub(t)
+	github := serveGitHubPulls(t, fake, "acme/widgets")
+	const large, small = 6177, 6178
+	at := time.Date(2026, 11, 29, 1, 0, 0, 0, time.UTC)
+	for _, number := range []int{large, small} {
+		github.set("acme/widgets", number, "open", fakeSHA("e", number), "topic", "", at)
+	}
+	github.mu.Lock()
+	github.messages = map[int][]string{large: {strings.Repeat("x", commitPageLimit)}, small: {"fix: a step\n\nOmp-Session: ses-23"}}
+	github.mu.Unlock()
+	intake := newIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), nil, nil, unrenamed())
+	for _, number := range []int{large, small} {
+		if _, err := intake.handlePullRequestEnvelope(ctx, nil, prEnvelope("acme/widgets", number, "opened", fakeSHA("e", number), "topic", "", at)); err != nil {
+			t.Fatalf("handle the opened envelope of #%d: %v", number, err)
+		}
+	}
+	var cause string
+	for _, record := range logs() {
+		if text, _ := record["error"].(string); strings.Contains(text, fmt.Sprintf("/repos/acme/widgets/pulls/%d/commits", large)) {
+			cause = text
+		}
+	}
+	if want := fmt.Sprintf("exceeds the %d-byte limit", commitPageLimit); !strings.Contains(cause, want) {
+		t.Fatalf("the logged failure of #%d's commits page is %q, want one naming its path and %q", large, cause, want)
+	}
+	var largeMessages []string
+	if err := pool.QueryRow(ctx, `select commit_messages from pull_request_texts where repo = 'acme/widgets' and number = $1`, large).Scan(&largeMessages); err != nil {
+		t.Fatalf("read the texts of #%d: %v", large, err)
+	}
+	if got := readHead(t, unrenamed(), ctx, pool, "acme/widgets", large); largeMessages != nil || got.CheckedAt != nil || got.HeadSHA != fakeSHA("e", large) {
+		t.Fatalf("#%d, whose page is past the limit: head %s, messages %d, checked at %v; want GitHub's head, its messages unread and no read time", large, got.HeadSHA, len(largeMessages), got.CheckedAt)
+	}
+	var smallMessages []string
+	if err := pool.QueryRow(ctx, `select commit_messages from pull_request_texts where repo = 'acme/widgets' and number = $1`, small).Scan(&smallMessages); err != nil {
+		t.Fatalf("read the texts of #%d: %v", small, err)
+	}
+	if !slices.Equal(smallMessages, []string{"fix: a step\n\nOmp-Session: ses-23"}) {
+		t.Fatalf("#%d after its event: messages %q, want its one message read", small, smallMessages)
 	}
 }
 

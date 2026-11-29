@@ -52,36 +52,62 @@ var githubPageRetryWait = time.Second
 // one or two requests (FetchWorkflowRun, FetchPullRequest) takes one token, which lasts it: two
 // requests take at most about two minutes.
 //
-// Each try runs in a held scope of the pass's attempt (githubreads.Hold): the failures the client
-// notes on a try asked again are dropped, since the page's outcome is the try it returns, and that
-// try's notes are kept. A page GitHub answers 502 once and then reads is no failure of the pass,
-// and one it answers 502 every try is the last try's 502.
+// Each try runs in a held scope of the pass's attempt (askGitHubPage), and a rate-limited answer
+// takes the token's scope (readGitHubPageBy).
 func readGitHubPage(ctx context.Context, client *githubapp.Client, token, path string) (body []byte, status int, header http.Header, attempts int, err error) {
-	for attempts = 1; ; attempts++ {
-		asked, held := githubreads.Hold(ctx)
-		body, status, header, err = client.Read(asked, token, path)
-		if retryGitHubPage(ctx, attempts, status, err) && waitBeforeRetry(ctx, attempts) == nil {
-			held.Drop()
-			continue
+	return readGitHubPageBy(ctx, client, token, func(asked context.Context) ([]byte, int, http.Header, error) {
+		return client.Read(asked, token, path)
+	})
+}
+
+// readGitHubPageWithin is readGitHubPage with the caller's own body limit in place of the
+// client's generic one (githubapp.Client.ReadWithin), for a list whose page can be larger and
+// whose caller decodes only part of it (commitPageLimit).
+func readGitHubPageWithin(ctx context.Context, client *githubapp.Client, token, path string, limit int64) (body []byte, status int, header http.Header, attempts int, err error) {
+	return readGitHubPageBy(ctx, client, token, func(asked context.Context) ([]byte, int, http.Header, error) {
+		return client.ReadWithin(asked, token, path, limit)
+	})
+}
+
+// readGitHubPageBy is one REST page through read and askGitHubPage, with the number of tries it
+// took. An answer GitHub gave with its rate limit comes back as the *githubapp.RateLimitError that
+// githubapp.RateLimit reads from it, named with the scope of the token the page was asked with
+// (githubapp.Client.TokenScope), since GitHub's REST answer does not say which installation it is
+// on. readGitHubPage and readGitHubPageWithin both read through it, so neither answers a REST limit
+// with no scope.
+func readGitHubPageBy(ctx context.Context, client *githubapp.Client, token string, read func(context.Context) ([]byte, int, http.Header, error)) (body []byte, status int, header http.Header, attempts int, err error) {
+	body, status, header, attempts, err = askGitHubPage(ctx, read)
+	if err == nil {
+		if limited := githubapp.RateLimit(status, header, body); limited != nil {
+			limited.Scope = client.TokenScope(token)
+			return body, status, header, attempts, limited
 		}
-		held.Keep()
-		if err == nil {
-			if limited := githubapp.RateLimit(status, header, body); limited != nil {
-				limited.Scope = client.TokenScope(token)
-				return body, status, header, attempts, limited
-			}
-		}
-		return body, status, header, attempts, err
 	}
+	return body, status, header, attempts, err
 }
 
 // queryGitHubPage is readGitHubPage for one GraphQL search page: the same bounded retry, the same
 // count of attempts, and each try held the same way. A GraphQL query is a read however GitHub
-// spells it, so retrying one repeats nothing.
+// spells it, so retrying one repeats nothing. A limit of a GraphQL query names its scope already
+// (githubapp.Client.GraphQL).
 func queryGitHubPage(ctx context.Context, client *githubapp.Client, token, query string, variables map[string]any) (body []byte, status int, header http.Header, attempts int, err error) {
+	return askGitHubPage(ctx, func(asked context.Context) ([]byte, int, http.Header, error) {
+		return client.GraphQL(asked, token, query, variables)
+	})
+}
+
+// askGitHubPage asks for one page through ask, again while retryGitHubPage says the outcome is
+// worth asking again for, and returns the last try's answer and how many tries it made
+// (attempts), which an error names through pageAttemptsNote.
+//
+// Each try runs in a held scope of the pass's attempt (githubreads.Hold): the failures the client
+// notes on a try asked again are dropped, since the page's outcome is the try it returns, and that
+// try's notes are kept. A page GitHub answers 502 once and then reads is no failure of the pass,
+// and one it answers 502 every try is the last try's 502.
+func askGitHubPage(ctx context.Context, ask func(context.Context) ([]byte, int, http.Header, error)) (body []byte, status int, header http.Header, attempts int, err error) {
 	for attempts = 1; ; attempts++ {
 		asked, held := githubreads.Hold(ctx)
-		body, status, header, err = client.GraphQL(asked, token, query, variables)
+		body, status, header, err = ask(asked)
 		if retryGitHubPage(ctx, attempts, status, err) && waitBeforeRetry(ctx, attempts) == nil {
 			held.Drop()
 			continue
