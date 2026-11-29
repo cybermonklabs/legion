@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -12,12 +14,148 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+// ConnectLettingRetries builds a client with connect (Connect or ConnectOwningStream) and options,
+// letting the constructor's retry after a failed dial happen when options set a clock of the row's
+// own (WithClock). The constructor's retry waits connectRetryWait on the client's clock
+// (connectTrying), so a row whose fake never moves past it, or moves only after the constructor
+// returns, would never connect after a failed dial on a loaded machine.
+//
+// When options set no client clock (or leave it at clock.Real), ConnectLettingRetries calls
+// connect as it is and returns its answer. Otherwise it wraps the row's clock so that any Sleep
+// called while the constructor runs waits on a clocktest.Fake of the helper's own and reports its
+// deadline to the helper, which moves its fake there. ConnectLettingRetries runs connect on a
+// goroutine of its own, never waits for a retry, returns as soon as connect does, and fails t
+// through testwait.Context if connect never returns. Everything but the constructor's retry stays
+// on the row's own clock: Now, timers, deadline contexts, and any Sleep made once connect has
+// returned, such as a replacement dial's retry.
+func ConnectLettingRetries(t testing.TB, connect func([]string, ...ConnectOption) (*Client, error), urls []string, options ...ConnectOption) (*Client, error) {
+	t.Helper()
+	parsed := parseConnectOptions(options)
+	if parsed.clock == clock.Real() {
+		return connect(urls, options...)
+	}
+	stopped := make(chan struct{})
+	defer close(stopped)
+	wrapped := &retrySleepClock{
+		Clock:   parsed.clock,
+		retries: clocktest.New(time.Time{}),
+		armed:   make(chan time.Time),
+		stopped: stopped,
+	}
+	wrappedOptions := append(append([]ConnectOption(nil), options...), WithClock(wrapped))
+	type answer struct {
+		client *Client
+		err    error
+	}
+	done := make(chan answer, 1)
+	go func() {
+		client, err := connect(urls, wrappedOptions...)
+		wrapped.mu.Lock()
+		wrapped.constructorDone = true
+		wrapped.mu.Unlock()
+		done <- answer{client: client, err: err}
+	}()
+	ctx := testwait.Context(t)
+	for {
+		select {
+		case got := <-done:
+			return got.client, got.err
+		case at := <-wrapped.armed:
+			wrapped.mu.Lock()
+			if at.After(wrapped.retries.Now()) {
+				wrapped.retries.Set(at)
+			}
+			wrapped.mu.Unlock()
+		case <-ctx.Done():
+			name := runtime.FuncForPC(reflect.ValueOf(connect).Pointer()).Name()
+			t.Fatalf("%s did not return before the test's shared wait gave up: %v", name, ctx.Err())
+			return nil, ctx.Err()
+		}
+	}
+}
+
+// retrySleepClock is the row's clock in every method except that Sleep called while the
+// constructor runs waits on retries (a clocktest.Fake of ConnectLettingRetries's own) and tells
+// ConnectLettingRetries its deadline on armed. Once the constructor has returned
+// (constructorDone), Sleep is the row's clock's Sleep again.
+type retrySleepClock struct {
+	clock.Clock
+	mu              sync.Mutex
+	retries         *clocktest.Fake
+	armed           chan time.Time
+	stopped         <-chan struct{}
+	constructorDone bool
+}
+
+func (c *retrySleepClock) Sleep(ctx context.Context, d time.Duration) error {
+	c.mu.Lock()
+	if c.constructorDone {
+		c.mu.Unlock()
+		return c.Clock.Sleep(ctx, d)
+	}
+	if err := ctx.Err(); err != nil {
+		c.mu.Unlock()
+		return err
+	}
+	if d <= 0 {
+		c.mu.Unlock()
+		return nil
+	}
+	at := c.retries.Now().Add(d)
+	timer := c.retries.NewTimer(d)
+	c.mu.Unlock()
+	defer timer.Stop()
+
+	select {
+	case c.armed <- at:
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-c.stopped:
+		return c.Clock.Sleep(ctx, d)
+	}
+	select {
+	case <-timer.C():
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// ownRetryingClient is a client (retryingServerClient) of a server of the row's own, for a row
+// that stops its server and passes WithClock.
+func ownRetryingClient(t *testing.T, options ...ConnectOption) (*Client, *testnats.Server) {
+	t.Helper()
+	server, uri := testnats.Start(t)
+	return retryingServerClient(t, uri, options...), server
+}
+
+// sharedRetryingClient is a client (retryingServerClient) of an account of the row's own on the
+// package's shared server (testnats.URL), for a row that passes WithClock and never stops its
+// server.
+func sharedRetryingClient(t *testing.T, options ...ConnectOption) *Client {
+	t.Helper()
+	return retryingServerClient(t, testnats.URL(t), options...)
+}
+
+// retryingServerClient is a client (Connect through ConnectLettingRetries) of the server at uri,
+// named after the row and closed when it ends, with options.
+func retryingServerClient(t *testing.T, uri string, options ...ConnectOption) *Client {
+	t.Helper()
+	client, err := ConnectLettingRetries(t, Connect, []string{uri}, append([]ConnectOption{WithName(t.Name())}, options...)...)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(func() { closeClient(t, client) })
+	return client
+}
 
 // heldHandshakeClient is a client of its own, owning the stream and connected with options, through
 // a handshake hold of its own (testnats.HandshakeHold) on the package's shared server. The hold is
@@ -28,11 +166,13 @@ import (
 // WithWindowClock(clocktest.Held()), a fake they never move, so a first send's wait for a connection
 // and a Probe's flush are each ended by nothing but the answer the row waits for; they make each
 // first send of such a window through firstSend, or on a goroutine of its own whose answer they
-// Receive, so a pin that never comes fails the row naming it.
+// Receive, so a pin that never comes fails the row naming it. It connects through
+// ConnectLettingRetries, so a row that also passes WithClock on a fake it never moves, or moves
+// only after the constructor returns, still gets the constructor's retry after a failed dial.
 func heldHandshakeClient(t *testing.T, options ...ConnectOption) (*Client, *testnats.HandshakeHold) {
 	t.Helper()
 	hold := testnats.StartHandshakeHold(t, testnats.URL(t))
-	client, err := ConnectOwningStream([]string{hold.URL()}, options...)
+	client, err := ConnectLettingRetries(t, ConnectOwningStream, []string{hold.URL()}, options...)
 	if err != nil {
 		t.Fatalf("connect through the handshake hold: %v", err)
 	}
@@ -242,7 +382,9 @@ func heardReconnects(client *Client) <-chan struct{} {
 // the client still has heard of nothing. The client redials shortReconnectWait apart
 // (WithReconnectWait), so nats.go reconnects as soon as the hold is restored, and no verdict reads
 // how long that took; its own clock (WithClock) is a fake the row never moves, which holds off the
-// life check's period (lifeCheckEvery), so nothing but nats.go's report ends the old life.
+// life check's period (lifeCheckEvery) and every other client timer except the constructor's
+// retry, which waits on ConnectLettingRetries's fake, so nothing but nats.go's report ends the old
+// life.
 //
 // The controls: nats.go reads the connection connected, with the reconnect counted, before the
 // windows are checked; the client has heard of neither event at the first check, of the drop alone

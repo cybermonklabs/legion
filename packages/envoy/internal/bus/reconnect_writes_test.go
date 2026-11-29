@@ -25,12 +25,14 @@ import (
 // bucket or the stream once the server is back.
 //
 // The KV write waits for nothing, which the row reads by the order of events: the client's clock
-// (WithClock) is a fake the row never moves, the clock that every wait of the bus's own for a
-// connection rechecks on (reconnectRecheck) and that every deadline the bus arms from
-// RequestTimeout runs on, and the server stays down until the last subtest. So a KV write that
-// waited for the connection, or for a bound of the bus's, would not return at all, and the wait for
-// it (testwait.Returns) would give up, naming it; one that returns has waited for neither. The
-// publish's deadline, 500 ms, is its caller's, the bound under test.
+// (WithClock) is a fake the row never moves, which holds every client timer except the
+// constructor's retry (the client connects through bus.ConnectLettingRetries, whose own fake lets
+// that retry happen), the clock that every wait of the bus's own for a connection rechecks on
+// (reconnectRecheck) and that every deadline the bus arms from RequestTimeout runs on, and the
+// server stays down until the last subtest. So a KV write that waited for the connection, or for a
+// bound of the bus's, would not return at all, and the wait for it (testwait.Returns) would give
+// up, naming it; one that returns has waited for neither. The publish's deadline, 500 ms, is its
+// caller's, the bound under test.
 //
 // No bound of the bus's ends a call the row needs answered. The client's acknowledgement clock
 // (WithPublishAcknowledgementClock), on which a stored publish arms its bound (publishBound, 5 s),
@@ -70,7 +72,7 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByName(t *testing.T) {
 	bufferRefusal := natsgo.ErrReconnectBufExceeded.Error()
 	srv, uri := testnats.Start(t)
 	held := clocktest.Held()
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithClock(held), bus.WithPublishAcknowledgementClock(held), bus.WithReconnectWait(shortReconnectWait))
+	client, err := bus.ConnectLettingRetries(t, bus.ConnectOwningStream, []string{uri}, bus.WithClock(held), bus.WithPublishAcknowledgementClock(held), bus.WithReconnectWait(shortReconnectWait))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

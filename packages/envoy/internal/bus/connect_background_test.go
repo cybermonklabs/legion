@@ -98,12 +98,13 @@ func TestHookedConnectionEventsCountsTheFirstReconcileOfABackgroundClient(t *tes
 //
 // The publisher's publishes are answered by the server alone: it arms their bound (publishBound,
 // 5 s) on its own clock (WithClock) and, for the stored one, on its acknowledgement clock
-// (WithPublishAcknowledgementClock), both a fake the row never moves (clocktest.Held), so no bound
-// ends a publish however long the server takes, and the row waits for each to return through the
-// shared wait (testwait.Returns), which names a publish that does not. The first connection's bind
-// of the JetStream subscription keeps the request wait of the client's JetStream context (10 s,
-// nats.go's MaxWait), since each of the client's requests must be answered and a shorter wait
-// would end a request the row needs answered.
+// (WithPublishAcknowledgementClock), both a fake the row never moves (clocktest.Held), which holds
+// every client timer except the constructor's retry (it connects through
+// bus.ConnectLettingRetries), so no bound ends a publish however long the server takes, and the
+// row waits for each to return through the shared wait (testwait.Returns), which names a publish
+// that does not. The first connection's bind of the JetStream subscription keeps the request wait
+// of the client's JetStream context (10 s, nats.go's MaxWait), since each of the client's requests
+// must be answered and a shorter wait would end a request the row needs answered.
 func TestSubscriptionsMadeBeforeTheFirstConnectionDeliverAfterIt(t *testing.T) {
 	t.Parallel()
 	srv, uri := testnats.Start(t)
@@ -142,7 +143,7 @@ func TestSubscriptionsMadeBeforeTheFirstConnectionDeliverAfterIt(t *testing.T) {
 	srv.Start(t)
 	waitFor(t, "the client's first connection", client.Connected)
 	held := clocktest.Held()
-	publisher, err := bus.Connect([]string{uri}, bus.WithClock(held), bus.WithPublishAcknowledgementClock(held))
+	publisher, err := bus.ConnectLettingRetries(t, bus.Connect, []string{uri}, bus.WithClock(held), bus.WithPublishAcknowledgementClock(held))
 	if err != nil {
 		t.Fatalf("connect the publisher: %v", err)
 	}
