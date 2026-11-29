@@ -460,14 +460,14 @@ func notSent(err error) bool {
 // of its registrations clears a record the guard reads against that claim. On a 503
 // envoy-client's setRole makes its two attempts, 250 ms apart, and rejects
 // (packages/envoy-client/src/transport.ts), and the Legion claim boot makes the claim again after
-// a growing wait (claimRoleAgainOnBusy, packages/pi-shared/src/legion-claim-core.ts): a 503 says
-// the claim wrote nothing and may be made again, while this refusal names the session that holds
-// the role. setRole reads a 409 carrying error, role and holder as a claim not granted that names
-// its holder, and both harnesses ask again on their own cadence for as long as that holder is
-// their own session (packages/claude-envoy/src/legion-claim.ts,
-// packages/pi-envoy/src/registration-state.ts): the wait a standing claim of another process
-// gets. claude-envoy asks for no longer than ROLE_CLAIM_WAIT_MS, the live window and 10 s, so a
-// refusal that outlasts that still stops its pane.
+// a growing wait (claimRoleAgainOnBusy, packages/pi-shared/src/legion-claim-core.ts): a 503 asks
+// for the claim again, while this refusal names the session that holds the role. setRole reads a
+// 409 carrying error, role and holder as a claim not granted that names its holder, and both
+// harnesses ask again on their own cadence for as long as that holder is their own session
+// (packages/claude-envoy/src/legion-claim.ts, packages/pi-envoy/src/registration-state.ts): the
+// wait a standing claim of another process gets. claude-envoy asks for no longer than
+// ROLE_CLAIM_WAIT_MS, the live window and 10 s, so a refusal that outlasts that still stops its
+// pane.
 func writeGrantGuardRefusal(w http.ResponseWriter, role, holder string, err error) {
 	writeJSON(w, http.StatusConflict, map[string]string{
 		"error":  fmt.Sprintf("%s: %s", grantGuardPrefix, err),
