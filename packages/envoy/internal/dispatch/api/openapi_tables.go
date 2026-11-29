@@ -231,9 +231,8 @@ var rawFieldSchemas = map[rawFieldKeyOf]rawField{
 	// fields the daemon writes today and leaves the object open, so the generated type has them.
 	// The answer always carries the field, which its `required:"true"` says.
 	{reflect.TypeOf(legionIssueState{}), "waiting_on"}: rawField{Fragment: openAPILegionWaitingOn, Nullable: true},
-	// GET /api/v1/asks/open's default_assignee (asks.go): absent on an ?author_session= read and,
-	// at a cut, where the records at the cut do not give the project's default; null where the
-	// ?project= read names no project; and otherwise the login that project defaults to.
+	// GET /api/v1/asks/open's default_assignee: openAsksResponse.DefaultAssignee (asks.go) states
+	// when the answer leaves it out, sends null and sends a login.
 	{reflect.TypeOf(openAsksResponse{}), "default_assignee"}: rawField{Fragment: openAPIProjectDefaultAssignee, Nullable: true},
 	// expectedValues (priorities.go): absent or null is no precondition on the attribute, a string
 	// the value the edit began from, and a list the values the write may go over.

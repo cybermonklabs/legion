@@ -85,6 +85,7 @@ const StepRecordsRollForward = 20261117064152
 //   - 20261126055316_signal_deadlines.up.sql
 //   - 20261126072843_signal_settings.up.sql
 //   - 20261126164240_run_retros.up.sql
+//   - 20261126190955_outbox_kinds_with_the_queue_timeline_read.up.sql
 //   - 20261127193428_claim_left.up.sql
 //
 // internal/textcheck's TestTheWayBackDocNamesEveryHeaderThatCarriesOne holds this list to the

@@ -76,8 +76,6 @@ const ENTRY_ENVIRONMENT = [
   "PATH",
   // The Envoy entry writes it as it loads.
   "DISPATCH_HOST",
-  // The Envoy entry writes it for the session a pane binds.
-  "DISPATCH_SESSION_ID",
 ] as const;
 
 /** The names a row sets or deletes, or the `beforeEach` of `bootEntries` does for it, put back after
@@ -103,6 +101,9 @@ const ROW_ENVIRONMENT = [
   "LEGION_TREE",
   "LEGION_ROLE",
   "LEGION_ISSUE",
+  // The Envoy entry writes it when a row's pane binds its session, not as it loads, so each row's
+  // binding goes back after the row.
+  "DISPATCH_SESSION_ID",
 ] as const;
 
 /** The context the host hands a handler, as much of it as the entries read here. */
