@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"strings"
 	"testing"
 	"time"
@@ -19,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // rebuildUpdateItems is the number of paragraphs each update of oversizedHistory adds; eleven of
@@ -649,13 +647,7 @@ func TestARebuildIsRefusedWhileAnotherProcessHoldsTheRoom(t *testing.T) {
 	// (testwait.GiveUpAt), read at each ask, not production's roomQueryWait: the refusal is what
 	// this test reads, and an answer a loaded machine is slow to carry across Postgres must still
 	// reach it.
-	giveUpAt, bounded := testwait.GiveUpAt(t)
-	taskA.roomQueries.waitEach = func() time.Duration {
-		if bounded {
-			return time.Until(giveUpAt)
-		}
-		return math.MaxInt64
-	}
+	taskA.roomQueries.waitEach = func() time.Duration { return roomQueryTestWait(t) }
 	seedServiceText(t, taskA, artifactID, "before\n")
 	runRoomSync(t, newRoomSync(taskA))
 	runRoomSync(t, newRoomSync(taskB))
