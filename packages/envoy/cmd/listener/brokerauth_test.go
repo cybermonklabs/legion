@@ -508,13 +508,15 @@ func TestAPIAuthAnswers503WhenTheBrokerCannotBeReached(t *testing.T) {
 // TestAPIAuthAnswersTheBrokersRetryAfterWhenItCouldNotCheckAToken: the broker answers an
 // introspection 503 asking for a wait when it could not check the listener's own account token
 // because the key set of that token's issuer could not be read. The listener answers its caller
-// 503 asking for that wait, so the caller does not send again sooner than the broker asked; a 503
-// that names no wait is answered Retry-After: 1, as a broker that answers nothing is. The stub
-// replays the broker's own answer, captured from its server (unreadablekeysettest).
+// 503 asking for that wait, a wait past a minute included, so the caller does not send again
+// sooner than the broker asked; a 503 that names no wait is answered Retry-After: 1, as a broker
+// that answers nothing is. The stub replays the broker's own answer, captured from its server
+// (unreadablekeysettest).
 func TestAPIAuthAnswersTheBrokersRetryAfterWhenItCouldNotCheckAToken(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ name, brokerRetryAfter, retryAfter string }{
 		{"the broker's 503 asking 5 s", "5", "5"},
+		{"the broker's 503 asking 90 s", "90", "90"},
 		{"the broker's 503 naming no wait", "", "1"},
 	} {
 		t.Run(row.name, func(t *testing.T) {

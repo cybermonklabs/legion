@@ -30,12 +30,6 @@ const introspectTimeout = 5 * time.Second
 // so anything larger is not the broker's own and is refused rather than held.
 const maxIntrospectionBytes = 64 << 10
 
-// maxRetryAfter caps the wait a broker's 503 asks for (RetryAfter), as the broker's token client
-// caps it (internal/cipherclient, maxRetryAfter), so no answer's large value, the broker's or a
-// proxy's before it, holds a caller back for longer than a minute. The broker asks for the
-// spacing of its reads of a key set that failed, 5 s by default.
-const maxRetryAfter = time.Minute
-
 // Project scopes an Introspection's Projects is read under: the broker's own wire names, carried
 // here so a reader of a Caller this package decides reads one package (internal/dispatch/api).
 const (
@@ -244,12 +238,13 @@ func (v *Verifier) introspect(ctx context.Context, token string) (Introspection,
 		// token, a 5xx the broker failing: none of them says anything about the token presented,
 		// so none of them refuses it. The broker answers 503 ISSUER_UNAVAILABLE, asking for a wait,
 		// when it could not check Dispatch's own account token because the key set of that
-		// token's issuer could not be read, and the wait goes to whoever mounts this check, which
-		// answers its own caller no sooner.
+		// token's issuer could not be read, and the wait goes, as serverwait.Read reads it, to
+		// whoever mounts this check, which answers its own caller no sooner (RetryAfter says why
+		// the wait is not capped).
 		unreachable := fmt.Errorf("%w: the broker answered %d", ErrBrokerUnreachable, response.StatusCode)
 		if response.StatusCode == http.StatusServiceUnavailable {
 			if wait, _ := serverwait.Read(response.Header, time.Now()); wait > 0 {
-				return Introspection{}, &serverwait.Waited{Err: unreachable, Wait: min(wait, maxRetryAfter)}
+				return Introspection{}, &serverwait.Waited{Err: unreachable, Wait: wait}
 			}
 		}
 		return Introspection{}, unreachable
@@ -282,9 +277,11 @@ func (v *Verifier) introspect(ctx context.Context, token string) (Introspection,
 }
 
 // RetryAfter is the wait err carries anywhere in its chain (serverwait.WaitIn): the Retry-After of
-// the broker's 503 to an introspection (serverwait.Read), read as at most maxRetryAfter. Whoever
+// the broker's 503 to an introspection as serverwait.Read reads it, never capped here. Whoever
 // mounts this check answers its own caller 503 with a Retry-After no shorter (Dispatch's
-// brokerTokenActor, the listener's refuseBrokerToken). ok is false for an error that carries none:
-// every other ErrBrokerUnreachable, a 503 that named no wait or a wait of zero among them, which
-// each keeps answering as it did before the broker named one.
+// brokerTokenActor, the listener's refuseBrokerToken), so it needs the broker's whole wait: a cap
+// here would tell that caller to come back sooner than the broker asked. The caller's own client,
+// a client on its own schedule, reads a wait above 60 s as 60 s. ok is false for an error that
+// carries none: every other ErrBrokerUnreachable, a 503 that named no wait or a wait of zero among
+// them, which each keeps answering as it did before the broker named one.
 func RetryAfter(err error) (time.Duration, bool) { return serverwait.WaitIn(err) }

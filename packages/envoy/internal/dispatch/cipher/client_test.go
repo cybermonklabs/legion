@@ -252,23 +252,34 @@ func TestNonTwoXXResponseWithUnparsableBodyPreservesBodyWithEmptyCode(t *testing
 // TestABrokerAnswerKeepsItsRetryAfter: the broker answers 503 ISSUER_UNAVAILABLE, asking for a
 // wait, when it could not check Dispatch's own account token because the key set of that token's
 // issuer could not be read. The *Error keeps that wait beside the status, the code and the body,
-// for the routes to forward with them. The stand-in replays the broker's own answer, captured
-// from its server (unreadablekeysettest).
+// for the routes to forward with them, a wait past a minute whole, since a route relays it to
+// the page it serves. The stand-in replays the broker's own answer, captured from its server
+// (unreadablekeysettest).
 func TestABrokerAnswerKeepsItsRetryAfter(t *testing.T) {
-	outage := unreadablekeysettest.Read(t).JSONRoute
-	outage.RetryAfter = "5"
-	server, _ := serveCapturingAnswer(t, outage.Write)
-	defer server.Close()
+	for _, row := range []struct {
+		name       string
+		retryAfter string
+		wait       time.Duration
+	}{
+		{"a 503 asking 5 s", "5", 5 * time.Second},
+		{"a 503 asking 90 s", "90", 90 * time.Second},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			outage := unreadablekeysettest.Read(t).JSONRoute.Asking(row.retryAfter)
+			server, _ := serveCapturingAnswer(t, outage.Write)
+			defer server.Close()
 
-	_, err := New(server.URL, tokenFile(t, "account-token")).Pending(context.Background(), "sjawhar")
-	var brokerErr *Error
-	if !errors.As(err, &brokerErr) {
-		t.Fatalf("err = %v (%T), want *Error", err, err)
-	}
-	if brokerErr.Status != http.StatusServiceUnavailable || brokerErr.Code != "ISSUER_UNAVAILABLE" || brokerErr.RetryAfter != 5*time.Second ||
-		string(brokerErr.Body) != string(outage.Body) {
-		t.Fatalf("Error = %d %q RetryAfter %s %s, want 503 ISSUER_UNAVAILABLE RetryAfter 5s and the broker's body %s",
-			brokerErr.Status, brokerErr.Code, brokerErr.RetryAfter, brokerErr.Body, outage.Body)
+			_, err := New(server.URL, tokenFile(t, "account-token")).Pending(context.Background(), "sjawhar")
+			var brokerErr *Error
+			if !errors.As(err, &brokerErr) {
+				t.Fatalf("err = %v (%T), want *Error", err, err)
+			}
+			if brokerErr.Status != http.StatusServiceUnavailable || brokerErr.Code != "ISSUER_UNAVAILABLE" || brokerErr.RetryAfter != row.wait ||
+				string(brokerErr.Body) != string(outage.Body) {
+				t.Fatalf("Error = %d %q RetryAfter %s %s, want 503 ISSUER_UNAVAILABLE RetryAfter %s and the broker's body %s",
+					brokerErr.Status, brokerErr.Code, brokerErr.RetryAfter, brokerErr.Body, row.wait, outage.Body)
+			}
+		})
 	}
 }
 

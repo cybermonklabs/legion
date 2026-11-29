@@ -1159,8 +1159,9 @@ func TestABrokerThatCannotBeReachedIsTheUnreachableOutcome(t *testing.T) {
 // introspection 503 asking for a wait when it could not check Dispatch's own account token
 // because the key set of that token's issuer could not be read. That is the unreachable outcome,
 // never a refusal of the token presented, and it carries the broker's wait (RetryAfter), which
-// whoever mounts the check sends on as its own Retry-After; a 503 naming no wait carries none.
-// The stub replays the broker's own answer, captured from its server (unreadablekeysettest).
+// whoever mounts the check sends on as its own Retry-After, so a wait past a minute is carried
+// whole; a 503 naming no wait carries none. The stub replays the broker's own answer, captured
+// from its server (unreadablekeysettest).
 func TestAnIntrospectionTheBrokerAnswered503CarriesItsRetryAfter(t *testing.T) {
 	outage := unreadablekeysettest.Read(t).JSONRoute
 	for _, row := range []struct {
@@ -1170,6 +1171,7 @@ func TestAnIntrospectionTheBrokerAnswered503CarriesItsRetryAfter(t *testing.T) {
 		carried    bool
 	}{
 		{"a 503 asking 5 s", "5", 5 * time.Second, true},
+		{"a 503 asking 90 s", "90", 90 * time.Second, true},
 		{"a 503 naming no wait", "", 0, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {

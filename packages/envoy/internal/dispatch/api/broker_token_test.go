@@ -900,10 +900,10 @@ func TestBrokerTokenRefusalsEachHaveTheirOwnCode(t *testing.T) {
 // TestABrokerTokenTheBrokerCouldNotCheckIsAnswered503WithItsRetryAfter: the broker answers an
 // introspection 503 asking for a wait when it could not check Dispatch's own account token
 // because the key set of that token's issuer could not be read. Dispatch answers 503
-// BROKER_UNAVAILABLE asking for that wait, so its caller does not send again sooner than the
-// broker asked; a broker that answers nothing names no wait, and the 503 carries no Retry-After,
-// as it did before. The stub replays the broker's own answer, captured from its server
-// (unreadablekeysettest).
+// BROKER_UNAVAILABLE asking for that wait, a wait past a minute included, so its caller does not
+// send again sooner than the broker asked; a broker that answers nothing names no wait, and the
+// 503 carries no Retry-After, as it did before. The stub replays the broker's own answer, captured
+// from its server (unreadablekeysettest).
 func TestABrokerTokenTheBrokerCouldNotCheckIsAnswered503WithItsRetryAfter(t *testing.T) {
 	t.Parallel()
 	const presented = "a-token-the-broker-could-not-check-its-caller-for"
@@ -916,13 +916,14 @@ func TestABrokerTokenTheBrokerCouldNotCheckIsAnswered503WithItsRetryAfter(t *tes
 				response.Code, refusal, response.Header().Get("Retry-After"), retryAfter)
 		}
 	}
-	t.Run("the broker's 503 asking 5 s", func(t *testing.T) {
-		outage := unreadablekeysettest.Read(t).JSONRoute
-		outage.RetryAfter = "5"
-		rig := newBrokerTokenRig(t)
-		rig.broker.Answers(presented, outage.Write)
-		unavailable(t, rig, "5")
-	})
+	for _, asking := range []string{"5", "90"} {
+		t.Run("the broker's 503 asking "+asking+" s", func(t *testing.T) {
+			outage := unreadablekeysettest.Read(t).JSONRoute.Asking(asking)
+			rig := newBrokerTokenRig(t)
+			rig.broker.Answers(presented, outage.Write)
+			unavailable(t, rig, asking)
+		})
+	}
 	t.Run("the broker unreachable", func(t *testing.T) {
 		// The verifier asks a broker at a port the test holds and nothing listens on.
 		refused := "http://" + testport.Refused(t)

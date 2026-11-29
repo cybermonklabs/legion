@@ -21,8 +21,9 @@
 //
 // A reader whose failures are otherwise plain errors carries the wait out in a Waited, which
 // WaitIn reads back from anywhere in an error's chain: the broker-token check's introspection and
-// the edge listener's read of its projects' repositories do, each capping the wait at its own
-// bound before it puts the wait on.
+// the edge listener's read of its projects' repositories do, each putting the wait on as Read
+// reads it, capped at no bound of its own, since whoever reads it back answers a request it serves
+// with a wait no shorter. A schedule of the reader's own, the edge's refresh, keeps its own bound.
 package serverwait
 
 import (
@@ -78,9 +79,9 @@ func bounded(wait time.Duration) time.Duration {
 	return min(max(wait, 0), MaxWait)
 }
 
-// Waited is Err, a failed request whose answer named Wait before the next request (Read), as its
-// reader caps it. Its text is Err's, which the wait adds nothing to, and it unwraps to Err, so it
-// still matches whatever Err matches.
+// Waited is Err, a failed request whose answer named Wait before the next request, as Read reads
+// it. Its text is Err's, which the wait adds nothing to, and it unwraps to Err, so it still
+// matches whatever Err matches.
 type Waited struct {
 	Err  error
 	Wait time.Duration

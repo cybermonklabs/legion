@@ -890,20 +890,30 @@ func TestAnEdgeRepositoriesRefusalCopiesNoBrokerText(t *testing.T) {
 // project's repositories 503 asking for a wait when it could not check the listener's own account
 // token because the key set of that token's issuer could not be read. A registration refused on
 // that read is answered 503 repositories_unknown asking for the same wait, so its session
-// registers again no sooner than the broker asked. The stand-in replays the broker's own answer,
-// captured from its server (unreadablekeysettest), asking for 7 s.
+// registers again no sooner than the broker asked: a wait past a minute too, which the project's
+// refresh reads as a minute (TestAnEdgeRefreshWaitsOutA503sRetryAfter) but a registration is told
+// whole. The stand-in replays the broker's own answer, captured from its server
+// (unreadablekeysettest), asking for the row's wait.
 func TestAnEdgeRegistrationRelaysTheBrokersRetryAfter(t *testing.T) {
 	t.Parallel()
-	rig := newEdgeRig(t)
-	if !rig.edgeOn() {
-		t.Fatal("this row tests an edge listener: ENVOY_EDGE_PROJECTS is set empty")
-	}
-	const sessionID = "ses_edge_retry_after"
-	rig.repositories.replay(keySetOutage(t, "7"))
-	recorder := rig.subscribe(t, rig.personToken(sessionID, "PRIV"), sessionID, "notifications.github.acme.pub.>")
-	requireEdgeRefusal(t, recorder, http.StatusServiceUnavailable, edgeRepositoriesUnknown, "a registration naming acme/pub while the broker answers 503 asking 7 s")
-	if got := recorder.Header().Get("Retry-After"); got != "7" {
-		t.Fatalf("the registration's 503 carries Retry-After %q, want the broker's 7", got)
+	for _, row := range []struct{ name, retryAfter string }{
+		{"7 s", "7"},
+		{"90 s", "90"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newEdgeRig(t)
+			if !rig.edgeOn() {
+				t.Fatal("this row tests an edge listener: ENVOY_EDGE_PROJECTS is set empty")
+			}
+			const sessionID = "ses_edge_retry_after"
+			rig.repositories.replay(keySetOutage(t, row.retryAfter))
+			recorder := rig.subscribe(t, rig.personToken(sessionID, "PRIV"), sessionID, "notifications.github.acme.pub.>")
+			requireEdgeRefusal(t, recorder, http.StatusServiceUnavailable, edgeRepositoriesUnknown, "a registration naming acme/pub while the broker answers 503 asking "+row.retryAfter+" s")
+			if got := recorder.Header().Get("Retry-After"); got != row.retryAfter {
+				t.Fatalf("the registration's 503 carries Retry-After %q, want the broker's %s", got, row.retryAfter)
+			}
+		})
 	}
 }
 
