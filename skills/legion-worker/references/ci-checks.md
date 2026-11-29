@@ -45,8 +45,9 @@ When the run gives no result, the line reads `CI run <name> has no result (<case
 
 - A job the repository runs on a pull request only under a label (on cybermonklabs/legion, the slow suites) does not run without it.
   A job that holds its own steps then has a run concluded `skipped`; a job that calls a workflow, as each such job on cybermonklabs/legion does, has only its own run, under its bare name (`test`), concluded `skipped`, and no job of the called file starts, so the run a check names (`test / test`) is `absent`.
-  The implementer adds that job's own `lane:<output>` label, never `full-ci`, then pushes, because the workflow starts on a push and not on a label.
-  The label stays on while the pull request's body names a need for it and comes off when it names none: a `ci_check` of the issue names such a job, a test that only that suite runs is the change's proof, or the change fixes that suite's failure that took the pull request out of the merge queue; while the label is on, each push runs the job again.
+  The implementer adds that job's own `lane:<output>` label, never `full-ci`, only for a need the pull request's body names, one of the three `CONTRIBUTING.md` allows: a `ci_check` of the issue names such a job, a test that only that suite runs is the change's proof, or the change fixes that suite's failure that took the pull request out of the merge queue.
+  It then pushes, because the workflow starts on a push and not on a label.
+  The label stays on while the body names that need and comes off when it names none; while the label is on, each push runs the job again.
   On cybermonklabs/legion the label acts on the pull request's runs alone: the merge queue runs a slow suite when the queue's own generator selects it against the queue's base, whatever the labels, so a change can merge with no run of a held-back job its paths select and no check names, and ci-ok's `not run at this head:` line names that job on the pull request.
   No job runs on a pull request in part: on cybermonklabs/legion test, pi-legion and envoy-infra-go are held back, while tooling-checks, pi-legion-build and envoy-infra-build, their builds and checks, run on every pull request, each job's check named `<job> / <job>` (`test / test`, `tooling-checks / tooling-checks`); the browser suite's pull-request lane is dispatch-browser-pr, whose checks are named `dispatch-browser-pr / <job>`, and its full lane, dispatch-browser, is held back (`lane:dispatch_browser`).
   On cybermonklabs/legion a check of the edited-migrations, gofmt, OpenAPI or pmdoc steps names `envoy-go-build / envoy-go-build`, which every pull request runs; envoy-go-checks is envoy's script tests, a held-back slow suite, and a check naming it for those steps passes under its label with none of them run.
@@ -58,7 +59,7 @@ When the head's checks have settled and no run of the name answers:
 1. Read the merge state first (`gh pr view <n> --json mergeStateStatus`): a `DIRTY` head gets no `pull_request` run, and the forward merge cures it.
 
 2. A held-back job's check is `absent`, not `skipped`, on a pull request without the job's label when the job calls a workflow, as each held-back job on cybermonklabs/legion does (`test / test`, `dispatch-browser / merge`): the calling job concludes `skipped` under its bare name, and no job of the called file starts.
-   The check's words are right: the implementer adds the label and pushes, and each other role sends the issue back to the implementer for it, as for any check with no pass.
+   The check's words are right: a `ci_check` that names a held-back job is one of the three needs of `CONTRIBUTING.md` (the others are above), so the implementer adds the label, names the need in the pull request's body and pushes, and each other role sends the issue back to the implementer for it, as for any check with no pass.
 
 3. Otherwise the check's words are wrong, as a called workflow's job named without its caller is (`test` for `test / test`).
    Each tester and reviewer step sends it to the architect as a finding with `envoy_publish`; with neither step, the implementer sends it during retro.
