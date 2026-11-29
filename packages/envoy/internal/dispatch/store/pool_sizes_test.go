@@ -22,8 +22,7 @@ func TestPoolSizesHoldEveryPoolConnectionsPerProcessCounts(t *testing.T) {
 // the minimum its own argument names (minimumPoolSizes), the four connections the lease pool needs
 // for three intake take-overs at once among them, and gives the one connection left over to the
 // shared pool, which gives up the most of production's size. The sizes are written out, so a
-// minimum lowered below its argument fails here and not only in the budget row on the smallest
-// server (cmd/dispatch's TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget).
+// minimum lowered below its argument fails here.
 func TestScaledPoolSizesUseTheBudgetAndKeepEveryMinimum(t *testing.T) {
 	production := ConnectionsPerTestProcess
 	for budget := MinBudget(); budget <= production+10; budget++ {

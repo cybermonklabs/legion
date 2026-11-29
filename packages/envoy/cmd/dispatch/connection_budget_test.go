@@ -36,13 +36,14 @@ const budgetTakeOverWithin = 15 * time.Second
 // its pools scaled to the budget the smallest server a suite runs on gives it
 // (testlimits.MinServerConnections plus the server's superuser reserve, where testlimits.PoolBudget
 // gives store.MinBudget, every pool at its smallest), boot, serve load at once, hand both delivery
-// intakes' durables over from a dead holder, and drain the outbox, and none opens more than that
-// budget: read every 100 ms from before the first start until the outbox has drained, no process
-// ever holds more connections to Postgres at once than its budget.
+// intakes' durables over from a dead holder, and drain the outbox, and none is read holding more
+// than that budget: on every read, every 100 ms from before the first start until the outbox has
+// drained, no process holds more connections to Postgres than its budget.
 //
 // Each process reaches Postgres through a relay of its own (connectionRelay), and a process's
-// count is the connections its relay holds open to the server: each from the moment the relay's
-// dial succeeds, before its first byte reaches Postgres, until both of its directions have closed.
+// count is the connections its relay holds open to the server, the harness's own reads through the
+// relay's URL among them: each from the moment the relay's dial succeeds, before its first byte
+// reaches Postgres, until both of its directions have closed.
 // That counts a connection a little longer than its backend lives, which only makes the budget
 // stricter: it never leaves out a connection the process holds. pg_stat_activity cannot say whose
 // a backend is. Its client_port is the port the server sees, which behind a service container
@@ -248,9 +249,10 @@ func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *test
 	}
 }
 
-// connectionRelay forwards one Dispatch process's database connections to the test's Postgres and
-// counts the connections it holds open there (held), so a row whose processes share one database
-// counts each process's connections by the relay they pass through.
+// connectionRelay forwards the database connections dialed through its url to the test's Postgres,
+// one Dispatch process's and the harness's own reads for it, and counts the connections it holds
+// open there (held), so a row whose processes share one database counts each process's
+// connections by the relay they pass through.
 type connectionRelay struct {
 	url  string
 	held atomic.Int64
