@@ -466,3 +466,10 @@ func connecting(conn *nats.Conn) bool {
 		return true
 	}
 }
+
+// GetMsg is the stream message get of one sequence (KeyValue.GetRevisionFromLeader), named as
+// GetLastMsg is.
+func (j namedRequests) GetMsg(stream string, seq uint64, opts ...nats.JSOpt) (*nats.RawStreamMsg, error) {
+	message, err := j.JetStreamContext.GetMsg(stream, seq, opts...)
+	return message, namedWith(j, err, opts)
+}
