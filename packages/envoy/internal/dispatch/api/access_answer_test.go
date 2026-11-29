@@ -16,6 +16,7 @@ import (
 )
 
 func TestAccessAnswerForServiceIdentities(t *testing.T) {
+	t.Parallel()
 	world := newRLSWorld(t)
 	issuer := newServiceTokenIssuer(t)
 	const brokerSubject = "system:serviceaccount:example:broker"

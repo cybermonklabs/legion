@@ -13,6 +13,7 @@ import (
 )
 
 func TestMultiProjectAgentTokens(t *testing.T) {
+	t.Parallel()
 	world := newRLSWorld(t)
 	alice, bob := world.browser(rlsOwner), world.browser(rlsMember)
 	const mine = "/api/v1/me/agent-tokens"
