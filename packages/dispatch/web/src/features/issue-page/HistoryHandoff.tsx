@@ -198,7 +198,6 @@ function HandoffFields({
     if (body !== undefined || failures > 0) loader?.drawn();
   }, [body, failures, loader]);
   const failure = useRef<HTMLSpanElement>(null);
-  const fieldsList = useRef<HTMLDListElement>(null);
   // A focus on a line that goes - the Retry of the failure line once the read the reader's press
   // of it sent lands, or the loading line - goes on to what the reader's press asked for, where no
   // Enter undoes it: the Retry of a failure line drawn in its place, else what stands in the
@@ -216,7 +215,6 @@ function HandoffFields({
   const retry = useRetryHandOff(handOffTo);
   const loadingLeft = useFocusHandOff(handOffTo);
   const fields = useMemo(() => (body === undefined ? undefined : handoffRows(body.body)), [body]);
-  useNamedScrollers(fieldsList, { enabled: fields !== undefined });
   // The failure line stands in the fields' place, and in place of the loading line, while the
   // body is not held and its last read failed.
   if (body === undefined && failures > 0) {
@@ -276,7 +274,6 @@ function HandoffFields({
     <dl
       className={`mt-1 flex min-w-0 flex-col gap-2 text-xs outline-none ${pageInkText}`}
       id={id}
-      ref={fieldsList}
       tabIndex={-1}
       {...authorText}
     >
@@ -332,13 +329,31 @@ function HandoffFields({
  *  drawn by `HandoffData` in the box that bounds an entry's open height (`handoffBox`), and an
  *  empty one as None, which needs no box. */
 const TopLevelData = memo(function TopLevelData({ value }: { value: object }): ReactNode {
-  if (Object.keys(value).length === 0) return <NoValue />;
+  const box = useRef<HTMLDivElement>(null);
+  const empty = Object.keys(value).length === 0;
+  // Once its data runs past its 16 rem the box scrolls, and every engine makes a box that scrolls
+  // and holds no control a Tab stop of its own: it is named for what it holds while it does.
+  useNamedScrollers(box, { enabled: !empty, name: CONTROL_LABELS.handoff_data, selfOnly: true });
+  if (empty) return <NoValue />;
   return (
-    <div className={handoffBox}>
+    <div className={handoffBox} ref={box}>
       <HandoffData level={1} value={value} />
     </div>
   );
 });
+
+/** A list or an object past `HANDOFF_DATA_LEVELS`, as its JSON text (`jsonText`) in a box of its
+ *  own (`handoffJsonBox`), named for what it holds while its text runs past the box, as
+ *  `TopLevelData`'s box is. */
+function HandoffJson({ value }: { value: object }): ReactNode {
+  const box = useRef<HTMLPreElement>(null);
+  useNamedScrollers(box, { name: CONTROL_LABELS.handoff_data_text, selfOnly: true });
+  return (
+    <pre className={handoffJsonBox} ref={box}>
+      {jsonText(value)}
+    </pre>
+  );
+}
 
 /** A value that holds nothing, read as every row of Details reads a property with no value. */
 export function NoValue(): ReactNode {
@@ -364,7 +379,7 @@ function HandoffData({ level, value }: { level: number; value: unknown }): React
     return <NoValue />;
   }
   if (value !== null && typeof value === "object" && level > HANDOFF_DATA_LEVELS) {
-    return <pre className={handoffJsonBox}>{jsonText(value)}</pre>;
+    return <HandoffJson value={value} />;
   }
   if (Array.isArray(value)) {
     return (

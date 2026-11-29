@@ -125,7 +125,7 @@ import { IPHONE_13 } from "./issue-page-p";
 import { TYPEFACE, typefaceAddress, typefaceStatuses } from "./issue-page-typeface";
 import { verificationCheck } from "./issue-page-v";
 import { settledScrollTop } from "./mermaid-helpers";
-import { expectNoUnnamedScrollStop, walkTabStops } from "./scroll-box-stops";
+import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
 import { settledValue } from "./settled";
 import { expect, test } from "./test";
 import { type ApiRequests, expectLoadSettled, watchApiRequests } from "./traffic";
@@ -2711,11 +2711,7 @@ test("the Outline sheet list makes no unnamed Tab stop @firefox", async ({ brows
       list.locator('[data-contents-entry][tabindex="0"]'),
       "the Outline sheet's list holds no entry that takes the focus"
     ).toHaveCount(1);
-    await expect
-      .poll(() => list.evaluate((element) => element.scrollHeight > element.clientHeight), {
-        message: "the Outline sheet's list box does not overflow at 568 by 320",
-      })
-      .toBe(true);
+    await expectRunsPast(list, "the Outline sheet's list box at 568 by 320", { axis: "y" });
 
     const stops = await walkTabStops(page, { bound: 300 });
     expectNoUnnamedScrollStop({ "Outline sheet at 568 by 320": stops });

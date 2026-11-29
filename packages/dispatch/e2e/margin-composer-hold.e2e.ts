@@ -8,7 +8,7 @@ import {
   selectEditorText,
   setSheet,
 } from "./editor";
-import { expectNoUnnamedScrollStop, walkTabStops } from "./scroll-box-stops";
+import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
 import {
   answeredPost,
   holdPosts,
@@ -438,11 +438,7 @@ test("the phone margin Thread dialog box makes no unnamed Tab stop @firefox", as
       box.getByRole("button").first(),
       "the margin Thread dialog box holds no control"
     ).toBeVisible();
-    await expect
-      .poll(() => box.evaluate((element) => element.scrollHeight > element.clientHeight), {
-        message: "the margin Thread dialog box does not overflow at 390 px",
-      })
-      .toBe(true);
+    await expectRunsPast(box, "the margin Thread dialog box at 390 px", { axis: "y" });
 
     const stops = await walkTabStops(page, { bound: 300 });
     expectNoUnnamedScrollStop({ "phone margin Thread dialog at 390": stops });

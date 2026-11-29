@@ -1157,6 +1157,11 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
    *  them again (the old conversation's handoff card, R19). */
   show_fields: "Show fields",
   hide_fields: "Hide fields",
+  /** What a handoff's opened fields call the box a list or an object of the session's data is
+   *  drawn in, and the box of its JSON text past the levels drawn as lists, while each runs past
+   *  its 16 rem and scrolls, a Tab stop of its own (`HistoryHandoff.tsx`). */
+  handoff_data: "Handoff data",
+  handoff_data_text: "Handoff data as JSON",
   /** What the claim says of the moment another agent may take an unresponsive holder's issue,
    *  which is its last heartbeat plus the grace the server refuses a take until (R11, row
    *  four). The moment itself follows this word, drawn as a date and a time and never as an

@@ -18,7 +18,7 @@ import {
 import { replyRowId, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
 import { drawnIds } from "./inbox-view";
 import { keyboardFollowsFocus, PHONE_KEYBOARD } from "./phone-keyboard";
-import { expectNoUnnamedScrollStop, walkTabStops } from "./scroll-box-stops";
+import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
 import { type BrowserContext, expect, type Locator, type Page, type TestInfo, test } from "./test";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
@@ -631,11 +631,7 @@ test("the phone Inbox More menu taller than its box makes no unnamed Tab stop @f
       controls.getByRole("link", { exact: true, name: "Open page" }),
       "More's panel does not hold the question's controls"
     ).toHaveCount(1);
-    await expect
-      .poll(() => menu.evaluate((element) => element.scrollHeight > element.clientHeight), {
-        message: "More's panel does not overflow at 320 by 180",
-      })
-      .toBe(true);
+    await expectRunsPast(menu, "More's panel at 320 by 180", { axis: "y" });
 
     const stops = await walkTabStops(page, { bound: 300 });
     expectNoUnnamedScrollStop({ "phone Inbox More at 320 by 180": stops });

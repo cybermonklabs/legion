@@ -13,7 +13,7 @@ import { Plugin, PluginKey } from "@milkdown/kit/prose/state";
 import type { EditorView, NodeView, ViewMutationRecord } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
 import { type MermaidDrawer, type MermaidDrawing, showMermaidSvg } from "./mermaid-svg";
-import { overflows, type ScrollerLabels } from "./scroller-names";
+import { overflows, resizeObserverOf, type ScrollerLabels } from "./scroller-names";
 
 /** How long after the last edit of a mermaid block's source the view asks for a new drawing. */
 export const EDIT_REDRAW_DELAY_MS = 300;
@@ -54,6 +54,7 @@ class MermaidCodeBlockView implements NodeView {
   private redrawTimer: number | undefined;
   private readonly sizes: ResizeObserver | undefined;
   private observedSvg: Element | null = null;
+  private destroyed = false;
 
   constructor(
     node: ProseMirrorNode,
@@ -97,11 +98,7 @@ class MermaidCodeBlockView implements NodeView {
       (this.scrollerLabels?.diagram !== undefined && this.scrollerLabels.diagram !== "") ||
       (this.scrollerLabels?.code !== undefined && this.scrollerLabels.code !== "")
     ) {
-      const win = document.defaultView as
-        | (Window & { ResizeObserver?: typeof ResizeObserver })
-        | null;
-      const ResizeObs =
-        win?.ResizeObserver ?? (typeof ResizeObserver === "undefined" ? undefined : ResizeObserver);
+      const ResizeObs = resizeObserverOf(view);
       if (ResizeObs !== undefined) {
         this.sizes = new ResizeObs(() => this.syncScrollerNames());
         this.sizes.observe(this.dom);
@@ -146,7 +143,13 @@ class MermaidCodeBlockView implements NodeView {
         this.requestDrawing();
       }, EDIT_REDRAW_DELAY_MS);
     }
-    this.syncScrollerNames();
+    // ProseMirror writes the node's new content into `contentDOM` after this call (its view runs
+    // a node view's `update` before `updateInner`), so the names are measured once it has: on the
+    // text a paste, an undo or a collaborator's edit wrote. No observer reports a longer line,
+    // since the `pre` keeps its box and the `code` inside it is inline.
+    queueMicrotask(() => {
+      if (!this.destroyed) this.syncScrollerNames();
+    });
     return true;
   }
 
@@ -162,6 +165,7 @@ class MermaidCodeBlockView implements NodeView {
   /** Cancels the redraw timer and the request, so no answer reaches a removed view and no source
    *  stays queued in the host for it. */
   destroy(): void {
+    this.destroyed = true;
     this.stopDrawing();
     this.sizes?.disconnect();
     this.observedSvg = null;
@@ -179,6 +183,7 @@ class MermaidCodeBlockView implements NodeView {
   private showPlainLayout(): void {
     this.stopDrawing();
     this.dom.classList.remove("proof-mermaid-block");
+    this.unobserveSvg();
     this.clearPreview();
     this.dom.replaceChildren(this.pre);
   }
@@ -186,12 +191,10 @@ class MermaidCodeBlockView implements NodeView {
   /** Empties the preview and the status line and hides both: what a block that has nothing to
    *  show above its source looks like, whether it left mermaid or no renderer could draw it. */
   private clearPreview(): void {
-    this.unobserveSvg();
     this.preview.shadowRoot?.replaceChildren();
     this.preview.hidden = true;
     this.status.hidden = true;
     this.status.textContent = "";
-    this.syncScrollerNames();
   }
 
   /** Cancels the earlier request and asks for the current source; the drawer may answer inside
@@ -217,8 +220,8 @@ class MermaidCodeBlockView implements NodeView {
   /** Fills the preview's shadow root with a drawing, or clears it and shows a refusal's text, or
    *  clears both when no renderer can draw the source, leaving the source shown. */
   private show(drawing: MermaidDrawing): void {
+    this.unobserveSvg();
     if ("svg" in drawing) {
-      this.unobserveSvg();
       showMermaidSvg(this.preview, drawing.svg, EDITOR_SHEET);
       this.preview.hidden = false;
       this.status.hidden = true;
@@ -228,17 +231,16 @@ class MermaidCodeBlockView implements NodeView {
         this.sizes.observe(svg);
         this.observedSvg = svg;
       }
-      this.syncScrollerNames();
     } else if ("error" in drawing) {
-      this.unobserveSvg();
       this.preview.shadowRoot?.replaceChildren();
       this.preview.hidden = true;
       this.status.textContent = drawing.error;
       this.status.hidden = false;
-      this.syncScrollerNames();
     } else {
       this.clearPreview();
     }
+    // The observer's first callback after it observes a drawing's svg measures the block.
+    if (this.observedSvg === null) this.syncScrollerNames();
   }
 
   private unobserveSvg(): void {

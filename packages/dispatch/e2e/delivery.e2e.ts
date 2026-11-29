@@ -1,3 +1,4 @@
+import { CONTROL } from "../web/src/components/control-names";
 import { mintAgentToken } from "./api";
 import {
   FIXTURE_WINDOW as MEASURES_WINDOW,
@@ -7,9 +8,9 @@ import {
   TIMELINE_FIXTURE_QUERY,
 } from "./delivery-seed";
 import { seedFakeGithub } from "./fake-github-helpers";
-import { listTrigger, openFilterPanel, pickFromList } from "./filters";
+import { control, listTrigger, openFilterPanel, pickFromList } from "./filters";
 import { sql } from "./psql";
-import { expectNoUnnamedScrollStop, walkTabStops } from "./scroll-box-stops";
+import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
 import { expect, type Page, test } from "./test";
 import { pressFinger } from "./touch";
 import { asUser } from "./users";
@@ -702,11 +703,7 @@ test("the Delivery page at 1280 px makes no unnamed Tab stop @firefox", async ({
       section.getByRole("button").first(),
       "the Delivery page section holds no control"
     ).toBeVisible();
-    await expect
-      .poll(() => section.evaluate((element) => element.scrollHeight > element.clientHeight), {
-        message: "the Delivery page section does not overflow at 1280x720",
-      })
-      .toBe(true);
+    await expectRunsPast(section, "the Delivery page section at 1280 by 720", { axis: "y" });
 
     const stops = await walkTabStops(page, { bound: 300 });
     expectNoUnnamedScrollStop({ "Delivery page at 1280": stops });
@@ -740,24 +737,14 @@ test("the PR list box makes no unnamed Tab stop @firefox", async ({ browser }) =
     await page.setViewportSize({ height: 720, width: 1280 });
     await page.goto("/delivery?mode=list");
     await expect(page.getByLabel("KPI targets")).toBeVisible();
-    const box = page.locator('[data-control="data-table"][data-testid="delivery-pr-list"]');
+    const box = control(page, CONTROL.dataTable).and(page.getByTestId("delivery-pr-list"));
     await expect(box, "the PR list box is not drawn").toBeVisible();
     await expect(box.locator("tbody tr[data-pr-row]").first()).toBeVisible();
     await expect(
       box.locator("thead button").first(),
       "the PR list box holds no header control"
     ).toBeVisible();
-    await expect
-      .poll(
-        () =>
-          box.evaluate(
-            (element) =>
-              element.scrollHeight > element.clientHeight ||
-              element.scrollWidth > element.clientWidth
-          ),
-        { message: "the PR list box does not overflow" }
-      )
-      .toBe(true);
+    await expectRunsPast(box, "the PR list box", { axis: "either" });
 
     const stops = await walkTabStops(page, { bound: 400 });
     expectNoUnnamedScrollStop({ "Delivery PR list at 1280": stops });

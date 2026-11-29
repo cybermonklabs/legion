@@ -2,41 +2,40 @@ import { type RefObject, useLayoutEffect } from "react";
 
 import { SCROLLER_LABELS } from "./scroller-labels";
 
-export { SCROLLER_LABELS };
-
 /** The class `mermaid-diagrams.ts`'s `drawBlock` gives a drawn diagram's preview, which scrolls
  *  sideways when the diagram is wider than the words (`styles.css`). */
-export const DIAGRAM_PREVIEW = "dispatch-mermaid-preview";
+const DIAGRAM_PREVIEW = "dispatch-mermaid-preview";
 
 /** Every element in drawn words that can scroll its own content: the ones `styles.css` gives an
  *  `overflow-x: auto` - a code block's `pre` and a table (in a node's words, a document's reading,
  *  an ask block's footer), and a drawn diagram's preview (`DIAGRAM_PREVIEW`) - and one whose own
  *  `style` sets its overflow. A row's words hold hundreds of elements, and a style read for each
  *  of them cost seconds of a large issue's load, so a pass reads the style only of these. */
-export const SCROLLABLE = `pre, table, .${DIAGRAM_PREVIEW}, [style*="overflow"]`;
+const SCROLLABLE = `pre, table, .${DIAGRAM_PREVIEW}, [style*="overflow"]`;
 
 /** The mark a scroller carries while `useOutOfTabOrder` keeps its tab stop, so that a tree's keys
- *  can tell a kept scroller from the row's other controls. Its reader is part I's tree keys,
- *  which leave a key pressed on a kept scroller, or inside one, to the browser (decision 322). */
+ *  can tell a kept scroller from the row's other controls. Its readers are the tree's keys
+ *  (`useTreeKeymap.ts`) and the Decisions view's foot rows (`DecisionsFilterBody.tsx`), which
+ *  leave a key pressed on a kept scroller, or inside one, to the browser (decision 322). */
 export const KEPT_SCROLLER = "data-kept-scroller";
 
 /** Whether `element`'s overflow lets it scroll its own content, on either axis. Firefox makes
  *  such an element a Tab stop of its own once its content runs past its box (and Chromium/WebKit
  *  do so while no control inside it is in the tab order). */
-export function scrolls(element: Element): boolean {
+function scrolls(element: Element): boolean {
   const { overflowX, overflowY } = getComputedStyle(element);
   return [overflowX, overflowY].some((overflow) => overflow === "auto" || overflow === "scroll");
 }
 
 /** Whether `element`'s content runs past its box on either axis, so it has somewhere to scroll. */
-export function overflows(element: Element): boolean {
+function overflows(element: Element): boolean {
   return element.scrollWidth > element.clientWidth || element.scrollHeight > element.clientHeight;
 }
 
 /** The name a scroller carries while its content runs past its box, by what it scrolls: a code
  *  block; a table, itself or the one its wrapper holds; a drawn diagram; and anything else by the
  *  word for content. */
-export function scrollerName(scroller: HTMLElement): string {
+function scrollerName(scroller: HTMLElement): string {
   if (scroller.localName === "pre") return SCROLLER_LABELS.code;
   if (scroller.localName === "table" || scroller.querySelector(":scope > table") !== null) {
     return SCROLLER_LABELS.table;
@@ -45,17 +44,22 @@ export function scrollerName(scroller: HTMLElement): string {
   return SCROLLER_LABELS.content;
 }
 
-export interface ObserveScrollersOptions {
-  /**
-   * - `"name-only"`: names each owned overflowing scroller (`aria-label`, plus `role="region"`
-   *   unless it is a `<table>`), writing neither `tabindex` nor `data-kept-scroller`.
-   * - `"out-of-tab-order"`: takes every owned scroller out of the tab order (`tabIndex = -1`),
-   *   except when `keepScrollers` holds and the scroller overflows, in which case it keeps
-   *   `tabIndex = 0`, `data-kept-scroller=""`, `aria-label` and (for non-`table`) `role="region"`.
-   */
-  readonly mode: "name-only" | "out-of-tab-order";
+/**
+ * - `"name-only"`: names each owned overflowing scroller (`aria-label`, plus `role="region"`
+ *   unless it is a `<table>`), writing neither `tabindex` nor `data-kept-scroller`.
+ * - `"out-of-tab-order"`: takes every owned scroller out of the tab order (`tabIndex = -1`),
+ *   except when `keepScrollers` holds and the scroller overflows, in which case it keeps
+ *   `tabIndex = 0`, `data-kept-scroller=""`, `aria-label` and (for non-`table`) `role="region"`.
+ */
+type ScrollerMode = "name-only" | "out-of-tab-order";
+
+interface ObserveScrollersOptions {
+  readonly mode: ScrollerMode;
   /** Applies only to `"out-of-tab-order"`: keeps overflowing scrollers in the tab order. */
   readonly keepScrollers?: boolean;
+  /** For a `selfOnly` box, the name it carries while it overflows, in place of the one
+   *  `scrollerName` gives by what it scrolls. */
+  readonly name?: string;
   /** When true, watches `element` itself as the single scroller (such as `TableShell`'s scroll
    *  box) rather than querying `SCROLLABLE` descendants. */
   readonly selfOnly?: boolean;
@@ -66,7 +70,7 @@ export interface ObserveScrollersOptions {
 
 interface RegisteredWatcher {
   readonly keepScrollers: boolean;
-  readonly mode: "name-only" | "out-of-tab-order";
+  readonly mode: ScrollerMode;
   readonly root: HTMLElement;
   readonly selfOnly: boolean;
   readonly sync: () => void;
@@ -75,8 +79,9 @@ interface RegisteredWatcher {
 /** Active watchers indexed by their root element, so ownership resolves in O(DOM depth). */
 const watchersByRoot = new WeakMap<HTMLElement, RegisteredWatcher[]>();
 
-/** Active watchers whose subtree currently holds at least one scroller, so mount/unmount of an
- *  overlapping watcher only notifies watchers that actually have a scroller to yield or reclaim. */
+/** Active watchers whose subtree held at least one element that may scroll (`SCROLLABLE`, or the
+ *  box itself for `selfOnly`) at their last pass, so mount/unmount of an overlapping watcher only
+ *  notifies watchers that may have a scroller to yield or reclaim. */
 const activeWithScrollers = new Set<RegisteredWatcher>();
 
 /**
@@ -147,7 +152,7 @@ function notifyOverlapping(watcher: RegisteredWatcher): void {
  */
 export function observeScrollers(
   element: HTMLElement,
-  { keepScrollers = false, mode, onControls, selfOnly = false }: ObserveScrollersOptions
+  { keepScrollers = false, mode, name, onControls, selfOnly = false }: ObserveScrollersOptions
 ): () => void {
   const manageTabOrder = mode === "out-of-tab-order";
   const namesOverflowing = !manageTabOrder || keepScrollers;
@@ -170,8 +175,8 @@ export function observeScrollers(
     }
   };
 
-  // Lazily created only while this watcher owns at least one scroller, so plain text bodies with
-  // no scrollers allocate no `ResizeObserver`.
+  // Created the first time this watcher owns a scroller, and kept until cleanup, so plain text
+  // bodies with no scrollers allocate no `ResizeObserver`.
   const sized = new Set<Element>();
   let sizes: ResizeObserver | undefined;
   const ensureSizes = (): ResizeObserver | undefined => {
@@ -183,21 +188,20 @@ export function observeScrollers(
   const sync = (): void => {
     if (disposed) return;
 
-    // Read every candidate, computed style and overflow before writing any attribute, so reads
-    // cost at most one style pass and one layout.
-    const candidates = selfOnly
-      ? scrolls(element)
-        ? [element]
-        : []
-      : [...element.querySelectorAll<HTMLElement>(SCROLLABLE)].filter(scrolls);
+    // Read every candidate's owner, then the computed style of each this watcher owns, then its
+    // overflow, before writing any attribute: reads cost at most one style pass and one layout,
+    // and read no style of a scroller another watcher owns.
+    const found = selfOnly ? [element] : [...element.querySelectorAll<HTMLElement>(SCROLLABLE)];
 
-    if (candidates.length > 0) activeWithScrollers.add(watcher);
+    if (found.length > 0) activeWithScrollers.add(watcher);
     else activeWithScrollers.delete(watcher);
 
-    const owned = candidates.filter((scroller) => ownerOf(scroller) === watcher);
+    const owned = found.filter((scroller) => ownerOf(scroller) === watcher && scrolls(scroller));
     const kept = new Map<HTMLElement, string>(
       namesOverflowing
-        ? owned.filter(overflows).map((scroller) => [scroller, scrollerName(scroller)] as const)
+        ? owned
+            .filter(overflows)
+            .map((scroller) => [scroller, name ?? scrollerName(scroller)] as const)
         : []
     );
 
@@ -210,12 +214,9 @@ export function observeScrollers(
     }
 
     for (const scroller of owned) {
-      const name = kept.get(scroller);
-      if (name === undefined) {
-        if (manageTabOrder) {
-          if (scroller.getAttribute("tabindex") !== "-1") scroller.tabIndex = -1;
-          scroller.removeAttribute(KEPT_SCROLLER);
-        }
+      const label = kept.get(scroller);
+      if (label === undefined) {
+        if (manageTabOrder && scroller.getAttribute("tabindex") !== "-1") scroller.tabIndex = -1;
         giveBack(scroller);
         continue;
       }
@@ -229,7 +230,7 @@ export function observeScrollers(
         if (scroller.getAttribute("tabindex") !== "0") scroller.tabIndex = 0;
         if (!scroller.hasAttribute(KEPT_SCROLLER)) scroller.setAttribute(KEPT_SCROLLER, "");
       }
-      if (scroller.getAttribute("aria-label") !== name) scroller.setAttribute("aria-label", name);
+      if (scroller.getAttribute("aria-label") !== label) scroller.setAttribute("aria-label", label);
       if (scroller.localName !== "table" && scroller.getAttribute("role") !== "region") {
         scroller.setAttribute("role", "region");
       }
@@ -262,17 +263,35 @@ export function observeScrollers(
     }
   };
 
+  // A `"name-only"` watcher runs its first pass, and each pass an overlapping watcher's mount or
+  // unmount asks of it (`watcher.sync`), in one microtask, as the editor's `scrollerNamesPlugin`
+  // does: a body then reads no style and no layout inside the commit that paints it, and reads
+  // its scrollers' owners once every watcher of that commit has registered. An
+  // `"out-of-tab-order"` pass stays synchronous, so `onControls` takes a row's controls out of the
+  // tab order in the layout pass that draws them.
+  let scheduled = false;
+  const pass = manageTabOrder
+    ? sync
+    : (): void => {
+        if (scheduled) return;
+        scheduled = true;
+        queueMicrotask(() => {
+          scheduled = false;
+          sync();
+        });
+      };
+
   const watcher: RegisteredWatcher = {
     keepScrollers,
     mode,
     root: element,
     selfOnly,
-    sync,
+    sync: pass,
   };
 
   registerWatcher(watcher);
   notifyOverlapping(watcher);
-  sync();
+  pass();
 
   const watching = new MutationObserver(sync);
   watching.observe(element, { childList: true, subtree: true });
@@ -292,19 +311,21 @@ const EMPTY_KEPT: ReadonlySet<HTMLElement> = new Set();
 
 /**
  * Names every overflowing scroll box inside `box` (or `box` itself with `selfOnly`) by the shared
- * `scrollerName` rule, without writing any `tabindex` or `data-kept-scroller`. Yields to an
- * enclosing `useOutOfTabOrder` when one manages the same subtree.
+ * `scrollerName` rule, or a `selfOnly` box by `name` where one is given, without writing any
+ * `tabindex` or `data-kept-scroller`. Yields to an enclosing `useOutOfTabOrder` when one manages
+ * the same subtree.
  */
 export function useNamedScrollers(
   box: RefObject<HTMLElement | null>,
   {
     enabled = true,
+    name,
     selfOnly = false,
-  }: { readonly enabled?: boolean; readonly selfOnly?: boolean } = {}
+  }: { readonly enabled?: boolean; readonly name?: string; readonly selfOnly?: boolean } = {}
 ): void {
   useLayoutEffect(() => {
     const element = box.current;
     if (!enabled || element === null) return;
-    return observeScrollers(element, { mode: "name-only", selfOnly });
-  }, [box, enabled, selfOnly]);
+    return observeScrollers(element, { mode: "name-only", name, selfOnly });
+  }, [box, enabled, name, selfOnly]);
 }

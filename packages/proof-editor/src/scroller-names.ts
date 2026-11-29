@@ -72,7 +72,9 @@ function tableDecorations(
   return DecorationSet.create(doc, decorations);
 }
 
-function resizeObserverOf(view: EditorView): typeof ResizeObserver | undefined {
+/** The `ResizeObserver` of the window `view` is drawn in, else the global one, else undefined
+ *  where neither exists. */
+export function resizeObserverOf(view: EditorView): typeof ResizeObserver | undefined {
   const win = view.dom.ownerDocument.defaultView as
     | (Window & { ResizeObserver?: typeof ResizeObserver })
     | null;

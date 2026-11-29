@@ -31,7 +31,7 @@ import {
 } from "./keyed-writes";
 import { httpsTarget, plainHttpSkipReason } from "./plain-http-origin";
 import { sql } from "./psql";
-import { expectNoUnnamedScrollStop, walkTabStops } from "./scroll-box-stops";
+import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
 import { expect, type Page, test } from "./test";
 import { asPlainHttpUser, asUser } from "./users";
 
@@ -1314,11 +1314,7 @@ test("the pending changes list makes no unnamed Tab stop @firefox", async ({ bro
       listBox.getByRole("button", { exact: true, name: "Discard" }).first(),
       "the pending changes list holds no Discard control"
     ).toBeVisible();
-    await expect
-      .poll(() => listBox.evaluate((element) => element.scrollHeight > element.clientHeight), {
-        message: "the pending changes list does not overflow its max height",
-      })
-      .toBe(true);
+    await expectRunsPast(listBox, "the pending changes list", { axis: "y" });
 
     const stops = await walkTabStops(page, { bound: 300 });
     expectNoUnnamedScrollStop({ "pending changes list at 1280": stops });

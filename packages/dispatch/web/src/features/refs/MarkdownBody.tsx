@@ -257,6 +257,11 @@ interface MarkdownBodyProps {
    *  block of a longer text passes that block's text here, or the fallback writes the whole
    *  field once for every block of it. */
   markdown: string;
+  /** Whether the body names its own overflowing code blocks, tables and Mermaid previews
+   *  (`useNamedScrollers`), as it does by default. False where the box around it already watches
+   *  the same scrollers, as a row's words do (`RowText.tsx`'s `useOutOfTabOrder`): a second
+   *  watcher there would only churn. */
+  namesScrollers?: boolean;
   onRendered?: () => void;
   /** The text whose references this body links, where that is not the text it draws: the whole
    *  field a caller is drawing one block of. The references belong to the field - a link's
@@ -349,6 +354,7 @@ export function MarkdownBody(props: MarkdownBodyProps): ReactNode {
  *  host links them, and the cards under a body that is nothing but references. */
 function PaintedBody({
   markdown,
+  namesScrollers = true,
   onRendered,
   referenceText = markdown,
   softBreaks = "space",
@@ -377,7 +383,7 @@ function PaintedBody({
   );
   // Name every overflowing code block, table and Mermaid preview drawn in a block body, without
   // writing any tabindex; yields to an enclosing `useOutOfTabOrder` where one manages the subtree.
-  useNamedScrollers(blockRoot, { enabled: !inline });
+  useNamedScrollers(blockRoot, { enabled: namesScrollers && !inline });
   // Each reference drawn in the body reads its role by the issue the record is on, and by no
   // issue for a text that is no record's (`RecordIssue`).
   const links = <RecordIssue.Provider value={source?.issue}>{portals}</RecordIssue.Provider>;

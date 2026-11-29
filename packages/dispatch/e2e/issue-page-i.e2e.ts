@@ -128,7 +128,7 @@ import {
 } from "./issue-page-i";
 import { composerField } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
-import { expectNoUnnamedScrollStop, walkTabStops } from "./scroll-box-stops";
+import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
 import { expect, test } from "./test";
 import { expectLoadSettled, watchApiRequests } from "./traffic";
 import { assertPageFits } from "./unclipped";
@@ -5092,11 +5092,7 @@ test("a tall staged document box makes no unnamed Tab stop @firefox", async ({ b
       box.locator('[contenteditable="true"]'),
       "the staged document editor box holds no editable region"
     ).toBeVisible();
-    await expect
-      .poll(() => box.evaluate((element) => element.scrollHeight > element.clientHeight), {
-        message: "the staged document editor box does not overflow",
-      })
-      .toBe(true);
+    await expectRunsPast(box, "the staged document editor box", { axis: "y" });
 
     // One reader key satisfies `useNodeEditing`'s post-open watch (`abortOnReaderAct`) so the
     // walk's start (`blur` + `removeAllRanges`) does not put focus back into the editable; moving

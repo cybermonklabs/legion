@@ -1362,6 +1362,32 @@ function BroadcastComposer({
   // name in place of their words.
   const noticeNamesAgent =
     noticeTakesAside || sendState.notice?.some((part) => typeof part !== "string") === true;
+  const noticeClass = `${composerLineLayout} ${noticeWarns ? dangerText : textMutedOnSurface}`;
+  const notice =
+    sendState.notice === null ? (
+      asideOnly.length > 0 ? (
+        // The Aside line names each agent it is about, a link each: no stop of its own (above).
+        <p className={`${composerLineLayout} ${textMutedOnSurface}`} tabIndex={-1}>
+          <AgentParts parts={asideLine} />
+        </p>
+      ) : null
+    ) : noticeNamesAgent ? (
+      <p className={noticeClass} id={noticeId} tabIndex={-1}>
+        <AgentParts parts={sendState.notice} />
+        {noticeTakesAside ? (
+          <>
+            {" "}
+            <AgentParts parts={asideLine} />
+          </>
+        ) : null}
+      </p>
+    ) : (
+      <section aria-label="Notice for this send" className={noticeClass}>
+        <p id={noticeId}>
+          <AgentParts parts={sendState.notice} />
+        </p>
+      </section>
+    );
   const chipOnOneLine = compact && !chosenOpen;
   // On a narrow or short screen the heading shares its line and ends in an ellipsis, so its
   // whole words are its title too.
@@ -1465,37 +1491,7 @@ function BroadcastComposer({
         rows={3}
         writing={dispatchWritingBox("broadcast", "broadcast")}
       />
-      {sendState.notice !== null ? (
-        noticeNamesAgent ? (
-          <p
-            className={`${composerLineLayout} ${noticeWarns ? dangerText : textMutedOnSurface}`}
-            id={noticeId}
-            tabIndex={-1}
-          >
-            <AgentParts parts={sendState.notice} />
-            {noticeTakesAside ? (
-              <>
-                {" "}
-                <AgentParts parts={asideLine} />
-              </>
-            ) : null}
-          </p>
-        ) : (
-          <section
-            aria-label="Notice for this send"
-            className={`${composerLineLayout} ${noticeWarns ? dangerText : textMutedOnSurface}`}
-          >
-            <p id={noticeId}>
-              <AgentParts parts={sendState.notice} />
-            </p>
-          </section>
-        )
-      ) : asideOnly.length > 0 ? (
-        // The Aside line names each agent it is about, a link each: no stop of its own (above).
-        <p className={`${composerLineLayout} ${textMutedOnSurface}`} tabIndex={-1}>
-          <AgentParts parts={asideLine} />
-        </p>
-      ) : null}
+      {notice}
       <RefusableButton
         className="mt-2 narrow-or-short:order-2 narrow-or-short:col-start-3 narrow-or-short:mt-0 narrow-or-short:justify-self-end short:col-start-4"
         describedBy={sendState.notice === null || sendState.refusalOnNotice ? undefined : noticeId}

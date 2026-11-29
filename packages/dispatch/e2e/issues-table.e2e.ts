@@ -1,4 +1,5 @@
 import type { Issue } from "../web/src/api/types";
+import { CONTROL } from "../web/src/components/control-names";
 import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import {
   type FakeSession,
@@ -21,6 +22,7 @@ import {
 } from "./api";
 import {
   chooseDisplay,
+  control,
   controlRow,
   displayChoice,
   filterPicker,
@@ -62,7 +64,7 @@ import {
   watchCell,
   watchShown,
 } from "./pick-writes";
-import { expectNoUnnamedScrollStop, walkTabStops } from "./scroll-box-stops";
+import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
 import { navigateInApp } from "./sends";
 import { type Browser, expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -2481,7 +2483,7 @@ test("the issues table box makes no unnamed Tab stop @firefox", async ({ browser
   try {
     await page.setViewportSize({ height: 720, width: 1280 });
     await page.goto("/projects/CORE/issues");
-    const box = page.locator('[data-control="data-table"][data-testid="issues-table-scroll"]');
+    const box = control(page, CONTROL.dataTable).and(page.getByTestId("issues-table-scroll"));
     await expect(box, "the issues table box is not drawn").toBeVisible();
     await expect(box.locator("tbody tr[data-issue-row]").first()).toBeVisible();
     await expect(
@@ -2492,17 +2494,7 @@ test("the issues table box makes no unnamed Tab stop @firefox", async ({ browser
       box.getByRole("checkbox").first(),
       "the issues table box holds no row checkbox"
     ).toBeVisible();
-    await expect
-      .poll(
-        () =>
-          box.evaluate(
-            (element) =>
-              element.scrollHeight > element.clientHeight ||
-              element.scrollWidth > element.clientWidth
-          ),
-        { message: "the issues table box does not overflow" }
-      )
-      .toBe(true);
+    await expectRunsPast(box, "the issues table box", { axis: "either" });
 
     const stops = await walkTabStops(page, { bound: 500 });
     expectNoUnnamedScrollStop({ "project issues table at 1280": stops });

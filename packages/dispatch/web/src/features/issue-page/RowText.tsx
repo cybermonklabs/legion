@@ -456,9 +456,12 @@ function DrawnText({
       {reads}
       <TextAskCard.Provider value={undefined}>
         {/* The body's own link pass is held to the references of `referenceText`: none, so it
-            reads no target, and the row's pass links what the words cite (`linkRowReferences`). */}
+            reads no target, and the row's pass links what the words cite (`linkRowReferences`).
+            The row's `useOutOfTabOrder` names or keeps the body's scrollers, so the body names
+            none of its own. */}
         <MarkdownBody
           markdown={markdown}
+          namesScrollers={false}
           onRendered={link}
           referenceText=""
           source={source}

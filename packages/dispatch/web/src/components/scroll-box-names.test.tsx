@@ -6,13 +6,13 @@ import { MemoryRouter } from "react-router-dom";
 
 import { displayTree } from "../__tests__/display-trees";
 import { installResizeObserver } from "../__tests__/scroll-box";
-import { CONTROL_LABELS } from "../features/issue-page/page-words";
 import { RowText, useOutOfTabOrder } from "../features/issue-page/RowText";
 import { overflowing, wordsScrollSheet } from "../features/issue-page/words-scroll-fixtures";
 import { MarkdownBody } from "../features/refs/MarkdownBody";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import { ReferenceNamesProvider } from "../features/refs/reference-names";
-import { SCROLLER_LABELS, useNamedScrollers } from "./scroll-box-names";
+import { useNamedScrollers } from "./scroll-box-names";
+import { SCROLLER_LABELS } from "./scroller-labels";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -68,12 +68,14 @@ function NamedBox({ enabled = true }: { readonly enabled?: boolean }): ReactNode
   );
 }
 
-test("useNamedScrollers names overflowing scrollers without writing tabindex or data-kept-scroller, and restores on fit or resize", () => {
+test("useNamedScrollers names overflowing scrollers without writing tabindex or data-kept-scroller, and restores on fit or resize", async () => {
   const sizes = installResizeObserver();
   let restore = overflowing("[data-code], [data-table], [data-diagram], [data-other]");
   try {
     const view = render(<NamedBox />);
     try {
+      // A body's scrollers are named in the microtask after the commit that draws it.
+      await act(async () => {});
       expect(readScroller(view.container.querySelector("[data-code]"))).toEqual({
         kept: false,
         label: SCROLLER_LABELS.code,
@@ -124,7 +126,33 @@ test("useNamedScrollers names overflowing scrollers without writing tabindex or 
   }
 });
 
-test("useOutOfTabOrder with out=false names overflowing scrollers without moving any control's tabIndex", () => {
+test("useNamedScrollers gives a selfOnly box the name it is handed, in place of the shared rule's", async () => {
+  const restore = overflowing("[data-box]");
+  function SelfBox(): ReactNode {
+    const box = useRef<HTMLPreElement>(null);
+    useNamedScrollers(box, { name: "Session data", selfOnly: true });
+    return (
+      <pre data-box="" ref={box} style={{ overflowY: "auto" }}>
+        data taller than its box
+      </pre>
+    );
+  }
+  const view = render(<SelfBox />);
+  try {
+    await act(async () => {});
+    expect(readScroller(view.container.querySelector("[data-box]"))).toEqual({
+      kept: false,
+      label: "Session data",
+      role: "region",
+      tabIndex: null,
+    });
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
+test("useOutOfTabOrder with out=false names overflowing scrollers without moving any control's tabIndex", async () => {
   const restore = overflowing("[data-code], [data-table]");
   function OpenBox(): ReactNode {
     const box = useRef<HTMLDivElement>(null);
@@ -149,16 +177,17 @@ test("useOutOfTabOrder with out=false names overflowing scrollers without moving
   }
   const view = render(<OpenBox />);
   try {
+    await act(async () => {});
     expect(view.container.querySelector("[data-link]")?.hasAttribute("tabindex")).toBe(false);
     expect(readScroller(view.container.querySelector("[data-code]"))).toEqual({
       kept: false,
-      label: CONTROL_LABELS.scrolls_code,
+      label: SCROLLER_LABELS.code,
       role: "region",
       tabIndex: null,
     });
     expect(readScroller(view.container.querySelector("[data-table]"))).toEqual({
       kept: false,
-      label: CONTROL_LABELS.scrolls_table,
+      label: SCROLLER_LABELS.table,
       role: null,
       tabIndex: null,
     });
@@ -272,9 +301,9 @@ test("an outer watcher never touches ProseMirror DOM, while a MarkdownBody in an
     });
     // The MarkdownBody portaled into the ask footer names its own overflowing code block.
     const footerPre = view.container.querySelector("[data-dispatch-ask-footer] pre");
-    act(() => {
-      // Ensure any pending microtask mutations settle.
-    });
+    // The body's scrollers are named in the microtask after the commit or the mutation that
+    // draws them.
+    await act(async () => {});
     expect(readScroller(footerPre)).toEqual({
       kept: false,
       label: SCROLLER_LABELS.code,

@@ -9,23 +9,36 @@
  *  and a phone width, rather than by a list of sites. The second walks the Tab order over the wide
  *  blocks `styles.css` and the editor let scroll - a table holding a link, a code block and a
  *  Mermaid preview - in a document and in a node's words on the new issue page's outline, and over
- *  a code block in an ask block's footer. Both carry `@firefox`, and run in `chromium` too, which
- *  makes a stop only of a box that holds no focusable control and whose content runs past it: the
- *  sweep reads styles, which no engine changes, and a walk there meets a subset of the stops
- *  Firefox makes. `e2e/scroll-box-stops.ts` holds the readers. */
-import { answerAsk, createIssue, createProject } from "./api";
+ *  a code block in an ask block's footer. The third walks it over a handoff's data in the issue's
+ *  history, whose boxes hold words alone and scroll once the data runs past their 16 rem. Each
+ *  carries `@firefox`, and runs in `chromium` too, which makes a stop only of a box that holds no
+ *  focusable control and whose content runs past it: the sweep reads styles, which no engine
+ *  changes, and a walk there meets a subset of the stops Firefox makes. `e2e/scroll-box-stops.ts`
+ *  holds the readers. */
+import { answerAsk, createHandoff, createIssue, createProject, getIssue } from "./api";
 import { documentEditor, indexedBlockAsk, openSpec } from "./editor";
 import { expectTimeout } from "./expect-timeout";
-import { expectIssuePageDrawn, expectOpeningLanded, unfoldEveryBranch } from "./issue-page-g";
+import {
+  blockNode,
+  expectIssuePageDrawn,
+  expectOpeningLanded,
+  focusRow,
+  unfoldEveryBranch,
+  wideNoteTable,
+} from "./issue-page-g";
+import { historyPanel } from "./issue-page-m";
+import { withIssuePage } from "./issue-page-option";
 import { listedRequests, scannedRoutes, waitForRouteSettled } from "./review-routes";
 import { seedReviewRoutes } from "./review-seed";
 import {
+  expectBoxIsNamedStop,
   expectNoUnnamedScrollStop,
+  expectRunsPast,
   sweepScrollBoxes,
   type TabStop,
   walkTabStops,
 } from "./scroll-box-stops";
-import { expect, type Locator, type Page, test } from "./test";
+import { expect, type Page, test } from "./test";
 import { withAlice } from "./users";
 
 /** The widths the sweep reads each page at: the review's desktop, and a phone, below the 768 px
@@ -81,10 +94,6 @@ test("on each page, every box that scrolls, found by computed style, has a name 
   });
 });
 
-/** The table's columns: at 1280 px, each headed by one word no line breaks, far wider than a
- *  document's column or a node's words, as `seedWideNote` in `e2e/issue-page-g.ts` writes it. */
-const COLUMNS = 16;
-
 /** The link the table's first cell holds. */
 const LINK = "https://example.com/one";
 
@@ -104,22 +113,17 @@ function flags(name: string): string {
 }
 
 /**
- * A spec of three notes, each holding one wide block - a table of `COLUMNS` columns whose first
- * cell is a link, a code block of one long line, and a Mermaid chain of fourteen steps from left
- * to right - and a decision of two options. A note is a `callout` block, which the outline draws
- * as a row and a statement cannot be, since a `requirement` holds paragraphs alone; a row draws
- * its words whole under six lines (ruling 1), so each wide block stands in a note of its own. A
- * summary callout stands first, since the outline takes the spec's first callout for the issue's
- * summary and draws no row of it (`seedWideNote` in `e2e/issue-page-g.ts`).
+ * A spec of three notes, each holding one wide block - a table of `WIDE_NOTE_COLUMNS` columns
+ * whose first cell is a link (`wideNoteTable` in `e2e/issue-page-g.ts`; at 1280 px, each column
+ * headed by one word no line breaks, far wider than a document's column or a node's words), a
+ * code block of one long line, and a Mermaid chain of fourteen steps from left to right - and a
+ * decision of two options. A note is a `callout` block, which the outline draws as a row and a
+ * statement cannot be, since a `requirement` holds paragraphs alone; a row draws its words whole
+ * under six lines (ruling 1), so each wide block stands in a note of its own. A summary callout
+ * stands first, since the outline takes the spec's first callout for the issue's summary and
+ * draws no row of it (`seedWideNote` in `e2e/issue-page-g.ts`).
  */
 function wideSpec(): string {
-  const line = (cells: readonly string[]) => `| ${cells.join(" | ")} |`;
-  const columns = Array.from({ length: COLUMNS }, (_unused, at) => at + 1);
-  const table = [
-    line(columns.map((column) => `column${column}`)),
-    line(columns.map(() => "---")),
-    line(columns.map((column) => (column === 1 ? `[a link](${LINK})` : `value${column}`))),
-  ].join("\n");
   const steps = Array.from(
     { length: 13 },
     (_unused, at) => `  step${at + 1}[Step ${at + 1}] --> step${at + 2}[Step ${at + 2}]`
@@ -127,29 +131,11 @@ function wideSpec(): string {
   const note = (id: string, body: string) => `:::callout{#${id} kind="note"}\n${body}\n:::`;
   return `${[
     note("summary", "What the issue is about, in a sentence."),
-    note("n-table", `${TABLE_WORDS}\n\n${table}`),
+    note("n-table", `${TABLE_WORDS}\n\n${wideNoteTable(`[a link](${LINK})`)}`),
     note("n-code", `${CODE_WORDS}\n\n\`\`\`text\n${NOTE_COMMAND}\n\`\`\``),
     note("n-diagram", `${DIAGRAM_WORDS}\n\n\`\`\`mermaid\ngraph LR\n${steps.join("\n")}\n\`\`\``),
     ':::ask{#decision urgency="med" multiple="false"}\nWhich one?\n\n- A\n- B\n:::',
   ].join("\n\n")}\n`;
-}
-
-/** Fails unless `box` is drawn, and its content runs past it (`runsPast`) or does not, read until
- *  it holds: a table or a diagram lays itself out after the page has drawn it. A box that scrolls
- *  and holds no control takes the focus only while its content runs past it, so one that cannot
- *  run past is a box no reader lands on. */
-async function expectRunsPast(box: Locator, runsPast: boolean, what: string): Promise<void> {
-  await expect(box, `${what} is not drawn`).toBeVisible();
-  await expect
-    .poll(
-      () =>
-        box.evaluate(
-          (element) =>
-            element.scrollWidth > element.clientWidth || element.scrollHeight > element.clientHeight
-        ),
-      { message: `${what}: its content ${runsPast ? "does not run" : "runs"} past its box` }
-    )
-    .toBe(runsPast);
 }
 
 /** How many presses a walk of one of these pages takes at most: past the stops any of them draws
@@ -172,7 +158,7 @@ async function walk(page: Page, where: string): Promise<readonly TabStop[]> {
 
 // @firefox: the engine makes a box that scrolls a Tab stop of its own, holding controls or not.
 // SLOW(>=2s): an issue seeded with a decision answered, two page loads each waited on until its
-// wide blocks have laid out, and a Tab walk of each.
+// wide blocks have laid out, and a Tab walk of the document and of two rows of the outline.
 test("a wide table holding a link, a wide code block and a wide Mermaid preview, in a document and in a node's words, and a wide code block in an ask footer, make no unnamed Tab stop @firefox", async ({
   browser,
 }) => {
@@ -199,25 +185,23 @@ test("a wide table holding a link, a wide code block and a wide Mermaid preview,
     const editor = documentEditor(page);
     await expectRunsPast(
       editor.locator("table").filter({ has: page.locator(`a[href="${LINK}"]`) }),
-      true,
-      "the spec's table holding the link"
+      "the spec's table holding the link",
+      { axis: "either" }
     );
     await expectRunsPast(
       editor.locator("pre").filter({ hasText: NOTE_COMMAND.slice(0, 40) }),
-      false,
-      "the spec's code block"
+      "the spec's code block",
+      { axis: "either", runsPast: false }
     );
-    await expectRunsPast(
-      editor.locator(".proof-mermaid-preview"),
-      true,
-      "the spec's Mermaid preview"
-    );
+    await expectRunsPast(editor.locator(".proof-mermaid-preview"), "the spec's Mermaid preview", {
+      axis: "either",
+    });
     await expectRunsPast(
       editor
         .locator("[data-dispatch-ask-footer] .dispatch-markdown pre")
         .filter({ hasText: ANSWER_COMMAND.slice(0, 40) }),
-      false,
-      "the code block of the answer note in the decision's footer"
+      "the code block of the answer note in the decision's footer",
+      { axis: "either", runsPast: false }
     );
     walks["the spec at 1280"] = await walk(page, "the spec at 1280");
 
@@ -229,6 +213,7 @@ test("a wide table holding a link, a wide code block and a wide Mermaid preview,
     await expectOpeningLanded(page);
     const words = page.locator("[data-node-words]");
     const wordsTable = words.locator("table").filter({ has: page.locator(`a[href="${LINK}"]`) });
+    const wordsCode = words.locator("pre").filter({ hasText: NOTE_COMMAND.slice(0, 40) });
     // The outline folds to the frontier, and a note that arrives late may arrive folded.
     await expect
       .poll(
@@ -239,21 +224,89 @@ test("a wide table holding a link, a wide code block and a wide Mermaid preview,
         { message: "the outline never drew the table in a note's words" }
       )
       .toBe(1);
-    await expectRunsPast(wordsTable, true, "the table holding the link in a note's words");
-    await expectRunsPast(
-      words.locator("pre").filter({ hasText: NOTE_COMMAND.slice(0, 40) }),
-      true,
-      "the code block in a note's words"
-    );
+    await expectRunsPast(wordsTable, "the table holding the link in a note's words", {
+      axis: "either",
+    });
+    await expectRunsPast(wordsCode, "the code block in a note's words", { axis: "either" });
     // A diagram drawn in words is no wider than they are (`PREVIEW_STYLE` in
     // `web/src/features/refs/mermaid-diagrams.ts`), so its preview cannot run past its box.
     await expectRunsPast(
       words.locator(".dispatch-mermaid-preview"),
-      false,
-      "the Mermaid preview in a note's words"
+      "the Mermaid preview in a note's words",
+      { axis: "either", runsPast: false }
     );
-    walks["the outline at 1280"] = await walk(page, "the outline at 1280");
+    // A row keeps its wide blocks in the tab order only while it holds the focus (decision 317),
+    // and the rest of the outline is one Tab stop, so each wide block is walked from its own
+    // row: the table's, then the code block's. Each is a stop of that walk, named for what it
+    // scrolls. The diagram's note keeps none: its preview cannot run past its words (above).
+    const spec = ((await getIssue(issue.key)).artifacts ?? []).find((artifact) => artifact.primary);
+    expect(spec, `${issue.key} carries no spec`).toBeDefined();
+    for (const [note, box, what] of [
+      ["n-table", wordsTable, "the table holding the link in a note's words"],
+      ["n-code", wordsCode, "the code block in a note's words"],
+    ] as const) {
+      await focusRow(page, blockNode(spec?.slug ?? "", note));
+      const where = `the outline at 1280 from the row of ${what}`;
+      const stops = await walk(page, where);
+      walks[where] = stops;
+      await expectBoxIsNamedStop(stops, box, what);
+    }
 
     expectNoUnnamedScrollStop(walks);
+  });
+});
+
+/** A list of paths a handoff's field holds: forty lines, taller than the 16 rem of the box a list
+ *  at the top of a handoff's body is drawn in (`handoffBox` in
+ *  `web/src/features/issue-page/HistoryHandoff.tsx`). */
+const HANDOFF_FILES = Array.from(
+  { length: 40 },
+  (_unused, at) => `web/src/features/scroll-box-${at + 1}.ts`
+);
+
+/** A field's value nested past the eight levels a handoff draws as lists and keys
+ *  (`HANDOFF_DATA_LEVELS` in `web/src/features/issue-page/HistoryHandoff.tsx`): eight objects of
+ *  one key each around a list of 120 steps, which the ninth level draws as its JSON text in a box
+ *  of its own (`handoffJsonBox`), wrapping into far more lines than that box's 16 rem. */
+function deepTrace(): object {
+  let value: object = Array.from({ length: 120 }, (_unused, at) => `step ${at + 1} of the trace`);
+  for (let level = 8; level >= 1; level -= 1) value = { [`level${level}`]: value };
+  return value;
+}
+
+// @firefox: the engine makes a box that scrolls a Tab stop of its own, holding controls or not.
+// SLOW(>=2s): an issue and its handoff written, the issue's history loaded at the handoff, and a
+// Tab walk of the page.
+test("a handoff whose data runs past its box makes no unnamed Tab stop @firefox", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "A handoff taller than its box" });
+  const handoff = await createHandoff(issue.key, "implement", {
+    schemaVersion: 1,
+    phase: "implement",
+    issue: issue.key,
+    summary: "Every box of the data scrolls",
+    files: HANDOFF_FILES,
+    trace: deepTrace(),
+  });
+  await withAlice(browser, async (page) => {
+    await withIssuePage(page.context(), "alice");
+    await page.setViewportSize({ height: 800, width: 1280 });
+    // A handoff's address opens Details at the issue's history with that handoff's fields open.
+    await page.goto(`/issues/${issue.key}/handoffs/${handoff.id}`);
+    // The box each list or object at the top of the body is drawn in, its field's `dd`'s one
+    // child, and the box of the trace's JSON text inside the trace's.
+    const files = historyPanel(page).locator('[data-handoff-field="files"] > dd > div');
+    const trace = historyPanel(page).locator('[data-handoff-field="trace"] > dd > div');
+    await expectRunsPast(files, "the box of the handoff's list of files", { axis: "y" });
+    await expectRunsPast(trace, "the box of the handoff's nested trace", { axis: "y" });
+    await expectRunsPast(trace.locator("pre"), "the JSON text of the trace past its 8 levels", {
+      axis: "y",
+    });
+
+    expectNoUnnamedScrollStop({
+      "the handoff in the history at 1280": await walk(page, "the handoff in the history at 1280"),
+    });
   });
 });

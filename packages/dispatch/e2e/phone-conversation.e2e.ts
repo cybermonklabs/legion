@@ -13,7 +13,7 @@ import {
   resolveComment,
 } from "./api";
 import { expectUncovered } from "./layout";
-import { expectNoUnnamedScrollStop, walkTabStops } from "./scroll-box-stops";
+import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
 import { answeredPost, holdPosts, refusePosts, WRITE_REFUSED, WRITE_REFUSED_TEXT } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -1571,11 +1571,7 @@ test("the phone Conversation Thread list makes no unnamed Tab stop @firefox", as
       list.getByRole("button").first(),
       "the phone Thread list holds no control"
     ).toBeVisible();
-    await expect
-      .poll(() => list.evaluate((element) => element.scrollHeight > element.clientHeight), {
-        message: "the phone Thread list does not overflow at 390 px",
-      })
-      .toBe(true);
+    await expectRunsPast(list, "the phone Thread list at 390 px", { axis: "y" });
 
     const stops = await walkTabStops(page, { bound: 300 });
     expectNoUnnamedScrollStop({ "phone Conversation Thread at 390": stops });
@@ -1615,18 +1611,11 @@ test("a phone reply composer taller than its frame makes no unnamed Tab stop @fi
     // The frame `MentionComposer` draws around its form: the form's parent, read by its place,
     // since it carries no mark, and asserted to be the box that scrolls.
     const frame = form.locator("xpath=..");
-    await expect(frame, "the phone reply composer's frame is not drawn").toBeVisible();
-    await expect
-      .poll(
-        () =>
-          frame.evaluate(
-            (element) =>
-              getComputedStyle(element).overflowY === "auto" &&
-              element.scrollHeight > element.clientHeight
-          ),
-        { message: "the phone reply composer's frame does not scroll it at 568 by 320" }
-      )
-      .toBe(true);
+    await expectRunsPast(frame, "the phone reply composer's frame at 568 by 320", { axis: "y" });
+    await expect(frame, "the phone reply composer's frame does not scroll its content").toHaveCSS(
+      "overflow-y",
+      "auto"
+    );
 
     const stops = await walkTabStops(page, { bound: 300 });
     expectNoUnnamedScrollStop({ "phone reply composer at 568 by 320": stops });

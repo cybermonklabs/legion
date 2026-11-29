@@ -1371,6 +1371,19 @@ export async function seedLongRows(): Promise<LongRowsSeed> {
  *  that no line breaks, far more than the width of a row's words. */
 export const WIDE_NOTE_COLUMNS = 16;
 
+/** A markdown table of `WIDE_NOTE_COLUMNS` columns, as a note of `seedWideNote` holds it: a line
+ *  of heads, `column1` on, and a line of values, `value1` on, its first cell `first` where one is
+ *  given (`scroll-box-names.e2e.ts` puts a link there). */
+export function wideNoteTable(first = "value1"): string {
+  const line = (cells: readonly string[]) => `| ${cells.join(" | ")} |`;
+  const columns = Array.from({ length: WIDE_NOTE_COLUMNS }, (_unused, at) => at + 1);
+  return [
+    line(columns.map((column) => `column${column}`)),
+    line(columns.map(() => "---")),
+    line(columns.map((column) => (column === 1 ? first : `value${column}`))),
+  ].join("\n");
+}
+
 /** What `seedWideNote` wrote: the issue, and its note's node id. */
 export interface WideNoteSeed {
   readonly key: string;
@@ -1397,16 +1410,9 @@ export async function seedWideNote(): Promise<WideNoteSeed> {
     project: PROJECT,
     title: "A note holds a table wider than a phone",
   });
-  const line = (cells: readonly string[]) => `| ${cells.join(" | ")} |`;
-  const columns = Array.from({ length: WIDE_NOTE_COLUMNS }, (_unused, at) => at + 1);
-  const table = [
-    line(columns.map((column) => `column${column}`)),
-    line(columns.map(() => "---")),
-    line(columns.map((column) => `value${column}`)),
-  ].join("\n");
   const summary =
     ':::callout{#summary kind="note"}\nWhat the issue is about, in a sentence.\n:::\n';
-  const note = `:::callout{#n-wide kind="note"}\n${table}\n:::\n`;
+  const note = `:::callout{#n-wide kind="note"}\n${wideNoteTable()}\n:::\n`;
   await editArtifact(issue.primary_artifact_id, {
     ops: [{ after: "end", markdown: `${summary}\n${note}`, op: "insert" }],
   });

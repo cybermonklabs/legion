@@ -1,5 +1,5 @@
 import { afterEach, expect, mock, test } from "bun:test";
-import type { EditorView } from "@milkdown/kit/prose/view";
+import { undoDepth } from "@milkdown/kit/prose/history";
 import { prosemirrorToYXmlFragment } from "y-prosemirror";
 import * as Y from "yjs";
 import { createProofEditor } from "../src/lib";
@@ -110,21 +110,25 @@ test("an overflowing table gets aria-label via Decoration.node without changing 
     });
     const { view } = handle;
     try {
+      const depthBefore = undoDepth(view.state);
       await flushMicrotasks();
       const table = view.dom.querySelector("table");
       if (table === null) throw new Error("editor drew no table");
       expect(table.getAttribute("aria-label")).toBe(LABELS.table);
       expect(table.getAttribute("role")).toBeNull();
       expect(table.getAttribute("tabindex")).toBeNull();
+      expect(undoDepth(view.state), "the name took an undo step").toBe(depthBefore);
       const beforeText = view.state.doc.textContent;
 
       // Once the table fits again, a document update drops the decoration cleanly.
       restoreOverflow();
       restoreOverflow = setOverflowing(null);
       view.dispatch(view.state.tr.insertText("x", 4));
+      const depthAfterEdit = undoDepth(view.state);
       await flushMicrotasks();
       expect(view.state.doc.textContent).not.toBe(beforeText);
       expect(table.getAttribute("aria-label")).toBeNull();
+      expect(undoDepth(view.state), "dropping the name took an undo step").toBe(depthAfterEdit);
     } finally {
       await handle.destroy();
       restoreOverflow();
@@ -197,51 +201,73 @@ test("an overflowing Mermaid preview takes role region and diagram label while v
     answer = draw;
     return () => {};
   };
+  const { parseMarkdown } = await createHeadlessProof();
+  const ydoc = new Y.Doc();
+  prosemirrorToYXmlFragment(parseMarkdown(MERMAID_MD), ydoc.getXmlFragment("prosemirror"));
+  await withDomWindow(async (win) => {
+    // A drawing's preview is measured by the observer's first callback after it observes the
+    // drawing's svg, which a browser makes and this window's own observer never does.
+    const resize = installWindowResizeObserver();
+    let restoreOverflow = setOverflowing(".proof-mermaid-preview");
+    const root = win.document.body.appendChild(win.document.createElement("div"));
+    const handle = await createProofEditor(root as unknown as HTMLElement, {
+      drawMermaid,
+      heatMapMode: "hidden",
+      onMarkClick: () => {},
+      onMarkHover: () => {},
+      scrollerLabels: LABELS,
+      user: { color: "#0369a1", name: "alice" },
+      ydoc,
+    });
+    const { view } = handle;
+    /** The drawing's svg, as the observer's first callback after it observes it reports it. */
+    const drawn = (preview: HTMLElement): void => {
+      const svg = preview.shadowRoot?.querySelector("svg");
+      if (svg == null) throw new Error("the preview drew no svg");
+      resize.resize(svg);
+    };
+    try {
+      const preview = view.dom.querySelector<HTMLElement>(".proof-mermaid-preview");
+      if (preview === null) throw new Error("mermaid preview missing");
+      // Hidden before drawing arrives: no role or label.
+      expect(preview.hidden).toBe(true);
+      expect(preview.getAttribute("aria-label")).toBeNull();
+      expect(preview.getAttribute("role")).toBeNull();
 
-  await withMarksEditor(
-    MERMAID_MD,
-    ({ view }: { readonly view: EditorView }) => {
-      let restoreOverflow = setOverflowing(".proof-mermaid-preview");
-      try {
-        const preview = view.dom.querySelector<HTMLElement>(".proof-mermaid-preview");
-        if (preview === null) throw new Error("mermaid preview missing");
-        // Hidden before drawing arrives: no role or label.
-        expect(preview.hidden).toBe(true);
-        expect(preview.getAttribute("aria-label")).toBeNull();
-        expect(preview.getAttribute("role")).toBeNull();
+      // Drawing arrives while overflowing: gets region + diagram label, no tabindex.
+      answer?.(diagram(view.dom.ownerDocument));
+      expect(preview.hidden).toBe(false);
+      drawn(preview);
+      expect(preview.getAttribute("aria-label")).toBe(LABELS.diagram);
+      expect(preview.getAttribute("role")).toBe("region");
+      expect(preview.getAttribute("tabindex")).toBeNull();
 
-        // Drawing arrives while overflowing: gets region + diagram label, no tabindex.
-        answer?.(diagram(view.dom.ownerDocument));
-        expect(preview.hidden).toBe(false);
-        expect(preview.getAttribute("aria-label")).toBe(LABELS.diagram);
-        expect(preview.getAttribute("role")).toBe("region");
-        expect(preview.getAttribute("tabindex")).toBeNull();
+      // Refusal hides preview: clears label and role.
+      answer?.({ error: "syntax error" });
+      expect(preview.hidden).toBe(true);
+      expect(preview.getAttribute("aria-label")).toBeNull();
+      expect(preview.getAttribute("role")).toBeNull();
 
-        // Refusal hides preview: clears label and role.
-        answer?.({ error: "syntax error" });
-        expect(preview.hidden).toBe(true);
-        expect(preview.getAttribute("aria-label")).toBeNull();
-        expect(preview.getAttribute("role")).toBeNull();
-
-        // Drawing arrives while fitting: stays unnamed.
-        restoreOverflow();
-        restoreOverflow = setOverflowing(null);
-        answer?.(diagram(view.dom.ownerDocument));
-        expect(preview.hidden).toBe(false);
-        expect(preview.getAttribute("aria-label")).toBeNull();
-        expect(preview.getAttribute("role")).toBeNull();
-      } finally {
-        restoreOverflow();
-      }
-    },
-    { drawMermaid, scrollerLabels: LABELS }
-  );
+      // Drawing arrives while fitting: stays unnamed.
+      restoreOverflow();
+      restoreOverflow = setOverflowing(null);
+      answer?.(diagram(view.dom.ownerDocument));
+      expect(preview.hidden).toBe(false);
+      drawn(preview);
+      expect(preview.getAttribute("aria-label")).toBeNull();
+      expect(preview.getAttribute("role")).toBeNull();
+    } finally {
+      await handle.destroy();
+      restoreOverflow();
+      resize.restore();
+    }
+  });
 });
 
 test("an editor code block pre stays unnamed while fitting and takes region + code label if it overflows", async () => {
   await withMarksEditor(
     CODE_MD,
-    ({ view }) => {
+    async ({ view }) => {
       const pre = view.dom.querySelector<HTMLElement>("pre.proof-code-block-pre");
       if (pre === null) throw new Error("code block pre missing");
       expect(pre.getAttribute("aria-label")).toBeNull();
@@ -250,6 +276,8 @@ test("an editor code block pre stays unnamed while fitting and takes region + co
       const restoreOverflow = setOverflowing("pre.proof-code-block-pre");
       try {
         view.dispatch(view.state.tr.insertText(" more", view.state.doc.content.size - 1));
+        // The view measures the block once ProseMirror has written the longer line into it.
+        await flushMicrotasks();
         expect(pre.getAttribute("aria-label")).toBe(LABELS.code);
         expect(pre.getAttribute("role")).toBe("region");
         expect(pre.getAttribute("tabindex")).toBeNull();

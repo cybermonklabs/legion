@@ -21,7 +21,7 @@ import {
 } from "./api";
 import { listTrigger, pickFromList } from "./filters";
 import { distinctKeys } from "./keyed-writes";
-import { expectNoUnnamedScrollStop, walkTabStops } from "./scroll-box-stops";
+import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
 import { navigateInApp } from "./sends";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
@@ -678,11 +678,7 @@ test("the Broadcast notice on a short screen makes no unnamed Tab stop @firefox"
       notice.getByRole("link", { name: "Reviewer" }),
       "the Excluded line does not name the Reviewer as a link"
     ).toHaveCount(1);
-    await expect
-      .poll(() => notice.evaluate((element) => element.scrollHeight > element.clientHeight), {
-        message: "the Excluded line does not overflow its slot at 844 by 390",
-      })
-      .toBe(true);
+    await expectRunsPast(notice, "the Excluded line's slot at 844 by 390", { axis: "y" });
 
     const stops = await walkTabStops(page, { bound: 300 });
     expectNoUnnamedScrollStop({ "Broadcast composer at 844 by 390": stops });

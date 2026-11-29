@@ -94,9 +94,9 @@ Biome's formatter, linter and `assist` are off over the copies, in the first ove
 
 31. Annotations, casts and assertions that make a file type-check, each of which erases before runtime.
 
-31. `src/lib.ts` uses the commonmark preset's `linkSchema` right before `commonmark`, and `src/lib-headless.ts` puts `...linkSchema` first in its schema plugins and runs each plugin once, at its first place (`new Set(plugins)`), each importing `linkSchema` from `@milkdown/preset-commonmark` and with a comment saying why, so `link` is the schemas' first mark and a link whose words hold a mark is drawn as one anchor that holds them.
+32. `src/lib.ts` uses the commonmark preset's `linkSchema` right before `commonmark`, and `src/lib-headless.ts` puts `...linkSchema` first in its schema plugins and runs each plugin once, at its first place (`new Set(plugins)`), each importing `linkSchema` from `@milkdown/preset-commonmark` and with a comment saying why, so `link` is the schemas' first mark and a link whose words hold a mark is drawn as one anchor that holds them.
 
-32. `src/lib-headless.ts`'s markdown writer (`serializeProcessor`) installs `remarkWithoutEmptyTexts` from `./without-empty-texts` after `remarkStringify`, with a comment saying why, so the headless engine writes a link that opens a marked run back as the same words.
+33. `src/lib-headless.ts`'s markdown writer (`serializeProcessor`) installs `remarkWithoutEmptyTexts` from `./without-empty-texts` after `remarkStringify`, with a comment saying why, so the headless engine writes a link that opens a marked run back as the same words.
 
 ## The two micromark copies
 

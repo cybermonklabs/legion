@@ -17,7 +17,12 @@ import {
   storedValues,
   watchShown,
 } from "./pick-writes";
-import { expectBoxIsNamedStop, expectNoUnnamedScrollStop, walkTabStops } from "./scroll-box-stops";
+import {
+  expectBoxIsNamedStop,
+  expectNoUnnamedScrollStop,
+  expectRunsPast,
+  walkTabStops,
+} from "./scroll-box-stops";
 import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 import { centerOf, pressFinger, touchDrag, touchHold } from "./touch";
@@ -1303,11 +1308,7 @@ test("a board lane box that draws no card is a Tab stop with a name @firefox", a
       laneBox.getByRole("article"),
       "the P0 lane drew a card instead of holding only collapsed issues"
     ).toHaveCount(0);
-    await expect
-      .poll(() => laneBox.evaluate((element) => element.scrollWidth > element.clientWidth), {
-        message: "the P0 lane columns box does not overflow its width",
-      })
-      .toBe(true);
+    await expectRunsPast(laneBox, "the P0 lane columns box", { axis: "x" });
 
     const stops = await walkTabStops(page, { bound: 300 });
     // Chromium makes no Tab stop of a box that holds a focusable control, so claim the stop

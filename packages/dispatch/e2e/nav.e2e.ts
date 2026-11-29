@@ -1,5 +1,5 @@
 import { createAsk, createIssue, createProject } from "./api";
-import { expectNoUnnamedScrollStop, walkTabStops } from "./scroll-box-stops";
+import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -126,11 +126,7 @@ test("the sidebar navigation box makes no unnamed Tab stop @firefox", async ({ b
       box.getByRole("link", { name: "Project 16" }),
       "the sidebar navigation box does not hold its project links"
     ).toBeVisible();
-    await expect
-      .poll(() => box.evaluate((element) => element.scrollHeight > element.clientHeight), {
-        message: "the sidebar navigation box does not overflow",
-      })
-      .toBe(true);
+    await expectRunsPast(box, "the sidebar navigation box", { axis: "y" });
 
     const stops = await walkTabStops(page, { bound: 200 });
     expectNoUnnamedScrollStop({ "sidebar navigation at 1280": stops });

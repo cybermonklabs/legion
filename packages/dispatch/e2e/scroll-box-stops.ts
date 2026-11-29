@@ -5,7 +5,8 @@
  *  Chromium does so only for one that holds no focusable control and whose content runs past it
  *  (`e2e/playwright.config.ts`, the clause above the `firefox` project). So every such box must
  *  have a fitting role and an accessible name, or be kept from taking the focus
- *  (`tabindex="-1"`) where its controls are reachable without it. Three readers check that rule:
+ *  (`tabindex="-1"`) where its controls are reachable without it. Three readers check that rule,
+ *  after a fourth reads a row's scope:
  *
  *  - `walkTabStops` presses Tab from the start of the page and records each element the focus
  *    rests on: what it is, its role, its accessible name, and whether it is a box that scrolls.
@@ -15,6 +16,8 @@
  *  - `sweepScrollBoxes` finds every box of the page whose computed overflow scrolls, by style
  *    rather than by a list of sites, and refuses each one that can take the focus with no fitting
  *    role or no name.
+ *  - `expectRunsPast` fails unless the box a row names is drawn and its content runs past it, or
+ *    does not, on one axis or either, so the walk that follows reads a box that takes the focus.
  *
  *  Everything the page answers is read by one function, `askIn`, which passes a function literal
  *  to `evaluate`: Playwright sends that function to the page as its source, so the helpers it
@@ -73,16 +76,19 @@ interface SweptBox {
 }
 
 /** What `askIn` answers for each request: nothing on `start`, the focused stop on `focus`, the
- *  walk's number for `target` on `box`, or the sweep on `sweep`. */
+ *  walk's number for `target` on `box`, whether `target`'s content runs past its width and past
+ *  its height on `overflow`, or the sweep on `sweep`. */
 interface PageAnswers {
   readonly start: undefined;
   readonly focus: TabStop | null;
   readonly box: { readonly description: string; readonly id: number | null };
+  readonly overflow: { readonly tall: boolean; readonly wide: boolean };
   readonly sweep: { readonly found: number; readonly judged: readonly SweptBox[] };
 }
 
 /** What `askIn` is asked for: to start a Tab walk in the page's document, the element the focus
- *  rests on, the walk's number for the box it runs on, or the sweep. */
+ *  rests on, the walk's number for the box it runs on, whether that box's content runs past it,
+ *  or the sweep. */
 type PageRequest = keyof PageAnswers;
 
 /** The roles that say nothing of what a box is, so a box with one of them has no fitting role. */
@@ -109,8 +115,8 @@ function shownStop(stop: TabStop): string {
 
 /**
  * Answers `request` in the page, on `target`: the element a locator resolves, which only the
- * `box` request reads. Runs the function literal in the page, so everything it calls is declared
- * inside it.
+ * `box` and `overflow` requests read. Runs the function literal in the page, so everything it
+ * calls is declared inside it.
  *
  * A Tab walk numbers each element the focus rests on in a `WeakMap` it keeps on `window`, which
  * a new document drops. It writes nothing into the page's DOM: the editor reads a change to its
@@ -314,6 +320,11 @@ function askIn<K extends PageRequest>(target: Locator, request: K): Promise<Page
             description: describe(element),
             id: walks[WALK]?.ids.get(element) ?? null,
           };
+        case "overflow":
+          return {
+            tall: element.scrollHeight > element.clientHeight,
+            wide: element.scrollWidth > element.clientWidth,
+          };
         case "sweep": {
           let found = 0;
           const judged: SweptBox[] = [];
@@ -507,4 +518,42 @@ export async function sweepScrollBoxes(page: Page, what: string): Promise<Scroll
           `${box.around === null ? "" : `; inside ${box.around}`})`
       ),
   };
+}
+
+/** The way a box's content runs past it that `expectRunsPast` reads: sideways (`x`), up and down
+ *  (`y`), or either. */
+type OverflowAxis = "x" | "y" | "either";
+
+/** What a failure of `expectRunsPast` calls the extent each axis reads. */
+const AXIS_EXTENTS: Readonly<Record<OverflowAxis, string>> = {
+  either: "box",
+  x: "width",
+  y: "height",
+};
+
+/**
+ * Fails unless `box` is drawn, and its content runs past it on `axis` (`runsPast`, the default)
+ * or does not, read until it holds: a table or a diagram lays itself out after the page has drawn
+ * it, and a list grows as its reads answer. A box that scrolls and holds no control takes the
+ * focus only while its content runs past it, so one that cannot is a box no reader lands on, and
+ * a row reads this of the box it names before it walks the page. `what` names the box for the
+ * failure.
+ */
+export async function expectRunsPast(
+  box: Locator,
+  what: string,
+  { axis, runsPast = true }: { readonly axis: OverflowAxis; readonly runsPast?: boolean }
+): Promise<void> {
+  await expect(box, `${what} is not drawn`).toBeVisible();
+  await expect
+    .poll(
+      async () => {
+        const { tall, wide } = await askIn(box, "overflow");
+        return { either: tall || wide, x: wide, y: tall }[axis];
+      },
+      {
+        message: `${what}: its content ${runsPast ? "does not run" : "runs"} past its ${AXIS_EXTENTS[axis]}`,
+      }
+    )
+    .toBe(runsPast);
 }

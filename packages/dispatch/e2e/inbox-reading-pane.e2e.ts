@@ -45,7 +45,12 @@ import {
   savesEnded,
   watchShown,
 } from "./pick-writes";
-import { expectBoxIsNamedStop, expectNoUnnamedScrollStop, walkTabStops } from "./scroll-box-stops";
+import {
+  expectBoxIsNamedStop,
+  expectNoUnnamedScrollStop,
+  expectRunsPast,
+  walkTabStops,
+} from "./scroll-box-stops";
 import { navigateInApp } from "./sends";
 import { expect, type Page, test } from "./test";
 import { assertPageFits } from "./unclipped";
@@ -711,11 +716,7 @@ test("the Inbox list beside the reading column is a Tab stop with a name @firefo
       list.getByRole("checkbox").first(),
       "the Inbox list holds no row checkbox"
     ).toBeVisible();
-    await expect
-      .poll(() => list.evaluate((element) => element.scrollHeight > element.clientHeight), {
-        message: "the Inbox list does not overflow beside the reading column",
-      })
-      .toBe(true);
+    await expectRunsPast(list, "the Inbox list beside the reading column", { axis: "y" });
 
     const stops = await walkTabStops(page, { bound: 400 });
     // Chromium makes no Tab stop of a box that holds a focusable control, so claim the stop

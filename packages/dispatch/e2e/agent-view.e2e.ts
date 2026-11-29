@@ -31,7 +31,7 @@ import { connect, watchLiveSockets } from "./live-socket-watch";
 import { FRONT_LIVE_VIEW, frontLiveView } from "./live-views";
 import { selectMention } from "./mention";
 import { keyboardFollowsFocus, PHONE_KEYBOARD } from "./phone-keyboard";
-import { expectNoUnnamedScrollStop, walkTabStops } from "./scroll-box-stops";
+import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
 import { MESSAGE_REFUSED, navigateInApp, refusePosts } from "./sends";
 import { expect, type Locator, type Page, type TestInfo, test } from "./test";
 import { asUser } from "./users";
@@ -2367,11 +2367,7 @@ test("the agent thread viewport makes no unnamed Tab stop @firefox", async ({ br
       thread.getByRole("button").first(),
       "the agent thread viewport holds no control"
     ).toBeVisible();
-    await expect
-      .poll(() => thread.evaluate((element) => element.scrollHeight > element.clientHeight), {
-        message: "the agent thread viewport does not overflow",
-      })
-      .toBe(true);
+    await expectRunsPast(thread, "the agent thread viewport", { axis: "y" });
 
     const stops = await walkTabStops(page, { bound: 300 });
     expectNoUnnamedScrollStop({ "agent thread viewport at 1280": stops });
