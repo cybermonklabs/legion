@@ -133,7 +133,8 @@ func (s *server) switchToPrivate(ctx context.Context, key string, by model.Actor
 	return private, committed, nil
 }
 
-// answerSwitchToPrivate runs the switch outside the project-access PATCH route's own transaction.
+// answerSwitchToPrivate runs the switch outside the project access write's own transaction
+// (putProjectAccessFrom, behind both versions' routes).
 // It publishes every committed event even if the switch fails. It answers with the project's
 // access on success and uses writeAccessError to answer a refusal or other error.
 func (s *server) answerSwitchToPrivate(w http.ResponseWriter, r *http.Request, key string, by model.Actor) {

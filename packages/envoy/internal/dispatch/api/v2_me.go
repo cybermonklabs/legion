@@ -61,6 +61,9 @@ func markWriteRefusals() []apicode.Refusal {
 // change of them (tokenScopes).
 var tokenScopesInvalidRefusal = apicode.Refusal{Condition: apicode.TokenScopesInvalid, Code: apicode.TokenScopesInput}
 
+// tokenProjectsInvalidRefusal is the refusal of a personal token's project list (tokenProjects).
+var tokenProjectsInvalidRefusal = apicode.Refusal{Condition: apicode.TokenProjectsInvalid, Code: apicode.TokenProjectsInput}
+
 // markKinds are the kinds of mark (the route map's section (e)), in the order a list of every kind
 // answers them.
 var markKinds = []string{"issue", "agent", "document", "thread", "message", "ask"}

@@ -40,6 +40,74 @@ type tourRefusal struct {
 // tourRefusals are the refusals of tourRefusal by the route their step calls, "<method>
 // /api/v2<pattern>". Each is listed in its operation's x-refusal-codes at its status, with a declared response body.
 var tourRefusals = map[string][]tourRefusal{
+	"GET /api/v2/access-groups": {
+		{Name: "a limited member", Change: accessTourLimited, Code: apicode.FullMemberRequired},
+	},
+	"PUT /api/v2/access-groups/{name}": {
+		{Name: "a limited member", Change: accessTourLimited, Code: apicode.FullMemberRequired},
+		{Name: "an invalid group name", Change: refusalPath("name", "UPPER"), Code: apicode.ProjectAccessInput},
+		{Name: "omitted members", Change: refusalBody("members", nil), Code: apicode.ProjectAccessInput},
+		{Name: "a group owned by another person", Change: accessTourOtherGroupOwner, Code: apicode.GroupOwnerRequired},
+		{Name: "too many members", Change: accessTourTooManyMembers, Code: apicode.GroupFull},
+		{Name: "new owner is not a signed-in full member", Change: accessTourDisallowedGroupOwner, Code: apicode.OwnerNotAllowed},
+	},
+	"DELETE /api/v2/access-groups/{name}": {
+		{Name: "a limited member", Change: accessTourLimited, Code: apicode.FullMemberRequired},
+		{Name: "a group owned by another person", Change: accessTourOtherPerson, Code: apicode.GroupOwnerRequired},
+		{Name: "an invalid group name", Change: refusalPath("name", "UPPER"), Code: apicode.ProjectAccessInput},
+	},
+	"GET /api/v2/access/person": {
+		{Name: "a bearer that is not a service account", Change: accessTourPersonalToken, Code: apicode.AccessAccountRequired},
+		{Name: "a blank person", Change: refusalQuery("person", " "), Code: apicode.InvalidQuery},
+	},
+	"GET /api/v2/access-answers/{key}": {
+		{Name: "a bearer that is not a service account", Change: accessTourPersonalToken, Code: apicode.AccessAccountRequired},
+	},
+	"GET /api/v2/members": {
+		{Name: "not an administrator", Change: accessTourOtherPerson, Code: apicode.AdminRequired},
+	},
+	"PUT /api/v2/members/{email}": {
+		{Name: "not an administrator", Change: accessTourOtherPerson, Code: apicode.AdminRequired},
+		{Name: "an invalid email", Change: refusalPath("email", "no-email"), Code: apicode.MemberInput},
+		{Name: "a member who still owns a project", Change: accessTourMemberOwner, Code: apicode.MemberOwns},
+	},
+	"PUT /api/v2/projects/{key}/access": {
+		{Name: "not the owner", Change: accessTourOtherPerson, Code: apicode.ProjectOwnerRequired},
+		{Name: "private visibility", Change: refusalBody("visibility", "private"), Code: apicode.PrivateProjectsOff},
+		{Name: "no change requested", Change: refusalBody("visibility", nil), Code: apicode.ProjectAccessInput},
+		{Name: "owner is not a signed-in full member", Change: refusalBody("owner", "unregistered@example.com"), Code: apicode.OwnerNotAllowed},
+	},
+	"PUT /api/v2/projects/{key}/access/groups/{name}": {
+		{Name: "not the owner", Change: accessTourOtherPerson, Code: apicode.ProjectOwnerRequired},
+		{Name: "an invalid group name", Change: refusalPath("name", "UPPER"), Code: apicode.ProjectAccessInput},
+		{Name: "a full access list", Change: accessTourFullProjectList, Code: apicode.AccessListFull},
+	},
+	"DELETE /api/v2/projects/{key}/access/groups/{name}": {
+		{Name: "not the owner", Change: accessTourOtherPerson, Code: apicode.ProjectOwnerRequired},
+		{Name: "an invalid group name", Change: refusalPath("name", "UPPER"), Code: apicode.ProjectAccessInput},
+	},
+	"PUT /api/v2/projects/{key}/access/persons/{email}": {
+		{Name: "not the owner", Change: accessTourOtherPerson, Code: apicode.ProjectOwnerRequired},
+		{Name: "an invalid email", Change: refusalPath("email", "no-email"), Code: apicode.ProjectAccessInput},
+		{Name: "a full access list", Change: accessTourFullProjectList, Code: apicode.AccessListFull},
+	},
+	"DELETE /api/v2/projects/{key}/access/persons/{email}": {
+		{Name: "not the owner", Change: accessTourOtherPerson, Code: apicode.ProjectOwnerRequired},
+		{Name: "an invalid email", Change: refusalPath("email", "no-email"), Code: apicode.ProjectAccessInput},
+	},
+	"GET /api/v2/projects/{key}/access/tokens": {
+		{Name: "not the owner", Change: accessTourOtherPerson, Code: apicode.ProjectOwnerRequired},
+	},
+	"DELETE /api/v2/projects/{key}/access/tokens/{id}": {
+		{Name: "not the owner", Change: accessTourOtherPerson, Code: apicode.ProjectOwnerRequired},
+		{Name: "a malformed token id", Change: refusalPath("id", "bad-id"), Code: apicode.TokenIDInput},
+	},
+	"POST /api/v2/me/agent-tokens": {
+		{Name: "an unseen project", Change: refusalBody("projects", []string{"NO-ACCESS-PROJECT"}), Code: apicode.TokenProjectsInput},
+	},
+	"PATCH /api/v2/me/agent-tokens/{id}": {
+		{Name: "an unseen project", Change: refusalBody("projects", []string{"NO-ACCESS-PROJECT"}), Code: apicode.TokenProjectsInput},
+	},
 	"GET /api/v2/deploy-runs/{id}": {
 		{Name: "an id that is not a positive integer", Change: refusalPath("id", "0"), Code: apicode.RunIDInput},
 		{Name: "no delivery settings", Change: withoutDeliverySettings, Code: apicode.DeliveryNotConfigured},
@@ -92,6 +160,7 @@ var tourRefusals = map[string][]tourRefusal{
 	},
 	"POST /api/v2/projects": {
 		{Name: "a key that is no project key", Change: refusalBody("key", "lower"), Code: apicode.InvalidProject},
+		{Name: "a limited default assignee", Change: accessTourLimitedAssignee, Code: apicode.OwnerNotAllowed},
 	},
 	"POST /api/v2/going-requests": {
 		{Name: "a token that names another project, asking of a private project it does not name", Change: refusalGoingInAPrivateProject, Code: apicode.ProjectNotFound},

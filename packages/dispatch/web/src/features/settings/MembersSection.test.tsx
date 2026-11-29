@@ -19,11 +19,11 @@ function renderMembers(admin = true) {
   const pages: (string | null)[] = [];
   answerRequests(
     http.get("/api/v1/members", ({ request }) => {
-      const after = new URL(request.url).searchParams.get("after");
-      pages.push(after);
-      if (after === null) return Response.json({ members: [alice], next: alice.email });
-      if (after === alice.email) return Response.json({ members: [bob] });
-      return Response.json({ code: "INVALID_QUERY", error: "Wrong cursor" }, { status: 400 });
+      const offset = new URL(request.url).searchParams.get("offset");
+      pages.push(offset);
+      if (offset === null) return Response.json({ items: [alice], total: 2, limit: 1, offset: 0 });
+      if (offset === "1") return Response.json({ items: [bob], total: 2, limit: 1, offset: 1 });
+      return Response.json({ code: "INVALID_OFFSET", error: "Wrong offset" }, { status: 400 });
     })
   );
   const identity = spyOn(api, "whoAmIDetails").mockResolvedValue({
@@ -69,7 +69,7 @@ test("lists signed-in and pre-registered members across pages and changes a memb
     expect(within(bobKind).getByRole("option", { name: "Limited member" })).toBeInTheDocument();
     expect(screen.getByText("Not signed in yet")).toBeInTheDocument();
     expect(screen.getByText("Signed in")).toBeInTheDocument();
-    expect(page.pages).toEqual([null, alice.email]);
+    expect(page.pages).toEqual([null, "1"]);
     await user.selectOptions(bobKind, "full");
     await waitFor(() => expect(bobKind).toHaveValue("full"));
     expect(page.put).toHaveBeenCalledTimes(1);

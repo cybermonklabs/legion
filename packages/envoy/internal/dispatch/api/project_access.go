@@ -48,6 +48,18 @@ func (s *server) patchProjectAccess(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	s.putProjectAccessFrom(w, r, by, input)
+}
+
+func (s *server) putProjectAccessV2(w http.ResponseWriter, r *http.Request) {
+	by, ok := s.projectAccessWriter(w, r)
+	if !ok {
+		return
+	}
+	s.putProjectAccessFrom(w, r, by, v2Body[projectAccessInput](r))
+}
+
+func (s *server) putProjectAccessFrom(w http.ResponseWriter, r *http.Request, by model.Actor, input projectAccessInput) {
 	if input.Owner == nil && input.Visibility == nil {
 		writeError(w, r, apicode.ProjectAccessInput, "name the owner, the visibility, or both")
 		return
@@ -214,28 +226,18 @@ func (s *server) listAccessGroups(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.FullMemberRequired, "only full members can list access groups")
 		return
 	}
-	query := r.URL.Query()
-	limit, err := pageLimit(query, maxAccessGroupPage)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	after := query.Get("after")
-	if values, present := query["after"]; present && (len(values) != 1 || !access.ValidGroupName(after)) {
-		writeError(w, r, apicode.InvalidQuery, "after must be one group name")
-		return
-	}
+	query := v2Query[pageQuery](r)
 	pool, err := s.readyPool()
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	page, err := access.ListGroups(ctx, pool, after, limit)
+	groups, total, err := access.ListGroups(ctx, pool, query.Limit, query.Offset)
 	if err != nil {
 		s.writeAccessError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, page)
+	WriteJSON(w, http.StatusOK, newPage(groups, total, query))
 }
 
 // checkAccessGroupOwner allows the caller to create a missing group, or to edit a group they own.
@@ -282,10 +284,7 @@ func (s *server) writeAccessGroup(w http.ResponseWriter, r *http.Request) {
 	}
 	var input accessGroupInput
 	if put {
-		if err := decodeJSON(r, &input); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
+		input = v2Body[accessGroupInput](r)
 		if input.Members == nil {
 			writeError(w, r, apicode.ProjectAccessInput, "members is required; use [] for an empty group")
 			return

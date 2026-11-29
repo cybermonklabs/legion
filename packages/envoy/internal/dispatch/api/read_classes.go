@@ -267,8 +267,11 @@ func v2ReadClasses() map[string]readEntry {
 		return readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory, WriteNote: note}
 	}
 	return map[string]readEntry{
-		"GET /api/v2":        declaredRead("GET /api/v1"),
-		"GET /api/v2/agents": declaredRead("GET /api/v1/agents"),
+		"GET /api/v2":                                              declaredRead("GET /api/v1"),
+		"GET /api/v2/access-answers/{key}":                         read,
+		"GET /api/v2/access-groups":                                read,
+		"GET /api/v2/access/person":                                read,
+		"GET /api/v2/agents":                                       declaredRead("GET /api/v1/agents"),
 		"GET /api/v2/agents/{session_id}/answers":                  declaredRead("GET /api/v1/agents/{session_id}/answers"),
 		"GET /api/v2/agents/{session_id}/artifacts":                read, // Reads the conversation's artifact rows and stored versions.
 		"GET /api/v2/agents/{session_id}/messages":                 declaredRead("GET /api/v1/agents/{session_id}/messages"),
@@ -331,6 +334,7 @@ func v2ReadClasses() map[string]readEntry {
 		"GET /api/v2/me/marks/{kind}/{id}":                         read, // Reads one stored mark without setting it.
 		"GET /api/v2/me/signins":                                   declaredRead("GET /api/v1/signins"),
 		"GET /api/v2/me/threads":                                   declaredRead("GET /api/v1/me/replies"),
+		"GET /api/v2/members":                                      read,
 		"GET /api/v2/messages/{id}":                                declaredRead("GET /api/v1/messages/{id}"),
 		"GET /api/v2/messages/{id}/corrections":                    declaredRead("GET /api/v1/messages/{id}/history"),
 		"GET /api/v2/near-copy-checks/{id}":                        declaredRead("GET /api/v1/near-copy-checks/{id}"),
@@ -338,6 +342,8 @@ func v2ReadClasses() map[string]readEntry {
 		"GET /api/v2/priorities":                                   declaredRead("GET /api/v1/priorities"),
 		"GET /api/v2/priorities/{id}/acts":                         declaredRead("GET /api/v1/priorities/{id}/history"),
 		"GET /api/v2/projects":                                     read, // The optional default assignee comes from stored project settings.
+		"GET /api/v2/projects/{key}/access":                        read,
+		"GET /api/v2/projects/{key}/access/tokens":                 read,
 		"GET /api/v2/projects/{key}/architecture":                  declaredRead("GET /api/v1/projects/{key}/architecture"),
 		"GET /api/v2/projects/{key}/architecture-sources":          declaredRead("GET /api/v1/projects/{key}/architecture-sources"),
 		"GET /api/v2/projects/{key}/artifacts":                     withNote("include=text or blocks reads live document text or blocks. " + docsCompactionNote),

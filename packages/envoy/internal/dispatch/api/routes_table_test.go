@@ -586,6 +586,7 @@ func TestEveryIDRouteIsNamed(t *testing.T) {
 func routeProbePath(pattern string) string {
 	replacements := []struct{ from, to string }{
 		{"/projects/{key}", "/projects/TEST"},
+		{"/access-answers/{key}", "/access-answers/TEST"},
 		{"/issues/{key}", "/issues/TEST-1"},
 		{"/me/issues/{key}", "/me/issues/TEST-1"},
 		{"{id}", "00000000-0000-0000-0000-000000000001"},
@@ -621,7 +622,7 @@ func routeProbeBody(route apiRoute) string {
 		return `{"state":"approved"}`
 	case "POST /api/v1/messages/{id}/reply", "POST /api/v1/comments/{id}/reply":
 		return `{"actor":{"kind":"session","id":"s1"},"attempt":1,"body":"probe"}`
-	case "PUT /api/v1/members/{email}":
+	case "PUT /api/v1/members/{email}", "PUT /api/v2/members/{email}":
 		return `{"member_kind":"full"}`
 	}
 	if probe, _, _, union := unionProbe(route, map[string]any{"actor": map[string]any{"kind": "session", "id": "s1"}}); union {
@@ -748,7 +749,8 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 		if refused, why := authRefusal(response); refused {
 			t.Fatalf("%s %s is %q but refuses a %s caller with %s: %s", route.Method, route.Pattern, route.Auth, credential, why, response.Body.String())
 		}
-		if (route.Pattern == "/api/v1/members" || route.Pattern == "/api/v1/members/{email}") && response.Code != http.StatusOK {
+		if (route.Pattern == "/api/v1/members" || route.Pattern == "/api/v1/members/{email}" ||
+			route.Pattern == "/api/v2/members" || route.Pattern == "/api/v2/members/{email}") && response.Code != http.StatusOK {
 			t.Fatalf("%s %s admitted an admin's %s credential but did not succeed: %d %s", route.Method, route.Pattern, credential, response.Code, response.Body.String())
 		}
 	}
@@ -803,7 +805,12 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 
 // accessAnswerPattern identifies the bearer rows that require an allowlisted service identity.
 func accessAnswerPattern(pattern string) bool {
-	return pattern == "/api/v1/access/person" || pattern == "/api/v1/access/projects/{key}"
+	switch pattern {
+	case "/api/v1/access/person", "/api/v1/access/projects/{key}", "/api/v2/access/person", "/api/v2/access-answers/{key}":
+		return true
+	default:
+		return false
+	}
 }
 
 // Every route Dispatch refused a bearer token on before INFRA-1017, and each later row the list
@@ -908,19 +915,9 @@ func TestEveryRouteThatWasABrowsersAloneNamesThePersonScope(t *testing.T) {
 		// person's own, as the mint and the revoke beside it are.
 		"PATCH /api/v1/me/agent-tokens/{id}",
 		// The access routes name people or change who may see a project.
-		"GET /api/v1/projects/{key}/access",
 		"PATCH /api/v1/projects/{key}/access",
 		"PUT /api/v1/projects/{key}/access/people/{email}",
 		"DELETE /api/v1/projects/{key}/access/people/{email}",
-		"PUT /api/v1/projects/{key}/access/groups/{name}",
-		"DELETE /api/v1/projects/{key}/access/groups/{name}",
-		"GET /api/v1/projects/{key}/access/tokens",
-		"DELETE /api/v1/projects/{key}/access/tokens/{id}",
-		"GET /api/v1/access-groups",
-		"PUT /api/v1/access-groups/{name}",
-		"DELETE /api/v1/access-groups/{name}",
-		"GET /api/v1/members",
-		"PUT /api/v1/members/{email}",
 	}
 	for _, name := range browserOnly {
 		route, declared := declaredRoute(name)

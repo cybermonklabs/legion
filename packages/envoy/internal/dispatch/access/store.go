@@ -1078,37 +1078,37 @@ func ReadGroup(ctx context.Context, q Querier, name string) (model.AccessGroup, 
 	return group, nil
 }
 
-// ListGroups answers one page of the groups, in name order: at most limit of them whose names come
-// after after ("" for the first page), and Next, the last name of the page, when another group
-// follows it.
-func ListGroups(ctx context.Context, q Querier, after string, limit int) (model.AccessGroupPage, error) {
+// ListGroups reads one page by name and counts all groups in the same snapshot.
+func ListGroups(ctx context.Context, q Querier, limit, offset int) ([]model.AccessGroup, int, error) {
 	rows, err := q.Query(ctx, `
-		select g.name, g.owner, `+groupMembersSQL+`
-		from access_groups g
-		where g.name collate "C" > $1
+		select g.name, coalesce(g.owner, ''), `+groupMembersSQL+`, tally.total
+		from (select count(*) as total from access_groups) tally
+		left join (
+			select g.name, g.owner from access_groups g order by g.name collate "C" limit $1 offset $2
+		) g on true
 		order by g.name collate "C"
-		limit $2
-	`, after, limit+1)
+	`, limit, offset)
 	if err != nil {
-		return model.AccessGroupPage{}, fmt.Errorf("list groups: %w", err)
+		return nil, 0, fmt.Errorf("list groups: %w", err)
 	}
-	groups, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.AccessGroup, error) {
+	defer rows.Close()
+	var groups []model.AccessGroup
+	var total int
+	for rows.Next() {
+		var name *string
 		var group model.AccessGroup
-		err := row.Scan(&group.Name, &group.Owner, &group.Members, &group.NotSignedIn)
-		return group, err
-	})
-	if err != nil {
-		return model.AccessGroupPage{}, fmt.Errorf("list groups: %w", err)
+		if err := rows.Scan(&name, &group.Owner, &group.Members, &group.NotSignedIn, &total); err != nil {
+			return nil, 0, fmt.Errorf("scan group page: %w", err)
+		}
+		if name != nil {
+			group.Name = *name
+			groups = append(groups, group)
+		}
 	}
-	page := model.AccessGroupPage{Groups: groups}
-	if len(groups) > limit {
-		page.Groups = groups[:limit]
-		page.Next = page.Groups[limit-1].Name
+	if err := rows.Err(); err != nil {
+		return nil, 0, fmt.Errorf("list groups: %w", err)
 	}
-	if page.Groups == nil {
-		page.Groups = []model.AccessGroup{}
-	}
-	return page, nil
+	return groups, total, nil
 }
 
 // lockGroupProjects reads the lists that name the group under its name lock, then takes their
