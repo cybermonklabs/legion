@@ -1,7 +1,7 @@
 // priority_history_test.go drives GET /api/v1/priorities/{id}/history (priorities.go) against
 // the database store/storetest's Open clones from this package's migrated template, through the
-// server the neighbouring tests drive (newRegisteredTestServer, dispatchRequest), whose stamp
-// clock (stampClock) the test holds and moves, so the moment each act carries is known.
+// server the neighbouring tests drive (newTestServer, dispatchRequest), whose clock's moment the
+// test holds and moves (clocktest.WithNow), so the moment each act carries is known.
 //
 // What it reads is the margin of the priority page: every act stated about one priority, newest
 // first, each naming what was stated, the value it wrote or the issue at its other end, whether
@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -25,11 +26,11 @@ import (
 
 func TestPriorityHistory(t *testing.T) {
 	t.Parallel()
-	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{})
-	// The server stamps each act with its own moment (stampedNow), here off a fake the test moves
-	// a second before each write, so each act must carry the moment of the write it states.
+	// The server stamps each act with its own clock's moment (s.clock()). Its clock here keeps its
+	// timers on the real clock and reads its moment off a fake the test moves a second before each
+	// write (clocktest.WithNow), so each act must carry the moment of the write it states.
 	stamps := clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC))
-	served.stampClock = stamps
+	handler, _, _ := newTestServer(t, testServerOptions{clock: clocktest.WithNow(clock.Real(), stamps.Now)})
 	next := func() time.Time {
 		stamps.Advance(time.Second)
 		return stamps.Now()

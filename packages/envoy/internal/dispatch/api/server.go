@@ -528,13 +528,6 @@ type server struct {
 	// ever end the work it bounds; a test passes its own t.Context(). A server a test builds
 	// directly has none unless the test sets it (directServer sets context.Background()).
 	lifetime context.Context
-	// stampClock is what the moments this process stamps itself, not the database, are read off
-	// (stampedNow): a priority's acts (its create, its writes and its removal) and an issue's
-	// advances relation. nil, which every server the deployment builds leaves it, is clock.Real().
-	// It is not the server's clock (clock), so a server whose timers a test holds or moves still
-	// stamps the wall clock; only a test that judges one of those stamps sets a fake here, moves
-	// it, and reads the moment each stamp must carry off that fake (TestPriorityHistory).
-	stampClock clock.Clock
 	// routeIndex and routeIndexV2 are the routes GET /api/v1 and GET /api/v2 list: each version's
 	// own, rendered once at mount (register).
 	routeIndex   []routeIndexEntry
@@ -2682,17 +2675,16 @@ func (s *server) publish(ctx context.Context, events ...model.Event) {
 
 // clock is the clock the server's timers run on: Deps.Clock, clock.Real() where that is nil, for
 // a server Register builds and for one built directly alike, so no server literal sets a clock.
+// It is also the clock the server stamps the moments it dates itself with, rather than the
+// database: a priority's acts (its create, its writes and its removal) and an issue's advances
+// relation. A test that judges such a stamp sets Deps.Clock, through clocktest.WithNow where the
+// server's timers must keep running on another clock, so its stamps and its timers read one clock,
+// as they do in production.
 func (s *server) clock() clock.Clock {
 	if s.deps.Clock != nil {
 		return s.deps.Clock
 	}
 	return clock.Real()
-}
-
-// stampedNow is the moment the server stamps a write of its own with, read off stampClock, which
-// is clock.Real() where it is nil, as it is in every deployment.
-func (s *server) stampedNow() time.Time {
-	return cmp.Or[clock.Clock](s.stampClock, clock.Real()).Now()
 }
 
 func (s *server) begin(ctx context.Context) (pgx.Tx, error) {
