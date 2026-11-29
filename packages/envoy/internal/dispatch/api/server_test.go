@@ -2541,8 +2541,9 @@ func TestUnauthenticatedLargeIssueBodyIsRejectedBeforeDecoding(t *testing.T) {
 	}
 }
 
-// documentSettleReach reaches production's settle delay, a deadline exactly at it included, so a
-// move fires every earlier deadline too and none past it.
+// documentSettleReach is how far ahead awaitSettledOn reaches: it moves a fake to its earliest
+// armed deadline only when that deadline is at most this far ahead, a deadline exactly at it
+// included. The reach is production's settle delay.
 const documentSettleReach = docs.DefaultSettle
 
 // settleReading holds the last value read and the distance to every deadline armed on each fake

@@ -18,9 +18,7 @@ var xidTakingStatement = regexp.MustCompile(`(?is)\b(insert\s+into|update\s+\S+\
 // requireOneWriteBatch finds, among the committed transactions the request ran (XidTracer.Record),
 // the one whose statements append an event, and requires that everything it ran from its first
 // write on is one pipelined batch carrying every statement of writes, then COMMIT: the server ran
-// the write phase back to back, and the client waited on it once. It reads the tracer's statements
-// themselves, not the xid polls, so a write phase too quick for a poll to see is judged all the
-// same.
+// the write phase back to back, and the client waited on it once.
 func requireOneWriteBatch(t *testing.T, transactions []storetest.XidTransaction, writes ...string) {
 	t.Helper()
 	var appending []storetest.XidTransaction

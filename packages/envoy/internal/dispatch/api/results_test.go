@@ -3246,9 +3246,7 @@ func TestACheckComparingWithNothingNamesWhichKindOfNothing(t *testing.T) {
 
 	t.Run("4 an issue that merged into a branch and resolves to no repository now", func(t *testing.T) {
 		t.Parallel()
-		// The issue resolved to a repository and merged into a branch, and its project's default
-		// was cleared after the merge, so it resolves to no repository now. An issue that resolves
-		// to no repository is never unknown, also after it merged into a branch.
+		// An issue that resolves to no repository is never unknown, also after it merged into a branch.
 		adopted := issueInRepository(t, handler, "NON4", "acme/widgets", "Default cleared after the merge")
 		uploadDocument(t, handler, "/api/v1/issues/"+adopted.Key, "verification.md", twoChecks)
 		recordMerge(t, database, "acme/widgets", 41, adopted.Key, "integration/x")

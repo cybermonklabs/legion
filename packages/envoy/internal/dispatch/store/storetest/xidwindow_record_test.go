@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -18,11 +20,11 @@ import (
 // before it, where a Measure adds idle Ps and holds the collector off (runWithIdlePs,
 // runWithoutCollector); the marked transaction's BEGIN locks no thread
 // (XidTracer.lockTransaction); and no statement is read off a thread's clocks. It answers the
-// marked transaction, committed, with its statements as they ran - BEGIN, the write, COMMIT, in
-// that order - and the write's own result says it wrote. A transaction of the same pool on an
-// unmarked context is not among what it answers. A second Record on the tracer while the first
-// records stops before it records, and leaves the first's capture whole. This test runs in both
-// builds: a Record does the same in each.
+// marked transaction that committed, with its statements as they ran - BEGIN, the write, COMMIT,
+// in that order - and the write's own result says it wrote. A marked transaction that rolled back
+// is not among what it answers, nor is a transaction of the same pool on an unmarked context. A
+// second Record on the tracer while the first records stops before it records, and leaves the
+// first's capture whole. This test runs in both builds: a Record does the same in each.
 func TestARecordInAParallelTestHoldsTheMarkedTransactionsStatements(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -32,7 +34,9 @@ func TestARecordInAParallelTestHoldsTheMarkedTransactionsStatements(t *testing.T
 	}
 	tracer := NewXidTracer()
 	traced := &store.Store{Pool: Traced(t, database.Pool, tracer, nil)}
-	transaction := func(ctx context.Context, write string, inside func()) {
+	// transaction runs write in a transaction of the traced pool on ctx, runs inside while the
+	// transaction is open, and then ends it with end: pgx.Tx.Commit or pgx.Tx.Rollback.
+	transaction := func(ctx context.Context, write string, end func(pgx.Tx, context.Context) error, inside func()) {
 		tx, err := traced.Pool.Begin(ctx)
 		if err != nil {
 			t.Fatalf("begin the transaction: %v", err)
@@ -42,8 +46,8 @@ func TestARecordInAParallelTestHoldsTheMarkedTransactionsStatements(t *testing.T
 			t.Fatalf("write %q: %v", write, err)
 		}
 		inside()
-		if err := tx.Commit(ctx); err != nil {
-			t.Fatalf("commit the transaction: %v", err)
+		if err := end(tx, ctx); err != nil {
+			t.Fatalf("end the transaction: %v", err)
 		}
 	}
 	type settings struct {
@@ -62,7 +66,7 @@ func TestARecordInAParallelTestHoldsTheMarkedTransactionsStatements(t *testing.T
 	var during settings
 	transactions := tracer.Record(t, func() {
 		during = read()
-		transaction(MarkXid(ctx), write, func() {
+		transaction(MarkXid(ctx), write, pgx.Tx.Commit, func() {
 			tracer.mu.Lock()
 			held := len(tracer.locked)
 			tracer.mu.Unlock()
@@ -70,7 +74,8 @@ func TestARecordInAParallelTestHoldsTheMarkedTransactionsStatements(t *testing.T
 				t.Errorf("the marked transaction's BEGIN locked %d thread(s) (XidTracer.lockTransaction), want a Record to lock none", held)
 			}
 		})
-		transaction(ctx, "insert into xid_recorded (id) values (2)", func() {})
+		transaction(MarkXid(ctx), "insert into xid_recorded (id) values (3)", pgx.Tx.Rollback, func() {})
+		transaction(ctx, "insert into xid_recorded (id) values (2)", pgx.Tx.Commit, func() {})
 
 		stopping := &stoppingTB{TB: t}
 		nested := make(chan bool)
