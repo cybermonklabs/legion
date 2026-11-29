@@ -2391,12 +2391,13 @@ export const LegionAgentActionResponse = z.object({
  * sentence names). While the project is paused it is `PROJECT_PAUSED` (409, with the `pause` that
  * stands). A pod a pause holds that a claim of the issue records, by its process or a launch that
  * waits on it, is `POD_HELD_BY_PAUSE` (409) while the hold is still needed: a pause that began
- * after the daemon read the project as running, or, after the resume, that claim, which may still
- * run. Neither opens a round. A held pod that no claim records is `NO_POD` while a delivery the
- * pause held or a launch a pause owes still needs it. A held pod that nothing needs after the
- * resume is not refused: its round replaces it only after the launcher's read of every visible jj
- * commit and every Git ref outside jj's own on its disk finds nothing that origin lacks, and
- * otherwise keeps the pod (daemon API entry pod-held-by-pause-after-resume). */
+ * after the daemon read the project as running, or, after the resume, more than a launch that
+ * waits for that pod's round still needs the pod. Neither opens a round. A held pod that no claim
+ * records is `NO_POD` while its hold is still needed. A held pod that nothing needs after the
+ * resume, or only such launches, is not refused: its round replaces it only after the launcher's
+ * read of every visible jj commit and every Git ref outside jj's own on its disk finds nothing
+ * that origin lacks, and otherwise keeps the pod (daemon API entry
+ * pod-held-by-pause-after-resume). */
 export const LegionPodUpdateRequest = z.strictObject({
   grantId: nonEmptyString,
   issue: nonEmptyString,

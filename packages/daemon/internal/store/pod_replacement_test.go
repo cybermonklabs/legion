@@ -260,7 +260,20 @@ func TestTwoFinishesOfOneIssueAtOnceBothCommit(t *testing.T) {
 // awaitLockWait waits until a session of st's database waits on a lock.
 func awaitLockWait(t *testing.T, st *Store) {
 	t.Helper()
+	awaitLockWaitUnless(t, st, nil, "")
+}
+
+// awaitLockWaitUnless is awaitLockWait for a call that should wait on that lock: where ended
+// answers first, the call ended without waiting, and the test fails at once with failed and the
+// call's error rather than at the wait's 10 s bound. A nil ended is awaitLockWait.
+func awaitLockWaitUnless(t *testing.T, st *Store, ended <-chan error, failed string) {
+	t.Helper()
 	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		select {
+		case err := <-ended:
+			t.Fatalf("%s (it ended: %v)", failed, err)
+		default:
+		}
 		var waiting int
 		if err := st.Pool().QueryRow(context.Background(), `select count(*) from pg_stat_activity
 			where datname = current_database() and `+lockwaittest.Waiting).Scan(&waiting); err != nil {

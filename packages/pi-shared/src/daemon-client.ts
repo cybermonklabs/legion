@@ -275,11 +275,11 @@ export interface LegionDaemonClient {
    * reads no response header. While the project is paused it is refused (`PROJECT_PAUSED`, with
    * the pause that stands), and so is a pod a pause holds that a claim of the issue records while
    * the hold is still needed (`POD_HELD_BY_PAUSE`): a pause that began after the daemon read the
-   * project as running, or, after the resume, that claim, which may still run. A held pod that no
-   * claim records is `NO_POD` while a delivery the pause held or a launch a pause owes still needs
-   * it. A held pod that nothing needs after the resume is not refused: its round replaces it only
-   * after the launcher's read of its disk finds nothing that origin lacks
-   * (`LegionPodUpdateRequest`). */
+   * project as running, or, after the resume, more than a launch that waits for that pod's round
+   * still needs the pod. A held pod that no claim records is `NO_POD` while its hold is still
+   * needed. A held pod that nothing needs after the resume, or only such launches, is not refused:
+   * its round replaces it only after the launcher's read of its disk finds nothing that origin
+   * lacks (`LegionPodUpdateRequest`). */
   readonly issuePodUpdate: (
     input: z.input<typeof LegionPodUpdateRequest>
   ) => Promise<z.output<typeof LegionPodUpdateResponse>>;

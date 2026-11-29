@@ -87,11 +87,19 @@ const allWorkRevset = `(all() ~ ::(remote_bookmarks(remote=exact:"origin") | rem
 // the ordinary read applies.
 //
 // Every git the read runs is plumbing over the guarded clone's Git directory, never a .git a role
-// wrote in the workspace, with the options gitReadOptions gives, each of which keeps out something
-// of the clone's .git that a role can write. One more such file has no option: info/grafts, whose
-// entries change a commit's parents, so run's environment must name an empty graft file
-// (GIT_GRAFT_FILE=/dev/null, internal/launcher's launcherReadEnv). A git that fails fails the read,
-// and so does a git that does not know an option of gitReadOptions.
+// wrote in the workspace, with the options gitReadOptions gives. One more file of the clone's .git
+// has no option: info/grafts, whose entries change a commit's parents, so run's environment must
+// name a graft file that does not exist (internal/launcher's launcherReadEnv). With both, no program
+// that the clone's configuration names runs, and no replace ref, graft, shallow entry or
+// commit-graph file changes which parents Git walks. The read trusts the rest of the clone, which a
+// role can also write, and each of these could hide a work commit from it:
+//   - its refs under refs/remotes/origin, which the walk subtracts as what origin holds;
+//   - its objects, and any object store objects/info/alternates names: plumbing does not check
+//     that an object's content matches its id, so a forged object can give a commit other parents;
+//   - jj's own view of the commits, which jj keeps from the clone and which a role can rebuild.
+//
+// Each of them takes a deliberate write by a role that could delete the work as easily. A git that
+// fails fails the read, and so does a git that does not know an option of gitReadOptions.
 func ReadAllWork(run func(args ...string) (string, error), jj, dir string, global ...string) (head string, changed bool, work []string, err error) {
 	head, changed, work, err = readWork(run, jj, dir, allWorkRevset, global...)
 	if err != nil {
@@ -136,7 +144,8 @@ func ReadAllWork(run func(args ...string) (string, error), jj, dir string, globa
 
 // gitReadOptions are the options before the subcommand of every git ReadAllWork runs. The clone's
 // .git and every file its configuration includes are a role's to write, and each option keeps one
-// of them from running a program as the reader or from changing which commits the read sees:
+// of them from running a program as the reader or from changing which parents Git walks
+// (ReadAllWork says what the read still trusts):
 //
 //   - --no-pager: no pager (core.pager, pager.<command>) runs.
 //   - --no-lazy-fetch: an object the clone lacks fails the read, rather than being fetched from a

@@ -59,9 +59,9 @@ const (
 	// issue (the daemon's podHolds.unused, for which the request takes that pod); or the claims
 	// record a pod and none of them is a worker the round could ask (none has a session or waits
 	// on that pod for its launch, or each one that does has failed), so no claim would record the
-	// round. A pod a pause still holds for a delivery it held or a launch it owes, which no claim
-	// records, is the first. 404 NO_POD: the claims are there, and a worker in the pod the round is
-	// opened over is what is missing.
+	// round. Every held pod that no claim records and whose hold is not unused is the first. 404
+	// NO_POD: the claims are there, and a worker in the pod the round is opened over is what is
+	// missing.
 	PodUpdateNoPod
 	// PodUpdatePodChanging: the issue's pod is changing under the request — its claims record two
 	// pods, a replacement in flight, or a round over the pod before this one is still ending — and
@@ -84,14 +84,14 @@ const (
 	// POD_UPDATE_BUSY, with a Retry-After of the sweep's interval (PodUpdateRefused.RetryAfter).
 	PodUpdateBusy
 	// PodUpdatePauseHeld: a project's pause holds the pod that a claim of the issue records, and
-	// the hold is still needed (the daemon's podHolds.held, from the store's unusedPausePod). No
-	// update round opens over such a pod, whoever asks for it. 409 POD_HELD_BY_PAUSE. While the
-	// project is paused the route answers PROJECT_PAUSED before it asks the daemon
-	// (issuePodUpdate), so this answers a pause that began after that read, or, after the resume,
-	// the claim that records the pod, which may still run. A held pod that no claim records is
-	// NO_POD while its hold is still needed, and refused nothing once it is not: its round reads
-	// the disk with the launcher's all-heads read before it replaces the pod, and a read that finds
-	// work origin lacks, or that cannot be made, keeps the pod.
+	// the hold is still needed (the daemon's podHolds.held). No update round opens over such a pod,
+	// whoever asks for it. 409 POD_HELD_BY_PAUSE. While the project is paused the route answers
+	// PROJECT_PAUSED before it asks the daemon (issuePodUpdate), so this answers a pause that began
+	// after that read, or, after the resume, a hold that more than launches waiting on this pod's
+	// round still needs (the daemon's podHolds.awaited). A held pod that no claim records is NO_POD
+	// while its hold is still needed. A hold that nothing needs, or only such launches, refuses
+	// nothing: its round reads the disk with the launcher's all-heads read before it replaces the
+	// pod, and a read that finds work origin lacks, or that cannot be made, keeps the pod.
 	PodUpdatePauseHeld
 )
 

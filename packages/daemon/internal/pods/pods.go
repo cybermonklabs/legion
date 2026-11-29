@@ -285,7 +285,7 @@ type IdleView struct {
 	PauseHeld bool
 	// PauseUnused is whether nothing a pause left still needs the held pod, as the store's
 	// unusedPausePod reads it (the predicate the update round's read of the hold shares). It says
-	// nothing of the disk: the release of such a pod reads the disk first
+	// nothing of the disk: the release of such a pod reads a pod-owned disk first
 	// (workflow.UnownedPodRelease).
 	PauseUnused bool
 	// Holding is whether a hold streak of this pod is running (store's pod_holds). The rule

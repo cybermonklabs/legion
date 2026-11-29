@@ -71,8 +71,8 @@ const requestedPodUpdateReasons = "the project's controller asked for the replac
 //   - no claim records a pod, and the issue's pause hold is not unused, or the runtime holds no
 //     pod of the issue: refused (api.PodUpdateNoPod). A pod whose hold nothing needs any more
 //     (podHolds.unused) is one whose roles the pause stopped, so no claim records it; the request
-//     reads it from the runtime (runtime.IssuePodReader). A held pod that no claim records and that
-//     a delivery the pause held or a launch a pause owes still needs is refused here, as NoPod.
+//     reads it from the runtime (runtime.IssuePodReader). Every other held pod that no claim
+//     records is refused here, as NoPod.
 //   - no claim whose machine would record the round (noticeClaims) — none has a session or waits
 //     on that pod for its launch, or every one that does has failed: refused (api.PodUpdateNoPod).
 //   - a project's pause holds the issue's pod and the hold is still needed (podPauseHolds,
@@ -82,10 +82,10 @@ const requestedPodUpdateReasons = "the project's controller asked for the replac
 //     this far with such a hold, since the pod the runtime gives is read only for an unused hold.
 //     So the hold is a pause that began after the route read the project as running (the route
 //     refuses the request with PROJECT_PAUSED while the project is paused, before it asks the
-//     daemon), or, after the resume, the claim that records the pod, which may still run. A hold
-//     that nothing needs refuses nothing: the round's replacement then waits for the launcher's
-//     all-heads read of the disk, and a read that finds work origin lacks, or that cannot be made,
-//     keeps the pod.
+//     daemon), or, after the resume, a hold that more than launches waiting on this pod's round
+//     still needs (podHolds.awaited). A hold that nothing needs, or only such launches, refuses
+//     nothing: the round's replacement then waits for the launcher's all-heads read of the disk,
+//     and a read that finds work origin lacks, or that cannot be made, keeps the pod.
 //   - this daemon's own opening of the round still in flight, posted and not yet recorded by any
 //     claim (podUpdateOpened, read without pruning: see below): that opening, posted again with
 //     its own reasons, opened nothing new.
@@ -238,7 +238,7 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) 
 	step := s.openPodUpdateUnderLimits(ctx, &sweep, issue, told, pod, requestedPodUpdateReasons, built, clock)
 	if step.pauseHeld {
 		return refusePodUpdate(api.PodUpdatePauseHeld,
-			"a project's pause holds pod %s of %s, which a claim of the issue records, and the hold is still needed: a pause began after the request read the project as running, or that claim may still run. Nothing was opened. Ask again after the resume, once the claim's role is ready, which ends the hold; a round over a held pod that nothing needs any more replaces it only after the launcher reads every visible jj commit and every Git ref outside jj's own on its disk and finds nothing that origin lacks", pod, issue)
+			"a project's pause holds pod %s of %s, which a claim of the issue records, and the hold is still needed: a pause began after the request read the project as running, or more than a launch that waits for this pod's round still needs the pod, such as a claim with a process in it. Nothing was opened. Ask again at a later wake: the hold ends once a role of the pod is ready, and a round over a held pod that nothing needs, or only such launches, replaces it only after the launcher reads every visible jj commit and every Git ref outside jj's own on its disk and finds nothing that origin lacks", pod, issue)
 	}
 	if step.held != "" {
 		return refusePodUpdate(api.PodUpdateLimited, "%s", s.podUpdateLimitHolds(issue, step.held))

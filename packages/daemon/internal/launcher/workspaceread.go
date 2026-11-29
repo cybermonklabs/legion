@@ -47,19 +47,23 @@ import (
 // shared clone the guards hold to the layout, never a .git a role wrote in the workspace. Git reads
 // no system and no user configuration (launcherReadEnv), but it reads the clone's own .git/config,
 // every file that configuration includes and the rest of the clone's .git, which a role can write.
-// The read runs plumbing alone, with the options of workspace's gitReadOptions, which say what each
-// keeps out, and under an empty graft file (launcherReadEnv), so no program that the clone's
-// configuration names runs as the launcher, and no file of the clone's .git changes which commits
-// the read sees. A read that fails keeps the pod, as a read that cannot be made does.
+// The read runs plumbing alone, with the options of workspace's gitReadOptions and under a graft
+// file that does not exist (launcherReadEnv). So no program that the clone's configuration names
+// runs as the launcher, and no replace ref, graft, shallow entry or commit-graph file changes
+// which parents Git walks. The read trusts the rest of what the clone holds, which a role can
+// also write: its objects, its refs under refs/remotes/origin and jj's own view of the commits
+// (workspace.ReadAllWork says what each could hide). A read that fails keeps the pod, as a read
+// that cannot be made does.
 
 // launcherReadEnv is the whole environment of the read's jj and git: the launcher's PATH; a home of
 // the read's own, home, for every place jj reads a configuration or a state from; no system and
 // no user Git configuration (GIT_CONFIG_NOSYSTEM, GIT_CONFIG_GLOBAL=/dev/null), so Git reads the
-// clone's repository configuration alone; and an empty graft file (GIT_GRAFT_FILE=/dev/null), so
-// the entries of the clone's .git/info/grafts, which Git would read as each commit's parents and
-// which no option of Git's turns off, change no commit's parents in the read
-// (TestTheAllHeadReadCountsACommitTheClonesGitFilesHide). No other variable of the launcher's
-// reaches jj or git.
+// clone's repository configuration alone; and a graft file in that home that does not exist
+// (GIT_GRAFT_FILE), so the entries of the clone's .git/info/grafts, which Git would read as each
+// commit's parents and which no option of Git's turns off, change no commit's parents in the read
+// (TestTheAllHeadReadCountsACommitTheClonesGitFilesHide). A file that exists, even an empty one
+// such as /dev/null, has git 2.47.3 print its graft deprecation hint on every walk, which would
+// open the reason every failed read gives. No other variable of the launcher's reaches jj or git.
 func launcherReadEnv(home string) []string {
 	return []string{
 		"PATH=" + os.Getenv("PATH"),
@@ -70,12 +74,16 @@ func launcherReadEnv(home string) []string {
 		"JJ_CONFIG=" + filepath.Join(home, readUserConfig),
 		"GIT_CONFIG_NOSYSTEM=1",
 		"GIT_CONFIG_GLOBAL=/dev/null",
-		"GIT_GRAFT_FILE=/dev/null",
+		"GIT_GRAFT_FILE=" + filepath.Join(home, readNoGrafts),
 	}
 }
 
 // readUserConfig is the empty file in the read's home that JJ_CONFIG names.
 const readUserConfig = "jj-config.toml"
+
+// readNoGrafts is the name, in the read's home, of the graft file GIT_GRAFT_FILE names, which no
+// one writes, so Git reads no graft at all.
+const readNoGrafts = "no-grafts"
 
 // launcherReadConfig is the one setting the read names on the command line, the daemon's own and
 // not any configuration's: the pod's clones keep the commits a fetch leaves unreachable

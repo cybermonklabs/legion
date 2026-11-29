@@ -370,12 +370,8 @@ func TestAFinishThatTakesAHeldPodWaitsForAWakeThatReadTheHold(t *testing.T) {
 		_, err := st.FinishPodReplacement(ctx, "legion", rootIssue, r.Operation, nil, nil, retellHeldWake)
 		finished <- err
 	}()
-	awaitLockWait(t, st)
-	select {
-	case err := <-finished:
-		t.Fatalf("the finish ended (%v) while the wake that read the hold had not committed: the wake's start, committed after its retell, keeps the pause's words", err)
-	default:
-	}
+	awaitLockWaitUnless(t, st, finished,
+		"the finish ended while the wake that read the hold had not committed: the wake's start, committed after its retell, keeps the pause's words")
 	if err := wake.Commit(ctx); err != nil {
 		t.Fatalf("commit the wake: %v", err)
 	}
