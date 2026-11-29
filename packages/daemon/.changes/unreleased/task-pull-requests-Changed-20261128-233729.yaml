@@ -1,6 +1,6 @@
 kind: Changed
 body: |-
-  The record keeps one pull request for each branch of an issue, not one for each issue, so each task of a plan can keep its own pull request; a pull request's task is the task whose branch it is on, read from the plan at each read.
+  The record keeps one pull request for each branch of an issue, not one for each issue, so each task of a plan can keep its own pull request; a pull request's task is the task whose branch it is on, read from the plan at each read, and a GitHub event on a task's branch (`legion/<KEY>.<slug>`) is a fact of its issue.
   The idle view reads the pull request of the task that merges, and a merge-forward message is judged and its end recorded on the pull request its number names, so two tasks whose heads are one commit keep their own asks.
   An issue of one task runs as before: its one pull request is on `legion/<KEY>`, and `register_plan` still refuses a plan of several tasks.
   Migration `20261128232517_pull_requests_by_task` keys `pull_requests` by the issue and the branch and `pull_request_settled_heads` by the issue, the branch, the kind and the head; its header's last paragraph is its way back, which keeps each issue's pull request of the task that merges, and `docs/kubernetes.md` names it.
