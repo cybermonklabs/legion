@@ -1111,13 +1111,16 @@ func (r *stage4bLive) workerView(issue, role string) map[string]json.RawMessage 
 	return state.Issues[issue].Workers[role].Claim
 }
 
-// kill-role-resume: one kill of tree 1's planner's worker-shim process group, sent from the roles
-// container outside every role's namespaces, found through the role-init of the planner's
-// generation (killRole), ends that generation alone: its role-init leaves the roles container
-// while the pod, that container (its id and restart count) and every other role's role-init (its
-// role, generation and pid) stay; the claim resumes the same session in the same pod; and every
-// other role of the pod keeps its generation and process. The devbox script killed the merger's
-// generation, a role tree 1 here never reaches; the planner is one of the roles its pod runs.
+// kill-role-resume: one kill, sent from the roles container outside every role's namespaces, of
+// every process but role-init in the process group of the role-init of tree 1's planner's
+// generation (killRole): the worker-shim, its agent and each process they started in that group.
+// It ends that generation alone: its role-init, alive after the kill, reports the shim's exit,
+// drains the generation and then leaves the roles container, so the wait below is for that
+// leaving and not for the kill; the pod, that container (its id and restart count) and every
+// other role's role-init (its role, generation and pid) stay; the claim resumes the same session
+// in the same pod; and every other role of the pod keeps its generation and process. The devbox
+// script killed the merger's generation, a role tree 1 here never reaches; the planner is one of
+// the roles its pod runs.
 func (r *stage4bLive) killRoleResume() {
 	t := r.t
 	planner := r.awaitLive(r.tree1, claim.RolePlanner)
@@ -1137,7 +1140,7 @@ func (r *stage4bLive) killRoleResume() {
 	killed := fmt.Sprintf("%s %d ", claim.RolePlanner, generation)
 	peerInits := slices.DeleteFunc(slices.Clone(inits), func(line string) bool { return strings.HasPrefix(line, string(claim.RolePlanner)+" ") })
 	if out, err := r.killRole(pod, claim.RolePlanner, generation); err != nil {
-		t.Fatalf("kill the planner's worker-shim process group at generation %d in %s: %v %s", generation, pod, err, out)
+		t.Fatalf("kill the planner's generation %d in %s (every process of its role-init's group but role-init): %v %s", generation, pod, err, out)
 	}
 	var now []string
 	r.await(fmt.Sprintf("the end of the planner's generation %d in pod %s to land", generation, pod), 5*time.Minute, kindSlowPoll, func() bool {

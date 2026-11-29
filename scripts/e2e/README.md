@@ -13,6 +13,8 @@ standalone helpers they run, and the files they source, which `shellcheck` follo
 
 - [`lib/kind-sandbox.sh`](#libkind-sandboxsh)
 
+- [`lib/role-namespaces.sh`](#librole-namespacessh)
+
 - [`lib/omp-home.sh`](#libomp-homesh)
 
 This file uses semantic line breaks: one sentence per line, and a long sentence may break after a clause.
@@ -2692,6 +2694,42 @@ Each item below names a function, then what it does.
   when `STATUS` is not 0, writes the cluster's state to `EVIDENCE` (`kind_sandbox_cluster_state`); then deletes the cluster and the route to its pods.
   It does nothing before `kind_sandbox_use` or `kind_sandbox_create` named a cluster, and deletes nothing once the cluster is gone.
   It returns 3 when a node pulled any other image, or when no journal holds a pull in a run whose `STATUS` is 0, since every rig pulls the gVisor check's busybox
+
+## lib/role-namespaces.sh
+
+The POSIX sh programs a live proof runs in an issue pod's `roles` container to reach one role, whose generation runs in Linux namespaces of its own under its `legion launcher role-init`.
+The kind tree rig (`packages/daemon/internal/daemon/kind_tree_rig_live_test.go`) reads `role_enter_sh` and `role_kill_sh` from it, and [`issue-pod-start-kind.sh`](#issue-pod-start-kindsh) sources it for `role_enter_sh`.
+
+```sh
+. "$root/scripts/e2e/lib/role-namespaces.sh"     # sourced, never run
+```
+
+Each program reads `${proc_root:-/proc}`: the container's own `/proc`, unless a test points it at a fake tree or at a root of its own processes ([`lib/proc-root.ts`](#libproc-rootts)).
+
+Each item below names a program as it runs, then what it does.
+
+- `sh -c "$role_enter_sh" role-enter ROLE COMMAND…`
+
+  runs COMMAND as ROLE's agent sees the pod: it finds ROLE's role-init by its argv, enters that init's user, mount, PID and IPC namespaces, and runs `role_shim_sh` there.
+  No role-init of ROLE, or two of them, is exit 1 naming why
+
+- `sh -c "$role_shim_sh" role-shim ROLE COMMAND…`
+
+  is `role_enter_sh`'s second hop, inside the role-init's namespaces: it finds the role's worker-shim, the child of the namespaces' PID 1 whose argv[1] is `worker-shim`, and runs COMMAND in the shim's own user namespace, the agent's.
+  No shim, or two, is exit 1 naming why
+
+- `sh -c "$role_kill_sh" role-kill INIT`
+
+  sends SIGKILL to every process of role-init INIT's process group but INIT itself.
+  role-init leads that group as its PID namespace's init, and since cybermonklabs/legion#5173 it runs the worker-shim in it (`runRoleShim`, `packages/daemon/internal/launcher/roleinit_linux.go`), so the shim, Oh My Pi and every process they start without a group of their own die.
+  role-init stays, as `kill -- -1` inside the role's PID namespace leaves it, to reap the shim, report its death and drain the role, as it does for any shim that ends.
+  The shim is found first, the child of INIT whose argv[1] is `worker-shim`: no shim, two of them, or a shim in any group but INIT's is refused, naming why, and nothing is signalled.
+  A process gone between the scan and its kill is not a failure; any other failed kill is named, the rest are still sent theirs, and the exit is 1
+
+`lib/role-namespaces.test.ts` (`bun test scripts/e2e/lib`) runs `role_kill_sh` on real processes: a stand-in role-init leading a group of its own, whose stand-in shim, the shim's child and a detached helper end while the role-init and a child in a session of its own stay.
+It runs its refusals of no shim and of a child naming `worker-shim` in a later argv word on real processes too, and on fake trees its refusals of two shims and of a shim in a group of its own, and a group of the role-init, the shim and its child where each but the role-init is signalled.
+A fake tree a kill could reach holds the pids of sleeps the test starts, so a signal lands on nothing else of the host.
+It runs `role_enter_sh` and `role_shim_sh` on fake trees with a stand-in `nsenter`.
 
 ## lib/h2-settings.ts
 

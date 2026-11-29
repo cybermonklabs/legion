@@ -822,10 +822,13 @@ func (r *kindTreeRig) roleInit(pod string, role claim.Role, generation uint64) (
 	return matched[0], nil
 }
 
-// killRole sends SIGKILL to the process group of role's worker-shim at generation in pod from the
-// roles container, outside every role's namespaces (role_kill_sh over that generation's
-// role-init, roleInit): the shim and its agent die, and the launcher and every other role run on.
-// Its error is the kill's own, with role_kill_sh's refusal or kill's message in it.
+// killRole sends SIGKILL, from the roles container outside every role's namespaces, to every
+// process of the process group of role's role-init at generation in pod but that role-init
+// (role_kill_sh over roleInit's pid). That group is the one internal/launcher's runRoleShim runs
+// the worker-shim in, so the shim, its agent and each process they started without a group of
+// their own die, and role-init stays to report the shim's exit and drain the generation, as it
+// does for any shim that ends. The launcher and every other role run on. Its error is the kill's
+// own, with role_kill_sh's refusal or kill's message in it.
 func (r *kindTreeRig) killRole(pod string, role claim.Role, generation uint64) (string, error) {
 	pid, err := r.roleInit(pod, role, generation)
 	if err != nil {
