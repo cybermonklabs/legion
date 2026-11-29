@@ -117,9 +117,9 @@ type ompCase struct {
 
 // ompCases holds a tester's session forked and one moved to a sibling file, each with the
 // parentSession Oh My Pi gives it and the tester's title and role claim, and a subagent's session
-// as Oh My Pi and pi-legion leave one: a parentSession, a title from Oh My Pi's title model, and no
-// role claim, since pi-legion's session_start returns for a subagent's session before it titles
-// the session or the session claims its role.
+// that carries the same title, role claim and a parentSession, as a seance consult of the tester's
+// session does (backfill_seance_test.go): each test's pathOf lays it inside the tester's session
+// directory, as Oh My Pi lays out a subagent's session, and only that tells it from the tester's own.
 func ompCases(t *testing.T) []ompCase {
 	tester := string(token(t, "LEGION-7", claim.RoleTester))
 	return []ompCase{
@@ -132,8 +132,8 @@ func ompCases(t *testing.T) []ompCase {
 			role: claim.RoleArchitect, issue: "LEGION-1"},
 		{name: "controller", id: "ses-controller", title: "Legion controller · SJAWHARLEGION", claimed: "legion-sjawharlegion-controller",
 			skip: "it is a controller's session"},
-		{name: "subagent", id: "ses-subagent", title: "Read the repository layout", parent: "/sessions/--work--/ses-tester.jsonl",
-			skip: "names no Legion role and issue"},
+		{name: "subagent", id: "ses-subagent", title: "Legion tester · LEGION-7", parent: "/sessions/--work--/ses-tester.jsonl", claimed: tester,
+			skip: "it is a subagent's session"},
 		{name: "mismatched", id: "ses-mismatched", title: "Legion tester · LEGION-7", claimed: string(token(t, "LEGION-7", claim.RoleReviewer)),
 			skip: "its envoy-role-claim names " + string(token(t, "LEGION-7", claim.RoleReviewer))},
 		{name: "unclaimed", id: "ses-unclaimed", title: "Legion tester · LEGION-7", skip: "its envoy-role-claim names no role"},
@@ -196,9 +196,11 @@ func checkOMPBackfill(t *testing.T, st *store.Store, log *logs, cases []ompCase,
 // Under tmux files, every titled Oh My Pi session under the sessions directory whose own role claim
 // names its title's token is recorded as a scanned conversation started at its header's time, the
 // tester's forked session and its session moved to a sibling file among them, each beside the
-// session it came from; a controller's, a subagent's in its parent's directory, a mismatched or
-// missing claim, an untitled and a foreign session are each skipped with one log line naming the
-// file and why; a session a registration recorded is left as the registration wrote it.
+// session it came from; a subagent's in the tester's session directory (`--work--/ses-tester/`,
+// beside `--work--/ses-tester.jsonl`), though it carries the tester's title and role claim, a
+// controller's, a mismatched or missing claim, an untitled and a foreign session are each skipped
+// with one log line naming the file and why; a session a registration recorded is left as the
+// registration wrote it.
 func TestBackfillRecordsTitledOMPSessionFilesAndSkipsTheRest(t *testing.T) {
 	st, _ := migratedStore(t)
 	registered := registerFirst(t, st)
@@ -206,7 +208,7 @@ func TestBackfillRecordsTitledOMPSessionFilesAndSkipsTheRest(t *testing.T) {
 	cases := ompCases(t)
 	pathOf := func(c ompCase) string {
 		if c.name == "subagent" {
-			return filepath.Join(dir, "--work--", "parent", c.id+".jsonl")
+			return filepath.Join(dir, "--work--", "ses-tester", c.id+".jsonl")
 		}
 		return filepath.Join(dir, "--work--", c.id+".jsonl")
 	}
@@ -231,8 +233,9 @@ func TestBackfillRecordsTitledOMPSessionFilesAndSkipsTheRest(t *testing.T) {
 }
 
 // Under a database store, the same holds of Oh My Pi's session table, the tester's forked and moved
-// sessions recorded and the subagent's skipped: a row's title is its title column's where Oh My Pi
-// set one, else its content's, and its role claim is its content's.
+// sessions recorded and the subagent's, whose row lies in the tester's row's directory, skipped: a
+// row's title is its title column's where Oh My Pi set one, else its content's, and its role claim
+// is its content's.
 func TestBackfillRecordsTitledOMPSessionsOfTheTableAndSkipsTheRest(t *testing.T) {
 	st, dsn := migratedStore(t)
 	registered := registerFirst(t, st)
@@ -243,7 +246,12 @@ func TestBackfillRecordsTitledOMPSessionsOfTheTableAndSkipsTheRest(t *testing.T)
 	}
 	t.Cleanup(func() { _ = conn.Close(context.Background()) })
 	cases := ompCases(t)
-	pathOf := func(c ompCase) string { return "/home/legion/.omp/agent/sessions/--work--/" + c.id + ".jsonl" }
+	pathOf := func(c ompCase) string {
+		if c.name == "subagent" {
+			return "/home/legion/.omp/agent/sessions/--work--/ses-tester/" + c.id + ".jsonl"
+		}
+		return "/home/legion/.omp/agent/sessions/--work--/" + c.id + ".jsonl"
+	}
 	for _, c := range cases {
 		title := c.title
 		if c.name == "tester" {
