@@ -18,7 +18,7 @@ import (
 // listenerCredentialWait is how long the listener's start waits out a refusal of its NATS
 // credential (bus.WithCredentialWait), counted from its first try to connect, across its connects:
 // the main client's and the stream's reconcile on it, then the role lane's and the session
-// consumers' (natsStart.options). runListener makes the start with it (newNATSStart). A server
+// consumers' (natsStart.options). main makes the start with it (newNATSStart). A server
 // refuses a new nkey until it reloads a configuration that names it, and a hub's servers reload
 // only once the kubelet has refreshed each one's mounted configuration. On 2026-11-22 the last of
 // a hub's servers reloaded a session listener's new nkey 64 s after its configuration changed and

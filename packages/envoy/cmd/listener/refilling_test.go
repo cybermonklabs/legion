@@ -218,7 +218,14 @@ func newListRig(t *testing.T, options listRigOptions) *listRig {
 	// The prompt reconnect redials within milliseconds of the server's return rather than on
 	// nats.go's next 1 s ReconnectWait; a row that restarts the server waits for what the reconnect
 	// does.
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), bus.WithPromptReconnect())
+	connectOptions := []bus.ConnectOption{bus.WithReplicas(1), bus.WithPromptReconnect()}
+	if options.stallRelay {
+		// The keeper ($JS.API.STREAM.INFO every 30 s) and followDeployedSubjects (every 60 s) also
+		// read the stream in the background; under the stalled relay hold both off so every request
+		// the row sees is one a list read made (TestTheListsMakeNoNATSReadWhileNATSStalls).
+		connectOptions = append(connectOptions, bus.WithKeepInterval(backgroundReadsHeld), bus.WithStreamSubjectsRefresh(backgroundReadsHeld))
+	}
+	client, err := bus.ConnectOwningStream([]string{uri}, connectOptions...)
 	if err != nil {
 		t.Fatalf("connect bus: %v", err)
 	}

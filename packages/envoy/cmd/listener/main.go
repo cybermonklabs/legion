@@ -48,7 +48,7 @@ type listenerDeps struct {
 	sessions *session.SessionRegistry
 	// clock is what the bounds this listener holds in its own process are measured on: the
 	// budget each /v1 route gives its bus work (sendRequestBudget and the read timeouts beside
-	// it), and the healthzBudget /healthz gives its bus checks. It is nil in
+	// it), and the healthzBudget /healthz and /readyz give their bus checks. It is nil in
 	// production and in every test that does not drive time, and clk reads it as clock.Real then;
 	// a test that asserts one of those bounds hands a clocktest.Fake here, reads the bound armed on
 	// it (clocktest.Fake.Armed, or SetWhen, which reads and moves under one hold of the fake's
@@ -832,7 +832,7 @@ func roleClaimRepairHealthOf(report store.RoleClaimRepairReport) roleClaimRepair
 	return health
 }
 
-// healthzBudget bounds the bus checks of one /healthz answer, and /readyz's one check.
+// healthzBudget bounds the bus checks of one /healthz or /readyz answer, armed on d.clk().
 const healthzBudget = 3 * time.Second
 
 // busAnswers is the bus check /healthz and /readyz share: a flush of the listener's connection, a
@@ -1166,14 +1166,10 @@ func inactiveThresholdFor(sessions *session.SessionRegistry, reapInterval, sweep
 // across two readings 72 hours apart, and a listener outside a cluster has no pod to show it).
 var processStart = time.Now()
 
-// main runs the listener (runListener).
-func main() { runListener() }
-
-// runListener is the listener, main's whole run, whose start on NATS waits out a refusal of its
-// credential for up to listenerCredentialWait (newNATSStart, Phase 5). main calls it, and nothing
-// else does (TestTheListenerStartEndsAtTheCredentialBound reads both in the source). Every end of
-// the run ends the process, as main's did.
-func runListener() {
+// main runs the listener, whose start on NATS waits out a refusal of its credential for up to
+// listenerCredentialWait (newNATSStart, Phase 5; TestTheListenerStartEndsAtTheCredentialBound
+// reads its start in the source).
+func main() {
 	// Validate promptReconnectBuild before loading configuration. The duration overrides
 	// are already parsed at package initialization.
 	dialOptions := listenerDialOptions()

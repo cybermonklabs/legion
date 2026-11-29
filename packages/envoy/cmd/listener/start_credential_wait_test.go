@@ -1308,12 +1308,12 @@ func TestTheListenerStartConnectsOnceTheServersHaveReloaded(t *testing.T) {
 // start whose credential the server never admits ends once the bound has passed, and main's step
 // (openListenerBus) then ends the process 1 at its last line, which names the credential's public
 // key and the last refusal; a start whose server is not there at all ends after main's ten tries,
-// not at the bound; and the production start's bound is 180 s, which runListener, main's run,
+// not at the bound; and the production start's bound is 180 s, which main
 // passes to the start (newNATSStart), whose options connectListenerBus hands to the owning connect
 // and, on an edge listener, to bus.Connect, and startRoleLane and startSessionDelivery hand to the
 // role lane's and the session consumers' connects: bus.WithCredentialWait has one call outside
 // tests, natsStart.options in cmd/listener, and bus.WithStartClock none, so every start outside a
-// test waits on the process's clock. runListener hands its step the log package's logger and
+// test waits on the process's clock. main hands its step the log package's logger and
 // os.Exit, so the line the first row reads where its own exit is called is the process's last, and
 // the process exits 1 at it. The first two rows run on a held clock (heldStart), each wait the one
 // the start asked for.
@@ -1369,22 +1369,17 @@ func TestTheListenerStartEndsAtTheCredentialBound(t *testing.T) {
 			t.Fatalf("listenerCredentialWait is %s, want 180s", listenerCredentialWait)
 		}
 		sources := listenerSources(t)
-		// main calls runListener, and nothing else does.
-		runs := callsTo(sources, "runListener")
-		if len(runs) != 1 || runs[0].in.Name.Name != "main" {
-			t.Fatalf("calls of runListener outside tests: %s; want main's one", describeCalls(runs))
-		}
-		// runListener makes the one start, with the constant.
+		// main makes the one start, with the constant.
 		starts := callsTo(sources, "newNATSStart")
-		if len(starts) != 1 || starts[0].in.Name.Name != "runListener" || !identArgument(starts[0].call, 0, "listenerCredentialWait") {
-			t.Fatalf("calls of newNATSStart outside tests: %s; want runListener's one, passing listenerCredentialWait", describeCalls(starts))
+		if len(starts) != 1 || starts[0].in.Name.Name != "main" || !identArgument(starts[0].call, 0, "listenerCredentialWait") {
+			t.Fatalf("calls of newNATSStart outside tests: %s; want main's one, passing listenerCredentialWait", describeCalls(starts))
 		}
-		// runListener's one Phase 5 step hands a start that fails to the log package's logger and
+		// main's one Phase 5 step hands a start that fails to the log package's logger and
 		// os.Exit (openListenerBus): the line the first row reads is the process's last, and the
 		// process exits 1 at it.
 		steps := callsTo(sources, "openListenerBus")
-		if len(steps) != 1 || steps[0].in.Name.Name != "runListener" || !packageCallArgument(steps[0].call, 3, "log", "Default") || !packageArgument(steps[0].call, 5, "os", "Exit") {
-			t.Fatalf("calls of openListenerBus outside tests: %s; want runListener's one, passing log.Default() and os.Exit", describeCalls(steps))
+		if len(steps) != 1 || steps[0].in.Name.Name != "main" || !packageCallArgument(steps[0].call, 3, "log", "Default") || !packageArgument(steps[0].call, 5, "os", "Exit") {
+			t.Fatalf("calls of openListenerBus outside tests: %s; want main's one, passing log.Default() and os.Exit", describeCalls(steps))
 		}
 		// The one wait any program of the module passes to a connect is the listener's own, and no
 		// program gives a start a clock of its own (bus.WithStartClock, which only tests pass), so

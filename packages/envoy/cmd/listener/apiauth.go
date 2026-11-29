@@ -91,17 +91,18 @@ type listenerAPIAuth struct {
 	// route names the route a request reaches, the counter's path label (startingGate.route);
 	// nil names the pattern the request was routed by (http.Request.Pattern).
 	route func(*http.Request) string
-	// now is the clock the once-a-minute warnings read; nil is time.Now.
-	now func() time.Time
-	// clock is what identityBudget is armed on (identityCheck): nil in production and in every
-	// test that does not drive time, read as clock.Real then (clk). A test that asserts the budget
-	// hands a clocktest.Fake here, reads the budget armed on it as the request arrives and moves
-	// the fake to it, rather than waiting 4 s on the machine's own clock.
+	// clock is what identityBudget is armed on (identityCheck) and what the once-a-minute
+	// admission warnings read (newAdmissionWarnings): nil in production and in every test that
+	// does not drive time, read as clock.Real then (clk). A test that asserts the budget or the
+	// warning window hands a clocktest.Fake here, reads the budget armed on it as the request
+	// arrives or moves the fake across the minute, rather than waiting on the machine's own
+	// clock.
 	clock clock.Clock
 }
 
-// clk is the clock identityBudget is armed on: the one a test gave the auth, and clock.Real for
-// an auth built without one, which every production build is.
+// clk is the clock identityBudget is armed on and the once-a-minute admission warnings read: the
+// one a test gave the auth, and clock.Real for an auth built without one, which every production
+// build is.
 func (a listenerAPIAuth) clk() clock.Clock {
 	if a.clock == nil {
 		return clock.Real()
@@ -214,23 +215,12 @@ var (
 )
 
 // listenerDiscoveryOptions is what every identity token verifier the listener builds takes
-// (oidc.NewLazyVerifier): the timings of a test build that set them, and none in every other
-// build. A build that set either to no positive duration stops at package init.
-var listenerDiscoveryOptions = discoveryOptions(
-	listenerBuildDuration("discoveryRetrySpacingBuild", discoveryRetrySpacingBuild, 0),
-	listenerBuildDuration("discoveryRetryFirstBuild", discoveryRetryFirstBuild, 0))
-
-// discoveryOptions is the verifier options of a build's discovery timings, each left out where
-// it is zero, oidc's own then.
-func discoveryOptions(spacing, first time.Duration) []oidc.LazyOption {
-	var options []oidc.LazyOption
-	if spacing > 0 {
-		options = append(options, oidc.WithDiscoveryRetrySpacing(spacing))
-	}
-	if first > 0 {
-		options = append(options, oidc.WithDiscoveryRetryFirst(first))
-	}
-	return options
+// (oidc.NewLazyVerifier): the timings of a test build that set them, and oidc's own where a build
+// left either unset (a zero duration, which each option ignores). A build that set either to no
+// positive duration stops at package init.
+var listenerDiscoveryOptions = []oidc.LazyOption{
+	oidc.WithDiscoveryRetrySpacing(listenerBuildDuration("discoveryRetrySpacingBuild", discoveryRetrySpacingBuild, 0)),
+	oidc.WithDiscoveryRetryFirst(listenerBuildDuration("discoveryRetryFirstBuild", discoveryRetryFirstBuild, 0)),
 }
 
 // identityCheck arms identityBudget on clk as the check begins, waits until the budget ends at the
@@ -423,7 +413,7 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 		panic("listener API auth built with Google identities but no verifier for them")
 	}
 	open := !auth.requiresBearer()
-	warnings := newAdmissionWarnings(auth.now)
+	warnings := newAdmissionWarnings(auth.clk().Now)
 	admit := func(w http.ResponseWriter, r *http.Request, credential string) {
 		path := r.Pattern
 		if auth.route != nil {

@@ -190,22 +190,32 @@ func NewLazyVerifier(issuer, audience string, options ...LazyOption) *LazyVerifi
 // after a failed read (NewLazyVerifier).
 type LazyOption func(*discovery[*Verifier])
 
-// WithDiscoveryRetrySpacing makes spacing, which is positive, the least time between two failed
-// discovery attempts of the verifier, in place of discoveryRetrySpacing (5 s). It exists for a
-// process a test starts as a binary (the listener's main.discoveryRetrySpacingBuild), whose test
-// waits for the next attempt once its stand-in issuer answers again rather than for 5 s; every
-// other caller keeps the 5 s that spares an issuer in an outage one read per request.
+// WithDiscoveryRetrySpacing makes spacing the least time between two failed discovery attempts of
+// the verifier, in place of discoveryRetrySpacing (5 s). With spacing of zero or less, the option
+// changes nothing and the verifier keeps discoveryRetrySpacing. It exists for a process a test
+// starts as a binary (the listener's main.discoveryRetrySpacingBuild), whose test waits for the
+// next attempt once its stand-in issuer answers again rather than for 5 s; every other caller
+// keeps the 5 s that spares an issuer in an outage one read per request.
 func WithDiscoveryRetrySpacing(spacing time.Duration) LazyOption {
-	return func(d *discovery[*Verifier]) { d.spacing = spacing }
+	return func(d *discovery[*Verifier]) {
+		if spacing > 0 {
+			d.spacing = spacing
+		}
+	}
 }
 
-// WithDiscoveryRetryFirst makes first, which is positive, the wait of the verifier's background
-// loop (Run) after its first failed attempt, in place of discoveryRetryFirst (1 s); it doubles
-// after each failure up to discoveryRetryMax as before. It exists for a process a test starts as
-// a binary (the listener's main.discoveryRetryFirstBuild), whose test waits for the loop's next
-// failed rounds rather than for a second and more; every other caller keeps the second.
+// WithDiscoveryRetryFirst makes first the wait of the verifier's background loop (Run) after its
+// first failed attempt, in place of discoveryRetryFirst (1 s); it doubles after each failure up to
+// discoveryRetryMax as before. With first of zero or less, the option changes nothing and the
+// verifier keeps discoveryRetryFirst. It exists for a process a test starts as a binary (the
+// listener's main.discoveryRetryFirstBuild), whose test waits for the loop's next failed rounds
+// rather than for a second and more; every other caller keeps the second.
 func WithDiscoveryRetryFirst(first time.Duration) LazyOption {
-	return func(d *discovery[*Verifier]) { d.retryFirst = first }
+	return func(d *discovery[*Verifier]) {
+		if first > 0 {
+			d.retryFirst = first
+		}
+	}
 }
 
 // Verify is Verifier.Verify once the issuer is discovered, discovering it first when it is not
