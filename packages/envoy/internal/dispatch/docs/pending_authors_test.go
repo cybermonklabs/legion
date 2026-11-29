@@ -670,21 +670,24 @@ func TestAnUploadOnOneProcessClearsTheAuthorItReadFromTheStore(t *testing.T) {
 //
 // The appends are more than any batch, threshold or step of the product on their path, so no such
 // bound is what keeps the record small. The fold (roomHold.add, foldLocked) folds the whole run at
-// each append, and the upload's drop takes every entry the upload held in one pass
-// (roomHold.consumed) and one statement (deleteHeldPendingAuthors): neither has a batch. Each
-// append here is a transaction of its own (appendCreditedTo), and a room's own appends land in
-// batches of at most roomAppendBatchUpdates (256) updates; a document's rows compact once
-// compactMinRows (16) of them are older than compactTail (2 min), which no row here grows to be.
-// The run folded before the break and the run held one by one after it are each one longer than a
-// room's batch: the fewest appends that make both runs longer than both bounds.
+// each append, the room's cursor takes each version in the same way (advanceRoomCursor), and the
+// upload's drop takes every entry the upload held in one pass (roomHold.consumed) and one
+// statement (deleteHeldPendingAuthors): none of them has a batch. Each append is one update in a
+// transaction of its own (appendCreditedTo, AppendUpdatesWithCredit), which stores the updates it
+// is handed as given, so roomAppendBatchUpdates, the cap on the run a room's own queued updates
+// land in (batchRunLocked), is not on their path. Each append notes the document to the compaction
+// queue, which folds its rows once compactMinRows (16) of them are older than compactTail (2 min):
+// no row here grows that old, and the runs are longer than that count all the same. The run folded
+// before the break and the run held one by one after it are each one longer than compactMinRows:
+// the fewest appends that make both runs longer than it.
 func TestARoomsHeldUpdatesStayBoundedAcrossManyAppendsAndAnUpload(t *testing.T) {
 	t.Parallel()
 	// appends/2 is the run folded before the uncredited append and appends-appends/2-1 the run held
-	// after it; the check below keeps each longer than both bounds the comment above names.
-	const appends = 2*roomAppendBatchUpdates + 3
-	if folded, held := appends/2, appends-appends/2-1; min(folded, held) <= max(roomAppendBatchUpdates, compactMinRows) {
-		t.Fatalf("%d appends fold a run of %d and hold %d one by one, want each longer than a room's append batch (%d) and the compaction's row count (%d)",
-			appends, folded, held, roomAppendBatchUpdates, compactMinRows)
+	// after it; the check below keeps each longer than the bound the comment above names.
+	const appends = 2*compactMinRows + 3
+	if folded, held := appends/2, appends-appends/2-1; min(folded, held) <= compactMinRows {
+		t.Fatalf("%d appends fold a run of %d and hold %d one by one, want each longer than the compaction's row count (compactMinRows, %d)",
+			appends, folded, held, compactMinRows)
 	}
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
@@ -701,9 +704,9 @@ func TestARoomsHeldUpdatesStayBoundedAcrossManyAppendsAndAnUpload(t *testing.T) 
 	}
 	hold := &instance.hold
 	// The appends below reach the store directly, which touches no room, so the room is kept
-	// resident past ygo's idle timeout (a minute) by reading it, every fiftieth of the run, and
-	// must stay the instance the hold is of.
-	const keepResidentEvery = appends / 50
+	// resident past ygo's idle timeout (a minute) by reading it, every fiftieth of the run and at
+	// least at every append, and must stay the instance the hold is of.
+	const keepResidentEvery = max(1, appends/50)
 	keepResident := func() {
 		t.Helper()
 		if err := taskA.warmLiveDocument(context.Background(), artifactID); err != nil {
