@@ -10,11 +10,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A close withdraws the spec's approval request and a reopen restores it with the turn it had, so
@@ -78,6 +78,11 @@ type closedEditFixture struct {
 	documents *docs.Service
 	spec      string
 	peer      *syncedPeer
+	// clocks holds the fake clock the document service's timers run on (newClosedSettlementHandler's),
+	// which settleClosedEdit and reopenAndSettle move through each settlement they wait for; it is
+	// empty for a service on the real clock, whose settle delay runs the settlement by itself
+	// (spec_form_reopen_test.go's).
+	clocks []*clocktest.Fake
 }
 
 // replaceFirstParagraph is a browser edit that replaces the text of the document's first
@@ -93,8 +98,9 @@ func replaceFirstParagraph(from, to string) func(*pmdoc.Node) error {
 }
 
 // settleClosedEdit has alice's browser make edit in the spec of a closed issue, waits until the
-// store holds it, which leaves the spec owed, and runs the resumption, which settles the spec on
-// the closed issue. It answers the spec's latest version once the spec owes nothing.
+// store holds it, which leaves the spec owed, and runs the resumption, which arms the spec's
+// settlement on the closed issue. It waits until the spec owes nothing, moving f's clocks through
+// that settlement (awaitOwingNothingOn), and answers the spec's latest version then.
 func settleClosedEdit(t *testing.T, f closedEditFixture, edit func(*pmdoc.Node) error) int {
 	t.Helper()
 	stored := storedUpdateCount(t, f.database, f.spec)
@@ -104,13 +110,14 @@ func settleClosedEdit(t *testing.T, f closedEditFixture, edit func(*pmdoc.Node) 
 	if err := f.documents.ResumeOwedSettlementsForTest(context.Background(), 0); err != nil {
 		t.Fatalf("resume the closed issue's owed settlements: %v", err)
 	}
-	awaitSettled(t, f.database, f.spec)
+	awaitOwingNothingOn(t, f.database, f.spec, f.clocks...)
 	return readApproval(t, f.handler, f.spec).Approval.LatestVersion
 }
 
 // reopenAndSettle reopens issue through PATCH /api/v1/issues/{key} as alice and runs the
-// resumption, which settles whatever the reopen left owed, as the room's next load, its timer or
-// the resumption does.
+// resumption, which arms the settlement of whatever the reopen left owed, as the room's next load
+// or its timer would, and waits until the spec owes nothing, moving f's clocks through that
+// settlement (awaitOwingNothingOn).
 func reopenAndSettle(t *testing.T, f closedEditFixture, issue string) {
 	t.Helper()
 	if reopened := dispatchRequest(t, f.handler, http.MethodPatch, "/api/v1/issues/"+issue, map[string]string{"status": "todo"}, "alice"); reopened.Code != http.StatusOK {
@@ -119,7 +126,7 @@ func reopenAndSettle(t *testing.T, f closedEditFixture, issue string) {
 	if err := f.documents.ResumeOwedSettlementsForTest(context.Background(), 0); err != nil {
 		t.Fatalf("resume the reopened issue's owed settlements: %v", err)
 	}
-	awaitSettled(t, f.database, f.spec)
+	awaitOwingNothingOn(t, f.database, f.spec, f.clocks...)
 }
 
 // describeApproval is a document's approval as approvalRead holds it, for a failure message.
@@ -158,10 +165,10 @@ func describeApproval(read approvalRead) string {
 // and the spec reads approved.
 func TestAReopenedApprovalRequestNamesTheVersionAClosedSettlementWrote(t *testing.T) {
 	t.Parallel()
-	handler, database, documentService := newClosedSettlementHandler(t)
+	handler, database, documentService, settles := newClosedSettlementHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Approval and a margin edit", "Context\n")
-	f := closedEditFixture{handler: handler, database: database, documents: documentService, spec: issue.PrimaryArtifactID}
-	awaitSettled(t, database, f.spec)
+	f := closedEditFixture{handler: handler, database: database, documents: documentService, spec: issue.PrimaryArtifactID, clocks: []*clocktest.Fake{settles}}
+	settleNow(t, documentService, database, f.spec, settles)
 	request := requestApproval(t, handler, f.spec)
 	named := request.Approval.Version
 	if before := readBlockAsk(t, handler, request.ID); before.State != "open" || before.WaitingOn != "human" {
@@ -170,7 +177,7 @@ func TestAReopenedApprovalRequestNamesTheVersionAClosedSettlementWrote(t *testin
 
 	f.peer = connectBrowserPeer(t, documentService, f.spec)
 	closeIssueThroughPatch(t, handler, database, issue.Key)
-	awaitSettled(t, database, f.spec)
+	settleNow(t, documentService, database, f.spec, settles)
 	closed := settleClosedEdit(t, f, replaceFirstParagraph("Context", "Context, edited in the margin"))
 	if _, written := documentTexts(t, handler, f.spec); closed <= named || !strings.Contains(written, "edited in the margin") {
 		t.Fatalf("the closed issue's settlement left the spec at version %d reading:\n%s\nwant a version above the %d the request names, holding the edit",
@@ -182,10 +189,10 @@ func TestAReopenedApprovalRequestNamesTheVersionAClosedSettlementWrote(t *testin
 
 	seq := latestIssueSeq(t, database, issue.Key)
 	reopenAndSettle(t, f, issue.Key)
-	restored := testwait.Until(t, fmt.Sprintf("the restored request to name version %d, the one the closed issue's settlement wrote (the request)", closed), func() (carriedAsk, bool) {
+	restored := awaitSettledOn(t, fmt.Sprintf("the restored request to name version %d, the one the closed issue's settlement wrote (the request)", closed), func() (carriedAsk, bool) {
 		read := readCarriedAsk(t, handler, request.ID)
 		return read, read.Approval.Version == closed
-	})
+	}, settles)
 	if ask := readBlockAsk(t, handler, request.ID); ask.State != "open" || ask.WaitingOn != "agent" || restored.Approval.RequestedVersion != named {
 		t.Fatalf("restored request = %s waiting on %q requested at version %d, want open waiting on its agent, requested at %d, since version %d changed the text",
 			ask.State, ask.WaitingOn, restored.Approval.RequestedVersion, named, closed)
@@ -218,10 +225,10 @@ func TestAReopenedApprovalRequestNamesTheVersionAClosedSettlementWrote(t *testin
 // version N.
 func TestAReopenCarriesAnApprovalToTheApprovedTextAClosedSettlementWroteBack(t *testing.T) {
 	t.Parallel()
-	handler, database, documentService := newClosedSettlementHandler(t)
+	handler, database, documentService, settles := newClosedSettlementHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "An approved text written back while closed", "Context\n")
-	f := closedEditFixture{handler: handler, database: database, documents: documentService, spec: issue.PrimaryArtifactID}
-	awaitSettled(t, database, f.spec)
+	f := closedEditFixture{handler: handler, database: database, documents: documentService, spec: issue.PrimaryArtifactID, clocks: []*clocktest.Fake{settles}}
+	settleNow(t, documentService, database, f.spec, settles)
 	approved := reviewDocument(t, handler, f.spec, "alice", "approved", "")
 	_, approvedText := documentTexts(t, handler, f.spec)
 
@@ -230,13 +237,13 @@ func TestAReopenCarriesAnApprovalToTheApprovedTextAClosedSettlementWroteBack(t *
 	f.peer.edit(t, replaceFirstParagraph("Context", "Context, changed while open"))
 	f.peer.barrier(t)
 	awaitStoredUpdates(t, database, f.spec, stored+1)
-	awaitSettledVersionHolding(t, handler, database, f.spec, "changed while open")
+	awaitSettledVersionHolding(t, handler, database, f.spec, "changed while open", settles)
 	if read := readApproval(t, handler, f.spec); read.Approval == nil || read.Approval.State != "stale" || read.Approval.LatestVersion != approved.Version+1 {
 		t.Fatalf("approval after the edit on the open issue = %s, want stale at version %d", describeApproval(read), approved.Version+1)
 	}
 
 	closeIssueThroughPatch(t, handler, database, issue.Key)
-	awaitSettled(t, database, f.spec)
+	settleNow(t, documentService, database, f.spec, settles)
 	closed := settleClosedEdit(t, f, replaceFirstParagraph("Context, changed while open", "Context"))
 	if _, written := documentTexts(t, handler, f.spec); closed != approved.Version+2 || written != approvedText {
 		t.Fatalf("the closed issue's settlement left version %d reading:\n%s\nwant version %d holding the approved version %d's text:\n%s",
@@ -326,17 +333,17 @@ func eventKinds(logged []loggedEvent) []string {
 // version on an open issue would have moved it.
 func TestAReopenKeepsTheRequestWithThePersonWhenAClosedSettlementWroteBackItsText(t *testing.T) {
 	t.Parallel()
-	handler, database, documentService := newClosedSettlementHandler(t)
+	handler, database, documentService, settles := newClosedSettlementHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "A requested text written back while closed", "Context\n")
-	f := closedEditFixture{handler: handler, database: database, documents: documentService, spec: issue.PrimaryArtifactID}
-	awaitSettled(t, database, f.spec)
+	f := closedEditFixture{handler: handler, database: database, documents: documentService, spec: issue.PrimaryArtifactID, clocks: []*clocktest.Fake{settles}}
+	settleNow(t, documentService, database, f.spec, settles)
 	request := requestApproval(t, handler, f.spec)
 	named := request.Approval.Version
 	_, namedText := documentTexts(t, handler, f.spec)
 
 	f.peer = connectBrowserPeer(t, documentService, f.spec)
 	closeIssueThroughPatch(t, handler, database, issue.Key)
-	awaitSettled(t, database, f.spec)
+	settleNow(t, documentService, database, f.spec, settles)
 	if edited := settleClosedEdit(t, f, replaceFirstParagraph("Context", "Context, edited in the margin")); edited != named+1 {
 		t.Fatalf("the closed issue's settlement of the edit left the spec at version %d, want %d", edited, named+1)
 	}
@@ -486,10 +493,10 @@ func TestOnlyASettlementsVersionKeepsAnApprovalRequestWithThePerson(t *testing.T
 // nothing else, and the request names version N+1, requested at N, as before the close.
 func TestAReopenWithNoClosedVersionMovesAndCarriesNothing(t *testing.T) {
 	t.Parallel()
-	handler, database, documentService := newClosedSettlementHandler(t)
+	handler, database, documentService, settles := newClosedSettlementHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "A reopen with no closed version", "Context\n")
 	spec := issue.PrimaryArtifactID
-	awaitSettled(t, database, spec)
+	settleNow(t, documentService, database, spec, settles)
 	request := requestApproval(t, handler, spec)
 	named := request.Approval.Version
 	peer := connectBrowserPeer(t, documentService, spec)
@@ -497,7 +504,7 @@ func TestAReopenWithNoClosedVersionMovesAndCarriesNothing(t *testing.T) {
 	peer.edit(t, replaceFirstParagraph("Context", "Context, changed while open"))
 	peer.barrier(t)
 	awaitStoredUpdates(t, database, spec, stored+1)
-	awaitSettledVersionHolding(t, handler, database, spec, "changed while open")
+	awaitSettledVersionHolding(t, handler, database, spec, "changed while open", settles)
 	moved := readCarriedAsk(t, handler, request.ID)
 	if moved.Approval.Version != named+1 || moved.Approval.RequestedVersion != named {
 		t.Fatalf("the request after the edit on the open issue names version %d requested %d, want %d requested %d",
@@ -505,7 +512,7 @@ func TestAReopenWithNoClosedVersionMovesAndCarriesNothing(t *testing.T) {
 	}
 
 	closeIssueThroughPatch(t, handler, database, issue.Key)
-	awaitSettled(t, database, spec)
+	settleNow(t, documentService, database, spec, settles)
 	if latest := readApproval(t, handler, spec).Approval.LatestVersion; latest != named+1 {
 		t.Fatalf("the spec is at version %d after the close, want %d: the close left nothing to save", latest, named+1)
 	}
@@ -513,7 +520,7 @@ func TestAReopenWithNoClosedVersionMovesAndCarriesNothing(t *testing.T) {
 	if reopened := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{"status": "todo"}, "alice"); reopened.Code != http.StatusOK {
 		t.Fatalf("reopen: status=%d body=%s", reopened.Code, reopened.Body.String())
 	}
-	awaitSettled(t, database, spec)
+	settleNow(t, documentService, database, spec, settles)
 	if kinds := eventKinds(issueEventsAfter(t, database, issue.Key, seq)); !slices.Equal(kinds, []string{"ask.opened", "issue.updated"}) {
 		t.Fatalf("the reopen appended %v, want only the restored request's ask.opened and the issue.updated", kinds)
 	}
@@ -532,10 +539,10 @@ func TestAReopenWithNoClosedVersionMovesAndCarriesNothing(t *testing.T) {
 // reopen appends no artifact.approved, only its own issue.updated.
 func TestAReopenWritesNoSecondReviewForAnApprovalAlreadyCarriedToTheLatestVersion(t *testing.T) {
 	t.Parallel()
-	handler, database, documentService := newClosedSettlementHandler(t)
+	handler, database, documentService, settles := newClosedSettlementHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "An approval carried before the close", "Context\n")
 	spec := issue.PrimaryArtifactID
-	awaitSettled(t, database, spec)
+	settleNow(t, documentService, database, spec, settles)
 	approved := reviewDocument(t, handler, spec, "alice", "approved", "")
 	peer := connectBrowserPeer(t, documentService, spec)
 	for _, edit := range []struct{ from, to, settled string }{
@@ -546,7 +553,7 @@ func TestAReopenWritesNoSecondReviewForAnApprovalAlreadyCarriedToTheLatestVersio
 		peer.edit(t, replaceFirstParagraph(edit.from, edit.to))
 		peer.barrier(t)
 		awaitStoredUpdates(t, database, spec, stored+1)
-		awaitSettledVersionHolding(t, handler, database, spec, edit.settled)
+		awaitSettledVersionHolding(t, handler, database, spec, edit.settled, settles)
 	}
 	carried := approved.Version + 2
 	if read := readApproval(t, handler, spec); read.Approval == nil || read.Approval.State != "approved" || read.Approval.LatestVersion != carried ||
@@ -556,12 +563,12 @@ func TestAReopenWritesNoSecondReviewForAnApprovalAlreadyCarriedToTheLatestVersio
 	reviews := artifactReviewCount(t, database, spec)
 
 	closeIssueThroughPatch(t, handler, database, issue.Key)
-	awaitSettled(t, database, spec)
+	settleNow(t, documentService, database, spec, settles)
 	seq := latestIssueSeq(t, database, issue.Key)
 	if reopened := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{"status": "todo"}, "alice"); reopened.Code != http.StatusOK {
 		t.Fatalf("reopen: status=%d body=%s", reopened.Code, reopened.Body.String())
 	}
-	awaitSettled(t, database, spec)
+	settleNow(t, documentService, database, spec, settles)
 	if kinds := eventKinds(issueEventsAfter(t, database, issue.Key, seq)); !slices.Equal(kinds, []string{"issue.updated"}) {
 		t.Fatalf("the reopen appended %v, want only its issue.updated", kinds)
 	}

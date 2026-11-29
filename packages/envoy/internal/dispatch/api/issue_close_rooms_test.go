@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -154,17 +155,26 @@ func TestAKeystrokeWaitingOnASlowClosesDocumentLockIsStored(t *testing.T) {
 	// milliseconds rather than in the deployment's two seconds (the docs package's closeMargin).
 	const margin = 50 * time.Millisecond
 	wrapper := &peerInsertDocs{}
+	// The closing process's document service runs its timers on settles, a fake clock, at
+	// production's settle delay: the spec's first settlement, which indexes the decision the close
+	// withdraws, runs at once (settleNow), and no settlement of the close's own write runs before
+	// the cleanup's, which the test needs none of. The same clock runs that process's wait for the
+	// other process's answers to a room query (room_query.go), which nothing moves: each query the
+	// close asks of the browser's process is answered, by a room that holds nothing unstored when
+	// it is asked (the flush before the withdrawal takes the document's lock), or once the
+	// keystroke its append was holding has landed after the close's commit.
+	settles := clocktest.New(time.Now())
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Identity: headerIdentity(database), Settle: 20 * time.Millisecond})
-		t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
+		documentService = docs.New(docs.Deps{Store: database, Identity: headerIdentity(database), Clock: settles})
+		t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
 		wrapper.API = documentService
 		return wrapper
 	})
 	runDocumentRoomSync(t, database, documentService)
 	issue := createInteractionIssue(t, handler, "TEST", "A slow close", closeDecision)
+	settleNow(t, documentService, database, issue.PrimaryArtifactID, settles)
 	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "close-decision", "Ship it?")
-	awaitSettled(t, database, issue.PrimaryArtifactID)
 
 	// The browser's room is on another process, which hears the close from its commit.
 	second := storetest.SecondProcess(t, database)
