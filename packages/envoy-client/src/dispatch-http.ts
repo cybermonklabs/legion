@@ -1151,21 +1151,31 @@ function refusalIn(json: ParsedJson): DispatchRefusal | undefined {
 /**
  * How many times `#send` sends a request again after an answer Dispatch asks it to wait out
  * (`waitsOut`), on top of the first send. Two keeps an agent's call within a few seconds of
- * `Retry-After` while a short burst of load passes, without turning a server that stays overloaded
- * into three times the requests. A keyed write keeps the pacing of its own asking under its key
+ * `Retry-After` while a short burst of load passes, at the cost of at most three sends per call to
+ * a server that stays overloaded. A keyed write keeps the pacing of its own asking under its key
  * (`DispatchWriteRetry`).
  */
-const RETRIES = 2;
+const WAIT_OUT_RETRIES = 2;
 
 /** The wait when an answer to wait out asks for none: no `Retry-After`, one `retryAfterMs` cannot
- *  read, or one that works out to no wait (`0`, or a date already past). Dispatch's own is `1`. */
-const DEFAULT_RETRY_AFTER_SECONDS = 1;
+ *  read, or one that works out to no wait (`0`, or a date already past). Dispatch's own is 1 s. */
+const WAIT_OUT_DEFAULT_MS = 1_000;
 
 /**
  * The most a wait-out waits past `Retry-After`, a random share of it per wait, so the agents one
  * overload refused together do not all come back in the same instant.
  */
-const RETRY_JITTER_MS = 250;
+const WAIT_OUT_JITTER_MS = 250;
+
+/**
+ * The least time a wait-out leaves between the end of its wait and the client's deadline
+ * (`#deadlineAt`), since the send after the wait needs time before the deadline: cut off in flight
+ * by the client's own signal, a GET ends in a bare timeout rather than the refusal and its advice,
+ * and a PUT, a DELETE or `sendRoute`'s write that Dispatch refused before anything ran ends as a
+ * `DispatchWriteUnsettledError`. 1 s is the time the client leaves a request after its credential
+ * at the default deadline (`credentialDeadline`, src/bearer.ts).
+ */
+const WAIT_OUT_SEND_RESERVE_MS = 1_000;
 
 /**
  * The `DispatchServiceError` of Dispatch's own refusal `refusal` (`refusalIn`), read from
@@ -3798,14 +3808,15 @@ export class DispatchClient {
    * request (`#sendOnce`), and sends it again while Dispatch's answer is one it asks the client to
    * wait out (`waitsOut`: a `429 OVERLOADED` or `429 EDIT_QUEUE_FULL` to any method, a
    * `503 DATABASE_BUSY` or `503 REQUEST_TIMEOUT` to a GET). Each wait is the answer's
-   * `Retry-After` (`retryAfterMs`, delay-seconds or an HTTP date), `DEFAULT_RETRY_AFTER_SECONDS`
-   * where the header is missing, unreadable or asks for no wait at all (`0`, or a date already
-   * past), plus up to `RETRY_JITTER_MS`. Because of these answers the request goes at most
-   * `RETRIES` + 1 times, three, and no wait is taken that ends past the client's deadline
-   * (`#deadlineAt`). The wait is taken on `writeRetry`'s timer (`pause`), which a test replaces,
-   * and `signal` aborts it beside the client's own signal, as it aborts each send. Giving up
-   * throws the last such refusal (`refusalError`, its `Retry-After` in `retryAfterMs`), with advice
-   * naming the attempts and the wait; every other answer goes on as below.
+   * `Retry-After` (`retryAfterMs`, delay-seconds or an HTTP date), `WAIT_OUT_DEFAULT_MS` where the
+   * header is missing, unreadable or asks for no wait at all (`0`, or a date already past), plus up
+   * to `WAIT_OUT_JITTER_MS`. Because of these answers the request goes at most
+   * `WAIT_OUT_RETRIES` + 1 times, three, and a wait must end at least `WAIT_OUT_SEND_RESERVE_MS`
+   * before the client's deadline (`#deadlineAt`), for the send after it; none is taken that ends
+   * later. The wait is taken on `writeRetry`'s timer (`pause`), which a test replaces, and
+   * `signal` aborts it beside the client's own signal, as it aborts each send. Giving up throws the
+   * last such refusal (`refusalError`, its `Retry-After` in `retryAfterMs`), with advice naming the
+   * attempts and the wait, in whole seconds rounded up; every other answer goes on as below.
    *
    * It also sends the request once more where Dispatch answers that the token presented is not
    * live (`tokenNotLive`, its `401 BROKER_TOKEN_NOT_ACTIVE`) and the credential can be told so
@@ -3865,13 +3876,14 @@ export class DispatchClient {
         current = stalePresentation === undefined ? sent : { ...sent, stalePresentation };
         break;
       }
-      const waitMs = retryAfterMs(answer.headers) || DEFAULT_RETRY_AFTER_SECONDS * 1_000;
-      const seconds = Math.round(waitMs / 1_000);
-      const wait = waitMs + Math.random() * RETRY_JITTER_MS;
+      const waitMs = retryAfterMs(answer.headers) || WAIT_OUT_DEFAULT_MS;
+      // Rounded up: a date under a second ahead is advised as 1 s, never 0.
+      const seconds = Math.ceil(waitMs / 1_000);
+      const wait = waitMs + Math.random() * WAIT_OUT_JITTER_MS;
       const refused =
         `${refusal.error}; Dispatch refused ${attempt === 1 ? "1 attempt" : `${attempt} attempts`} ` +
         `with ${answer.status} ${refusal.code}`;
-      if (attempt > RETRIES) {
+      if (attempt > WAIT_OUT_RETRIES) {
         throw refusalError(
           answer,
           refusal,
@@ -3879,7 +3891,7 @@ export class DispatchClient {
             "(Retry-After) and try again"
         );
       }
-      if (performance.now() + wait >= this.#deadlineAt) {
+      if (performance.now() + wait + WAIT_OUT_SEND_RESERVE_MS >= this.#deadlineAt) {
         throw refusalError(
           answer,
           refusal,
