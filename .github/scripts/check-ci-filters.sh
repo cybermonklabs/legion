@@ -324,7 +324,11 @@
 #      here would say so. The one other reference an output may carry is the every-job term's
 #      `steps.scope.outputs.every_job`, written by the job's scope step, which
 #      ci-router-outputs.test.sh runs and holds to what it selects, and only beside a filter's
-#      verdict: an output that reads it alone is true only on a run that selects every job. Also
+#      verdict: an output that reads it alone is true only on a run that selects every job. Its
+#      other output, `steps.scope.outputs.two_builds_alone`, which a dispatch naming the two-build
+#      job's previous build writes, only dispatch_two_builds and dispatch_two_builds_go may read,
+#      right after the every-job term: read elsewhere it would select another job on a dispatch that
+#      runs that job alone. Also
 #      a changes job with no step of id `scope`, and an output but ref_is_main that does not open
 #      with `${{ steps.scope.outputs.every_job && `, since one written with an older
 #      `github.event_name == 'workflow_dispatch' && 'true'` term selects its job on every dispatch
@@ -527,9 +531,9 @@
 # name with which go compiles the same files and runs the same tests, such as GOMAXPROCS, may join
 # ENV_ALLOWED; until it does, it refuses the step. One value of GOFLAGS counts as such a name, for
 # a simple command and a pinned step alike: exactly
-# `-exec=${{ github.workspace }}/.github/scripts/go-cpu-exec.py` as its whole value, in the
-# workflow's or a job's env (never a step's) of a workflow file that holds the steps of a job whose
-# gate reads that wrapper (ci_filter_coverage.py's GO_CPU_GOFLAGS says why). Any other claimed
+# `-exec=${{ github.workspace }}/.github/scripts/go-cpu-exec.py` as its whole value, taken in the
+# workflow's or a job's env (never a step's) around the steps of a ci.yaml job whose job gate reads
+# that wrapper (ci_filter_coverage.py's GO_CPU_WRAPPER says why). Any other claimed
 # command - an assignment of a name outside ENV_ALLOWED such as GOFLAGS or GOOS, another flag, a
 # pipe, a quote, a substitution, a cd, another line in its step - counts as reading every Go file
 # of the repository, every file under a Go module's directory (each directory holding a go.mod:

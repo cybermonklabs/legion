@@ -1229,6 +1229,14 @@ SCOPE_OUTPUT = "every_job"
 # How every output of the changes job but REF_OUTPUT opens; then `'true' ||` its own term, or
 # filter_verdicts' `'{}' ||` the filter step's outputs as JSON.
 EVERY_JOB_TERM = f"${{{{ steps.{SCOPE_STEP_ID}.outputs.{SCOPE_OUTPUT} && "
+# The scope step's other output, two_builds_alone: true on a dispatch that names the two-build
+# job's previous build (ci.yaml's two-builds-previous input), which runs that job alone
+# (.github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone).
+# The two outputs that select the job and its Go step may read it, and only as their second term,
+# right after the every-job term; ci-router-outputs.test.sh holds what such a dispatch selects.
+TWO_BUILDS_OUTPUT = "two_builds_alone"
+TWO_BUILDS_OUTPUTS = ("dispatch_two_builds", "dispatch_two_builds_go")
+TWO_BUILDS_TERM = f"{EVERY_JOB_TERM}'true' || steps.{SCOPE_STEP_ID}.outputs.{TWO_BUILDS_OUTPUT} && 'true' || "
 
 
 def handed_on(document: dict) -> set:
@@ -1252,7 +1260,10 @@ def check_output_steps(document: dict, filters: dict, problems: list[Annotation]
     EVERY_JOB_TERM: an output that does not, an older `github.event_name == 'workflow_dispatch' &&
     'true'` term among them, selects its job on every dispatch of a branch, or leaves it off
     main's, and a job without the step has no term to open its outputs with. Both are refused
-    here; no other rule of this check sees them.
+    here; no other rule of this check sees them. The scope step's TWO_BUILDS_OUTPUT is no filter's
+    verdict either: the outputs TWO_BUILDS_OUTPUTS may read it, as the term TWO_BUILDS_TERM opens
+    them with, and any other read of it is refused, since it would select another job on a
+    dispatch that runs the two-build job alone.
 
     LIST_OUTPUT reads `steps.filter.outputs.changes`, the action's own list of the filters that
     matched, which no filter names: it is held here to exactly LIST_OUTPUT_VALUE instead, since a
@@ -1357,6 +1368,13 @@ def check_output_steps(document: dict, filters: dict, problems: list[Annotation]
                                                 f"so the output is empty on every run"))
             elif step_id == SCOPE_STEP_ID and name == SCOPE_OUTPUT and step_id not in filter_steps:
                 continue
+            elif step_id == SCOPE_STEP_ID and name == TWO_BUILDS_OUTPUT and step_id not in filter_steps:
+                if output not in TWO_BUILDS_OUTPUTS or not " ".join(text.split()).startswith(TWO_BUILDS_TERM):
+                    problems.append(error(WORKFLOW, f"the changes job's output {output} reads "
+                                                    f"steps.{SCOPE_STEP_ID}.outputs.{TWO_BUILDS_OUTPUT}, which only "
+                                                    f"{' and '.join(TWO_BUILDS_OUTPUTS)} may read, each opening with "
+                                                    f"`{TWO_BUILDS_TERM}`: a dispatch that names the two-build job's "
+                                                    f"previous build runs that job alone"))
             elif step_id not in filter_steps:
                 problems.append(error(WORKFLOW, f"the changes job's output {output} reads "
                                                 f"steps.{step_id}.outputs.{name}, and step {step_id} is no "
@@ -1823,8 +1841,8 @@ def script_reason(text: str) -> str:
 # The anchored alternation of whole test names ci_job_reads.py writes into the -run or -skip of a
 # pinned script, `-run '^(Name|Name)$'`, each name a Go identifier. Where those lists are all a
 # step's line and its pin differ in, the refusal names the tests either side lacks rather than
-# quoting the line, which can run past a thousand characters: the text-check step's -run holds
-# eighteen names. A list holding any other pattern (`TestA.*`) is quoted like any other line,
+# quoting the line, which can run past a thousand characters. A list holding any other pattern
+# (`TestA.*`) is quoted like any other line,
 # since which tests a pattern selects is go's to say, not a set difference of its text.
 NAME_LIST = re.compile(r"(-run|-skip) '\^\(([A-Za-z_][A-Za-z0-9_]*(?:\|[A-Za-z_][A-Za-z0-9_]*)*)\)\$'")
 # A run of what bash splits words at, which the "spaces or tabs alone" reading compares lines by:
@@ -2078,31 +2096,34 @@ ENV_ALLOWED = frozenset({
 # and the wrapper hands the test binary its arguments unchanged, so the same tests run - the rule
 # ENV_ALLOWED's comment states - and .github/scripts/go-cpu.test.sh holds the wrapper to that. It
 # is taken only as GOFLAGS' whole value, only in a workflow's or a job's env:, never a step's,
-# and only in a workflow file that holds the steps of a job whose gate reads the wrapper
-# (exec_wrapped_files), so a change to the wrapper selects the job it runs in. Any other GOFLAGS
-# value - another -exec, this one beside another entry, this one in a step's env: - is a name
-# outside ENV_ALLOWED, as before.
+# and only for the steps of a ci.yaml job whose job gate reads the wrapper (exec_wrapped_jobs), so
+# a change to the wrapper selects the job it runs in. A step gate's read of the wrapper grants
+# nothing: that read makes a change to the wrapper select only its one step, while the value in an
+# env: would reach every go step of the job. The grant is the job's, not the file's: ci.yaml holds
+# the envoy-go job beside every other job, and a file two jobs call runs its steps for each of
+# them, so in one file the value is taken for the steps of a job whose job gate reads the wrapper
+# and refused for the steps of any other job. Any other GOFLAGS value - another -exec, this one
+# beside another entry, this one in a step's env: - is a name outside ENV_ALLOWED, as before.
 GO_CPU_WRAPPER = ".github/scripts/go-cpu-exec.py"
 GO_CPU_GOFLAGS = "-exec=${{ github.workspace }}/" + GO_CPU_WRAPPER
 
 
-def exec_wrapped_files(units: list, gates) -> set:
-    """The workflow files whose workflow and job env: may set GOFLAGS to GO_CPU_GOFLAGS: each that
-    holds the steps of a ci.yaml job (step_holders' units) some gate on that job reads
-    GO_CPU_WRAPPER through, a read whose glob matches the wrapper's path and none of whose `but`
-    globs does."""
-    readers = {g.job for g in gates for r in g.reads
-               if glob_regex(r.glob).fullmatch(GO_CPU_WRAPPER)
-               and not any(glob_regex(b).fullmatch(GO_CPU_WRAPPER) for b in r.but)}
-    return {path for own, path, _, _, _ in units if own in readers}
+def exec_wrapped_jobs(gates) -> set:
+    """The ci.yaml jobs whose steps may run under a workflow or job env: that sets GOFLAGS to
+    GO_CPU_GOFLAGS: each whose job gate reads GO_CPU_WRAPPER, through a read whose glob matches the
+    wrapper's path and none of whose `but` globs does. A step gate's read counts for nothing here
+    (GO_CPU_WRAPPER's comment says why)."""
+    return {g.job for g in gates if not g.step for r in g.reads
+            if glob_regex(r.glob).fullmatch(GO_CPU_WRAPPER)
+            and not any(glob_regex(b).fullmatch(GO_CPU_WRAPPER) for b in r.but)}
 
 
 def env_reason(document: dict, job: dict, steps: list, exec_wrapped: bool = False) -> str:
     """The first env: block of the workflow, the job or one of the steps that can change what a go
     command compiles (an expression, or a name outside ENV_ALLOWED), or ''. `exec_wrapped` says
-    the file holding them is one of exec_wrapped_files, whose workflow and job env: may set GOFLAGS
-    to GO_CPU_GOFLAGS; a caller that does not say refuses every GOFLAGS, as a file no gate of the
-    wrapper reads does."""
+    the steps are run by a ci.yaml job of exec_wrapped_jobs, so the workflow's and the job's env:
+    may set GOFLAGS to GO_CPU_GOFLAGS; a caller that does not say refuses every GOFLAGS, as it is
+    refused for the steps of any job whose job gate does not read the wrapper."""
     blocks = [("the workflow's", document.get("env"), exec_wrapped), ("the job's", job.get("env"), exec_wrapped)]
     blocks += [(f'step "{step_label(s)}"\'s', s.get("env"), False) for s in steps]
     for where, env, takes_exec in blocks:
@@ -2168,8 +2189,8 @@ def job_up_to(job: dict, step: dict, including: bool = True) -> dict:
 def around_reason(document: dict, job: dict, steps: list, exec_wrapped: bool = False) -> str:
     """The first thing outside a go command's line that can change what it compiles: an env:,
     a step writing the job's environment, a shell or a container; or ''. `steps` are the steps
-    that may start it, and `exec_wrapped` is env_reason's: a caller that reads a workflow no gate of
-    the wrapper reads passes none."""
+    that may start it, and `exec_wrapped` is env_reason's: true only for the steps of a ci.yaml job
+    of exec_wrapped_jobs."""
     return env_reason(document, job, steps, exec_wrapped) or job_reason(job) or shell_reason(document, job, steps)
 
 
@@ -2227,14 +2248,14 @@ def owner_steps(units: list, owner: str) -> list:
 def around_job(units: list, owner: str, wrapped: set) -> str:
     """The first thing around a ci.yaml job that can change what a go command of a script it runs
     compiles, over every step of the job and of each job of a workflow it calls, each read under
-    the env:, defaults and container of the file that holds it, which may set GOFLAGS to
-    GO_CPU_GOFLAGS where `wrapped` (exec_wrapped_files) holds it; or ''. Every step, since which one
-    starts the script is nothing this check can prove: a step can start it through another
-    script, from another directory or by a test it compiles, and a step that names its path may
-    only chmod or lint it. So a write after the last step that shows a start still counts: the
-    check errs wide, never narrow."""
-    for own, path, _, holder, job in units:
-        reason = around_reason(holder, job, job.get("steps") or [], path in wrapped) if own == owner else ""
+    the env:, defaults and container of the file that holds it, whose workflow and job env: may set
+    GOFLAGS to GO_CPU_GOFLAGS where `wrapped` (exec_wrapped_jobs) holds `owner`; or ''. Every
+    step, since which one starts the script is nothing this check can prove: a step can start it
+    through another script, from another directory or by a test it compiles, and a step that
+    names its path may only chmod or lint it. So a write after the last step that shows a start
+    still counts: the check errs wide, never narrow."""
+    for own, _, _, holder, job in units:
+        reason = around_reason(holder, job, job.get("steps") or [], own in wrapped) if own == owner else ""
         if reason:
             return reason
     return ""
@@ -2499,8 +2520,9 @@ def check_table(documents: dict, data, files: set, problems: list[Annotation]) -
     exacts = defaultdict(list)  # (the ci.yaml job, step label) -> (the gate's filter, Exact)
     owner = {}  # id(Run) -> the gate's filter
     unreduced = defaultdict(list)  # filter -> (Run, the command as the job runs it, why it is not reduced)
-    # The files whose workflow and job env: may set GOFLAGS to GO_CPU_GOFLAGS (its comment says why).
-    wrapped = exec_wrapped_files(units, data.GATES)
+    # The ci.yaml jobs whose steps' workflow and job env: may set GOFLAGS to GO_CPU_GOFLAGS (its
+    # comment says why).
+    wrapped = exec_wrapped_jobs(data.GATES)
     for g in data.GATES:
         for r in g.runs:
             if not (r.step or r.source) or not r.text:
@@ -2522,9 +2544,9 @@ def check_table(documents: dict, data, files: set, problems: list[Annotation]) -
             entries = [fe for (j, ref), fes in exacts.items() if j == own and step_matches(step, ref) for fe in fes]
             if entries:
                 refuse_off_pin(path, where_job(path, name_there, own), step, holder, job, workdir, entries,
-                               path in wrapped, problems)
+                               own in wrapped, problems)
                 continue  # every go line of the step is claimed by its Exact entries
-            around = around_reason(holder, job_up_to(job, step), [step], path in wrapped) or script_reason(script)
+            around = around_reason(holder, job_up_to(job, step), [step], own in wrapped) or script_reason(script)
             mine = [r for (j, ref), rs in claims.items() if j == own and step_matches(step, ref) for r in rs]
             for line in go_lines(script):
                 where = f"{where_job(path, name_there, own)} step \"{step_label(step)}\" runs `{line}`"

@@ -160,10 +160,10 @@ one of POSTGRES_IMPORTS, or names one of POSTGRES_VARIABLES. Only test files cou
 the tests that open the database. `factors` splits the per-package ratios by it.
 
 Exit 2 is a usage error, a refused set of runs, a gh call for a run or its jobs that failed
-outright, or, for `cpu` and `coverage`, a --root with no go.mod naming a module, with the reason on
-stderr. The script talks to GitHub only through the gh CLI and gh's own credentials, holds every
-response in memory, and writes no file but the artifacts gh downloads into its temporary
-directory, each removed once read.
+outright, or, for `factors`, `cpu` and `coverage`, a --root with no go.mod naming a module, with
+the reason on stderr. The script talks to GitHub only through the gh CLI and gh's own credentials,
+holds every response in memory, and writes no file but the artifacts gh downloads into its
+temporary directory, each removed once read.
 
 Standard library only. Its tests are in go_cpu_record.test.sh.
 """
@@ -188,12 +188,14 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 from go_build_tags import go_skips_dir  # noqa: E402
 
-# go-cpu-runner.py, loaded by its path, since its hyphens keep it from an import: its row classes
-# and row reader are the ones its job line adds up, so a job's total here is that line's cpu=.
+# go-cpu-runner.py, loaded by its path, since its hyphens keep it from an import. Its row reader,
+# its row classes and IN_TOTAL, the classes its job line adds up, are the ones used here, so a
+# job's total here is that line's cpu= by one definition of what the total holds.
 RUNNER_SPEC = importlib.util.spec_from_file_location("go_cpu_runner", Path(__file__).with_name("go-cpu-runner.py"))
 go_cpu_runner = importlib.util.module_from_spec(RUNNER_SPEC)
 RUNNER_SPEC.loader.exec_module(go_cpu_runner)
 is_number, read_rows = go_cpu_runner.is_number, go_cpu_runner.read_rows
+ROW_CLASSES, IN_TOTAL = go_cpu_runner.ROW_CLASSES, go_cpu_runner.IN_TOTAL
 
 REPO = "cybermonklabs/legion"
 # The largest page of jobs GitHub gives.
@@ -225,10 +227,6 @@ NO_ARTIFACT = "no artifact matches any of the names or patterns provided"
 # The module's directory in the checkout: a row's cwd is relative to GITHUB_WORKSPACE, the
 # checkout's root.
 MODULE_DIR = "packages/envoy"
-# The classes of a row, in the order a row is tested against them.
-ROW_CLASSES = ("nested", "outside", "list", "run", "test")
-# The classes whose rows the job's total holds.
-IN_TOTAL = ("test", "list", "outside")
 # A total agrees with the cpu= of its log's job line, which has two decimals, within this.
 ROUNDING = 0.01
 # What a job's events show of a package, the one that counts first where its files differ.
@@ -266,7 +264,7 @@ CACHE_RESTORE_STEP = "Run actions/cache/restore"
 # The steps that are neither setup nor test: what runs after the tests to report and clean up.
 # Every other step is a test step; in envoy-go-checks those are the harness steps, which start
 # the pool's harnesses, and the pool's wait step, which waits for them.
-NOT_TEST_STEP_NAMES = ("Stop containers", "Complete job")
+NOT_TEST_STEP_NAMES = ("Check the job kept go test events", "Stop containers", "Complete job")
 NOT_TEST_STEP_PREFIXES = ("Post ", "Report ", "Upload ")
 
 NUMERIC = "numeric"
@@ -683,12 +681,7 @@ def factor_rows(
             if why is not None:
                 no_artifact.append((e["id"], why))
             else:
-                sums = row["package_sums"] = {}
-                for kind, cpu_row in found["rows"]:
-                    if kind == "test":
-                        package = sums.setdefault(cpu_row["cwd"], [0.0, 0.0])
-                        package[0] += cpu_row["user_s"] + cpu_row["sys_s"]
-                        package[1] += cpu_row["wall_s"]
+                row["package_sums"] = package_sums(found["rows"])
         rows.append(row)
     for measure, d in (("wall_s", "d"), ("test_s", "d_test")):
         medians = {}
@@ -703,12 +696,15 @@ def factor_rows(
 
 def package_ratios(rows: list[dict], root: Path) -> None:
     """Sets each row's RATIO_COLUMNS, as the header gives them, from the package_sums of each row
-    whose artifact gave rows: the CPU and wall seconds of each of its packages, by cwd."""
-    by_package: dict[tuple[str, str], list[list[float]]] = {}
+    whose artifact gave rows."""
+    by_package: dict[tuple[str, str], list[dict]] = {}
     for row in rows:
-        for cwd, both in row.get("package_sums", {}).items():
-            by_package.setdefault((row["job"], cwd), []).append(both)
-    medians = {key: [statistics.median(both[i] for both in runs) for i in (0, 1)] for key, runs in by_package.items()}
+        for cwd, sums in row.get("package_sums", {}).items():
+            by_package.setdefault((row["job"], cwd), []).append(sums)
+    medians = {
+        key: {measure: statistics.median(sums[measure] for sums in runs) for measure in ("cpu", "wall")}
+        for key, runs in by_package.items()
+    }
     known: dict = {}
     groups = (
         ("", lambda postgres: True),
@@ -719,11 +715,11 @@ def package_ratios(rows: list[dict], root: Path) -> None:
         sums = row.get("package_sums", {})
         postgres = {cwd: uses_postgres(root, package_dir(cwd), known) for cwd in sums}
         for group, keep in groups:
-            for i, measure in enumerate(("cpu", "wall")):
+            for measure in ("cpu", "wall"):
                 ratios = [
-                    both[i] / medians[(row["job"], cwd)][i]
-                    for cwd, both in sums.items()
-                    if keep(postgres[cwd]) and medians[(row["job"], cwd)][i] > 0
+                    package[measure] / medians[(row["job"], cwd)][measure]
+                    for cwd, package in sums.items()
+                    if keep(postgres[cwd]) and medians[(row["job"], cwd)][measure] > 0
                 ]
                 row[f"{group}package_{measure}"] = statistics.median(ratios) if ratios else None
 
@@ -739,10 +735,14 @@ def shown(column: str, value: object) -> str:
 
 
 def factors_command(args: argparse.Namespace) -> int:
+    # A --root that holds no module gives no package a Postgres verdict; it is refused, as cpu and
+    # coverage refuse it, before any gh call.
+    root = Path(args.root)
+    module_of(root)
     runs, sha = read_set(args.runs)
     entries = job_runs(runs)
     with tempfile.TemporaryDirectory(prefix="go_cpu_record.") as scratch:
-        rows, unread, no_artifact = factor_rows(entries, Path(args.root), Path(scratch))
+        rows, unread, no_artifact = factor_rows(entries, root, Path(scratch))
     table(
         f"factors: {set_title(runs, sha)}; {len(rows)} job-runs of the counted jobs",
         ROW_COLUMNS,
@@ -1173,6 +1173,23 @@ def plus(total: float | None, value: float | None) -> float | None:
     return None if total is None or value is None else total + value
 
 
+def package_sums(rows: list[tuple[str, dict]]) -> dict[str, dict]:
+    """Of rows as read_rows gives them, the sums of each package's test rows, by cwd: cpu (user_s +
+    sys_s), own (self_user_s + self_sys_s) and children (children_user_s + children_sys_s), each
+    None once a row lacks a number for it, wall (wall_s), and binaries, the number of its rows."""
+    packages: dict[str, dict] = {}
+    for kind, row in rows:
+        if kind != "test":
+            continue
+        sums = packages.setdefault(row["cwd"], {"cpu": 0.0, "own": 0.0, "children": 0.0, "wall": 0.0, "binaries": 0})
+        sums["cpu"] += row["user_s"] + row["sys_s"]
+        sums["own"] = plus(sums["own"], pair(row, "self_user_s", "self_sys_s"))
+        sums["children"] = plus(sums["children"], pair(row, "children_user_s", "children_sys_s"))
+        sums["wall"] += row["wall_s"]
+        sums["binaries"] += 1
+    return packages
+
+
 def logged_cpu(text: str) -> float | None:
     """The cpu= of the first `go-cpu job:` line of a job's log."""
     for line in log_lines(text):
@@ -1198,7 +1215,6 @@ def cpu_command(args: argparse.Namespace) -> int:
                 failed.append(f"{e['name']} ({e['id']}): UNKNOWN: {why}")
                 continue
             counts = dict.fromkeys(ROW_CLASSES, 0)
-            packages: dict[str, dict] = {}
             apart = []
             total = 0.0
             for kind, row in found["rows"]:
@@ -1206,22 +1222,16 @@ def cpu_command(args: argparse.Namespace) -> int:
                 if kind == "nested":
                     continue
                 cpu = row["user_s"] + row["sys_s"]
-                own, children = pair(row, "self_user_s", "self_sys_s"), pair(row, "children_user_s", "children_sys_s")
                 if kind in IN_TOTAL:
                     total += cpu
                 if kind != "test":
+                    own, children = pair(row, "self_user_s", "self_sys_s"), pair(row, "children_user_s", "children_sys_s")
                     apart.append(
                         [kind, row["cwd"], row["binary"], seconds(cpu), seconds(own), seconds(children)]
                         + [seconds(row["wall_s"]), "yes" if kind in IN_TOTAL else "no"]
                     )
-                    continue
-                sums = packages.setdefault(row["cwd"], {"cpu": 0.0, "own": 0.0, "children": 0.0, "wall": 0.0, "binaries": 0})
-                sums["cpu"] += cpu
-                sums["own"], sums["children"] = plus(sums["own"], own), plus(sums["children"], children)
-                sums["wall"] += row["wall_s"]
-                sums["binaries"] += 1
             lines = []
-            for cwd, sums in sorted(packages.items(), key=lambda item: (-item[1]["cpu"], item[0])):
+            for cwd, sums in sorted(package_sums(found["rows"]).items(), key=lambda item: (-item[1]["cpu"], item[0])):
                 package = package_dir(cwd)
                 shown_as = cwd if package is None else f"./{package}" if package else "."
                 lines.append(
