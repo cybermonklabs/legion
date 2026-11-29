@@ -470,7 +470,9 @@ const marksCyberRefusals = async (message: unknown) =>
 // gives the refused message (`isCyberPolicyRefusal`, the reading that sets a prompt result's
 // `code`), and the daemon fails the claim on it rather than sending the session another prompt.
 test("a refused turn the host classes as OpenAI's cyber-policy refusal is reported with its code", async () => {
-  const { report, runStarted, posted, classified } = rig({ cyberPolicyRefusal: marksCyberRefusals });
+  const { report, runStarted, posted, classified } = rig({
+    cyberPolicyRefusal: marksCyberRefusals,
+  });
 
   await report(SESSION, cyberRefused(503));
   runStarted(SESSION);
@@ -492,7 +494,9 @@ test("a refused turn the host classes as OpenAI's cyber-policy refusal is report
 // Every other refusal goes with no class, and an answered turn is asked nothing: the daemon reads
 // one class alone, and a turn the provider took is no refusal of any kind.
 test("a refusal the host does not class, and an answered turn, are reported with no code", async () => {
-  const { report, runStarted, posted, classified } = rig({ cyberPolicyRefusal: marksCyberRefusals });
+  const { report, runStarted, posted, classified } = rig({
+    cyberPolicyRefusal: marksCyberRefusals,
+  });
 
   await report(SESSION, refusedWith(400));
   runStarted(SESSION);
