@@ -1,8 +1,8 @@
 package main
 
-// Check l24 of dispatch://INFRA-3589: a listener whose durable is created new does not replay the
-// stream. It reports no wake and forwards no role message for a message stored before it started,
-// and a listener whose durable exists resumes from that durable's cursor.
+// A listener whose durable is created new does not replay the stream. It reports no wake and
+// forwards no role message for a message stored before it started, and a listener whose durable
+// exists resumes from that durable's cursor.
 
 import (
 	"encoding/json"
