@@ -37,8 +37,8 @@ function raisedByOne(schema: BlockSchema): BlockSchema {
 // computes it. The manifest stages the `plan_role` block: it reads it from its version and creates
 // it only from the next, so the page writes no such block. So it leaves R where the same manifest
 // without it has it, below V, and it counts toward R in the manifest at the next version. The task
-// block's `parent`, which the manifest before this one staged, the page creates. The numbers come
-// from the manifest, never from a literal here.
+// block's `parent`, which an earlier manifest staged, the page creates. The numbers come from the
+// manifest, never from a literal here.
 test("the compiled manifest is the page's own, and it reads plan_role without creating it", () => {
   expect(compiledBlockSchema.nodes?.map(({ name }) => name)).toContain("paragraph");
   expect(compiledBlockSchema.types.map(({ name }) => name)).toEqual([

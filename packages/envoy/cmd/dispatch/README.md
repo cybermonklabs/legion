@@ -1705,7 +1705,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   Every write path refuses an element this build reads but may not create yet (`pmdoc`, `refuseUncreatable`), unless the document already holds it, and the editor offers only the elements it may create.
   This build reads and creates `check`'s `subject` and `program`, which manifest version 6 reads and version 7 creates.
   It reads and creates `plan_task`'s `parent`, which manifest version 7 reads and version 8 creates.
-  It reads the typed block `plan_role` from version 8 and creates it from version 9, so it refuses a write that adds `plan_role` to a document not already holding it.
+  It reads the typed block `plan_role` from version 9 and creates it from version 10, so it refuses a write that adds `plan_role` to a document not already holding it.
   An element stays readable while stored documents may hold it: no release removes a readable element from the manifest.
   A build that still meets an element it does not know answers `409 DOC_NEWER_CONTENT` for that document, and its document socket closes with `4425` (Document errors, below).
   No route repairs, replaces or rebuilds such a document, since each of those would delete the element;
@@ -1946,8 +1946,8 @@ The four that run passes (`duty.RunWoken`) start two passes no closer together t
   Like `20261123080000`, it uses bounded writes alone.
   Migration `20261127114415` adds `plan_task`'s `parent` attribute node, read from version 7 and created from version 8, and moves every block type to version 7, the version `pmdoc/schema/blocks.json` declares, in the same shape.
   It sorts above `20261125125703_btree_gin`, so it needs a store where `btree_gin` is applied already: its release follows the release that first holds `btree_gin`, as that migration's release note requires of every later migration, and `TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema` takes the census of each type migration with the migrations through `btree_gin` applied first.
-  Migration `20261128235000` adds the typed block `plan_role`, after `check`, with its `type` and `model` attribute nodes, read from version 8 and created from version 9, and moves every block type to version 8, the version `pmdoc/schema/blocks.json` declares, in the same shape.
-  It sorts above `20261127114415`, so every store runs it after that migration, which left every block type at version 7; `TestThePlanRoleTypeMigrationAfterTheTaskParentOneLeavesTheFilesSchema` runs it alone over the store of the release before.
+  Migration `20261128235000` adds the typed block `plan_role`, after `check`, with its `type` and `model` attribute nodes, read from version 9 and created from version 10, and moves every block type to version 9, the version `pmdoc/schema/blocks.json` declares, in the same shape.
+  It sorts above `20261128205540`, the migration of `plan_task`'s `owner` that moved every block type to version 8, and above `20261127114415`, which left them at version 7, so every store runs it after both: from 8 to 9 on a store that ran `20261128205540`, and from 7 to 9 on one that did not, writing on each type node the attributes both left on it but the version; `TestThePlanRoleTypeMigrationAfterTheTaskParentOneLeavesTheFilesSchema` runs it alone over the store of the release before.
 
 - The record of GitHub reads, which `/healthz` answers as `github` (Routes, below), is one copy per process (`githubreads.Copy`), read at start and again each time any process writes `github_read_attempts`:
   the table's row trigger notifies `dispatch_github_read_attempts` (`20261118020802`) with the read's name, and each of the four loops that read GitHub under a lease (the delivery reconcile, the architecture import, the webhook redelivery sweep and the CI reconcile, below) writes its read's row at the end of each pass that asked GitHub anything or met a failure, unless this process's shutdown cut the pass short.
