@@ -164,7 +164,8 @@ func (head HeadOfChangedLink) AttributionEvents() []model.Event {
 var linksChangedRowsQuery = `
 	select p.repo, p.number, p.url, p.issue_key, p.attribution_source, p.attribution_rule,
 		p.attribution_title_keys, p.attribution_cited_issues, p.attribution_branch_keys,
-		p.attribution_commit_keys, p.head_in_repo
+		p.attribution_commit_keys, p.head_in_repo, p.attribution_body_trailer_keys,
+		p.attribution_commit_trailer_keys
 	from pull_request_heads p
 	where lower(p.url) = any($2::text[])
 		or exists (
@@ -206,6 +207,7 @@ type changedLinkRow struct {
 	source                                     string
 	rule                                       int
 	titleKeys, citedIssues, branchKeys, commit []string
+	bodyTrailers, commitTrailers               []string
 	headInRepo                                 *bool
 }
 
@@ -221,12 +223,14 @@ type changedLinkRow struct {
 // of a pull request's own URL, held in any repository (attributionHeldFor, R19 of the spec of
 // several open pull requests), so a pull request is the issue's while the issue links it; second,
 // the link of a GitHub issue the pull request's body cites. Each writer that read a pull request
-// from GitHub stored the inputs of every source and whether its head is in its own repository
+// from GitHub stored the inputs of every source, the `Dispatch:` trailer keys of the body and of
+// the commit messages among them, and whether its head is in its own repository
 // (UpsertPullRequestHead), so the judgement here is headAttribution's over the stored inputs and
-// the links as this transaction leaves them: the first held candidate, and nobody for a head in a
-// fork, linked or not. A link added gives the issue every pull request whose URL it is or whose
-// body cites it, where nothing ranked above holds it; a link removed takes from the issue only the
-// pull requests no remaining link, citation, branch, title or commit message holds to it.
+// the links as this transaction leaves them: the first held candidate of the first source that
+// names an issue, a trailer ranked above a mention as the writer ranked it, and nobody for a head
+// in a fork, linked or not. A link added gives the issue every pull request whose URL it is or
+// whose body cites it, where nothing ranked above holds it; a link removed takes from the issue
+// only the pull requests no remaining link, citation, branch, title or commit message holds to it.
 //
 // Two kinds of row the stored facts cannot judge whole, and each is given attribution_rule 0, a
 // rule older than every rule that judges a row now, so the reconcile judges it on its own pass:
@@ -235,16 +239,18 @@ type changedLinkRow struct {
 // inputs whose commit messages no writer read (they are read only when no earlier source names an
 // issue) and no other source of which holds it now: it is nobody's until that read, since the
 // link that gave it is gone. The other is a row whose stored inputs are not the facts its issue
-// was judged from: a row written before the inputs were stored, which holds none, and a row whose
-// attribution_rule is not this build's. A writer of the release before this one rewrites a row
-// during a roll, its issue, its title and its rule, and leaves the inputs an earlier write of this
-// release stored, so a merged row judged from them and stamped with this rule would leave the
-// merged arm's reach with an issue no read gave it. A row this build gave rule 0 (this judgement,
-// or a first record of a pull request its stored citations name, citingRowsRejudged) is judged so
-// too until the reconcile reads it again. Such a row is judged as a row with no inputs: a link of
-// its own URL removed, or a GitHub-issue link removed where it was the issue's by a citation,
-// takes it from the issue, and a link added leaves it as it is. Rule 4 has the reconcile store
-// the inputs of every row stored before them once (AttributionRuleVersion).
+// was judged from: a row written before the inputs were stored, which holds none, a row written
+// before its trailer keys were (20261129153222), whose mentions alone would outrank a trailer,
+// and a row whose attribution_rule is not this build's. A writer of the release before this one
+// rewrites a row during a roll, its issue, its title and its rule, and leaves the inputs an
+// earlier write of this release stored, so a merged row judged from them and stamped with this
+// rule would leave the merged arm's reach with an issue no read gave it. A row this build gave
+// rule 0 (this judgement, or a first record of a pull request its stored citations name,
+// citingRowsRejudged) is judged so too until the reconcile reads it again. Such a row is judged
+// as a row with no inputs: a link of its own URL removed, or a GitHub-issue link removed where it
+// was the issue's by a citation, takes it from the issue, and a link added leaves it as it is.
+// Rule 4 has the reconcile store the inputs of every row stored before them once, and rule 11
+// the trailer keys (AttributionRuleVersion).
 //
 // The rows are locked in key order while this transaction holds the issue's owner lock; a head
 // writer locks the row and then the owners it appends to (UpsertPullRequestHead), so the two can
@@ -280,7 +286,8 @@ func (a *Attributor) LinksChanged(ctx context.Context, q linkChangeQuerier, issu
 	rows, err := pgx.CollectRows(read, func(row pgx.CollectableRow) (changedLinkRow, error) {
 		var r changedLinkRow
 		err := row.Scan(&r.repo, &r.number, &r.url, &r.issue, &r.source, &r.rule,
-			&r.titleKeys, &r.citedIssues, &r.branchKeys, &r.commit, &r.headInRepo)
+			&r.titleKeys, &r.citedIssues, &r.branchKeys, &r.commit, &r.headInRepo,
+			&r.bodyTrailers, &r.commitTrailers)
 		return r, err
 	})
 	if err != nil {
@@ -312,8 +319,9 @@ func (a *Attributor) judgeChangedLinkRow(
 	ctx context.Context, q refs.Queryer, issueKey string, row changedLinkRow, linked []string, removedIssueLink bool,
 ) (*string, string, int, error) {
 	none := string(sourceNone)
-	if row.rule != AttributionRuleVersion ||
-		row.titleKeys == nil || row.citedIssues == nil || row.branchKeys == nil || row.headInRepo == nil {
+	if row.rule != AttributionRuleVersion || row.titleKeys == nil || row.citedIssues == nil ||
+		row.branchKeys == nil || row.bodyTrailers == nil || row.headInRepo == nil ||
+		(row.commit == nil) != (row.commitTrailers == nil) {
 		ownLinked := slices.ContainsFunc(a.renames.URLSpellings(row.url), func(spelling string) bool {
 			return slices.Contains(linked, strings.ToLower(spelling))
 		})
@@ -330,6 +338,7 @@ func (a *Attributor) judgeChangedLinkRow(
 	}
 	candidates, err := a.resolveAttributionCandidates(ctx, q, row.repo, row.url, AttributionInputs{
 		TitleKeys: row.titleKeys, CitedIssues: row.citedIssues, BranchKeys: row.branchKeys, CommitKeys: row.commit,
+		BodyTrailerKeys: row.bodyTrailers, CommitTrailerKeys: row.commitTrailers,
 	})
 	if err != nil {
 		return nil, none, 0, err

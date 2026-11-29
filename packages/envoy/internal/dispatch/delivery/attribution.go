@@ -84,13 +84,13 @@ import (
 // says which rows a change could affect (a link carries no time, and adding or removing one
 // leaves its issue's updated_at alone), so the walk visits them all in turn.
 //
-// A pull_request_heads row stores four of those inputs, all but the two trailer lists, written by
-// each writer that read them from GitHub (UpsertPullRequestHead), and whether its head is in its
-// own repository, so its issue is judged again from the database alone too: a change of an issue's
-// links judges at once, in its own transaction, each row whose own URL a link it added or removed
-// names and each row whose body cites a GitHub issue it added or removed, with no read of GitHub
-// (LinksChanged). A link a person makes by hand is answered from what Dispatch holds, as the
-// results route answers it.
+// A pull_request_heads row stores the same six inputs, written by each writer that read them from
+// GitHub (UpsertPullRequestHead), and whether its head is in its own repository, so its issue is
+// judged again from the database alone too, a trailer ranked above a mention as the writer ranked
+// it: a change of an issue's links judges at once, in its own transaction, each row whose own URL
+// a link it added or removed names and each row whose body cites a GitHub issue it added or
+// removed, with no read of GitHub (LinksChanged). A link a person makes by hand is answered from
+// what Dispatch holds, as the results route answers it.
 
 // AttributionRuleVersion names the rule this build judges a pull request by: the first source, of
 // the five above, that names an issue, and of that source's issues the first held to the pull
@@ -122,8 +122,8 @@ import (
 // earlier source names an issue; a `Dispatch:` trailer line ranks above every key its own source
 // only mentions, as cybermonklabs/legion#6058 shipped it. 11 is 9 and 10 together: a merged row
 // that 10 stamped was judged by the rule of 8 with the walk stopped at the first source and stored
-// no inputs, and one that 9 stamped was judged without that stop, so each is offered once more, to
-// be judged by both and to store its inputs.
+// no inputs, and one that 9 stamped was judged without that stop and stored no trailer keys, so
+// each is offered once more, to be judged by both and to store all six inputs.
 //
 // Raising this is how a later change to the attribution, or to what a merged row stores, reaches
 // the merged rows already stored. Nothing else revisits one — an open row comes round at every

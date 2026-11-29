@@ -19,8 +19,9 @@ func TestALinkChangeFindsARowStoredUnderTheRepositorysOldName(t *testing.T) {
 		if _, err := pool.Exec(ctx, `
 			insert into pull_request_heads (repo, number, head_sha, state, url, attribution_source,
 				attribution_rule, attribution_title_keys, attribution_cited_issues,
-				attribution_branch_keys, attribution_commit_keys, head_in_repo)
-			values ($1, $2, $3, 'merged', $4, 'none', $5, '{}', '{}', '{}', '{}', true)
+				attribution_branch_keys, attribution_commit_keys, head_in_repo,
+				attribution_body_trailer_keys, attribution_commit_trailer_keys)
+			values ($1, $2, $3, 'merged', $4, 'none', $5, '{}', '{}', '{}', '{}', true, '{}', '{}')
 		`, gadgetsOldRepo, number, fmt.Sprintf("%040d", number),
 			fmt.Sprintf("https://github.com/%s/pull/%d", gadgetsOldRepo, number), AttributionRuleVersion); err != nil {
 			t.Fatalf("store %s#%d under the old name: %v", gadgetsOldRepo, number, err)

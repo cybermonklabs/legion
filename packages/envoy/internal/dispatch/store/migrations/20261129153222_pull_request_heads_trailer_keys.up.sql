@@ -1,0 +1,41 @@
+-- 20261129153222_pull_request_heads_trailer_keys.up.sql
+--
+-- The keys a pull request's `Dispatch:` trailer lines name, stored on its pull_request_heads row
+-- beside the four inputs 20261120144431 stores there:
+--
+--   attribution_body_trailer_keys    the keys the body's trailer lines name
+--   attribution_commit_trailer_keys  the keys the commit messages' trailer lines name, in commit
+--                                    order, null where the commit messages were not read, as
+--                                    attribution_commit_keys is
+--
+-- The attribution ranks a key on a trailer line above every key the same text only mentions
+-- (delivery/attribution.go, dispatchTrailer), and a change of an issue's links judges a row again
+-- from what its writer stored (delivery.LinksChanged). Without these two columns that judgement
+-- ranked by the mentions alone, so a pull request whose link was removed went to the first issue
+-- its text mentions, not the one its trailer declares, while every writer that reads GitHub
+-- credits the declared one. delivery_pull_requests stores the same two lists
+-- (20261128154633_delivery_pull_requests_trailer_keys).
+--
+-- Each writer that read GitHub writes both with the row's issue, from the read that judged it
+-- (delivery.UpsertPullRequestHead); each list is never null where a writer read it. Every row
+-- stored before this migration reads null in both, and so does a row the release before this one
+-- writes, since its insert names neither. A change of the links judges from stored inputs only a
+-- row whose attribution_rule is this release's and whose inputs are all stored, and judges every
+-- other row as a row with no inputs, which it gives rule 0 for the reconcile to read again
+-- (delivery.LinksChanged). The release that carries this migration raises
+-- delivery.AttributionRuleVersion to 11, so the reconcile's merged arm reads each merged row once
+-- more and stores both, at most delivery.RejudgedHeadsPerPass (50) rows a pass.
+--
+-- Adding a nullable column with no default is a catalog change that rewrites no row. The ALTER
+-- takes ACCESS EXCLUSIVE on pull_request_heads, and the runner's one transaction holds it until
+-- the commit; it must first wait for every transaction that holds the table, which the runner
+-- bounds at pgmigrate.LockTimeout and retries up to pgmigrate.LockTimeoutAttempts times. No index
+-- is added: the one reader by these columns is a person's change of an issue's links.
+--
+-- The release before this one neither reads nor writes the columns, and its insert names its
+-- columns, so the two roll side by side. Rolling back past this migration is an image rollback
+-- alone; the rollback script beside this file drops the columns, for an operator who wants them
+-- gone once no release that writes them serves.
+alter table pull_request_heads
+    add column attribution_body_trailer_keys text[],
+    add column attribution_commit_trailer_keys text[];

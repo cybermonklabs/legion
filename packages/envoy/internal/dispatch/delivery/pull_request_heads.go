@@ -86,12 +86,13 @@ type PullRequestHead struct {
 	// Inputs is what the attribution read the issue from (AttributionInputs), and HeadInRepo
 	// whether the head branch is in the pull request's own repository (headInOwnRepository),
 	// stored on the row so that a change of an issue's links judges the row again with no read
-	// of GitHub (LinksChanged). CommitsRead is whether Inputs.CommitKeys comes from a read of the
-	// commit messages, which attributeHead reads only when no earlier source names an issue: the
-	// column holds null where they were not read, which is "not known", not "names nothing". A
-	// nil Inputs or HeadInRepo is a writer that read neither, and stores null. The three are
-	// written exactly where the issue is (AttributionComplete), so the row's issue and the facts
-	// it was judged from always come from one read.
+	// of GitHub (LinksChanged). CommitsRead is whether Inputs.CommitKeys and
+	// Inputs.CommitTrailerKeys come from a read of the commit messages, which attributeHead reads
+	// only when no earlier source names an issue: the two columns hold null where they were not
+	// read, which is "not known", not "names nothing". A nil Inputs or HeadInRepo is a writer that
+	// read neither, and stores null. The three are written exactly where the issue is
+	// (AttributionComplete), so the row's issue and the facts it was judged from always come from
+	// one read.
 	Inputs      *AttributionInputs
 	CommitsRead bool
 	HeadInRepo  *bool
@@ -509,8 +510,8 @@ const headWriteApplies = `(excluded.event_at is null or stored.event_at is null 
 
 // upsertHeadQuery is upsertHeadRow's statement: citingRowsRejudged over renames, then the insert.
 // Its parameters are the head's columns in the order of the insert, then $13 the attribution's
-// completeness, $14 AttributionRuleVersion, $15 to $19 the stored inputs (storedInputs), $20 the
-// merge commit, $21 the merge time and $22 whether the state is an event's copy (FromEvent).
+// completeness, $14 AttributionRuleVersion, $15 to $21 the stored inputs (storedInputs), $22 the
+// merge commit, $23 the merge time and $24 whether the state is an event's copy (FromEvent).
 // NewAttributor builds it once from its rename pairs.
 //
 // Besides the event-time guard, it refuses an event's copy that says a merged row is not merged.
@@ -524,11 +525,12 @@ func upsertHeadQuery(renames refs.Renames) string {
 		repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source,
 		title, url, event_at, checked_at, attribution_rule,
 		attribution_title_keys, attribution_cited_issues, attribution_branch_keys,
-		attribution_commit_keys, head_in_repo, merge_commit_sha, merged_at
+		attribution_commit_keys, head_in_repo, attribution_body_trailer_keys,
+		attribution_commit_trailer_keys, merge_commit_sha, merged_at
 	)
-	values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $14, $15, $16, $17, $18, $19, $20, $21)
+	values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)
 	on conflict (repo, number) do update set
-		(` + headLaidColumns + `) = (` + strings.Join(headLaidRules("$13::boolean", "excluded.merge_commit_sha <> ''", "$22::boolean"), ", ") + `),
+		(` + headLaidColumns + `) = (` + strings.Join(headLaidRules("$13::boolean", "excluded.merge_commit_sha <> ''", "$24::boolean"), ", ") + `),
 		attribution_source = case when $13::boolean
 			then excluded.attribution_source else stored.attribution_source end,
 		attribution_title_keys = case when $13::boolean
@@ -541,9 +543,13 @@ func upsertHeadQuery(renames refs.Renames) string {
 			then excluded.attribution_commit_keys else stored.attribution_commit_keys end,
 		head_in_repo = case when $13::boolean
 			then excluded.head_in_repo else stored.head_in_repo end,
+		attribution_body_trailer_keys = case when $13::boolean
+			then excluded.attribution_body_trailer_keys else stored.attribution_body_trailer_keys end,
+		attribution_commit_trailer_keys = case when $13::boolean
+			then excluded.attribution_commit_trailer_keys else stored.attribution_commit_trailer_keys end,
 		title = excluded.title,
 		url = excluded.url
-	where ` + headWriteApplies + ` and not ($22::boolean and stored.state = 'merged' and excluded.state <> 'merged')`
+	where ` + headWriteApplies + ` and not ($24::boolean and stored.state = 'merged' and excluded.state <> 'merged')`
 }
 
 // upsertHeadRow is the head row's own statement (upsertHeadQuery), which UpsertPullRequestHead's
@@ -586,6 +592,7 @@ func (a *Attributor) upsertHeadRow(ctx context.Context, db refs.Execer, head Pul
 		head.IssueKey, head.AttributionSource, head.Title, head.URL, head.EventAt, head.CheckedAt,
 		head.AttributionComplete, AttributionRuleVersion,
 		inputs.titleKeys, inputs.citedIssues, inputs.branchKeys, inputs.commitKeys, inputs.headInRepo,
+		inputs.bodyTrailerKeys, inputs.commitTrailerKeys,
 		mergeCommit, mergedAt, head.FromEvent,
 	)
 	if err != nil {
@@ -624,13 +631,16 @@ func citingRowsRejudged(renames refs.Renames) string {
 	)`
 }
 
-// storedInputs is the five values upsertHeadRow binds for the stored inputs of a row, each nil
+// storedInputs is the seven values upsertHeadRow binds for the stored inputs of a row, each nil
 // (null) where the write has none to store: an incomplete write, which stores none, and a writer
-// that read none. The commit keys are null where the commit messages were not read
-// (PullRequestHead.CommitsRead), and every other list is never null where the write read it: an
-// empty list is a source that names nothing, which LinksChanged reads as known.
+// that read none. The commit keys and the commit trailer keys are null where the commit messages
+// were not read (PullRequestHead.CommitsRead), and every other list is never null where the write
+// read it: an empty list is a source that names nothing, which LinksChanged reads as known. The
+// trailer keys are stored beside the keys they rank above (dispatchTrailer), so a judgement from
+// the row ranks a `Dispatch:` line above a mention as the writer's own judgement did.
 type storedInputs struct {
 	titleKeys, citedIssues, branchKeys, commitKeys []string
+	bodyTrailerKeys, commitTrailerKeys             []string
 	headInRepo                                     *bool
 }
 
@@ -645,13 +655,15 @@ func storedInputsOf(head PullRequestHead) storedInputs {
 		return list
 	}
 	stored := storedInputs{
-		titleKeys:   known(head.Inputs.TitleKeys),
-		citedIssues: known(head.Inputs.CitedIssues),
-		branchKeys:  known(head.Inputs.BranchKeys),
-		headInRepo:  head.HeadInRepo,
+		titleKeys:       known(head.Inputs.TitleKeys),
+		citedIssues:     known(head.Inputs.CitedIssues),
+		branchKeys:      known(head.Inputs.BranchKeys),
+		bodyTrailerKeys: known(head.Inputs.BodyTrailerKeys),
+		headInRepo:      head.HeadInRepo,
 	}
 	if head.CommitsRead {
 		stored.commitKeys = known(head.Inputs.CommitKeys)
+		stored.commitTrailerKeys = known(head.Inputs.CommitTrailerKeys)
 	}
 	return stored
 }
