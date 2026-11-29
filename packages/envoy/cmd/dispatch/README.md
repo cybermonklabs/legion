@@ -5733,31 +5733,37 @@ Each item below names a path with its method and identity, then its purpose.
 - `/api/github/rest/...` (GET; cookie or trusted header)
 
   Read GitHub as the GitHub App installation that covers the repository:
-  a pull request (`repos/{o}/{r}/pulls/{n}`), an issue (`repos/{o}/{r}/issues/{n}`), a commit's check runs (`repos/{o}/{r}/commits/{sha}/check-runs`) or a commit's workflow runs (`repos/{o}/{r}/actions/runs?head_sha={sha}`, the query being the full 40-hex `head_sha` and at most a numeric `per_page` and `page`, each once), the only reads the web app makes;
+  a pull request (`repos/{o}/{r}/pulls/{n}`) or an issue (`repos/{o}/{r}/issues/{n}`), with no query, a commit's check runs (`repos/{o}/{r}/commits/{sha}/check-runs`, the query at most a numeric `per_page` and `page`, each once) or a commit's workflow runs (`repos/{o}/{r}/actions/runs?head_sha={sha}`, the query being the full 40-hex `head_sha` and at most a numeric `per_page` and `page`, each once), the only reads the web app makes;
   the checks pill joins each check run to its workflow run for the workflow name and event, keeping the newest run of each check as GitHub's merge does and dropping the runs of an event GitHub does not evaluate for a pull request (only `push`, `pull_request`, `pull_request_review`, `pull_request_target`, `deployment` and `deployment_status` count).
-  A workflow-runs answer of `200` is trimmed to `total_count` and, per run in GitHub's order, only `check_suite_id`, `event` and `name`, so a run's head commit (message, author), actor and repository never reach the browser;
-  a check-runs answer of `200` is trimmed to `total_count` and, per run in GitHub's order, only `id`, `name`, `status`, `conclusion`, `app` and `check_suite`, each of the last two only its `id` (or `null`), the members the pill reads, so a page of 100 runs is about 15 KB rather than about 350 KB;
-  a trimmed read's body that does not decode is `502 GITHUB_UPSTREAM`, and any other status but a rate limit passes through unchanged.
-  A trimmed read may be up to 16 MiB as GitHub sends it, and any other read 1 MiB.
   The pill needs the App's Actions: read, which the delivery reconcile already needs: without it `actions/runs` answers `403` and the pill disappears.
   Every person shares the App's credential, which reads far more of a repository than that, so any other method is `405 METHOD_NOT_ALLOWED`;
-  any other path, a workflow-runs read with any other query, or a path under it (`actions/runs/{id}`, its jobs or logs) `404 GITHUB_PATH_REFUSED`;
+  any other path, any other query, or a path under it (`actions/runs/{id}`, its jobs or logs) `404 GITHUB_PATH_REFUSED`;
   and a repository the App is not installed on, or no App key, `503 GITHUB_TOKEN_UNAVAILABLE`.
   A GitHub rate limit is `503 GITHUB_RATE_LIMITED` with `Retry-After` the whole seconds GitHub asked for (at least one), never `502 GITHUB_UPSTREAM` or GitHub's own `403`:
   GitHub's answer to the token mint or to the read, or a limit any process already met under the App or the installation, when GitHub is not asked at all (Running more than one process, above).
-  A failed token mint or read is logged at WARN, but not for a reader that closed its request first: its request line says `499` and one debug line stands for it, and it is still answered, since a client that only half-closed its side still reads.
-  Each process shares successful answers across signed-in people, by GitHub path and query, since every person reads the same App data.
-  An answer is fresh for 15 seconds, which absorbs repeated reads from open pages without hiding a changed pull or check result for long.
-  After that window, the next read sends the stored ETag in `If-None-Match`; a `304 Not Modified` renews the cached answer and costs none of GitHub's primary rate limit, while a `200` replaces it.
-  Concurrent reads of the same path share one upstream request, so a process asks GitHub for a path whose answer it keeps at most once in 15 seconds, and a `304` for an unchanged answer costs no call.
-  The shared request does not end when the reader that started it leaves: each reader stops waiting when its own request ends, and the request still answers the others and the cache.
-  It ends after 30 seconds at most, the web app's own request deadline, so a request stalled before GitHub is asked does not hold its path.
-  The cache holds at most 256 answers and at most 16 MiB of bodies together, evicts the least recently used, and retains at most 256 KiB per body; larger answers still pass through without being retained.
-  It stores the trimmed check-runs and workflow-runs JSON, not the discarded fields, and never stores a refusal, a rate limit or a failed read.
-  The method, allowed path and repository token checks still run before any cached answer is served, with the installation and token caches unchanged.
-  The web app keeps these GitHub queries fresh for 30 seconds and excludes them from Dispatch's event-feed refreshes, since no Dispatch event changes GitHub's answer; window-focus refresh remains enabled.
-  A shown pull request link or GitHub card reads its answer again every 30 seconds, and a hidden page reads none until it is shown again, so a change on GitHub reaches a shown card within about 45 seconds: the server's 15 seconds and the card's 30.
-  This takes effect when a Dispatch build containing the change runs; each process starts with an empty cache.
+  A failed token mint or read is logged at WARN, but not for a reader that closed its request first: its request line says `499` and one debug line stands for it, and it is answered as any failure is, since a client that only half-closed its side reads the answer.
+
+  - A check-runs or workflow-runs answer of `200` keeps only the members the web app reads.
+    A workflow-runs answer keeps `total_count` and, per run in GitHub's order, `check_suite_id`, `event` and `name`, so a run's head commit (message, author), actor and repository never reach the browser.
+    A check-runs answer keeps, per run in GitHub's order, `id`, `name`, `status`, `conclusion`, `app` and `check_suite`, each of the last two only its `id` (or `null`), so a page of 100 runs is about 15 KB rather than the about 350 KB GitHub sends.
+    Such a read may be up to 16 MiB as GitHub sends it, and any other read 1 MiB;
+    a body of either that does not decode is `502 GITHUB_UPSTREAM`, and any other status but a rate limit passes through as GitHub sent it.
+
+  - Each process keeps successful answers for every signed-in person, by GitHub path and query, since every person reads the same App data, and starts with none.
+    An answer is fresh for 15 seconds, which absorbs repeated reads from open pages without hiding a changed pull or check result for long.
+    After that window, the next read sends the kept ETag in `If-None-Match`; a `304 Not Modified` renews the kept answer and costs no rate-limit point, while a `200` replaces it.
+    Concurrent reads of the same path share one upstream request, so a process asks GitHub for a path whose answer it keeps at most once in 15 seconds.
+    The shared request does not end when the reader that started it leaves: each reader stops waiting when its own request ends, and the request answers the others and the cache.
+    It ends after 30 seconds at most, the web app's own request deadline, so a request stalled before GitHub is asked does not hold its path.
+    A `200` that changes a commit's check runs makes the kept workflow runs of that commit stale, so their next read asks GitHub, with their ETag, rather than answering runs older than the checks the pill joins them to.
+    The cache holds at most 256 answers and at most 16 MiB of bodies together, evicts the least recently used, and keeps at most 256 KiB of a body; a larger answer passes through without being kept.
+    It keeps the trimmed check-runs and workflow-runs JSON, and never keeps a refusal, a rate limit or a failed read.
+    A repository whose installation lookup finds no installation is answered `503 GITHUB_TOKEN_UNAVAILABLE` for a minute with no other lookup, since each lookup spends the App's own rate limit.
+    The method, path and repository token checks run before any kept answer is served.
+
+  - The web app keeps these GitHub answers fresh for 30 seconds, the page's default, and leaves them out of the whole-cache refresh after a gap in its event feed or an event it cannot read, since no Dispatch event changes GitHub's answer; a window focus reads a stale one again.
+    A shown pull request link or GitHub card reads its answer again every 30 seconds, and a hidden page reads none until it is shown again, so a change on GitHub reaches a shown card within about 45 seconds: the server's 15 seconds and the card's 30.
+    A link or card of a repository the App is not installed on (`503 GITHUB_TOKEN_UNAVAILABLE`) reads once: neither its interval nor a retry asks again.
 
 - `/healthz` (GET; none)
 

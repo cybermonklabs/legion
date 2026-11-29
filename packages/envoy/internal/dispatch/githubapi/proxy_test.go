@@ -23,15 +23,14 @@ import (
 )
 
 // fakeGitHub answers the App's installation lookup and token mint, and records every other read.
-// limitMint and limitRead, when set, are the rate-limited answer the token mint and every read
-// give instead; mint and read, when set, answer the token mint and every read in their place.
+// mint and read, when set, answer the token mint and every read in place of its own answers: a
+// test sets them to a handler of its own, to answering with a body (answering), or to a rate
+// limit (limitedAnswer.handle). lookups counts the installation lookups.
 type fakeGitHub struct {
 	mu            sync.Mutex
 	installations map[string]int64
 	reads         []string
-	response      string
-	limitMint     *limitedAnswer
-	limitRead     *limitedAnswer
+	lookups       int
 	mint          http.HandlerFunc
 	read          http.HandlerFunc
 	expiresIn     time.Duration
@@ -43,7 +42,7 @@ type limitedAnswer struct {
 	header http.Header
 }
 
-func (a *limitedAnswer) write(w http.ResponseWriter) {
+func (a *limitedAnswer) handle(w http.ResponseWriter, _ *http.Request) {
 	for name, values := range a.header {
 		w.Header()[name] = values
 	}
@@ -52,9 +51,21 @@ func (a *limitedAnswer) write(w http.ResponseWriter) {
 	fmt.Fprint(w, `{"message":"API rate limit exceeded for installation."}`)
 }
 
+// answering answers a read 200 with body, as GitHub answers JSON.
+func answering(body string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("X-GitHub-Request-Id", "req-1")
+		fmt.Fprint(w, body)
+	}
+}
+
 func (f *fakeGitHub) handler(t *testing.T) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		f.lookups++
+		f.mu.Unlock()
 		id, ok := f.installations[r.PathValue("owner")+"/"+r.PathValue("repo")]
 		if !ok {
 			http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
@@ -67,10 +78,6 @@ func (f *fakeGitHub) handler(t *testing.T) http.Handler {
 			f.mint(w, r)
 			return
 		}
-		if f.limitMint != nil {
-			f.limitMint.write(w)
-			return
-		}
 		w.WriteHeader(http.StatusCreated)
 		_ = json.NewEncoder(w).Encode(map[string]any{"token": "ghs_installation_" + r.PathValue("id"), "expires_at": time.Now().Add(f.expiresIn)})
 	})
@@ -78,29 +85,16 @@ func (f *fakeGitHub) handler(t *testing.T) http.Handler {
 		f.mu.Lock()
 		f.reads = append(f.reads, r.Method+" "+r.URL.RequestURI()+" "+r.Header.Get("Authorization"))
 		f.mu.Unlock()
-		if f.read != nil {
+		switch {
+		case f.read != nil:
 			f.read(w, r)
-			return
+		case strings.HasSuffix(r.URL.Path, "/actions/runs"):
+			answering(`{"total_count":1,"workflow_runs":[{"id":5,"check_suite_id":6,"event":"push","name":"CI"}]}`)(w, r)
+		case strings.HasSuffix(r.URL.Path, "/check-runs"):
+			answering(checkRunsAnswer)(w, r)
+		default:
+			answering(`{"state":"open","title":"Ship it"}`)(w, r)
 		}
-		if f.limitRead != nil {
-			f.limitRead.write(w)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		w.Header().Set("X-GitHub-Request-Id", "req-1")
-		if f.response != "" {
-			fmt.Fprint(w, f.response)
-			return
-		}
-		if strings.HasSuffix(r.URL.Path, "/actions/runs") {
-			fmt.Fprint(w, `{"total_count":1,"workflow_runs":[{"id":5,"check_suite_id":6,"event":"push","name":"CI"}]}`)
-			return
-		}
-		if strings.HasSuffix(r.URL.Path, "/check-runs") {
-			fmt.Fprint(w, checkRunsAnswer)
-			return
-		}
-		fmt.Fprint(w, `{"state":"open","title":"Ship it"}`)
 	})
 	return mux
 }
@@ -109,6 +103,12 @@ func (f *fakeGitHub) seen() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]string(nil), f.reads...)
+}
+
+func (f *fakeGitHub) lookedUp() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.lookups
 }
 
 func newProxyRig(t *testing.T, options ...githubapp.Option) (*githubapp.Client, *fakeGitHub) {
@@ -155,7 +155,7 @@ const (
 		`"status":"completed","conclusion":"success","started_at":"2026-11-29T10:00:00Z","completed_at":"2026-11-29T10:05:00Z",` +
 		`"html_url":"https://github.com/acme/web/runs/3","output":{"title":"Build","summary":"Built in 5 minutes","text":null,"annotations_count":0},` +
 		`"check_suite":{"id":6},"app":{"id":15368,"slug":"github-actions","name":"GitHub Actions","owner":{"login":"github"}},"pull_requests":[]}]}`
-	checkRunsTrimmed = `{"total_count":1,"check_runs":[{"id":3,"name":"build","status":"completed","conclusion":"success","app":{"id":15368},"check_suite":{"id":6}}]}` + "\n"
+	checkRunsTrimmed = `{"check_runs":[{"id":3,"name":"build","status":"completed","conclusion":"success","app":{"id":15368},"check_suite":{"id":6}}]}` + "\n"
 )
 
 // headSHA is a full commit sha, the only commit a workflow-runs read may name.
@@ -207,14 +207,14 @@ func TestProxyReadsTheRepositoryAsItsAppInstallation(t *testing.T) {
 // nothing else.
 func TestProxyPassesOnOnlyTheWorkflowRunFieldsTheWebAppReads(t *testing.T) {
 	client, fake := newProxyRig(t)
-	fake.response = `{"total_count":2,"workflow_runs":[` +
+	fake.read = answering(`{"total_count":2,"workflow_runs":[` +
 		`{"id":901,"check_suite_id":7001,"event":"pull_request","name":"CI","status":"completed","conclusion":"success",` +
 		`"head_sha":"` + headSHA + `","head_branch":"feature","html_url":"https://github.com/acme/web/actions/runs/901",` +
 		`"head_commit":{"id":"` + headSHA + `","message":"Rotate the staging credentials","author":{"name":"Pat Doe","email":"pat.doe@example.com"}},` +
 		`"repository":{"id":42,"full_name":"acme/web","private":true},"actor":{"login":"patdoe","id":77}},` +
 		`{"id":902,"check_suite_id":7002,"event":"push","name":"Deploy","run_attempt":2,"workflow_id":31,` +
 		`"head_commit":{"message":"Rotate the staging credentials","author":{"email":"pat.doe@example.com"}},` +
-		`"repository":{"full_name":"acme/web"},"actor":{"login":"patdoe"}}]}`
+		`"repository":{"full_name":"acme/web"},"actor":{"login":"patdoe"}}]}`)
 
 	response := proxy(client, http.MethodGet, "/api/github/rest/repos/acme/web/actions/runs?head_sha="+headSHA)
 	want := `{"total_count":2,"workflow_runs":[{"check_suite_id":7001,"event":"pull_request","name":"CI"},{"check_suite_id":7002,"event":"push","name":"Deploy"}]}` + "\n"
@@ -233,7 +233,7 @@ func TestProxyPassesOnOnlyTheWorkflowRunFieldsTheWebAppReads(t *testing.T) {
 
 func TestProxyRejectsAResponseLargerThanTheGitHubLimit(t *testing.T) {
 	client, fake := newProxyRig(t)
-	fake.response = strings.Repeat("x", 1<<20+1)
+	fake.read = answering(strings.Repeat("x", 1<<20+1))
 
 	response := proxy(client, http.MethodGet, "/api/github/rest/repos/acme/web/pulls/7")
 	if response.Code != http.StatusBadGateway || errorCode(t, response) != "GITHUB_UPSTREAM" ||
@@ -251,10 +251,11 @@ func TestProxyTrimsAPageOfWorkflowRunsLargerThanTheGeneralLimit(t *testing.T) {
 	for i := range runs {
 		runs[i] = fmt.Sprintf(`{"check_suite_id":%d,"event":"pull_request","name":"CI","head_commit":{"message":%q}}`, 7000+i, padding)
 	}
-	fake.response = `{"total_count":100,"workflow_runs":[` + strings.Join(runs, ",") + `]}`
-	if len(fake.response) <= 1<<20 {
-		t.Fatalf("fixture is %d bytes, want more than 1 MiB", len(fake.response))
+	body := `{"total_count":100,"workflow_runs":[` + strings.Join(runs, ",") + `]}`
+	if len(body) <= 1<<20 {
+		t.Fatalf("fixture is %d bytes, want more than 1 MiB", len(body))
 	}
+	fake.read = answering(body)
 
 	response := proxy(client, http.MethodGet, "/api/github/rest/repos/acme/web/actions/runs?head_sha="+headSHA+"&per_page=100&page=1")
 	var got struct {
@@ -294,6 +295,13 @@ func TestProxyRefusesAPathTheWebAppDoesNotRead(t *testing.T) {
 		"repos/acme/web/pulls/7/../../contents/.env",
 		"repos/acme/../other/pulls/7",
 		"graphql",
+		// A pull request or an issue is read with no query, and a commit's check runs only by page,
+		// so a query the web app never sends makes no entry of the cache.
+		"repos/acme/web/pulls/7?per_page=100",
+		"repos/acme/web/issues/8?state=all",
+		"repos/acme/web/commits/0123abcd/check-runs?filter=all",
+		"repos/acme/web/commits/0123abcd/check-runs?page=1&page=2",
+		"repos/acme/web/commits/0123abcd/check-runs?per_page=100&head_sha=" + headSHA,
 		// The workflow runs are read for one commit, by its full sha, and nothing deeper.
 		"repos/acme/web/actions/runs",
 		"repos/acme/web/actions/runs?per_page=100",
@@ -357,7 +365,12 @@ func TestProxyAnswersARateLimitWithRetryAfter(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			client, fake := newProxyRig(t)
-			fake.limitMint, fake.limitRead = tc.mint, tc.read
+			if tc.mint != nil {
+				fake.mint = tc.mint.handle
+			}
+			if tc.read != nil {
+				fake.read = tc.read.handle
+			}
 			response := proxy(client, http.MethodGet, "/api/github/rest/repos/acme/web/pulls/7")
 			if response.Code != http.StatusServiceUnavailable || errorCode(t, response) != "GITHUB_RATE_LIMITED" {
 				t.Fatalf("status %d body %s, want 503 GITHUB_RATE_LIMITED", response.Code, response.Body.String())
@@ -369,8 +382,8 @@ func TestProxyAnswersARateLimitWithRetryAfter(t *testing.T) {
 	}
 }
 
-// readerLeftLine is the one line the proxy writes for a reader that closed its request.
-const readerLeftLine = `level=DEBUG msg="dispatch: GitHub proxy reader closed its request before its answer"`
+// readerLeftLine is the one line a reader that closed its request leaves (accesslog.ClosedByClient).
+const readerLeftLine = `level=DEBUG msg="dispatch: request closed by its client"`
 
 // captureProxyLog sends the default logger's lines, debug ones included, to a buffer until the
 // test ends, through a text handler, the one cmd/dispatch installs.
@@ -384,7 +397,7 @@ func captureProxyLog(t *testing.T) *logtest.Buffer {
 // behindTheAccessLog is the proxy with a private cache behind the access log, as the router
 // mounts ProxyREST, so the request writes its access-log line.
 func behindTheAccessLog(client *githubapp.Client) http.HandlerFunc {
-	cache := &responseCache{}
+	cache := newResponseCache()
 	return accesslog.HandlerFunc(Prefix, func(w http.ResponseWriter, r *http.Request) {
 		proxyREST(w, r, client, cache)
 	})
@@ -482,7 +495,7 @@ func TestProxyWarnsOfAGitHubFailureForAConnectedReader(t *testing.T) {
 					http.Error(w, `{"message":"Server Error"}`, http.StatusInternalServerError)
 				}
 			} else {
-				fake.response = `{`
+				fake.read = answering(`{`)
 			}
 			logged := captureProxyLog(t)
 			response := httptest.NewRecorder()
@@ -507,35 +520,38 @@ func TestProxyWarnsOfAGitHubFailureForAConnectedReader(t *testing.T) {
 	}
 }
 
-// A reader's leaving is only its own cancel, as api's closedByClient reads it: a GitHub failure that
-// reaches a reader whose request has also ended, as the two can when they land together, is still
-// GitHub's failure, logged at WARN with its own status rather than as a 499.
-func TestReaderLeftIsOnlyTheReadersOwnCancel(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureProxyLog, logtest.SetDefault).
-	for _, tc := range []struct {
-		name string
-		err  error
-		left bool
-	}{
-		{"GitHub's failure", fmt.Errorf("%w: unexpected end of JSON input", errWorkflowRunsDecode), false},
-		{"the reader's own cancel", fmt.Errorf("GET /repos/acme/web/pulls/712: %w", context.Canceled), true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			logged := captureProxyLog(t)
-			ended, closeClient := context.WithCancel(context.Background())
-			closeClient()
-			var left bool
-			accesslog.HandlerFunc(Prefix, func(w http.ResponseWriter, r *http.Request) {
-				left = readerLeft(w, tc.err)
-				w.WriteHeader(http.StatusBadGateway)
-			}).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, Prefix+"repos/acme/web/pulls/712", nil).WithContext(ended))
-			status := " status=502 "
-			if tc.left {
-				status = fmt.Sprintf(" status=%d ", accesslog.StatusClientClosed)
-			}
-			if line := accessLine(t, logged); left != tc.left || !strings.Contains(line, status) {
-				t.Errorf("readerLeft = %v, access-log line %s; want %v and%s", left, line, tc.left, status)
-			}
-		})
+// A repository the App is not installed on is answered 503 GITHUB_TOKEN_UNAVAILABLE without a
+// second installation lookup for proxyAbsentWindow, however often it is read, and is looked up
+// again once the window has passed, so an installation a person adds shows within it. A
+// repository the App is installed on is read as before.
+func TestProxyRemembersARepositoryWithNoInstallation(t *testing.T) {
+	client, fake := newProxyRig(t)
+	now := time.Now()
+	cache := newResponseCache()
+	cache.clock = func() time.Time { return now }
+	absent := func(read string) {
+		t.Helper()
+		if got := cacheRequest(client, cache, "repos/acme/elsewhere/pulls/1"); got.Code != http.StatusServiceUnavailable || errorCode(t, got) != codeTokenUnavailable {
+			t.Fatalf("%s: status %d body %s, want 503 %s", read, got.Code, got.Body.String(), codeTokenUnavailable)
+		}
+	}
+	absent("first read")
+	if got := fake.lookedUp(); got != 1 {
+		t.Fatalf("first read made %d installation lookups, want 1", got)
+	}
+	for range 3 {
+		now = now.Add(proxyAbsentWindow / 4)
+		absent("a read inside the window")
+	}
+	if got := fake.lookedUp(); got != 1 {
+		t.Fatalf("reads inside the window made %d installation lookups in all, want 1", got)
+	}
+	now = now.Add(proxyAbsentWindow / 4)
+	absent("the read after the window")
+	if got := fake.lookedUp(); got != 2 {
+		t.Fatalf("the read after the window made %d installation lookups in all, want 2", got)
+	}
+	if got := cacheRequest(client, cache, "repos/acme/web/pulls/1"); got.Code != http.StatusOK {
+		t.Fatalf("installed repository beside it: status %d body %s, want 200", got.Code, got.Body.String())
 	}
 }
