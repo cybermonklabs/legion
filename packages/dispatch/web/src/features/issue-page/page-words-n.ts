@@ -67,14 +67,14 @@ export const PULL_REQUEST_STATE_WORDS = freeze({
 
 /**
  * The words of what the issue's documents reference, drawn open beside an opened document (part
- * N's R2, `IssueReferenceClosure.tsx`): its heading, which names its region too, before the count
- * of its entries; the word before an owner that is an agent, before the agent's name; how far
- * each entry is from the issue's own documents, "referenced directly" where one of them
- * references it and "references away" after the number of references followed to reach it;
+ * N's R2, `IssueReferenceClosure.tsx`): the name of its region, which its heading draws too,
+ * before the count of its entries; the word before an owner that is an agent, before the agent's
+ * name; how far each entry is from the issue's own documents, "referenced directly" where one of
+ * them references it and "references away" after the number of references followed to reach it;
  * and the line under the list where the read stopped before reaching every reference.
  */
 export const REFERENCE_CLOSURE_WORDS = freeze({
-  heading: "References",
+  region: "References",
   agent: "agent",
   directly: "referenced directly",
   away: "references away",

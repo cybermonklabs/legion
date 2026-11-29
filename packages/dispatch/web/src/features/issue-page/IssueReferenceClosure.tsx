@@ -101,11 +101,11 @@ export function IssueReferenceClosure({ issueKey }: { issueKey: string }): React
     // Drawn in the page's colours (part N's R13), as the versions and what references the
     // document are beside it (`DocumentVersions.tsx`, `document-references.tsx`).
     <section
-      aria-label={REFERENCE_CLOSURE_WORDS.heading}
+      aria-label={REFERENCE_CLOSURE_WORDS.region}
       className={`space-y-2 rounded-lg border p-3 ${pageLineBorder}`}
     >
       <h3 className={`text-sm font-semibold ${pageMutedText}`} {...pageChrome}>
-        {REFERENCE_CLOSURE_WORDS.heading} (<span {...authorText}>{members.length}</span>)
+        {REFERENCE_CLOSURE_WORDS.region} (<span {...authorText}>{members.length}</span>)
       </h3>
       <ul className="space-y-2" ref={pages.list}>
         {members.slice(0, pages.drawn).map(({ artifact, depth }) => (

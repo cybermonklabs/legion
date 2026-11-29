@@ -249,7 +249,6 @@ test("the closure divides each text it draws into the page's words or an author'
   });
   try {
     const references = await screen.findByRole("region", { name: "References" });
-    expect(REFERENCE_CLOSURE_WORDS.heading).toBe("References");
     expect(within(references).getAllByRole("listitem")).toHaveLength(2);
     expect(undividedTexts(references)).toEqual([]);
     expect(references.textContent ?? "").not.toMatch(/\b(?:artifact|via|depth)\b/iu);
