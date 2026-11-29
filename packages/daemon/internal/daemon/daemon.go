@@ -64,13 +64,11 @@ import (
 )
 
 const (
-	// bootTimeout bounds each stretch of the work between the plugin gate passing and the API
-	// listening, so a dependency that takes a connection and never answers does not leave the
-	// daemon hanging with nothing on stderr. The gate is not bounded by it — it waits out host
-	// load for as long as that lasts (pluginGate) — nor are the store's open, the GitHub Apps'
-	// logins and key proof, and the image probe, which wait out a connection error the next attempt
-	// can clear, GitHub's transient trouble and the cluster's within retries of their own
-	// (storeOpenRetry, appCallBounds.retry, imageProbeRetry); the work after each has a budget anew.
+	// bootTimeout bounds ordinary stretches of boot work so a dependency that accepts a
+	// connection and never answers cannot hang the daemon. The admission reconcile uses
+	// admissionReconcileBound. The plugin gate waits out host load, and the store open,
+	// GitHub App logins and key proof, and image probe have retries of their own
+	// (storeOpenRetry, appCallBounds.retry, imageProbeRetry).
 	bootTimeout = 30 * time.Second
 	// admissionReconcileBound gives the transaction that reconciles the whole project room to
 	// finish on large projects, without waiting forever for a database that stops answering.
