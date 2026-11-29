@@ -42,9 +42,12 @@ func roundKeeps(reasons string, read workspaceRead) bool {
 // keepPodForRound records why the disk stays and then ends the round with no
 // replacement (roundKeeps). Live roles keep working with their held tasks. An
 // unused post-pause pod stays stopped, with its durable disk hold and no notice
-// that would wake its architect. A controller request or later breaking drift
-// can open another round, whose own read decides whether the pod can go. A failed
-// record write leaves the round open for another sweep. group holds its claims.
+// that would wake its architect. A controller request can open another round, and
+// so can later breaking drift, except over a held pod a waiting launch needs whose
+// keep the controller was told of, while that keep stands
+// (podHolds.keptForWaitingLaunch); that round's own read decides whether the pod
+// can go. A failed record write leaves the round open for another sweep. group
+// holds its claims.
 func (s *supervision) keepPodForRound(ctx context.Context, issue, round, pod, reasons string, read workspaceRead, group []supervise.Claim) {
 	keep, err := s.supervisor.store.PodKeepOf(ctx, s.plan.project, issue)
 	if err == nil {

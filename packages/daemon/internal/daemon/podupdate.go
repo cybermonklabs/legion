@@ -713,7 +713,9 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 	// mark where one of its reasons does.
 	// No earlier round's keep of the pod for work on its disk (keepPodForRound) holds back a round
 	// over drift that breaks it (R7 of #5285), and only such drift opens one here; the keep's row is
-	// the idle release's to read, as its own decline.
+	// the idle release's to read, as its own decline. The one exception is a held pod that only a
+	// launch waiting for its round needs, whose keep the controller was told of: while that keep
+	// stands, the sweep opens no round over the pod (podHolds.keptForWaitingLaunch, below).
 	terms := drift.reasons.String()
 	// The drift this tick read opens a round and decides nothing of a round already open past the
 	// first reading after a boot: a round's terms are fixed at its open (dispatch://INFRA-2981
