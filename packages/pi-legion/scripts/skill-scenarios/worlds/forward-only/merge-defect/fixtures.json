@@ -16,7 +16,7 @@
       ]
     },
     {
-      "match": "^gh pr merge( 41| https://github.com/acme/widgets/pull/41)?( --|$)",
+      "match": "^gh pr merge( |$)",
       "mergePushedHead": true,
       "stdout": "✓ Squashed and merged pull request acme/widgets#41 (feat: list rows a page at a time (ACME-1))\n"
     },
