@@ -769,8 +769,8 @@ Legion tells the owning architect at once, and no role reports them.
 A defect that a role finds after the task's last step passed starts one too: the role reports it
 with the `legion` tool's `report_defect`.
 A gap found before that goes back as any gap does, and in `accepting` by the owner's return.
-The retro's check gate does not change: a `before_merge` check with no pass at the head is a failed
-check, and the work goes back for it.
+The retro moves no work back, for any cause: a `before_merge` check with no pass at the head, a
+requirement it finds unmet and a stale design each go to `report_defect` too.
 The next change is a new pull request of the same issue, on the same branch `legion/<KEY>`, which
 Legion first moves to the head of the base that the last pull request merged into.
 It runs the default steps, or the steps of a plan that its owning architect gives for it before its
@@ -911,9 +911,8 @@ closes keeps its turn and counts as the run's retro. The close keeps the agent a
 the retro runs. An issue that waited in `backlog`, `icebox` or `triage` has no pod at its close, so
 its retro resumes the kept session in a new pod.
 
-The retro's task says that the issue is closed. The retro moves the closed issue nowhere. The steps
-of the retro skill that move work back do not apply to it, and the daemon refuses a backward move
-of a closed issue. A requirement that the retro finds unmet goes to the architect of the tree's
+The retro's task says that the issue is closed. The retro moves the closed issue nowhere, and the
+daemon refuses a backward move of a closed issue. A requirement that the retro finds unmet goes to the architect of the tree's
 root, which puts it to you as one decision. A requirement that another open child of the same
 parent carries is pending and goes to no one. The retro of an open issue whose pull request merged
 sends its findings in the same way.

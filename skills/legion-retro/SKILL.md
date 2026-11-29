@@ -25,10 +25,11 @@ send the command and its output to the architect's topic on your `Legion address
 
 ## Defects
 
+Retro returns no task, for any cause: no `request_backward_move`, no wait for an answer.
 A defect in the change goes to the issue's next change: call `report_defect` with `issue`, `head` (step 1's) and `defect`: what is wrong, with its file and line or command and output.
-Then finish and complete: no `request_backward_move` for it, no wait for an answer.
-After your issue's close it goes instead to the tree's root architect with your other findings, as your task says, and `DEFECT_ISSUE_CLOSED` from `report_defect` is no failed step.
-Other returns stay as step 1 and other texts give them; each `reason` names each defect you found; none goes to `report_defect`.
+So do a requirement you find unmet, a check with no pass standing at the head (its block id in `check`), and the part of the work a news task's approved version makes stale.
+Then finish the steps and complete.
+After your issue's close each goes instead to the tree's root architect with your other findings, as your task says, and `DEFECT_ISSUE_CLOSED` from `report_defect` is no failed step.
 
 ## Steps
 
@@ -48,8 +49,7 @@ Other returns stay as step 1 and other texts give them; each `reason` names each
      Name it in your retro message and complete.
 
    - Any other check with no pass standing, or a check with no `ci_check` whose only evidence is a unit suite:
-     `request_backward_move` with `to: implementing` for the implementer's result, or, where the task has a tester step, `to: testing` for the tester's result;
-     name the check's block id in the reason.
+     `report_defect` with the check's block id in `check`, as *Defects* says.
 
    - With no reviewer step, list the unresolved bot threads and answer the ones you find, as `skill://legion-worker/references/review-threads.md` says.
      For a thread that needs a fix, call `report_defect` with its URL, reply `Reported as defect <id>: <one line>` with that id, and resolve it.
