@@ -189,6 +189,64 @@ test("an idle read last fetched over a second ago is fetched at once", async () 
   }
 });
 
+/** Hides the page as a browser does: `visibilityState` reads `hidden`, and `visibilitychange`
+ *  fires on the document, bubbling to the window, where TanStack's `focusManager` listens. */
+function hideTab(): void {
+  Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+  document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+}
+
+/** Shows the page again: the override goes, and `visibilitychange` fires once more. */
+function showTab(): void {
+  Reflect.deleteProperty(document, "visibilityState");
+  document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+}
+
+// The client is never mounted, so TanStack's own refetch on focus does not run here: a fetch on
+// show is the scheduler's.
+test("a hidden tab starts no read for an event", async () => {
+  const queryClient = newClient();
+  const detail = servedQuery(queryClient, ["issue", "CORE-1"], 50);
+  try {
+    await advance(2_000);
+    hideTab();
+    refreshQueries(queryClient, [{ queryKey: ["issue", "CORE-1"] }]);
+    await advance(MIN_REFETCH_INTERVAL_MS + 500);
+
+    expect(detail.starts).toEqual([0]);
+  } finally {
+    detail.stop();
+    showTab();
+  }
+});
+
+test("a tab that shows again reads each held read once", async () => {
+  const queryClient = newClient();
+  const detail = servedQuery(queryClient, ["issue", "CORE-1"], 50);
+  const list = servedQuery(queryClient, ["issues", "project", "CORE"], 50);
+  try {
+    await advance(2_000);
+    hideTab();
+    refreshQueries(queryClient, [{ queryKey: ["issue", "CORE-1"] }]);
+    refreshQueries(queryClient, [{ queryKey: ["issues", "project", "CORE"] }]);
+    await advance(MIN_REFETCH_INTERVAL_MS + 500);
+    refreshQueries(queryClient, [{ queryKey: ["issue", "CORE-1"] }]);
+    await advance(MIN_REFETCH_INTERVAL_MS + 500);
+    expect(detail.starts).toEqual([0]);
+    expect(list.starts).toEqual([0]);
+
+    showTab();
+    await advance(3_000);
+
+    expect(detail.starts).toEqual([0, 5_000]);
+    expect(list.starts).toEqual([0, 5_000]);
+  } finally {
+    detail.stop();
+    list.stop();
+    showTab();
+  }
+});
+
 test("a read nothing renders is only marked stale", async () => {
   const queryClient = newClient();
   let fetched = 0;
