@@ -577,7 +577,11 @@ func (r *outbox) settle(ctx context.Context, row record.OutboxRow, err error) {
 // one thing that brings such a claim back short of a boot. While a try fails the claim shows the
 // fact as not recorded (supervise.Machine.RefusalNotRecorded).
 func (r *outbox) startRowEnded(ctx context.Context, row record.OutboxRow) {
-	if row.Kind != record.OutboxKindSupervise || r.supervisor == nil || len(r.handlers) == 0 {
+	// The goroutine below asks the supervisor and the handlers the row ran with, read here on the
+	// lane's goroutine before it starts: the outbox's fields are never read beside a later write of
+	// them, such as a test's boot of a supervisor of its own under the same outbox.
+	supervisor, handlers := r.supervisor, r.handlers
+	if row.Kind != record.OutboxKindSupervise || supervisor == nil || len(handlers) == 0 {
 		return
 	}
 	payload, err := record.DecodeOutboxPayload(row)
@@ -596,7 +600,7 @@ func (r *outbox) startRowEnded(ctx context.Context, row record.OutboxRow) {
 			}
 			return
 		}
-		machine, found := r.supervisor.Machine(token)
+		machine, found := supervisor.Machine(token)
 		if !found {
 			return
 		}
@@ -608,7 +612,7 @@ func (r *outbox) startRowEnded(ctx context.Context, row record.OutboxRow) {
 		fact := intake.RefusedStartEnded{Issue: held.Issue, Role: held.Role, Claim: token, Pod: pod, Generation: held.Generation}
 		id := fmt.Sprintf("refused-start-ended:%s:%d", token, row.ID)
 		applyRefusalFact(ctx, r.log, machine, id, pod, "apply the end of a start row of a claim its pod refused", func(ctx context.Context) error {
-			_, err := intake.ApplyFact(ctx, r.pool, "outbox", id, fact, r.handlers...)
+			_, err := intake.ApplyFact(ctx, r.pool, "outbox", id, fact, handlers...)
 			return err
 		}, "row", row.ID, "claim", token)
 	}()
