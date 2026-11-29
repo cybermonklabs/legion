@@ -1366,11 +1366,11 @@ func (l *Ledger) closeJoinedRooms(ctx context.Context) {
 			continue
 		}
 		l.service.noteLayoutMoved()
-		l.service.awaitRoomLoad(ctx, seed.room)
+		l.service.awaitRoomLoad(ctx, roomID(seed.room))
 		if live := l.service.srv.GetDoc(seed.room); live != nil && !slices.Contains(l.service.layoutOf(live), document) {
-			l.service.closeMovedRoom(ctx, seed.room)
+			l.service.closeMovedRoom(ctx, roomID(seed.room))
 		}
-		l.service.awaitReservedClose(ctx, seed.room)
+		l.service.awaitReservedClose(ctx, roomID(seed.room))
 	}
 }
 

@@ -259,10 +259,11 @@ func (p *PgVersioned) AppendUpdateTx(ctx context.Context, tx pgx.Tx, artifactID 
 // doc_snapshots) a room's writes append to, prune, rebuild and delete, and whose advisory lock they
 // hold (lockDocumentRoom) - a document that is its own room, or an issue's tree artifact. A
 // document's id is one only where the document is its own room, which a resolution says (roomOf,
-// lockArtifactRoom, roomBound): the functions that lock or write a room's history take this type,
-// so a document's id reaches none of them unresolved. A caller handed a room's own name - ygo's
-// persistence calls, the store's room entry points (VersionedStore), a room instance - converts
-// it where it calls in, and a statement binds it as the text it is.
+// lockArtifactRoom, roomBound): the functions that lock or write a room's history, and those that
+// wait on or close its open instance (awaitRoomLoad, awaitReservedClose, closeMovedRoom), take
+// this type, so a document's id reaches none of them unresolved. A caller handed a room's own
+// name - ygo's persistence calls, the store's room entry points (VersionedStore), a room instance -
+// converts it where it calls in, and a statement binds it as the text it is.
 type roomID string
 
 // lockDocumentRoom serializes every durable mutation of one document, which holds because one

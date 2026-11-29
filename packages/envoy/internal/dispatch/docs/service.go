@@ -2420,13 +2420,13 @@ func (s *Service) closeReservedRoom(ctx context.Context, reservation roomCloseRe
 // flight, or until ctx ends, so a write that follows meets the room that close leaves rather than
 // the reservation's refusal (errRoomReloading). Its caller holds no lock of the room or its issue,
 // which the close's flush may take.
-func (s *Service) awaitReservedClose(ctx context.Context, room string) {
-	state := s.lockExistingState(room)
+func (s *Service) awaitReservedClose(ctx context.Context, room roomID) {
+	state := s.lockExistingState(string(room))
 	if state == nil {
 		return
 	}
 	reserved := state.reserved
-	s.unlockState(room, state)
+	s.unlockState(string(room), state)
 	if reserved == nil {
 		return
 	}

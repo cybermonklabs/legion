@@ -229,20 +229,20 @@ func (s *Service) tookResidentVersion(room string, version persistence.Version) 
 // read to itself until it starts its instance, right before ygo publishes it (keepInstance), so it
 // is waited for either way; the layout it read decides only whether the room it published is
 // closed then.
-func (s *Service) awaitRoomLoad(ctx context.Context, room string) {
-	value, ok := s.roomLoads.Load(room)
+func (s *Service) awaitRoomLoad(ctx context.Context, room roomID) {
+	value, ok := s.roomLoads.Load(string(room))
 	if !ok {
 		return
 	}
 	load := value.(*roomLoad)
-	if !s.roomLoadUnpublished(room, load) {
+	if !s.roomLoadUnpublished(string(room), load) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, catchUpLoadingTimeout)
 	defer cancel()
 	tick := time.NewTicker(catchUpLoadingWait)
 	defer tick.Stop()
-	for s.roomLoadUnpublished(room, load) {
+	for s.roomLoadUnpublished(string(room), load) {
 		select {
 		case <-tick.C:
 		case <-ctx.Done():

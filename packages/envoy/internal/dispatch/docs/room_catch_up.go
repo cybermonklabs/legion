@@ -500,7 +500,7 @@ func (c *roomCatchUps) catchUp(ctx context.Context, room string) {
 		// the room is closed as the move's own notice closes it (documentRoomsMoved), and a room
 		// whose close fails is read again after the next LISTEN (recheckMovedRooms).
 		c.settled(room)
-		service.closeMovedRoom(ctx, room)
+		service.closeMovedRoom(ctx, roomID(room))
 	default:
 		c.settled(room)
 	}
