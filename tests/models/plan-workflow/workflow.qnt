@@ -598,24 +598,32 @@ module workflow {
     }
   }
 
-  // A step that reads its task's own head: a step of the last group, or an attester of the default steps.
-  pure def readsOwnHead(w, t, s) = position(w, s) == nGroups(w, t) - 1 or
-    (defaultBarrier(w, t) and w.info.attesting.contains(s))
+  // A step that reads its task's own head: a step of the last group, or an attester of the default steps
+  // (`barrier`: whether task t is at their barrier, `defaultBarrier`, read once for all of t's steps).
+  pure def readsOwnHead(w, t, s, barrier) = position(w, s) == nGroups(w, t) - 1 or
+    (barrier and w.info.attesting.contains(s))
+  // The steps that hold a stale pass: a recorded pass on a target not done yet, at a read that does not hold
+  // the target's head. Each caller of `staleStep` reads it once for the state and passes it down.
+  pure def stepsWithStalePass(w: WorkflowState): Set[int] = w.passes
+    .filter(v => w.phase.get(v.target) != Done and not(w.head.get(v.target).subseteq(v.rd))).map(v => v.step)
   // F-A (fixes.go stale/confirmations): a reported step s of task t that must run again: its pass is stale, or its
-  // failure returned t to a later implementation step whose repair is done.
-  pure def staleStep(w, t, s) = {
+  // failure returned t to a later implementation step whose repair is done. `withStalePass` is
+  // `stepsWithStalePass(w)` and `barrier` is `defaultBarrier(w, t)`.
+  pure def staleStep(w, t, s, withStalePass, barrier) = {
     val r = w.rep.get(s)
     // model.go fixed: after an own return, an earlier attester rereads the repair.
     val returnedEarlier = not(r.ok) and r.failed.contains(t) and
       position(w, s) < implPos(w, lastOf(w, t)) and not(w.repairing.contains(t))
     w.sst.get(s) == Reported and (returnedEarlier or (r.ok and (
-      (readsOwnHead(w, t, s) and not(w.head.get(t).subseteq(r.rd))) or
-      w.passes.exists(v => v.step == s and w.phase.get(v.target) != Done and
-        not(w.head.get(v.target).subseteq(v.rd)))
+      (readsOwnHead(w, t, s, barrier) and not(w.head.get(t).subseteq(r.rd))) or withStalePass.contains(s)
     )))
   }
   // F-A: replay only the affected step slots.
-  pure def staleSteps(w, t) = stepsOf(w, t).filter(s => staleStep(w, t, s))
+  pure def staleSteps(w, t) = {
+    val withStalePass = stepsWithStalePass(w)
+    val barrier = defaultBarrier(w, t)
+    stepsOf(w, t).filter(s => staleStep(w, t, s, withStalePass, barrier))
+  }
   pure def confirmGroups(w, t) = staleSteps(w, t).map(s => position(w, s))
   // Every condition of `confirm` but its group.
   pure def confirmReady(w, t) = variantRule(w, "v-confirm-stale") and
@@ -1075,15 +1083,28 @@ module workflow {
   // only grows, so a start or a group's advance does not raise the count. A step left ready or active
   // outside its task's current group (`taskRank`) reports on whatever base its task then holds, the empty
   // one past the last group: it counts as stale. Only the variant runs a stale step again (`confirm`), so
-  // only the variant counts it.
-  pure def willBeStale(w: WorkflowState, s: int): bool = {
-    val t = task(w, s)
+  // only the variant counts it. Step s is of task t; `withStalePass`, `cur` and `barrier` are
+  // `stepsWithStalePass(w)`, `current(w, t)` and `defaultBarrier(w, t)`, which `staleWork` reads once.
+  pure def willBeStale(w: WorkflowState, t: int, s: int, withStalePass: Set[int], cur: Set[int],
+      barrier: bool): bool = {
+    val pending = pendingStep(w, s)
     val toRun = w.sst.get(s) == Idle and Set(Wait, Run).contains(w.phase.get(t))
-    val leftBehind = pendingStep(w, s) and not(current(w, t).contains(s))
+    val leftBehind = pending and not(cur.contains(s))
     val base = if (toRun) w.head.get(t) else w.base.get(t)
-    staleStep(w, t, s) or leftBehind or ((toRun or pendingStep(w, s)) and (
-      (readsOwnHead(w, t, s) and not(w.head.get(t).subseteq(base))) or
+    staleStep(w, t, s, withStalePass, barrier) or leftBehind or ((toRun or pending) and (
+      // A step to run reads its task's head: its base holds its own head.
+      (not(toRun) and readsOwnHead(w, t, s, barrier) and not(w.head.get(t).subseteq(base))) or
       tgt(w, s).exists(j => w.phase.get(j) != Done and not(w.head.get(j).subseteq(base)))))
+  }
+  // The variant's count for the steps of task t (`measure`): 3 for each step whose pass is or will be stale,
+  // and 1 for each other step that a replay (`confirm`) has still to report. What all of t's steps read is
+  // read here, once.
+  pure def staleWork(w: WorkflowState, t: int, withStalePass: Set[int]): int = {
+    val cur = current(w, t)
+    val barrier = defaultBarrier(w, t)
+    val probe = w.probe.get(t)
+    stepsOf(w, t).fold(0, (n, s) => n + (if (willBeStale(w, t, s, withStalePass, cur, barrier)) 3
+      else countIf(probe.contains(s) and pendingStep(w, s))))
   }
   pure def measure(w: WorkflowState): List[int] = {
     // Every commit a run can make: at most MAX_RUNS for each step (`commitOf`).
@@ -1099,10 +1120,11 @@ module workflow {
       w.repairing.size(),
       sumTasks(w, t => w.waitOn.get(t).size()),
       sumTasks(w, t => nc - w.head.get(t).size()) + nc - w.mainSet.size(),
-      if (not(useVariant(w))) 0 else
-        sumSteps(w, s => if (willBeStale(w, s)) 3 else
-          countIf(pendingStep(w, s) and w.probe.get(task(w, s)).contains(s))) +
-        sumTasks(w, t => countIf(w.probe.get(t) != Set())),
+      // Summed by task, each step once (`stepsOf`): what a task's steps read is read once for the task.
+      if (not(useVariant(w))) 0 else {
+        val withStalePass = stepsWithStalePass(w)
+        sumTasks(w, t => staleWork(w, t, withStalePass) + countIf(w.probe.get(t) != Set()))
+      },
       sumTasks(w, t => 10 * countIf(currentCi(w, t, "fail") and not(w.fixedAt.contains(t))) +
         countIf(w.ci.get(t) == "fail") + countIf(w.ci.get(t) == "none") +
         fixRank(w.fix.get(t).st)),
