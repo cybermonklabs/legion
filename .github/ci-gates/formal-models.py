@@ -22,7 +22,6 @@ GATE = gate("formal_models", job, runs=[
     ("tests/models/models_test.py", at(job, "Test the models command")),
     (".github/actions/install-model-tools/**", at(job, "./.github/actions/install-model-tools")),
     (".github/actions/install-elan/**", at(job, "./.github/actions/install-elan")),
-    (".github/scripts/go-test-reads.sh", f"{model_run} reads the Go test closures for change selection"),
     (".github/scripts/edited-migrations-base.sh", f"{model_run} finds the router's base commit through it"),
     (".github/scripts/fetch-depth-if-shallow.sh", "`.github/scripts/edited-migrations-base.sh` uses it to fetch the base commit"),
     (".github/ci-tools.yaml", "`.github/actions/install-model-tools/install.sh#ci_tools_fetch` reads the pinned model tool rows"),

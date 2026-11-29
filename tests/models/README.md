@@ -39,6 +39,9 @@ Paths are relative to the repository root unless stated otherwise.
 A `hold` property must have no counterexample, a `violate` property must have one, and a `witness` must be reached.
 A Quint property without `go_test` names a definition in the main module.
 For simulation, a witness is an observation and a `hold` or `violate` property is an invariant.
+The exhaustive stage checks the selected non-temporal Quint `hold` invariants together in one TLC run per model and depth.
+If TLC reports that the combined invariant was violated, the runner checks each invariant separately to identify the failures.
+Each temporal property, expected violation and witness still gets its own run.
 Each fault names a `hold` or `witness` property of the same model and runs alone in a scratch copy.
 The fault counts as caught only when the checker refutes the named property.
 
@@ -57,6 +60,7 @@ python3 tests/models/models.py list [--json]
 python3 tests/models/models.py run (<model>... | --all) --depth ci|deep|sim [--seed S --samples N [--steps K]]
         [--stage <stage>]... [--property <name>]... [--changed-since <rev>] [--report <file>] [--summary <file>]
 python3 tests/models/models.py job <model> --depth ci|deep --stage exhaustive --image <image> [--commit <sha>]
+        [--node-selector KEY=VALUE]... [--runtime-class NAME] [--label KEY=VALUE]...
 python3 tests/models/models.py tools [--java]
 ```
 
@@ -111,9 +115,20 @@ Do not run Java in a development pod.
 Without `MODELS_JAVA=1`, the exhaustive stage runs no Java and prints a `NOTRUN` line with the build Job command.
 Set `MODELS_JAVA=1` only in CI or in a build Job that runs the exhaustive check.
 The command installs Java and Apalache only if the selected checks include an exhaustive Quint check.
-Use an image with Python 3, Git and curl for the Job.
 `job` prints a Kubernetes Job as JSON without submitting it or including credentials.
-The Job clones the public repository at `--commit`, which defaults to `HEAD`, and runs the same command with Java enabled.
+The Job fetches the one commit `--commit` names, which defaults to `HEAD`, from the public repository, and runs the same command with Java enabled.
+
+Pass a Debian or Ubuntu image to the required `--image` option.
+Before the fetch, the Job uses APT to install Python 3, PyYAML, Git, curl, CA certificates and patch from signed distribution packages.
+The tools installer imports PyYAML to read the pins, and the runner uses patch to apply planted faults.
+Your cluster's admission rules may require a node selector, a runtime class or pod template labels.
+Replace the build class placeholder and adjust the placement options for your cluster:
+
+```sh
+python3 tests/models/models.py job fixture --depth ci --stage exhaustive \
+  --image docker.io/library/debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e \
+  --node-selector 'cloud.google.com/compute-class=<a build class>' --runtime-class gvisor
+```
 
 ## Add a model
 

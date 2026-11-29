@@ -190,14 +190,19 @@ Failing example: A read that waits for a lock that nobody holds.
 	})
 
 	// testdata/cached.jsonl is the second of two runs of ./slow/'s TestTheQuickReadEnds, which go
-	// test replayed from its test cache: the test did not run at the commit, so its check, the one
-	// of web-checks, gets no call, and its line says why.
-	t.Run("a test of a package that go test replayed from its cache gets no call, and its line says so", func(t *testing.T) {
+	// test replayed from its test cache. A build tool's reuse of an unchanged run of the test counts
+	// as a run at the commit (The Spec R48), so its check, the one of web-checks, gets the one call
+	// of the pass that go test replayed, and its line is a stored pass.
+	t.Run("a test of a package that go test replayed from its cache gets the one call of the outcome go test replayed", func(t *testing.T) {
 		t.Parallel()
-		dir, _ := checkout(t, filepath.Join("testdata", "spec"))
+		dir, commit := checkout(t, filepath.Join("testdata", "spec"))
 		cached, err := filepath.Abs(filepath.Join("testdata", "cached.jsonl"))
 		if err != nil {
 			t.Fatal(err)
+		}
+		ran := readReport(t, "cached.jsonl")
+		if len(ran) != 1 {
+			t.Fatalf("testdata/cached.jsonl holds %d runs, want the one run of TestTheQuickReadEnds", len(ran))
 		}
 		stub := newStub(t)
 		got := runReporter(t, binary, dir, stub.env("store"),
@@ -205,11 +210,15 @@ Failing example: A read that waits for a lock that nobody holds.
 		if got.code != 0 {
 			t.Errorf("exit %d, want 0; stderr:\n%s", got.code, got.stderr)
 		}
+		const check = "a-read-of-one-claim-ends-in-time"
 		expectLines(t, got.stdout, []line{{
-			Check: "a-read-of-one-claim-ends-in-time", Test: "example.com/acme/probe/slow TestTheQuickReadEnds", Outcome: "cached",
-			Why: "go test replayed the test's package from its test cache: the test did not run at this commit",
+			Check: check, Test: "example.com/acme/probe/slow TestTheQuickReadEnds", Outcome: "pass",
+			Exit: new(0), ResultID: "row-" + check,
 		}})
-		expectCalls(t, stub, nil)
+		expectCalls(t, stub, []call{{
+			args:  []string{"result", "--project", "ACME", "--check", check, "--verdict", "pass", "--commit", commit, "--observed-file", "-"},
+			stdin: ran[0].Output,
+		}})
 	})
 }
 
