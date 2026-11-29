@@ -92,9 +92,33 @@
 // was (`frame:<view>`, the task whose handler read that frame; `react`, one that ended a commit;
 // else what started it, lib.ts's mainThreadTasks).
 //
+// The first payload is counted in the bytes the server's live socket sends. Each frame is one
+// message of gorilla/websocket's permessage-deflate, compressed alone (no context takeover) at its
+// default level, flate.BestSpeed, and sent without the flush's last four bytes (api/live_socket.go,
+// gorilla's compression.go). measure's `deflate` (--measure; measure/deflate.go) counts each text
+// so, and the same at level 6, flate's default, and its UTF-8 bytes: one run of it for every text a
+// case counts (lib.ts's deflateWire and wireOf). A gzip of the text counts neither: zlib's level 1,
+// as Bun runs it, is another encoder than Go's BestSpeed and sends about a quarter more bytes (on
+// packages/contracts' OpenAPI document, 235 KB against 186 KB). The headers of the WebSocket frames
+// a message is sent in are not counted. The payload line gives the budgeted frames' bytes on the
+// wire (`payload_wire_bytes`, which the 300 KB budget judges) and raw (`payload_raw_bytes`), and
+// each kind's frames and bytes on the wire (`payload_frames`, `<kind>:<frames>:<bytes>`).
+//
+// Each case's `RESULT tab payload split` lines split the first payload its payload line counts,
+// from the same frames' text (plan D25 step 1, lib.ts's splitPayload), on the wire at level 1
+// (`wire_l1_bytes`) and at level 6 (`deflate_l6_bytes`), what a higher level would send, beside
+// the UTF-8 bytes (`raw_bytes`): a `frame` line for each frame (its kind, its view, an evals view's
+// by its eval kind, and its sub); an `item` line for each eval item of an evals frame, by its slug,
+// compressed alone; a `member` line for each member of an evals frame's list items, summed over its
+// items (each top-level key of an item; in its series `days`, `compare_days`, `window`, `compare`,
+// `change` and the rest; and `days` and `compare_days` by the series' role), the bytes its entries
+// take raw and the frame's bytes on the wire without it, so the difference is what dropping it
+// saves on the wire; and a `total` line, the frames summed, whose raw and wire bytes are the
+// payload line's.
+//
 //   bun paint.ts --url <server> --database <url> --project INFRA --case <84d-compare|28d|84d-author> \
-//     --profile <dir> [--restarts <dir>] [--fresh-profile 1] [--both-ways 1] \
-//     [--split 1 --server-log <file>] [--rate stated|ten] \
+//     --profile <dir> --measure <the built measure command> [--restarts <dir>] [--fresh-profile 1] \
+//     [--both-ways 1] [--split 1 --server-log <file>] [--rate stated|ten] \
 //     [--node <node>] [--instance-type <machine type>] \
 //     [--quiet 30] [--catalog 65] [--timeout 120] [--author <login>] \
 //     [--sections cards,legion,ci,deploys,logged] [--login alice]
@@ -130,7 +154,7 @@
 // Budgets (spec R4, R17; k4 and k19), each time the timed load's judged one: the first paint
 // within 400 ms of the navigation; every section drawn within 2 s of it, with no scroll; the
 // narrowed cards drawn within 2 s of it; no section's box a size other than the one it was first
-// shown at by the time its section is drawn; the first payload at most 300 KB compressed; and, at
+// shown at by the time its section is drawn; the first payload at most 300 KB on the wire; and, at
 // the stated rate, at most 150 ms of database time at 84 days with a compare range and 60 ms at 28
 // days with none, as measured. At ten times the stated rate (--rate ten) the database time counts
 // inside the judged 0.4 s and has no bound of its own: over 150 or 60 ms it prints a RECORD line,
@@ -141,7 +165,7 @@
 // machine type or CPU model fails nothing. A bundle load alone over 400 ms fails nothing: its line
 // goes to the architect with its numbers (ledger item 62). Each line is a RESULT, each missed budget
 // a FAIL, and the step exits 3 (lib.ts's MISSED_EXIT) when any FAIL was printed; the boot's, the
-// split's, the narrowed read's and the RECORD lines' fields judge nothing.
+// split's, the payload split's, the narrowed read's and the RECORD lines' fields judge nothing.
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -157,13 +181,13 @@ import {
   chromiumAtLeast,
   counted,
   database,
+  deflateWire,
   exitStatus,
   type Frame,
   fail,
   firstMark,
   flags,
   frameKey,
-  gzipBytes,
   type Instrumented,
   inFirstScreen,
   type Judged,
@@ -184,6 +208,8 @@ import {
   OWN,
   type Page,
   partsText,
+  payloadSplitLines,
+  payloadTexts,
   queryOf,
   REFERENCE_INDEX,
   type Rect,
@@ -202,6 +228,7 @@ import {
   speedFields,
   speedOf,
   splitOf,
+  splitPayload,
   switchOf,
   type Task,
   type TaskPart,
@@ -210,6 +237,7 @@ import {
   traceOf,
   VIEWPORT,
   type View,
+  wireOf,
 } from "./lib";
 
 const given = flags(process.argv.slice(2));
@@ -230,12 +258,15 @@ const split = splitOf(given);
 const serverLog = serverLogOf(given, split);
 const node = given.get("node") ?? "";
 const instanceType = given.get("instance-type") ?? "";
+/** The measure command, whose `deflate` counts the first payload's bytes on the wire (the header). */
+const measureCommand = need(given, "measure");
 /** How each load's line names the profile it ran in: one kept on disk, or a fresh one a load. */
 const profileKind = freshProfile ? "fresh" : "kept";
 
 const BUDGET_PAINT_MS = 400;
 const BUDGET_EVERY_SECTION_MS = 2000;
-const BUDGET_GZIP = 300 * 1000;
+/** The first payload's budget, in bytes on the wire (the header). */
+const BUDGET_WIRE = 300 * 1000;
 const BUDGET_NARROWED_MS = 2000;
 /** How long the step waits for run.sh to restart the server: its start_server waits up to 900 s. */
 const RESTART_WAIT_MS = 960 * 1000;
@@ -727,7 +758,10 @@ const classOf = (view: View): string => {
   if (view.kind === "legion-read") return "legion-read";
   return "other";
 };
-const payload: Record<string, { frames: number; gzip: number; raw: number }> = {};
+const BUDGETED = ["evals", "items", "legion-read"];
+/** The first snapshot of each view the page heard by the paint, in the order heard, each with its
+ *  kind (classOf). */
+const heardFirst: { kind: string; sub: string; view: View; text: string }[] = [];
 const firstSnapshot = new Set<string>();
 for (const frame of live.frames) {
   if (paintedAt === 0 || frame.heard > paintedAt) break;
@@ -736,19 +770,11 @@ for (const frame of live.frames) {
   const view = live.views.get(parsed.sub);
   if (view === undefined || firstSnapshot.has(parsed.sub)) continue;
   firstSnapshot.add(parsed.sub);
-  const kind = classOf(view);
-  const one = payload[kind] ?? { frames: 0, gzip: 0, raw: 0 };
-  payload[kind] = one;
-  one.frames++;
-  one.gzip += gzipBytes(frame.text);
-  one.raw += frame.text.length;
+  heardFirst.push({ kind: classOf(view), sub: parsed.sub, view, text: frame.text });
 }
-const budgeted = [payload.evals, payload.items, payload["legion-read"]];
 // A project with a Legion daemon, whose Legion section the paint waits for, opens its header's
 // legion-read view with the evals views.
 const daemonRead = sections.includes("legion");
-const gzip = budgeted.reduce((n, one) => n + (one?.gzip ?? 0), 0);
-const raw = budgeted.reduce((n, one) => n + (one?.raw ?? 0), 0);
 
 const own = (rows: Counted[]) => rows.filter((one) => !catalog.has(one.queryid));
 const total = (rows: Counted[]) => rows.reduce((n, one) => n + one.ms, 0);
@@ -780,6 +806,38 @@ for (const frame of live.frames) {
   snapshots.push({ name, sub: parsed.sub, view, frame });
 }
 const logged = serverLog === undefined ? [] : await serverLines(serverLog, logFrom);
+
+// The bytes on the wire (the header): every text the case counts, measured in one run of measure
+// deflate: each first snapshot heard by the paint, the payload split's texts (the budgeted frames,
+// their eval items and each member's rest), and in a split run each snapshot of the split's views.
+const payloadSplit = splitPayload(
+  heardFirst
+    .filter((one) => BUDGETED.includes(one.kind))
+    .map((one) => ({
+      kind: one.kind,
+      view: nameOf(one.view) ?? one.kind,
+      sub: one.sub,
+      text: one.text,
+    }))
+);
+const wireBytes = wireOf(deflateWire(measureCommand), [
+  ...heardFirst.map((one) => one.text),
+  ...payloadTexts(payloadSplit),
+  ...(split ? snapshots.map((one) => one.frame.text) : []),
+]);
+const payload: Record<string, { frames: number; wire: number; raw: number }> = {};
+for (const one of heardFirst) {
+  const bytes = wireBytes(one.text);
+  const ofKind = payload[one.kind] ?? { frames: 0, wire: 0, raw: 0 };
+  payload[one.kind] = ofKind;
+  ofKind.frames++;
+  ofKind.wire += bytes.wire;
+  ofKind.raw += bytes.raw;
+}
+const budgeted = BUDGETED.map((kind) => payload[kind]);
+const wire = budgeted.reduce((n, one) => n + (one?.wire ?? 0), 0);
+const raw = budgeted.reduce((n, one) => n + (one?.raw ?? 0), 0);
+
 const arrivals = new Map(record.frames.map((one) => [frameKey(one.socket, one.index), one.at]));
 /** The server's recompute of a view for its first subscriber (LOGGED.recompute, cause
  *  subscribe). */
@@ -916,12 +974,14 @@ result(
     `sections=[${boxes.map((one) => `${one.id}:${sizeText(one.shown)}->${sizeText(one.drawn)}${one.marked ? "" : "(no box mark)"}`).join(" ")}]`
 );
 result(
-  `tab paint case=${which} rate=${rate} payload_gzip_bytes=${gzip} payload_raw_bytes=${raw} budget_gzip_bytes=${BUDGET_GZIP} ` +
+  `tab paint case=${which} rate=${rate} payload_wire_bytes=${wire} payload_raw_bytes=${raw} budget_wire_bytes=${BUDGET_WIRE} ` +
     `payload_frames=[${Object.entries(payload)
-      .map(([kind, one]) => `${kind}:${one.frames}:${one.gzip}`)
+      .map(([kind, one]) => `${kind}:${one.frames}:${one.wire}`)
       .join(" ")}] ` +
     `live_frames_before_paint=${live.frames.filter((frame) => paintedAt > 0 && frame.heard <= paintedAt).length}`
 );
+for (const line of payloadSplitLines(`case=${which} rate=${rate}`, payloadSplit, wireBytes))
+  result(line);
 result(
   `tab paint case=${which} rate=${rate} db_ms=${ms(dbMs)} budget_db_ms=${chosen.budgetDbMs} db_ms_everything_in_flight=${ms(total(atPaint))} ` +
     `first_paint_reads_db_ms=${ms(firstPaintReadsDbMs)} narrowed_read_db_ms_in_paint=${ms(narrowedInPaintDbMs)} ` +
@@ -984,8 +1044,8 @@ if (split) {
     const arrived = timeOf(one.name, "arrived_ms");
     fields.push(
       `${one.name}.busy_before_arrival_ms=${written === null || arrived === null ? "none" : ms(busyWithin(record, record.start + written, record.start + arrived))}`,
-      `${one.name}.raw_bytes=${one.frame.text.length}`,
-      `${one.name}.gzip_bytes=${gzipBytes(one.frame.text)}`
+      `${one.name}.raw_bytes=${wireBytes(one.frame.text).raw}`,
+      `${one.name}.wire_l1_bytes=${wireBytes(one.frame.text).wire}`
     );
   }
   for (const one of perSection) {
@@ -1157,9 +1217,9 @@ if (
   fail(
     `tab paint case=${which} rate=${rate}: the page was ${screen.width}x${screen.height} at device scale ${screen.scale}, scrolled to ${screen.scrollX},${screen.scrollY}, not ${VIEWPORT.width}x${VIEWPORT.height} at device scale 1 at its top`
   );
-if (gzip > BUDGET_GZIP || gzip === 0) {
+if (wire > BUDGET_WIRE || wire === 0) {
   fail(
-    `tab paint case=${which} rate=${rate}: the first payload is ${gzip} bytes compressed, over its ${BUDGET_GZIP} (or none was heard)`
+    `tab paint case=${which} rate=${rate}: the first payload is ${wire} bytes on the wire, over its ${BUDGET_WIRE} (or none was heard)`
   );
 }
 // The author case's 150 ms judges the first paint's own reads, the narrowed read's set apart (the

@@ -6,7 +6,9 @@
 // amend it, dispatch://INFRA-2918/comment/1d5d8c4f-0ea7-40ec-9f90-65715eabf0e6 and
 // dispatch://INFRA-2918/comment/28ffdd9c-b789-44a7-b9dc-8d5d8054f35c): the host's speed and each
 // moment's judged time (speedOf, judge, judgedByRule), the first screen (inFirstScreen,
-// screenPaint) and a section box's size (boxChange).
+// screenPaint) and a section box's size (boxChange); and the first payload's split by frame, eval
+// item and member (splitPayload), every text of it measured on the wire in one call (payloadTexts,
+// wireOf), and its lines at sizes an injected measure gives (payloadSplitLines).
 import { describe, expect, test } from "bun:test";
 
 import {
@@ -18,13 +20,20 @@ import {
   inFirstScreen,
   judge,
   judgedByRule,
+  type MeasureWire,
   MODULE_CACHE_CHROMIUM,
   mainThreadTasks,
+  type PayloadFrame,
   partsText,
+  payloadSplitLines,
+  payloadTexts,
   type SectionPaint,
   screenPaint,
   speedFields,
   speedOf,
+  splitPayload,
+  type WireBytes,
+  wireOf,
 } from "./lib";
 
 const PATH = "/projects/INFRA/evals?window=84d";
@@ -403,5 +412,220 @@ describe("boxChange", () => {
     });
     expect(boxChange([box], 120, 420).changed).toBeNull();
     expect(boxChange([], 170, 420).changed).toBeNull();
+  });
+});
+
+describe("splitPayload", () => {
+  const day = (place: number) => ({
+    day: `2026-11-${String(place).padStart(2, "0")}`,
+    statistics: { median: place, n: 2, p90: place * 3 },
+  });
+  const days = Array.from({ length: 28 }, (_, place) => day(place + 1));
+  const series = (name: string, role: string, window: unknown[], compare: unknown[]) => ({
+    eval_id: "ACME/x",
+    series: name,
+    role,
+    unit: "hours",
+    links: [],
+    window: { median: 3, n: 4 },
+    compare: { median: 2, n: 3 },
+    change: { median: 1, n: 1 },
+    data_since: "2026-10-01",
+    days: window,
+    compare_days: compare,
+    narrowed: null,
+  });
+  // An evals view's snapshot as the server writes it (compact JSON): a by-role eval whose series
+  // answer no days, and an eval with a headline series of 28 days and a control series.
+  const snapshot = {
+    type: "snapshot",
+    sub: "evals-1",
+    seq: "12",
+    body: {
+      items: [
+        {
+          id: "ACME/legion-phase-time",
+          declared_charts: 0,
+          definition: { slug: "legion-phase-time", answer: "Most hours go to implementing." },
+          series: [
+            series("implementer", "headline", [], []),
+            series("planner", "headline", [], []),
+          ],
+          verdict: null,
+        },
+        {
+          id: "ACME/pr-size",
+          declared_charts: 1,
+          definition: { slug: "pr-size", answer: "" },
+          series: [series("lines", "headline", days, days), series("files", "control", [], [])],
+          verdict: { met: true },
+        },
+      ],
+      total: 2,
+      limit: 50,
+      offset: 0,
+    },
+  };
+  const frames: PayloadFrame[] = [
+    {
+      kind: "legion-read",
+      view: "legion-read",
+      sub: "legion-read-1",
+      text: JSON.stringify({ type: "snapshot", sub: "legion-read-1", body: { read_at: null } }),
+    },
+    { kind: "evals", view: "evals.experiment", sub: "evals-1", text: JSON.stringify(snapshot) },
+    {
+      kind: "items",
+      view: "items.rows",
+      sub: "items-1",
+      text: JSON.stringify({
+        type: "snapshot",
+        sub: "items-1",
+        body: { items: [{ id: "build" }] },
+      }),
+    },
+  ];
+  const head = "case=84d-compare rate=stated";
+
+  test("each frame, and each eval item of an evals frame by its slug with its text", () => {
+    const split = splitPayload(frames);
+    expect(split.map(({ kind, view, sub, text }) => ({ kind, view, sub, text }))).toEqual(frames);
+    expect(split[1]?.items).toEqual(
+      snapshot.body.items.map((item) => ({
+        slug: item.definition.slug,
+        text: JSON.stringify(item),
+      }))
+    );
+    // Only an evals frame is split by item and member.
+    for (const place of [0, 2]) {
+      expect(split[place]?.items).toEqual([]);
+      expect(split[place]?.members).toEqual([]);
+    }
+  });
+
+  test("each member's rest is the frame with the member dropped from every item", () => {
+    type Fields = Record<string, unknown>;
+    const without = (drop: (item: Fields) => void) => {
+      const copy = structuredClone(snapshot) as unknown as { body: { items: Fields[] } };
+      for (const item of copy.body.items) drop(item);
+      return JSON.stringify(copy);
+    };
+    const inSeries = (drop: (one: Fields) => void) =>
+      without((item) => {
+        for (const one of item.series as Fields[]) drop(one);
+      });
+    const named = ["days", "compare_days", "window", "compare", "change"];
+    const expected: [string, string | null, string][] = [
+      ...["id", "declared_charts", "definition", "series", "verdict"].map(
+        (key): [string, null, string] => [
+          key,
+          null,
+          without((item) => {
+            delete item[key];
+          }),
+        ]
+      ),
+      ...named.map((key): [string, null, string] => [
+        `series.${key}`,
+        null,
+        inSeries((one) => {
+          delete one[key];
+        }),
+      ]),
+      [
+        "series.rest",
+        null,
+        inSeries((one) => {
+          for (const key of Object.keys(one)) if (!named.includes(key)) delete one[key];
+        }),
+      ],
+      ...["days", "compare_days"].flatMap((key) =>
+        ["headline", "control"].map((role): [string, string, string] => [
+          `series.${key}`,
+          role,
+          inSeries((one) => {
+            if (one.role === role) delete one[key];
+          }),
+        ])
+      ),
+    ];
+    expect(splitPayload(frames)[1]?.members).toEqual(
+      expected.map(([member, role, rest]) => ({ member, role, rest }))
+    );
+  });
+
+  test("one call measures every text the split counts, each distinct text once", () => {
+    const split = splitPayload(frames);
+    const [read = "", evals = "", items = ""] = frames.map((one) => one.text);
+    const texts = payloadTexts(split);
+    expect(texts).toEqual([
+      read,
+      evals,
+      ...(split[1]?.items ?? []).map((item) => item.text),
+      ...(split[1]?.members ?? []).map((one) => one.rest),
+      items,
+    ]);
+    const calls: string[][] = [];
+    const measure: MeasureWire = (asked) => {
+      calls.push([...asked]);
+      return asked.map((text, place) => ({
+        raw: Buffer.byteLength(text),
+        wire: place + 1,
+        deflate6: place,
+      }));
+    };
+    // paint.ts measures each frame it heard beside the split's texts, so a frame's text is given
+    // twice and measured once.
+    const bytesOf = wireOf(measure, [read, evals, items, ...texts]);
+    expect(calls).toHaveLength(1);
+    const [asked = []] = calls;
+    expect(new Set(asked).size).toBe(asked.length);
+    expect(asked.toSorted()).toEqual([...new Set(texts)].toSorted());
+    expect(bytesOf(evals)).toEqual({
+      raw: Buffer.byteLength(evals),
+      wire: asked.indexOf(evals) + 1,
+      deflate6: asked.indexOf(evals),
+    });
+    expect(() => bytesOf("{}")).toThrow("was not measured on the wire");
+  });
+
+  test("one line for each frame, eval item and member, then the total, at the sizes measured", () => {
+    const split = splitPayload(frames);
+    const [read, evals, items] = split;
+    const pr = evals?.items[1];
+    const headlineDays = evals?.members.find(
+      (one) => one.member === "series.days" && one.role === "headline"
+    );
+    // Fixed sizes, as an injected measure answers them: the frames', the pr-size item's and the
+    // frame's without its headline series' days by hand, every other text's 1 byte.
+    const fixed = new Map<string, WireBytes>([
+      [read?.text ?? "", { raw: 66, wire: 60, deflate6: 59 }],
+      [evals?.text ?? "", { raw: 4200, wire: 900, deflate6: 700 }],
+      [items?.text ?? "", { raw: 61, wire: 55, deflate6: 54 }],
+      [pr?.text ?? "", { raw: 3000, wire: 640, deflate6: 500 }],
+      [headlineDays?.rest ?? "", { raw: 2600, wire: 520, deflate6: 400 }],
+    ]);
+    const lines = payloadSplitLines(
+      head,
+      split,
+      (text) => fixed.get(text) ?? { raw: 1, wire: 1, deflate6: 1 }
+    );
+    expect(lines).toHaveLength(3 + 2 + 15 + 1);
+    expect(lines[0]).toBe(
+      `tab payload split frame ${head} frame=1 kind=legion-read view=legion-read sub=legion-read-1 ` +
+        "raw_bytes=66 wire_l1_bytes=60 deflate_l6_bytes=59 items=0"
+    );
+    expect(lines).toContain(
+      `tab payload split item ${head} frame=2 kind=evals view=evals.experiment sub=evals-1 ` +
+        "slug=pr-size raw_bytes=3000 wire_l1_bytes=640 deflate_l6_bytes=500"
+    );
+    expect(lines).toContain(
+      `tab payload split member ${head} frame=2 kind=evals view=evals.experiment sub=evals-1 ` +
+        "member=series.days role=headline raw_bytes=1600 wire_l1_bytes=900 " +
+        "wire_l1_bytes_without=520 wire_l1_bytes_saved=380"
+    );
+    expect(lines.at(-1)).toBe(
+      `tab payload split total ${head} frames=3 raw_bytes=4327 wire_l1_bytes=1015 deflate_l6_bytes=813`
+    );
   });
 });

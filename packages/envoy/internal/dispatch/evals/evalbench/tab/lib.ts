@@ -1,7 +1,9 @@
 // What the Evals tab's browser measurements share (dispatch://INFRA-2918, T27, D16): the Chromium
 // Playwright drives (launchOptions), Playwright resolved from packages/dispatch, which locks it; a
 // signed-in reader's page of the tab with the instrument that times it; the page's own live frames,
-// replayed into what each of its views holds; the server's debug lines, which time the server's
+// replayed into what each of its views holds, and the first payload's bytes split by frame, eval
+// item and member (splitPayload), each text's bytes on the wire counted by measure's `deflate`
+// (deflateWire); the server's debug lines, which time the server's
 // steps (its DISPATCH_LOG_LEVEL is debug under run.sh's `tab` in a split run, EVALBENCH_SPLIT=1);
 // and the database the bench's Postgres serves. paint.ts and recompute.ts are the two steps that
 // read it, run by evalbench/run.sh's `tab` command with bun.
@@ -30,7 +32,6 @@
 import { readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
-import { constants, gzipSync } from "node:zlib";
 import { SQL } from "bun";
 
 /** The flags of a command line, `--name value` each. */
@@ -125,10 +126,75 @@ export function exitStatus(): number {
   return failures > 0 ? MISSED_EXIT : 0;
 }
 
-/** How many bytes text takes compressed at gzip's level 1 (zlib's best speed), the level the server
- *  sends at and measure's gzipSize counts a body at, so a payload is the bytes that go on the wire. */
-export function gzipBytes(text: string): number {
-  return gzipSync(text, { level: constants.Z_BEST_SPEED }).length;
+/** A text's bytes as the server's live socket sends it in one message, measure deflate's line for
+ *  it (measure/deflate.go): `raw`, its UTF-8 bytes; `wire`, the message's permessage-deflate
+ *  payload at level 1, flate.BestSpeed, the level the socket sends at (gorilla/websocket's default,
+ *  each message compressed alone with no context takeover, api/live_socket.go); and `deflate6`, the
+ *  same at level 6, flate's default, what a higher level would send. A gzip of the text counts
+ *  neither: zlib's level 1, as Bun runs it, is another encoder than Go's BestSpeed and sends about
+ *  a quarter more bytes (on packages/contracts' OpenAPI document, 235 KB against 186 KB). */
+export interface WireBytes {
+  raw: number;
+  wire: number;
+  deflate6: number;
+}
+
+/** What measures texts on the wire: each text's WireBytes, in the texts' order. */
+export type MeasureWire = (texts: readonly string[]) => WireBytes[];
+
+/** measure deflate's line for one text (measure/deflate.go). */
+const DEFLATE_LINE = /^raw_bytes=(\d+) wire_l1_bytes=(\d+) deflate_l6_bytes=(\d+)$/;
+
+/** The MeasureWire of the measure command at `command` (paint.ts's --measure, run.sh's
+ *  EVALBENCH_MEASURE): one run of `measure deflate` for every text, each written to it as its
+ *  UTF-8 byte count in decimal, a newline and its bytes, each answered by one line; a line that
+ *  counts other bytes than were written fails the call. */
+export function deflateWire(command: string): MeasureWire {
+  return (texts) => {
+    const sizes = texts.map((text) => Buffer.byteLength(text, "utf8"));
+    const input = Buffer.allocUnsafe(sizes.reduce((n, size) => n + `${size}\n`.length + size, 0));
+    let at = 0;
+    texts.forEach((text, place) => {
+      at += input.write(`${sizes[place]}\n`, at, "latin1");
+      at += input.write(text, at, "utf8");
+    });
+    const run = Bun.spawnSync([command, "deflate"], {
+      stdin: input,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    if (run.exitCode !== 0)
+      throw new Error(`${command} deflate exited ${run.exitCode}: ${run.stderr.toString().trim()}`);
+    const lines = run.stdout.toString().split("\n");
+    if (lines.pop() !== "" || lines.length !== texts.length)
+      throw new Error(
+        `${command} deflate answered ${lines.length} lines for ${texts.length} texts, or its last is cut`
+      );
+    return lines.map((line, place) => {
+      const counted = DEFLATE_LINE.exec(line);
+      if (counted === null || Number(counted[1]) !== sizes[place])
+        throw new Error(
+          `${command} deflate answered ${JSON.stringify(line)} for text ${place + 1} of ${sizes[place]} bytes`
+        );
+      return { raw: Number(counted[1]), wire: Number(counted[2]), deflate6: Number(counted[3]) };
+    });
+  };
+}
+
+/** Every text of `texts` measured by one call of `measure`, each distinct text once: a function
+ *  that answers a measured text's WireBytes and fails for a text it was not given. */
+export function wireOf(measure: MeasureWire, texts: Iterable<string>): (text: string) => WireBytes {
+  const distinct = [...new Set(texts)];
+  const measured = measure(distinct);
+  if (measured.length !== distinct.length)
+    throw new Error(`${distinct.length} texts measured as ${measured.length}`);
+  const byText = new Map(distinct.map((text, place) => [text, measured[place]]));
+  return (text) => {
+    const bytes = byText.get(text);
+    if (bytes === undefined)
+      throw new Error(`a text of ${text.length} characters was not measured on the wire`);
+    return bytes;
+  };
 }
 
 /** The median and the other ranks of xs, null where it holds none. */
@@ -1336,6 +1402,310 @@ function parse(text: string): Record<string, unknown> | null {
 /** The key a frame's socket and place give it, which the instrument's frames carry too. */
 export function frameKey(socket: number, index: number): string {
   return `${socket}:${index}`;
+}
+
+// ---------------------------------------------------------------------------------------------
+// The first payload's split
+
+/** One frame of the first payload: its kind (paint.ts's classOf: `evals`, `items`,
+ *  `legion-read`), the view it answers by its name in paint.ts's split (`evals.<eval kind>`,
+ *  `items.<sort>`, `legion-read`), its sub, and its text as the page received it, the text the
+ *  payload line counts. */
+export interface PayloadFrame {
+  kind: string;
+  view: string;
+  sub: string;
+  text: string;
+}
+
+/** One member of an evals frame's list items, summed over the frame's items: a top-level key of an
+ *  item, or inside each item's series `series.<key>` for each of SERIES_MEMBERS and `series.rest`
+ *  for every other key of a series; `role`, for a member of ROLE_MEMBERS, the series role it is
+ *  counted in alone (null: every series); and `rest`, the frame's text with it dropped from every
+ *  item (each key, its value and the comma beside it), the rest of the text as it was. */
+export interface PayloadMember {
+  member: string;
+  role: string | null;
+  rest: string;
+}
+
+/** One frame of the first payload, split: for an evals frame, each eval item by its slug with its
+ *  text, and its list items' members (PayloadMember); none for any other frame. */
+export interface FrameSplit extends PayloadFrame {
+  items: { slug: string; text: string }[];
+  members: PayloadMember[];
+}
+
+/** The members of a list item's series the split counts each alone, as evals.SeriesValues names
+ *  them: the per-day arrays of the window and of the compare range, and the statistics over the
+ *  window, over the compare range and the change between them. Every other key of a series is
+ *  `series.rest`. */
+const SERIES_MEMBERS: readonly string[] = ["days", "compare_days", "window", "compare", "change"];
+
+/** The members of a series the split also counts by the role the series carries (`headline`,
+ *  `control`). A series a chart draws by role alone carries no mark of it (evals' Series.byRole
+ *  has no JSON field): it counts under its role, and its eval's item line holds its bytes. */
+const ROLE_MEMBERS: readonly string[] = ["days", "compare_days"];
+
+/** The first payload's frames split (FrameSplit), each from the text the page received: the texts
+ *  whose bytes on the wire the split's lines give (payloadTexts, payloadSplitLines). */
+export function splitPayload(frames: readonly PayloadFrame[]): FrameSplit[] {
+  return frames.map((frame): FrameSplit => {
+    const items = frame.kind === "evals" ? listItems(frame.text) : [];
+    return {
+      ...frame,
+      items: items.map((item) => ({
+        slug:
+          stringAt(frame.text, entryOf(entryOf(item, "definition"), "slug")) ??
+          stringAt(frame.text, entryOf(item, "id")) ??
+          "none",
+        text: frame.text.slice(item.start, item.end),
+      })),
+      members: membersOf(frame.text, items),
+    };
+  });
+}
+
+/** Every text the split's lines count: each frame's, each eval item's alone and each member's
+ *  rest, so one call measures them all (wireOf). */
+export function payloadTexts(split: readonly FrameSplit[]): string[] {
+  return split.flatMap((frame) => [
+    frame.text,
+    ...frame.items.map((item) => item.text),
+    ...frame.members.map((one) => one.rest),
+  ]);
+}
+
+/** The split's lines, each `tab payload split <part>` and then `head` (the case and the rate),
+ *  every size the bytes `bytesOf` gives a text (wireOf): its UTF-8 bytes (`raw_bytes`), its
+ *  bytes on the wire at the socket's level 1 (`wire_l1_bytes`) and at level 6
+ *  (`deflate_l6_bytes`). For each frame in order, a `frame` line (its place, kind, view and sub,
+ *  its bytes and its eval items' count), an `item` line for each eval item of it, compressed alone,
+ *  and a `member` line for each member of its list items (`role=all` where it is counted in every
+ *  series), with the bytes its entries take raw, the frame's bytes on the wire, with the member
+ *  dropped, and the difference, what dropping it saves on the wire; then a `total` line, the
+ *  frames summed, whose raw and wire bytes are paint.ts's payload_raw_bytes and
+ *  payload_wire_bytes. */
+export function payloadSplitLines(
+  head: string,
+  split: readonly FrameSplit[],
+  bytesOf: (text: string) => WireBytes
+): string[] {
+  const bytes = (one: WireBytes) =>
+    `raw_bytes=${one.raw} wire_l1_bytes=${one.wire} deflate_l6_bytes=${one.deflate6}`;
+  const total: WireBytes = { raw: 0, wire: 0, deflate6: 0 };
+  const lines: string[] = [];
+  split.forEach((frame, place) => {
+    const whole = bytesOf(frame.text);
+    total.raw += whole.raw;
+    total.wire += whole.wire;
+    total.deflate6 += whole.deflate6;
+    const at = `frame=${place + 1} kind=${frame.kind} view=${frame.view} sub=${frame.sub}`;
+    lines.push(`tab payload split frame ${head} ${at} ${bytes(whole)} items=${frame.items.length}`);
+    for (const item of frame.items)
+      lines.push(
+        `tab payload split item ${head} ${at} slug=${item.slug} ${bytes(bytesOf(item.text))}`
+      );
+    for (const one of frame.members) {
+      const rest = bytesOf(one.rest);
+      lines.push(
+        `tab payload split member ${head} ${at} member=${one.member} role=${one.role ?? "all"} ` +
+          `raw_bytes=${whole.raw - rest.raw} wire_l1_bytes=${whole.wire} wire_l1_bytes_without=${rest.wire} ` +
+          `wire_l1_bytes_saved=${whole.wire - rest.wire}`
+      );
+    }
+  });
+  lines.push(`tab payload split total ${head} frames=${split.length} ${bytes(total)}`);
+  return lines;
+}
+
+/** Where one JSON value lies in a text, from `start` to `end`: an object's entries and an array's
+ *  elements, each null for any other value. */
+interface JsonSpan {
+  start: number;
+  end: number;
+  entries: JsonEntry[] | null;
+  elements: JsonSpan[] | null;
+}
+
+/** One entry of a JSON object: its key, where its key's quote starts, and its value. */
+interface JsonEntry {
+  key: string;
+  start: number;
+  value: JsonSpan;
+}
+
+/** A part of a text, from its first offset to the one after it. */
+type Cut = readonly [number, number];
+
+/** JSON's white space. */
+const SPACE: Readonly<Record<string, true>> = { " ": true, "\t": true, "\n": true, "\r": true };
+
+/** What ends a JSON number, true, false or null: a separator, or white space. */
+const VALUE_END: Readonly<Record<string, true>> = { ...SPACE, ",": true, "}": true, "]": true };
+
+/** The JsonSpan of the JSON text `text`, every value's place in it, so a member can be cut from
+ *  the text and the rest left byte for byte as the server wrote it. */
+function spanOf(text: string): JsonSpan {
+  let at = 0;
+  const skip = () => {
+    while (SPACE[text.charAt(at)]) at++;
+  };
+  const take = (char: string) => {
+    skip();
+    if (text.charAt(at) !== char) throw new Error(`the frame's JSON holds no ${char} at ${at}`);
+    at++;
+  };
+  const string = () => {
+    for (at++; at < text.length; at++) {
+      const code = text.charCodeAt(at);
+      if (code === 0x5c) at++;
+      else if (code === 0x22) {
+        at++;
+        return;
+      }
+    }
+    throw new Error("the frame's JSON holds an unclosed string");
+  };
+  const value = (): JsonSpan => {
+    skip();
+    const start = at;
+    const char = text.charAt(at);
+    if (char === "{" || char === "[") {
+      const object = char === "{";
+      const close = object ? "}" : "]";
+      const entries: JsonEntry[] = [];
+      const elements: JsonSpan[] = [];
+      at++;
+      skip();
+      if (text.charAt(at) === close) at++;
+      else
+        for (;;) {
+          if (object) {
+            skip();
+            const keyStart = at;
+            if (text.charAt(at) !== '"') throw new Error(`the frame's JSON holds no key at ${at}`);
+            string();
+            const key = JSON.parse(text.slice(keyStart, at)) as string;
+            take(":");
+            entries.push({ key, start: keyStart, value: value() });
+          } else elements.push(value());
+          skip();
+          if (text.charAt(at) !== ",") {
+            take(close);
+            break;
+          }
+          at++;
+        }
+      return {
+        start,
+        end: at,
+        entries: object ? entries : null,
+        elements: object ? null : elements,
+      };
+    }
+    if (char === '"') string();
+    else while (at < text.length && !VALUE_END[text.charAt(at)]) at++;
+    if (at === start) throw new Error(`the frame's JSON holds no value at ${start}`);
+    return { start, end: at, entries: null, elements: null };
+  };
+  const root = value();
+  skip();
+  if (at !== text.length) throw new Error(`the frame's JSON holds more after its value, at ${at}`);
+  return root;
+}
+
+/** The value of an object's entry `key`, undefined where it holds none. */
+function entryOf(span: JsonSpan | undefined, key: string): JsonSpan | undefined {
+  return span?.entries?.find((entry) => entry.key === key)?.value;
+}
+
+/** The string a value is, null where it is another value or none. */
+function stringAt(text: string, span: JsonSpan | undefined): string | null {
+  if (span === undefined || text.charCodeAt(span.start) !== 0x22) return null;
+  return JSON.parse(text.slice(span.start, span.end)) as string;
+}
+
+/** The list items of an evals frame: each object of its body's `items`. */
+function listItems(text: string): JsonSpan[] {
+  const items = entryOf(entryOf(spanOf(text), "body"), "items")?.elements ?? [];
+  return items.filter((item) => item.entries !== null);
+}
+
+/** The parts of an object's text that dropping its entries `drop` takes away, in the text's order:
+ *  each run of dropped entries with the comma after it, or before it where the run ends the
+ *  object, so the rest is the object's JSON without them. */
+function cutsOf(object: JsonSpan, drop: (entry: JsonEntry) => boolean): Cut[] {
+  const entries = object.entries ?? [];
+  const dropped = entries.map(drop);
+  const cuts: Cut[] = [];
+  entries.forEach((opening, first) => {
+    if (!dropped[first] || dropped[first - 1]) return;
+    let last = first;
+    while (dropped[last + 1]) last++;
+    const closing = entries[last] ?? opening;
+    const after = entries[last + 1];
+    const before = entries[first - 1];
+    cuts.push(
+      after !== undefined
+        ? [opening.start, after.start]
+        : before !== undefined
+          ? [before.value.end, closing.value.end]
+          : [opening.start, closing.value.end]
+    );
+  });
+  return cuts;
+}
+
+/** `text` with `cuts` taken out; the cuts are in the text's order and do not overlap. */
+function without(text: string, cuts: readonly Cut[]): string {
+  const parts: string[] = [];
+  let from = 0;
+  for (const [start, end] of cuts) {
+    parts.push(text.slice(from, start));
+    from = end;
+  }
+  parts.push(text.slice(from));
+  return parts.join("");
+}
+
+/** The members of an evals frame's list items (PayloadMember), in the order the split prints
+ *  them: each top-level key of an item as the items first hold it, each of SERIES_MEMBERS, the
+ *  rest of the series, then each of ROLE_MEMBERS by each role the series carry; a member no item
+ *  holds is left out. */
+function membersOf(text: string, items: readonly JsonSpan[]): PayloadMember[] {
+  const series = items.flatMap((item) =>
+    (entryOf(item, "series")?.elements ?? [])
+      .filter((one) => one.entries !== null)
+      .map((one) => ({ span: one, role: stringAt(text, entryOf(one, "role")) }))
+  );
+  const keys = new Set(items.flatMap((item) => (item.entries ?? []).map((entry) => entry.key)));
+  const roles = new Set(series.flatMap((one) => (one.role === null ? [] : [one.role])));
+  const inSeries = (drop: (entry: JsonEntry) => boolean, role: string | null = null) =>
+    series.flatMap((one) => (role === null || one.role === role ? cutsOf(one.span, drop) : []));
+  const counted: [string, string | null, Cut[]][] = [
+    ...[...keys].map((key): [string, null, Cut[]] => [
+      key,
+      null,
+      items.flatMap((item) => cutsOf(item, (entry) => entry.key === key)),
+    ]),
+    ...SERIES_MEMBERS.map((key): [string, null, Cut[]] => [
+      `series.${key}`,
+      null,
+      inSeries((entry) => entry.key === key),
+    ]),
+    ["series.rest", null, inSeries((entry) => !SERIES_MEMBERS.includes(entry.key))],
+    ...ROLE_MEMBERS.flatMap((key) =>
+      [...roles].map((role): [string, string, Cut[]] => [
+        `series.${key}`,
+        role,
+        inSeries((entry) => entry.key === key, role),
+      ])
+    ),
+  ];
+  return counted.flatMap(([member, role, cuts]) =>
+    cuts.length === 0 ? [] : [{ member, role, rest: without(text, cuts) }]
+  );
 }
 
 // ---------------------------------------------------------------------------------------------

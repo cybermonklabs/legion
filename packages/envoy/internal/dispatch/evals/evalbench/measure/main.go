@@ -13,6 +13,7 @@
 //	  -pg-log-from <offset> -github-log <file> -expect-file <file>
 //	measure k14-paints -mode k14 -runs-file <file>
 //	measure github -listen 127.0.0.1:<port> -key-out <file> -client-id <id> -owners <owner> -log <file>
+//	measure deflate < <frames: each its byte count in decimal, a newline, then its bytes>
 //
 // Mode k14 is k14's (dispatch://INFRA-978, T19.9) over the k14 load (evalbench's Spec.K14): wait
 // waits for the production signals' loop too; k14 makes and times k14's three writes with pages
@@ -20,6 +21,10 @@
 // database budgets fail at ten times the stated rate too, which R14 binds there; k14-paints judges
 // the paints' runs; github is the loopback stand-in for GitHub the server's App calls in that mode
 // (github.go).
+//
+// deflate prints, for each frame read from its standard input, its bytes, its bytes as the live
+// socket sends it as a message (permessage-deflate at flate.BestSpeed, gorilla/websocket's default
+// level) and the same at level 6 (deflate.go): tab/paint.ts's first payload is counted by it.
 //
 // -mode is head, base, failure-day or base-failure-day: failure-day is this head over the fixture
 // with a failure day added to it (evalbench.AddFailureDay), whose paint is the Delivery timeline's
@@ -181,7 +186,7 @@ type options struct {
 }
 
 // commands is every subcommand measure runs.
-var commands = []string{"wait", "paint", "items", "runs", "k14", "k14-paints", "github"}
+var commands = []string{"wait", "paint", "items", "runs", "k14", "k14-paints", "github", "deflate"}
 
 var usage = "usage: measure " + strings.Join(commands, "|") + " [flags]"
 
@@ -191,6 +196,17 @@ func main() {
 		os.Exit(2)
 	}
 	command := os.Args[1]
+	if command == "deflate" {
+		if len(os.Args) > 2 {
+			fmt.Fprintln(os.Stderr, "measure: deflate takes no flags: it reads its frames from its standard input")
+			os.Exit(2)
+		}
+		if err := deflate(os.Stdin, os.Stdout); err != nil {
+			fmt.Fprintf(os.Stderr, "measure deflate: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
 	flags := flag.NewFlagSet(command, flag.ExitOnError)
 	var o options
 	flags.StringVar(&o.mode, "mode", "head", "head, this head's first paint; failure-day, this head's timeline once a failure day is added; base, the first paint of the base, main at the commit this head merges; base-failure-day, the base's over the history with a failure day added; or k14, k14's writes and first paints over the k14 load")

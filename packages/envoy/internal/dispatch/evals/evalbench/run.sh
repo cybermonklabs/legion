@@ -121,7 +121,9 @@
 #   EVALBENCH_WORK        where the server's home, its logs and the measurement's output go (required)
 #   EVALBENCH_CONTROL     the supervisors' directory, whose server/ the server runs under (required;
 #                         job.sh sets it)
-#   EVALBENCH_MEASURE     the built measure command (required by every command but migrate)
+#   EVALBENCH_MEASURE     the built measure command (required by every command but migrate); in tab,
+#                         tab/paint.ts's --measure, whose `deflate` counts the first payload's bytes
+#                         on the wire
 #   EVALBENCH_PG_LOG      Postgres's jsonlog file, with log_destination jsonlog (required by measure)
 #   EVALBENCH_PORT        the port the server serves on (58111)
 #   EVALBENCH_GITHUB_PORT the port the GitHub stand-in serves on in mode k14 (58112)
@@ -434,7 +436,7 @@ if [ "$command" = tab ]; then
     split_flags_of "$server_log"
     bun "$EVALBENCH_TAB/paint.ts" --url "$url" --database "$database_url" --project INFRA --case "$paint_case" --rate "$mode" \
       --quiet "${EVALBENCH_TAB_QUIET:-30}" --catalog "${EVALBENCH_TAB_CATALOG:-65}" --profile "$profile" --restarts "$restarts" \
-      --fresh-profile "$fresh_profile" --both-ways "$both_ways" \
+      --measure "$EVALBENCH_MEASURE" --fresh-profile "$fresh_profile" --both-ways "$both_ways" \
       --node "${EVALBENCH_NODE:-}" --instance-type "${EVALBENCH_INSTANCE_TYPE:-}" "${split_flags[@]}" &
     paint_pid=$!
     # Each load but the first is the first reader of a server started again under it: two
