@@ -439,7 +439,13 @@ func (m *Machine) settleOwedWrite(ctx context.Context, method string) {
 // go before the report of the decision that made it. So the oldest owed report is still the
 // oldest fact the daemon has not been told, and the whole of what is owed is told in the order
 // the decisions made it.
+//
+// A landed write that carried a ready one of those decisions owed is the ready the store took, so
+// it is counted once (countReady), however many readies the write carried: the agent's retries of
+// a ready whose write the window after a refused claim write held are each owed, and the window's
+// end writes them all back in one write (dispatch://INFRA-4131/spec#b-r-wait-ready).
 func (m *Machine) makeOwedReports(reports []owedReport) {
+	ready := false
 	for _, r := range reports {
 		if r.claim.Generation != m.claim.Generation {
 			m.log.Info("supervise: an owed report is dropped; the claim has left the generation it was owed at",
@@ -447,6 +453,10 @@ func (m *Machine) makeOwedReports(reports []owedReport) {
 			continue
 		}
 		m.report(r.claim, r.state)
+		ready = ready || r.state == StateReady
+	}
+	if ready {
+		m.countReady()
 	}
 }
 

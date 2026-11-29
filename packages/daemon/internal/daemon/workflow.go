@@ -3284,11 +3284,13 @@ func (w *workflowRuntime) promoteAfterHoldClears(ctx context.Context) error {
 // role, and a controller notice that its read of the role's holder held (outbox.controllerHolds),
 // which waits for any change of the controller's claim. A ready that landed in a suspension held
 // until it moves no count and records no ready's key: the rows that wait for that ready wait for
-// the claim's next launch. Nor does a ready whose write the store refused: the agent's plugin asks
-// it again, and that retry, once the store takes it, is the ready counted. A machine the daemon
-// restores at boot is no change of its claim, and is not told (supervisor.restore); its count
-// starts at 0, so a restart releases no ready. The machine calls it once its decision has ended,
-// on the goroutine that made it, so it only records the keys and wakes the release.
+// the claim's next launch. Nor does a ready whose write the store refused: the machine is built
+// again over the claim's row, and the agent's plugin asks the ready again; its retry inside the
+// window that holds the claim's writes after the refusal is owed, and the write at the window's
+// end, which lands that ready, is the ready counted (supervise's makeOwedReports). A machine the
+// daemon restores at boot is no change of its claim, and is not told (supervisor.restore); its
+// count starts at 0, so a restart releases no ready. The machine calls it once its decision has
+// ended, on the goroutine that made it, so it only records the keys and wakes the release.
 func (w *workflowRuntime) claimChanged(before, after supervise.ClaimView) {
 	w.changed.add(record.WaitForClaim(after.Token))
 	for _, tree := range []string{before.Tree, after.Tree} {
