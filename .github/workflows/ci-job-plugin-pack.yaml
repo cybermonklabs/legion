@@ -286,8 +286,10 @@ jobs:
       - name: Run the step-models chain on the real harnesses
         run: ../../.github/scripts/go-test.sh go test -tags e2e -count=1 -timeout 40m -run '^(TestStepModelsLive|TestTheStandInGivesEachResponseItsOwnID)$' ./internal/daemon/
         working-directory: packages/daemon
+        # The daemon's own text log goes to a directory named for the test under
+        # LEGION_TEST_DAEMON_LOG_DIR (liveProof.log), inside the evidence directory this job uploads.
         env:
-          LEGION_E2E_DAEMON_LOG: ${{ runner.temp }}/step-models-evidence/daemon.log
+          LEGION_TEST_DAEMON_LOG_DIR: ${{ runner.temp }}/step-models-evidence
           LEGION_E2E_STEP_MODELS_EVIDENCE: ${{ runner.temp }}/step-models-evidence
 
       # The chain writes passed.txt as its last act, and only where it has neither failed nor

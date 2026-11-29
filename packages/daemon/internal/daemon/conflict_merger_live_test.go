@@ -129,7 +129,7 @@ func TestAConflictPastTheReviewIsTheMergersLive(t *testing.T) {
 // recorded, which this boot relaunches, then starts the watch of the issue's phase.
 func newConflictMergerLive(t *testing.T) *conflictMergerLive {
 	t.Helper()
-	r := &conflictMergerLive{conflictLive: conflictLive{liveIssueProof: newLiveIssueProof(t, "scripts/e2e/conflict-merger.sh",
+	r := &conflictMergerLive{conflictLive: conflictLive{liveIssueProof: newLiveIssueProof(t,
 		conflictBase, "the accepted issue whose head starts conflicting with its base")}}
 	r.serveGitHub(&liveGitHub{sha: mergerAcceptedHead, also: conflictBaseRules()})
 	r.seed()

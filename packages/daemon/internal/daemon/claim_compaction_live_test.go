@@ -179,7 +179,7 @@ func newClaimCompactionLive(t *testing.T) *claimCompactionLive {
 	if omp == "" {
 		t.Skipf("%s is unset, so there is no Oh My Pi for a pane to run; scripts/e2e/claim-compaction.sh requires it", liveOmpPathEnv)
 	}
-	proof := newLiveProof(t, "scripts/e2e/claim-compaction.sh")
+	proof := newLiveProof(t)
 	r := &claimCompactionLive{
 		liveAgentProof: liveAgentProof{liveProof: proof, omp: omp},
 		panes:          map[claim.Token]*compactPane{},

@@ -130,7 +130,7 @@ func TestAConflictKeepsThePhaseAndTakesNoTurnOverLive(t *testing.T) {
 // session, serving run 1, without an operator's spawn.
 func newConflictNoTakeoverLive(t *testing.T) *conflictNoTakeoverLive {
 	t.Helper()
-	r := &conflictNoTakeoverLive{conflictLive: conflictLive{liveIssueProof: newLiveIssueProof(t, "scripts/e2e/conflict-no-takeover.sh",
+	r := &conflictNoTakeoverLive{conflictLive: conflictLive{liveIssueProof: newLiveIssueProof(t,
 		conflictBase, "the issue whose head starts conflicting with its base")}}
 	r.control, r.controlNumber = r.cfg.Project+"-2", r.number+1
 	r.serveGitHub(&liveGitHub{sha: conflictFirstHead, also: r.conflictGitHub()})

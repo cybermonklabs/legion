@@ -1388,9 +1388,9 @@ func (r *stepModelsLive) seed() {
 }
 
 // boot starts the whole daemon over the local runtime. Its one log goes twice. It goes as text
-// where the package's other live proofs write theirs (liveProof.log, which LEGION_E2E_DAEMON_LOG
-// names). It also goes as JSON into daemon.jsonl of the evidence, the log the comparator reads, as
-// `legion start` writes its log (cmd/legion's start).
+// where the package's other live proofs write theirs (liveProof.log: daemon.log in the test's
+// directory under LEGION_TEST_DAEMON_LOG_DIR). It also goes as JSON into daemon.jsonl of the
+// evidence, the log the comparator reads, as `legion start` writes its log (cmd/legion's start).
 func (r *stepModelsLive) boot() {
 	t := r.t
 	t.Helper()

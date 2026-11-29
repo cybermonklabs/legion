@@ -2474,11 +2474,12 @@ plans_source() {
        keyMap: ({(.project): $project} + ([range(0; $keys | length) | {($keys[.]): "\($project)-\(. + 1)"}] | add // {}))}' "$1"
 }
 
-# cmd_plans_capture CHECKOUT OUT runs the capture of a real plans read (scripts/e2e/plan-ratings.sh
-# with PLAN_RATINGS_PLANS_ANSWER set, which needs LEGION_TEST_PG_DSN) at
-# CHECKOUT, its log in OUT/plans-capture.log, reads the answer's body from the markers in that
-# log (decode_plans_answer) and holds it to the file the driver wrote, then writes
-# OUT/plans-answer.json and OUT/plans-answer.source (plans_source).
+# cmd_plans_capture CHECKOUT OUT runs the capture of a real plans read (packages/daemon's
+# TestPlanRatingsLive, by name, with PLAN_RATINGS_PLANS_ANSWER set; it needs LEGION_TEST_PG_DSN,
+# and the NATS server LEGION_TEST_NATS_URL and LEGION_TEST_NATS_MONITOR_URL name or a Docker for
+# the package's test broker) at CHECKOUT, its log in OUT/plans-capture.log, reads the answer's body
+# from the markers in that log (decode_plans_answer) and holds it to the file the driver wrote, then
+# writes OUT/plans-answer.json and OUT/plans-answer.source (plans_source).
 cmd_plans_capture() {
   [ $# = 2 ] || fail "usage: rig.sh plans-capture <checkout> <out dir>"
   local co out status=0 commit
@@ -2487,8 +2488,9 @@ cmd_plans_capture() {
   mkdir -p "$out"
   commit=$(git -C "$co" rev-parse HEAD) || fail "cannot read the commit of $co"
   note "the plans capture at $co ($commit)"
-  (cd "$co" && PLAN_RATINGS_PLANS_ANSWER="$out/plans-answer.driver.json" bash scripts/e2e/plan-ratings.sh) >"$out/plans-capture.log" 2>&1 || status=$?
-  [ "$status" = 0 ] || fail "scripts/e2e/plan-ratings.sh at $co exited $status; see $out/plans-capture.log"
+  (cd "$co/packages/daemon" && PLAN_RATINGS_PLANS_ANSWER="$out/plans-answer.driver.json" \
+    go test -count=1 -timeout 20m -v -run '^TestPlanRatingsLive$' ./internal/daemon/) >"$out/plans-capture.log" 2>&1 || status=$?
+  [ "$status" = 0 ] || fail "TestPlanRatingsLive at $co exited $status; see $out/plans-capture.log"
   decode_plans_answer "$out/plans-capture.log" "$out/plans-answer.json"
   cmp -s "$out/plans-answer.json" "$out/plans-answer.driver.json" ||
     fail "the answer decoded from $out/plans-capture.log is not the file the driver wrote, $out/plans-answer.driver.json"
