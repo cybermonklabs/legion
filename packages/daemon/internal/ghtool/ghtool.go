@@ -26,6 +26,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/programfile"
+
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -212,7 +214,7 @@ func Open(ctx context.Context, host Host, agent Agent, question string) (*Answer
 	// holds, which the call's own environment does not.
 	script := "#!/bin/sh\nLEGION_GH_PATH=" + shellprefix.Literal(host.GH) + "\nLEGION_GH_OWNERS_DIR=" + shellprefix.Literal(a.owners) +
 		"\nexport LEGION_GH_PATH LEGION_GH_OWNERS_DIR\nexec " + shellprefix.Literal(host.Legion) + " gh \"$@\"\n"
-	if err := os.WriteFile(a.wrapper, []byte(script), 0o700); err != nil {
+	if err := programfile.Write(a.wrapper, os.O_TRUNC, 0o700, strings.NewReader(script)); err != nil {
 		return nil, fmt.Errorf("the gh tool for %s: write its gh wrapper: %w", question, err)
 	}
 	if host.PrivateNameRules != "" {

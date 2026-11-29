@@ -21,6 +21,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/sjawhar/envoy/testexec"
+
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -1611,7 +1613,7 @@ func TestEachCallsLineSaysWhetherItWrote(t *testing.T) {
 func TestGHPathRunsLegionGhOverTheAnswersBundle(t *testing.T) {
 	f := newFixture(t, implementer, behaviour{})
 	got := filepath.Join(t.TempDir(), "legion-ran")
-	if err := os.WriteFile(f.host.Legion, []byte("#!/bin/sh\nprintf '%s\\n' \"$*\" \"$LEGION_GH_PATH\" \"$LEGION_GH_OWNERS_DIR\" \"$GH_CONFIG_DIR\" > '"+got+"'\n"), 0o700); err != nil {
+	if err := testexec.WriteFile(f.host.Legion, []byte("#!/bin/sh\nprintf '%s\\n' \"$*\" \"$LEGION_GH_PATH\" \"$LEGION_GH_OWNERS_DIR\" \"$GH_CONFIG_DIR\" > '"+got+"'\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	cmd := exec.Command(f.answer.wrapper, "auth", "git-credential", "get")
