@@ -1132,19 +1132,47 @@ listener_answers() {
     curl -fsS -o /dev/null -H @- "http://127.0.0.1:$envoy_port/v1/sessions"
 }
 
-# start_dispatch DATABASE_URL [CHECKOUT] starts the e2e harness's Dispatch server on that
-# database, from CHECKOUT's run-server.sh (a scored run's label's), this checkout's by default. The
-# harness's fake Envoy and GitHub, which run-server.sh names and this rig does not run, are port 1,
-# where nothing listens; its broker switch is empty, so the server has no secrets broker.
+# start_dispatch DATABASE_URL [CHECKOUT [with-comments]] starts the e2e harness's Dispatch on
+# that database, from CHECKOUT's run-server.sh (this checkout's by default). The fake GitHub and,
+# by default, fake Envoy ports are 1, where nothing listens. The broker switch is empty.
+# With with-comments, Dispatch uses the batch's listener and NATS so its outbox delivers comments.
 # With no DISPATCH_E2E_PORT, run-server.sh serves Dispatch on a port the kernel chose, held until
 # the server serves on it, and the server reports it (`msg="dispatch: listening"
 # addr=127.0.0.1:<port>`), which sets dispatch_port. Each run has an evidence directory of its own,
 # and the log is emptied first, so the line read is this run's own start.
 start_dispatch() {
-  local url=$1 log=$evidence/logs/dispatch.log
+  local url=$1 checkout=${2:-$root} log=$evidence/logs/dispatch.log port=1
+  local listener token_file nats driver binary
+  local DISPATCH_E2E_SERVER_BIN RIG_DISPATCH_NATS_URL
   : >"$log"
-  DATABASE_URL=$url FAKE_ENVOY_PORT=1 FAKE_GITHUB_PORT=1 DISPATCH_E2E_AGENT_SECRETS_URL='' \
-    start_process dispatch bash "${2:-$root}/packages/dispatch/e2e/run-server.sh"
+  if [ "${3:-}" = with-comments ]; then
+    listener=$(service_value ENVOY_URL)
+    [[ $listener =~ ^http://127\.0\.0\.1:([0-9]+)$ ]] || fail "the batch has no loopback Envoy listener in $services_env"
+    port=${BASH_REMATCH[1]}
+    token_file=$(service_value ENVOY_TOKEN_FILE)
+    [ -s "$token_file" ] || fail "the batch has no Envoy token file in $services_env"
+    nats=$(service_value ENVOY_NATS_URL)
+    [ -n "$nats" ] || fail "the batch has no NATS URL in $services_env"
+    binary=$checkout/packages/envoy/dispatch-e2e
+    driver=$R/dispatch-server
+    # Use the label harness's build and lock. Its binary override preserves the held port and
+    # dev sign-in, but lets the binary use the batch bearer instead of the hardcoded fake one.
+    flock "$checkout/packages/envoy/.dispatch-e2e.lock" go -C "$checkout/packages/envoy" \
+      build -o "$binary" ./cmd/dispatch >>"$log" 2>&1 ||
+      fail "could not build the label's Dispatch; see $log"
+    # The harness's NATS override passes the URL in argv. This URL can have a credential, so
+    # pass it to the driver in the environment and export NATS_URLS only at the binary.
+    {
+      printf '%s\n' '#!/usr/bin/env bash' 'unset ENVOY_ACCOUNT_TOKEN_FILE DISPATCH_NATS_DISABLED'
+      printf 'ENVOY_TOKEN=$(<%q) || exit 1\n' "$token_file"
+      printf '%s\n' 'export ENVOY_TOKEN NATS_URLS="$RIG_DISPATCH_NATS_URL"' 'unset RIG_DISPATCH_NATS_URL'
+      printf 'exec %q\n' "$binary"
+    } >"$driver"
+    chmod u+x "$driver"
+    export DISPATCH_E2E_SERVER_BIN="$driver" RIG_DISPATCH_NATS_URL="$nats"
+  fi
+  DATABASE_URL=$url FAKE_ENVOY_PORT=$port FAKE_GITHUB_PORT=1 DISPATCH_E2E_AGENT_SECRETS_URL='' \
+    start_process dispatch bash "$checkout/packages/dispatch/e2e/run-server.sh"
   await_start dispatch "$dispatch_pid" 300 "Dispatch to report its port" \
     report_port "$log" 'msg="dispatch: listening" addr=127\.0\.0\.1:'
   dispatch_port=$(report_port "$log" 'msg="dispatch: listening" addr=127\.0\.0\.1:')
@@ -1372,9 +1400,9 @@ services_down() {
   rm -f "$services_env" "$services_postgres" "$S/up"
 }
 
-# own_dispatch SEED [CHECKOUT] gives the run a Dispatch of its own and seeds it with `seed.ts SEED`,
-# the world the scenario needs (project, or brainstorm): a database named after the run in the
-# batch's Postgres, and a Dispatch server on it from CHECKOUT's run-server.sh (start_dispatch),
+# own_dispatch SEED [CHECKOUT [with-comments]] gives the run a Dispatch of its own and seeds it
+# with `seed.ts SEED` (project or brainstorm). It makes a database named after the run in the
+# batch's Postgres and starts Dispatch on it from CHECKOUT's run-server.sh (start_dispatch),
 # which stop_run stops. It records the Postgres, the database and the server in $R/dispatch.json,
 # which score.ts reads, and sets dispatch_port, and pg_url, a login to the batch's Postgres, which
 # label_texts gives the label's entry. The batch's Postgres is the server $services_postgres names,
@@ -1407,7 +1435,7 @@ own_dispatch() {
     pg_url="postgres://postgres:ci@127.0.0.1:$pg_port/postgres?sslmode=disable"
     url="postgres://postgres:ci@127.0.0.1:$pg_port/$database?sslmode=disable"
   fi
-  start_dispatch "$url" "${2:-}"
+  start_dispatch "$url" "${2:-}" "${@:3}"
   jq -n --arg postgres "$postgres" --arg database "$database" --argjson port "$dispatch_port" \
     '{postgres:$postgres, database:$database, port:$port, url:("http://127.0.0.1:" + ($port|tostring))}' >"$R/dispatch.json"
   (cd "$root/packages/dispatch" && DISPATCH_E2E_PORT=$dispatch_port bun "$here/seed.ts" "$seed") >>"$R/fixture.log" 2>&1 ||
@@ -2493,6 +2521,16 @@ forward_ready() {
   fail "the label daemon took no claims/ready of the real pane within ${rpc_ready_bound}s: no ready.json; see $R/logs/entry.log"
 }
 
+# forward_registered SESSION checks the pane's Envoy registration. Its own subject is part of
+# that registration, not of the daemon's ready or the deferred Envoy role claim.
+# shellcheck disable=SC2329 # await_start in run_forward runs it
+forward_registered() {
+  local token_file
+  token_file=$(service_value ENVOY_TOKEN_FILE)
+  printf 'Authorization: Bearer %s' "$(<"$token_file")" |
+    curl -fsS --max-time 2 -o /dev/null -H @- "$(service_value ENVOY_URL)/v1/registry/$1"
+}
+
 # forward_results HEAD prints, one a line, each before_merge check of the issue that has no pass at
 # HEAD in the run's Dispatch (seed.ts results-hold), and fails when there is one.
 forward_results() {
@@ -2635,18 +2673,24 @@ forward_end() {
 # `score.ts forward-world`. The world's issue goes on the run's own Dispatch (seed.ts forward).
 # The pane gets the run's HOME, gh and pod stand-ins, and the model stand-in if the label names it.
 # There is no daemon stand-in, and the rig starts no Oh My Pi: `label-texts.sh daemon` runs the
-# label's TestRigDaemonLive, whose daemon launches the pane. The rig waits for ready.json, holds the
-# run's Dispatch to a pass of each before_merge check at its head, writes the scripted model's
-# calls (standin-report), reads status.json every rpc_poll seconds until the run ends or its bound
-# (SKILL_SCENARIOS_TIMEOUT), and ends it (forward_end). out.txt's last line is `exit=0`, or
+# label's TestRigDaemonLive, whose daemon launches the pane. The rig waits for ready.json and checks
+# that each before_merge check has a pass at the head. For a world with comments, it gives the
+# pane's session the issue's Dispatch claim and posts the person's comments through Dispatch.
+# It writes the scripted model's calls (standin-report), reads status.json every rpc_poll seconds
+# until the run ends or its bound (SKILL_SCENARIOS_TIMEOUT), and ends it (forward_end).
+# out.txt's last line is `exit=0`, or
 # `exit=bound` with held.txt. seed.ts capture-forward reads back the issue's spec and approvals.
 run_forward() {
-  local scenario=$2 dir why head bound=${SKILL_SCENARIOS_TIMEOUT:-1500}
+  local scenario=$2 dir why head session_id bound=${SKILL_SCENARIOS_TIMEOUT:-1500}
+  local -a delivery=()
   dir=$forward_worlds/$scenario/$3
   require_label_texts "$co" "${P##*/}"
   why=$(bun "$here/score.ts" forward-world "$dir" 2>&1) || fail "the world $scenario/$3 is refused: $why"
   cp "$dir/world.json" "$dir/anchors.json" "$dir/fixtures.json" "$R/"
-  own_dispatch project "$co"
+  if jq -e '(.comments // []) | length > 0' "$dir/world.json" >/dev/null; then
+    delivery=(with-comments)
+  fi
+  own_dispatch project "$co" "${delivery[@]}"
   seed_ts forward "$R/fixture.json" "$dir"
   base_env
   standins
@@ -2660,6 +2704,12 @@ run_forward() {
   head=$(jq -r .head "$R/ready.json")
   why=$(forward_results "$head") ||
     fail "the run's Dispatch shows a before_merge check with no pass at the head $head, so the run stops: $why"
+  if [ "${#delivery[@]}" -ne 0 ]; then
+    session_id=$(jq -er .session "$R/ready.json")
+    await_start entry "$entry_pid" "$rpc_ready_bound" "Envoy to register the pane session $session_id" \
+      forward_registered "$session_id"
+    seed_ts forward-comments "$dir" "$session_id"
+  fi
   [ "${SKILL_SCENARIOS_MODEL:-}" != standin-report ] || forward_script
   : >"$R/out.txt"
   if forward_wait "$bound"; then

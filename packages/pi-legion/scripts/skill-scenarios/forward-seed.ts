@@ -1,15 +1,17 @@
-// A forward world on a run's scratch Dispatch, and what its run left there: the three modes of
-// seed.ts that forward-only and forward-owner runs take, which seed.ts's main dispatches to. The
+// A forward world on a run's scratch Dispatch, and what its run left there: the four modes of
+// seed.ts that forward-only and forward-owner runs take.
 // world is a directory of worlds/<scenario>/ (forward-world.ts names each file).
 //
 //   seed.ts forward <file> <world dir>            (forwardIssues)
 //     The world's project, with world.json's repository as its default repository, then its
 //     issue (world.json's `issue`, which must be the first key the project gives), filed by the
 //     person with spec.md as its spec, which the person approves, verification.md as its
-//     Verification document, `in_progress` with the label `legion`, and each comment of
-//     world.json from the person. Writes the fixture (ForwardFixture) to <file>. The seed
-//     makes the writes that need a person. The label's TestRigDaemonLive uses the agent bearer
-//     to record the passes at the head it builds.
+//     Verification document, and `in_progress` with the label `legion`. Writes the fixture
+//     (ForwardFixture) to <file>. The label's TestRigDaemonLive uses the agent bearer to record
+//     the passes at the head it builds.
+//   seed.ts forward-comments <world dir> <session> (forwardComments)
+//     Claims the issue as the pane's session, then posts each comment of world.json as the person.
+//     Dispatch's outbox sends these comments to the claimant.
 //   seed.ts results-hold <file> <head>             (resultsHold)
 //     Each before_merge check of the issue that holds no pass at <head> in the run's Dispatch,
 //     one a line, and exit 1 when there is one: the run then stops (rig.sh run_forward).
@@ -19,6 +21,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import {
+  claimIssue,
   createComment,
   createIssue,
   createIssueArtifact,
@@ -33,7 +36,7 @@ import {
 import { ForwardCaptured, ForwardFixture, readForwardWorld } from "./forward-world";
 import { approveSpec, PERSON } from "./seed-dispatch";
 
-/** `forward <file> <world dir>`: the world's issues and comments (the header says each). */
+/** `forward <file> <world dir>`: the world's project, issue and documents. */
 export async function forwardIssues(file: string, worldDir: string): Promise<void> {
   const world = readForwardWorld(worldDir);
   const project = world.issue.replace(/-\d+$/, "");
@@ -63,14 +66,22 @@ export async function forwardIssues(file: string, worldDir: string): Promise<voi
     person
   );
   await patchIssue(created.key, { status: "in_progress", labels: ["legion"] }, person);
-  for (const comment of world.comments ?? [])
-    await createComment(comment.issue, { body: comment.body }, { as: "user", login: PERSON });
   const fixture = ForwardFixture.parse({
     issue: created.key,
     spec: { artifact: created.primary_artifact_id, seeded },
   });
   writeFileSync(file, `${JSON.stringify(fixture)}\n`);
   console.log(`seeded ${world.scenario}/${world.world}: ${created.key}`);
+}
+
+/** `forward-comments <world dir> <session>`: the person's comments after the pane has the claim. */
+export async function forwardComments(worldDir: string, session: string): Promise<void> {
+  const world = readForwardWorld(worldDir);
+  const comments = world.comments ?? [];
+  if (comments.length === 0) return;
+  await claimIssue(world.issue, { as: "agent", actor: { kind: "session", id: session } });
+  for (const comment of comments)
+    await createComment(comment.issue, { body: comment.body }, { as: "user", login: PERSON });
 }
 
 /** `results-hold <file> <head>`: each before_merge check of the issue with no pass at `head`. */

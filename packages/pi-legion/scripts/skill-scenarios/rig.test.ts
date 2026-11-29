@@ -2633,6 +2633,56 @@ describe("tester_pane", () => {
   });
 });
 
+test("start_dispatch gives only comment worlds the batch's listener and NATS", () => {
+  const dir = freshDir("dispatch-comments");
+  const checkout = path.join(dir, "label checkout");
+  const harness = path.join(checkout, "packages/dispatch/e2e/run-server.sh");
+  const binary = path.join(checkout, "packages/envoy/dispatch-e2e");
+  const tokenFile = path.join(dir, "listener token");
+  const services = path.join(dir, "services");
+  mkdirSync(path.dirname(harness), { recursive: true });
+  mkdirSync(path.dirname(binary), { recursive: true });
+  mkdirSync(path.join(dir, "logs"));
+  writeFileSync(tokenFile, "batch-token\n");
+  writeFileSync(
+    services,
+    `ENVOY_URL=http://127.0.0.1:1234\nENVOY_NATS_URL=nats://127.0.0.1:5678\nENVOY_TOKEN_FILE=${tokenFile}\n`
+  );
+  writeFileSync(
+    harness,
+    `printf 'listener port: %s\\n' "$FAKE_ENVOY_PORT"
+[ -n "$DISPATCH_E2E_SERVER_BIN" ] || exit 0
+DISPATCH_NATS_DISABLED=1 ENVOY_ACCOUNT_TOKEN_FILE=fake-token-file exec "$DISPATCH_E2E_SERVER_BIN"
+`
+  );
+  writeFileSync(
+    binary,
+    `#!/usr/bin/env bash
+[ "$ENVOY_TOKEN" = batch-token ] && [ -z "\${ENVOY_ACCOUNT_TOKEN_FILE+x}" ] &&
+  [ "$NATS_URLS" = nats://127.0.0.1:5678 ] && [ -z "\${DISPATCH_NATS_DISABLED+x}" ] &&
+  echo 'batch bearer and NATS'
+`,
+    { mode: 0o755 }
+  );
+  const result = bash(
+    [
+      defs("fail", "service_value", "start_dispatch"),
+      "unset DISPATCH_E2E_SERVER_BIN RIG_DISPATCH_NATS_URL",
+      "R=$1 evidence=$1 services_env=$2 dispatch_pid=1",
+      'start_process() { shift; "$@" || exit 1; }',
+      "flock() { :; }",
+      "await_start() { :; }",
+      "report_port() { echo 43210; }",
+      'start_dispatch postgres://localhost/test "$3"',
+      'start_dispatch postgres://localhost/test "$3" with-comments',
+    ].join("\n"),
+    [dir, services, checkout]
+  );
+  expect(result.code).toBe(0);
+  expect(result.stderr).toBe("");
+  expect(result.stdout).toBe("listener port: 1\nlistener port: 1234\nbatch bearer and NATS\n");
+});
+
 // A batch given SKILL_SCENARIOS_POSTGRES_URL and SKILL_SCENARIOS_NATS_URL, as scored-job.sh gives
 // it the runner pod's own: services_up, then own_dispatch in each run. Its guards read the URL with
 // libpq through python3, as the services_up rows above do.
@@ -5698,6 +5748,7 @@ function labelRun(
     assignment("path_check_defect"),
     'own_dispatch() { printf "own_dispatch %s\\n" "$*" >>"$R/rig-calls"; pg_url=postgres://rig@127.0.0.1:1/postgres; }',
     'seed_ts() { printf "seed %s\\n" "$*" >>"$R/rig-calls"; }',
+    'forward_registered() { [ "$(jq -er .session "$R/ready.json")" = "$1" ] && printf "registered %s\\n" "$1" >>"$R/rig-calls"; }',
     `forward_results() { printf "results %s\\n" "$1" >>"$R/rig-calls"; [ -z "\${RESULTS_MISSING:-}" ] || { printf "%s\\n" "$RESULTS_MISSING"; return 1; }; }`,
     `trap 'for pid in "$entry_pid" "$model_pid"; do [ -z "$pid" ] || kill -KILL "$pid" 2>/dev/null || true; done' EXIT`,
     options.modelLine === undefined ? "" : 'install_standin_route "$profile" "$P/home"',
@@ -5885,6 +5936,29 @@ describe("a world with daemon: label", () => {
     expect(other.stderr).toContain("the world forward-only/retro-defect is refused:");
     expect(other.stderr).toContain("daemon");
     expect(other.calls).toBe("");
+  });
+
+  test("a world with comments enables outbox delivery and waits for the pane's registration", () => {
+    const run = labelRun(
+      "label-comments",
+      {
+        ready: { session: "ses_architect" },
+        statuses: [{ afterMs: 500, status: ended }],
+      },
+      { world: madeWorld({ comments: [{ issue: "ACME-1", body: "One more requirement." }] }) }
+    );
+    expect({ code: run.code, stderr: run.stderr }).toEqual({ code: 0, stderr: "" });
+    expect(run.calls).toBe(
+      [
+        `own_dispatch project ${run.co} with-comments`,
+        `seed forward ${run.R}/fixture.json ${run.world}`,
+        `results ${madeHead}`,
+        "registered ses_architect",
+        `seed forward-comments ${run.world} ses_architect`,
+        `seed capture-forward ${run.R}/fixture.json ${run.R}`,
+        "",
+      ].join("\n")
+    );
   });
 
   // The run must wait for its turn, background work and reminders. A bound is not a normal end.

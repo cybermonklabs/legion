@@ -5,11 +5,12 @@ import path from "node:path";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
+import type * as forwardSeedModule from "./forward-seed";
 import type * as ownerWalkSeedModule from "./owner-walk-seed";
 import type * as seedModule from "./seed";
 
-// e2e/api.ts, which seed.ts and owner-walk-seed.ts call, reads its port when it loads: set it as
-// rig.sh's seed_ts does, then load both. PLAYWRIGHT_BASE_URL would point api.ts somewhere else.
+// The seed modules call e2e/api.ts, which reads its port when it loads. A static import would
+// bind the API client before beforeAll selects the test port and clears PLAYWRIGHT_BASE_URL.
 // Both go back to what the caller held once this file ends: a plain `bun test` runs every file in
 // one process. The names are written, and the modules loaded, in the `beforeAll` below: a
 // `bun test -t <pattern>` that selects no row of this file runs neither that hook nor the
@@ -18,6 +19,7 @@ import type * as seedModule from "./seed";
 restoreEnvironment(["DISPATCH_E2E_PORT", "PLAYWRIGHT_BASE_URL"]);
 let seed: typeof seedModule;
 let ownerWalkSeed: typeof ownerWalkSeedModule;
+let forwardSeed: typeof forwardSeedModule;
 
 const origin = "http://127.0.0.1:18777";
 const work = temporaryDirectory("skill-scenarios-seed");
@@ -34,6 +36,7 @@ beforeAll(async () => {
     "owner-walk-seed.ts and the modules it imports to load",
     import("./owner-walk-seed")
   );
+  forwardSeed = await settled("forward-seed.ts to load", import("./forward-seed"));
 });
 let dirs = 0;
 function freshDir(name: string): string {
@@ -174,10 +177,12 @@ class FakeDispatch {
     const strip = <T extends { markdown: string }>({ markdown: _markdown, ...rest }: T) => rest;
     // Each route: its method and path pattern, and what it answers for the path's captures.
     const routes: [RegExp, (id: string, second: string) => Response][] = [
+      [/^POST \/api\/v1\/projects$/, () => json({ key: body?.key }, 201)],
+      [/^PUT \/api\/v1\/projects\/[^/]+\/default-repository$/, () => json({})],
       [
         /^POST \/api\/v1\/issues$/,
         () => {
-          const key = `LWEVAL-${this.issues.size + 2}`;
+          const key = body?.project === "ACME" ? "ACME-1" : `LWEVAL-${this.issues.size + 2}`;
           const spec = this.issue(key, body?.title, body?.parent ?? null);
           const artifact = this.artifacts.find((a) => a.id === spec);
           if (artifact !== undefined && typeof body?.spec === "string") {
@@ -205,6 +210,21 @@ class FakeDispatch {
           if (issue === undefined) return json({ code: "ISSUE_NOT_FOUND" }, 404);
           if (typeof body?.status === "string") issue.status = body.status;
           return json(issue);
+        },
+      ],
+      [
+        /^POST \/api\/v1\/issues\/([^/]+)\/claim$/,
+        (key) =>
+          this.issues.has(key)
+            ? json({ key, claim: { actor: actor() } })
+            : json({ code: "ISSUE_NOT_FOUND" }, 404),
+      ],
+      [
+        /^POST \/api\/v1\/issues\/([^/]+)\/comments$/,
+        (issue) => {
+          const comment = { issue_key: issue, body: body?.body, author: actor() };
+          this.comments.push(comment);
+          return json(comment, 201);
         },
       ],
       [
@@ -1535,5 +1555,37 @@ describe("capture-scored", () => {
         body: '{"phase":"implement"}',
       },
     ]);
+  });
+});
+
+describe("forward comments", () => {
+  const world = path.join(import.meta.dir, "worlds/forward-owner/request-after-signoff");
+
+  test("the seed leaves comments out until the pane takes the issue's claim", async () => {
+    await forwardSeed.forwardIssues(path.join(freshDir("forward"), "fixture.json"), world);
+    expect(dispatch.comments).toEqual([]);
+    expect(dispatch.calls.some((call) => call.path.endsWith("/claim"))).toBe(false);
+    const before = dispatch.calls.length;
+    await forwardSeed.forwardComments(world, "ses_pane");
+    const { comments } = JSON.parse(readFileSync(path.join(world, "world.json"), "utf8"));
+    expect(dispatch.calls.slice(before)).toEqual([
+      {
+        method: "POST",
+        path: "/api/v1/issues/ACME-1/claim",
+        who: "agent",
+        body: { actor: { kind: "session", id: "ses_pane" } },
+      },
+      {
+        method: "POST",
+        path: "/api/v1/issues/ACME-1/comments",
+        who: "alice",
+        body: { body: comments[0].body },
+      },
+    ]);
+  });
+
+  test("a refused claim stops the seed before it posts any comment", async () => {
+    await expect(forwardSeed.forwardComments(world, "ses_pane")).rejects.toThrow("ISSUE_NOT_FOUND");
+    expect(dispatch.comments).toEqual([]);
   });
 });
