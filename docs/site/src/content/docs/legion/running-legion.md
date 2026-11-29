@@ -1093,13 +1093,13 @@ What each part is for:
   only the overlays every role names, so a deployment that turns fallback on for some roles alone
   records `capabilities.decided.model-fallback`. Only loading is per role: every role of a pod, and every pane
   under tmux, can read every role's overlay file, so never put a secret in one. Adding the mount
-  to a running deployment opens an update round on every affected issue pod after the restart.
-  The round asks each of its roles, named or not, to push its work and answer `ready_for_update`,
-  and then replaces the pod. Each role resumes its session uncharged in the new pod. The old pod's
-  disk goes with it, with any work not pushed, unless the disk is a kept volume. A pod with no
-  role running is replaced at the first launch into it. Add it when no role of an affected issue
-  is mid-turn and every role has pushed. The repository's `docs/kubernetes.md` ("Operator
-  configuration") shows the overlay and its mount.
+  to a running deployment opens no update round and replaces no issue pod: a role's overlays are
+  drift that drains, so a role started in a running pod is told only the files that pod holds,
+  and the issue's next pod, made after the pod's idle release, mounts the file. The controller's
+  pod, which no round covers, is replaced at the restart: a running controller whose
+  `role_config_files` names the file loses its turn and resumes its session uncharged in a new
+  pod. The repository's `docs/kubernetes.md` ("Operator configuration") shows the overlay and its
+  mount.
 - **`worker_stall_backstop_hours`** (optional) is the daemon's own backstop under a worker whose
   turn has stopped: how long after a role's last recorded step the daemon ends the turn that step
   belongs to, so the task that turn was serving goes back to waiting and the session comes back
