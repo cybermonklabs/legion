@@ -217,10 +217,7 @@ func (s *server) privateProjectOf(ctx context.Context, project string) (string, 
 	if project == "" {
 		return "", nil
 	}
-	var private bool
-	err := s.deps.System.Pool.QueryRow(ctx,
-		`select `+access.ClosedToDeveloperBoxesSQL("p")+` from projects p where p.key = $1`, project,
-	).Scan(&private)
+	private, err := access.ProjectClosed(ctx, s.deps.System.Pool, project)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return "", nil

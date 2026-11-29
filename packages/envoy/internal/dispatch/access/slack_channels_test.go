@@ -234,8 +234,8 @@ func TestASharedSlackChannelNamesItsProjectOnlyToACallerWhoSeesIt(t *testing.T) 
 		t.Fatalf("name OTHER's channel: %v", err)
 	}
 	const (
-		named  = "C0SHARED001 is listed by OTHER, a private project; a Slack channel belongs to one private project"
-		hidden = "C0SHARED001 is listed by a private project you cannot see"
+		named  = "C0SHARED001 is listed by OTHER, a closing or private project; a Slack channel belongs to one closing or private project"
+		hidden = "C0SHARED001 is listed by a closing or private project you cannot see"
 	)
 	// brokerToken is a person's access token the secrets broker issued, with no list, as the API
 	// resolves it (api/broker_token.go's brokerTokenActor): the person scope alone, since no

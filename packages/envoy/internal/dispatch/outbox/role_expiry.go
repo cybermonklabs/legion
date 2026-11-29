@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 )
@@ -455,10 +454,9 @@ func readExpiredCopy(ctx context.Context, deps Deps, held expiredCopy) (contract
 // (fallbackClaimQuery). It claims nothing while the publisher hold's row does not name the
 // claiming process, on the database's clock, and no row of an event already recorded undelivered
 // to its role (recordExpiry settles those, and this keeps any it missed from being kept again).
-// Beside each row it reads the event's project, as the batch read reads it
-// (coalesce(e.project_key, i.project_key, ar.project_key), readBatchSQL), when that project is
-// closing or private (access.ClosedToDeveloperBoxesSQL), and an empty string otherwise
-// (expiredCopy.private).
+// Beside each row it reads the event's project, as the batch read reads it (eventProjectJoinSQL,
+// readBatchSQL), when that project is closing or private (privateProjectSQL), and an empty string
+// otherwise (expiredCopy.private).
 var expiryClaimQuery = `
 		with claimed as (
 			update outbox_role_copy_expiries set next_attempt_at = now() + $2
@@ -478,11 +476,11 @@ var expiryClaimQuery = `
 		)
 		select c.event_id, c.role, c.keep_attempt, c.copy_sequence, c.dedupe_key, c.kept_at, c.dropped_at,
 		       c.attempt_count, c.next_attempt_at, coalesce((
-			select case when ` + access.ClosedToDeveloperBoxesSQL("p") + ` then p.key end
+			select ` + privateProjectSQL + `
 			from events e
 			left join issues i on i.key = e.issue_key
 			left join artifacts ar on ar.id = e.artifact_id
-			join projects p on p.key = coalesce(e.project_key, i.project_key, ar.project_key)
+			join ` + eventProjectJoinSQL + `
 			where e.id = c.event_id
 		       ), '')
 		from claimed c

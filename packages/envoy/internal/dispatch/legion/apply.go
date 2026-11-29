@@ -22,9 +22,9 @@ import (
 
 // callRead is the read a message that project's cursor finishes unapplied as a message of a store
 // it drops (cursor.finishesUnapplied) calls for, on current, the cursor its batch holds
-// (applyBatch), where on is the lane the message arrived on (Intake.laneOf): the message has
-// waited on the project's runner of that lane behind any read in flight, so current is the cursor
-// that read left. The message calls for no read of its own, but it may be the setting's own
+// (applyBatch), where on is the durable the message arrived on (Intake.durableOf): the message
+// has waited on the project's runner of that durable behind any read in flight, so current is the
+// cursor that read left. The message calls for no read of its own, but it may be the setting's own
 // daemon's: until a good read of that daemon has given the cursor a store, no read has shown
 // whether it serves another store or the same store behind another URL, and a daemon the cursor
 // follows in another store can be redeployed into the store a write recorded (previousStateID)
@@ -37,11 +37,11 @@ import (
 // minute, so an old daemon that still publishes adds no read the project does not owe. The message
 // does not wait for it, never holds it, and is acknowledged unapplied at once; the read rule
 // starts the project's whole reads ReadRetryAfter apart. At most one such call waits per project
-// and lane (lane.calling), until it has run, so the messages of such a store that the runner
-// judges meanwhile join it and queue none: a read the daemon never answers lasts RequestTimeout,
-// which is ReadRetryAfter, so each call queued behind it would find the read due again and make
-// one more, back to back on the project's runner.
-func (in *Intake) callRead(on *lane, project string, current cursor) {
+// and durable (formDurable.calling), until it has run, so the messages of such a store that the
+// runner judges meanwhile join it and queue none: a read the daemon never answers lasts
+// RequestTimeout, which is ReadRetryAfter, so each call queued behind it would find the read due
+// again and make one more, back to back on the project's runner.
+func (in *Intake) callRead(on *formDurable, project string, current cursor) {
 	if !current.readFor("", in.now(), 0, false, nil).read {
 		return
 	}
@@ -366,7 +366,7 @@ func (in *Intake) applyBatch(ctx context.Context, attempt *messageAttempt) (outc
 	result, reason := judge(current, held, stateURL, message, attempt.readMade, attempt.readGood)
 	attempt.cursor, attempt.reason = current, reason
 	if finishes, _ := current.finishesUnapplied(message, stateURL, attempt.seq); finishes {
-		in.callRead(in.laneOf(attempt.msg), project, current)
+		in.callRead(in.durableOf(attempt.msg), project, current)
 		return result, nil, nil
 	}
 	answer, err := in.answerRead(ctx, tx, attempt, current, reason)

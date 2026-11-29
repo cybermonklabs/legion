@@ -182,7 +182,7 @@ func (s *server) writeProjectAccess(w http.ResponseWriter, r *http.Request, by m
 	ctx, key := r.Context(), r.PathValue("key")
 	var answer model.ProjectAccess
 	var appended []model.Event
-	if err := access.WriteWithBucket(ctx, s.begin, s.privateBucket(), func(tx pgx.Tx, bucket *access.BucketWrite) error {
+	if err := access.WriteWithBucket(ctx, s.begin, s.deps.PrivateBucket, func(tx pgx.Tx, bucket *access.BucketWrite) error {
 		if group != "" && r.Method == http.MethodDelete {
 			if err := access.LockGroupRemovalApprovals(ctx, tx, group, key, nil); err != nil {
 				return err
@@ -284,7 +284,7 @@ func (s *server) writeAccessGroup(w http.ResponseWriter, r *http.Request) {
 	}
 	var answer model.AccessGroup
 	var appended []model.Event
-	if err := access.WriteWithBucket(ctx, s.begin, s.privateBucket(), func(tx pgx.Tx, bucket *access.BucketWrite) error {
+	if err := access.WriteWithBucket(ctx, s.begin, s.deps.PrivateBucket, func(tx pgx.Tx, bucket *access.BucketWrite) error {
 		// A group's owner can change the group even when another owner's private project lists it.
 		return store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
 			if err := access.LockGroupRemovalApprovals(ctx, tx, name, "", input.Members); err != nil {

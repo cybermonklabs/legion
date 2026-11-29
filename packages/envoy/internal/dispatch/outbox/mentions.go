@@ -14,7 +14,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule"
@@ -1897,17 +1896,17 @@ func claimFallbackCopies(ctx context.Context, deps Deps) ([]fallbackCopy, error)
 }
 
 // fallbackEventsQuery is loadFallbackEvents's one statement, named as fallbackClaimQuery is. It
-// reads each event's project as the batch read does (readBatchSQL), with the project itself when
-// it is closing or private (access.ClosedToDeveloperBoxesSQL) and an empty string otherwise
+// reads each event's project as the batch read does (readBatchSQL, eventProjectJoinSQL), with the
+// project itself when it is closing or private (privateProjectSQL) and an empty string otherwise
 // (fallbackEvent.private).
 var fallbackEventsQuery = `
 		select e.id, e.issue_key, e.artifact_id::text, coalesce(e.project_key, i.project_key, ar.project_key, ''), e.seq,
 		       e.type, e.actor, e.notify, e.created_at, e.payload, coalesce(ar.slug, ''),
-		       coalesce(case when ` + access.ClosedToDeveloperBoxesSQL("p") + ` then p.key end, '')
+		       coalesce(` + privateProjectSQL + `, '')
 		from events e
 		left join issues i on i.key = e.issue_key
 		left join artifacts ar on ar.id = e.artifact_id
-		left join projects p on p.key = coalesce(e.project_key, i.project_key, ar.project_key)
+		left join ` + eventProjectJoinSQL + `
 		where e.id = any($1)
 	`
 

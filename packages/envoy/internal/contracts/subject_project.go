@@ -190,6 +190,17 @@ func PrivateSubject(project, subject string) string {
 	return privatePrefix + project + "." + subject
 }
 
+// InProjectForm is subject as a message of project travels: its private form,
+// PrivateSubject(project, subject), where project is set, and subject itself where project is ""
+// (a public project's message, or one of no project). A caller passes a project only while it is
+// closing or private.
+func InProjectForm(project, subject string) string {
+	if project == "" {
+		return subject
+	}
+	return PrivateSubject(project, subject)
+}
+
 // SplitPrivate reads a name in the private form (PrivateSubject) back to its project and the
 // notification subject it wraps. ok is false for a name in no private form: one that does not
 // begin private., one whose project is no project key (ProjectKeyPattern; a lower-case key or a

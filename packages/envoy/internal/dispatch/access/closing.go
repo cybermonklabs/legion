@@ -18,10 +18,18 @@ import (
 // or private. The membership answer carries it (Answer), and the secrets broker mints and renews no
 // developer-box token that lists such a project. It is also the one rule of a project whose
 // messages Dispatch sends only in the private form, private.<P>.<S> (D8 of
-// dispatch://INFRA-6179): the outbox's batch read and fallback pass, and the API's queue for an
-// unknown session, read it.
+// dispatch://INFRA-6179).
 func ClosedToDeveloperBoxesSQL(p string) string {
 	return fragment("ClosedToDeveloperBoxesSQL", `(`+p+`.closing_since is not null or `+p+`.visibility = 'private')`)
+}
+
+// ProjectClosed reports whether project key is closing or private as q reads it
+// (ClosedToDeveloperBoxesSQL). A key no project holds is pgx.ErrNoRows, unwrapped, which each
+// caller answers as it must.
+func ProjectClosed(ctx context.Context, q Querier, key string) (bool, error) {
+	var closed bool
+	err := q.QueryRow(ctx, `select `+ClosedToDeveloperBoxesSQL("p")+` from projects p where p.key = $1`, key).Scan(&closed)
+	return closed, err
 }
 
 // Closing is a project's access as a switch to private reads it under the project's owner lock,

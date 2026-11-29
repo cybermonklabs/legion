@@ -1057,7 +1057,7 @@ func (m *readRuleModel) awaitCaughtUp(index int) {
 
 // intakeIdle reports whether the running intake has no whole read of INFRA in flight, no call that
 // callRead queued for INFRA's owed read (calling) and no message of INFRA waiting on its runner,
-// all on the public lane its messages arrive on.
+// all on the public durable its messages arrive on.
 func (m *readRuleModel) intakeIdle() bool {
 	in := m.rig.intake
 	if in.readsNow("INFRA") {

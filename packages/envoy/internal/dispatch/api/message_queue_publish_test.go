@@ -26,15 +26,19 @@ import (
 // envelope the listener's send route would have stored and records the attempt queued, as the
 // listener's own queueing of a stopped session's message is recorded (delivery_queued_test.go).
 
-// publishedBy answers what the test server's own recorder holds: newRegisteredTestServer gives
-// every server one unless its test names another publisher or none.
+// publishedBy answers each envelope the test server's own recorder holds, oldest first:
+// newRegisteredTestServer gives every server one unless its test names another publisher or none.
 func publishedBy(t *testing.T, deps Deps) []contracts.Envelope {
 	t.Helper()
 	recorder, ok := deps.AgentPublisher.(*AgentPublishRecorder)
 	if !ok {
 		t.Fatalf("the test server publishes through %T, not a recorder", deps.AgentPublisher)
 	}
-	return recorder.Published()
+	var envelopes []contracts.Envelope
+	for _, stored := range recorder.recorded() {
+		envelopes = append(envelopes, stored.envelope)
+	}
+	return envelopes
 }
 
 // failingAgentPublisher refuses every publish, as a bus the server cannot reach does.
