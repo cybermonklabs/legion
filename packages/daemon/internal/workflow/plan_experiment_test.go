@@ -1,6 +1,8 @@
 package workflow
 
 import (
+	"context"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -9,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -544,7 +547,10 @@ func ownersRetro(key string, claimed claim.Token, entry int64, rating record.Pla
 // (complete_step) moves the task to its retro, which is told to the owner as one more owner-step,
 // with the owner's claim on the implementer's row at the retro and no start of the implementer's
 // claim. The owner's report of the retro, with its rating of the plan, is taken: the rating lands
-// on the record of the retro's run under the owner's agent, and the issue stands merging.
+// on the record of the retro's run under the owner's agent, and the issue stands merging. While the
+// owner does that step and its retro its slot acts as the implementer, whose App is the implement
+// App that holds the workflows permission, and not as the review App, and after the retro as the
+// owner's own App, the review App, again.
 //
 // The faults it catches: a first step that runs the project's default steps for owner-alone
 // (defaultRows), takesNoPlan true for default alone, under which the owner's plan and stop are
@@ -726,6 +732,106 @@ func TestTheGroupOwnerAloneRunsOneStepOfItsOwner(t *testing.T) {
 			t.Fatalf("the owner's retro wrote the retro ends %+v and the ratings %+v, want one of each, the rating %+v on the record of its end under the owner %s",
 				ends, rated, rating, owner)
 		}
+	})
+
+	// While the owner of an issue of owner-alone does its one step implementer:owner, and while it
+	// does the retro of that step, its slot acts as the implementer, whose App is the implement App,
+	// the App of a step of the type implementation, and not as the review App of the architect; after
+	// the retro it acts as the owner's own App, the review App, again. At each of the three points the
+	// subtest reads the issue and the plan rows of its run as the store holds them and asks the rule
+	// of the owner's place (record.OwnerActsAs, the rule internal/daemon's ownerActsAs reads for the
+	// slot), then the App of the role it gives, the architect's where it gives none
+	// (appauth.AppRoleFor, asked with no deployment and no plan as workflow's actsAsOwnApp asks it:
+	// both roles are Legion's names, whose App neither overrides). The implement App's write set
+	// holds workflows and the review App's does not (writePermissions in
+	// packages/daemon/internal/appauth/permissions.go), so the owner can push each change an
+	// implementer can push, a change under .github/workflows among them. The end of the step and the
+	// end of the retro each queue one supervise slot_credential of the owner, which writes its slot
+	// back to its own App (ownerSlotCredential). The fault it catches is an owner's place whose slot
+	// keeps the review App at the step or at the retro, so a push of a workflow file is refused.
+	t.Run("the owner's slot acts as the implement App at the step and at the retro, then as its own", func(t *testing.T) {
+		pool, engine, root := drawn(t, "c", "owner-alone")
+		key := root.Key
+		owner := claim.Token(treeRoleToken(t, key, claim.RoleArchitect))
+		if app, err := appauth.AppRoleFor(claim.RoleImplementer, nil, appauth.Planned{}); err != nil || app != appauth.Implement {
+			t.Fatalf("the App of a fresh implementer = %q (%v), want the implement App: this case proves nothing", app, err)
+		}
+		// slotActs is the role the owner's slot acts as at point, whether it acts as another role than
+		// its own, and the App of that role, the architect's where it acts as none.
+		slotActs := func(t *testing.T, point string) (claim.Role, bool, appauth.AppRole) {
+			t.Helper()
+			var issue *record.Issue
+			var steps []record.PlanStep
+			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+				var err error
+				if issue, err = engine.store.Issue(ctx, tx, key); err != nil || issue == nil {
+					return fmt.Errorf("read %s: %v (recorded %t)", key, err, issue != nil)
+				}
+				stored, err := engine.store.Plan(ctx, tx, key, issue.Generation)
+				if err != nil || stored == nil {
+					return fmt.Errorf("read the plan of %s: %v (stored %t)", key, err, stored != nil)
+				}
+				task, err := stored.Task()
+				if err != nil {
+					return err
+				}
+				steps = stored.Steps[task.Task]
+				return nil
+			})
+			role, acts := record.OwnerActsAs(*issue, steps)
+			appOf := role
+			if !acts {
+				appOf = claim.RoleArchitect
+			}
+			app, err := appauth.AppRoleFor(appOf, nil, appauth.Planned{})
+			if err != nil {
+				t.Fatalf("%s: the App of the role %q the owner's slot acts as: %v", point, appOf, err)
+			}
+			return role, acts, app
+		}
+		// actsAsImplementer fails unless the owner's slot acts as the implementer at point, whose App
+		// is the implement App.
+		actsAsImplementer := func(t *testing.T, point string) {
+			t.Helper()
+			if role, acts, app := slotActs(t, point); role != claim.RoleImplementer || !acts || app != appauth.Implement {
+				t.Fatalf("%s the owner's slot acts as the role %q (acting as another role: %v), whose App is the %s App; want the implementer, whose App is the implement App, which holds workflows",
+					point, role, acts, app)
+			}
+		}
+		// writtenBack fails unless key's outbox holds want supervise slot_credential rows, each of the
+		// owner, at point.
+		writtenBack := func(t *testing.T, point string, want int) {
+			t.Helper()
+			rows := superviseRowsOf(t, pool, key, "slot_credential")
+			if len(rows) != want {
+				t.Fatalf("%s %s's outbox holds the slot_credential rows %+v, want %d of the owner %s", point, key, rows, want, owner)
+			}
+			assertOwnersSlotCredentials(t, rows, root)
+		}
+
+		firstStep(t, pool, engine, key)
+		assertWalksAt(t, pool, engine, key, phase.Implementing, atStep)
+		actsAsImplementer(t, "at step 1, implementing,")
+		writtenBack(t, "at step 1, implementing,", 0)
+
+		ownerReportsStep1(t, pool, engine, key)
+		assertWalksAt(t, pool, engine, key, phase.Retro, record.TaskPlace{Kind: record.PlaceRetro})
+		actsAsImplementer(t, "at the retro")
+		writtenBack(t, "at the retro, the end of step 1 queued,", 1)
+
+		entry := roleRowOf(t, pool, engine, key, claim.RoleImplementer).Entry
+		rating := record.PlanRating{Rating: 4, Reason: "One step left the review to the owner alone."}
+		if result := applyFacts(t, pool, engine)("retro", ownersRetro(key, owner, entry, rating)); result.Refusal != nil {
+			t.Fatalf("the owner's report of the retro was refused: %+v", result.Refusal)
+		}
+		if got := issueOf(t, pool, engine, key); got.Phase != phase.Merging || got.Hold != nil {
+			t.Fatalf("%s stands in %s (hold %+v) after the owner's retro, want merging", key, got.Phase, got.Hold)
+		}
+		if role, acts, app := slotActs(t, "after the retro"); acts || app != appauth.Review {
+			t.Fatalf("after the retro, merging, the owner's slot acts as the role %q (acting as another role: %v), whose App is the %s App; want no other role, so the owner's own App, the review App",
+				role, acts, app)
+		}
+		writtenBack(t, "after the retro, the end of the retro queued,", 2)
 	})
 
 	t.Run("the control: drawn into the arm b, the first step plans on the default steps", func(t *testing.T) {
