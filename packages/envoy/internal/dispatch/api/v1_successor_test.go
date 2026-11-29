@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 
@@ -211,10 +210,12 @@ func TestTheV1StreamFlushesThroughItsSuccessorLink(t *testing.T) {
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/going/requests/"+run.ID+"/stream", nil)
 	request.Header.Set("X-Dispatch-User", "alice")
 	rig.handler.ServeHTTP(sink, request)
+	// ServeHTTP has returned on this goroutine, and Flush records each flush in the buffered
+	// channel before it returns, so a flush the handler made is already there: nothing to wait for.
 	select {
 	case <-sink.flushed:
-	case <-time.After(time.Second):
-		t.Fatal("the stream never flushed the connection through the /api/v1 wrapper")
+	default:
+		t.Fatal("the stream returned without flushing the connection through the /api/v1 wrapper")
 	}
 	if !strings.Contains(sink.text(), `data: {"text":"Everybody."}`) {
 		t.Errorf("the stream wrote %q, want its frame", sink.text())
