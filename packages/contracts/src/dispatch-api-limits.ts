@@ -82,6 +82,17 @@ export const PRIORITY_ID_MAX = 200;
 export const PROJECT_NAME_MAX = 80;
 
 /**
+ * The most bytes of a request's JSON body Dispatch reads, on every route but the three whose body
+ * has a limit of its own (a handoff write and the two markdown round trips). The server reads a
+ * body through a `MaxBytesReader` of this many bytes before it decodes it, and answers one past it
+ * `413 REQUEST_TOO_LARGE`, whatever it holds; `GET /api/v1/limits` answers it as `request_bytes`.
+ * Generated into Go as `contracts.JSONRequestMaxBytes`, which is the server's
+ * `maxJSONRequestBytes`. The dashboard holds a write of a priority's text within it: the write
+ * names only as many of the texts it may go over as its body has room for.
+ */
+export const JSON_REQUEST_MAX_BYTES = 1 << 20;
+
+/**
  * The most bytes of markdown one document may hold, counted in UTF-8 as the server counts a body:
  * what one upload of a markdown document may send, and what a write may grow a stored document's
  * rendering to. An upload past it is `413 CAP_EXCEEDED` with MARKDOWN_DOCUMENT_TOO_LARGE, up to the
@@ -725,7 +736,11 @@ export function parseAsOfAbsent(header: string | null | undefined): string[] {
  * `DOCUMENT_SCHEMA_CLOSE_REASON`, before any sync, so a browser editor never receives a tree it
  * would normalize and write back. It is in the private 4000-4999 range beside Hocuspocus's own 4401
  * and 4403, and the dashboard reads it as the document's repair state, never as a dropped
- * connection to retry. Generated into Go as `contracts.DocumentSchemaCloseCode`.
+ * connection to retry: it drops its copy of the document and reads the document again before it
+ * connects again. The websocket also closes with this code, with the reason "the document was
+ * rebuilt after this page loaded it", a read-write browser whose update hands back the history a
+ * rebuild of the document replaced, which needs that same fresh copy; a change to how the
+ * dashboard reads this code keeps that. Generated into Go as `contracts.DocumentSchemaCloseCode`.
  */
 export const DOCUMENT_SCHEMA_CLOSE_CODE = 4409;
 

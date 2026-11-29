@@ -18,27 +18,31 @@ import (
 // readyClaimForStart makes machine's claim, which the start payload reaches, the claim that start
 // brings back: it takes the role of the work the start is for where it holds another
 // (reroleForStep), and it leaves the session a key's agent recorded where the start leaves one
-// (suspendToLeave). That work is a step's entry (stepStart) or a look of the issue's production
-// check (lookStart), and a start of either carries its standing (stepStands, lookStands). Each act
-// asks a claim that still runs a process to suspend and is a wait (wait.ErrWaiting) until it runs
-// nothing, each judges that standing again under the machine's lock, and work the record no longer
-// asks of the claim there is supervise.ErrStepLeft with nothing of the claim changed: the outbox's
-// start then finishes the row without acting, since the start of the step the issue stands in now
-// readies its claim in the same way, and a look that has ended is one its check has already
-// answered or names again (workflow's checkReported and checkLookEnded).
+// (suspendToLeave). That work is a step's entry (stepStart), a look of the issue's production
+// check (lookStart) or the retro Legion runs after the issue's close (retroAgentStart), and a start
+// of each carries its standing (stepStands, lookStands, retroStands). Each act asks a claim that
+// still runs a process to suspend and is a wait (wait.ErrWaiting) until it runs nothing, each
+// judges that standing again under the machine's lock, and work the record no longer asks of the
+// claim there is supervise.ErrStepLeft with nothing of the claim changed: the outbox's start then
+// finishes the row without acting, since the start of the step the issue stands in now readies its
+// claim in the same way, a look that has ended is one its check has already answered or names
+// again (workflow's checkReported and checkLookEnded), and a retro that has ended is one its report,
+// its bound or a todo ended.
 func (r *outbox) readyClaimForStart(ctx context.Context, machine *supervise.Machine, token claim.Token, row record.OutboxRow,
 	issue record.Issue, payload record.SuperviseRequest, work supervise.StartWork) error {
-	// The steps of one key are one claim, and its next step, or the look of the issue's production
-	// check after its close, may be of another role: the start gives the claim that role (R3 of
-	// dispatch://INFRA-4112/spec). A start of no entry and no look — a wake, a resume, a role
-	// admission brings back — starts the claim with the role it holds. Whether the start leaves a
-	// session is suspendToLeave's one test.
+	// The steps of one key are one claim, and its next step, the look of the issue's production
+	// check after its close, or the retro after that close, may be of another role: the start gives
+	// the claim that role (R3 of dispatch://INFRA-4112/spec). A start of no entry, no look and no
+	// retro — a wake, a resume, a role admission brings back — starts the claim with the role it
+	// holds. Whether the start leaves a session is suspendToLeave's one test.
 	var stands func(context.Context) (bool, error)
 	switch {
 	case stepStart(payload):
 		stands = func(ctx context.Context) (bool, error) { return r.stepStands(ctx, row, payload) }
 	case lookStart(payload):
 		stands = func(ctx context.Context) (bool, error) { return r.lookStands(ctx, row, payload, token) }
+	case retroAgentStart(payload):
+		stands = func(ctx context.Context) (bool, error) { return r.retroStands(ctx, row, payload, token) }
 	}
 	if stands != nil {
 		ctx = supervise.Standing(ctx, stands)
@@ -65,6 +69,14 @@ func stepStart(payload record.SuperviseRequest) bool {
 // to a start of the implementer or the tester with no phase.
 func lookStart(payload record.SuperviseRequest) bool {
 	return payload.CheckLook > 0
+}
+
+// retroAgentStart is whether a start is of the agent of the retro Legion runs after its issue's
+// close (workflow's openRetroAfterClose, or a wake or a cancelled release's resume of that agent):
+// a start that carries the run (record.SuperviseRequest.RetroRun) and names no phase, whose role
+// is the one that works the retro.
+func retroAgentStart(payload record.SuperviseRequest) bool {
+	return payload.RetroRun > 0
 }
 
 // reroleForStep gives machine's claim the role of the work its agent is started for, a step or a
@@ -164,6 +176,30 @@ func (r *outbox) lookStands(ctx context.Context, row record.OutboxRow, payload r
 	})
 	if err != nil {
 		return false, fmt.Errorf("read the look of start row %d of %s again: %w", row.ID, row.Issue, err)
+	}
+	return stands, nil
+}
+
+// retroStands says whether the retro after a close a start of its agent (payload) is for is still
+// work of token, the claim the start reached, read from the record again: the run's record holds
+// that retro open, token is its agent, and the issue is out of the workflow (retroEnded, the one
+// judgment the outbox's run of the row makes in retroHolds). The suspension and the re-role the
+// start asks of its claim judge it again under the machine's lock (supervise.Standing,
+// reroleForStep), since the retro's report, its bound or a todo can commit between the run's read
+// and that lock.
+func (r *outbox) retroStands(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, token claim.Token) (bool, error) {
+	stands := false
+	err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := r.records.Issue(ctx, tx, row.Issue)
+		if err != nil || issue == nil {
+			return err
+		}
+		retro, err := r.records.RunRetro(ctx, tx, row.Issue, payload.RetroRun)
+		stands = err == nil && retroEnded(*issue, retro, token) == ""
+		return err
+	})
+	if err != nil {
+		return false, fmt.Errorf("read the retro of start row %d of %s again: %w", row.ID, row.Issue, err)
 	}
 	return stands, nil
 }

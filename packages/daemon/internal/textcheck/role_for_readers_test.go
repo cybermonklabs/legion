@@ -65,11 +65,13 @@ type roleForReader struct {
 // holds every task to an implementer step with each tester, reviewer and acceptance step after
 // it, and record.StoredPlan.Running, which reads the step, the retro or the merge a running task
 // stands at, and answers an error for a task that stands at no act), or reads the retro's own
-// phase (retroHeldNotice and Engine.StartHeldRetro, which run only
-// for a parent held before its retro for the issues beneath it), or answers RoleFor's role for
-// every phase but step to the readers this list holds (record.Issue.RoleAt), or reads the phase a
-// held issue's retry restores only past the refusal of a plan's own hold, which is the one hold an
-// issue at admitted takes (Engine.retryOrEscalate, for the retry of a named claim), or never reads
+// phase (retroHeldNotice and Engine.StartHeldRetro, which run only for a parent held before its
+// retro for the issues beneath it, and Engine.retroAgentRole, which names the agent of the retro
+// after a close by the retro's phase alone, the implementer, never the architect, even for an
+// issue that closes at admitted), or answers RoleFor's role for every phase but step to the
+// readers this list holds (record.Issue.RoleAt), or reads the phase a held issue's retry restores
+// only past the refusal of a plan's own hold, which is the one hold an issue at admitted takes
+// (Engine.retryOrEscalate, for the retry of a named claim), or never reads
 // admitted at all because a check before it refuses that phase, which is what each named test
 // holds it to. A parent's wait on its open children (awaiting_children.go, dispatch://INFRA-3320)
 // is of the last kind: each of its readers runs only past record.OpenChildHolds, which refuses
@@ -179,6 +181,7 @@ var roleForReaders = map[roleForSite]roleForReader{
 		"TestStopTaskHoldsTheIssueAndStopsTheStep", "TestAStopReachesTheDeploymentRoleThatRuns"}},
 	{file: "internal/workflow/plan_stop.go", fn: "StoppedStepRole"}: {calls: 1, tests: []string{
 		"TestStopTaskHoldsTheIssueAndStopsTheStep", "TestAStopReachesTheDeploymentRoleThatRuns"}},
+	{file: "internal/workflow/retro.go", fn: "Engine.retroAgentRole"}: {calls: 1, tests: []string{"TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro"}},
 	{file: "internal/workflow/retro_hold.go", fn: "Engine.StartHeldRetro"}: {calls: 1, tests: []string{
 		"TestAParentWithNoAcceptanceIsHeldBeforeItsRetro", "TestAHeldRetroAfterADeploymentStepGetsItsReport"}},
 	{file: "internal/workflow/retro_hold.go", fn: "retroHeldNotice"}: {calls: 1, tests: []string{"TestAParentWithNoAcceptanceIsHeldBeforeItsRetro"}},

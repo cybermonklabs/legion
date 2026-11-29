@@ -438,11 +438,106 @@ func TestAKeyedAgentTakesTheChecksRoleForItsLook(t *testing.T) {
 	r.lookWaitsForTheCredential(agent, launched)
 	waits.Store(true)
 	r.relaunchedAs(agent, launched, claim.RoleTester)
-	opened := r.lookOpens(agent)
+	opened, lookID := r.lookOpens(agent)
 	if owed := r.owed(agent); !owed.Owes || owed.Work != "the production check of "+r.key {
 		t.Fatalf("the owed route answers %s's agent %+v at its look, want the production check of %s owed", r.key, owed, r.key)
 	}
-	r.reportLook(agent, opened)
+	r.reportLook(agent, opened, lookID)
+}
+
+// The retro Legion runs after a close is the retro's agent's (R3): the agent of the retro's place
+// on the run's walk, the task's last implementation step's agent, the one a retro inside the
+// workflow takes too (workflow's retroAgent). That agent can hold another role at the close. The
+// owner gives `implementer:a tester:a reviewer:a`, and a person sets the issue done while key a's
+// agent, `…-implementer`, holds the reviewer's role in reviewing and no retro of the run has
+// started. The close owes the run's retro and spares that claim from the linger's suspension; the
+// retro's start names the claim and the run. The start gives the claim the implementer's role, the
+// retro's, as a step's start of another role does, with the same wait for the credential: while
+// the issue pod's launcher of the claim's slot makes no credential wait, the start waits on its row
+// (the outbox's reroleWaitsForCredential), and the claim keeps the reviewer's role and is launched
+// no more; once that launcher waits, the claim is relaunched as the implementer, resuming its one
+// session, and handed the retro's task. The owed route then owes it that retro, and its report, a
+// rating of the plan with no verdict and no commit, is taken: the retro ends passed by the report.
+func TestAKeyedAgentTakesTheRetrosRoleForTheRetroAfterTheClose(t *testing.T) {
+	t.Parallel()
+	waits := &atomic.Bool{}
+	waits.Store(true)
+	r := newOwnerStepsRigOver(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1,
+		config.Project{}, func(rt *fake.Runtime) runtime.Runtime {
+			return launcherWaitRuntime{Runtime: rt, waits: waits}
+		})
+	r.givePlan("implementer:a", "tester:a", "reviewer:a")
+	r.openGate(phase.Implementing)
+	r.github.open("legion/"+r.key, r.number)
+	agent := r.worker(claim.RoleImplementer)
+	launched := len(launchSpecsOf(r.rt, agent.token))
+	r.work(claim.RoleImplementer, "implement", implementCompletion, phase.Testing)
+	r.relaunchedAs(agent, launched, claim.RoleTester)
+	launched++
+	agent.takeTask()
+	r.finish(agent, "test", testCompletion, phase.Reviewing)
+	r.relaunchedAs(agent, launched, claim.RoleReviewer)
+	launched++
+	agent.take()
+	agent.endTurn()
+	var retroStarted bool
+	if err := r.st.Pool().QueryRow(context.Background(), `select retro_started_at is not null from run_retros where issue = $1
+		order by generation desc limit 1`, r.key).Scan(&retroStarted); err != nil || retroStarted {
+		t.Fatalf("the newest run of %s holds a retro start = %t, %v before the close, want a run whose retro never started", r.key, retroStarted, err)
+	}
+
+	waits.Store(false)
+	r.personMoves("done", "issue.updated")
+	r.retroWaitsForTheCredential(agent, launched)
+	waits.Store(true)
+	r.relaunchedAs(agent, launched, claim.RoleImplementer)
+	if task := agent.takeTask(); !strings.Contains(task, "This issue is closed: the retro moves it nowhere") {
+		t.Fatalf("%s's agent was told %q after its relaunch as the implementer, want the task of the retro after the close", r.key, task)
+	}
+	if owed := r.owed(agent); !owed.Owes || owed.Work != "the retro after the close of "+r.key {
+		t.Fatalf("the owed route answers %s's agent %+v in its retro, want the retro after the close of %s owed", r.key, owed, r.key)
+	}
+	score, reason := 4, "The plan fit the work."
+	if status, body := r.complete(agent, api.HandoffCompleteRequest{Summary: "retro written", PlanRating: &score, PlanReason: &reason}); status != http.StatusOK {
+		t.Fatalf("the report of %s's retro after the close = %d %s, want 200", r.key, status, body)
+	}
+	agent.endTurn()
+	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the report to end "+r.key+"'s retro after the close", func() bool {
+		var outcome, endedBy string
+		if err := r.st.Pool().QueryRow(context.Background(), `select outcome, ended_by from run_retros where issue = $1
+			and opened_at is not null order by generation desc limit 1`, r.key).Scan(&outcome, &endedBy); err != nil {
+			t.Fatalf("read the retro after the close of %s: %v", r.key, err)
+		}
+		return outcome == "passed" && endedBy == "report"
+	})
+}
+
+// retroWaitsForTheCredential waits for the start of the retro after the close of the walk's issue
+// to wait on its row for the implementer's credential (the outbox's reroleWaitsForCredential), the
+// pod's launcher of c's slot making no credential wait, with c's claim, the retro's agent, launched
+// no more than its launched launches and holding the reviewer's role still. A launch of c's claim
+// meanwhile is the retro's start bringing it back in the role it held, which fails the test naming
+// that role.
+func (r *ownerStepsRig) retroWaitsForTheCredential(c *stepClaimant, launched int) {
+	t := r.t
+	t.Helper()
+	want := "implementer of " + r.key + ": the pod " + launcherPod + " was built before its launchers waited for a new role's credential"
+	var last string
+	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the start of "+r.key+"'s retro after the close to wait for the implementer's credential", func() bool {
+		if launches := launchSpecsOf(r.rt, c.token); len(launches) > launched {
+			t.Fatalf("the start of %s's retro after the close launched %s as the %s, want it to wait while its slot's launcher makes no credential wait, as the start of a role it does not hold does; its row's last error is %q",
+				r.key, c.token, launches[len(launches)-1].Role, last)
+		}
+		if err := r.st.Pool().QueryRow(context.Background(), `select coalesce((select last_error from outbox where issue = $1
+			and kind = 'supervise' and payload->>'op' = 'start' and payload ? 'retroRun' and payload->>'claim' = $2 limit 1), '')`,
+			r.key, string(c.token)).Scan(&last); err != nil {
+			t.Fatalf("read the start of %s's retro after the close: %v", r.key, err)
+		}
+		return strings.HasPrefix(last, pods.StartWaitsForPodPrefix) && strings.Contains(last, want)
+	})
+	if held := r.d.claim(c.token); held.Role != claim.RoleReviewer {
+		t.Fatalf("%s holds the role %s while the start of the retro after the close waits for the credential, want the reviewer's still", c.token, held.Role)
+	}
 }
 
 // launcherPod is the uid of the issue pod launcherWaitRuntime answers for.

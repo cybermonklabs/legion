@@ -90,9 +90,15 @@ func wakeProjectToken(t *testing.T) string {
 // wakeToken is the claim token of LEGION-208's role, which a role topic is named by.
 func wakeToken(t *testing.T, role claim.Role) claim.Token {
 	t.Helper()
-	token, err := claim.NewToken(wakeProjectToken(t), "LEGION-208", role)
+	return wakeTokenOf(t, "LEGION-208", role)
+}
+
+// wakeTokenOf is the claim token of issue's role.
+func wakeTokenOf(t *testing.T, issue string, role claim.Role) claim.Token {
+	t.Helper()
+	token, err := claim.NewToken(wakeProjectToken(t), issue, role)
 	if err != nil {
-		t.Fatalf("derive the %s token: %v", role, err)
+		t.Fatalf("derive the %s token of %s: %v", role, issue, err)
 	}
 	return token
 }
@@ -101,12 +107,19 @@ func wakeToken(t *testing.T, role claim.Role) claim.Token {
 // the source `released`, its session kept and the generation it was serving recorded.
 func seedReleasedClaim(t *testing.T, pool *pgxpool.Pool, role claim.Role, session string) {
 	t.Helper()
-	token := wakeToken(t, role)
+	seedReleasedClaimOf(t, pool, "LEGION-208", role, session, wakeIssueGeneration)
+}
+
+// seedReleasedClaimOf records the claim of issue's role, an issue of the rig's tree, as a release
+// leaves it, serving the run of generation serving (0 for none).
+func seedReleasedClaimOf(t *testing.T, pool *pgxpool.Pool, issue string, role claim.Role, session string, serving int64) {
+	t.Helper()
+	token := wakeTokenOf(t, issue, role)
 	if _, err := pool.Exec(context.Background(), `insert into claims (token, project, tree, issue, role, generation,
 		session, session_file, state, suspended_by, serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-		values ($1, $5, 'LEGION-208', 'LEGION-208', $2, 1, $3, '', 'suspended', 'released', $4, 0, 0, 0, 0)`,
-		string(token), string(role), session, int64(wakeIssueGeneration), wakeProjectToken(t)); err != nil {
-		t.Fatalf("seed the released %s claim: %v", role, err)
+		values ($1, $5, 'LEGION-208', $6, $2, 1, $3, '', 'suspended', 'released', $4, 0, 0, 0, 0)`,
+		string(token), string(role), session, serving, wakeProjectToken(t), issue); err != nil {
+		t.Fatalf("seed the released %s claim of %s: %v", role, issue, err)
 	}
 }
 
@@ -161,7 +174,13 @@ func wakeStarts(t *testing.T, pool *pgxpool.Pool) []wakeStart {
 // wakeResumes is every pod_resumes row of LEGION-208, oldest first, as (role, kind) pairs.
 func wakeResumes(t *testing.T, pool *pgxpool.Pool) [][2]string {
 	t.Helper()
-	rows, err := pool.Query(context.Background(), `select role, kind from pod_resumes where issue = 'LEGION-208' order by id`)
+	return podResumesOf(t, pool, "LEGION-208")
+}
+
+// podResumesOf is every pod_resumes row of issue, oldest first, as (role, kind) pairs.
+func podResumesOf(t *testing.T, pool *pgxpool.Pool, issue string) [][2]string {
+	t.Helper()
+	rows, err := pool.Query(context.Background(), `select role, kind from pod_resumes where issue = $1 order by id`, issue)
 	if err != nil {
 		t.Fatalf("read the pod resumes: %v", err)
 	}
@@ -180,25 +199,38 @@ func wakeResumes(t *testing.T, pool *pgxpool.Pool) [][2]string {
 	return resumes
 }
 
-// oneWake fails the test unless exactly one start row woke role with a task naming each of names.
+// oneWake fails the test unless exactly one start row woke LEGION-208's role with a task naming
+// each of names (oneWakeOf).
 func oneWake(t *testing.T, pool *pgxpool.Pool, role claim.Role, kind string, names ...string) {
 	t.Helper()
-	starts := wakeStarts(t, pool)
-	if len(starts) != 1 {
-		t.Fatalf("supervise start rows = %+v, want the one wake of the %s", starts, role)
+	oneWakeOf(t, pool, "LEGION-208", role, kind, names...)
+}
+
+// oneWakeOf fails the test unless the outbox holds exactly one start row, a kind wake of issue's
+// role with a task naming each of names, and issue's pod exactly one resume, that wake's. It
+// answers the start, whose generation a caller that cares checks.
+func oneWakeOf(t *testing.T, pool *pgxpool.Pool, issue string, role claim.Role, kind string, names ...string) record.SuperviseRequest {
+	t.Helper()
+	if all := wakeStarts(t, pool); len(all) != 1 {
+		t.Fatalf("supervise start rows = %+v, want the one wake of %s's %s", all, issue, role)
 	}
-	if starts[0].Role != role {
-		t.Fatalf("the wake started %s, want %s", starts[0].Role, role)
+	starts := superviseRowsOf(t, pool, issue, "start")
+	if len(starts) != 1 {
+		t.Fatalf("start rows of %s = %+v, want the one wake of its %s", issue, starts, role)
+	}
+	start := starts[0]
+	if start.Role != role || start.WakeKind != kind {
+		t.Fatalf("the wake started %s of %s with kind %q, want %s with kind %q", start.Role, issue, start.WakeKind, role, kind)
 	}
 	for _, name := range names {
-		if !strings.Contains(starts[0].Task, name) {
-			t.Fatalf("the woken role's task = %q, want it to name %q", starts[0].Task, name)
+		if !strings.Contains(start.Task, name) {
+			t.Fatalf("the woken role's task = %q, want it to name %q", start.Task, name)
 		}
 	}
-	resumes := wakeResumes(t, pool)
-	if len(resumes) != 1 || resumes[0] != [2]string{string(role), kind} {
-		t.Fatalf("pod resumes = %v, want the one %s wake of the %s", resumes, kind, role)
+	if resumes := podResumesOf(t, pool, issue); len(resumes) != 1 || resumes[0] != [2]string{string(role), kind} {
+		t.Fatalf("pod resumes of %s = %v, want the one %s wake of its %s", issue, resumes, kind, role)
 	}
+	return start
 }
 
 // settlement is one CI settlement of LEGION-208's pull request at head.
@@ -695,7 +727,8 @@ func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherGetsNoBackstopWakeUnderADay(t
 // claim a release or pause's stop may arm a backstop for (OpenWorker), which each then asks
 // getsBackstop about (internal/daemon). It answers none for a phase the architect works and none
 // for a phase no role works, and at step the running step's role. Admitted and accepting are the
-// two the architect works (phase.RoleFor).
+// two the architect works (phase.RoleFor); a settlement of an issue in accepting wakes the
+// architect that owns its acceptance (TestAnAcceptingIssuesSettlementWakesTheReleasedArchitectThatOwnsIt).
 func TestAnArchitectGetsNoBackstop(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -924,11 +957,12 @@ func TestAWakeOfARoleThePauseStoppedLastIsToldThePauseStoppedIt(t *testing.T) {
 // message of the settlement that woke it, and a release takes one resume whatever else reaches it
 // — so the record names the cause that brought the pod back, `checks`, rather than describing the
 // daemon's own settlement to the worker as a message somebody published to its topic. The
-// architect is told as before, since no settlement wakes it. The claim the settlement woke is told
-// nothing whichever role names it (dispatch://INFRA-4112 R5): in the plan `implementer:a tester:a`
-// key a's agent, `…-implementer`, ran the implementer's step and runs the tester's, so the
-// settlement in testing wakes that claim as the tester, and the implementer, whose code the checks
-// ran on and who is that same claim, is told nothing either.
+// architect is told as before: a settlement wakes an architect only where the issue stands in
+// accepting (TestAnAcceptingIssuesSettlementWakesTheReleasedArchitectThatOwnsIt). The claim the
+// settlement woke is told nothing whichever role names it (dispatch://INFRA-4112 R5): in the plan
+// `implementer:a tester:a` key a's agent, `…-implementer`, ran the implementer's step and runs the
+// tester's, so the settlement in testing wakes that claim as the tester, and the implementer, whose
+// code the checks ran on and who is that same claim, is told nothing either.
 func TestASettlementTellsTheRoleItWokeNoMessageOfItself(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -986,7 +1020,8 @@ func TestASettlementTellsTheRoleItWokeNoMessageOfItself(t *testing.T) {
 	}
 }
 
-// setWakeIssuePhase moves the rig's issue to the phase whose worker the settlement wakes.
+// setWakeIssuePhase moves the rig's issue to p, whose role a settlement wakes: the phase's worker,
+// or in accepting the architect that owns the acceptance.
 func setWakeIssuePhase(t *testing.T, pool *pgxpool.Pool, p phase.Phase) {
 	t.Helper()
 	if _, err := pool.Exec(context.Background(), `update issues set phase = $1 where key = 'LEGION-208'`, string(p)); err != nil {
