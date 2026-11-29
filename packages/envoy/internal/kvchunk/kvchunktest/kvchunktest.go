@@ -8,12 +8,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // MaxPayload is the max payload of the server SmallPayloadNATS starts: far under the 1 MiB
@@ -70,15 +70,39 @@ func LiveKeys(t *testing.T, kv natsgo.KeyValue) map[string]natsgo.KeyValueOp {
 		t.Fatalf("watch the bucket: %v", err)
 	}
 	defer func() { _ = watcher.Stop() }()
+	// The watcher's updates come through the shared wait: a goroutine hands each one on with
+	// whether the channel was still open, so a scan that ends with its nil returns the keys, one
+	// closed before that nil fails, and one that never ends fails at the wait's give-up.
+	type update struct {
+		entry natsgo.KeyValueEntry
+		open  bool
+	}
+	updates, done := make(chan update), make(chan struct{})
+	defer close(done)
+	go func() {
+		for {
+			entry, open := <-watcher.Updates()
+			select {
+			case updates <- update{entry: entry, open: open}:
+			case <-done:
+				return
+			}
+			if !open || entry == nil {
+				return
+			}
+		}
+	}()
 	ops := map[string]natsgo.KeyValueOp{}
-	for entry := range watcher.Updates() {
-		if entry == nil {
+	for {
+		next := testwait.Receive(t, "the bucket's scan's next key, or its end", updates)
+		switch {
+		case !next.open:
+			t.Fatal("the bucket's scan ended before it had delivered every key")
+		case next.entry == nil:
 			return ops
 		}
-		ops[entry.Key()] = entry.Operation()
+		ops[next.entry.Key()] = next.entry.Operation()
 	}
-	t.Fatal("the bucket's scan ended before it had delivered every key")
-	return nil
 }
 
 // LeaderReadAnswer is the size of the answer the stream's leader sends to a read of key from bucket
@@ -88,7 +112,7 @@ func LiveKeys(t *testing.T, kv natsgo.KeyValue) map[string]natsgo.KeyValueOp {
 func LeaderReadAnswer(t *testing.T, conn *natsgo.Conn, bucket, key string) int {
 	t.Helper()
 	request := fmt.Sprintf(`{"last_by_subj":"$KV.%s.%s"}`, bucket, key)
-	answer, err := conn.Request("$JS.API.STREAM.MSG.GET.KV_"+bucket, []byte(request), 10*time.Second)
+	answer, err := conn.RequestWithContext(testwait.Context(t), "$JS.API.STREAM.MSG.GET.KV_"+bucket, []byte(request))
 	if err != nil {
 		t.Fatalf("read %s from the stream's leader: %v", key, err)
 	}
