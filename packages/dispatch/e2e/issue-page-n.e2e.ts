@@ -144,8 +144,8 @@ import {
   expectActiveControl,
   expectDashboardDrawn,
   filterBox,
-  filterControl,
   firstDocumentLink,
+  heldFilterControl,
   openedArtifact,
   openedEditor,
   openPageState,
@@ -1278,9 +1278,14 @@ test("Escape leaves the caret, then closes a document, then clears the words, th
     await page.keyboard.press("Escape");
     await expect(page).toHaveURL(new RegExp(`/issues/${seeded.key}/spec$`));
     // The box shuts into its Filter control as its words go (part N's R4: it is drawn while it
-    // holds words or has the caret), where the source's box stayed drawn and empty.
+    // holds words or has the caret), where the source's box stayed drawn and empty. The control
+    // stands on the row, or, at this project's 1280 px where the row does not hold it with the
+    // Spec view on, in More.
     await expect(filterBox(page), "the words box is drawn with no words in it").toHaveCount(0);
-    await expect(filterControl(page)).toBeVisible();
+    await expect(
+      heldFilterControl(page),
+      "the emptied box did not shut into its Filter control, on the row or in More"
+    ).toBeAttached();
     await expectActivePreset(page, PRESET_NAMES.spec);
 
     // Then the filter: every filter off, with the reader on the same node of the outline, at

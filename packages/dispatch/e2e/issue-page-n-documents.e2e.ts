@@ -13,7 +13,13 @@
  * `e2e/issue-page-n-documents.ts`'s.
  */
 
-import type { Artifact, ArtifactBlock, MyRepliesResponse } from "../web/src/api/types";
+import type {
+  Artifact,
+  ArtifactBlock,
+  IssueAskRow,
+  IssueDecisions,
+  MyRepliesResponse,
+} from "../web/src/api/types";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { shortDay } from "../web/src/features/issue-page/node-time";
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
@@ -141,8 +147,10 @@ import {
   filterRowLooks,
   filterRowReading,
   firstDocumentLink,
+  heldFilterControl,
   identityBlock,
   logFocusMoves,
+  moreControl,
   nodeMenuButton,
   OLD_PAGE_ADDRESSES,
   offThePalette,
@@ -155,6 +163,7 @@ import {
   openVersionControl,
   PART_ADDRESSES,
   REFLOW_STATES,
+  type RowTool,
   rowSelector,
   rowsWithoutAuthorScrollers,
   scrollersOutsideAuthorText,
@@ -413,7 +422,7 @@ test("the filter row is one line at every width @phone", async ({ browser }) => 
           await expect(openMenu(page)).toHaveCount(0);
         }
         if (preset === "documents") {
-          await expect(filterControl(page), `Documents draws a Filter ${at}`).toHaveCount(0);
+          await expect(heldFilterControl(page), `Documents draws a Filter ${at}`).toHaveCount(0);
           await expect(filterBox(page), `Documents draws the words box ${at}`).toHaveCount(0);
           await expect(outlineControl(page), `Documents draws a sheet ${at}`).toHaveCount(0);
           continue;
@@ -473,7 +482,7 @@ test("the filter row is one line at every width @phone", async ({ browser }) => 
       await openVersionControl(page);
       await expect(versionControl(page), `the version control does not open ${at}`).toBeVisible();
       await expect(
-        filterControl(page),
+        heldFilterControl(page),
         `a document Documents opened draws a Filter ${at}`
       ).toHaveCount(0);
     }
@@ -561,22 +570,32 @@ async function seedLongCounts(): Promise<WholeIssueSeed> {
  *  with the seed's own, under a hundred of each, every count is then four digits. */
 const ADDED_ENTRIES = 1000;
 
-/** The block types whose nodes the four filters count (`presets.ts`'s `COUNTED_KINDS`): Spec's
- *  requirements, Verification's checks, Plan's plan tasks, and the decisions of Decisions. */
-const COUNTED_BLOCK_TYPES = ["requirement", "check", "plan_task", "decision"] as const;
+/** The block types whose nodes three of the filters count (`presets.ts`'s `COUNTED_KINDS`):
+ *  Spec's requirements, Verification's checks and Plan's plan tasks. Decisions counts nodes that
+ *  no blocks read gives (`fourDigitCounts`). */
+const COUNTED_BLOCK_TYPES = ["requirement", "check", "plan_task"] as const;
 
 /**
  * Makes every count the view row draws on `page` four digits, as a large issue's are. Seeding
  * thousands of nodes through the API takes far too long, so each read the counts come from is
- * answered with `ADDED_ENTRIES` generated entries added to the server's own answer. The four
- * filters count the tree's nodes of their kinds (`presets.ts`'s `filterSignals`), whose blocks
- * come from each document's blocks read (`useIssueTree.ts`): each blocks read that holds a block
- * of a counted type gains copies of its first, each with an id of its own and no pointers, so
- * each copy is a node of its own under the issue, in the document that plays the part, and no
- * answered question holds it as its answer restated. Threads counts the rows of the reader's
- * unread threads of the issue (`threads/ThreadList.tsx`'s `useWaitingCount`), so that read gains
- * copies of its first row, each a thread of its own. No copy has words the names read finds,
- * which no count reads.
+ * answered with `ADDED_ENTRIES` generated entries added to the server's own answer, each with an
+ * id of its own, so each is a node or a row of its own. The names read finds nothing at a copy's
+ * address, so a block's copy draws no words; no count reads words.
+ *
+ * - Spec, Verification and Plan count the tree's nodes of their kinds (`presets.ts`'s
+ *   `filterSignals`), whose blocks come from each document's blocks read (`useIssueTree.ts`):
+ *   each blocks read that holds a block of a counted type gains copies of its first, with no
+ *   pointers, so each copy sits under the issue, in the document that plays the part.
+ * - Decisions counts the questions and the decision nodes, less each decision that restates an
+ *   answer, which come from the issue's decisions read and its asks read (`tree-drafts.ts`'s
+ *   `addDecisions` and `addAsks`). Each gains copies of an entry that waits on nobody, so the
+ *   header's count of what waits on the reader and Dashboard's list stay as they are: of a
+ *   decision not waiting for review, with no question it answers and no link, so it sits under
+ *   the issue, restates no answer and shapes no statement; and of a question already answered
+ *   or closed, anchored to nothing and in no document's block, so no margin and no document
+ *   draws it.
+ * - Threads counts the rows of the reader's unread threads of the issue
+ *   (`threads/ThreadList.tsx`'s `useWaitingCount`), so that read gains copies of its first row.
  */
 async function fourDigitCounts(page: Page, key: string): Promise<void> {
   await page.route("**/api/v1/artifacts/*/blocks", async (route) => {
@@ -595,6 +614,65 @@ async function fourDigitCounts(page: Page, key: string): Promise<void> {
           }));
     });
     await route.fulfill({ json: [...blocks, ...copies], response: answer });
+  });
+  const decisionsRead = (url: URL): boolean => url.pathname === `/api/v1/issues/${key}/decisions`;
+  await page.route(decisionsRead, async (route) => {
+    const answer = await route.fetch();
+    if (!answer.ok()) return route.fulfill({ response: answer });
+    const read = (await answer.json()) as IssueDecisions;
+    const decisions = read.decisions ?? [];
+    // A decision's address names its block of the decisions document (`#b-<id>`), which is the
+    // node the tree draws for it (`statement-rules.ts`'s `nodeIdOf`).
+    const first = decisions.find(
+      (decision) => !decision.waiting_review && decision.ref.includes("#")
+    );
+    const copies =
+      first === undefined
+        ? []
+        : Array.from({ length: ADDED_ENTRIES }, (_, index) => {
+            const block = `${first.block_id}-copy-${index}`;
+            const document = first.ref.slice(0, first.ref.indexOf("#"));
+            return {
+              ...first,
+              asks: [],
+              block_id: block,
+              links: [],
+              ref: `${document}#b-${block}`,
+            };
+          });
+    await route.fulfill({
+      json: { ...read, decisions: [...decisions, ...copies] },
+      response: answer,
+    });
+  });
+  // The tree's read of every ask of the issue (`useIssueTree.ts`'s `issueAsksQuery`); the open
+  // asks' read, which the header's count and Dashboard send, is left as it is.
+  const asksRead = (url: URL): boolean =>
+    url.pathname === `/api/v1/issues/${key}/asks` && url.searchParams.get("state") === "all";
+  await page.route(asksRead, async (route) => {
+    const answer = await route.fetch();
+    if (!answer.ok()) return route.fulfill({ response: answer });
+    const asks = (await answer.json()) as IssueAskRow[] | { readonly threads?: unknown };
+    // A read under no order, as the tree's is, answers the rows themselves.
+    if (!Array.isArray(asks)) return route.fulfill({ response: answer });
+    const first = asks.find((ask) => ask.kind === "question" && ask.state !== "open");
+    const copies =
+      first === undefined
+        ? []
+        : Array.from({ length: ADDED_ENTRIES }, () => ({
+            ...first,
+            anchor: null,
+            anchor_artifact: undefined,
+            anchor_block: undefined,
+            artifact_id: null,
+            block_artifact: undefined,
+            block_id: null,
+            id: crypto.randomUUID(),
+            last_reply: null,
+            opened_event_id: undefined,
+            thread: undefined,
+          }));
+    await route.fulfill({ json: [...asks, ...copies], response: answer });
   });
   const unreadThreads = (url: URL): boolean =>
     url.pathname === "/api/v1/me/replies" &&
@@ -673,13 +751,6 @@ function coveredPoints(control: Locator): Promise<string[]> {
 /** The view row's small control named `name` at its end: Version, Filter or Keys. */
 function rowTool(page: Page, name: string): Locator {
   return filterRow(page).getByRole("button", { exact: true, name });
-}
-
-/** More, the view row's menu button at its very end from 1280 px up, which holds the controls
- *  that do not fit on the row (part N's R4 under root R2's rule); not drawn where every control
- *  fits. */
-function moreControl(page: Page): Locator {
-  return filterRow(page).getByRole("button", { exact: true, name: CONTROL_LABELS.more });
 }
 
 /** Each control the view row draws on its line from 1280 px up, in the row's order - each of
@@ -798,10 +869,6 @@ async function drawnAs(page: Page, control: string): Promise<string> {
   const words = signal.replace(/\s+/gu, " ").trim();
   return words === "" ? control : `${control} ${words}`;
 }
-
-/** The view row's small controls at its end, in the row's order, by the names they carry for its
- *  fit (`ROW_CONTROL_ATTRIBUTE`), each drawn with its `CONTROL_LABELS` word. */
-type RowTool = "version" | "filter" | "keys";
 
 // Part N's R4 under root R2's rule (`#b-r-view-row`, root spec version 185, c-row-fit): from
 // 1280 px the view row draws each control that fits whole, with its count and its words, and the
@@ -1571,7 +1638,7 @@ test("documents open from Documents and are never rows of the outline @phone", a
         ["the Contents pane", contentsPane(page)],
         ["the outline", tree(page)],
         ["an Outline sheet", outlineControl(page)],
-        ["a Filter", filterControl(page)],
+        ["a Filter", heldFilterControl(page)],
         ["the words box", filterBox(page)],
       ] as const) {
         await expect(drawn, `Documents' list draws ${what} ${where}`).toHaveCount(0);

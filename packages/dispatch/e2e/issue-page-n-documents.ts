@@ -17,6 +17,7 @@ import {
   PRESET_ORDER,
   type Preset,
 } from "../web/src/features/issue-page/page-words";
+import { ROW_CONTROL_ATTRIBUTE } from "../web/src/features/issue-page/row-fit";
 import { type IssueRoute, parseIssuePath } from "../web/src/features/refs/routes";
 import { PAGE_COLORS } from "../web/src/theme/classes";
 import { oklchToSrgb8 } from "../web/src/theme/contrast";
@@ -24,8 +25,10 @@ import { getIssue } from "./api";
 import { nextFrames } from "./frames";
 import {
   contentsPane,
+  filterRow,
   gotoIssue,
   issuePage,
+  openMenu,
   outlineControl,
   outlineSheet,
   presetChooser,
@@ -256,9 +259,19 @@ export function filterBox(page: Page): Locator {
 }
 
 /** The filter by words' small control at the right end of the filter row, which opens its box
- *  with the caret in it; `t f` does the same (`IssuePresets.tsx`). */
+ *  with the caret in it; `t f` does the same (`IssuePresets.tsx`). It is the control the row
+ *  draws: from 1280 px, where it does not fit, it is in More, where `heldFilterControl` finds it
+ *  and `pressRowTool` presses its item. */
 export function filterControl(page: Page): Locator {
   return issuePage(page).getByRole("button", { exact: true, name: CONTROL_LABELS.filter });
+}
+
+/** The filter by words' small control wherever the row holds it: drawn on the row, or, from
+ *  1280 px where it does not fit, in More, where the row keeps it mounted but drawn `visibility:
+ *  hidden` (`row-fit.ts`'s `IN_MORE`), so no role finds it there. It is the one button its holder
+ *  carries directly (`ROW_CONTROL_ATTRIBUTE`), never one inside the open words box. */
+export function heldFilterControl(page: Page): Locator {
+  return filterRow(page).locator(`[${ROW_CONTROL_ATTRIBUTE}="filter"] > button`);
 }
 
 /** The version control: the version picker, the name-a-version control, the link, and beside an
@@ -274,19 +287,51 @@ export function versionControlButton(page: Page): Locator {
   return issuePage(page).getByRole("button", { exact: true, name: CONTROL_LABELS.version });
 }
 
+/** More, the view row's menu button at its very end from 1280 px, which holds the controls that
+ *  do not fit on the row (part N's R4 under root R2's rule); not drawn where every control fits. */
+export function moreControl(page: Page): Locator {
+  return filterRow(page).getByRole("button", { exact: true, name: CONTROL_LABELS.more });
+}
+
+/** The view row's small controls at its end, in the row's order, by the names they carry for its
+ *  fit (`ROW_CONTROL_ATTRIBUTE`), each drawn with its `CONTROL_LABELS` word. */
+export type RowTool = "version" | "filter" | "keys";
+
+/** Presses the view row's small control `tool` as a reader does: on the row where the row draws
+ *  it, or else, from 1280 px where it does not fit, its item in More's menu, which opens it as the
+ *  row's control does (part N's R4). Which of the two the page shows is read once it shows one. */
+export async function pressRowTool(page: Page, tool: RowTool): Promise<void> {
+  const name = CONTROL_LABELS[tool];
+  const onRow = filterRow(page).getByRole("button", { exact: true, name });
+  const shown = await settledState(`the view row's ${name}`, [
+    ["on the row", onRow],
+    ["in More", moreControl(page)],
+  ]);
+  if (shown === "on the row") {
+    await onRow.click();
+    return;
+  }
+  await moreControl(page).click();
+  await openMenu(page).getByRole("menuitem", { exact: true, name }).click();
+}
+
 /** Opens the version control as a reader does, unless it is open: from its small control at the
- *  right end of the filter row, or, at 760 px and below where the row draws none, by opening the
- *  Outline sheet that holds it. Which of the three the page shows is read once it shows one: a
- *  read taken before the row is drawn finds neither control. Between 761 and 1023 px the row
- *  draws both controls, and the version control's own comes first. */
+ *  right end of the filter row, or from More's menu where that control is in More
+ *  (`pressRowTool`), or, at 760 px and below where the row draws none, by opening the Outline
+ *  sheet that holds it. Which of the three the page shows is read once it shows one: a read
+ *  taken before the row is drawn finds neither control. Between 761 and 1023 px the row draws
+ *  both controls, and the version control's own comes first. */
 export async function openVersionControl(page: Page): Promise<void> {
   const shown = await settledState("the version control", [
     ["open", versionControl(page)],
-    ["own control", versionControlButton(page)],
+    // The version control's own control comes before More in the row, so where both are drawn
+    // the first is the control itself.
+    ["view row", versionControlButton(page).or(moreControl(page)).first()],
     ["Outline sheet", outlineControl(page)],
   ]);
   if (shown === "open") return;
-  await (shown === "own control" ? versionControlButton(page) : outlineControl(page)).click();
+  if (shown === "view row") await pressRowTool(page, "version");
+  else await outlineControl(page).click();
   await expect(versionControl(page), "the version control did not open").toBeVisible();
 }
 
@@ -394,7 +439,9 @@ export interface FilterRowReading {
 
 /** `FilterRowReading` of the page, or null where it draws no filter row. A control is a button,
  *  a box or a select the row draws on the page itself: one inside a menu, a dialog or a part
- *  the row keeps shut is not on the row. */
+ *  the row keeps shut is not on the row, and nor is one drawn `visibility: hidden` - a control in
+ *  More, and More while nothing is in it (`row-fit.ts`'s `IN_MORE`), which the row keeps mounted
+ *  to measure. */
 export function filterRowReading(page: Page): Promise<FilterRowReading | null> {
   return page.evaluate((selectors) => {
     const row = document.querySelector(selectors.filterRow);
@@ -402,7 +449,7 @@ export function filterRowReading(page: Page): Promise<FilterRowReading | null> {
     const controls = [...row.querySelectorAll<HTMLElement>("button, input, select")]
       .filter(
         (control) =>
-          control.checkVisibility() &&
+          control.checkVisibility({ visibilityProperty: true }) &&
           control.closest('[role="menu"], [role="dialog"], [hidden]') === null &&
           control.getAttribute("type") !== "file"
       )
@@ -559,13 +606,15 @@ export interface ControlLook {
 
 /** The look of each button the filter row draws on the page itself, keyed by the words it shows
  *  with its `aria-hidden` parts left out: its text alone, where `filterRowReading` takes a
- *  button's `aria-label` or `aria-labelledby` before its text. */
+ *  button's `aria-label` or `aria-labelledby` before its text. A button drawn `visibility:
+ *  hidden` - a control in More, and More while nothing is in it (`row-fit.ts`'s `IN_MORE`) - is
+ *  not drawn on the row, and has no look here. */
 export function filterRowLooks(page: Page): Promise<Record<string, ControlLook>> {
   return page.evaluate((selectors) => {
     const row = document.querySelector(selectors.filterRow);
     const looks: Record<string, ControlLook> = {};
     for (const control of row?.querySelectorAll<HTMLElement>("button") ?? []) {
-      if (!control.checkVisibility()) continue;
+      if (!control.checkVisibility({ visibilityProperty: true })) continue;
       if (control.closest('[role="menu"], [role="dialog"], [hidden]') !== null) continue;
       const heard = control.cloneNode(true) as HTMLElement;
       for (const hidden of heard.querySelectorAll('[aria-hidden="true"]')) hidden.remove();
