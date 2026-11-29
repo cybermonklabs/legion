@@ -198,7 +198,8 @@ func TestAPIV1EndsAtTheInstantItsSettingNames(t *testing.T) {
 // that would have served it, or unmatched for a path no route answers and for a method its route
 // does not serve, as the no-route answer's line names them.
 func TestTheEndOfAPIV1WritesAnAccessLogLine(t *testing.T) {
-	// Not parallel: it replaces the process's default logger through captureAccessLog.
+	// Not parallel: it replaces the process's default logger (logtest.SetDefault, through
+	// captureAccessLog).
 	now := testAPIV1End.Add(24 * time.Hour)
 	handler := apiV1EndRouter(t, testAPIV1End, &now)
 	for _, request := range []struct{ method, path, route string }{
