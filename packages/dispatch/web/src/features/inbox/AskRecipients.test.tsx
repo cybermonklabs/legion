@@ -278,6 +278,49 @@ test.each([
   }
 });
 
+// R1 of the spec: a button that opens a dialog, held while that dialog's write runs, "says that
+// it is busy" as every other held control does. Unfollow and Unsubscribe are held after their
+// confirm closes, but their text, name and description still read the idle word.
+test.each([["Unfollow"], ["Unsubscribe"]] as const)(
+  "%s says it is busy once its confirm closes while its write runs",
+  async (action) => {
+    const answer = Promise.withResolvers<void>();
+    let writes = 0;
+    const remove = () => {
+      writes += 1;
+      return answer.promise;
+    };
+    const page = await renderRecipients({
+      props: { followers: [followers[0] as AskFollower] },
+      removeFollower: remove,
+      subscribers: [subscriber("b0b0b0b0b0b0b0b0", "Platform PO")],
+    });
+    const unsubscribe = spyOn(api, "unsubscribeIssueSession").mockImplementation(remove);
+    try {
+      const opener = await screen.findByRole("button", { name: action });
+      act(() => opener.focus());
+      await page.user.keyboard("{Enter}");
+      const dialog = screen.getByRole("dialog", { name: action });
+      act(() => within(dialog).getByRole("button", { name: "Confirm" }).focus());
+      await page.user.keyboard("{Enter}");
+      await waitFor(() => {
+        expect(writes).toBe(1);
+        expect(opener).toHaveAttribute("aria-disabled", "true");
+      });
+      const said = [
+        opener.textContent,
+        opener.getAttribute("aria-label"),
+        opener.getAttribute("aria-description"),
+      ].join(" ");
+      expect(said).toContain("…");
+    } finally {
+      await act(async () => answer.resolve());
+      page.unmount();
+      unsubscribe.mockRestore();
+    }
+  }
+);
+
 test("AskRecipients says when the subscribers fetch failed and retries it, instead of counting only followers", async () => {
   const page = await renderRecipients({ subscribers: new Error("listener unreachable") });
 
