@@ -56,11 +56,17 @@ import (
 //     an estimate of a few dozen rows (it cannot read how many versions a later version ends),
 //     joined each version to its item's shadow, and tested the match last: on a copy of
 //     production's event log, every comment of a cut, and more than two minutes for a search at
-//     the newest cut. It carries each match's rank (searchKeywordRank) in place of its vector, so
-//     its rows are small, and not the relation's deleted_at, which the relation reads from the
-//     post's present row by its primary key: text_standing reads the index of the deleted posts
-//     when ranksFirst, and text_posts reads that column from the row itself when not. When
-//     ranksFirst, it carries the version's project_key too, which text_standing narrows by.
+//     the newest cut. The match is dispatch_text_version_matches, the owner-run candidate function
+//     of migration 20261129015910 (plan D6's form F3): row security takes the GIN index from the
+//     request role, whose `@@` is not leakproof, so the function reads it as its owner, keeps the
+//     versions begun by the cut of the projects the viewer sees, and answers their primary keys,
+//     by which text_matched reads each through text_versions, under row security, keeping the
+//     version that held at the cut. It carries each match's rank (searchKeywordRank) in place of
+//     its vector, so its rows are small, and not the relation's deleted_at, which the relation
+//     reads from the post's present row by its primary key: text_standing reads the index of the
+//     deleted posts when ranksFirst, and text_posts reads that column from the row itself when
+//     not. When ranksFirst, it carries the version's project_key too, which text_standing narrows
+//     by.
 //   - The matched posts at the cut: the bounded pipeline when ranksFirst (searchAsOfBoundedPosts,
 //     whose text_bounds binds the acting credential at seen), or text_posts when not
 //     (searchAsOfPosts).
@@ -72,7 +78,8 @@ func searchAsOfVersions(versions store.TextVersions, ranksFirst bool, seen int) 
 	}
 	return "text_versions as not materialized " + versions.SQL() + ",\n" +
 		"text_matched as materialized (select " + columns + searchKeywordRank("v.search") +
-		" as r from text_versions v, q where v.search @@ q.tsq),\n" + posts + searchAsOfIssues
+		" as r from q cross join lateral dispatch_text_version_matches(q.tsq, " + searchAsOfLiteral(versions) + ") found" +
+		" join text_versions v on v.kind = found.kind and v.id = found.id and v.event_seq = found.event_seq),\n" + posts + searchAsOfIssues
 }
 
 // searchAsOfPosts is text_posts for a search that reads each post kind's matches whole: one that
@@ -367,7 +374,9 @@ var searchAsOfAskProject = `coalesce(i.project_key, (
 // present newest one exactly when that row's created_at is at or before the cut, and the two arms
 // split the documents on it:
 //
-//   - At or before the cut: the row's own version, matched through document_search's GIN index.
+//   - At or before the cut: the row's own version, matched through document_search's GIN index
+//     by the arm's candidate function, dispatch_document_matches (searchDocumentKeywordLeg), which
+//     narrows by the document's project.
 //   - After the cut: the newest version at the cut, read through
 //     artifact_versions_artifact_id_number_key, its own search column tested, which no index
 //     holds.
@@ -385,11 +394,12 @@ func searchAsOfDocumentLegs(cut string) string {
          coalesce(i.updated_at, v.created_at),
          false, ` + searchKeywordRank("v.search")
 	return columns + `
-    from document_search v
+    from q cross join lateral dispatch_document_matches(q.tsq, $2) found
+    join document_search v on v.artifact_id = found.artifact_id
     join artifacts a on a.id = v.artifact_id
     left join issues i on i.key = a.issue_key
-    join projects p on p.key = a.project_key, q
-   where a.kind = 'doc' and v.search @@ q.tsq and ($2 = '' or p.key = $2) and v.created_at <= ` + cut +
+    join projects p on p.key = a.project_key
+   where a.kind = 'doc' and v.created_at <= ` + cut +
 		searchRowFilters("i.status", "a.created_by", "v.created_at", searchSince) + `
   union all
 ` + columns + `

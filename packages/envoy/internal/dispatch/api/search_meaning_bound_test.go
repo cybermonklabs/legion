@@ -531,7 +531,10 @@ var searchBoundSetting = store.StatementTimeoutSetting(15 * time.Second)
 // and is empty when it did. It reads the statements its own backend ran before it, newest first:
 // a commit or a rollback met before any begin is a statement run outside any transaction, and a
 // begin met before both settings is a transaction that did not apply both. A rollback to a
-// savepoint ends no transaction.
+// savepoint ends no transaction. A text whose first statement is a begin (`begin`, `begin ...`,
+// `begin;`, `start transaction`) opens a transaction, whatever follows it in the same text: the
+// request store sends its begin and the viewer's settings as one text (store/viewer.go beginWith,
+// "begin; select set_config('role', ..."), and neither of the two settings is in it.
 //
 // apart is how beginSearchScan sent the settings. At the present it sends them in one Exec,
 // separated by "; ", and apart is false: the two must be in one statement. At a cut the store
@@ -549,7 +552,8 @@ func unboundedBecause(seen []backendStatement, at int, apart bool) string {
 		case text == "commit" || text == "rollback" || text == "end" || text == "abort":
 			return fmt.Sprintf("it ran on backend %d in no transaction: the last one there ended (%s) before it and none began after",
 				pid, text)
-		case text == "begin" || strings.HasPrefix(text, "begin ") || strings.HasPrefix(text, "start transaction"):
+		case text == "begin" || strings.HasPrefix(text, "begin ") || strings.HasPrefix(text, "begin;") ||
+			strings.HasPrefix(text, "start transaction"):
 			if !bound || !check {
 				return fmt.Sprintf("it ran on backend %d in a transaction that did not run both %q and %q after its begin (apart: %t)",
 					pid, searchBoundSetting, searchClientConnectionCheck, apart)
