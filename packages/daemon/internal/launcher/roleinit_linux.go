@@ -1333,12 +1333,12 @@ func privateMounts() error {
 
 // containDeletions is the cache trimmer's deleter put where it sees no more than a role sees:
 // this process's mounts held to itself, then an empty filesystem over every path a role's own
-// namespace replaces, a procfs of its own PID namespace where a role is given one, and its
-// working directory at the root of its own namespace. /legion is left as the container mounted
-// it, since the deletions are made there.
+// namespace replaces, a procfs of its own PID namespace where a gVisor pod's role is given one,
+// and its working directory at the root of its own namespace. /legion is left as the container
+// mounted it, since the deletions are made there.
 //
 // It is built from the one list a role's namespace is built from (RoleCover.replaced, which says
-// what is in it and what is not) under the same clone flags a gVisor pod's role generations run
+// what is in it and what is not) under the clone flags a role generation of the same sandbox runs
 // under (roleNamespaceAttr), made for a process that only deletes. The removal it makes follows no
 // link (removeEntryAt, volumedir_linux.go); this is the bound behind that one: a link a removal
 // did follow would reach, at every path of that list, an empty filesystem of this process's own
@@ -1348,23 +1348,28 @@ func privateMounts() error {
 // filesystems, its devices, a writable layer over the home — this process is given an empty
 // filesystem instead: a role reads what the image lays out there and writes under it, while this
 // process reads nothing anywhere, so the whole of its reach at such a path is what it would put
-// there itself. The one path it needs rather than hides is its own /proc, through which it opens
-// the descriptors the listing passed it (openPassedDir, volumedelete.go).
+// there itself. At /proc a gVisor pod's deleter is the init of a PID namespace of its own, as a
+// role there is, and is given that namespace's procfs, which shows it alone and whose links name
+// its own root. A microVM pod's (microVM) has no PID namespace of its own, and the guest kernel
+// refuses it a procfs as it refuses role-init one, so its /proc is an empty filesystem as every
+// other path is, and no /proc/<pid>/root of any process is a path in its namespace. It opens the
+// descriptors the listing passed it through no /proc in either sandbox (openPassedDir,
+// volumedelete.go).
 //
 // The working directory is the launcher's until this chdir: a child inherits it, and an inherited
-// directory is a handle the cover over its path does not take away, which /proc/self/cwd names.
-// At the root of the namespace it names what a link to `/` names, which no cover of a process
-// that must reach /legion could take away either.
+// directory is a handle the cover over its path does not take away, which /proc/self/cwd names
+// wherever the deleter has a procfs. At the root of the namespace it names what a link to `/`
+// names, which no cover of a process that must reach /legion could take away either.
 //
 // A path that cannot be covered is a refusal rather than a deletion made uncovered: the deleter
 // holds descriptors on the pod's cache directories, and the whole of what this is for is that
 // what a removal followed out of them would reach only the role's own.
-func containDeletions(cover RoleCover) error {
+func containDeletions(cover RoleCover, microVM bool) error {
 	if err := privateMounts(); err != nil {
 		return fmt.Errorf("hold the deletions' mounts to themselves: %w", err)
 	}
 	if err := eachReplaced(cover, func(replaced roleReplacement, path string) error {
-		if replaced.kind == roleProc {
+		if replaced.kind == roleProc && !microVM {
 			if err := mountProc(path); err != nil {
 				return fmt.Errorf("mount the deletions' own %s: %w", path, err)
 			}

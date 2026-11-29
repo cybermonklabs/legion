@@ -61,9 +61,10 @@ type Config struct {
 	// either form: the daemon renders it on a microVM issue pod's container and on the project
 	// controller's pod where the project's sandbox is a microVM. It decides the pod's memory watch
 	// (runsGuest) and the namespaces of an issue pod's role-init (manager.command,
-	// RoleInitConfig.MicroVM). It comes from the pod as built, never from the daemon's
-	// acknowledgement, whose settings are the configuration of the moment: a pod kept since its
-	// issue, or its project, moved to the other sandbox still runs where it was built.
+	// RoleInitConfig.MicroVM) and of each cache trimmer sweep's deleter (serveVolumeTrim,
+	// startRemover). It comes from the pod as built, never from the daemon's acknowledgement,
+	// whose settings are the configuration of the moment: a pod kept since its issue, or its
+	// project, moved to the other sandbox still runs where it was built.
 	MicroVM bool
 	// Metadata has this launcher serve the pod-local metadata endpoint (metadata.go), which only a
 	// microVM pod's container does (MicroVM set), in either form: a microVM issue pod's roles
@@ -291,7 +292,7 @@ func serveVolumeTrim(ctx context.Context, m *manager, guard *pidGuard) <-chan st
 		close(done)
 		return done
 	}
-	trim := newTrimmer(m.volumeTrim, m.volumeTrimming, m.sendVolumeReport, m.logf, roleCoverFor(m.cfg.RolesDir), guard)
+	trim := newTrimmer(m.volumeTrim, m.volumeTrimming, m.sendVolumeReport, m.logf, roleCoverFor(m.cfg.RolesDir), guard, m.cfg.MicroVM)
 	go func() {
 		defer close(done)
 		select {

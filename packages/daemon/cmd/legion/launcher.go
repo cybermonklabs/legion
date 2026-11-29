@@ -174,14 +174,15 @@ const volumeTrimDeleteUsage = "usage: legion launcher volume-trim-delete --roles
 
 // newVolumeTrimDeleteCommand is `legion launcher volume-trim-delete`, the launcher's second hidden
 // subcommand: the process one sweep of the pod's cache trimmer makes every one of its removals
-// through, in a user, mount, PID and IPC namespace of its own, built over the same cover a role's
-// namespace is built over: every directory a role is given something of its own at is an empty
-// filesystem of the deleter's but /proc, a procfs of the deleter's own PID namespace, and
-// /legion, where the deletions are made, is left as the container mounted it. The trimmer starts
-// it and hands it the descriptor of every directory the sweep listed; it reads one request per
-// line on its standard input and answers one line on its standard output, and
-// `legion launcher --help` does not offer it. --microvm tells it the pod runs in a GKE Sandbox
-// microVM, which changes the check below.
+// through, in a user, mount, PID and IPC namespace of its own, or in a microVM pod a user, mount
+// and IPC namespace, built over the same cover a role's namespace is built over: every directory a
+// role is given something of its own at is an empty filesystem of the deleter's, but a gVisor
+// pod's /proc, a procfs of the deleter's own PID namespace, and /legion, where the deletions are
+// made, is left as the container mounted it. The trimmer starts it and hands it the descriptor of
+// every directory the sweep listed; it reads one request per line on its standard input and
+// answers one line on its standard output, and `legion launcher --help` does not offer it.
+// --microvm tells it the pod runs in a GKE Sandbox microVM, which changes its namespaces' cover at
+// /proc and the check below.
 //
 // Run by hand in the container it refuses: it is not the init of a PID namespace of its own, or,
 // with --microvm, its user namespace is not the one-uid namespace the launcher's clone makes, and

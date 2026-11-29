@@ -151,8 +151,9 @@ func roleCoverFor(rolesDir string) RoleCover {
 }
 
 // roleReplacementKind is what a role's own mount namespace puts at one of the paths it replaces.
-// The deleter puts an empty filesystem at every one of them instead, except the one proc, which
-// it mounts as a role's is (containDeletions).
+// The deleter puts an empty filesystem at every one of them instead, except a gVisor pod's proc,
+// which it mounts as a role there has it; a microVM pod's deleter has an empty filesystem there
+// too (containDeletions).
 type roleReplacementKind int
 
 const (
@@ -174,7 +175,8 @@ const (
 	// its own, and role-init leaves the container's /proc at this path (prepareRoleNamespace).
 	roleProc
 	// roleHidden is a directory the role is given nothing of: an empty filesystem over the
-	// container's own, which is what the deleter puts at every path of this list but /proc.
+	// container's own, which is what the deleter puts at every path of this list but a gVisor
+	// pod's /proc.
 	roleHidden
 )
 

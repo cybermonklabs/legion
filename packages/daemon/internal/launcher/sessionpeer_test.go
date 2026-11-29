@@ -816,8 +816,10 @@ type peerGeneration struct {
 	exe string
 }
 
-// startPeerGeneration starts the generation and returns once the agent stand-in has reported.
-func startPeerGeneration(t *testing.T) *peerGeneration {
+// startPeerGeneration starts the generation and returns once the agent stand-in has reported. With
+// microVM the launcher is a microVM pod's (Config.MicroVM), whose manager starts role-init with no
+// PID namespace of its own (manager.command), so the role's processes are in the test's.
+func startPeerGeneration(t *testing.T, microVM bool) *peerGeneration {
 	t.Helper()
 	if err := helperCopyRefusal(); err != nil {
 		t.Fatal(err)
@@ -838,6 +840,7 @@ func startPeerGeneration(t *testing.T) *peerGeneration {
 	}
 	useRoleLayout(t, home, homeMounts, fixed)
 	g := &peerGeneration{t: t, writerRig: newWriterRig(t, writerDatabase, &sessionDialer{addr: echoUpstream(t)}), exe: exe}
+	g.m.cfg.MicroVM = microVM
 	t.Cleanup(g.m.stopActive)
 	plan, err := json.Marshal(peerPlan{
 		DSNFile:  filepath.Join(generationDir(filepath.Join(fixed, RolePrivateDir), 1), ompsessions.DSNFileName),
@@ -894,8 +897,44 @@ func TestARealRolesAgentIsAdmittedAndItsChildIsRefused(t *testing.T) {
 	// Not parallel: it writes the package variable roleHome (useRoleLayout, through
 	// startPeerGeneration), which parallel tests read (roleCoverFlags); its other writes,
 	// launcherExecutable and ptraceScopeFile, only a start under a writer audience reads.
-	g := startPeerGeneration(t)
+	g := startPeerGeneration(t, false)
 	defer g.release()
+	g.requireAgentAdmittedAndChildRefused()
+}
+
+// A real microVM role's agent is admitted, and its child is refused and logged, as a gVisor
+// role's are (TestARealRolesAgentIsAdmittedAndItsChildIsRefused). The role-init runs with no PID
+// namespace of its own, in the PID namespace of the test, which stands in for the launcher and
+// runs in a stage of its own (inMicroVMStage): the peer check finds the agent by its place under
+// the role-init and the shim in the launcher's process table (sessionPeer.findAgent), which no PID
+// namespace of the role's decides, and the role-init's subreaper keeps every orphan of the role
+// under it rather than under the launcher.
+func TestARealMicroVMRolesAgentIsAdmittedAndItsChildIsRefused(t *testing.T) {
+	// Not parallel: it writes the package variable roleHome (useRoleLayout, through
+	// startPeerGeneration), which parallel tests read (roleCoverFlags); its other writes,
+	// launcherExecutable and ptraceScopeFile, only a start under a writer audience reads.
+	if !inMicroVMStage(t) {
+		return
+	}
+	g := startPeerGeneration(t, true)
+	defer g.release()
+	table, agent := g.requireAgentAdmittedAndChildRefused()
+	launcher, ok := table.Get(os.Getpid())
+	if !ok {
+		t.Fatalf("the launcher, pid %d, is not in the process table", os.Getpid())
+	}
+	if agent.PIDNamespace != launcher.PIDNamespace {
+		t.Errorf("the agent is in %s, want the launcher's %s: a microVM role has no PID namespace of its own", agent.PIDNamespace, launcher.PIDNamespace)
+	}
+}
+
+// requireAgentAdmittedAndChildRefused holds a peer generation's two stand-ins to their answers:
+// the child refused and logged once, naming its pid and command and the agent's pid, which the
+// launcher's process table reads under the role-init and the shim, and the agent admitted with the
+// writer token unreadable. It answers the table it read and the agent in it.
+func (g *peerGeneration) requireAgentAdmittedAndChildRefused() (*memoryguard.Table, *memoryguard.Process) {
+	t := g.t
+	t.Helper()
 	if said := g.said(peerChildSaw); said != "connect=refused" {
 		t.Errorf("the agent's child saw %q; want its connection refused", said)
 	}
@@ -933,6 +972,7 @@ func TestARealRolesAgentIsAdmittedAndItsChildIsRefused(t *testing.T) {
 	if refusals := strings.Count(g.log.String(), "refused a connection"); refusals != 1 {
 		t.Errorf("the launcher's log holds %d refusals; want the child's alone: %s", refusals, g.log.String())
 	}
+	return table, agent
 }
 
 // R4: no process of a writer generation is told the writer token's path or its content. The agent
@@ -942,7 +982,7 @@ func TestTheWriterTokenIsInNoEnvironmentAndNoFileOfItsGeneration(t *testing.T) {
 	// Not parallel: it writes the package variable roleHome (useRoleLayout, through
 	// startPeerGeneration), which parallel tests read (roleCoverFlags); its other writes,
 	// launcherExecutable and ptraceScopeFile, only a start under a writer audience reads.
-	g := startPeerGeneration(t)
+	g := startPeerGeneration(t, false)
 	defer g.release()
 	for _, entry := range strings.Split(g.said(peerAgentEnviron), "\x00") {
 		if strings.Contains(entry, g.tokenPath()) || strings.Contains(entry, testWriterToken) {

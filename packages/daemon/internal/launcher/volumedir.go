@@ -106,10 +106,9 @@ func (d *dirHandle) path() string {
 }
 
 // descriptorPath is one descriptor of this process in its own /proc, which is how a Root is made
-// over a descriptor already open (rootOverDescriptor) and how the sweep's deleter opens the
-// directories the listing passed it (removeOneRequest, volumedelete.go). It is here rather than
-// beside the opens because the deleter is built for every platform this binary is, and refuses
-// off Linux before it reads a request (containDeletions).
+// over a descriptor already open (rootOverDescriptor). The sweep's deleter opens the directories
+// the listing passed it with no /proc at all (openPassedDir, volumedelete.go), since a microVM
+// pod's deleter has none.
 func descriptorPath(fd int) string {
 	return "/proc/self/fd/" + strconv.Itoa(fd)
 }

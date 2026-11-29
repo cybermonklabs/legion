@@ -22,11 +22,12 @@ type replacedBait struct {
 	dir   string
 	files []string
 	// within is the directory under dir that the swap case's link names, where it does not name
-	// dir itself: the deleter's /proc is a procfs of its own, whose links (/proc/1/root,
+	// dir itself: a gVisor pod's deleter's /proc is a procfs of its own, whose links (/proc/1/root,
 	// /proc/1/cwd) name the deleter's own root, and this kernel follows a link the recursion
 	// re-opens (volumedir.go), so a removal let into the procfs would go on through them into all
 	// the deleter sees, /legion with it. A directory only the container's tree holds is reached
-	// through a cover that shows that tree, and is nothing in a procfs.
+	// through a cover that shows that tree, and is nothing in a procfs, nor in the empty
+	// filesystem a microVM pod's deleter is given there.
 	within string
 }
 

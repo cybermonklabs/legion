@@ -23,4 +23,4 @@ func sweepUserNamespace(*os.File) error { return errRoleNamespacesNeedLinux }
 
 // The deletions' own namespace is the same machinery, so it refuses the same way: a sweep that
 // cannot contain its deletions deletes nothing (volumedelete.go).
-func containDeletions(RoleCover) error { return errRoleNamespacesNeedLinux }
+func containDeletions(RoleCover, bool) error { return errRoleNamespacesNeedLinux }
