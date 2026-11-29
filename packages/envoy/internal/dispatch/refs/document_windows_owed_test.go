@@ -130,12 +130,13 @@ func documentWindowStatesTheShapeBeforeAnswers() []documentWindowState {
 	return states
 }
 
-// documentWindowFillers is how many more documents whose windows stand the fixture writes, so
-// the plan test reads a table whose marked rows are the few the arm is for.
+// documentWindowFillers is how many more documents whose windows stand the plan test
+// (TestDocumentsOwedWindowsReadsThePartialIndex) writes beside the states, so it reads a table
+// whose marked rows are the few the arm is for. No other test writes them, since no other test
+// reads a plan: no filler is a cursor, an expected id or listed.
 const documentWindowFillers = 40
 
-// owedDocumentFixture is one database holding one document in each state it was built from and
-// documentWindowFillers more whose windows stand.
+// owedDocumentFixture is one database holding one document in each state it was built from.
 type owedDocumentFixture struct {
 	database  *store.Store
 	documents []owedDocumentFixtureRow
@@ -161,57 +162,98 @@ func newOwedDocumentFixture(t *testing.T, states []documentWindowState) owedDocu
 	fixture := owedDocumentFixture{database: database}
 	for index, state := range states {
 		fixture.documents = append(fixture.documents, owedDocumentFixtureRow{
-			id:    writeWindowDocument(t, tx, fmt.Sprintf("state-%02d", index), state),
+			id:    writeWindowDocuments(t, tx, []string{fmt.Sprintf("state-%02d", index)}, state)[0],
 			state: state,
 		})
-	}
-	for index := range documentWindowFillers {
-		writeWindowDocument(t, tx, fmt.Sprintf("filler-%02d", index), states[0])
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the document window fixture: %v", err)
 	}
-	// The plan this fixture is read for is the one the planner makes over row counts it knows,
-	// and a table just written has none.
-	if _, err := database.Pool.Exec(ctx, `analyze`); err != nil {
-		t.Fatalf("analyze the document window fixture: %v", err)
-	}
 	return fixture
 }
 
-// writeWindowDocument writes one document in state: the artifact, its block row, the
-// document_block_versions row as the version write and 0122's trigger leave it in that state,
-// the stamp of the state its windows were written from, and one window row.
-func writeWindowDocument(t *testing.T, tx pgx.Tx, slug string, state documentWindowState) string {
+// writeFillers writes documentWindowFillers more documents in state, in a transaction of their
+// own, and keeps none of them in f.documents: they are the plan test's population and no state
+// of the fixture's.
+func (f owedDocumentFixture) writeFillers(t *testing.T, state documentWindowState) {
 	t.Helper()
-	// A project's document rather than an issue's: an issue holds one primary document, and
-	// this fixture writes many.
-	id, _ := createReferenceArtifact(t, tx, "", "DOCW", slug)
+	ctx := context.Background()
+	tx, err := f.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the document fillers' transaction: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	slugs := make([]string, documentWindowFillers)
+	for index := range slugs {
+		slugs[index] = fmt.Sprintf("filler-%02d", index)
+	}
+	writeWindowDocuments(t, tx, slugs, state)
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the document fillers: %v", err)
+	}
+}
+
+// writeWindowDocuments writes one document in state for each of slugs and answers their ids in
+// the order of slugs: the artifact, its block row, the document_block_versions row as the
+// version write and 0122's trigger leave it in that state, the stamp of the state its windows
+// were written from, and one window row. Each table is written by one statement however many
+// documents there are: every row trigger fires for each row as it would for a document written
+// alone, and the statement triggers on embeddings, which record search coverage, fire once for
+// the statement, so the coverage delta of the window rows is one row counting them all.
+func writeWindowDocuments(t *testing.T, tx pgx.Tx, slugs []string, state documentWindowState) []string {
+	t.Helper()
+	ctx := context.Background()
+	what := strings.Join(slugs, ", ")
+	// A project's documents rather than an issue's, each written as createReferenceArtifact
+	// writes a project's: an issue holds one primary document, and this fixture writes many.
+	rows, err := tx.Query(ctx, `
+		insert into artifacts (project_key, slug, name, kind, created_by)
+		select 'DOCW', slug, slug, 'doc', '{"kind":"user","id":"alice"}' from unnest($1::text[]) slug
+		returning slug, id::text
+	`, slugs)
+	if err != nil {
+		t.Fatalf("create the artifacts %s: %v", what, err)
+	}
+	idOf := make(map[string]string, len(slugs))
+	var slug, id string
+	if _, err := pgx.ForEachRow(rows, []any{&slug, &id}, func() error {
+		idOf[slug] = id
+		return nil
+	}); err != nil {
+		t.Fatalf("create the artifacts %s: %v", what, err)
+	}
+	ids := make([]string, len(slugs))
+	for index, slug := range slugs {
+		ids[index] = idOf[slug]
+	}
 	if state.block {
-		execFixture(t, tx, "write the block of "+slug, `
+		execFixture(t, tx, "write the block of "+what, `
 			insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
-			values ($1::uuid, 'b1', $2 || '#b1', 'paragraph', 'sum', 'excerpt', 1, now())
-		`, id, slug)
+			select id, 'b1', slug || '#b1', 'paragraph', 'sum', 'excerpt', 1, now() from unnest($1::uuid[], $2::text[]) written (id, slug)
+		`, ids, slugs)
 	}
 	marker := "null"
 	if state.marker {
 		marker = "now()"
 	}
-	execFixture(t, tx, "write the block index row of "+slug,
-		`insert into document_block_versions (artifact_id, version, windows_owed_at) values ($1::uuid, $2, `+marker+`)
+	execFixture(t, tx, "write the block index row of "+what,
+		`insert into document_block_versions (artifact_id, version, windows_owed_at)
+		 select id, $2::integer, `+marker+` from unnest($1::uuid[]) id
 		 on conflict (artifact_id) do update set version = excluded.version, windows_owed_at = excluded.windows_owed_at`,
-		id, state.version)
+		ids, state.version)
 	if state.stamp != nil {
-		execFixture(t, tx, "stamp the windows of "+slug,
-			`insert into embedding_window_states (kind, owner_key, block_state) values ($1, $2, $3)`,
-			DocumentWindowKind, id, *state.stamp)
+		execFixture(t, tx, "stamp the windows of "+what,
+			`insert into embedding_window_states (kind, owner_key, block_state)
+			 select $1::text, id, $3::text from unnest($2::text[]) id`,
+			DocumentWindowKind, ids, *state.stamp)
 	}
 	if state.window {
-		execFixture(t, tx, "write the window of "+slug,
-			`insert into embeddings (kind, id, text_snapshot, content_hash) values ($1, $2 || '#b1', 'window text', 'hash')`,
-			DocumentWindowKind, id)
+		execFixture(t, tx, "write the window of "+what,
+			`insert into embeddings (kind, id, text_snapshot, content_hash)
+			 select $1::text, id || '#b1', 'window text', 'hash' from unnest($2::text[]) id`,
+			DocumentWindowKind, ids)
 	}
-	return id
+	return ids
 }
 
 // owedIDs is every document the fixture wrote whose windows do not stand for its blocks, in the
@@ -424,10 +466,16 @@ func requireDocumentOwedWindows(t *testing.T, tx pgx.Tx, artifactID string, owed
 	}
 }
 
-// The documents owed their windows, held to the partial index on windows_owed_at.
+// The documents owed their windows, held to the partial index on windows_owed_at, over the
+// states and documentWindowFillers more documents whose windows stand.
 func TestDocumentsOwedWindowsReadsThePartialIndex(t *testing.T) {
 	t.Parallel()
 	fixture := newOwedDocumentFixture(t, documentWindowStates)
+	fixture.writeFillers(t, documentWindowStates[0])
+	// The plan this fixture is read for is the one the planner makes over row counts it knows,
+	// and a table just written has none: the relations the listing and its control read are
+	// analyzed, the version rows and the blocks, the stamps and the window rows.
+	analyzeRelations(t, fixture.database, append([]string{"document_block_versions", "document_blocks"}, windowStateRelations...)...)
 	ctx := context.Background()
 	connection, err := fixture.database.Pool.Acquire(ctx)
 	if err != nil {
