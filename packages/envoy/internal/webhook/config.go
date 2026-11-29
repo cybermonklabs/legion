@@ -16,9 +16,8 @@ const BodyBudgetEnvVar = "ENVOY_WEBHOOK_BODY_BUDGET"
 // WebhookConfig holds parsed configuration for enabled webhook providers.
 // Nil pointer = provider not enabled.
 type WebhookConfig struct {
-	GitHub     *GitHubWebhook
-	Slack      *SlackWebhook
-	GhostWispr *GhostWisprWebhook
+	GitHub *GitHubWebhook
+	Slack  *SlackWebhook
 	// BodyBudget is the bytes of webhook body the listener holds at once across every route
 	// (BodyBudget), from BodyBudgetEnvVar: a positive whole number of bytes, DefaultBodyBudget
 	// when unset or blank.
@@ -43,12 +42,6 @@ type GitHubWebhook struct {
 
 // SlackWebhook holds Slack-specific webhook configuration.
 type SlackWebhook struct {
-	Secret string
-}
-
-// GhostWisprWebhook holds Ghost Wispr-specific webhook configuration. Secret is never empty:
-// LoadWebhookConfig refuses the start when ENVOY_GHOSTWISPR_SIGNING_SECRET is empty.
-type GhostWisprWebhook struct {
 	Secret string
 }
 
@@ -107,12 +100,6 @@ func LoadWebhookConfig() (*WebhookConfig, error) {
 				return nil, fmt.Errorf("ENVOY_SLACK_SIGNING_SECRET required when slack enabled")
 			}
 			cfg.Slack = &SlackWebhook{Secret: secret}
-		case "ghostwispr":
-			secret := strings.TrimSpace(os.Getenv("ENVOY_GHOSTWISPR_SIGNING_SECRET"))
-			if secret == "" {
-				return nil, fmt.Errorf("ENVOY_GHOSTWISPR_SIGNING_SECRET required when ghostwispr enabled")
-			}
-			cfg.GhostWispr = &GhostWisprWebhook{Secret: secret}
 		default:
 			return nil, fmt.Errorf("unknown webhook provider %q in ENVOY_WEBHOOKS", p)
 		}

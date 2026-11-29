@@ -515,6 +515,8 @@
   - TestTheListenerBinaryRefusesAnAccountListThatNamesNoAccount  # 0.4 s
   - TestTheListenerDerivesItsInactiveThresholdFromItsOwnWindows  # 0.4 s
   - TestTheListenerOpensV1AndPicksUpTheBucketItMayNotOpenYet  # 4.0 s
+  - TestTheListenerRefusesAGhostWisprWebhookAtItsStart  # 1.8 s
+  - TestTheListenerServesNoGhostWisprWebhookRoute  # 0.0 s
   - TestTheListenerServesWhileItsIssuersCannotBeDiscovered  # 5.2 s
   - TestTheListenerShutdownEndsItsKVWatchersBeforeTheDrain  # 20.7 s
   - TestTheListenerStartConnectsOnceTheServersHaveReloaded  # 5.0 s
@@ -973,6 +975,7 @@
   - TestTheMessageRoutesAnswerExpectsReplyInTheRequestsOwnDialect  # 0.3 s
   - TestTheOutboxHandsACopyOverPastTheCursorTheListenersDrainWrote  # 0.5 s
   - TestTheRecipientCountsShortcutLeavesOutNothingTheFullFilterWould  # 0.3 s
+  - TestTheRecordersGhostWisprPublishIsStoredAndNoGhostWisprWebhookIsServed  # 2.0 s
   - TestTheRelayLoopHoldsAFrameWhoseAdmissionWasForgotten  # 0.4 s
   - TestTheRelaySendsAFollowedTopicTheDurablePathAlsoReads  # 1.5 s
   - TestTheRetryOfAnUnsubscribeThatEmptiedTheRecordAnswers200  # 4.5 s

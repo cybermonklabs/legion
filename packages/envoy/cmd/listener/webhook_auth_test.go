@@ -31,19 +31,18 @@ import (
 // webhookTestSecret signs every delivery these tests send, on every route.
 const webhookTestSecret = "webhook-test-secret"
 
-// serveWebhookRoutes serves the three webhook routes as main does: the configuration read from
-// the environment (webhook.LoadWebhookConfig) with every route enabled and env added, the routes
-// built from it (webhookRoutes) behind an open webhook gate (openWebhooks), on the listener's own
-// HTTP server (newHTTPServer). It returns the server's address and the publisher the routes
-// publish through.
+// serveWebhookRoutes serves every webhook route the listener takes as main does: the
+// configuration read from the environment (webhook.LoadWebhookConfig) with every route enabled
+// and env added, the routes built from it (webhookRoutes) behind an open webhook gate
+// (openWebhooks), on the listener's own HTTP server (newHTTPServer). It returns the server's
+// address and the publisher the routes publish through.
 func serveWebhookRoutes(t *testing.T, env map[string]string) (string, *slowBodyPublisher, *metrics.Registry) {
 	t.Helper()
 	for name, value := range map[string]string{
-		"ENVOY_WEBHOOKS":                  "github,slack,ghostwispr",
+		"ENVOY_WEBHOOKS":                  "github,slack",
 		"ENVOY_GITHUB_WEBHOOK_SECRET":     webhookTestSecret,
 		"ENVOY_REVIEWER_APP_ID":           "1",
 		"ENVOY_SLACK_SIGNING_SECRET":      webhookTestSecret,
-		"ENVOY_GHOSTWISPR_SIGNING_SECRET": webhookTestSecret,
 		"ENVOY_GITHUB_REPOSITORY_RENAMES": "",
 		"ENVOY_WEBHOOK_BODY_BUDGET":       "",
 	} {
@@ -131,8 +130,8 @@ func githubHeaders(secret, delivery string, body []byte) map[string]string {
 	}
 }
 
-// ghostWisprHeaders are the headers Ghost Wispr sends with a summary_ready event whose body secret
-// signed.
+// ghostWisprHeaders are the headers the recorder's webhook sent with a summary_ready event whose
+// body secret signed, which the tests below send to a listener that no longer serves that webhook.
 func ghostWisprHeaders(secret, delivery string, body []byte) map[string]string {
 	return map[string]string{
 		"X-GhostWispr-Delivery":  delivery,
@@ -171,13 +170,8 @@ func TestAnUnsignedWebhookBodyIsRefusedBeforeItIsParsed(t *testing.T) {
 			"X-GitHub-Delivery": "d-unsigned", "X-GitHub-Event": "push", "X-Hub-Signature-256": "sha256=" + zeros}},
 		{name: "github, no signature", path: "/webhook/github", want: http.StatusUnauthorized, headers: map[string]string{
 			"X-GitHub-Delivery": "d-unsigned", "X-GitHub-Event": "push"}},
-		{name: "ghostwispr, a wrong signature", path: "/webhook/ghostwispr", want: http.StatusUnauthorized, headers: map[string]string{
-			"X-GhostWispr-Delivery": "d-unsigned", "X-GhostWispr-Event": "summary_ready", "X-GhostWispr-Signature": "sha256=" + zeros}},
-		{name: "ghostwispr, no signature", path: "/webhook/ghostwispr", want: http.StatusUnauthorized, headers: map[string]string{
-			"X-GhostWispr-Delivery": "d-unsigned", "X-GhostWispr-Event": "summary_ready"}},
 		{name: "control: slack, signed", path: "/webhook/slack", want: http.StatusBadRequest, headers: slackHeaders(webhookTestSecret, now, notJSON)},
 		{name: "control: github, signed", path: "/webhook/github", want: http.StatusBadRequest, headers: githubHeaders(webhookTestSecret, "d-signed", notJSON)},
-		{name: "control: ghostwispr, signed", path: "/webhook/ghostwispr", want: http.StatusBadRequest, headers: ghostWisprHeaders(webhookTestSecret, "d-signed", notJSON)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			answer := postWebhook(t, addr, tc.path, tc.headers, notJSON)
@@ -258,10 +252,10 @@ func holdGitHubBody(t *testing.T, addr string, sent int) net.Conn {
 
 // The listener reads every webhook route's bodies against one budget
 // (ENVOY_WEBHOOK_BODY_BUDGET). Here a GitHub sender has sent four times a 16 KiB budget of a body
-// and stalled, holding the budget past its limit, so a signed Slack event and a signed Ghost Wispr
-// event each wait their route's room wait for room and are answered 503 with Retry-After, and
-// published nothing. Once the GitHub sender goes away its delivery ends and gives its room back,
-// and the same Slack event is published.
+// and stalled, holding the budget past its limit, so a signed Slack event waits its route's room
+// wait for room and is answered 503 with Retry-After, and publishes nothing. Once the GitHub
+// sender goes away its delivery ends and gives its room back, and the same Slack event is
+// published.
 func TestEveryWebhookRouteReadsAgainstTheListenersOneBodyBudget(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv in
 	// serveWebhookRoutes).
@@ -288,21 +282,10 @@ func TestEveryWebhookRouteReadsAgainstTheListenersOneBodyBudget(t *testing.T) {
 		t.Fatalf("slack status = %d, Retry-After %q, want 503 with Retry-After", refused.status, refused.retryAfter)
 	}
 
-	summary := []byte(`{"event_type":"summary_ready","payload":{"session_id":"20261122060000","type":"summary_ready"}}`)
-	ghost := postWebhook(t, addr, "/webhook/ghostwispr", ghostWisprHeaders(webhookTestSecret, "d-behind-a-full-budget", summary), summary)
-	t.Logf("ghostwispr behind the stalled GitHub sender: %d %q, Retry-After %q, after %s", ghost.status, strings.TrimSpace(ghost.body), ghost.retryAfter, ghost.took.Round(time.Millisecond))
-	if ghost.status != http.StatusServiceUnavailable || ghost.retryAfter == "" {
-		t.Fatalf("ghostwispr status = %d, Retry-After %q, want 503 with Retry-After", ghost.status, ghost.retryAfter)
-	}
 	scrape := httptest.NewRecorder()
 	refusals.Handler().ServeHTTP(scrape, httptest.NewRequest(http.MethodGet, "/metrics", nil))
-	for _, want := range []string{
-		webhookBodyRefusedMetric + `{path="/webhook/slack"} 2`,
-		webhookBodyRefusedMetric + `{path="/webhook/ghostwispr"} 1`,
-	} {
-		if !strings.Contains(scrape.Body.String(), want) {
-			t.Fatalf("the listener's metrics read\n%s\nwant a line %s: the probe's and the event's refusals on Slack, the event's on Ghost Wispr", scrape.Body.String(), want)
-		}
+	if want := webhookBodyRefusedMetric + `{path="/webhook/slack"} 2`; !strings.Contains(scrape.Body.String(), want) {
+		t.Fatalf("the listener's metrics read\n%s\nwant a line %s: the probe's and the event's refusals on Slack", scrape.Body.String(), want)
 	}
 	publisher.mu.Lock()
 	refusedPublished := len(publisher.published)
@@ -359,32 +342,30 @@ func TestTheListenerStatesItsWebhookBodyBudgetAtItsStart(t *testing.T) {
 
 // The listener has no Ghost Wispr webhook route: the recorder publishes its events through
 // POST /v1/messages/publish (INFRA-5935). With every webhook route the listener takes enabled, a
-// delivery the recorder's webhook used to send, signed as it signed one, is answered 404 and
-// publishes nothing. The GitHub and Slack routes beside it are the control: they are served and
-// open, and answer an unsigned body 401, so the 404 is the path's own answer.
+// delivery the recorder's webhook used to send to its provider's path, signed as it signed one, is
+// answered 404 and publishes nothing. The GitHub and Slack routes beside it are the control: they
+// are served and open, and answer an unsigned body 401, so the 404 is the path's own answer.
 func TestTheListenerServesNoGhostWisprWebhookRoute(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv in
 	// serveWebhookRoutes).
 	addr, publisher, _ := serveWebhookRoutes(t, nil)
 	summary := []byte(`{"event_type":"summary_ready","payload":{"session_id":"20261128090000","type":"summary_ready"}}`)
 	for _, tc := range []struct {
-		name    string
-		path    string
-		headers map[string]string
-		want    int
+		name     string
+		provider string
+		headers  map[string]string
+		want     int
 	}{
-		{name: "a signed Ghost Wispr summary_ready", path: "/webhook/ghostwispr", want: http.StatusNotFound, headers: map[string]string{
-			"X-GhostWispr-Delivery":  "d-no-route",
-			"X-GhostWispr-Event":     "summary_ready",
-			"X-GhostWispr-Signature": "sha256=" + hmacHex(webhookTestSecret, string(summary)),
-		}},
-		{name: "control: github, unsigned", path: "/webhook/github", want: http.StatusUnauthorized, headers: map[string]string{
+		{name: "a signed Ghost Wispr summary_ready", provider: "ghostwispr", want: http.StatusNotFound,
+			headers: ghostWisprHeaders(webhookTestSecret, "d-no-route", summary)},
+		{name: "control: github, unsigned", provider: "github", want: http.StatusUnauthorized, headers: map[string]string{
 			"X-GitHub-Delivery": "d-unsigned", "X-GitHub-Event": "push"}},
-		{name: "control: slack, unsigned", path: "/webhook/slack", want: http.StatusUnauthorized},
+		{name: "control: slack, unsigned", provider: "slack", want: http.StatusUnauthorized},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			answer := postWebhook(t, addr, tc.path, tc.headers, summary)
-			t.Logf("%s answered %d %q", tc.path, answer.status, strings.TrimSpace(answer.body))
+			path := "/webhook/" + tc.provider
+			answer := postWebhook(t, addr, path, tc.headers, summary)
+			t.Logf("%s answered %d %q", path, answer.status, strings.TrimSpace(answer.body))
 			if answer.status != tc.want {
 				t.Errorf("status = %d %q, want %d", answer.status, strings.TrimSpace(answer.body), tc.want)
 			}
@@ -398,9 +379,9 @@ func TestTheListenerServesNoGhostWisprWebhookRoute(t *testing.T) {
 }
 
 // ENVOY_WEBHOOKS names the webhook routes the listener serves, and ghostwispr is none of them. A
-// listener started with ENVOY_WEBHOOKS=github,slack,ghostwispr, with every secret the GitHub,
-// Slack and old Ghost Wispr routes read set beside it, refuses its start with a line that names
-// ghostwispr, and serves nothing. The control is the same start without ghostwispr, which serves.
+// listener started with ENVOY_WEBHOOKS=github,slack,ghostwispr, with every secret the GitHub and
+// Slack routes read set beside it, refuses its start with a line that names ghostwispr, and serves
+// nothing. The control is the same start without ghostwispr, which serves.
 func TestTheListenerRefusesAGhostWisprWebhookAtItsStart(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "envoy-listener")
@@ -408,7 +389,6 @@ func TestTheListenerRefusesAGhostWisprWebhookAtItsStart(t *testing.T) {
 		"ENVOY_GITHUB_WEBHOOK_SECRET=" + webhookTestSecret,
 		"ENVOY_REVIEWER_APP_ID=1",
 		"ENVOY_SLACK_SIGNING_SECRET=" + webhookTestSecret,
-		"ENVOY_GHOSTWISPR_SIGNING_SECRET=" + webhookTestSecret,
 	}
 	t.Run("refused", func(t *testing.T) {
 		cmd := exec.Command(binary)
@@ -434,12 +414,14 @@ func TestTheListenerRefusesAGhostWisprWebhookAtItsStart(t *testing.T) {
 // The recorder publishes each event through the listener's publish route, as source ghostwispr on
 // notifications.ghostwispr.<session>.<kind>, under an idempotency key named by the event, and that
 // is the one way a Ghost Wispr event reaches the stream. The built listener, with every webhook
-// route it takes enabled, answers 404 at /webhook/ghostwispr, answers the recorder's publish 200
-// and stores it on the event's own subject as source ghostwispr, under the dedupe key it mints
-// from the idempotency key, and stores the recorder's resend of the event once. The Slack route,
-// which answers an unsigned body 401, is the control that the webhook routes are served and open.
+// route it takes enabled, answers 404 at the path of the webhook the recorder used to send to,
+// answers the recorder's publish 200 and stores it on the event's own subject as source
+// ghostwispr, under the dedupe key it mints from the idempotency key, and stores the recorder's
+// resend of the event once. The Slack route, which answers an unsigned body 401, is the control
+// that the webhook routes are served and open.
 func TestTheRecordersGhostWisprPublishIsStoredAndNoGhostWisprWebhookIsServed(t *testing.T) {
 	t.Parallel()
+	const source = "ghostwispr"
 	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), testnats.URL(t), "ghostwispr-publish",
 		"ENVOY_WEBHOOKS=github,slack",
 		"ENVOY_GITHUB_WEBHOOK_SECRET="+webhookTestSecret,
@@ -454,14 +436,11 @@ func TestTheRecordersGhostWisprPublishIsStoredAndNoGhostWisprWebhookIsServed(t *
 	addr := "127.0.0.1:" + strconv.Itoa(listener.port)
 
 	summary := []byte(`{"event_type":"summary_ready","payload":{"session_id":"20261128090000","type":"summary_ready"}}`)
-	webhookAnswer := postWebhook(t, addr, "/webhook/ghostwispr", map[string]string{
-		"X-GhostWispr-Delivery":  "d-no-route",
-		"X-GhostWispr-Event":     "summary_ready",
-		"X-GhostWispr-Signature": "sha256=" + hmacHex(webhookTestSecret, string(summary)),
-	}, summary)
-	t.Logf("/webhook/ghostwispr answered %d %q", webhookAnswer.status, strings.TrimSpace(webhookAnswer.body))
+	webhookPath := "/webhook/" + source
+	webhookAnswer := postWebhook(t, addr, webhookPath, ghostWisprHeaders(webhookTestSecret, "d-no-route", summary), summary)
+	t.Logf("%s answered %d %q", webhookPath, webhookAnswer.status, strings.TrimSpace(webhookAnswer.body))
 	if webhookAnswer.status != http.StatusNotFound {
-		t.Fatalf("/webhook/ghostwispr answered %d %q, want 404", webhookAnswer.status, strings.TrimSpace(webhookAnswer.body))
+		t.Fatalf("%s answered %d %q, want 404", webhookPath, webhookAnswer.status, strings.TrimSpace(webhookAnswer.body))
 	}
 	if control := postWebhook(t, addr, "/webhook/slack", nil, summary); control.status != http.StatusUnauthorized {
 		t.Fatalf("control: /webhook/slack answered an unsigned body %d %q, want 401", control.status, strings.TrimSpace(control.body))
@@ -471,7 +450,7 @@ func TestTheRecordersGhostWisprPublishIsStoredAndNoGhostWisprWebhookIsServed(t *
 		topic          = "notifications.ghostwispr.20261128090000.summary.ready"
 		idempotencyKey = "3f2a9c1e-5b7d-4e8f-9a0b-1c2d3e4f5a6b"
 	)
-	publish := `{"source":"ghostwispr","topic":"` + topic + `",` +
+	publish := `{"source":"` + source + `","topic":"` + topic + `",` +
 		`"message":"ghostwispr summary_ready for session 20261128090000",` +
 		`"payload":"{\"event_type\":\"summary_ready\",\"session_id\":\"20261128090000\",\"version\":\"1\"}",` +
 		`"idempotency_key":"` + idempotencyKey + `"}`
@@ -499,7 +478,7 @@ func TestTheRecordersGhostWisprPublishIsStoredAndNoGhostWisprWebhookIsServed(t *
 	if err := json.Unmarshal(last.Data, &stored); err != nil {
 		t.Fatalf("decode the stored envelope %s: %v", last.Data, err)
 	}
-	if stored.Source != "ghostwispr" || stored.Topic != topic || stored.DedupeKey != "publish."+idempotencyKey {
-		t.Fatalf("stored source %q topic %q dedupe key %q, want ghostwispr, %s and publish.%s", stored.Source, stored.Topic, stored.DedupeKey, topic, idempotencyKey)
+	if stored.Source != source || stored.Topic != topic || stored.DedupeKey != "publish."+idempotencyKey {
+		t.Fatalf("stored source %q topic %q dedupe key %q, want %s, %s and publish.%s", stored.Source, stored.Topic, stored.DedupeKey, source, topic, idempotencyKey)
 	}
 }

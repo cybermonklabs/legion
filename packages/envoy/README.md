@@ -95,9 +95,9 @@ The broker reads each typed secret’s value once for each new version or type, 
 
 - `internal/config` — env parsing
 
-- `internal/webhook` — the GitHub, Slack and Ghost Wispr webhook handlers, and the `ENVOY_WEBHOOKS` read at start-up
+- `internal/webhook` — the GitHub and Slack webhook handlers, and the `ENVOY_WEBHOOKS` read at start-up
 
-- `internal/verify` — GitHub, Slack and Ghost Wispr signature verification
+- `internal/verify` — GitHub and Slack signature verification
 
 - `cmd/listener` — per-machine listener service, which serves the webhook routes
 
