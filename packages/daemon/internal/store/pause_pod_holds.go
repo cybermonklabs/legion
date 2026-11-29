@@ -54,7 +54,8 @@ func LockIssueForPause(ctx context.Context, tx pgx.Tx, issue string) error {
 type PausePodHoldEnd string
 
 const (
-	// PausePodHoldResumed: the resume found a live role in the pod (decision 13).
+	// PausePodHoldResumed: the resume found a live role in the pod (decision 13), or every role
+	// its pause owes a launch in the pod is one the pod was built without (EndLivePausePodHold).
 	PausePodHoldResumed PausePodHoldEnd = "resumed"
 	// PausePodHoldReady: a role of the pod became ready.
 	PausePodHoldReady PausePodHoldEnd = "ready"
@@ -85,16 +86,18 @@ type PausePodHold struct {
 	// (internal/daemon's heldUntil). Whether the pause still keeps the pod for one role is never
 	// read from it.
 	LetOut time.Time
-	// Owed is, as PausePodHoldsSince reads it, each role of the pod that the hold's pause still
-	// owes a launch: the role has a resume of that pause for the issue that no first turn stamped,
-	// nothing closed, and whose pod no ready stamped (pod_resumes.first_turn_at, closed_at and
-	// pod_ready_at). A role that became ready has run in the pod again since the pause stopped it,
+	// Owed is, as PausePodHoldsSince and OpenPausePodHolds read it, each role of the pod that the
+	// hold's pause still owes a launch: the role has a resume of that pause for the issue that no
+	// first turn stamped, nothing closed, and whose pod no ready stamped (pod_resumes.first_turn_at,
+	// closed_at and pod_ready_at). A role that became ready has run in the pod again since the
+	// pause stopped it,
 	// so the pause owes it nothing more, even where its resume stays open because the daemon
 	// suspended it, or it failed or retired, before its first turn. A role whose held launch failed
 	// before it became ready has not run since the pause stopped it, so it stays owed. A role has
 	// one open resume at most (pod_resumes_one_open_per_role), so it is named once, and the roles
 	// are in order. Every other read of a hold leaves Owed nil. The daemon reads it for the one
-	// exception of an update round (internal/daemon's podHolds.owes).
+	// exception of an update round (internal/daemon's podHolds.owes), and the resume reads it for
+	// the roles the pod was built without (internal/daemon's endLiveHolds, EndLivePausePodHold).
 	Owed []claim.Role
 }
 
@@ -186,25 +189,48 @@ func (s *Store) PausePodHoldOf(ctx context.Context, project, issue string) (Paus
 	return h, true, nil
 }
 
-// OpenPausePodHolds is every hold standing on a pod of project, by issue: the pods the resume
-// ends the holds of where a role is live (decision 22), and the pods a project release names when
-// it refuses (departure 1). project is the Dispatch key.
+// OpenPausePodHolds is every hold standing on a pod of project, by issue, each with each role its
+// pause still owes a launch (PausePodHold.Owed): the pods the resume ends the holds of where a
+// role is live or where the pod was built without every role owed (decision 22,
+// EndLivePausePodHold), and the pods a project release names when it refuses (departure 1).
+// project is the Dispatch key.
 func (s *Store) OpenPausePodHolds(ctx context.Context, project string) ([]PausePodHold, error) {
 	var holds []PausePodHold
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `select `+pausePodHoldColumns+` from project_pause_pod_holds
+		rows, err := tx.Query(ctx, `select `+pausePodHoldColumns+`, `+owedRolesOfHold+` from project_pause_pod_holds h
 			where project = $1 and ended_at is null order by issue`, project)
 		if err != nil {
 			return err
 		}
-		holds, err = scanPausePodHolds(rows)
-		return err
+		defer rows.Close()
+		for rows.Next() {
+			var h PausePodHold
+			var end string
+			var ended *time.Time
+			var owed []string
+			if err := rows.Scan(&h.ID, &h.Pause, &h.Project, &h.Issue, &h.HeldAt, &ended, &end, &owed); err != nil {
+				return err
+			}
+			h.End, h.EndedAt = PausePodHoldEnd(end), orZero(ended)
+			for _, role := range owed {
+				h.Owed = append(h.Owed, claim.Role(role))
+			}
+			holds = append(holds, h)
+		}
+		return rows.Err()
 	})
 	if err != nil {
 		return nil, fmt.Errorf("read the pod holds of %s: %w", project, err)
 	}
 	return holds, nil
 }
+
+// owedRolesOfHold is the roles the pause of the hold h still owes a launch in its pod, as a text
+// array in role order, '{}' for none (PausePodHold.Owed): each role with a resume of that pause for
+// the hold's issue that no first turn stamped, nothing closed, and whose pod no ready stamped.
+const owedRolesOfHold = `coalesce((select array_agg(r.role order by r.role) from pod_resumes r
+		where r.project = lower(h.project) and r.issue = h.issue and r.pause_id = h.pause_id
+		and r.first_turn_at is null and r.closed_at is null and r.pod_ready_at is null), '{}')`
 
 // PausePodHoldsSince is every hold of project's pods that stands, that ended after since, whose
 // pause let out a launch of the pod after since, or whose pause still owes a role of the pod a
@@ -269,37 +295,39 @@ func (s *Store) PausePodHoldsSince(ctx context.Context, project string, since, n
 	return holds, nil
 }
 
-func scanPausePodHolds(rows pgx.Rows) ([]PausePodHold, error) {
-	defer rows.Close()
-	var holds []PausePodHold
-	for rows.Next() {
-		h, err := scanPausePodHold(rows)
-		if err != nil {
-			return nil, err
-		}
-		holds = append(holds, h)
-	}
-	return holds, rows.Err()
-}
-
 // EndLivePausePodHold ends, at at for the reason end, the hold that stands on issue's pod where a
-// role of the pod is live, in a transaction of its own, and answers whether it ended one: the
-// resume's end of the holds of pods with a live role (PausePodHoldResumed) and the end at a role's
-// ready (PausePodHoldReady, decision 13 of dispatch://INFRA-3759). A live role is a claim that is
-// not suspended, failed or retired (supervise.GoneStates) and is not queued or launching with no
+// role of the pod is live, or where the hold's pause still owes a launch in the pod and owes it
+// only to roles of lacked, in a transaction of its own, and answers whether it ended one: the
+// resume's end of the holds (PausePodHoldResumed) and the end at a role's ready
+// (PausePodHoldReady, decision 13 of dispatch://INFRA-3759). A live role is a claim that is not
+// suspended, failed or retired (supervise.GoneStates) and is not queued or launching with no
 // process recorded (no locator): a claim nothing has launched yet, or a launch that waits its turn
 // in the wake pacing or that the gate holds, runs nothing. The resume ends the holds after its
 // commit has made the held rows claimable and after it has posted the resume by rule of each
 // operator's spawn owed a launch (internal/daemon's projectPause.Resumed), so a held start the
 // outbox runs in between, or such a spawn's machine, can park a launch so while no role of the
 // pod runs. It takes the issue's lock (LockIssueForPause) and then ends the hold in one statement
-// that reads the live role itself, so a stop transaction of a role of the same pod commits first
-// and the statement sees it: a hold that stop opened stays, since no role of the pod runs then.
+// that reads the live role and the owed roles (owedRolesOfHold) itself, so a stop transaction of
+// a role of the same pod commits first and the statement sees it: a hold that stop opened stays,
+// since no role of the pod runs then, unless every role the pause owes a launch in it is lacked.
+//
+// lacked is each role the resume read the issue's live pod as built without
+// (runtime.IssuePodRoles, internal/daemon's endLiveHolds): no launch of such a role can run in the
+// pod, so a pause that owes no launch but theirs would keep the pod for ever, and their starts
+// would wait for a round or a release the hold holds back. The hold ends there at the resume, and
+// what reads the pod next — the update round or the idle release — reads its workspace before it
+// replaces it. A role the stop owes a launch after this read is read here too: one lacked roles
+// does not name keeps the hold. The end at a role's ready passes none.
+//
 // project is the project token, as the claims table holds it; the hold's own Dispatch key is read
 // as the key it lowercases.
-func (s *Store) EndLivePausePodHold(ctx context.Context, project, issue string, end PausePodHoldEnd, at time.Time) (bool, error) {
+func (s *Store) EndLivePausePodHold(ctx context.Context, project, issue string, end PausePodHoldEnd, at time.Time, lacked []claim.Role) (bool, error) {
 	if err := validPausePodHoldEnd(issue, end); err != nil {
 		return false, err
+	}
+	lackedRoles := make([]string, 0, len(lacked))
+	for _, role := range lacked {
+		lackedRoles = append(lackedRoles, string(role))
 	}
 	var ended bool
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -308,9 +336,10 @@ func (s *Store) EndLivePausePodHold(ctx context.Context, project, issue string, 
 		}
 		tag, err := tx.Exec(ctx, `update project_pause_pod_holds h set ended_at = $3, ended_why = $4
 			where lower(h.project) = $1 and h.issue = $2 and h.ended_at is null
-			and exists (select 1 from claims c where c.project = $1 and c.issue = h.issue and c.state <> all($5)
-				and not (c.state = any($6) and c.locator is null))`,
-			project, issue, at, string(end), goneStates(), notStartedStates())
+			and (exists (select 1 from claims c where c.project = $1 and c.issue = h.issue and c.state <> all($5)
+					and not (c.state = any($6) and c.locator is null))
+				or (cardinality(`+owedRolesOfHold+`) > 0 and `+owedRolesOfHold+` <@ $7::text[]))`,
+			project, issue, at, string(end), goneStates(), notStartedStates(), lackedRoles)
 		if err != nil {
 			return fmt.Errorf("end the pod hold of %s: %w", issue, err)
 		}

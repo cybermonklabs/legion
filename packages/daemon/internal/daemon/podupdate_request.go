@@ -172,7 +172,7 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) 
 	if err != nil {
 		return api.PodUpdateResponse{}, nil, fmt.Errorf("read the claims of %s: %w", issue, err)
 	}
-	_, byIssue := s.podUpdateGroups(claims)
+	_, byIssue := s.supervisor.podUpdateGroups(claims)
 	group := byIssue[issue]
 	if len(group) == 0 {
 		return refusePodUpdate(api.PodUpdateNoClaim,

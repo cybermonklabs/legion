@@ -1486,7 +1486,7 @@ func TestTheServedIssueNamesTheRoleWhoseStartWaitsForItsPod(t *testing.T) {
 			{Key: "LEGION-208", Project: "LEGION", Tree: "LEGION-208", Status: "in_progress", Phase: phase.Implementing},
 			{Key: "LEGION-209", Project: "LEGION", Tree: "LEGION-209", Status: "in_progress", Phase: phase.Implementing},
 		},
-		waitingForPod: map[string][]record.WaitingStart{"LEGION-208": {{Role: "checker", QueuedAt: projectedAt}}},
+		waitingForPod: map[string][]record.WaitingStart{"LEGION-208": {{Role: "checker"}}},
 	}
 	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Now: projectedAt})
 	if err != nil {

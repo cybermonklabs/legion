@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/pods"
@@ -34,14 +35,15 @@ func podBuiltBeforeChecker(t *testing.T, roles ...podUpdateRole) *podUpdateRig {
 }
 
 // startWaits queues a start of role on the rig's issue whose last try left lastError, as the
-// outbox leaves a start on its backoff, due a day from now so no lane runs it meanwhile. It is
-// queued at the rig's clock, as production's store and daemon read one clock: the walk reads when
-// the row was queued against the moment of a decline of the pod (waitBegan, podKeepStands).
+// outbox leaves a start on its backoff, due a day from now so no lane runs it meanwhile. Its
+// created_at is the store's now(), Postgres's clock, which is not the rig's: the walk dates the
+// wait by its own clock at the first sweep that reads the start waiting (dateStartWaits), and reads
+// that date against the moment of a decline of the pod (waitBegan, podKeepStands).
 func (r *podUpdateRig) startWaits(role claim.Role, lastError string) {
 	r.t.Helper()
-	if _, err := r.pool.Exec(r.ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at)
+	if _, err := r.pool.Exec(r.ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 		values ('supervise', $1, jsonb_build_object('op', 'start', 'tree', $1::text, 'role', $2::text, 'generation', 1), 1,
-		now() + interval '1 day', $3, $4)`, podUpdateIssue, string(role), lastError, r.clock.Now()); err != nil {
+		now() + interval '1 day', $3)`, podUpdateIssue, string(role), lastError); err != nil {
 		r.t.Fatalf("queue the start of %s that waits: %v", role, err)
 	}
 }
@@ -218,4 +220,35 @@ func TestARoundOpenAtBootThatAStartWaitsOnGoesOnByIssueAndAtALaunch(t *testing.T
 			}
 		})
 	}
+}
+
+// A start's wait is dated by the walk at the first sweep that reads it waiting, by the walk's own
+// clock, and not by its row: a start of the checker whose row was queued before a decline of the
+// pod was read, but which began to wait only after that read — its row took the place of another
+// role's, which keeps that row's created_at (record's EnqueueStart), or its last try failed for
+// another cause — opens the round over that decline, since no wait on the pod came before the
+// read. The control is the walk as it stood, which dated the wait by the row's created_at, before
+// the decline's read, and held the round back.
+func TestAStartThatBeganToWaitAfterADeclineOpensTheRoundWhateverItsRowsAge(t *testing.T) {
+	t.Parallel()
+	rig := podBuiltBeforeChecker(t, readyWorker(claim.RoleImplementer))
+	var row int64
+	if err := rig.pool.QueryRow(rig.ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at)
+		values ('supervise', $1, jsonb_build_object('op', 'start', 'tree', $1::text, 'role', $2::text, 'generation', 1), 1,
+		now() + interval '1 day', 'the lane could not read the issue', $3) returning id`,
+		podUpdateIssue, string(checkerRole), rig.clock.Now()).Scan(&row); err != nil {
+		t.Fatalf("queue the start of the checker: %v", err)
+	}
+	rig.clock.advance(time.Minute)
+	declineWriters[0].write(rig, rig.clock.Now())
+	rig.tick()
+	rig.noRoundOver("while no start waits on the pod", claim.RoleImplementer)
+
+	rig.clock.advance(time.Minute)
+	if _, err := rig.pool.Exec(rig.ctx, `update outbox set last_error = $2 where id = $1`, row, checkerWaits); err != nil {
+		t.Fatalf("record the start's wait for the pod: %v", err)
+	}
+	rig.tick()
+	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
+	rig.wantPodWaitToldNothing("the round opened")
 }

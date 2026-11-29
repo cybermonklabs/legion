@@ -225,12 +225,10 @@ type HeldRow struct {
 }
 
 // WaitingStart is a role whose start row waits because its issue's pod was built before the
-// deployment defined it (Store.StartsWaitingForPod), and QueuedAt the moment the oldest such row of
-// that role was queued: the wait began no earlier, so the daemon's update round reads it against
-// an earlier keep of the pod (internal/daemon's podKeepStands).
+// deployment defined it (Store.StartsWaitingForPod). When the wait began is the daemon's to date,
+// by its own clock (internal/daemon's dateStartWaits), not the row's.
 type WaitingStart struct {
-	Role     claim.Role
-	QueuedAt time.Time
+	Role claim.Role
 }
 
 // pauseHold is one shape of outbox row a project's pause holds: every row of kind, or, where op
@@ -1179,13 +1177,17 @@ func (ControllerNotice) OutboxKind() OutboxKind { return OutboxKindControllerNot
 // reached, or has not moved (dispatch://INFRA-2614).
 //
 // A pod-wait-held notice names an issue whose pod was built before the deployment defined a role
-// whose start waits for it (the outbox's roleWaitsForItsPod), where nothing ends that wait until
-// an operator acts: the idle rule keeps the pod because an operator's suspension holds a claim of
-// it (the daemon's releaseUnownedPod, told once per streak of that hold), or the deployment's idle
-// release is off and no claim records a process in the pod, so no update round opens over it
-// (told once per wait that finds no process there). Its Role is the waiting role, and its Reason
-// what the controller is told, in words built from structured fields alone. It tells nobody to
-// delete the pod: the pod's disk can hold work a role did not push.
+// that waits for it — a start (the outbox's roleWaitsForItsPod) or a claim whose launch the runtime
+// refused for the pod's update round — where something holds back what would end that wait: the
+// idle rule keeps the pod because an operator's suspension holds a claim of it (the daemon's
+// releaseUnownedPod, told once per streak of that hold); no claim records the pod, so no update
+// round opens over it, and the deployment's idle release is off or a decline of the pod stands
+// (told once per wait by the start's fence); the hold of a pause that has ended keeps the pod; or
+// a claim records the pod and a decline of it or a limit of the project on its update rounds holds
+// that round back (the last two told by the daemon's walk, once per holder). Its Role is the first
+// waiting role, and its
+// Reason what the controller is told, in words built from structured fields alone. It tells nobody
+// to delete the pod: the pod's disk can hold work a role did not push.
 //
 // A memory-guard-kill notice names one of the controller's own programs that the memory guard of
 // the controller's pod ended with SIGKILL because the pod was near its memory limit. Its issue is
