@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // agentsOfTask is the name of the agent of each stored step of task, in place order.
@@ -1033,5 +1034,75 @@ func TestTheDefaultStepsAfterAChangeOfOwnerLeaveTheSessionOfAKeysName(t *testing
 	steps = planStandingOf(t, pool, engine, key, 2).plan.Steps[defaultTask]
 	if len(steps) != 2 || steps[0].Agent != "tester-2" || steps[1].Agent != "reviewer" {
 		t.Fatalf("the next run's default steps are %+v, want tester named tester-2 and reviewer named reviewer", steps)
+	}
+}
+
+// The start of the retro after a close names the agent of the retro's step
+// (record.SuperviseRequest.Agent), as every start of a step's agent names it, so a claim whose
+// session is another agent's begins a session of its own for the retro
+// (supervise.Claim.SessionOfAnotherAgent). LEGION-209's first owner, the architect of LEGION-208,
+// gave `implementer:k reviewer:k`, key k named implementer, whose claim holds key k's session.
+// LEGION-209 is then admitted as a root of its own, its first step passes over the earlier owner's
+// plan, and it runs the default steps. The store is then put where a release before this one leaves
+// it after the upgrade: that release named the default implementer step `implementer`, key k's name
+// (workflow's leaveKeySessions at 3d609a87d27f), and wrote it to leave key k's session, which
+// 20261129060709_plan_step_leave_session_dropped carries into the claim as key k's session
+// (claims.session_agent `key:k`). A person sets the issue done while the planner's step runs,
+// before the implementer's step starts: the close owes the run's retro, whose agent is the agent of
+// that implementer step (retroAgent), so the retro's start is that agent's first start in the run.
+// It names the claim and the step's agent, `step:<place>:default`, which the claim finds is not the
+// agent of its session, so the claim starts in a session of its own rather than resume key k's.
+// The fault: the start names no agent, and the claim resumes key k's session.
+func TestTheRetroAfterACloseLeavesTheSessionOfAKeysNameItsAgentTook(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	apply := applyFacts(t, pool, engine)
+	const key = "LEGION-209"
+	recordedAt(t, pool, key, "LEGION-208")
+	mustTake(t, "the first owner's version 1", apply(planID(key, 1, 1), ownersPlan(t, key, 1, 1, givenTask(t, "Build the widget.", "implementer:k", "reviewer:k"))))
+	named := claim.Token(token(t, key, claim.RoleImplementer))
+	if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
+		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, suspended_by, session_agent)
+		values ($1, 'legion', $2, $2, 'reviewer', 1, 'ses-key-k', '/sessions/ses-key-k.jsonl', 'suspended', 0, 0, 0, 0, 'daemon', 'key:k')`,
+		string(named), key); err != nil {
+		t.Fatalf("seed key k's claim: %v", err)
+	}
+	recordedAt(t, pool, key, key)
+	seedTreeLifecycle(t, pool, key)
+
+	firstStep(t, pool, engine, key)
+
+	if _, err := pool.Exec(t.Context(), `update plan_steps set agent = 'implementer' where issue = $1 and task = $2 and role = 'implementer'`,
+		key, defaultTask); err != nil {
+		t.Fatalf("name the default implementer step implementer, as the release before named it: %v", err)
+	}
+	var implementer record.PlanStep
+	for _, step := range planStandingOf(t, pool, engine, key, 1).plan.Steps[defaultTask] {
+		if step.Role == string(claim.RoleImplementer) {
+			implementer = step
+		}
+	}
+	if implementer.Agent != "implementer" || implementer.AgentKey != "" {
+		t.Fatalf("the default implementer step after the change of owner is %+v, want it of no key, named implementer", implementer)
+	}
+	issueStandsIn(t, pool, key, phase.Planning)
+
+	if result := apply(key+"-done", intake.DispatchIssue{Key: key, ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated", Status: "done",
+		Title: key, Rank: "U"}); result.Refusal != nil {
+		t.Fatalf("a person's done on %s was refused: %+v", key, result.Refusal)
+	}
+
+	agent := implementer.PlanAgent().ID()
+	starts := retroStartsOf(superviseRowsOf(t, pool, key, "start"))
+	if len(starts) != 1 || starts[0].RetroRun != 1 || starts[0].Claim != named || starts[0].Agent != agent {
+		t.Fatalf("the starts of %s's retro after its close are %+v, want one, of run 1, naming %s and the default implementer step's agent %s", key, starts, named, agent)
+	}
+	var sessionAgent string
+	if err := pool.QueryRow(t.Context(), `select session_agent from claims where token = $1`, string(named)).Scan(&sessionAgent); err != nil {
+		t.Fatalf("read the agent of the session of %s: %v", named, err)
+	}
+	if held := (supervise.Claim{Token: named, SessionAgent: plan.AgentID(sessionAgent)}); !held.SessionOfAnotherAgent(starts[0].Agent) {
+		t.Fatalf("%s, whose session is %s's, takes the retro's start for the agent %q as its session's own agent; want a session of its own", named, sessionAgent, starts[0].Agent)
 	}
 }

@@ -91,15 +91,19 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 // container on another image, the kind's reservation, an operator volume or mount, the disk size,
 // the ServiceAccount it runs as, the role's overlays, the secrets broker's enrollment, the session
 // store, its leak check digest or the GitHub owners its gh volume projects a directory for
-// (PodDrift) — is kept, whatever its age, and this role is started in it. A live pod built before
-// this role, a role the deployment defined since, is kept too, and this role is not started in it:
-// the launch writes nothing and waits for that pod's update round or its release
-// (runtime.ErrAwaitsPodUpdate); such drift breaks (runtime.DriftRoles), so the round opens at once.
-// Such a pod keeps working until a release of it where its drift only drains, and is replaced by an
-// update round where the drift is of a kind that breaks it; the round first asks every role in it
-// to do the steps of its update message (supervise.UpdateTask) and answer, and then ends the pod
-// (ReplacePod): replacing it at a launch would end every role's turn in it and delete the issue's
-// disk with everything unpushed on it (INFRA-484). A launch into a drifted pod is therefore an
+// (PodDrift) — is kept, whatever its age, and this role is started in it. Such a pod keeps working
+// until a release of it where its drift only drains, and is replaced by an update round where the
+// drift is of a kind that breaks it; the round first asks every role in it to do the steps of its
+// update message (supervise.UpdateTask) and answer, and then ends the pod (ReplacePod): replacing
+// it at a launch would end every role's turn in it and delete the issue's disk with everything
+// unpushed on it (INFRA-484). A live pod built before the slot of this launch's claim or the role
+// of its step, a name the deployment defined since, is kept too, and this launch is not started in
+// it: the launch writes nothing and waits for that pod's update round or its release
+// (runtime.ErrAwaitsPodUpdate). Such drift drains (runtime.DriftRoles): every role the pod was
+// built with keeps working in it. A start waits on it all the same, so where a start or a claim
+// that needs that name waits, the round opens at once; it asks each role to push first, and its
+// read of the workspace keeps a pod that holds work that origin lacks until that work is pushed.
+// A launch into a drifted pod is therefore an
 // ordinary launch, the install of a stale-plugin pair (spec.Plugins, LEGION-164) included, which
 // brings this launch's agent onto the current plugin without a fresh pod. Its role is started as
 // the kept pod was built, from the volumes and mounts of that pod's own stored template (keptBy,

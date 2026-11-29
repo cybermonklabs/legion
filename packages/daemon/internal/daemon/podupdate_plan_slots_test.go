@@ -66,7 +66,7 @@ func TestTheSweepReadsAnIssuesPlanSlotsOnceForItsPod(t *testing.T) {
 			var logs strings.Builder
 			s := &supervision{runtime: rt, log: slog.New(slog.NewTextHandler(&logs, nil))}
 
-			drift := s.groupDrift(context.Background(), issue, group)
+			drift := s.groupDrift(context.Background(), issue, group, nil)
 			if drift.reading != podRead {
 				t.Fatalf("the reading = %d, want podRead (%d): the pod was read", drift.reading, podRead)
 			}

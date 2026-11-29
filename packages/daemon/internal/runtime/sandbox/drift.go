@@ -112,7 +112,8 @@ type podShapeRecord struct {
 	// for an issue pod (podKind.roles), and none for the controller's pod or for a deployment
 	// that defines none, whose annotation is then the one a release before the roles of a
 	// deployment wrote, so no pod drifts for the field itself. A role added makes every issue
-	// pod's annotation differ, so PodDrift reads its Sandbox (rolesDrift).
+	// pod's annotation differ, so PodDrift decodes its Sandbox, and the pod drifts on its roles
+	// only where a role it is read for is one it was built without (rolesDrift).
 	Roles []string `json:"roles,omitempty"`
 }
 
@@ -414,10 +415,11 @@ func podImageDrift(s *sandbox, want string) bool {
 // the operator's volume and mount holding its role's overlays, the secrets broker's enrollment,
 // the exchange identity, the session store, and the GitHub owners its gh volume projects a
 // directory for. Beside them is the contract of the daemon that made the pod, read against the
-// floor (floorDrift). The daemon opens an update round over the pod only for a kind that breaks
-// (runtime.DriftReasons.Breaks); a pod whose drift only drains keeps working until a release of
-// it. The two facets whose worker cannot be reached at all stay a launch's business and are never
-// a round's (movedInPod).
+// floor (floorDrift). The daemon opens an update round over the pod for a kind that breaks
+// (runtime.DriftReasons.Breaks), and for the slot of a claim the pod was built without, which a
+// start waits on (runtime.DriftKind.StartWaits, runtime.DriftReasons.OpensRound); a pod whose drift
+// only drains otherwise keeps working until a release of it. The two facets whose worker cannot be
+// reached at all stay a launch's business and are never a round's (movedInPod).
 //
 // It answers nothing for a claim with no process — such a claim records no pod, so no pod of it
 // is gone — and nothing for a pod no round covers (roundCovers), today the project controller's:
@@ -518,9 +520,12 @@ func (r *Runtime) drift(name, podUID string, roles []claim.Role, of string) (run
 		if err != nil {
 			return nil, fmt.Errorf("sandbox runtime: pod drift %s: %w", of, err)
 		}
-		// drift reads an issue pod alone (roundCovers), so a role of the deployment defined since
-		// the pod was built is read against the issue pod's roles now (rolesDrift).
-		drifted = append(r.shapeDrift(s, shape), rolesDrift(s, issuePod{}.roles(r))...)
+		// drift reads an issue pod alone (roundCovers), and a pod built before a role of the
+		// deployment lacks only that role's launcher: the pod is read against the launchers it is
+		// read for, a claim's slot's or each of the group's (launcherOf), and drifts on its roles
+		// only where one of them is a launcher it was built without (rolesDrift). Every other role
+		// keeps working in it.
+		drifted = append(r.shapeDrift(s, shape), rolesDrift(s, roles)...)
 	}
 	// The leak check digest the pod records, read from the same stored template's annotations and,
 	// where the template records none, from the Sandbox's record of the check this daemon pushed
@@ -873,16 +878,25 @@ func builtRoles(spec corev1.PodSpec) []claim.Role {
 }
 
 // rolesDrift is the one reason a pod built before a role of the deployment drifts by: where
-// roles (the kind's roles now, podKind.roles) hold one that the Sandbox s's template was built
-// without, `roles <the template's>, now <the runtime's>`, of a kind that breaks
-// (runtime.DriftRoles). A pod built with a role the deployment no longer defines gets no reason:
-// it runs every role there is.
+// roles (the launchers the pod is read for, drift's: the slot of a claim, or of each claim of the
+// group, launcherOf) hold one that the Sandbox s's template was built without, `roles <the
+// template's>, without <each such role>`, of the kind a start waits on (runtime.DriftRoles, which
+// drains and opens a round at once). A pod read for launchers it was built with gets no reason,
+// whatever roles the deployment defined since: those roles keep working in it, and a slot or role
+// it lacks waits for it only once a start or a claim that needs it does (the outbox's
+// roleWaitsForItsPod; internal/daemon's groupDrift adds that start's reason).
 func rolesDrift(s *sandbox, roles []claim.Role) runtime.DriftReasons {
 	held := templateRoles(s)
-	if !slices.ContainsFunc(roles, func(role claim.Role) bool { return !slices.Contains(held, role) }) {
+	var lacking []claim.Role
+	for _, role := range roles {
+		if !slices.Contains(held, role) && !slices.Contains(lacking, role) {
+			lacking = append(lacking, role)
+		}
+	}
+	if len(lacking) == 0 {
 		return nil
 	}
-	return runtime.DriftReasons{{Kind: runtime.DriftRoles, Text: "roles " + runtime.JoinRoles(held) + ", now " + runtime.JoinRoles(roles)}}
+	return runtime.DriftReasons{{Kind: runtime.DriftRoles, Text: "roles " + runtime.JoinRoles(held) + ", without " + runtime.JoinRoles(lacking)}}
 }
 
 // PodSlotsDrift satisfies runtime.PlanSlotsDrift: why the pod k's process runs in drifts from the
@@ -933,10 +947,11 @@ func (r *Runtime) PodSlotsDrift(ctx context.Context, k runtime.Known) (runtime.D
 // plan in force names agents (Store.PlanAgents) one of whose names no role of the runtime has
 // (agentSlots), and the template of the stored Sandbox u lacks a slot of that name
 // (templateLacks), `slots <the template's>, now <the slots a launch of the issue binds now>`, of
-// the kind of a pod built before a role of the deployment (runtime.DriftRoles), which breaks: the
-// template's roles are its launchers, one for each slot. So the update round opens over the pod,
-// and a start of that agent, which waits while its pod lacks its slot (runtime.PodLacks, in the
-// launch and in the outbox's wait for its pod), waits for that round alone. A slot
+// the kind of a pod built before a role of the deployment (runtime.DriftRoles), which drains and
+// opens a round at once (runtime.DriftKind.StartWaits): the template's roles are its launchers,
+// one for each slot. So the update round opens over the pod, whose read keeps a pod that holds
+// work, and a start of that agent, which waits while its pod lacks its slot (runtime.PodLacks, in
+// the launch and in the outbox's wait for its pod), waits for that round alone. A slot
 // the template holds and the plan no longer names is no reason, since the pod still runs every
 // agent there is, and neither is a template no launcher of this layout wrote, which binds none.
 // Where the plan names no agent beside the runtime's roles, as a plan of roles alone does, it

@@ -55,7 +55,7 @@ var roleWord = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
 const maxRoleWord = 32
 
 // roleGrammarWords is the role grammar as a refusal states it: what roleWordShape takes.
-const roleGrammarWords = "a word of a-z, 0-9 and -, from a letter, at most 32 characters, with no run of 8 hex digits and no run of 10 letters and digits that holds a digit"
+const roleGrammarWords = "a word of a-z, 0-9 and -, from a letter, at most 32 characters, with no run of 8 hex digits, no run of 10 letters and digits that holds a digit and no run of 16 letters and digits"
 
 // roleWordShape reports whether a reader of a role's name or of a type may name word as written:
 // a word of the role grammar (roleWord, at most maxRoleWord characters: claim.IsRole's grammar)
@@ -86,13 +86,15 @@ func roleEntryAt(key string, index int, what string) error {
 // builtinTypes are Legion's five types of a step, in the order a refusal lists them.
 var builtinTypes = []plan.Type{plan.TypeDesign, plan.TypePlanning, plan.TypeImplementation, plan.TypeTesting, plan.TypeReview}
 
-// legionName is whether name is a name Legion gives a role of its own: a role of a claim, the
-// controller, the sub-owner of a task (claim.RoleSubOwner), or a role of a step
+// legionName is whether name is a name Legion gives a role of its own: a role of a claim
+// (claim.IsBuiltin), a name claim.IsRole refuses (the controller, and the sub-owner of a task,
+// claim.RoleSubOwner: readRoles has already held name to the grammar claim.IsRole reads, by
+// roleWordShape, so these are the only names it refuses here), or a role of a step
 // (plan.BuiltinRoles, acceptance among them). A role of the deployment takes none of them. `owner`
 // is none: it is the key of a task's owner, and the name of no role, claim, token or slot.
 func legionName(name string) bool {
 	role := claim.Role(name)
-	if slices.Contains(claim.Roles, role) || role == claim.RoleController || role == claim.RoleSubOwner {
+	if claim.IsBuiltin(role) || !claim.IsRole(role) {
 		return true
 	}
 	_, builtin := plan.BuiltinRoles()[name]

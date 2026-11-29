@@ -194,9 +194,14 @@ func (e *Engine) retroAtClose(ctx context.Context, tx pgx.Tx, issue record.Issue
 // agent's claim (which can be a key's agent's, holding another role) and no phase, at the issue's
 // generation, as a production check's look names its check: the outbox fences it on the run's open
 // retro, gives the claim the retro's role, resumes a suspended claim, relaunches a retired one in
-// its kept session and creates one that never launched. A running retro gets no task: its turn goes
-// on, and its completion is taken on its entry. The walk of the run is read for a retro handed its
-// task alone, whose step row and task stand on it.
+// its kept session and creates one that never launched. The start names the agent of the retro's
+// place on the run's walk (record.SuperviseRequest.Agent), by the rule every start of a step's
+// agent names it, the retro's start inside the workflow among them (stepReach, through claimReach
+// for the agent's claim the close planned): so a claim that records another agent's session
+// (supervise.Claim.SessionOfAnotherAgent), as a key's whose name that agent took, begins a session
+// of its own for the retro rather than resume the key's. A running retro gets no task: its turn
+// goes on, and its completion is taken on its entry. The walk of the run is read for a retro handed
+// its task alone, whose step row and task stand on it.
 func (e *Engine) openRetroAfterClose(ctx context.Context, tx pgx.Tx, issue record.Issue, plan retroClosePlan, pr *record.PullRequest) error {
 	if plan.kind == retroCloseNone {
 		return nil
@@ -241,7 +246,12 @@ func (e *Engine) openRetroAfterClose(ctx context.Context, tx pgx.Tx, issue recor
 	if !plan.handsTask() {
 		return nil
 	}
-	at, err := e.standingPart(ctx, tx, stood, retroWalk(w))
+	rw := retroWalk(w)
+	at, err := e.standingPart(ctx, tx, stood, rw)
+	if err != nil {
+		return err
+	}
+	to, err := e.claimReach(stood, rw, plan.role, plan.agent)
 	if err != nil {
 		return err
 	}
@@ -249,8 +259,8 @@ func (e *Engine) openRetroAfterClose(ctx context.Context, tx pgx.Tx, issue recor
 	if err != nil {
 		return err
 	}
-	return e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: plan.role, Claim: plan.agent,
-		Generation: issue.Generation, RetroRun: plan.run, Task: retroAfterCloseTask(stood, at, pr, topic)})
+	return e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: plan.role, Claim: to.claim,
+		Generation: issue.Generation, RetroRun: plan.run, Task: retroAfterCloseTask(stood, at, pr, topic), Agent: to.agent})
 }
 
 // taskPullRequest is issue's pull request row, nil for none, where plan hands the retro's agent its

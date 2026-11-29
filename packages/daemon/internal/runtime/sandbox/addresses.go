@@ -609,11 +609,13 @@ func (r *Runtime) movedGhDirs(pod *corev1.Pod, role claim.Role) (movedAddress, b
 	return moved, ok
 }
 
-// movedGhDirsOfKind is movedGhDirs with the kind of drift each of its three reasons is: the two
+// movedGhDirsOfKind is movedGhDirs with the kind of drift each of its four reasons is: the two
 // layouts from before contract 152 break (runtime.DriftGhRepositoryDir, runtime.DriftGhNoPairs),
-// since the pod's wrappers answer a moved repository with the wrong token and its pushes fail, and
-// an owner the daemon newly serves and the pod lacks drains (runtime.DriftGhOwner), since every
-// repository the pod already works keeps its token.
+// since the pod's wrappers answer a moved repository with the wrong token and its pushes fail; a
+// role of the pod that acts as no GitHub App breaks (runtime.DriftGhApps), since nobody can say
+// which owner directories its gh volume should hold; and an owner the daemon newly serves and the
+// pod lacks drains (runtime.DriftGhOwner), since every repository the pod already works keeps its
+// token.
 func (r *Runtime) movedGhDirsOfKind(pod *corev1.Pod, role claim.Role) (movedAddress, runtime.DriftKind, bool) {
 	name := roleVolume(ghVolume, role)
 	projected, found := ghProjectionOf(pod, role)
