@@ -52,9 +52,9 @@ const childAlarmLead = 10 * time.Second
 // child wrote to stdout and to stderr, where a stack overflow's fatal error goes. In the child,
 // where the cap is set, it runs body under that cap.
 //
-// The child's -test.timeout ends childAlarmLead before t's waits give up, so a child stuck outside
-// any wait reports its goroutines' stacks before RunChild kills it. Under -timeout 0 the child,
-// like t, has no alarm, and RunChild no moment to kill it at.
+// The child's -test.timeout ends childAlarmLead before t's waits give up (childGuard), so a child
+// stuck outside any wait reports its goroutines' stacks before RunChild kills it. Under -timeout 0
+// the child, like t, has no alarm, and RunChild no moment to kill it at.
 //
 // The child's GORACE is the parent's with atexit_sleep_ms=0 after it (childRaceOptions). A
 // process built with -race otherwise sleeps atexit_sleep_ms, 1000 by default, as it exits, so a
@@ -73,13 +73,7 @@ func Under(t *testing.T, maxStackBytes int, body func(t *testing.T), env ...stri
 		body(t)
 		return
 	}
-	var guard time.Duration
-	if end, bounded := testwait.GiveUpAt(t); bounded {
-		// -test.timeout takes zero or less as no alarm at all, so a parent this close to its
-		// give-up still gives the child one.
-		guard = max(time.Until(end)-childAlarmLead, time.Second)
-	}
-	stdout, stderr, err := testwait.RunChild(t, os.Args[0], guard, runPattern(t.Name()),
+	stdout, stderr, err := testwait.RunChild(t, os.Args[0], childGuard(t), runPattern(t.Name()),
 		slices.Concat(env, []string{maxStackEnv + "=" + strconv.Itoa(maxStackBytes), childRaceOptions()})...)
 	if err == nil && hasVerdict(stdout, "SKIP", t.Name()) {
 		t.Skipf("under a %d-byte stack cap, %s skipped:\n%s", maxStackBytes, t.Name(), stdout)
@@ -94,6 +88,18 @@ func Under(t *testing.T, maxStackBytes int, body func(t *testing.T), env ...stri
 	if err != nil || !ran {
 		t.Fatalf("under a %d-byte stack cap, %s: %v\n%s\nstderr:\n%s", maxStackBytes, t.Name(), err, stdout, stderr)
 	}
+}
+
+// childGuard is the -test.timeout Under gives its child: what is left to t's give-up
+// (testwait.GiveUpAt) less childAlarmLead, and 0, no alarm, when t has no give-up (-timeout 0). It
+// is at least a second, since -test.timeout takes zero or less as no alarm at all: a parent this
+// close to its give-up still gives its child one.
+func childGuard(t testing.TB) time.Duration {
+	end, bounded := testwait.GiveUpAt(t)
+	if !bounded {
+		return 0
+	}
+	return max(time.Until(end)-childAlarmLead, time.Second)
 }
 
 // childRaceOptions is the GORACE entry of a child's environment: every option of the parent's
