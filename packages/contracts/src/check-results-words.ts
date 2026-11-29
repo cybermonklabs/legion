@@ -2,6 +2,7 @@ import type {
   CheckBasis,
   CheckBlock,
   CheckCI,
+  CheckPassStands,
   CheckResult,
   PassStandsSubject,
 } from "./dispatch-api";
@@ -53,6 +54,22 @@ export function subjectPlace(basis: CheckBasis): string {
 }
 
 /**
+ * Whom a pass that stands came from, as the words after `yes` name them: each role, then a
+ * session with no role of the issue where the server says the pass of one stands (`no_role`),
+ * which the server never names among the roles. It begins with `, from ` and is empty where the
+ * answer names neither, so `A pass stands: yes` of `dispatch results` and the line of each head,
+ * which the Verification tab shows too, name them in one list written once.
+ */
+export function passFromWords(pass: Pick<CheckPassStands, "no_role" | "roles">): string {
+  const roles = pass.roles ?? [];
+  const named = [
+    ...(roles.length === 0 ? [] : [roles.join(", ")]),
+    ...(pass.no_role === true ? ["a session with no role of the issue"] : []),
+  ];
+  return named.length === 0 ? "" : `, from ${named.join(" and from ")}`;
+}
+
+/**
  * The state at one head, its roles and the ids of the results that decide it, as the words after
  * `<place> at <commit>: `. A pass of a session that held no role of its recording issue is named
  * in words where the server says one counts there (`no_role`), never as a blank role, as
@@ -64,11 +81,7 @@ export function subjectPlace(basis: CheckBasis): string {
 export function subjectStateWords(subject: PassStandsSubject): string {
   const ids = subject.results ?? [];
   if (subject.answer === "yes") {
-    const named = [
-      ...((subject.roles ?? []).length === 0 ? [] : [(subject.roles ?? []).join(", ")]),
-      ...(subject.no_role === true ? ["a session with no role of the issue"] : []),
-    ];
-    const from = named.length === 0 ? "yes." : `yes, from ${named.join(" and from ")}.`;
+    const from = `yes${passFromWords(subject)}.`;
     if (ids.length === 0) return from;
     return ids.length === 1
       ? `${from} Pass ${ids[0]} decides it.`

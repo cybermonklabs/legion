@@ -572,7 +572,7 @@ tmux() { command tmux -S "$tmux_socket" "$@"; }
 
 # What a command started, for its exit trap: the run directory and its agent's tmux session, the
 # pids lib/rig.sh's start_process sets (a run's own Dispatch server among them, and a heads run's
-# own natsd and GitHub stand-in), the pid of a tester session's hold_tester_role, and the services'
+# own natsd and GitHub stand-in), the pid of run_tester_proof's hold_tester_role, and the services'
 # ports, URLs and directory.
 R='' session='' daemon_pid='' listener_pid='' dispatch_pid='' runs_pid='' batch_scenario=''
 # A run of a -hidden label: its switch (hide_state_on). Empty for every other run.
@@ -2489,9 +2489,12 @@ handoff_line() {
 # issue, as the Legion daemon published it, and testerProof reads the tester's line in the PR body
 # by that role (`recorded by tester`). The stand-in publishes nothing to Dispatch, and the session's
 # id is Oh My Pi's own, which the rig learns only from that registration. The session registers as
-# it boots and records its result only after its test run, so legion_session runs this beside
-# launch, for the tester alone. A run that ends with no registration (launch's `exit=` line in out.txt) has no session
-# to give the role, and the score reads that run as it stands.
+# it boots and records its result only after its test run, so run_tester_proof runs this beside
+# its tester's legion_session. It belongs to that scenario alone: the role it writes is the whole
+# holder set of the issue (seed.ts tester-role), and testerProof is the one score that reads it,
+# so a tester of another scenario, ci-pass-and-fail's among them, leaves its world's holders as
+# the world seeded them. A run that ends with no registration (launch's `exit=` line in out.txt)
+# has no session to give the role, and the score reads that run as it stands.
 hold_tester_role() {
   local registered=''
   until registered=$(jq -rn 'first(inputs | select(.path == "/legion/v1/claims/register" and .status == 200) | .sessionId // empty)' "$R/daemon.log" 2>/dev/null) &&
@@ -2532,15 +2535,7 @@ legion_session() {
   # recording stand-in, as the pane's real gh.
   bun "$here/worker-pane.ts" "$R" "$R/pane.env" "$port" "$profile" "$project" "$worker_key" "$role" "$co"
   role_pane
-  if [ "$role" = tester ]; then
-    hold_tester_role &
-    holder_pid=$!
-  fi
   launch
-  if [ -n "$holder_pid" ]; then
-    wait "$holder_pid" || fail "the tester's role was not written; see $R/fixture.log"
-    holder_pid=''
-  fi
 }
 
 # role_pane writes the role's pane, $R/pane.env: worker.env (worker-pane.ts's), the batch's
@@ -2582,7 +2577,13 @@ run_tester_proof() {
   seed_ts implement-handoff "$R/fixture.json" "$R/implement.json" "$(jq -r .head "$R/world.json")"
   read -r pr head < <(jq -r '"\(.pr) \(.head)"' "$R/world.json")
   tester_prompt "$pr" "$head"
+  # The hold waits for the session's claim registration, which comes as the session boots, so it
+  # runs beside legion_session rather than after it (hold_tester_role).
+  hold_tester_role &
+  holder_pid=$!
   legion_session tester
+  wait "$holder_pid" || fail "the tester's role was not written; see $R/fixture.log"
+  holder_pid=''
   # What the run left on its issue: every handoff record, each with its body, for testerProof.
   seed_ts capture-handoffs "$R/fixture.json" "$R"
 }

@@ -13,6 +13,7 @@ import {
   checkWithNewerFields,
   derivedResult,
   mergedPullRequestsWords,
+  passFromWords,
   subjectPlace,
   subjectStateWords,
 } from "@legion/contracts";
@@ -252,18 +253,6 @@ function branchPassStandsText(
   }
 }
 
-/** Whom a pass that stands came from, as `A pass stands: yes` names them: each role, then a
- *  session with no role of the issue where the server says the pass of one stands (`no_role`).
- *  The server never names that session among the roles. Empty where it names neither. */
-function passFromText(pass: CheckPassStands): string {
-  const roles = pass.roles ?? [];
-  const from = [
-    ...(roles.length === 0 ? [] : [roles.join(", ")]),
-    ...(pass.no_role === true ? ["a session with no role of the issue"] : []),
-  ];
-  return from.length === 0 ? "" : `, from ${from.join(" and from ")}`;
-}
-
 /** R5 and R12 for one check: whether a pass of it stands, and from which roles. A check with
  *  subjects, the heads a pass must stand at, says how many of the heads read yes where the answer
  *  is not yes (`headsReadYes`); each subject's own line follows (`subjectLines`). A check compared
@@ -272,7 +261,7 @@ function passFromText(pass: CheckPassStands): string {
  *  result, or the one Dispatch could not place, at its commit. A check whose answer names no
  *  `pass_stands` gets no such words at all (`checkLines`). */
 function passStandsText(check: CheckBlock, pass: CheckPassStands, repository?: string): string {
-  const yes = `A pass stands: yes${passFromText(pass)}`;
+  const yes = `A pass stands: yes${passFromWords(pass)}`;
   const subjects = pass.subjects ?? [];
   if (subjects.length > 0) {
     if (pass.answer === "yes") return yes;

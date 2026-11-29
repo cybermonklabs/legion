@@ -715,7 +715,9 @@ export async function implementHandoff(
  * sends the issue's whole set, which holds the tester alone: the implementer's claim retired when
  * the issue left its phase. Dispatch stores, as a result's role, the role its recording session
  * holds on the issue, and score.ts's testerProof reads the tester's line in the PR body by that
- * role (`recorded by tester`). rig.sh runs it once the session's claim registration names it. */
+ * role (`recorded by tester`). rig.sh's run_tester_proof runs it once the session's claim
+ * registration names it, and no other run does: the call replaces the issue's whole holder set,
+ * and testerProof is the one score that reads the role. */
 export async function testerRole(file: string, tester: string): Promise<void> {
   const { issue } = TesterFixture.parse(JSON.parse(readFileSync(file, "utf8")));
   await putIssueRoleHolders(issue, [{ role: "tester", session: tester }]);

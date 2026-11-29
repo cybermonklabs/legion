@@ -221,8 +221,12 @@ test("a check whose newest result failed still reads the pass that stands", asyn
 // R13: one row for each head a pass of the check must stand at, under the pill, in the words
 // `dispatch results` prints on the line of that head; then the one line that counts the merged
 // pull requests, which decide nothing while one is open. The pill keeps the whole check's answer.
+// One of the heads stands on a pass of a session that held no role of the issue: the row names
+// that session in the words `A pass stands: yes` names it in, since both come from one list
+// (`passFromWords`), and never as a blank role.
 test("each open head has a row in the words of the command, and the merged ones one count", async () => {
   const second: CheckBasis = { commit: otherCommit, kind: "pull_request", pull_request: 8 };
+  const third: CheckBasis = { commit: "c".repeat(40), kind: "pull_request", pull_request: 9 };
   const merged: CheckBasis = {
     commit: "f".repeat(40),
     kind: "pull_request",
@@ -230,16 +234,21 @@ test("each open head has a row in the words of the command, and the merged ones 
     pull_request: 5,
   };
   const { getIssueResults, view } = renderTab(verification, [
-    check("c1", [result({ id: "result-pass" })], {
-      compared_with: [head, second, merged],
-      pass_stands: {
-        answer: "no",
-        subjects: [
-          { answer: "yes", basis: head, results: ["result-pass"], roles: ["tester"] },
-          { answer: "no", basis: second, reason: "no_result" },
-        ],
-      },
-    }),
+    check(
+      "c1",
+      [result({ id: "result-pass" }), result({ id: "result-none", role: "", session: "ses-none" })],
+      {
+        compared_with: [head, second, third, merged],
+        pass_stands: {
+          answer: "no",
+          subjects: [
+            { answer: "yes", basis: head, results: ["result-pass"], roles: ["tester"] },
+            { answer: "no", basis: second, reason: "no_result" },
+            { answer: "yes", basis: third, no_role: true, results: ["result-none"] },
+          ],
+        },
+      }
+    ),
   ]);
   restore = () => {
     getIssueResults.mockRestore();
@@ -251,6 +260,7 @@ test("each open head has a row in the words of the command, and the merged ones 
   expect(screen.getAllByTestId("verification-check-head").map((row) => row.textContent)).toEqual([
     `#7 at ${commit}: yes, from tester. Pass result-pass decides it.`,
     `#8 at ${otherCommit}: no, as it holds no result.`,
+    `#9 at ${"c".repeat(40)}: yes, from a session with no role of the issue. Pass result-none decides it.`,
   ]);
   expect(screen.getByTestId("verification-check-merged").textContent).toBe(
     "The 1 merged pull request decides nothing while one is open."
