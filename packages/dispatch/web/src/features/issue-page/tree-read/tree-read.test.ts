@@ -11,6 +11,7 @@ import { ApiError } from "../../../api/client";
 import { eventRefreshTargets } from "../../../api/event-refresh";
 import { liveFeedUp, liveSocketFor, onLiveFeedBack } from "../../../api/live-socket";
 import { issueTreeKey } from "../../../api/queries";
+import { queryRetry } from "../../../api/query-client";
 import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../../api/query-refresh";
 import type { DispatchEvent } from "../../../api/types";
 import { plainWrite, writesOf } from "../../writes/write-store";
@@ -792,6 +793,53 @@ test("a later page that merges clears the stale restart count so 4 stale refusal
     ).toEqual({ nodes: ["c1", "t5", "c2", "c3"], status: "success" });
   } finally {
     unobserve();
+  }
+});
+
+// Decision 619 (4) under the page's own retry (`queryRetry`, `main.tsx`'s `retry`): where every
+// later page answers 409 TREE_CURSOR_STALE, the 4th refusal refuses the read after 4 first pages,
+// and TanStack does not run the read again, since each run would begin a read from the first page
+// that clears the count and starts the bound of 3 restarts over, to 12 first pages in all. The
+// server refuses at most 12 later pages (`threePageVersionedTree`'s cap), so a read with no bound
+// ends.
+test("under the page's retry, a read whose later pages keep answering 409 TREE_CURSOR_STALE sends 4 first pages and is refused with that error", async () => {
+  // TanStack waits out each retry's delay on the clock: the real one, so a retry at no delay runs.
+  jest.useRealTimers();
+  const retrying = new QueryClient({
+    defaultOptions: { queries: { retry: queryRetry, retryDelay: 0 } },
+  });
+  const key = "CORE-1";
+  const tree = threePageVersionedTree(key);
+  const read = outlineQuery(key, "graph");
+  await retrying.fetchQuery(read);
+  const unobserve = new QueryObserver(retrying, read).subscribe(() => undefined);
+  try {
+    await readNextTreePage(retrying, key, "graph");
+    tree.sent.length = 0;
+
+    // The documents change right after every first page from here on: every later page is stale.
+    tree.changeAfterFirst(Number.POSITIVE_INFINITY);
+    await retrying.refetchQueries({ exact: true, queryKey: read.queryKey });
+    const { error, status } = retrying.getQueryState(read.queryKey) ?? {};
+    expect(
+      {
+        code: error instanceof ApiError ? error.code : error,
+        firstPages: tree.sent.filter((cursor) => cursor === "first").length,
+        message: error?.message,
+        sent: tree.sent.splice(0),
+        status,
+      },
+      "the read whose later pages keep answering stale"
+    ).toEqual({
+      code: "TREE_CURSOR_STALE",
+      firstPages: 4,
+      message: tree.staleWords,
+      sent: ["first", "v1.2", "first", "v2.2", "first", "v3.2", "first", "v4.2"],
+      status: "error",
+    });
+  } finally {
+    unobserve();
+    retrying.clear();
   }
 });
 

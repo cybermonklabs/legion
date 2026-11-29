@@ -184,16 +184,17 @@ const TREE_READ_RESTARTS = 3;
  * (`readWalk`); one read starts again at most `TREE_READ_RESTARTS` times across `readTree`'s walk
  * and `readNextTreePage`'s stale branch (`staleRestartsOf`), and the next such refusal refuses the
  * read with the server's own error, so the page's Retry reads it again from the first page. A read
- * begun here that was not started for a stale page (`staleRestarting`) clears that count. A page
- * that fails otherwise fails the read too. A failure of the tree read with no answer held - or a
- * `409 TREE_CURSOR_STALE` refusal after `TREE_READ_RESTARTS` restarts, even over a held answer
- * (`useTreeRead`'s `failed`) - draws the outline's failed-read line and its Retry, and a view's
- * failure with no answer held leaves its filter drawn off the tree (`presets.ts`' `presetView`);
- * over a held answer the page keeps that answer, as TanStack keeps a query's data through a failed
- * refetch. A read TanStack gives up (`signal`: a reset, the last observer gone) ends its page in
- * flight and asks for no next one. It waits for nothing before its first page: what holds a
- * refresh back while a write of the issue is out is the query's `enabled` (`TREE_FRESH`), so a
- * read that is begun is sent.
+ * begun here that was not started for a stale page (`staleRestarting`) clears that count, so
+ * TanStack's retry, which would begin one, never runs a read refused so (`isRetryableQueryError`
+ * answers false for it). A page that fails otherwise fails the read too. A failure of the tree
+ * read with no answer held - or a `409 TREE_CURSOR_STALE` refusal after `TREE_READ_RESTARTS`
+ * restarts, even over a held answer (`useTreeRead`'s `failed`) - draws the outline's failed-read
+ * line and its Retry, and a view's failure with no answer held leaves its filter drawn off the
+ * tree (`presets.ts`' `presetView`); over a held answer the page keeps that answer, as TanStack
+ * keeps a query's data through a failed refetch. A read TanStack gives up (`signal`: a reset, the
+ * last observer gone) ends its page in flight and asks for no next one. It waits for nothing
+ * before its first page: what holds a refresh back while a write of the issue is out is the
+ * query's `enabled` (`TREE_FRESH`), so a read that is begun is sent.
  */
 async function readTree(
   key: string,
