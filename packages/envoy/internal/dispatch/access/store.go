@@ -147,7 +147,7 @@ func SetMemberKind(ctx context.Context, tx pgx.Tx, email string, kind model.Memb
 	}
 	if inserted.RowsAffected() == 0 {
 		var previous model.MemberKind
-		if err := tx.QueryRow(ctx, `select member_kind, signed_in_at is not null from people where email = $1 for update`, login).Scan(&previous, &answer.SignedIn); err != nil {
+		if err := tx.QueryRow(ctx, `select member_kind, `+store.PersonSignedInFilterSQL+` from people where email = $1 for update`, login).Scan(&previous, &answer.SignedIn); err != nil {
 			return model.Member{}, false, fmt.Errorf("lock a member's row: %w", err)
 		}
 		if kind == model.MemberRestricted {
@@ -341,8 +341,15 @@ func removalPeople(ctx context.Context, q Querier, project, kind, name string, k
 			return people, nil
 		}
 	}
+	location := "project " + project
+	if project == "" {
+		location = "every project that lists it"
+	}
+	if kind == PrincipalGroup {
+		return nil, fmt.Errorf("read machine-login revocations for removal of a grant through group %s on %s: %w", name, location, err)
+	}
 	// A person grant's name is an email, so do not include it.
-	return nil, fmt.Errorf("read machine-login revocations for removal of a %s grant on project %s: %w", kind, project, err)
+	return nil, fmt.Errorf("read machine-login revocations for removal of a person grant on %s: %w", location, err)
 }
 
 // LockGroupRemovalApprovals takes approval locks in login order before the group-name lock.

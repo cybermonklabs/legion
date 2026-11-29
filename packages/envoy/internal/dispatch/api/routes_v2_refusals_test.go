@@ -130,6 +130,10 @@ func TestV2Refusals(t *testing.T) {
 // {session_id} (ruling A), the {owner}/{repo} of the app-installation read (ruling A) and of a PUT
 // that creates the repository row, the {id} of a plan's PUT, which creates the plan whatever id it
 // names (a plan write names its whole identity, so no plan is missing to it), and a mark's {kind}.
+// A PUT of an access group's {name} creates a missing group. A PUT of a member's {email}
+// registers a missing person. A PUT of a project access person's {email} grants access without
+// a people row. A DELETE of a project access person's {email} succeeds if the person is not listed.
+// A DELETE of a project access group's {name} succeeds even if the group does not exist.
 // The {id} of a deploy run names a run Dispatch mirrors from the deployment's deploy repository,
 // which answers DEPLOY_RUN_NOT_FOUND where Dispatch holds none (R7).
 func namesAStoredObject(route apiRoute, wildcard string) bool {
@@ -141,6 +145,16 @@ func namesAStoredObject(route apiRoute, wildcard string) bool {
 	case wildcard == "id" && route.Method == http.MethodPut && strings.HasSuffix(route.Pattern, "/plans/{id}"):
 		return false
 	case wildcard == "kind" && strings.Contains(route.Pattern, "/marks/{kind}/{id}"):
+		return false
+	case wildcard == "name" && route.Method == http.MethodPut && route.Pattern == "/api/v2/access-groups/{name}":
+		return false
+	case wildcard == "email" && route.Method == http.MethodPut && route.Pattern == "/api/v2/members/{email}":
+		return false
+	case wildcard == "email" && route.Method == http.MethodPut && route.Pattern == "/api/v2/projects/{key}/access/persons/{email}":
+		return false
+	case wildcard == "email" && route.Method == http.MethodDelete && route.Pattern == "/api/v2/projects/{key}/access/persons/{email}":
+		return false
+	case wildcard == "name" && route.Method == http.MethodDelete && route.Pattern == "/api/v2/projects/{key}/access/groups/{name}":
 		return false
 	}
 	return true

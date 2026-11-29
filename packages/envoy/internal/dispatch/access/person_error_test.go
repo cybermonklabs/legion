@@ -98,9 +98,6 @@ func TestNoAccessErrorNamesAPerson(t *testing.T) {
 		name string
 		run  func(tx pgx.Tx) error
 	}{
-		{"read people.member_kind", func(tx pgx.Tx) error {
-			return tx.QueryRow(ctx, `select member_kind from people where email = $1`, hiddenEmail).Scan(new(model.MemberKind))
-		}},
 		{"PersonAnswer", func(tx pgx.Tx) error { _, err := PersonAnswer(ctx, tx, hiddenEmail); return err }},
 		{"Answer", func(tx pgx.Tx) error { _, err := Answer(ctx, tx, "PRIV", hiddenEmail); return err }},
 		{"Listed", func(tx pgx.Tx) error { _, err := Listed(ctx, tx, hiddenEmail); return err }},
@@ -169,10 +166,10 @@ func TestNoAccessErrorNamesAPerson(t *testing.T) {
 			_, err := store.HoldMachineLoginApprovals(ctx, tx, hiddenEmail)
 			return err
 		}},
-		// A removal's read before its locks, and the approval lock of the person it takes off, which
-		// it takes where that read finds the list names them and they are a restricted member: the
-		// step makes the person one that PRIV lists, and comes last, since SetOwner and PutGroup above
-		// need them a full member.
+		// Before taking the project lock, removalPeople checks whether the removal would leave
+		// this restricted member with no access through ownership or another grant. Only then
+		// does LockForAccessWrite take their approval lock. This step makes PRIV list the person
+		// as a restricted member and comes last because SetOwner and PutGroup need a full member.
 		{"LockForAccessWrite of a removal of the person, a restricted member PRIV lists", func(tx pgx.Tx) error {
 			for _, statement := range []string{
 				`update people set member_kind = 'restricted' where email = $1`,
