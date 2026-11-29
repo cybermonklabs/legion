@@ -231,17 +231,8 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      # The Lean toolchain the airlock's model builds with, restored and installed as
-      # ci-job-formal-models.yaml does. The key names the runner's architecture, and ci-caches.yaml
-      # fills it for that job's ubuntu-24.04-arm runner alone: on this one, ubuntu-24.04 as rule 27
-      # (i) holds every job here, the restore misses and install-elan installs the toolchain. Restore
-      # only: a cache entry is not masked, so the one save of this file is step corpus-save's.
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
-      - id: elan-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/elan
-          key: elan-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/internal/cipher/proxyrules/lean/lean-toolchain') }}
+      # The Lean toolchain the airlock's model builds with, installed as ci-job-formal-models.yaml
+      # installs it.
       - uses: ./.github/actions/install-elan
       - uses: ./.github/actions/install-model-tools
       # The results action runs the dispatch command under Bun.

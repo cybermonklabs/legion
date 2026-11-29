@@ -3641,7 +3641,7 @@ The fixture simulation also runs without Java and is the same command people can
 `ci-results.yaml`'s job `formal-models` runs the same command for the program checks of `.dispatch/spec` that name it, and writes each check's result to Dispatch.
 On a push of a branch it runs the models those checks name at CI depth, and on its daily schedule every model at deep depth.
 The command's `--report` is the job's report, each property's verdict a test of package `models:<model id>`, and rule 26 of `.github/scripts/check-ci-filters.sh` takes that command, run with `--report`, as a job's report as it takes a `go test -json`.
-Its runner is ubuntu-24.04, as rule 27 holds every job of that file, and ci-caches.yaml fills the Lean toolchain's cache for ci.yaml's formal-models job, on arm64: the restore of ci-results.yaml's job misses, and install-elan installs the toolchain.
+Its runner is ubuntu-24.04, as rule 27 holds every job of that file, and its job restores no Lean toolchain cache: ci-caches.yaml fills that cache for ci.yaml's formal-models job alone, on arm64, so no workflow saves one for this runner, and install-elan installs the toolchain.
 
 ## Why the container smoke test is a job of its own
 

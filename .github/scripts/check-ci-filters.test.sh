@@ -7050,6 +7050,18 @@ run_check "$root"
 check "fails when the models command has no --report" "$(is "$status" 1)"
 check "  naming the job, which holds no report" \
   "$(contains "$out" "::error file=.github/workflows/results.yaml::.github/workflows/results.yaml job go-checks runs ./.github/actions/dispatch-results, and no run: step of it runs \`go test -json\` where this check reads it, nor \`python3 tests/models/models.py run\` with --report")"
+# A redirection's target is no word of the command, a process substitution there to its ")": a
+# --report inside one is the substitution's, so it makes no report, and a --report after one is
+# the command's own.
+replace "$root/.github/workflows/results.yaml" "run fixture --depth ci" "run fixture --depth ci > >(tee --report x)"
+run_check "$root"
+check "fails when the models command's --report stands in a process substitution's words" "$(is "$status" 1)"
+check "  naming the job, which holds no report" \
+  "$(contains "$out" "::error file=.github/workflows/results.yaml::.github/workflows/results.yaml job go-checks runs ./.github/actions/dispatch-results, and no run: step of it runs \`go test -json\` where this check reads it, nor \`python3 tests/models/models.py run\` with --report")"
+replace "$root/.github/workflows/results.yaml" "run fixture --depth ci > >(tee --report x)" "run fixture --depth ci 2> >(tee e) --report x"
+run_check "$root"
+check "passes when the models command's --report stands after a process substitution" "$(is "$status" 0)"
+replace "$root/.github/workflows/results.yaml" "run fixture --depth ci 2> >(tee e) --report x" "run fixture --depth ci"
 replace "$root/.github/workflows/results.yaml" "python3 tests/models/models.py run fixture --depth ci" "go run ./tools/make-report"
 replace "$root/.github/workflows/results.yaml" "go run ./tools/make-report" "go test -json -v ./mod/..."
 replace "$root/.github/workflows/results.yaml" "      - uses: ./.github/actions/dispatch-results" "      - uses: ./.github/actions/other"

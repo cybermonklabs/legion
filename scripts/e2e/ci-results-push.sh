@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Live driver for `.github/workflows/ci-results.yaml`: pushes a temporary two-segment probe branch
-# (`probe/ci-results-<UTC stamp>`) to cybermonklabs/legion, waits for the workflow run, reads back
-# the results stored in Dispatch under the operator's own session, checks both the run's log and
-# its log archive for any private form of CI_RESULTS_CONFIG or tailnet leak, prints a Markdown
-# table row per stored result (and `UNKNOWN` when none), prints the broker proxy line when
+# (`probe/ci-results-<UTC stamp>-<random>`) to cybermonklabs/legion, waits for the workflow run,
+# reads back the results stored in Dispatch under the operator's own session, checks both the run's
+# log and its log archive for any private form of CI_RESULTS_CONFIG or tailnet leak, prints a
+# Markdown table row per stored result (and `UNKNOWN` when none), prints the broker proxy line when
 # `--broker-logs` is given, and deletes the temporary branch on exit.
 #
 # Usage:
@@ -62,17 +62,15 @@ readonly PROBE_DIR="$SCRIPT_DIR/ci-results-push"
 readonly FORMS_SCRIPT="$REPO_ROOT/.github/scripts/ci-results-private-forms.sh"
 readonly DISPATCH_CLI="$REPO_ROOT/packages/envoy-client/bin/dispatch.ts"
 
-readonly CONFIG_MEMBERS=(
-  tailnet_client_id
-  tailnet_audience
-  tailnet_tag
-  broker_audience
-  dispatch_url
-  broker_url
-  project
-  tailnet_schedule_client_id
-  tailnet_schedule_audience
-)
+# The three checks of `.dispatch/spec/probe-ci-results.yaml`, and the check of selector
+# `fixture mutex` in `.dispatch/spec/models.yaml`.
+readonly PROBE_CHECKS=(probe-ci-results-git-kind probe-ci-results-file-kind probe-ci-results-kind-string)
+readonly MODEL_CHECK="fixture-exclusive-ownership"
+
+# The tailnet forms that no log but the control's may hold: a .ts.net name, read in either case,
+# and a key of `tailscale status`.
+readonly TS_NET='[A-Za-z0-9-]\.ts\.net'
+readonly TAILSCALE_STATUS='CurrentTailnet|MagicDNSSuffix'
 
 readonly KNOWN_SCENARIOS=(
   leak-planted
@@ -110,11 +108,12 @@ is_known_scenario() {
 
 # Resolves a path to its physical absolute path without printing any secret contents.
 canonical_path() {
-  python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$1"
+  realpath -e -- "$1"
 }
 
-# Loads and validates --config before anything else runs.
-# Populates CFG_TEXT (raw JSON string) and CFG_<MEMBER> variables for internal use only.
+# Loads and validates --config before anything else runs: the forms script's --outputs makes the
+# check of --check, then prints `<member>=<value>` for each member. Populates CFG_TEXT (raw JSON
+# string), CONFIG_MEMBERS, CFG_PROJECT, CFG_DISPATCH_URL and CFG_BROKER_URL for internal use only.
 # Never prints any config value.
 load_config() {
   local path=$1
@@ -134,27 +133,37 @@ load_config() {
   esac
 
   CFG_TEXT=$(cat -- "$real_cfg")
-  local why=""
-  if ! why=$(CI_RESULTS_CONFIG="$CFG_TEXT" "$FORMS_SCRIPT" --check); then
-    printf '%s\n' "$why" >&2
+  local outputs=""
+  if ! outputs=$(CI_RESULTS_CONFIG="$CFG_TEXT" "$FORMS_SCRIPT" --outputs); then
+    printf '%s\n' "$outputs" >&2
     exit 2
   fi
 
+  CONFIG_MEMBERS=()
   local line key val
   while IFS= read -r line; do
     key=${line%%=*}
     val=${line#*=}
+    CONFIG_MEMBERS+=("$key")
     case "$key" in
       project) CFG_PROJECT=$val ;;
       dispatch_url) CFG_DISPATCH_URL=$val ;;
       broker_url) CFG_BROKER_URL=$val ;;
     esac
-  done < <(CI_RESULTS_CONFIG="$CFG_TEXT" "$FORMS_SCRIPT" --outputs)
+  done <<<"$outputs"
+}
+
+# count_matches <grep flag> <pattern> <file>...: prints how many lines of the files match <pattern>,
+# read under the grep flag: -F a fixed string, -E a pattern, -Ei a pattern in either case.
+count_matches() {
+  local flag=$1 pattern=$2
+  shift 2
+  { grep "$flag" -ch -- "$pattern" "$@" 2>/dev/null || true; } | awk '{s+=$1} END{print s+0}'
 }
 
 # check_log_and_archive <log_file> <archive_dir> <run_id> <attempt> <mode> [planted_value]
 #   mode: normal | control | debug
-# Prints one `log check: ...` line on stdout and sets LOG_CHECK_LINE.
+# Prints one `log check: ...` line on stdout.
 # Returns 0 on pass, 1 on failure/UNKNOWN/leak.
 check_log_and_archive() {
   local log_file=$1
@@ -164,18 +173,14 @@ check_log_and_archive() {
   local mode=$5
   local planted=${6:-}
 
-  LOG_CHECK_LINE=""
-
   if [ ! -f "$log_file" ]; then
-    LOG_CHECK_LINE="log check: UNKNOWN: the log of run ${run_id} attempt ${attempt} holds no line"
-    printf '%s\n' "$LOG_CHECK_LINE"
+    printf '%s\n' "log check: UNKNOWN: the log of run ${run_id} attempt ${attempt} holds no line"
     return 1
   fi
   local log_lines
   log_lines=$(wc -l < "$log_file" | tr -d '[:space:]')
   if [ "$log_lines" -eq 0 ]; then
-    LOG_CHECK_LINE="log check: UNKNOWN: the log of run ${run_id} attempt ${attempt} holds no line"
-    printf '%s\n' "$LOG_CHECK_LINE"
+    printf '%s\n' "log check: UNKNOWN: the log of run ${run_id} attempt ${attempt} holds no line"
     return 1
   fi
 
@@ -185,8 +190,7 @@ check_log_and_archive() {
   fi
   local file_count=${#archive_files[@]}
   if [ "$file_count" -eq 0 ]; then
-    LOG_CHECK_LINE="log check: UNKNOWN: the archive of run ${run_id} attempt ${attempt} holds no file"
-    printf '%s\n' "$LOG_CHECK_LINE"
+    printf '%s\n' "log check: UNKNOWN: the archive of run ${run_id} attempt ${attempt} holds no file"
     return 1
   fi
 
@@ -196,15 +200,13 @@ check_log_and_archive() {
     for member in "${CONFIG_MEMBERS[@]}"; do
       if ! grep -Eq "Set output ${member} = \*\*\*$" "$log_file" ||
          ! grep -Eq "Set output ${member} = \*\*\*$" "${archive_files[@]}"; then
-        LOG_CHECK_LINE="log check: UNKNOWN: attempt ${attempt} holds no debug line"
-        printf '%s\n' "$LOG_CHECK_LINE"
+        printf '%s\n' "log check: UNKNOWN: attempt ${attempt} holds no debug line"
         return 1
       fi
     done
     if ! grep -Eq 'Set output count = [0-9]+$' "$log_file" ||
        ! grep -Eq 'Set output count = [0-9]+$' "${archive_files[@]}"; then
-      LOG_CHECK_LINE="log check: UNKNOWN: attempt ${attempt} holds no debug line"
-      printf '%s\n' "$LOG_CHECK_LINE"
+      printf '%s\n' "log check: UNKNOWN: attempt ${attempt} holds no debug line"
       return 1
     fi
 
@@ -216,130 +218,80 @@ check_log_and_archive() {
       esac
     done
     if [ "${#diag_files[@]}" -eq 0 ]; then
-      LOG_CHECK_LINE="log check: UNKNOWN: attempt ${attempt} holds no runner-diagnostic-logs"
-      printf '%s\n' "$LOG_CHECK_LINE"
+      printf '%s\n' "log check: UNKNOWN: attempt ${attempt} holds no runner-diagnostic-logs"
       return 1
     fi
     if ! grep -Fq 'Job message:' "${diag_files[@]}"; then
-      LOG_CHECK_LINE="log check: UNKNOWN: the walk read no runner-diagnostic-logs file"
-      printf '%s\n' "$LOG_CHECK_LINE"
+      printf '%s\n' "log check: UNKNOWN: the walk read no runner-diagnostic-logs file"
       return 1
     fi
   fi
 
-  # Build the list of private forms from CI_RESULTS_CONFIG.
-  local -a form_lines=()
-  mapfile -t form_lines < <(CI_RESULTS_CONFIG="$CFG_TEXT" "$FORMS_SCRIPT" --forms)
-
-  if [ "$mode" = "control" ]; then
-    local log_planted_hits=0 archive_planted_hits=0
-    local real_hits=0
-    local -a real_hit_labels=()
-
-    if [ -n "$planted" ] && grep -Fq -- "$planted" "$log_file"; then
-      log_planted_hits=$((log_planted_hits + 1))
-    fi
-    if grep -Eiq '[A-Za-z0-9-]\.ts\.net' "$log_file"; then
-      log_planted_hits=$((log_planted_hits + 1))
-    fi
-    if grep -Eq 'CurrentTailnet|MagicDNSSuffix' "$log_file"; then
-      log_planted_hits=$((log_planted_hits + 1))
-    fi
-
-    if [ -n "$planted" ] && grep -Fq -- "$planted" "${archive_files[@]}"; then
-      archive_planted_hits=$((archive_planted_hits + 1))
-    fi
-    if grep -Eiq '[A-Za-z0-9-]\.ts\.net' "${archive_files[@]}"; then
-      archive_planted_hits=$((archive_planted_hits + 1))
-    fi
-    if grep -Eq 'CurrentTailnet|MagicDNSSuffix' "${archive_files[@]}"; then
-      archive_planted_hits=$((archive_planted_hits + 1))
-    fi
-
-    # Also check that none of the real CI_RESULTS_CONFIG private forms leaked in the control run.
-    local entry rest member kind form c_log c_arch
-    for entry in "${form_lines[@]}"; do
-      [ -z "$entry" ] && continue
-      member=${entry%% *}
-      rest=${entry#* }
-      kind=${rest%% *}
-      form=${rest#* }
-      [ -z "$form" ] && continue
-      c_log=$(grep -Fc -- "$form" "$log_file" || true)
-      c_arch=$({ grep -Fch -- "$form" "${archive_files[@]}" 2>/dev/null || true; } | awk '{s+=$1} END{print s+0}')
-      if [ "$c_log" -gt 0 ] || [ "$c_arch" -gt 0 ]; then
-        real_hits=$((real_hits + c_log + c_arch))
-        real_hit_labels+=("${member} ${kind}")
-      fi
-    done
-
-    if [ "$real_hits" -gt 0 ]; then
-      local joined
-      joined=$(printf '%s, ' "${real_hit_labels[@]}")
-      joined=${joined%, }
-      LOG_CHECK_LINE="log check: ${real_hits} hits: ${joined}"
-      printf '%s\n' "$LOG_CHECK_LINE"
-      return 1
-    fi
-
-    LOG_CHECK_LINE="log check: control: ${log_planted_hits} of 3 planted hits in the log, ${archive_planted_hits} of 3 in its archive"
-    printf '%s\n' "$LOG_CHECK_LINE"
-    if [ "$log_planted_hits" -ne 3 ] || [ "$archive_planted_hits" -ne 3 ]; then
-      return 1
-    fi
-    return 0
-  fi
-
-  # Normal / debug scan: count every private form, every .ts.net match, and every tailscale status key.
-  local total_hits=0
+  # Every mode counts each private form of CI_RESULTS_CONFIG in the log and its archive; all but
+  # the control, which plants them, also count each .ts.net name and each `tailscale status` key.
+  local hits=0 count entry rest member kind form
   local -a hit_labels=()
-  local entry rest member kind form c_log c_arch
-
-  for entry in "${form_lines[@]}"; do
+  while IFS= read -r entry; do
     [ -z "$entry" ] && continue
     member=${entry%% *}
     rest=${entry#* }
     kind=${rest%% *}
     form=${rest#* }
     [ -z "$form" ] && continue
-    c_log=$(grep -Fc -- "$form" "$log_file" || true)
-    c_arch=$({ grep -Fch -- "$form" "${archive_files[@]}" 2>/dev/null || true; } | awk '{s+=$1} END{print s+0}')
-    if [ "$c_log" -gt 0 ] || [ "$c_arch" -gt 0 ]; then
-      total_hits=$((total_hits + c_log + c_arch))
+    count=$(count_matches -F "$form" "$log_file" "${archive_files[@]}")
+    if [ "$count" -gt 0 ]; then
+      hits=$((hits + count))
       hit_labels+=("${member} ${kind}")
     fi
-  done
+  done < <(CI_RESULTS_CONFIG="$CFG_TEXT" "$FORMS_SCRIPT" --forms)
 
-  c_log=$(grep -Eic '[A-Za-z0-9-]\.ts\.net' "$log_file" || true)
-  c_arch=$({ grep -Eich '[A-Za-z0-9-]\.ts\.net' "${archive_files[@]}" 2>/dev/null || true; } | awk '{s+=$1} END{print s+0}')
-  if [ "$c_log" -gt 0 ] || [ "$c_arch" -gt 0 ]; then
-    total_hits=$((total_hits + c_log + c_arch))
-    hit_labels+=("ts.net")
+  if [ "$mode" != "control" ]; then
+    count=$(count_matches -Ei "$TS_NET" "$log_file" "${archive_files[@]}")
+    if [ "$count" -gt 0 ]; then
+      hits=$((hits + count))
+      hit_labels+=("ts.net")
+    fi
+    count=$(count_matches -E "$TAILSCALE_STATUS" "$log_file" "${archive_files[@]}")
+    if [ "$count" -gt 0 ]; then
+      hits=$((hits + count))
+      hit_labels+=("tailscale-status")
+    fi
   fi
 
-  c_log=$(grep -Ec 'CurrentTailnet|MagicDNSSuffix' "$log_file" || true)
-  c_arch=$({ grep -Ech 'CurrentTailnet|MagicDNSSuffix' "${archive_files[@]}" 2>/dev/null || true; } | awk '{s+=$1} END{print s+0}')
-  if [ "$c_log" -gt 0 ] || [ "$c_arch" -gt 0 ]; then
-    total_hits=$((total_hits + c_log + c_arch))
-    hit_labels+=("tailscale-status")
-  fi
-
-  if [ "$total_hits" -gt 0 ]; then
+  if [ "$hits" -gt 0 ]; then
     local joined
     joined=$(printf '%s, ' "${hit_labels[@]}")
-    joined=${joined%, }
-    LOG_CHECK_LINE="log check: ${total_hits} hits: ${joined}"
-    printf '%s\n' "$LOG_CHECK_LINE"
+    printf '%s\n' "log check: ${hits} hits: ${joined%, }"
     return 1
   fi
 
-  LOG_CHECK_LINE="log check: 0 hits in ${log_lines} lines of the log and ${file_count} files of its archive"
-  printf '%s\n' "$LOG_CHECK_LINE"
+  if [ "$mode" = "control" ]; then
+    # The three planted values, each required in the log and in its archive: the random value, a
+    # .ts.net name and a `tailscale status` key.
+    local in_log=0 in_archive=0 i
+    local -a flags=(-F -Ei -E) patterns=("$planted" "$TS_NET" "$TAILSCALE_STATUS")
+    for i in 0 1 2; do
+      [ -n "${patterns[i]}" ] || continue
+      if [ "$(count_matches "${flags[i]}" "${patterns[i]}" "$log_file")" -gt 0 ]; then
+        in_log=$((in_log + 1))
+      fi
+      if [ "$(count_matches "${flags[i]}" "${patterns[i]}" "${archive_files[@]}")" -gt 0 ]; then
+        in_archive=$((in_archive + 1))
+      fi
+    done
+    printf '%s\n' "log check: control: ${in_log} of 3 planted hits in the log, ${in_archive} of 3 in its archive"
+    if [ "$in_log" -ne 3 ] || [ "$in_archive" -ne 3 ]; then
+      return 1
+    fi
+    return 0
+  fi
+
+  printf '%s\n' "log check: 0 hits in ${log_lines} lines of the log and ${file_count} files of its archive"
   return 0
 }
 
 # Downloads a run attempt's log and log archive into a fresh directory under $WORK_DIR and runs check_log_and_archive.
-# Sets LAST_LOG_FILE and LAST_ARCHIVE_DIR for scenario-specific log inspection.
+# Sets LAST_LOG_FILE for scenario-specific log inspection.
 fetch_and_check_logs() {
   local run_id=$1
   local attempt=$2
@@ -373,21 +325,24 @@ fetch_and_check_logs() {
   check_log_and_archive "$log_file" "$archive_dir" "$run_id" "$attempt" "$mode" "$planted"
 }
 
-# Reads broker proxy call counts for a run's check_run_ids via --broker-logs '<command>'.
-# Sets PROXY_LINE and prints it.
+# Reads broker proxy call counts for a run's check_run_ids via --broker-logs '<command>' and prints
+# the proxy line.
 check_broker_logs() {
   local run_id=$1
   local attempt=$2
 
   if [ -z "$BROKER_LOGS_CMD" ]; then
-    PROXY_LINE="proxy line: UNKNOWN: the broker's log could not be read (no --broker-logs command was given)"
-    printf '%s\n' "$PROXY_LINE"
+    printf '%s\n' "proxy line: UNKNOWN: the broker's log could not be read (no --broker-logs command was given)"
     return 0
   fi
 
   local jobs_json check_run_ids
   jobs_json=$(gh api "repos/${REPO}/actions/runs/${run_id}/attempts/${attempt}/jobs" 2>/dev/null || printf '{}')
   check_run_ids=$(jq -r '[.jobs[]?.id | tostring] | join(",")' <<<"$jobs_json")
+  if [ -z "$check_run_ids" ]; then
+    printf '%s\n' "proxy line: UNKNOWN: the run's check runs could not be read"
+    return 0
+  fi
 
   local out_file err_file
   out_file="$WORK_DIR/broker-${run_id}-a${attempt}.out"
@@ -396,8 +351,7 @@ check_broker_logs() {
     local first_err
     first_err=$(head -n 1 "$err_file" | tr '\r' ' ')
     [ -z "$first_err" ] && first_err="command exited non-zero"
-    PROXY_LINE="proxy line: UNKNOWN: the broker's log could not be read (${first_err})"
-    printf '%s\n' "$PROXY_LINE"
+    printf '%s\n' "proxy line: UNKNOWN: the broker's log could not be read (${first_err})"
     return 0
   fi
 
@@ -422,10 +376,7 @@ with open(path, "r", encoding="utf-8", errors="replace") as fh:
             continue
         if rec.get("message") != "airlock proxy: a call to a bound host":
             continue
-        cid = str(rec.get("ci_check_run_id", ""))
-        if ids and cid not in ids:
-            continue
-        if not ids and not cid:
+        if str(rec.get("ci_check_run_id", "")) not in ids:
             continue
         calls += 1
         if rec.get("status") == 201:
@@ -435,8 +386,7 @@ PY
   )
   calls=${counts%% *}
   stored=${counts#* }
-  PROXY_LINE="proxy line: ${calls} calls of run ${run_id}, ${stored} stored"
-  printf '%s\n' "$PROXY_LINE"
+  printf '%s\n' "proxy line: ${calls} calls of run ${run_id}, ${stored} stored"
 }
 
 # Polls `gh run list` every 5 seconds for up to 3 minutes for a push run of ci-results.yaml at <sha>.
@@ -449,12 +399,11 @@ wait_for_run_listed() {
 
   while [ "$SECONDS" -le "$deadline" ]; do
     local json row
-    json=$(gh run list --repo "$REPO" --workflow "$WORKFLOW_FILE" --commit "$sha" --event push --json databaseId,attempt,status 2>/dev/null || printf '[]')
-    row=$(jq -r '.[0] | select(. != null) | "\(.databaseId) \(.attempt // 1) \(.status // "")"' <<<"$json")
+    json=$(gh run list --repo "$REPO" --workflow "$WORKFLOW_FILE" --commit "$sha" --event push --json databaseId,attempt 2>/dev/null || printf '[]')
+    row=$(jq -r '.[0] | select(. != null) | "\(.databaseId) \(.attempt // 1)"' <<<"$json")
     if [ -n "$row" ]; then
       FOUND_RUN_ID=${row%% *}
-      local rest=${row#* }
-      FOUND_ATTEMPT=${rest%% *}
+      FOUND_ATTEMPT=${row#* }
       return 0
     fi
     sleep 5
@@ -470,7 +419,9 @@ run_dispatch_cli() {
     bun "$DISPATCH_CLI" "$@"
 }
 
-# Prints table rows for project results at <sha>. Sets PROJECT_RESULTS_JSON and PROJECT_RESULT_COUNT.
+# Prints table rows for project results at <sha>, or `UNKNOWN: Dispatch recorded nothing for run
+# <id>` when there are none, which its caller counts. Sets PROJECT_RESULTS_JSON and
+# PROJECT_RESULT_COUNT.
 print_project_results() {
   local sha=$1
   local run_id=$2
@@ -488,7 +439,39 @@ print_project_results() {
   jq -r '.[] | "| \(.attestation.predicate.check) | \(.attestation.predicate.verdict) | \(.attestation.predicate.job) | \(.attestation.predicate.leg) | \(.attestation.predicate.run.run_id) | \(.attestation.predicate.run.attempt) |"' <<<"$PROJECT_RESULTS_JSON"
 }
 
-# Creates a clean detached worktree at HEAD on a fresh two-segment branch `probe/ci-results-<UTC stamp>`.
+# count_rows <check> [<verdict> [<leg> [<attempt>]]]: prints how many rows of PROJECT_RESULTS_JSON
+# are of <check> with that verdict, leg and attempt; an empty or absent one matches any.
+count_rows() {
+  jq --arg check "$1" --arg verdict "${2:-}" --arg leg "${3:-}" --arg attempt "${4:-}" \
+    '[.[].attestation.predicate
+      | select(.check == $check and ($verdict == "" or .verdict == $verdict) and ($leg == "" or .leg == $leg)
+               and ($attempt == "" or (.run.attempt | tostring) == $attempt))]
+     | length' <<<"$PROJECT_RESULTS_JSON"
+}
+
+# expect_row <check> <verdict> [<leg> <attempt>]: prints a FAIL line and sets STATUS=1 when
+# PROJECT_RESULTS_JSON holds no such row.
+expect_row() {
+  local rows
+  rows=$(count_rows "$@")
+  if [ "$rows" -eq 0 ]; then
+    printf 'FAIL: no %s row of %s%s for run %s\n' "$2" "$1" "${3:+ leg $3 attempt $4}" "$RUN_ID"
+    STATUS=1
+  fi
+}
+
+# expect_no_row <check> [<leg> <attempt>]: prints a FAIL line and sets STATUS=1 when
+# PROJECT_RESULTS_JSON holds a row of <check>, of any verdict, of that leg and attempt.
+expect_no_row() {
+  local rows
+  rows=$(count_rows "$1" "" "${2:-}" "${3:-}")
+  if [ "$rows" -ne 0 ]; then
+    printf 'FAIL: %s row(s) of %s%s for run %s\n' "$rows" "$1" "${2:+ leg $2 attempt $3}" "$RUN_ID"
+    STATUS=1
+  fi
+}
+
+# Creates a clean worktree at HEAD on a fresh two-segment branch `probe/ci-results-<UTC stamp>-<random>`.
 # Populates PROBE_BRANCH, PROBE_WT, BASE_SHA.
 prepare_probe_worktree() {
   local stamp
@@ -586,7 +569,7 @@ while [ "$#" -gt 0 ]; do
       shift 2
       ;;
     -h | --help)
-      sed -n '2,50p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+      awk 'NR > 1 && !/^#/ { exit } NR > 1 { sub(/^# ?/, ""); print }' "${BASH_SOURCE[0]}"
       exit 0
       ;;
     --)
@@ -604,6 +587,13 @@ while [ "$#" -gt 0 ]; do
       shift
       ;;
   esac
+done
+
+# Verify required commands exist before anything else: load_config already runs jq.
+for cmd in git gh jq bun unzip python3; do
+  if ! command -v "$cmd" >/dev/null 2>&1; then
+    usage_err "missing required command: $cmd"
+  fi
 done
 
 # Validate --config first, before doing anything else.
@@ -652,13 +642,6 @@ case "$SCENARIO" in
     fi
     ;;
 esac
-
-# Verify required commands exist before creating worktree/branch.
-for cmd in git gh jq bun unzip python3; do
-  if ! command -v "$cmd" >/dev/null 2>&1; then
-    usage_err "missing required command: $cmd"
-  fi
-done
 
 WORK_DIR=$(mktemp -d "${TMPDIR:-/tmp}/ci-results-push.XXXXXX")
 BRANCH_PUSHED=0
@@ -748,8 +731,17 @@ else
   gh run watch "$RUN_ID" --repo "$REPO" --exit-status || run_watch_exit=$?
 fi
 
-# Read project results and print table.
+# Read project results and print table. No row fails every scenario but secret-unset and cancel,
+# which expect none.
 print_project_results "$PROBE_SHA" "$RUN_ID"
+case "$SCENARIO" in
+  secret-unset | cancel) ;;
+  *)
+    if [ "$PROJECT_RESULT_COUNT" -eq 0 ]; then
+      STATUS=1
+    fi
+    ;;
+esac
 
 # Run log check for attempt 1 (or control mode for leak-planted).
 log_mode="normal"
@@ -771,21 +763,49 @@ case "$SCENARIO" in
       printf 'UNKNOWN: no check_run_id claim type line found in run %s\n' "$RUN_ID"
       STATUS=1
     fi
-    if [ "$PROJECT_RESULT_COUNT" -eq 0 ]; then
+    if [ "${run_watch_exit:-0}" -ne 0 ]; then
+      printf 'FAIL: pass run %s failed\n' "$RUN_ID"
       STATUS=1
     fi
+    for check in "${PROBE_CHECKS[@]}"; do
+      expect_row "$check" pass
+    done
     ;;
 
   bypass)
     jobs_json=$(gh api "repos/${REPO}/actions/runs/${RUN_ID}/attempts/${ATTEMPT}/jobs" 2>/dev/null || printf '{}')
-    bypass_conclusion=$(jq -r '.jobs[] | select(.name == "go-checks") | .steps[] | select(.name == "bypass" or .name == "Run bypass") | .conclusion' <<<"$jobs_json" | head -n 1)
-    if [ -z "$bypass_conclusion" ]; then
-      bypass_conclusion=$(jq -r '[.jobs[] | select(.name == "go-checks") | .steps[] | select(.conclusion == "failure")] | .[0].conclusion // "unknown"' <<<"$jobs_json")
-    fi
-    printf 'bypass: refused (%s)\n' "$bypass_conclusion"
+    bypass_conclusion=$(jq -r '.jobs[]? | select(.name == "go-checks") | .steps[] | select(.name == "bypass") | .conclusion' <<<"$jobs_json" | head -n 1)
+    printf 'bypass: refused (%s)\n' "${bypass_conclusion:-unknown}"
     fail_rows=$(jq '[.[] | select(.attestation.predicate.job == "go-checks" and .attestation.predicate.verdict == "fail")] | length' <<<"$PROJECT_RESULTS_JSON")
     if [ "$fail_rows" -ne 0 ]; then
       printf 'FAIL: bypass produced %s fail row(s)\n' "$fail_rows"
+      STATUS=1
+    fi
+    ;;
+
+  fail-one)
+    expect_row probe-ci-results-kind-string fail
+    expect_row probe-ci-results-git-kind pass
+    expect_row probe-ci-results-file-kind pass
+    ;;
+
+  skip-one | delete-one)
+    expect_no_row probe-ci-results-kind-string
+    expect_row probe-ci-results-git-kind pass
+    expect_row probe-ci-results-file-kind pass
+    ;;
+
+  two-legs-b-fails)
+    for check in "${PROBE_CHECKS[@]}"; do
+      expect_row "$check" pass a 1
+      expect_row "$check" fail b 1
+    done
+    ;;
+
+  cancel)
+    run_conclusion=$(gh run view "$RUN_ID" --repo "$REPO" --json conclusion -q .conclusion 2>/dev/null || printf '')
+    if [ "$run_conclusion" != "cancelled" ]; then
+      printf 'FAIL: run %s concluded %s, not cancelled\n' "$RUN_ID" "${run_conclusion:-unknown}"
       STATUS=1
     fi
     ;;
@@ -874,16 +894,28 @@ PY
     gh run rerun "$RUN_ID" --repo "$REPO" --failed
     gh run watch "$RUN_ID" --repo "$REPO" --exit-status || STATUS=1
     print_project_results "$PROBE_SHA" "$RUN_ID"
+    if [ "$PROJECT_RESULT_COUNT" -eq 0 ]; then
+      STATUS=1
+    fi
     if ! fetch_and_check_logs "$RUN_ID" 2 normal; then
       STATUS=1
     fi
     check_broker_logs "$RUN_ID" 2
+    for check in "${PROBE_CHECKS[@]}"; do
+      expect_row "$check" pass b 2
+      expect_row "$check" fail b 1
+      expect_row "$check" pass a 1
+      expect_no_row "$check" a 2
+    done
     ;;
 
   debug-rerun)
     gh run rerun "$RUN_ID" --repo "$REPO" --debug
     gh run watch "$RUN_ID" --repo "$REPO" --exit-status || STATUS=1
     print_project_results "$PROBE_SHA" "$RUN_ID"
+    if [ "$PROJECT_RESULT_COUNT" -eq 0 ]; then
+      STATUS=1
+    fi
     if ! fetch_and_check_logs "$RUN_ID" 2 debug; then
       STATUS=1
     fi
@@ -891,11 +923,7 @@ PY
     ;;
 
   model-fail)
-    model_fail_rows=$(jq '[.[] | select(.attestation.predicate.job == "formal-models" and .attestation.predicate.verdict == "fail")] | length' <<<"$PROJECT_RESULTS_JSON")
-    if [ "$model_fail_rows" -eq 0 ]; then
-      printf 'UNKNOWN: no formal-models fail row stored for run %s\n' "$RUN_ID"
-      STATUS=1
-    fi
+    expect_row "$MODEL_CHECK" fail
     ;;
 
   deep-fail)
@@ -903,17 +931,13 @@ PY
       printf 'FAIL: deep-fail run %s passed unexpectedly\n' "$RUN_ID"
       STATUS=1
     fi
-    if grep -Fq 'fixture' "$LAST_LOG_FILE" && grep -Fq 'mutex' "$LAST_LOG_FILE"; then
-      printf 'deep-fail: log/summary names fixture and mutex\n'
+    if grep -Fq 'FAIL fixture mutex ' "$LAST_LOG_FILE"; then
+      printf 'deep-fail: log/summary holds the verdict FAIL fixture mutex\n'
     else
-      printf 'UNKNOWN: deep-fail log of run %s did not name fixture and mutex\n' "$RUN_ID"
+      printf 'UNKNOWN: deep-fail log of run %s holds no verdict FAIL fixture mutex\n' "$RUN_ID"
       STATUS=1
     fi
-    model_fail_rows=$(jq '[.[] | select(.attestation.predicate.job == "formal-models" and .attestation.predicate.verdict == "fail")] | length' <<<"$PROJECT_RESULTS_JSON")
-    if [ "$model_fail_rows" -eq 0 ]; then
-      printf 'UNKNOWN: no formal-models fail row stored for run %s\n' "$RUN_ID"
-      STATUS=1
-    fi
+    expect_row "$MODEL_CHECK" fail
     ;;
 
   deep-pass)
@@ -921,6 +945,7 @@ PY
       printf 'FAIL: deep-pass first run %s failed\n' "$RUN_ID"
       STATUS=1
     fi
+    expect_row "$MODEL_CHECK" pass
     # Second push on the same branch to verify Go fuzz corpus restore from the first run's save.
     git -C "$PROBE_WT" -c user.name="ci-results-probe" -c user.email="probe@example.invalid" commit --allow-empty -m "probe(ci-results): deep-pass corpus restore control" >/dev/null
     PROBE_SHA_2=$(git -C "$PROBE_WT" rev-parse HEAD)
@@ -932,11 +957,14 @@ PY
       ATTEMPT_2=$FOUND_ATTEMPT
       gh run watch "$RUN_ID_2" --repo "$REPO" --exit-status || STATUS=1
       print_project_results "$PROBE_SHA_2" "$RUN_ID_2"
+      if [ "$PROJECT_RESULT_COUNT" -eq 0 ]; then
+        STATUS=1
+      fi
       if ! fetch_and_check_logs "$RUN_ID_2" "$ATTEMPT_2" normal; then
         STATUS=1
       fi
       check_broker_logs "$RUN_ID_2" "$ATTEMPT_2"
-      corpus_line=$(grep -Eo 'Go fuzz corpus: .* \([0-9]+ entries, [0-9]+ bytes\)' "$LAST_LOG_FILE" | tail -n 1 || true)
+      corpus_line=$(grep -Eo 'Go fuzz corpus: .* \([1-9][0-9]* entries, [0-9]+ bytes\)' "$LAST_LOG_FILE" | tail -n 1 || true)
       if [ -n "$corpus_line" ]; then
         printf 'deep-pass corpus restore: %s\n' "$corpus_line"
       else

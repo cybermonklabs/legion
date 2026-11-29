@@ -48,6 +48,7 @@ import yaml
 from ci_filter_coverage import (
     CACHE_WORKFLOW,
     CACHE_WORKFLOWS,
+    EXPRESSION,
     REPO,
     WORKFLOW,
     RepositoryInputError,
@@ -67,7 +68,7 @@ from ci_filter_coverage import (
     step_workdir,
     where_if,
 )
-from ci_report_rule import RESULTS_ACTION
+from ci_report_rule import RESULTS_ACTION, runs_results_action
 from workflow_paths import REQUIRED_CHECKS, UniqueKeyLoader, events
 
 
@@ -101,12 +102,12 @@ WORKFLOW_SUFFIXES = (".yaml", ".yml")
 @cache
 def directory_workflows() -> dict:
     """Every workflow of this repository, as {its repository-relative path: the parsed document},
-    in path order. The five rules that walk the directory - the push-condition rule (through
+    in path order. The six rules that walk the directory - the push-condition rule (through
     ci_only_documents), the cache rule, the filter-input rule (check_filter_inputs of
-    ci_filter_coverage, rule 21), the merge-group rule and the report rule (check_report_steps of
-    ci_report_rule, rule 26) - read this one answer, the filter-input rule and the report rule as
-    main() hands it to them: parsing each file for each of them is a second read of every workflow
-    in the repository."""
+    ci_filter_coverage, rule 21), the merge-group rule, the report rule (check_report_steps of
+    ci_report_rule, rule 26) and the results-workflow rule (check_ci_results_workflow, rule 27) -
+    read this one answer, the filter-input rule and the report rule as main() hands it to them:
+    parsing each file for each of them is a second read of every workflow in the repository."""
     try:
         paths = sorted(p for p in (REPO / WORKFLOW_DIR).iterdir() if p.suffix in WORKFLOW_SUFFIXES)
     except Exception as exc:
@@ -685,11 +686,15 @@ def binaries_step_reason(document: dict, job: dict, step: dict) -> str:
     return around_reason(document, job_up_to(job, step, including=False), [step])
 
 
+def spelt(value) -> str:
+    """A value as the workflow spells it: YAML reads an unquoted true or false as a boolean, which
+    str() would name True or False."""
+    return str(value).lower() if isinstance(value, bool) else str(value).strip()
+
+
 def if_spelt(step: dict) -> str:
-    """A step's `if:` as the workflow spells it: YAML reads an unquoted true or false as a
-    boolean, which str() would name True or False."""
-    given = step["if"]
-    return str(given).lower() if isinstance(given, bool) else str(given).strip()
+    """A step's `if:` as the workflow spells it."""
+    return spelt(step["if"])
 
 
 # The inputs of actions/setup-go that choose the Go a job builds with: go-version-file and
@@ -1112,10 +1117,9 @@ RESULTS_WHY = {
           "another workflow, a pull_request_target one among them, could hand a value to a fork's code or print "
           "it unmasked"),
 }
-# A GitHub expression, and the contexts rules (d) and (f) look for in one: vars, secrets, and the
-# steps context, read as the step and the part of it that a reference names. A name inside a
+# The contexts rules (d) and (f) look for in a GitHub expression (EXPRESSION): vars, secrets, and
+# the steps context, read as the step and the part of it that a reference names. A name inside a
 # quote, or after a dot (steps.secrets), is no context.
-EXPRESSION = re.compile(r"\$\{\{(.*?)\}\}", re.S)
 VARS_CONTEXT = re.compile(r"(?<![\w.'\"-])vars(?![\w-])", re.I)
 SECRETS_CONTEXT = re.compile(r"(?<![\w.'\"-])secrets(?![\w-])", re.I)
 STEPS_CONTEXT = re.compile(r"(?<![\w.'\"-])steps(?![\w-])\s*(?:\.\s*([\w-]+)|\[\s*'([^']*)'\s*\])?"
@@ -1127,11 +1131,6 @@ TRACE = re.compile(r"(?<![\w-])set\b[^\n;&|#]*?(?:\s-[A-Za-z]*x[A-Za-z]*|\s-o\s+
                    r"|(?<![\w./-])(?:bash|sh)\s+(?:-[A-Za-z]*\s+)*-[A-Za-z]*x[A-Za-z]*(?![\w-])")
 TRACE_SHELL = re.compile(r"(?<![\w-])-[A-Za-z]*x[A-Za-z]*(?![\w-])|(?<![\w-])-o\s+xtrace(?![\w-])")
 DOWNLOADER = re.compile(r"(?<![\w./-])(?:curl|wget)(?![\w.-])")
-
-
-def spelt(value) -> str:
-    """A value as the workflow spells it, as if_spelt reads an `if:`."""
-    return str(value).lower() if isinstance(value, bool) else str(value).strip()
 
 
 def results_label(step: dict) -> str:
@@ -1305,7 +1304,7 @@ def check_ci_results_workflow(problems: list) -> None:
 
     jobs = {job_id: job if isinstance(job, dict) else {} for job_id, job in (document.get("jobs") or {}).items()}
     reporting = [job_id for job_id, job in jobs.items()
-                 if any(str(s.get("uses", "")).split("@")[0].rstrip("/") == RESULTS_ACTION for s in results_steps(job))]
+                 if runs_results_action(results_steps(job))]
 
     triggers = events(document)
     for trigger in triggers:

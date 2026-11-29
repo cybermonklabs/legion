@@ -1,10 +1,11 @@
 --- a/.github/workflows/ci-results.yaml
 +++ b/.github/workflows/ci-results.yaml
-@@ -193,6 +193,21 @@ jobs:
+@@ -193,6 +193,22 @@ jobs:
          with:
            report: ${{ runner.temp }}/spec-report/report.jsonl
            project: ${{ steps.mask.outputs.project }}
 +      - id: bypass
++        name: bypass
 +        if: ${{ !cancelled() && steps.tailnet.outcome == 'success' }}
 +        continue-on-error: true
 +        shell: bash

@@ -46,6 +46,13 @@ from ci_filter_coverage import as_go_test, error, step_label
 # ssh, docker run), which it reads as that program's argument. A go test of a plain go and test is
 # read wherever it stands.
 RESULTS_ACTION = "./.github/actions/dispatch-results"
+
+
+def runs_results_action(steps) -> bool:
+    """Whether one of a job's steps, each a mapping, runs RESULTS_ACTION."""
+    return any(str(s.get("uses", "")).split("@")[0].rstrip("/") == RESULTS_ACTION for s in steps)
+
+
 VERBOSE = re.compile(r"--?(test\.)?v(?:=(.*))?")
 JSON = re.compile(r"--?json(?:=(?:1|t|T|TRUE|true|True))?")
 TEST_BINARY_ARGUMENTS = {"-args", "--args"}
@@ -1259,7 +1266,9 @@ def models_reports(script: str) -> bool:
     three words as words of the line, the first where the program of its command can stand
     (program_words, so `echo python3 tests/models/models.py run --report r` runs none), then, before
     the command's end - a pipe, a list operator or the ")" that closes it - MODELS_REPORT and a word
-    after it, or MODELS_REPORT joined to its file by an =. A redirection's target is no word of it."""
+    after it, or MODELS_REPORT joined to its file by an =. A redirection's target is no word of it,
+    a process substitution there (past_target) to its ")"; a target this rule cannot read ends the
+    command's words."""
     width = len(MODELS_COMMAND)
     for line in command_lines(script):
         tokens = shell_tokens(line)
@@ -1277,7 +1286,10 @@ def models_reports(script: str) -> bool:
                 if token.operator and (token.text in COMMAND_ENDS or token.text == ")"):
                     break
                 if token.operator and REDIRECTION.fullmatch(token.text):
-                    j += 2
+                    after = past_target(tokens, j)
+                    if after is None:
+                        break
+                    j = after
                     continue
                 following = tokens[j + 1] if j + 1 < len(tokens) else None
                 if not token.operator and not token.expands and (
@@ -1340,7 +1352,7 @@ def check_report_steps(workflows: dict, problems: list) -> list:
     for path, document in workflows.items():
         for job_id, job in ((document or {}).get("jobs") or {}).items():
             steps = [s for s in (job or {}).get("steps") or [] if isinstance(s, dict)]
-            if not any(str(s.get("uses", "")).split("@")[0].rstrip("/") == RESULTS_ACTION for s in steps):
+            if not runs_results_action(steps):
                 continue
             jobs += 1
             reports = False

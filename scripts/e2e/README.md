@@ -358,7 +358,7 @@ Each item below names a script, then what it proves.
 
 - `ci-results-push.sh`
 
-  live push driver for `.github/workflows/ci-results.yaml`: pushes a temporary two-segment probe branch (`probe/ci-results-<UTC stamp>`) to `cybermonklabs/legion` with `.dispatch/spec/probe-ci-results.yaml` and a scenario patch, watches the run, reads results back from Dispatch under the operator's own session (`bun packages/envoy-client/bin/dispatch.ts results`), checks both the run log and its downloaded archive recursively for any private form of `CI_RESULTS_CONFIG` or tailnet leak, and deletes the temporary branch on exit.
+  live push driver for `.github/workflows/ci-results.yaml`: pushes a temporary two-segment probe branch (`probe/ci-results-<UTC stamp>-<random>`) to `cybermonklabs/legion` with `.dispatch/spec/probe-ci-results.yaml` and a scenario patch, watches the run, reads results back from Dispatch under the operator's own session (`bun packages/envoy-client/bin/dispatch.ts results`), checks both the run log and its downloaded archive recursively for any private form of `CI_RESULTS_CONFIG` or tailnet leak, and deletes the temporary branch on exit.
   Scenarios: `leak-planted` (control, run first), `pass`, `bypass`, `fail-one`, `skip-one`, `delete-one`, `two-legs-b-fails`, `rerun-failed`, `cancel`, `other-commit`, `issue-route` (requires `--probe-issue <KEY>`), `secret-unset`, `debug-rerun`, `model-fail`, `deep-fail`, and `deep-pass`.
   Requires `--config <file>` outside the checkout holding the nine-member `CI_RESULTS_CONFIG` JSON object checked by `.github/scripts/ci-results-private-forms.sh --check`, the operator's own `gh` login and Dispatch session credential, and optionally `--broker-logs '<command>'`.
   It pushes temporary branches to GitHub and deletes them on exit;
@@ -4839,7 +4839,7 @@ git -C <checkout> worktree remove --force "$TMPDIR/<head tree>"
 scripts/e2e/ci-results-push.sh --config <file> [--probe-issue <KEY>] [--broker-logs '<command>'] <scenario>
 ```
 
-Drives `.github/workflows/ci-results.yaml` on GitHub Actions by pushing a temporary two-segment probe branch (`probe/ci-results-<UTC stamp>`) from a clean detached worktree at `HEAD`, waiting for the push run (`gh run list` then `gh run watch`), reading results back from Dispatch through `bun packages/envoy-client/bin/dispatch.ts`, checking the run's log and unpacked log archive recursively for any private form of `CI_RESULTS_CONFIG`, `.ts.net` name, or `tailscale status` key, and deleting the temporary probe branch on exit.
+Drives `.github/workflows/ci-results.yaml` on GitHub Actions by pushing a temporary two-segment probe branch (`probe/ci-results-<UTC stamp>-<random>`) from a clean worktree at `HEAD`, waiting for the push run (`gh run list` then `gh run watch`), reading results back from Dispatch through `bun packages/envoy-client/bin/dispatch.ts`, checking the run's log and unpacked log archive recursively for any private form of `CI_RESULTS_CONFIG`, `.ts.net` name, or `tailscale status` key, and deleting the temporary probe branch on exit.
 
 Required operator inputs:
 
