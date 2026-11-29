@@ -181,6 +181,10 @@ test("over MCP the server offers only the Envoy tools, refuses dispatch_ask, poi
       HOME: stateDirectory,
       ENVOY_NATS_URL: broker.url,
       ENVOY_URL: `http://127.0.0.1:${listener.port}`,
+      // An hour between heartbeats, past the command's guard: no heartbeat registers within the
+      // row, so only the registration the mod's hello makes can carry its modes, and a session
+      // that advertises them only at its next heartbeat fails the wait for them by its name.
+      ENVOY_HEARTBEAT_MS: "3600000",
       CLAUDE_CODE_SESSION_ID: "ses_mcp",
       CLAUDE_PLUGIN_DATA: stateDirectory,
       // The socket the server binds for its mod, and the one the fake mod below connects to,
@@ -285,6 +289,10 @@ test("the session advertises its delivery modes for a mod that polls and never s
       HOME: stateDirectory,
       ENVOY_NATS_URL: broker.url,
       ENVOY_URL: `http://127.0.0.1:${listener.port}`,
+      // An hour between heartbeats, past the command's guard: no heartbeat registers within the
+      // row, so only the registration the mod's poll makes can carry its modes, and a session
+      // that advertises them only at its next heartbeat fails the wait for them by its name.
+      ENVOY_HEARTBEAT_MS: "3600000",
       CLAUDE_CODE_SESSION_ID: "ses_quiet",
       CLAUDE_PLUGIN_DATA: stateDirectory,
       XDG_RUNTIME_DIR: stateDirectory,
