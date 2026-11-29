@@ -524,13 +524,15 @@ func checkRoleFailedReason(fact intake.ClaimFailed, check record.ProductionCheck
 // own roles work it now) writes that row and suspends nobody: the check waits, its wake row defers
 // itself while the run holds the issue (checkWakeDue), and the check closes with the run's next
 // merge (openCheck) or at its bound (checkBound).
-// The claim of the check's role is then suspended, its session kept. Where the issue is closed, the
-// issue's Sandbox is deleted with the pod it ran in (record.IssueSuspend): both rows follow the
-// look's start row, so the suspension's fences find no later start and wait for the suspend
-// (store.IssueSuspension), and the pod goes until the next wake, whose launch makes the Sandbox
-// again. Where the issue waits in verifying, nothing of its pod is deleted (D6): the architect's
-// claim lives in the same pod, and the merger's completion can still be owed, so the idle release
-// frees the pod.
+// The claim of the check's role is then suspended, its session kept. Where the check's role is also
+// the agent of the issue's open retro after its close (retroHoldsRole), its claim is the retro's
+// and is not suspended; the suspension waits while that claim holds the pod. Where the issue is
+// closed, the issue's Sandbox is deleted with the pod it ran in (record.IssueSuspend): both rows
+// follow the look's start row, so the suspension's fences find no later start and wait for the
+// suspend (store.IssueSuspension), and the pod goes until the next wake, whose launch makes the
+// Sandbox again. Where the issue waits in verifying, nothing of its pod is deleted (D6): the
+// architect's claim lives in the same pod, and the merger's completion can still be owed, so the
+// idle release frees the pod.
 func (e *Engine) endLookPending(ctx context.Context, tx pgx.Tx, check *record.ProductionCheck, reason string) error {
 	if check.Last {
 		return e.closeCheck(ctx, tx, check, record.CheckNotRun)
@@ -547,8 +549,14 @@ func (e *Engine) endLookPending(ctx context.Context, tx pgx.Tx, check *record.Pr
 			"look", check.Looks, "phase", issue.Phase)
 		return nil
 	}
-	if err := e.suspend(ctx, tx, issue, check.Role, fmt.Sprintf("%s's production check waits for its next look", issue.Key)); err != nil {
+	retro, err := e.retroHoldsRole(ctx, tx, issue, check.Role)
+	if err != nil {
 		return err
+	}
+	if !retro {
+		if err := e.suspend(ctx, tx, issue, check.Role, fmt.Sprintf("%s's production check waits for its next look", issue.Key)); err != nil {
+			return err
+		}
 	}
 	if issue.Phase == phase.Verifying {
 		e.logOnCommit(ctx, "workflow: production check waits, its issue's pod kept", "issue", issue.Key, "mergeCommit", check.MergeSHA, "look", check.Looks)
@@ -610,7 +618,9 @@ func (e *Engine) nameWake(ctx context.Context, tx pgx.Tx, check *record.Producti
 // its deadline waited for this check (lingerExpired): once no check of the tree is open its close
 // is re-armed with a LingerClose row due now, a duplicate of the waiting row's event, so applying
 // both is harmless. An issue whose work runs again (record.RunsAgain) retires nobody and suspends
-// nothing: the claims and the pod are the run's.
+// nothing: the claims and the pod are the run's. A checking role that is also the agent of the
+// issue's open retro after its close (retroHoldsRole) is not closed: the retro's end closes it
+// (finishRetroAfterClose), and the suspension waits while it holds the pod.
 // An issue that waits in verifying (D6) has only the checking role's claim closed, and nothing of
 // its pod is deleted, since its leave at its close queues that suspension (leave). The production
 // term of its close changed, so its checks are read again (askCloseRead), and the owning architect
@@ -630,9 +640,15 @@ func (e *Engine) closeCheck(ctx context.Context, tx pgx.Tx, check *record.Produc
 			"mergeCommit", check.MergeSHA, "phase", issue.Phase)
 		return nil
 	}
-	if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "issue_close", Tree: issue.Tree, Role: check.Role,
-		Generation: issue.Generation, Reason: fmt.Sprintf("%s's production check closed as %s", issue.Key, outcome)}); err != nil {
+	retro, err := e.retroHoldsRole(ctx, tx, issue, check.Role)
+	if err != nil {
 		return err
+	}
+	if !retro {
+		if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "issue_close", Tree: issue.Tree, Role: check.Role,
+			Generation: issue.Generation, Reason: fmt.Sprintf("%s's production check closed as %s", issue.Key, outcome)}); err != nil {
+			return err
+		}
 	}
 	if issue.Phase == phase.Verifying {
 		if err := e.closeWaitNoResult(ctx, tx, issue, *check); err != nil {
