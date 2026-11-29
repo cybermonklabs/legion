@@ -73,15 +73,24 @@ import { integerSetting, type StallLimitsLog } from "@legion/pi-shared/stall-lim
  * reads it. The compaction is asked for with the same origin
  * (`session/agent-session.ts:9653-9657`). A rung the host does not take sends no such request, so
  * the hold stays on, as at the old pin. The rung's hidden turn runs the host's pre-prompt
- * compaction before that request (`session/agent-session.ts:11657-11666`), under the hold: the
- * host holds that compaction's summary request, which would carry the refused turn to OpenAI
- * again; a compaction that fails ends with its error and the turn goes on
- * (`session/session-maintenance.ts:6395-6411`), so the turn runs without that compaction and its
- * own request ends the hold. Each rung thus sends one copy of the refused request. Deciding to
- * retry is this plugin's, on the operator's behalf, with the settings below. That message waits
- * for the turn after the continuation, and it and the continuation's own text are taken out of
- * every request again (`CyberPolicyLadder.request`), and so is each refused reply, so the plain
- * retry sends what the refused request sent.
+ * compaction before that request (`session/agent-session.ts:11657-11668`), under the hold: the
+ * host holds each request of that compaction to an OpenAI route, which would carry the refused
+ * turn to OpenAI again. A held method fails and the host tries the next one
+ * (`session/session-maintenance.ts:6374-6393`); a local method (snapcompact, shake) or an armed
+ * speculative summary can still compact with no request (`:5440-5447, 5810-5823`), and when every
+ * method fails the compaction ends with its error (`:6395-6411`). Either way the turn goes on, and
+ * its first request ends the hold. A speculative summary that the pre-prompt check starts in the
+ * background is not awaited (`:2961-2963, 2985`): if its request leaves after the rung's first
+ * request ended the hold, that rung sends the refused turn twice, in an order the host decides. A
+ * memory backend's recall for the turn's system prompt also comes before that first request
+ * (`session/session-tools.ts:6220-6224`, reached from `session/agent-session.ts:11383`), so a
+ * recall that calls a held model is held for that turn: the local `mnemopi` backend with an OpenAI
+ * embedding model does (`packages/mnemopi/src/core/embeddings.ts:442-446`), and Legion's roles
+ * run `hindsight`, whose recall makes no model call the hold reads.
+ * Deciding to retry is this plugin's, on the operator's behalf, with the settings below. That
+ * message waits for the turn after the continuation, and it and the continuation's own text are
+ * taken out of every request again (`CyberPolicyLadder.request`), and so is each refused reply, so
+ * the plain retry sends what the refused request sent.
  *
  * A refused reply that carries a tool call gets no rung: it ends on the host's
  * `trailing-tool-call` route, where the host runs every `session_stop` handler and takes no
