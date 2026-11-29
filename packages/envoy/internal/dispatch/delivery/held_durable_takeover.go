@@ -287,12 +287,12 @@ var errHoldNotHeld = errors.New("the intake no longer holds its hold")
 // (bus.ErrRequestLostWithConnection) is tried again at once, on the connection that came back,
 // and leaves the wait where it was: the loss says nothing about the step. A try the connection's
 // grant refuses (bus.ErrPublishDenied) ends the step at once, since no later try gets past it.
-// Each try runs on a context that ends takeOverCallTimeout after it starts, or at the hold's loss
-// deadline if that comes first, and no try starts once that deadline has passed. A failed try the
-// grant does not refuse is logged at WARN as doing what names, and the failure retryHeld gives up
-// on at ERROR by failedStep, so a caller writes no step's text a second time and keeps only what
-// it does next. It returns nil once step succeeds, and otherwise the last try's error, or
-// errHoldNotHeld. attributes are the caller's own on that ERROR line.
+// Each try runs on a context that ends takeOverCallTimeout after it starts, at the hold's loss
+// deadline, or when finish ends, whichever comes first, and no try starts once the loss deadline
+// has passed. A failed try the grant does not refuse is logged at WARN as doing what names, and the
+// failure retryHeld gives up on at ERROR by failedStep, so a caller writes no step's text a second
+// time and keeps only what it does next. It returns nil once step succeeds, and otherwise the last
+// try's error, or errHoldNotHeld. attributes are the caller's own on that ERROR line.
 func (d *heldDurable) retryHeld(finish context.Context, doing string, step func(context.Context) error, attributes ...any) error {
 	wait := takeOverFirstRetry
 	for {

@@ -125,8 +125,9 @@ type DurableLeases interface {
 // drew no reply at all then, so the create blocked for the client's whole JetStream MaxWait -- 10 s
 // (internal/bus/nats.go, nats.MaxWait) -- and the lease was held for every second of it; it now
 // ends as the server's refusal arrives (internal/bus/refusal_reads.go), and a take-over step the
-// grant refuses is not tried again once that refusal is read (retryHeld), so the lease is released
-// then, while a change that is stuck some other way still holds its lease for as long as it takes.
+// grant refuses is not tried again once that refusal is read (retryHeld), so the pass returns and
+// its lease is released, while a change that is stuck some other way still holds its lease for as
+// long as it takes.
 // The events intake took the lease again on its next durableBindInterval poll and held it again,
 // round after round:
 //
@@ -243,8 +244,7 @@ type heldDurable struct {
 	// durable until past Run's ctx's end.
 	boundHook func()
 	// bindEvery, when not zero, is how often run polls in place of durableBindInterval. It is zero
-	// outside tests, where its only cost is one comparison when run starts; worstPhasePoll
-	// (intake_takeover_lost_test.go) says why a row sets it.
+	// outside tests; worstPhasePoll (intake_takeover_lost_test.go) says why a row sets it.
 	bindEvery time.Duration
 	// attemptHook, when not nil, runs before each attempt run makes while this intake delivers
 	// nothing, whatever started it: the first, a poll, or the lapse timer. It is nil outside tests,
