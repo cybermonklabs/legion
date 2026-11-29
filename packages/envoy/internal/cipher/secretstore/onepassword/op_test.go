@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 // opVault is the vault id the op client's tests name, as testdata/op's outputs do: no real
@@ -41,21 +42,32 @@ fi
 cat "$OP_FAKE_ANSWER"
 `
 
-// putFakeOpOnPath writes fakeOp as op into a directory of the test's own, puts that directory
-// first on PATH, and answers the directory its records are written to.
-func putFakeOpOnPath(t *testing.T, answer string) string {
+// putFakeOpOnPath writes fakeOp as op into a directory of the test's own, under the fork lock
+// (testexec.WriteFile), puts that directory first on PATH, and answers the directory its records
+// are written to. The fake prints the answers one after the other: op prints several items as one
+// JSON object after another, not as one JSON document, so a recorded output of two items is two
+// files under testdata/op, each a valid JSON object.
+func putFakeOpOnPath(t *testing.T, answers ...string) string {
 	t.Helper()
-	bin, record := t.TempDir(), t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "op"), []byte(fakeOp), 0o755); err != nil {
+	bin, record, answered := t.TempDir(), t.TempDir(), t.TempDir()
+	if err := testexec.WriteFile(filepath.Join(bin, "op"), []byte(fakeOp), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	abs, err := filepath.Abs(answer)
-	if err != nil {
+	var printed []byte
+	for _, answer := range answers {
+		raw, err := os.ReadFile(answer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		printed = append(printed, raw...)
+	}
+	answer := filepath.Join(answered, "answer")
+	if err := os.WriteFile(answer, printed, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("OP_FAKE_RECORD", record)
-	t.Setenv("OP_FAKE_ANSWER", abs)
+	t.Setenv("OP_FAKE_ANSWER", answer)
 	t.Setenv("OP_FAKE_MISSING", "")
 	return record
 }
@@ -102,7 +114,7 @@ func TestOpParsesItsJSON(t *testing.T) {
 		t.Errorf("List ran op %q with standard input %q", args, stdin)
 	}
 
-	record = putFakeOpOnPath(t, filepath.Join("testdata", "op", "item-get.json"))
+	record = putFakeOpOnPath(t, filepath.Join("testdata", "op", "item-get-a.json"), filepath.Join("testdata", "op", "item-get-b.json"))
 	items, err := client.Get(ctx, "item000000000000000000000a", "item000000000000000000000b")
 	if err != nil {
 		t.Fatalf("Get: %v", err)
@@ -138,7 +150,7 @@ func TestOpParsesItsJSON(t *testing.T) {
 // TestOpGetOfAMissingItemIsNotFound: op's refusal of an id the vault does not hold is
 // secretstore.ErrNotFound.
 func TestOpGetOfAMissingItemIsNotFound(t *testing.T) {
-	putFakeOpOnPath(t, filepath.Join("testdata", "op", "item-get.json"))
+	putFakeOpOnPath(t, filepath.Join("testdata", "op", "item-get-a.json"))
 	missing := "item000000000000000000000z"
 	t.Setenv("OP_FAKE_MISSING", missing)
 	_, err := NewOpClient(opVault, runProcess).Get(context.Background(), missing)
@@ -171,18 +183,14 @@ func recordingRun(calls *[]opCall, answer []byte) func(*exec.Cmd) error {
 	}
 }
 
-// firstOpItem is testdata/op/item-get.json's first item, as op prints it.
+// firstOpItem is testdata/op/item-get-a.json, the first item of op's output, as op prints it.
 func firstOpItem(t *testing.T) []byte {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("testdata", "op", "item-get.json"))
+	raw, err := os.ReadFile(filepath.Join("testdata", "op", "item-get-a.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var first json.RawMessage
-	if err := json.NewDecoder(bytes.NewReader(raw)).Decode(&first); err != nil {
-		t.Fatal(err)
-	}
-	return first
+	return bytes.TrimSpace(raw)
 }
 
 // TestOpCommandsCarryNoValue: the op client's create and put give op the credential and every
