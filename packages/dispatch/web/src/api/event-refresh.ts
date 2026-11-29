@@ -957,14 +957,16 @@ const DOCUMENT_MAPS = ["references", "questions", "artifact"] as const;
 
 /**
  * The question-map reads the event can change, by its type's rule (`QUESTION_MAP_RULES`). A
- * version reads its document's map; with no document named, every document's. An ask event reads
- * the map of its document (`eventDocument`), and every document map that holds the ask: a copied
- * block carries its source's ask, so the map of each document that copied it is among them. One
- * that names a block and no document can change any map, as far as the page can tell, and reads
- * every document's. A change of access reads every question-map read, the read of each source
- * among them. The read of a source (`questionsQuery`) says only which document its text belongs
- * to, so nothing else reads it again but the whole-cache refresh after a gap (`refreshQueries`
- * with no targets).
+ * version reads its document's map; with no document named, every document's. An ask event of a
+ * block ask reads the map of its document (`eventDocument`: its block's, or, from a server that
+ * writes no `block_artifact`, its anchor's); one that names a block and no document can change any
+ * map, as far as the page can tell, and reads every document's. An ask on no block is in no map,
+ * so its events read no document's map. Every ask event reads each document map that holds the
+ * ask: a copied block carries its source's ask, so the map of each document that copied it is
+ * among them. A change of access reads every question-map read, the read of each source among
+ * them. The read of a source (`questionsQuery`) says only which document its text belongs to, so
+ * nothing else reads it again but the whole-cache refresh after a gap (`refreshQueries` with no
+ * targets).
  */
 export function questionMapTargets(event: DispatchEvent): RefreshTarget[] {
   switch (QUESTION_MAP_RULES[event.type]) {
@@ -976,7 +978,8 @@ export function questionMapTargets(event: DispatchEvent): RefreshTarget[] {
     }
     case "ask": {
       const targets: RefreshTarget[] = [];
-      const document = eventDocument(event);
+      const block = payloadString(event, "block_id");
+      const document = block === undefined ? undefined : eventDocument(event);
       if (document !== undefined) {
         targets.push({ exact: true, queryKey: [...DOCUMENT_MAPS, document] });
       }
@@ -990,7 +993,7 @@ export function questionMapTargets(event: DispatchEvent): RefreshTarget[] {
             ),
         });
       }
-      if (document === undefined && payloadString(event, "block_id") !== undefined) {
+      if (block !== undefined && document === undefined) {
         targets.push({ queryKey: DOCUMENT_MAPS });
       }
       return targets;

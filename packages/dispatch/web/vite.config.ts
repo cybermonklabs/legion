@@ -107,11 +107,11 @@ const notices = thirdPartyNoticesFile();
 const precompressedAssets: Plugin = {
   name: "precompressed-assets",
   apply: "build",
-  writeBundle(options) {
+  async writeBundle(options) {
     if (options.dir === undefined) {
       throw new Error("precompressed-assets: the build names no output directory");
     }
-    precompressAssets(join(options.dir, "assets"));
+    await precompressAssets(join(options.dir, "assets"));
   },
 };
 

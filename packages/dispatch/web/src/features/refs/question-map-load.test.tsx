@@ -336,6 +336,44 @@ test("an ask that settles into a block of the document reads that document's map
   }
 });
 
+// An ask anchored to D on no block is in no question map: its events read no map, D's among
+// them. A copied block's source ask is read through the maps that hold it (the next rows).
+test("an ask anchored to the document on no block reads no question map", async () => {
+  const page = await openPage();
+  try {
+    await deliver(
+      page,
+      eventOf(
+        "ask.opened",
+        { issue: "CORE-1" },
+        { anchor: { artifact_id: "doc-d" }, block_artifact: null, block_id: null, id: "ask-8" }
+      )
+    );
+    expectCalls(page, []);
+  } finally {
+    page.close();
+  }
+});
+
+// A block ask's event from a server that writes no `block_artifact` names its document by its
+// anchor alone: it reads that document's map once.
+test("a block ask's event that names its document by its anchor alone reads that map once", async () => {
+  const page = await openPage();
+  try {
+    await deliver(
+      page,
+      eventOf(
+        "ask.answered",
+        { issue: "CORE-1" },
+        { anchor: { artifact_id: "doc-d" }, block_artifact: null, block_id: "q3", id: "ask-3" }
+      )
+    );
+    expectCalls(page, [["artifact", "doc-d"]]);
+  } finally {
+    page.close();
+  }
+});
+
 test("a version that moves q2 to another ask relinks #q2 after one read", async () => {
   const page = await openPage();
   try {

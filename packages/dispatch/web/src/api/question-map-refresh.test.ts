@@ -152,9 +152,27 @@ test("a hand-on of a block ask reads no question map and no read of its document
   expect(documentReads.map(shapeOf)).toEqual([]);
 });
 
-test("an ask event anchored to a document reads that document's map", () => {
+// An ask on no block is in no question map, so an event of one anchored to a document reads no
+// document's map, only the maps that hold the ask (a copied block's source).
+test("an ask event anchored to a document on no block reads only the maps that hold the ask", () => {
   const targets = questionMapTargets(
     eventOf("ask.edited", { anchor: { artifact_id: "doc-a" }, block_id: null, id: "ask-1" })
+  );
+  expect(targets.map(shapeOf)).toEqual([
+    { exact: false, queryKey: ["references", "questions", "artifact"], tested: true },
+  ]);
+});
+
+// A block ask's event from a server that writes no `block_artifact` names its document by its
+// anchor alone.
+test("a block ask's event that names its document by its anchor alone reads that document's map", () => {
+  const targets = questionMapTargets(
+    eventOf("ask.answered", {
+      anchor: { artifact_id: "doc-a" },
+      block_artifact: null,
+      block_id: "q2",
+      id: "ask-1",
+    })
   );
   expect(targets.map(shapeOf)).toEqual([
     { exact: true, queryKey: ["references", "questions", "artifact", "doc-a"], tested: false },

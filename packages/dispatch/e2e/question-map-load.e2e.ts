@@ -248,11 +248,14 @@ function field(value: unknown, key: string): unknown {
 }
 
 /** The document whose question map an event can change, as the page's rule reads the event: a
- *  version's own document, and an ask event's block document or anchor document
- *  (`eventDocument`, `web/src/api/event-refresh.ts`). Undefined for every other event. */
+ *  version's own document, and a block ask's event's block document, or its anchor document where
+ *  it names no block document (`questionMapTargets`, `web/src/api/event-refresh.ts`). Undefined
+ *  for every other event, an event of an ask on no block among them. */
 function eventDocumentOf(type: string, payload: unknown): unknown {
   if (type === "artifact.version") return field(payload, "artifact_id");
-  if (!Object.hasOwn(DOCUMENT_ASK_EVENTS, type)) return undefined;
+  if (!Object.hasOwn(DOCUMENT_ASK_EVENTS, type) || typeof field(payload, "block_id") !== "string") {
+    return undefined;
+  }
   return (
     field(field(payload, "block_artifact"), "id") ?? field(field(payload, "anchor"), "artifact_id")
   );
