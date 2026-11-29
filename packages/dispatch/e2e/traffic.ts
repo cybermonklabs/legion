@@ -17,10 +17,8 @@ export interface Traffic {
 export function watchTraffic(page: Page): Traffic {
   const gets: string[] = [];
   const issueReads = new Map<string, number>();
-  const inFlight = new Set<Request>();
-  let lastSettledAt = Date.now();
+  const inFlight = watchInFlight(page);
   page.on("request", (request) => {
-    inFlight.add(request);
     const url = new URL(request.url());
     if (request.method() !== "GET" || !url.pathname.startsWith("/api/")) return;
     gets.push(`${url.pathname}${url.search}`);
@@ -30,18 +28,47 @@ export function watchTraffic(page: Page): Traffic {
       issueReads.set(key, (issueReads.get(key) ?? 0) + 1);
     }
   });
+  return {
+    gets,
+    issueReads: (key) => issueReads.get(key) ?? 0,
+    quietFor: inFlight.quietFor,
+    reset: () => {
+      gets.length = 0;
+    },
+  };
+}
+
+/** Whether a page has had no request in flight for a while. A request ends with the document that
+ *  sent it: once a navigation of the main frame commits a new document, the browser cancels every
+ *  request the one before it still had in flight, and Playwright reports neither
+ *  `requestfinished` nor `requestfailed` for some of them. One such read, a `reference-targets`
+ *  read that a `goto` cut off (the server logged it `context canceled`), stayed in flight for good
+ *  and failed `expectLoadSettled` two navigations later. So each navigation of the main frame
+ *  (`framenavigated`) notes the requests in flight, and when a new document then loads
+ *  (`domcontentloaded`, which a navigation within the document, a fragment or the history API,
+ *  never fires, nor one that commits no document, a 204 or a download) every request it noted
+ *  ends. */
+function watchInFlight(page: Page): { quietFor(ms: number): boolean } {
+  const inFlight = new Set<Request>();
+  let lastSettledAt = Date.now();
+  let beforeNavigation = new Set<Request>();
+  page.on("request", (request) => {
+    inFlight.add(request);
+  });
   const settle = (request: Request) => {
     if (inFlight.delete(request)) lastSettledAt = Date.now();
   };
   page.on("requestfinished", settle);
   page.on("requestfailed", settle);
+  page.on("framenavigated", (frame) => {
+    if (frame === page.mainFrame()) beforeNavigation = new Set(inFlight);
+  });
+  page.on("domcontentloaded", () => {
+    for (const request of beforeNavigation) settle(request);
+    beforeNavigation = new Set();
+  });
   return {
-    gets,
-    issueReads: (key) => issueReads.get(key) ?? 0,
     quietFor: (ms) => inFlight.size === 0 && Date.now() - lastSettledAt >= ms,
-    reset: () => {
-      gets.length = 0;
-    },
   };
 }
 
@@ -107,10 +134,8 @@ export function apiRoute(pathname: string): string {
 
 export function watchApiRequests(page: Page): ApiRequests {
   const requests: ApiRequest[] = [];
-  const inFlight = new Set<Request>();
-  let lastSettledAt = Date.now();
+  const inFlight = watchInFlight(page);
   page.on("request", (request) => {
-    inFlight.add(request);
     const url = new URL(request.url());
     if (!url.pathname.startsWith("/api/")) return;
     requests.push({
@@ -119,11 +144,6 @@ export function watchApiRequests(page: Page): ApiRequests {
       route: apiRoute(url.pathname),
     });
   });
-  const settle = (request: Request) => {
-    if (inFlight.delete(request)) lastSettledAt = Date.now();
-  };
-  page.on("requestfinished", settle);
-  page.on("requestfailed", settle);
   return {
     byRoute: () => {
       const counts = new Map<string, number>();
@@ -134,7 +154,7 @@ export function watchApiRequests(page: Page): ApiRequests {
         .map(([route, count]) => ({ count, route }))
         .sort((a, b) => b.count - a.count || a.route.localeCompare(b.route));
     },
-    quietFor: (ms) => inFlight.size === 0 && Date.now() - lastSettledAt >= ms,
+    quietFor: inFlight.quietFor,
     requests,
     reset: () => {
       requests.length = 0;
