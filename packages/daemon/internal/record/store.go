@@ -4330,33 +4330,64 @@ func (s *Postgres) HeldRows(ctx context.Context, tx pgx.Tx, project, issue strin
 // of the start's claim or the role of its step (its roleWaitsForItsPod), where the start gives its
 // claim another role in a slot whose launcher was built before the credential wait (its
 // reroleWaitsForCredential), and where the pod refused the launch of the start's claim. Each is the
-// row's role and the claim it names ("" where it names none), each pair once, in the order of its
-// rows, with the moment its oldest such row was queued (created_at).
+// row's role and the claim it reaches (WaitingStart.Claim), each pair once, in the order of its
+// rows, with the moment its oldest such row was queued (created_at). A row that names no claim
+// reaches the claim of the worker on its role's step over its issue's phases rows as tx reads them
+// (WorkerClaimOf, with the project token of project), as the outbox's start reaches it: a keyed
+// agent's step names its claim there, whose slot can be another than the role's. The phases rows
+// of every issue with such a row are read in one statement after the rows (PhaseEntries), and none
+// where no row needs them. A role that yields no token leaves its start naming none.
 func (s *Postgres) StartsWaitingForPod(ctx context.Context, tx pgx.Tx, project string) (map[string][]WaitingStart, error) {
+	token, err := claim.ProjectToken(project)
+	if err != nil {
+		return nil, fmt.Errorf("list the starts of %s that wait for their pod: %w", project, err)
+	}
 	rows, err := tx.Query(ctx, `select issue, payload->>'role', coalesce(payload->>'claim', ''), created_at from outbox
 		where split_part(issue, '-', 1) = $1 and kind = 'supervise' and payload->>'op' = 'start'
 		and starts_with(coalesce(last_error, ''), $2) order by id`, project, pods.StartWaitsForPodPrefix)
 	if err != nil {
 		return nil, fmt.Errorf("list the starts of %s that wait for their pod: %w", project, err)
 	}
-	defer rows.Close()
-	waiting := map[string][]WaitingStart{}
+	type waitingRow struct {
+		issue string
+		start WaitingStart
+	}
+	var read []waitingRow
+	var unnamed []string
 	for rows.Next() {
-		var issue string
-		var start WaitingStart
-		if err := rows.Scan(&issue, &start.Role, &start.Claim, &start.QueuedAt); err != nil {
+		var row waitingRow
+		if err := rows.Scan(&row.issue, &row.start.Role, &row.start.Claim, &row.start.QueuedAt); err != nil {
+			rows.Close()
 			return nil, fmt.Errorf("list the starts of %s that wait for their pod: %w", project, err)
 		}
-		i := slices.IndexFunc(waiting[issue], func(w WaitingStart) bool { return w.Role == start.Role && w.Claim == start.Claim })
-		switch {
-		case i < 0:
-			waiting[issue] = append(waiting[issue], start)
-		case start.QueuedAt.Before(waiting[issue][i].QueuedAt):
-			waiting[issue][i].QueuedAt = start.QueuedAt
+		read = append(read, row)
+		if row.start.Claim == "" && !slices.Contains(unnamed, row.issue) {
+			unnamed = append(unnamed, row.issue)
 		}
 	}
+	rows.Close()
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("list the starts of %s that wait for their pod: %w", project, err)
+	}
+	entries, err := s.PhaseEntries(ctx, tx, unnamed)
+	if err != nil {
+		return nil, fmt.Errorf("read the phases rows of the issues whose starts wait for their pod: %w", err)
+	}
+	waiting := map[string][]WaitingStart{}
+	for _, row := range read {
+		start := row.start
+		if start.Claim == "" {
+			if reached, err := WorkerClaimOf(token, row.issue, start.Role, entries); err == nil {
+				start.Claim = reached
+			}
+		}
+		i := slices.IndexFunc(waiting[row.issue], func(w WaitingStart) bool { return w.Role == start.Role && w.Claim == start.Claim })
+		switch {
+		case i < 0:
+			waiting[row.issue] = append(waiting[row.issue], start)
+		case start.QueuedAt.Before(waiting[row.issue][i].QueuedAt):
+			waiting[row.issue][i].QueuedAt = start.QueuedAt
+		}
 	}
 	return waiting, nil
 }

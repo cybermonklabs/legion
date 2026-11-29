@@ -229,12 +229,11 @@ type HeldRow struct {
 // (Store.StartsWaitingForPod): the pod was built before the deployment defined the slot of the
 // start's claim or the role of its step, the start gives its claim another role in a slot whose
 // launcher was built before the credential wait, or the pod refused the launch of the start's claim.
-// Role is the role of its step. Claim is the claim the row names as the store reads it, "" for a row
-// that names none and so reaches the claim of the worker on Role's step (WorkerClaim); the daemon's
-// pod-update sweep names that claim in its place (its reachedClaims), so there Claim is the claim
-// the start reaches, "" only where Role yields no token. QueuedAt is the moment the oldest such row
-// of that role and claim was queued: the wait began no earlier, so the daemon's update round reads
-// it against a decline of the pod (internal/daemon's podKeepStands, waitBegan).
+// Role is the role of its step. Claim is the claim the start reaches when it runs: the claim the
+// row names, else the claim of the worker on Role's step (WorkerClaim), as the outbox's start
+// reaches it, "" only where Role yields no token. QueuedAt is the moment the oldest such row of
+// that role and claim was queued: the wait began no earlier, so the daemon's update round reads it
+// against a decline of the pod (internal/daemon's podKeepStands, waitBegan).
 type WaitingStart struct {
 	Role     claim.Role
 	Claim    claim.Token

@@ -1508,7 +1508,7 @@ func TestTheServedIssueNamesTheRoleWhoseStartWaitsForItsPod(t *testing.T) {
 		},
 		waitingForPod: map[string][]record.WaitingStart{"LEGION-208": {
 			{Role: "checker", Claim: "legion-legion-legion-208-implementer", QueuedAt: projectedAt},
-			{Role: "checker", QueuedAt: projectedAt},
+			{Role: "checker", Claim: "legion-legion-legion-208-checker", QueuedAt: projectedAt},
 		}},
 	}
 	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Now: projectedAt})

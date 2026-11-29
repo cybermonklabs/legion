@@ -2801,19 +2801,15 @@ func (s *supervision) sweepEnded(issue, round string) bool {
 	return s.podUpdateEnded[issue] == round
 }
 
-// groupSlots is the launcher whose facets are each claim's own in its pod, for each claim of group,
-// in its order: the slot its process runs in (claim.Token.Slot), its agent's name, which names the
-// pod's launcher of the role of that name, as PodDrift reads a claim's pod. A keyed agent's claim
-// re-roled onto a step of another role still runs in its own slot, so its step's role is no
-// launcher of it. A token that names no slot, which no claim in a pod holds, is read by its role.
-func groupSlots(group []supervise.Claim) []claim.Role {
-	slots := make([]claim.Role, 0, len(group))
+// groupSlots is the slot of each claim of group, in its order: the slot its process runs in
+// (claim.Token.Slot), its agent's name, whose launcher's facets are the claim's own in its pod, as
+// PodDrift reads a claim's pod. A keyed agent's claim re-roled onto a step of another role still
+// runs in its own slot, so its step's role is no slot of it. A token that names no slot, which no
+// claim in a pod holds, is read in its role's own slot, as waitSlot reads a start's.
+func groupSlots(group []supervise.Claim) []claim.Agent {
+	slots := make([]claim.Agent, 0, len(group))
 	for _, c := range group {
-		if slot, ok := c.Token.Slot(); ok {
-			slots = append(slots, claim.Role(slot))
-			continue
-		}
-		slots = append(slots, c.Role)
+		slots = append(slots, waitSlot(c.Token, c.Role))
 	}
 	return slots
 }
@@ -4175,58 +4171,21 @@ func (s *supervision) groupDrift(ctx context.Context, issue string, group []supe
 // startsWaitingForPod is, for each issue of the project, the starts that wait for the issue's pod
 // (record.Store.StartsWaitingForPod: a supervise start row whose last error begins with
 // pods.StartWaitsForPodPrefix), each with the role of its step and the claim it reaches
-// (reachedClaims). The outbox writes that text where the pod was built before the deployment
-// defined the slot of the start's claim or the role of its step (roleWaitsForItsPod), where the
-// start gives its claim another role in a slot whose launcher was built before the credential wait
-// (reroleWaitsForCredential), and where the pod refused the launch of the start's claim. Such a
-// start makes no claim, or re-roles none, so no claim's role names it. The walk reads it once for
-// the project rather than once per issue (walkPodUpdates), and a launch's reading of a round found
-// open at the boot reads it at that launch (bootReadingAtLaunch).
+// (record.WaitingStart.Claim). The outbox writes that text where the pod was built before the
+// deployment defined the slot of the start's claim or the role of its step (roleWaitsForItsPod),
+// where the start gives its claim another role in a slot whose launcher was built before the
+// credential wait (reroleWaitsForCredential), and where the pod refused the launch of the start's
+// claim. Such a start makes no claim, or re-roles none, so no claim's role names it. The walk reads
+// it once for the project rather than once per issue (walkPodUpdates), and a launch's reading of a
+// round found open at the boot reads it at that launch (bootReadingAtLaunch).
 func (s *supervision) startsWaitingForPod(ctx context.Context) (map[string][]record.WaitingStart, error) {
 	var waiting map[string][]record.WaitingStart
 	err := store.TransactWith(ctx, s.supervisor.store.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		records := record.NewStore()
 		var err error
-		if waiting, err = records.StartsWaitingForPod(ctx, tx, s.cfg.Project); err != nil {
-			return err
-		}
-		return reachedClaims(ctx, records, tx, s.plan.project, waiting)
+		waiting, err = record.NewStore().StartsWaitingForPod(ctx, tx, s.cfg.Project)
+		return err
 	})
 	return waiting, err
-}
-
-// reachedClaims names, in each start of waiting that names no claim, the claim its row reaches: the
-// claim of the worker on its role's step over its issue's phases rows as tx reads them
-// (record.WorkerClaimOf), as the outbox's start reaches it (rowClaim, record.WorkerClaim), tokens
-// of project. A keyed agent's step names its claim there, whose slot can be another than the
-// role's. The rows of every issue with such a start are read in one statement
-// (record.Store.PhaseEntries), and none where no start needs them. A role that yields no token
-// leaves its start naming none, read by its role alone (waitingStartDrift). The walk reads it
-// (startsWaitingForPod), and so does a start's own fence where it dates a decline of the pod
-// (the outbox's startHeldByDecline).
-func reachedClaims(ctx context.Context, records record.Store, tx pgx.Tx, project string, waiting map[string][]record.WaitingStart) error {
-	var issues []string
-	for issue, starts := range waiting {
-		if slices.ContainsFunc(starts, func(start record.WaitingStart) bool { return start.Claim == "" }) {
-			issues = append(issues, issue)
-		}
-	}
-	entries, err := records.PhaseEntries(ctx, tx, issues)
-	if err != nil {
-		return fmt.Errorf("read the phases rows of the issues whose starts wait for their pod: %w", err)
-	}
-	for _, issue := range issues {
-		starts := waiting[issue]
-		for i := range starts {
-			if starts[i].Claim != "" {
-				continue
-			}
-			if token, err := record.WorkerClaimOf(project, issue, starts[i].Role, entries); err == nil {
-				starts[i].Claim = token
-			}
-		}
-	}
-	return nil
 }
 
 // waitingStartDrift is the reasons the starts of waiting, the starts that wait for issue's pod
@@ -4234,7 +4193,7 @@ func reachedClaims(ctx context.Context, records record.Store, tx pgx.Tx, project
 // (runtime.IssuePodRoles). It is one of the two drifts the daemon decides itself (repositoryDrift
 // is the other): such a start makes no claim, or re-roles none, so no PodDrift of a claim reads the
 // pod for it (the runtime reads a pod against the slots it is read for, rolesDrift). Each start is
-// read in the slot of the claim it reaches (claim.Token.Slot); a start that names no claim, or a
+// read in the slot of the claim it reaches (claim.Token.Slot); a start that reaches none, or a
 // token that names no slot, is read as the role's own claim, whose slot is the role's name, so the
 // pod is asked of the role alone. A start gives a reason of each of the two kinds a start waits on
 // whose test below it meets. Both kinds drain and open a round at once
