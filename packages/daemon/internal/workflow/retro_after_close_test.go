@@ -1025,11 +1025,11 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 	// record.PlaceWorker names on the run that owes it. Where that agent is the owner, the close
 	// tells it the retro as one owner-step (form (A)) and keeps its claim, and the owner's rated
 	// report, the fact complete_step builds from that owner-step's fields, is taken on the done
-	// issue. An issue of the group owner-alone, whose one step is the owner's, closed before its
-	// retro, has its retro told to its owner, its owner's claim kept, and its owner's rated report
-	// taken on the done issue (dispatch://INFRA-4360/artifact/verification-md, check
-	// v-owner-alone-retro-after-close). Every other row seeds its plan rows, since no plan this
-	// release takes reaches the owner's retro or two agents of one role.
+	// issue. The rows of the group owner-alone seed no plan rows: their run walks the plan Legion
+	// writes for that group, whose one step is the owner's
+	// (dispatch://INFRA-4360/artifact/verification-md, check v-owner-alone-retro-after-close).
+	// Every other row seeds its plan rows, since no plan this release takes reaches the owner's
+	// retro or two agents of one role.
 	for _, child := range []bool{true, false} {
 		tree := "a root"
 		if child {
@@ -1073,8 +1073,8 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 		row{"r7 two agents of one role, implementer:x reviewer implementer:y, a child closed before its retro", func(t *testing.T) {
 			r := newRetroRig(t)
 			key, run := r.planned(t, true, "implementer:x", "reviewer", "implementer:y")
-			y := placeWorkerClaim(t, r, key, run, retroOfTask)
-			if x := placeWorkerClaim(t, r, key, run, stepPlace(1)); x == y {
+			y, _ := placeWorkerClaim(t, r, key, run, retroOfTask)
+			if x, _ := placeWorkerClaim(t, r, key, run, stepPlace(1)); x == y {
 				t.Fatalf("x and y of %s are one claim %s: this case proves nothing", key, x)
 			}
 			mark := r.mark(t)
