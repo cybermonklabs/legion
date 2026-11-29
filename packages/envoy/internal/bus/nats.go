@@ -422,15 +422,17 @@ func WithStartClock(c clock.Clock) ConnectOption {
 // of each step of the keeper's passes (hangGuard), whose reads keep their limits on the wall clock;
 // the RequestTimeout deadlines of the bucket calls made on the client's connection (a handle's
 // open, ReadStreamState, GetFromLeader, and the read of a bucket's largest value behind an
-// ErrTooLarge); the bound of a publish that names no deadline (PublishReportingDuplicate, Publish)
-// and of a core publish (PublishCoreContext), each through clock.WithShownTimeout, so nats.go's
-// flush still sees a deadline; the window of a forward (StartRequestStoredTo), through
-// clock.WithShownDeadline, and its Wait for the stream's acknowledgement, which ends at the window's
-// deadline on the clock (PendingForward.Wait); the reads of what is left of a core publish's window
-// before the publish and before its flush (publishConfirmed's windowSpent and confirmFlushed; a
-// window's Request reads its own deadline, and what is left of it before its flush, on the wall
-// clock), while the flush itself keeps nats.go's timeout, given what is left by c, or, for a
-// client with WithWindowClock, a timeout on that clock (flushWithin); the back-off between two
+// ErrTooLarge); the bound of a publish that names no deadline (PublishReportingDuplicate, Publish),
+// through clock.WithShownTimeout, so nats.go still sees a deadline; the bound of a core publish
+// (PublishCoreContext) and the window of a forward (StartRequestStoredTo), each a deadline context
+// on c shown a deadline nats.go reads (windowOn), which ends when c's timer fires at the bound's or
+// window's end, and is read only through that end: the publish before it sends and before its
+// flush reads that context's error, and never c's present (publishConfirmedWithin's windowSpent
+// and confirmFlushed, which read the deadline the context reports on the wall clock), and its
+// flush waits on that context, under WithWindowClock's timeout too for a client with one
+// (flushWithin; on clock.Real with no window clock the flush is nats.go's FlushTimeout, given what
+// is left until that deadline); the forward's Wait for the stream's acknowledgement, which ends
+// at the window's deadline on c (PendingForward.Wait); the back-off between two
 // attempts of a recovery (recoverUntilHealthy); the re-read of a connection a send waits for
 // (reconnectRecheck); Drain's deadline and its deliveries' share of it; the period of each
 // connection's life check (lifeCheckEvery); and, with WithConnectInBackground, the second between
@@ -3101,10 +3103,10 @@ func (c *Client) PublishStoredAs(ctx context.Context, subject string, item contr
 // nats.go's requestWithContext returns ctx.Err() before it sends anything (nats.go v1.55.0,
 // context.go), on the first attempt, on each of its no-responders retries and on the reconnect
 // retry below alike. That read comes after ensureConnWithContext has returned, so it also refuses
-// a ctx cancelled as a reconnect wait ends. So the core path's own check (publishConfirmed's read
-// of ctx) has no counterpart here, and it is not redundant with this one: a change that stopped
-// passing nats.Context(ctx), or a nats.go that stopped checking first, would reopen the case on
-// this path silently.
+// a ctx cancelled as a reconnect wait ends. So the core path's own check
+// (publishConfirmedWithin's read of ctx) has no counterpart here, and it is not redundant with
+// this one: a change that stopped passing nats.Context(ctx), or a nats.go that stopped checking
+// first, would reopen the case on this path silently.
 // TestAPublishWithAnEndedContextSendsNothing pins it, so either change fails that test instead of
 // reaching the wire. What a context that ends during the acknowledgement wait leaves is a message
 // the stream may hold while the caller is answered failure; that is the acknowledgement's own
@@ -3321,24 +3323,28 @@ func preconditionLost(err error) bool {
 }
 
 // PublishCoreContext publishes item directly to subject under ctx, confirming the server accepted
-// it (publishConfirmed), so a nil error means it did: a publish NATS denies (a permissions
+// it (publishConfirmedWithin), so a nil error means it did: a publish NATS denies (a permissions
 // violation of a per-client grant), a flush that fails and a publish the server cannot be shown
 // to have accepted all return an error. The subject can differ from item.Topic when an
 // authoritative router forwards an envelope while retaining its original topic for the recipient.
 //
 // ctx is the publish's bound, so it is both what the wait for a reconnect ends with and the window
-// publishConfirmed flushes and confirms within. A caller answering inside a deadline of its own
-// (the listener's routes: a publish through PublishAckWithin or PublishEachWithin) is held past it
-// only by the publish's and the flush's waits for nats.go's connection lock, which they take
+// publishConfirmedWithin flushes and confirms within. A caller answering inside a deadline of its
+// own (the listener's routes: a publish through PublishAckWithin or PublishEachWithin) is held past
+// it only by the publish's and the flush's waits for nats.go's connection lock, which they take
 // before they wait on ctx: a publish made while a reconnect's handshake holds that lock waits for
 // the attempt (readWithin lists such calls).
-// The bound taken below is the earlier of ctx's own deadline and publishBound, since WithTimeout
-// keeps the parent's deadline when that is the earlier one; publishBound is what bounds a caller
-// that passed none.
+// The bound taken below is the earlier of ctx's own deadline and publishBound from now on the
+// client's clock (WithClock): a deadline context of that clock (windowOn), which keeps the
+// parent's deadline when that is the earlier one; publishBound is what bounds a caller that passed
+// none. The bound ends when the client's clock fires its timer there, and is read only through
+// that end: the publish reads the context's error, and the deadline the context reports on the
+// wall clock, and its flush waits on the context (publishConfirmedWithin). On the real clock the
+// bound is context.WithTimeout(ctx, publishBound), and ctx's deadline is the bound's end.
 //
 // A ctx that has ended puts nothing on the wire: ensureConnWithContext returns its error rather
-// than wait for a reconnect or dial one, and publishConfirmed refuses it immediately before the
-// publish, which also catches a cancel that lands as a reconnect completes. A deadline arrives
+// than wait for a reconnect or dial one, and publishConfirmedWithin refuses it immediately before
+// the publish, which also catches a cancel that lands as a reconnect completes. A deadline arrives
 // spent through publishHandler (cmd/listener/api.go), whose reads before the publish (the sender
 // stamp's) share the route's deadline with it.
 func (c *Client) PublishCoreContext(ctx context.Context, subject string, item contracts.Envelope) error {
@@ -3349,13 +3355,14 @@ func (c *Client) PublishCoreContext(ctx context.Context, subject string, item co
 	if err != nil {
 		return err
 	}
-	ctx, cancel := clock.WithShownTimeout(c.ownClock(), ctx, publishBound)
+	clk := c.ownClock()
+	ctx, window, cancel := windowOn(clk, ctx, clk.Now().Add(publishBound))
 	defer cancel()
 	if err := c.ensureConnWithContext(ctx); err != nil {
 		return err
 	}
 	conn := c.Connection()
-	return c.publishConfirmed(ctx, conn, &nats.Msg{Subject: subject, Data: data}, conn.PublishMsg)
+	return c.publishConfirmedWithin(ctx, window, conn, &nats.Msg{Subject: subject, Data: data}, conn.PublishMsg)
 }
 
 // ForwardMsgID is the Nats-Msg-Id of an envelope whose dedupe key is dedupeKey
@@ -3398,12 +3405,14 @@ var ErrForwardNotStored = errors.New("bus: the stream did not acknowledge storin
 // StartRequestStoredTo publishes a forward of item to subject and returns once the server has it,
 // leaving the wait for the stream's acknowledgement to the returned forward's Wait, so a caller
 // can publish forwards in order on one goroutine and wait for each on another. The window,
-// timeout, starts with this call, on the client's clock (WithClock): its deadline is a moment on
-// that clock, which bounds the wait for a connection and the publish here, as a context a call into
-// nats.go still reads a deadline of (clock.WithShownDeadline), and which Wait waits until. Every
-// holder is reached this way: no session subscribes to its agent subject any more, so the
-// forward's one lasting copy is the stored one, which the holder's session consumer delivers
-// through the listener's relay, with acknowledgement and redelivery.
+// timeout, starts with this call, on the client's clock (WithClock), and ends when that clock's
+// timer fires at its end (windowOn): the window's context, shown a deadline nats.go reads
+// (clock.WithShownDeadline), ends the wait for a connection here; the publish reads the window
+// only through that context's end, before it sends and before its flush, and its flush waits on
+// that context (publishConfirmedWithin); and Wait waits for the stream's acknowledgement until the
+// window's end on the same clock. Every holder is reached this way: no session subscribes to its
+// agent subject any more, so the forward's one lasting copy is the stored one, which the holder's
+// session consumer delivers through the listener's relay, with acknowledgement and redelivery.
 //
 // The forward carries msgID as its Nats-Msg-Id header, and an empty msgID is refused
 // ErrNoForwardMsgID before anything is sent. A sender that forwards one
@@ -3425,10 +3434,8 @@ func (c *Client) StartRequestStoredTo(subject string, item contracts.Envelope, m
 	}
 	clk := c.ownClock()
 	deadline := clk.Now().Add(timeout)
-	ctx, cancel := clk.WithDeadline(context.Background(), deadline)
+	ctx, window, cancel := windowOn(clk, context.Background(), deadline)
 	defer cancel()
-	ctx, cancelShown := clock.WithShownDeadline(ctx)
-	defer cancelShown()
 	if err := c.ensureConnWithContext(ctx); err != nil {
 		return nil, err
 	}
@@ -3445,7 +3452,7 @@ func (c *Client) StartRequestStoredTo(subject string, item contracts.Envelope, m
 		Data:    data,
 		Header:  nats.Header{nats.MsgIdHdr: []string{msgID}},
 	}
-	err = c.publishConfirmed(ctx, conn, forward, conn.PublishMsg)
+	err = c.publishConfirmedWithin(ctx, window, conn, forward, conn.PublishMsg)
 	if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
 		endReplies(replies, false)
 		return nil, err
@@ -3464,7 +3471,7 @@ type PendingForward struct {
 	// the end of the forward's window, is a moment and Wait waits until it.
 	clock    clock.Clock
 	deadline time.Time
-	// unconfirmed is publishConfirmed's error for a publish it could not confirm, which the
+	// unconfirmed is publishConfirmedWithin's error for a publish it could not confirm, which the
 	// stream's acknowledgement may still overrule; nil when it confirmed the publish.
 	unconfirmed error
 }
@@ -3473,16 +3480,17 @@ type PendingForward struct {
 // ends, at its deadline on the clock of the client that published it (WithClock), releases its
 // reply subscription (endReplies), and returns the stream's acknowledgement: the sequence of the
 // copy it holds under the forward's Nats-Msg-Id, and Duplicate where an earlier forward stored that
-// copy. No acknowledgement by the deadline is ErrForwardNotStored, wrapping, when publishConfirmed
-// could not confirm the publish, the reason for that. The stream's error answer, the server's
-// no-responders answer (nothing captured the subject), and the stream's duplicate acknowledgement
-// that names no sequence are each ErrForwardNotStored wrapping that answer. A clustered stream's
-// refusal of a forward whose Nats-Msg-Id an earlier forward still has in process wraps
-// ErrDuplicateInProcess too, since the same forward sent again once the earlier one is stored is
-// acknowledged as its duplicate (cmd/listener's publishPastInProcess). The duplicate that names no
-// sequence wraps ErrDuplicateWithoutSequence, which says the stream answered and no later reply
-// comes, so a caller that answers for the forward can say so at once rather than wait out its
-// window. Any other reply is not the stream's acknowledgement and is passed over.
+// copy. No acknowledgement by the deadline is ErrForwardNotStored, wrapping, when
+// publishConfirmedWithin could not confirm the publish, the reason for that. The stream's error
+// answer, the server's no-responders answer (nothing captured the subject), and the stream's
+// duplicate acknowledgement that names no sequence are each ErrForwardNotStored wrapping that
+// answer. A clustered stream's refusal of a forward whose Nats-Msg-Id an earlier forward still has
+// in process wraps ErrDuplicateInProcess too, since the same forward sent again once the earlier
+// one is stored is acknowledged as its duplicate (cmd/listener's publishPastInProcess). The
+// duplicate that names no sequence wraps ErrDuplicateWithoutSequence, which says the stream
+// answered and no later reply comes, so a caller that answers for the forward can say so at once
+// rather than wait out its window. Any other reply is not the stream's acknowledgement and is
+// passed over.
 //
 // Wait unsubscribes on its caller's goroutine only for a reply it took while the connection was
 // still in the life replies was subscribed in. Once nats.go reports the connection lost, a

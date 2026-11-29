@@ -546,9 +546,10 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 				ctx, cancel = context.WithDeadline(ctx, deadline)
 				defer cancel()
 			}
-			// The request's deadline is a moment of the wall clock (time.Now above), so what is
-			// left of it is read on the wall clock too.
-			flushed <- w.client.confirmFlushed(ctx, clock.Real(), w.conn, subject, before, deadline)
+			// The request's deadline is a moment of the wall clock (time.Now above), and the
+			// request's window is that deadline alone (the zero window): what is left of it is read
+			// on the wall clock.
+			flushed <- w.client.confirmFlushed(ctx, w.conn, subject, before, deadline, clientWindow{})
 		}()
 		// denied is the server's refusal of this very send, as the connection recorded it under
 		// the subject (deniedPublish). It is the only evidence of a denial the flush cannot name:
@@ -758,7 +759,7 @@ func (w *window) Probe(timeout time.Duration) error {
 
 // probeFlush flushes the window's pinned connection within timeout, for Probe.
 func (w *window) probeFlush(timeout time.Duration) error {
-	return w.client.flushWithin(context.Background(), w.conn, timeout)
+	return w.client.flushWithin(context.Background(), w.conn, timeout, clientWindow{})
 }
 
 // acknowledged waits for future's acknowledgement of a publish to topic, sent at sentAt, and names
