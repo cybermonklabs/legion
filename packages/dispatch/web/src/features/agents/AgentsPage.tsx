@@ -206,7 +206,7 @@ function AgentExchangeReply({
   agent: Agent;
   /** Holds through the conversation's re-read (`useReadBound`), of the press the retry began
    *  under. */
-  holdThroughRead: (press: WritePress) => Promise<void>;
+  holdThroughRead: (press: WritePress) => Promise<boolean>;
   liveAgents: readonly Agent[] | undefined;
   onReply: (reply: AgentReply) => void;
   read: MessageRead;
@@ -304,7 +304,7 @@ function AgentTargetedMessage({
   agent: Agent;
   /** Holds through the conversation's re-read (`useReadBound`), of the press the retry began
    *  under. */
-  holdThroughRead: (press: WritePress) => Promise<void>;
+  holdThroughRead: (press: WritePress) => Promise<boolean>;
   liveAgents: readonly Agent[] | undefined;
   onReply: (reply: AgentReply) => void;
   read: MessageRead;
@@ -426,7 +426,7 @@ function AgentMessageList({
   // A retry's hold through this conversation's read, and why that read has not settled once the
   // hold ran out, which every caller of the read shares (`useReadBound`).
   const messagesKey = agentMessagesQuery(agent.session_id).queryKey;
-  const [unsettled, holdThrough] = useReadBound(messagesKey);
+  const { unsettled, holdThrough } = useReadBound(messagesKey);
   const holdThroughRead = (press: WritePress) =>
     holdThrough(invalidateWaitingForPaused(queryClient, messagesKey), press);
   const clearedBefore = agentState.data?.[agent.session_id]?.cleared_before;

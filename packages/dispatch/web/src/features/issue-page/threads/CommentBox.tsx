@@ -1,15 +1,15 @@
 import { type MutationKey, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useMemo } from "react";
 
 import { myRepliesKey } from "../../../api/queries";
-import { invalidateWaitingForPaused } from "../../../api/query-client";
-import { useListReadBound } from "../../../api/read-bound";
+import { invalidateWaitingForPaused, joinReadOut } from "../../../api/query-client";
 import type { Actor } from "../../../api/types";
 import type { ReplyParent, ReplyTarget } from "../../conversation/composer-model";
 import { MentionComposer } from "../../conversation/MentionComposer";
 import { useReachedAgents } from "../../dashboard/ThreadItem";
 import { DetailsErrorLine } from "../details-error";
 import { STATE_LINES } from "../page-words";
+import { useEditReadHold } from "../useEditReadHold";
 
 /** Nothing to do where the composer would close: a box of Threads goes by its host's state. */
 const noClose = (): void => {};
@@ -126,22 +126,20 @@ export function CommentEditBox({
   const edit = useMemo(() => ({ body, id }), [body, id]);
   const mutationKey = useMemo(() => ["threads-comment-edit", id], [id]);
   // Every write of a comment reads the issue's comments again under that read's one hold, said
-  // on the row whose write made it alone (`useListReadBound`): here the comment this box edits.
-  const [unsettledOf, holdThroughComments, readAgain, retrying] = useListReadBound([
-    "comments",
+  // on the row whose write made it alone (`useEditReadHold`): here the comment this box edits.
+  // The save's landing reads the comments again itself, and the box joins that read rather than
+  // ask it again (`joinReadOut`); the asks it reads itself, each waiting on a fetch the network
+  // has paused, under the one bound of the comments' hold.
+  const { holdAfterSave, onSent, readAgain, retrying, saved, unsettled } = useEditReadHold({
+    commentId: id,
     issueKey,
-  ]);
-  const unsettled = unsettledOf(id);
-  // Whether the bound ended the hold after the save (`holdAfterSave`) before the reads after it
-  // settled: the box then says why in the comment's place, and goes once they settle - by the
-  // line's Retry, or the network back. Reads that settled within the bound make the box go in the
-  // task the hold answers in (`readSettled`), as the save's landing did before it was held, so the
-  // composer never leaves the page with the focus in it before the box has gone.
-  const [saved, setSaved] = useState(false);
-  const readSettled = useRef(false);
-  useEffect(() => {
-    if (saved && unsettled === undefined) onLeave();
-  }, [onLeave, saved, unsettled]);
+    leave: onLeave,
+    readAfterSave: () =>
+      Promise.all([
+        joinReadOut(queryClient, ["comments", issueKey]),
+        inAsk ? invalidateWaitingForPaused(queryClient, ["asks", issueKey]) : undefined,
+      ]),
+  });
   if (saved) {
     return unsettled === undefined ? null : (
       <DetailsErrorLine
@@ -156,28 +154,12 @@ export function CommentEditBox({
       box="threads-comment-edit"
       edit={edit}
       // The save is the composer's own, the write alone, so the send's deadline counts nothing
-      // past its landing. The box holds Save from there through the reads, each waiting on a
-      // fetch the network has paused, under the one bound of the comments' hold.
-      holdAfterSave={(comment, press) => {
-        readSettled.current = false;
-        const read = Promise.all([
-          invalidateWaitingForPaused(queryClient, ["comments", issueKey]),
-          inAsk ? invalidateWaitingForPaused(queryClient, ["asks", issueKey]) : undefined,
-        ]);
-        // Heard before the hold hears it, so it is known by the time the hold answers.
-        const settled = () => {
-          readSettled.current = true;
-        };
-        read.then(settled, settled);
-        return holdThroughComments(comment, read, press);
-      }}
+      // past its landing. The box holds Save from there through the reads after it (`saved`).
+      holdAfterSave={holdAfterSave}
       kind="comment"
       mutationKey={mutationKey}
       onClose={onLeave}
-      onSent={() => {
-        if (readSettled.current) onLeave();
-        else setSaved(true);
-      }}
+      onSent={onSent}
       owner={owner}
       palette="page"
     />

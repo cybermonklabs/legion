@@ -338,13 +338,9 @@ export function DeclineControl({
           issueKey={ask.issue_key ?? undefined}
           marks={marks}
           onClose={() => {
-            // Escape, the backdrop and Cancel close the dialog at any time, Close standing in
-            // Cancel's place while the decline is out (`DeclineDialog`). A decline that is out
-            // goes on, and is not `reset`: that would let go of the Inbox's hold on the ask, and
-            // of the refusal that may still come, which the card then shows beside Decline to
-            // answer. A decline that keeps trying never holds the reader in the dialog, whose
-            // focus trap would keep the shell's Stop trying out of reach. With nothing out,
-            // closing clears the refusal the dialog showed.
+            // A decline that is out is not `reset`: that would let go of the Inbox's hold on the
+            // ask, and of a refusal still to come, which the card then shows beside Decline to
+            // answer. With nothing out, closing clears the refusal the dialog showed.
             if (!write.isPending) write.reset();
             setOpen(false);
           }}

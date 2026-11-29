@@ -175,7 +175,10 @@ export function changeAnchor(
  *  Send change, for as long as the browser is offline (INFRA-5613). Past the bound the Change goes
  *  as the keyed write it is, which keeps trying and offers Stop trying as every write does. A
  *  fetch of the text already out, the network's paused one included, is the one `fetchQuery`
- *  waits on (TanStack's `Query.fetch` answers with its promise), and the bound runs over it. */
+ *  waits on (TanStack's `Query.fetch` answers with its promise), and the bound runs over it. The
+ *  anchor is counted in the read's own chain, and the bound answers in its place only once it has
+ *  ended, so a read that settles within the bound answers in the same turn as it would with no
+ *  bound, and the send starts no later than it did. */
 export function readChangeAnchor(
   queryClient: QueryClient,
   decision: Pick<Decision, "block_id" | "heading" | "text" | "text_tree">,
@@ -183,27 +186,29 @@ export function readChangeAnchor(
   issueKey: string,
   quote: string
 ): Promise<ChangeAnchor> {
-  const reading = queryClient
+  const anchorOver = (tree: DisplayTree | undefined): ChangeAnchor =>
+    changeAnchor(
+      decision,
+      queryClient.getQueryData<IssueDecisions>(issueDecisionsQuery(issueKey, true).queryKey)
+        ?.decisions,
+      tree
+    ) ?? { quote };
+  const anchored = queryClient
     .fetchQuery({
       queryFn: () => api.getArtifactText(documentId),
       queryKey: ["artifact", documentId, "text"],
       staleTime: 0,
     })
     .then(
-      (text) => text.markdown_tree,
-      () => undefined
+      (text) => anchorOver(text.markdown_tree),
+      () => anchorOver(undefined)
     );
-  return readWithinBound(reading)
-    .then((unsettled) => (unsettled === undefined ? reading : undefined))
-    .then(
-      (tree) =>
-        changeAnchor(
-          decision,
-          queryClient.getQueryData<IssueDecisions>(issueDecisionsQuery(issueKey, true).queryKey)
-            ?.decisions,
-          tree
-        ) ?? { quote }
-    );
+  const { promise, reject, resolve } = Promise.withResolvers<ChangeAnchor>();
+  anchored.then(resolve, reject);
+  void readWithinBound(anchored).then((unsettled) => {
+    if (unsettled !== undefined) resolve(anchorOver(undefined));
+  });
+  return promise;
 }
 
 /** The comment a Change is: the issue's own, anchored to the decision's words (`anchor`) in the

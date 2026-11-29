@@ -29,7 +29,6 @@ import type {
   ItemBlocks,
   Message,
 } from "../../api/types";
-import type { WritePress } from "../../components/focus-place";
 import { useSending } from "../../hooks/useSending";
 import type { AgentText } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
@@ -55,6 +54,7 @@ import type {
 } from "./composer-model";
 import type { OutlineLook } from "./MentionComposer";
 import { MentionComposer } from "./MentionComposer";
+import type { HoldAfterSave } from "./send-request";
 import { unsentDraftsOf } from "./unsent-drafts";
 import { composerNameOf } from "./useKeptDrafts";
 
@@ -135,7 +135,7 @@ interface ComposerOptions {
   closed?: boolean;
   edit?: { body: string; id: string };
   /** The host's hold after an edit's save landed (`MentionComposer`'s `holdAfterSave`). */
-  holdAfterSave?: (id: string, press: WritePress) => Promise<void>;
+  holdAfterSave?: HoldAfterSave;
   kind?: "ask" | "comment" | "suggestion";
   seedMentions?: readonly { target: string; title: string }[];
   /** The send's name, under which the composer keeps a draft for the address it was written at
@@ -2010,7 +2010,7 @@ test("an edit its host holds after the save landed stays held, never late, until
   const editComment = spyOn(api, "editComment").mockResolvedValue(createdComment);
   const commentBlocks = spyOn(api, "commentBlocks").mockResolvedValue(alphaBetaBlocks(false));
   const hold = Promise.withResolvers<void>();
-  const holdAfterSave = jest.fn((_id: string, _press: WritePress) => hold.promise);
+  const holdAfterSave = jest.fn<HoldAfterSave>(() => hold.promise);
   const onSent = jest.fn();
   jest.useFakeTimers();
   const user = userOnFakeClock();

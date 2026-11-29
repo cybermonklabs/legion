@@ -29,7 +29,7 @@ import { ThreadTitle } from "./ThreadTitle";
 
 /** What a thread card says when the read of the reader's replies after its Mark read has not
  *  settled, before why it has not (`useListReadBound`). */
-const REPLIES_NOT_LOADED = "Could not load your replies.";
+export const REPLIES_NOT_LOADED = "Could not load your replies.";
 
 /**
  * A Reply or an Agent row as a card: the layout the Inbox drawer shows at every width, the one
@@ -45,10 +45,14 @@ const REPLIES_NOT_LOADED = "Could not load your replies.";
  */
 export function ThreadRowCard({ thread }: { thread: MyReplyRow }): ReactNode {
   const queryClient = useQueryClient();
+  const row = { kind: "thread", thread } as const;
   // Every card's Mark read reads the reader's replies again, so every card takes that read's one
   // hold, and says why it has not settled on the card whose press made it alone
   // (`useListReadBound`), each card by its row's key in the list (`rowId`).
-  const [unsettledOf, holdThrough, readAgain, retrying] = useListReadBound(myRepliesKey);
+  const { unsettled, holdThrough, readAgain, retrying } = useListReadBound(
+    myRepliesKey,
+    rowId(row)
+  );
   // The press carries the row as it stood when Mark read was pressed: its newest reply and its
   // unread ids move as replies arrive, and the Retry of a press the reader stopped marks what
   // that press marked.
@@ -88,8 +92,6 @@ export function ThreadRowCard({ thread }: { thread: MyReplyRow }): ReactNode {
       );
     },
   });
-  const row = { kind: "thread", thread } as const;
-  const unsettled = unsettledOf(rowId(row));
   return (
     <div className={`rounded-xl border p-3 ${card} ${borderDefault}`} data-inbox-thread-card="">
       <div className="flex min-w-0 items-baseline gap-2">

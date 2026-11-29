@@ -16,6 +16,7 @@ import {
   hearLiveEvent,
   holdBackReads,
   invalidateWaitingForPaused,
+  joinReadOut,
   QUERY_RETRY_DELAY_MS,
   queryRetry,
   queryRetryDelay,
@@ -335,6 +336,161 @@ test("an invalidation waiting for paused reads whose read a bare cancel gives up
     expect({ data: queryClient.getQueryData(key), invalidated }).toEqual({
       data: "after",
       invalidated: true,
+    });
+  } finally {
+    unsubscribe();
+  }
+});
+
+/** The comments of an issue as the rows below read them, the read an edit's save lands into. */
+const COMMENTS = ["comments", "CORE-1"];
+
+// An edit's save lands, and the write store reads the comments again at once (`held-sends.ts`'s
+// `refreshAfter`); the host holds Save through that read (`joinReadOut`). Joining the fetch out, it
+// answers once that fetch answers, and asks for no request after it, where reading again
+// (`invalidateWaitingForPaused`) would follow that fetch with a second and hold Save through both
+// (INFRA-5613).
+test("a read joined while its fetch is out answers once that fetch answers, and asks for no request after it", async () => {
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const server = heldServer("before");
+  const observer = new QueryObserver(queryClient, { queryFn: server.queryFn, queryKey: COMMENTS });
+  const unsubscribe = observer.subscribe(() => {});
+  try {
+    await settle();
+    server.answer();
+    await settle();
+
+    server.write("after");
+    void queryClient.invalidateQueries({ queryKey: COMMENTS });
+    let joined = false;
+    void joinReadOut(queryClient, COMMENTS).then(() => {
+      joined = true;
+    });
+    await settle();
+    expect({ joined, requests: server.requests() }).toEqual({ joined: false, requests: 2 });
+
+    server.answer();
+    await settle();
+    expect({
+      data: queryClient.getQueryData(COMMENTS),
+      joined,
+      requests: server.requests(),
+    }).toEqual({ data: "after", joined: true, requests: 2 });
+  } finally {
+    unsubscribe();
+  }
+});
+
+// A read asked before the save landed is still out as it lands, so the store's read is the
+// follow-up queued after it (`DispatchQueryClient`). The joined read answers once that follow-up
+// does, not at the fetch from before the write, and asks for no request after it.
+test("a read joined while a follow-up is queued answers once the follow-up answers, and asks for no request after it", async () => {
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const server = heldServer("before");
+  const observer = new QueryObserver(queryClient, { queryFn: server.queryFn, queryKey: COMMENTS });
+  const unsubscribe = observer.subscribe(() => {});
+  try {
+    await settle();
+    server.write("after");
+    void queryClient.invalidateQueries({ queryKey: COMMENTS });
+    let joined = false;
+    void joinReadOut(queryClient, COMMENTS).then(() => {
+      joined = true;
+    });
+    await settle();
+    expect({ joined, requests: server.requests() }).toEqual({ joined: false, requests: 1 });
+
+    server.answer();
+    await settle();
+    expect({
+      data: queryClient.getQueryData(COMMENTS),
+      joined,
+      requests: server.requests(),
+    }).toEqual({ data: "before", joined: false, requests: 2 });
+
+    server.answer();
+    await settle();
+    expect({
+      data: queryClient.getQueryData(COMMENTS),
+      joined,
+      requests: server.requests(),
+    }).toEqual({ data: "after", joined: true, requests: 2 });
+  } finally {
+    unsubscribe();
+  }
+});
+
+// Offline, the store's read is a fetch the network pauses. The joined read waits on it, as a read
+// waiting for paused reads does (`waitingForPausedReads`), rather than answer at once as TanStack
+// answers a paused fetch's refetch, so the hold's bound is what lets Save go. Back online, that
+// one fetch is sent and answers it, with no request after it.
+test("a read joined while its fetch is paused waits on that fetch, and answers once it does with no request after it", async () => {
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  // Mounted, as the page's provider mounts it, so its queries hear the network come back.
+  queryClient.mount();
+  const server = heldServer("before");
+  const observer = new QueryObserver(queryClient, { queryFn: server.queryFn, queryKey: COMMENTS });
+  const unsubscribe = observer.subscribe(() => {});
+  try {
+    await settle();
+    server.answer();
+    await settle();
+
+    onlineManager.setOnline(false);
+    server.write("after");
+    void queryClient.invalidateQueries({ queryKey: COMMENTS });
+    let joined = false;
+    void joinReadOut(queryClient, COMMENTS).then(() => {
+      joined = true;
+    });
+    await settle();
+    expect({
+      fetchStatus: queryClient.getQueryState(COMMENTS)?.fetchStatus,
+      joined,
+      requests: server.requests(),
+    }).toEqual({ fetchStatus: "paused", joined: false, requests: 1 });
+
+    onlineManager.setOnline(true);
+    await settle();
+    expect({ joined, requests: server.requests() }).toEqual({ joined: false, requests: 2 });
+    server.answer();
+    await settle();
+    expect({
+      data: queryClient.getQueryData(COMMENTS),
+      joined,
+      requests: server.requests(),
+    }).toEqual({ data: "after", joined: true, requests: 2 });
+  } finally {
+    onlineManager.setOnline(true);
+    unsubscribe();
+    queryClient.unmount();
+  }
+});
+
+// With no fetch out, there is no read to join: the query is read again, and the joined read
+// answers once that read does.
+test("a read joined with no fetch out reads the query, and answers once that read answers", async () => {
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const server = heldServer("before");
+  const observer = new QueryObserver(queryClient, { queryFn: server.queryFn, queryKey: COMMENTS });
+  const unsubscribe = observer.subscribe(() => {});
+  try {
+    await settle();
+    server.answer();
+    await settle();
+
+    server.write("after");
+    let joined = false;
+    void joinReadOut(queryClient, COMMENTS).then(() => {
+      joined = true;
+    });
+    await settle();
+    expect({ joined, requests: server.requests() }).toEqual({ joined: false, requests: 2 });
+    server.answer();
+    await settle();
+    expect({ data: queryClient.getQueryData(COMMENTS), joined }).toEqual({
+      data: "after",
+      joined: true,
     });
   } finally {
     unsubscribe();

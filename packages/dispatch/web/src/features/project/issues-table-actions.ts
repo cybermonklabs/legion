@@ -200,7 +200,7 @@ export function useIssueTableActions({
   // Why the read of this table's listing after an action has not settled, once its hold ran out,
   // which the next action takes away as its hold begins: one hold for every table of the listing
   // (`useReadBound`).
-  const [unsettled, holdThrough] = useReadBound(
+  const { unsettled, holdThrough } = useReadBound(
     ("project" in listing ? projectIssuesQuery(listing.project, []) : advancesIssuesQuery(listing))
       .queryKey
   );

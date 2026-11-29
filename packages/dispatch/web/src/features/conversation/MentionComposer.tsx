@@ -145,6 +145,7 @@ import {
   carriedIdsOf,
   type DeliveryPlan,
   deliveryPlan,
+  type HoldAfterSave,
   heldSeeds,
   requestFor,
   type SaveCommentEdit,
@@ -722,18 +723,19 @@ interface MentionComposerProps {
   /**
    * For an edit, the host's hold through the read that draws the saved comment
    * (`useListReadBound`'s `holdThrough`), handed the comment the save edited and the press Save
-   * was pressed under (`pressOfWrite`): it reads the comments again as the save's write lands,
-   * and answers once that read settles or its bound (`REQUEST_DEADLINE_MS`) ends, whichever is
-   * first. The wait lives here, outside the send, and not in `saveEdit`: the save answers as its
-   * write lands, so the held-send store lets the send go then, while a wait on the read inside
-   * the save would run on past the send's own deadline (`SEND_DEADLINE_MS`, counted from the
-   * press, where the read's bound is counted from the landing), and a save whose write landed
-   * would read as late, with Stop trying. Until the hold answers, the composer stays as it was
-   * while the save was out - the saved words in the field, Save busy, every control of the draft
-   * held - and then clears the draft and calls `onSent`. With none, a landed save does that at
-   * once.
+   * was pressed under (`pressOfWrite`): it holds through the read of the comments the save's
+   * landing set off (`held-sends.ts`'s `refreshAfter`), joined rather than asked again
+   * (`joinReadOut`), and answers once that read settles or its bound (`REQUEST_DEADLINE_MS`)
+   * ends, whichever is first. The wait lives here, outside the send, and not in `saveEdit`: the
+   * save answers as its write lands, so the held-send store lets the send go then, while a wait
+   * on the read inside the save would run on past the send's own deadline (`SEND_DEADLINE_MS`,
+   * counted from the press, where the read's bound is counted from the landing), and a save whose
+   * write landed would read as late, with Stop trying. Until the hold answers, the composer stays
+   * as it was while the save was out - the saved words in the field, Save busy, every control of
+   * the draft held - and then clears the draft and calls `onSent`. With none, a landed save does
+   * that at once.
    */
-  readonly holdAfterSave?: (id: string, press: WritePress) => Promise<void>;
+  readonly holdAfterSave?: HoldAfterSave;
   /** Where the host hands this composer a draft the reader carried from another one with that
    *  composer's own control: the phone thread composer's Cancel reply, whose draft goes to the
    *  docked composer at the issue's own address (`usePhoneThread`'s `cancelReply`). */
@@ -1547,8 +1549,11 @@ export function MentionComposer({
       sendPress.current = pressOfWrite();
       return sentRequest(refused);
     });
+  /** Whether the draft is held now: from Send's own task on (`outgoing.sendingNow`), and on
+   *  through a host's hold after an edit's save landed (`settlingNow`). */
+  const heldNow = () => outgoing.sendingNow() || settlingNow.current;
   /** The hold on the draft from Send's own task on, before React draws the fieldset held, and on
-   *  through a host's hold after an edit's save landed (`settlingNow`): the
+   *  through a host's hold after an edit's save landed (`heldNow`): the
    *  fieldset's capture stops every click, input, change, paste and drop bound for a control in
    *  it - so no file goes into a draft that is out, and no press acts - and every key but the
    *  ones that only move the focus or the caret (`stopHeldComposerKey`), so Escape raises no
@@ -1556,14 +1561,12 @@ export function MentionComposer({
    *  composer's. The browser's own action for that key is cancelled only for a key the composer
    *  acts on or one that would type (`heldFromBrowser`). */
   const stopHeldComposerInput = (event: SyntheticEvent) => {
-    if (!outgoing.sendingNow() && !settlingNow.current) return;
+    if (!heldNow()) return;
     event.preventDefault();
     event.stopPropagation();
   };
   const stopHeldComposerKey = (event: KeyboardEvent) => {
-    if (MOVING_KEYS[event.key] === true || (!outgoing.sendingNow() && !settlingNow.current)) {
-      return;
-    }
+    if (MOVING_KEYS[event.key] === true || !heldNow()) return;
     event.stopPropagation();
     if (heldFromBrowser(event)) event.preventDefault();
   };

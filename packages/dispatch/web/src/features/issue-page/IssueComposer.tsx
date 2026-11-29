@@ -1,8 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
-import { invalidateWaitingForPaused } from "../../api/query-client";
-import { useListReadBound } from "../../api/read-bound";
+import { joinReadOut } from "../../api/query-client";
 import type { Actor } from "../../api/types";
 import { pageComposer } from "../../theme/classes";
 import {
@@ -54,6 +53,7 @@ import {
 } from "./page-words";
 import { TAB_STOP_ROW } from "./tree-focus";
 import { nodesInOrder } from "./tree-keys";
+import { useEditReadHold } from "./useEditReadHold";
 import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
 
 /** The kinds the line writes, as its chips before Send, in this order: a comment, which is on at
@@ -585,24 +585,6 @@ function EditLine({
   writer: OutlineWriter;
 }): ReactNode {
   const queryClient = useQueryClient();
-  // The save reads the comments again, which the outline and the focused row's facts draw the
-  // comment from, under the one hold of that read the facts take for each of their rows
-  // (`FocusedNodeFacts`, `useListReadBound`), as this comment's row: past its bound, the line and
-  // the facts of the comment's row both say why that read has not settled, each with that hold's
-  // Retry. The line says it where the reader saved, since the facts are in Details, which a
-  // reader on a phone closes to write in the line: there Details is a sheet over the page that
-  // holds the focus (`Margin.tsx`'s `DetailsDrawer`).
-  const [unsettledOf, holdThroughComments, readCommentsAgain, readingComments] = useListReadBound(
-    issueCommentsQuery(issueKey).queryKey
-  );
-  const unsettled = unsettledOf(editing.id);
-  // Whether the bound ended the hold after the save (`holdAfterSave`) before the read after it
-  // settled: the line then says why in its place, and the edit ends once that read settles - by
-  // the line's Retry, or the network back. A read that settled within the bound ends the edit in
-  // the task the hold answers in (`readSettled`), as the save's landing did before it was held,
-  // so the composer never leaves the page with the focus in it before the reader is put back.
-  const [saved, setSaved] = useState(false);
-  const readSettled = useRef(false);
   // The comment's author, which the target line names it by, from the read the outline is drawn
   // from.
   const comments = useQuery(issueCommentsQuery(issueKey));
@@ -616,11 +598,20 @@ function EditLine({
   // reader is back on the comment's row.
   const back = () =>
     finish(writer, place, { to: "self", under: { id: editing.id, kind: "comment" } });
-  const backNow = useRef(back);
-  backNow.current = back;
-  useEffect(() => {
-    if (saved && unsettled === undefined) backNow.current();
-  }, [saved, unsettled]);
+  // The save reads the comments again, which the outline and the focused row's facts draw the
+  // comment from, under the one hold of that read the facts take for each of their rows
+  // (`useEditReadHold`): past its bound, the line and the facts of the comment's row both say why
+  // that read has not settled, each with that hold's Retry. The line says it where the reader
+  // saved, since the facts are in Details, which a reader on a phone closes to write in the line:
+  // there Details is a sheet over the page that holds the focus (`Margin.tsx`'s `DetailsDrawer`).
+  // The read is the one the save's landing set off, joined rather than asked again
+  // (`joinReadOut`).
+  const { holdAfterSave, onSent, readAgain, retrying, saved, unsettled } = useEditReadHold({
+    commentId: editing.id,
+    issueKey,
+    leave: back,
+    readAfterSave: () => joinReadOut(queryClient, issueCommentsQuery(issueKey).queryKey),
+  });
   const look: OutlineLook = {
     answers: ANSWERS,
     cancelReply: CONTROL_LABELS.write_on_issue,
@@ -641,16 +632,14 @@ function EditLine({
   if (saved) {
     return unsettled === undefined ? null : (
       <div className={pageComposer.box}>
-        <div className="flex min-w-0 flex-col gap-[3px]">
-          <OutlineTargetLine clearLabel={look.cancelReply} mark={look.endMark} onClear={back}>
-            {look.target}
-          </OutlineTargetLine>
-          <DetailsErrorLine
-            message={`${STATE_LINES.comments_unreadable} ${unsettled}.`}
-            onRetry={readCommentsAgain}
-            retrying={readingComments}
-          />
-        </div>
+        <OutlineTargetLine clearLabel={look.cancelReply} mark={look.endMark} onClear={back}>
+          {look.target}
+        </OutlineTargetLine>
+        <DetailsErrorLine
+          message={`${STATE_LINES.comments_unreadable} ${unsettled}.`}
+          onRetry={readAgain}
+          retrying={retrying}
+        />
       </div>
     );
   }
@@ -662,22 +651,10 @@ function EditLine({
       // the line holds Save from there through the read of the comments, waiting on a fetch the
       // network has paused, until it settles or the request deadline (`REQUEST_DEADLINE_MS`) has
       // passed since the landing (`saved`).
-      holdAfterSave={(id, press) => {
-        readSettled.current = false;
-        const read = invalidateWaitingForPaused(queryClient, issueCommentsQuery(issueKey).queryKey);
-        // Heard before the hold hears it, so it is known by the time the hold answers.
-        const settled = () => {
-          readSettled.current = true;
-        };
-        read.then(settled, settled);
-        return holdThroughComments(id, read, press);
-      }}
+      holdAfterSave={holdAfterSave}
       mutationKey={mutationKey}
       onClose={back}
-      onSent={() => {
-        if (readSettled.current) back();
-        else setSaved(true);
-      }}
+      onSent={onSent}
       outline={look}
       owner={owner}
     />

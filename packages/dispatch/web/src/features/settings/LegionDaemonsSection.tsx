@@ -56,6 +56,12 @@ interface DaemonInput {
   readonly state_url: string;
 }
 
+/** What the section says when the read of `project`'s daemon after a write has not settled,
+ *  before why it has not (`useReadBound`). */
+export function daemonNotLoaded(project: string): string {
+  return `Couldn't load ${project}'s Legion daemon.`;
+}
+
 /** A write the server refused or never answered, or a URL the field itself refused, with what
  *  the page says about it: the server's own reason where it gave one, what a write the reader
  *  stopped may have done and what Retry does with it (`retry`), else a generic line. An `input`
@@ -130,7 +136,7 @@ export function LegionDaemonsSection(): ReactNode {
   // through that read once it lands or is refused, and the section says why the read has not
   // settled once the read bound has ended the hold (`useReadBound`).
   const [written, setWritten] = useState("");
-  const [unsettled, holdThrough, readAgain, retrying] = useReadBound(daemonKey(written));
+  const { unsettled, holdThrough, readAgain, retrying } = useReadBound(daemonKey(written));
   // Both writes show their refusal under the form, with the row they changed put back. Neither
   // holds back the project's reads while it is out (`holds`): another browser names a project's
   // daemon as this one does, and no live event names it, so a hold would keep that change back
@@ -407,7 +413,7 @@ export function LegionDaemonsSection(): ReactNode {
                   reads the project again (`readAgain`), held while that read is out, and never
                   writes again. */}
               <QueryError
-                message={`Couldn't load ${written}'s Legion daemon. ${unsettled}.`}
+                message={`${daemonNotLoaded(written)} ${unsettled}.`}
                 onRetry={readAgain}
                 retrying={retrying}
               />

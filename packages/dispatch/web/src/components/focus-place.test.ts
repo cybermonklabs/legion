@@ -890,16 +890,16 @@ test("an armed press held offline hands the focus on in the render its hold's en
         const press = pressOfWrite();
         line.redraw({ held: ["Two"], labels: LINE });
         // The hold is kept with the query client, whose change draws the hook again, inside `act`.
-        let held = Promise.resolve();
+        let held: Promise<unknown> = Promise.resolve();
         act(() => {
-          held = bound.result.current[1](new Promise<never>(() => undefined), press);
+          held = bound.result.current.holdThrough(new Promise<never>(() => undefined), press);
         });
         await act(async () => {
           jest.advanceTimersByTime(REQUEST_DEADLINE_MS);
           await held;
         });
         line.redraw({ labels: ["One", "Three"] });
-        return { landed: landing(), reason: bound.result.current[0] };
+        return { landed: landing(), reason: bound.result.current.unsettled };
       } finally {
         line.remove();
       }
@@ -1076,9 +1076,9 @@ test("an armed press held through its write's re-read causes a loss inside that 
           // The write lands, and its `onSuccess` holds the press it began under through the
           // list's read. The hold is kept with the query client, whose change draws the hook
           // again, inside `act`.
-          let held = Promise.resolve();
+          let held: Promise<unknown> = Promise.resolve();
           act(() => {
-            held = bound.result.current[1](reread.promise, press);
+            held = bound.result.current.holdThrough(reread.promise, press);
           });
           for (const _ of [0, 1, 2]) await frameAndTasks();
           if (when === "after the read's hold ended") {
@@ -1264,7 +1264,7 @@ interface TwoWritesAnswers {
  *  head's Snooze is. Each is held while its write is out, and A reads the press its write began
  *  under at its own press (`pressOfWrite`), as a keyed write does in its `onMutate`. */
 function TwoWrites({ writes }: { readonly writes: TwoWritesAnswers }): ReactNode {
-  const [, holdThrough] = useReadBound(HELD_READ);
+  const { holdThrough } = useReadBound(HELD_READ);
   const [pendingA, setPendingA] = useState(false);
   const [pendingB, setPendingB] = useState(false);
   const heldA = useHeldThroughAnswer(pendingA);
@@ -1398,16 +1398,19 @@ test("with nothing armed, a hold that ends offline at the request deadline keeps
           const two = line.button("Two");
           two.focus();
           line.redraw({ held: ["Two"], labels: LINE });
-          let held = Promise.resolve();
+          let held: Promise<unknown> = Promise.resolve();
           act(() => {
-            held = bound.result.current[1](new Promise<never>(() => undefined), pressOfWrite());
+            held = bound.result.current.holdThrough(
+              new Promise<never>(() => undefined),
+              pressOfWrite()
+            );
           });
           await act(async () => {
             jest.advanceTimersByTime(REQUEST_DEADLINE_MS);
             await held;
           });
           line.redraw({ labels: LINE });
-          expect(bound.result.current[0]).toBe(NETWORK_ERROR_MESSAGE);
+          expect(bound.result.current.unsettled).toBe(NETWORK_ERROR_MESSAGE);
           expect(two).toHaveFocus();
           line.redraw({ labels: ["One", "Three"] });
           expect(document.activeElement).toBe(document.body);

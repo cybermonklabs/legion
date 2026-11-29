@@ -128,18 +128,19 @@ function unlessHeldAfterSearchTimeout<Q extends Parameters<typeof heldAfterSearc
  * fetched once more when that fetch settles, so an invalidation a mutation makes mid-fetch still
  * ends on the answer composed after the write, and the first request is not left running on the
  * server with its answer thrown away. Calls for one query while it waits share that one follow-up
- * fetch. Every mutation's own `invalidateQueries` call keeps its shape. A refetch answers once the
- * fetch it waits on settles, but where a cancel ends that fetch and the query then has a newer
- * fetch running - the read `replaceQueryData` asks again in the same step as its cancel - the
- * refetch waits for that newer fetch, by the same rule (`#answered`), so a hold over the read
- * (`api/read-bound.ts`) ends on an answer and not at the cancel. A bare cancel - a board move's
- * (`board-moves.ts`), an optimistic write's in its `onMutate` - starts no fetch. For a caller
- * whose hold over the read has a bound of its own (`waitingForPausedReads`) it is no answer
- * either: that refetch answers once a fetch of the query begun after the cancel answers
- * (`#answerAfter`), and the hold's bound ends the wait where none does. Every other refetch
- * answers at the cancel, as TanStack's does: a mutation that returns its invalidation from
- * `onSuccess` stays pending until it answers, and has no bound to end a wait for a fetch that
- * may never come. It also tells whoever listens each time a query calls its function
+ * fetch, and a caller that joins the read out (`joinReadOut`) asks for none: the follow-up already
+ * queued answers it, else the fetch out does. Every mutation's own `invalidateQueries` call keeps
+ * its shape. A refetch answers once the fetch it waits on settles, but where a cancel ends that
+ * fetch and the query then has a newer fetch running - the read `replaceQueryData` asks again in
+ * the same step as its cancel - the refetch waits for that newer fetch, by the same rule
+ * (`#answered`), so a hold over the read (`api/read-bound.ts`) ends on an answer and not at the
+ * cancel. A bare cancel - a board move's (`board-moves.ts`), an optimistic write's in its
+ * `onMutate` - starts no fetch. For a caller whose hold over the read has a bound of its own
+ * (`waitingForPausedReads`) it is no answer either: that refetch answers once a fetch of the query
+ * begun after the cancel answers (`#answerAfter`), and the hold's bound ends the wait where none
+ * does. Every other refetch answers at the cancel, as TanStack's does: a mutation that returns its
+ * invalidation from `onSuccess` stays pending until it answers, and has no bound to end a wait for
+ * a fetch that may never come. It also tells whoever listens each time a query calls its function
  * (`onAttempt`), holds back a read that a write's optimistic value stands in for until Dispatch
  * has taken that write (`holdBackReads`), and never sends again on its own a search that ran past
  * the server's bound (`heldAfterSearchTimeout`): `refetchQueries` passes such a query by, and its
@@ -240,7 +241,8 @@ export class DispatchQueryClient extends QueryClient {
 
   /** Fetches `query` again, at once or once the fetch out settles (`refetchQueries`), and answers
    *  whether that ended at a bare cancel, one that left no fetch of the query running
-   *  (`#answered`). */
+   *  (`#answered`). A caller that joins the read out (`joinReadOut`) is answered by the fetch out
+   *  where no follow-up is queued after it, and asks for none. */
   #refetch(query: Query, options: RefetchOptions): Promise<boolean> {
     const running = fetchOut(query);
     if (running === undefined) {
@@ -253,6 +255,10 @@ export class DispatchQueryClient extends QueryClient {
     }
     const hash = query.queryHash;
     let followUp = this.#followUps.get(hash);
+    // The fetch out is the read the caller asked for already, after its write (`joinReadOut`).
+    if (followUp === undefined && joiningReadOut.has(this)) {
+      return this.#answered(query, running, running, false).catch(() => false);
+    }
     if (followUp === undefined) {
       followUp = running
         .then(
@@ -386,6 +392,32 @@ export function waitingForPausedReads<T>(client: QueryClient, read: () => T): T 
  */
 export function invalidateWaitingForPaused(client: QueryClient, queryKey: QueryKey): Promise<void> {
   return waitingForPausedReads(client, () => client.invalidateQueries({ queryKey }));
+}
+
+/** The clients whose callers join the read out, while the call that reads for them runs
+ *  (`joinReadOut`). */
+const joiningReadOut = new WeakSet<QueryClient>();
+
+/**
+ * Answers once the read of every query under `queryKey` already asked for answers, as
+ * `invalidateWaitingForPaused` answers its own read - waiting on a fetch the network has paused,
+ * and past one a bare cancel gave up - and asks for no read after it: where a follow-up is queued
+ * after the fetch out (`DispatchQueryClient`), the follow-up answers it, and else the fetch out
+ * does, by the rule a refetch is answered by (`#answered`). A query with no fetch out is read
+ * again. It is for a caller whose read was asked for after its write already, under a bound of
+ * its own (`readWithinBound`): an edit's save, whose landing reads the comments again
+ * (`held-sends.ts`'s `refreshAfter`) in the task that hands the host the hold after it
+ * (`MentionComposer`'s `holdAfterSave`). A fetch out then went after the write landed, and a read
+ * asked again would hold Save through two reads in a row for one answer. A client other than
+ * Dispatch's reads again as `invalidateWaitingForPaused` does.
+ */
+export function joinReadOut(client: QueryClient, queryKey: QueryKey): Promise<void> {
+  joiningReadOut.add(client);
+  try {
+    return invalidateWaitingForPaused(client, queryKey);
+  } finally {
+    joiningReadOut.delete(client);
+  }
 }
 
 /**

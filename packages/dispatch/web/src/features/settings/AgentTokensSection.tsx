@@ -60,7 +60,7 @@ const agentTokensQueryKey = ["agent-tokens"] as const;
 
 /** What the section says when the read of the token list has failed, and before why the read of
  *  it after a mint whose answer was lost has not settled (`useReadBound`). */
-const TOKENS_NOT_LOADED = "Couldn't load agent tokens.";
+export const TOKENS_NOT_LOADED = "Couldn't load agent tokens.";
 
 const whoAmIScopesQueryKey = ["whoami-scopes"] as const;
 
@@ -251,7 +251,7 @@ export function AgentTokensSection(): ReactNode {
   const [rereadAt, setRereadAt] = useState<number | undefined>(undefined);
   // The hold through that read, and why it has not settled once the read bound ended the hold
   // (`createToken`'s `onSuccess`).
-  const [unsettled, holdThrough, readAgain, retrying] = useReadBound(agentTokensQueryKey);
+  const { unsettled, holdThrough, readAgain, retrying } = useReadBound(agentTokensQueryKey);
   const { copy, reset: resetCopyStatus, status: copyStatus } = useCopyFeedback();
   const tokens = useQuery({ queryKey: agentTokensQueryKey, queryFn: () => api.listAgentTokens() });
   // The scopes Dispatch says the person at this browser holds (`GET /api/v1/whoami`). Set P0 is
@@ -570,21 +570,19 @@ export function AgentTokensSection(): ReactNode {
             Its value is shown only once and was lost with the answer, so revoke it and mint
             another.
           </LandedWithoutAnswer>
-          {!lost.listed ? (
-            unsettled === undefined ? (
-              <p className={`text-sm ${textMutedOnCanvas}`} role="status">
-                Looking for it…
-              </p>
-            ) : (
-              // The mint landed, and the read of the list that finds its token has not settled:
-              // Retry reads the list again (`readAgain`), held while that read is out, and never
-              // mints again.
-              <QueryError
-                message={`${TOKENS_NOT_LOADED} ${unsettled}.`}
-                onRetry={readAgain}
-                retrying={retrying}
-              />
-            )
+          {!lost.listed && unsettled === undefined ? (
+            <p className={`text-sm ${textMutedOnCanvas}`} role="status">
+              Looking for it…
+            </p>
+          ) : !lost.listed ? (
+            // The mint landed, and the read of the list that finds its token has not settled:
+            // Retry reads the list again (`readAgain`), held while that read is out, and never
+            // mints again.
+            <QueryError
+              message={`${TOKENS_NOT_LOADED} ${unsettled}.`}
+              onRetry={readAgain}
+              retrying={retrying}
+            />
           ) : candidates.length === 0 ? (
             <p className={`text-sm ${textSecondaryOnCanvas}`} role="status">
               No live token “{lost.label}” made since you pressed New token is listed, so none was

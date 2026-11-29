@@ -368,15 +368,13 @@ function ItemControls({
   // why the read has not settled reads that one query again. A thread's action and a mention's
   // Retry therefore share the comments' hold, and its reason is said once, on the row whose press
   // made the latest read; the messages are a read of their own, under a hold of their own.
-  const [commentsUnsettledOf, holdThroughComments, readCommentsAgain, readingComments] =
-    useListReadBound(["comments", issueKey]);
-  const [messagesUnsettledOf, holdThroughMessages, readMessagesAgain, readingMessages] =
-    useListReadBound(["issue-messages", issueKey]);
+  const commentsRead = useListReadBound(["comments", issueKey], item.id);
+  const messagesRead = useListReadBound(["issue-messages", issueKey], item.id);
   // The items whose action Dispatch has taken while the hold through the read of the comments
   // that action set off is on, once for each such hold. A press is answered once the page shows
   // what it did (`watchPresses`), so the item's controls stay busy until that read has landed or
   // failed. A read that has not settled by the request deadline (`REQUEST_DEADLINE_MS`) - one
-  // paused while the browser is offline - lets them go then, and the facts say why (`unsettled`).
+  // paused while the browser is offline - lets them go then, and the facts say why (`listRead`).
   // The hold is the press's the action began under (`pressOfWrite`).
   const [reading, setReading] = useState<readonly string[]>([]);
   const actions = useCommentActionQueue<WritePress>({
@@ -386,16 +384,18 @@ function ItemControls({
       // read idle between the two.
       flushSync(() => setReading((ids) => [...ids, id]));
       // The read waits on a fetch the network had already paused, which the deadline ends too.
-      void holdThroughComments(
-        id,
-        invalidateWaitingForPaused(queryClient, ["comments", issueKey]),
-        press ?? null
-      ).then(() =>
-        setReading((ids) => {
-          const landed = ids.indexOf(id);
-          return ids.filter((_, index) => index !== landed);
-        })
-      );
+      void commentsRead
+        .holdThrough(
+          id,
+          invalidateWaitingForPaused(queryClient, ["comments", issueKey]),
+          press ?? null
+        )
+        .then(() =>
+          setReading((ids) => {
+            const landed = ids.indexOf(id);
+            return ids.filter((_, index) => index !== landed);
+          })
+        );
     },
   });
   const retry = useKeyedWrite<unknown, Delivery, WritePress>({
@@ -403,44 +403,34 @@ function ItemControls({
     method: "POST",
     // The write stays out through the read of the list its delivery is drawn from, so that its
     // Retry reads busy until the page shows what it did: until that read has landed or failed,
-    // or the request deadline has passed and the facts say why it has not (`unsettled`). The
+    // or the request deadline has passed and the facts say why it has not (`listRead`). The
     // read waits on a fetch the network had already paused, which the deadline ends too. The
     // hold is the press's the write began under (`pressOfWrite`).
     onMutate: pressOfWrite,
     onSuccess: (_attempt, delivery, press) =>
       delivery.surface === "card"
-        ? holdThroughMessages(
+        ? messagesRead.holdThrough(
             delivery.item,
             invalidateWaitingForPaused(queryClient, ["issue-messages", issueKey]),
             press
           )
-        : holdThroughComments(
+        : commentsRead.holdThrough(
             delivery.item,
             invalidateWaitingForPaused(queryClient, ["comments", issueKey]),
             press
           ),
     write: (delivery, bounds) => delivery.retry(bounds),
   });
-  // Why the read of this item's list has not settled, once the bound ended the hold through it,
-  // on the row whose press made that read (`useListReadBound`): the page's words for that read
-  // failing, why (the page's own words, `unsettledReason`, never a stored text), the line's
-  // Retry, which reads the list again under the same bound and never makes the write again, and
-  // whether that read is out.
-  const unsettled =
+  // The read of this item's list as this item's row reads it (`useListReadBound`), with the
+  // page's words for that read failing: where the bound ended the hold of this row's press, the
+  // facts say those words and why the read has not settled (the page's own words,
+  // `unsettledReason`, never a stored text), with the line's Retry, which reads the list again
+  // under the same bound and never makes the write again, held while that read is out.
+  const listRead =
     item.kind === "comment"
-      ? {
-          read: STATE_LINES.comments_unreadable,
-          readAgain: readCommentsAgain,
-          retrying: readingComments,
-          why: commentsUnsettledOf(item.id),
-        }
+      ? { bound: commentsRead, words: STATE_LINES.comments_unreadable }
       : item.kind === "message"
-        ? {
-            read: STATE_LINES.messages_unreadable,
-            readAgain: readMessagesAgain,
-            retrying: readingMessages,
-            why: messagesUnsettledOf(item.id),
-          }
+        ? { bound: messagesRead, words: STATE_LINES.messages_unreadable }
         : undefined;
   const pinId = conversationItemId(item.kind, item.id);
   const pinned = isPinnedConversation(stateForIssue(state, issueKey).dismissed ?? [], pinId);
@@ -675,14 +665,14 @@ function ItemControls({
           })}
         </ul>
       )}
-      {unsettled?.why === undefined ? null : (
+      {listRead?.bound.unsettled === undefined ? null : (
         // A write here landed, and the read that draws what it changed has not settled: Retry
         // reads the list again (`readAgain`), busy while that read is out, and never makes the
         // write again - a delivery's Retry made twice would deliver twice.
         <DetailsErrorLine
-          message={`${unsettled.read} ${unsettled.why}.`}
-          onRetry={unsettled.readAgain}
-          retrying={unsettled.retrying}
+          message={`${listRead.words} ${listRead.bound.unsettled}.`}
+          onRetry={listRead.bound.readAgain}
+          retrying={listRead.bound.retrying}
         />
       )}
       {actions.actionFailure?.id === item.id ? (

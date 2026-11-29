@@ -234,7 +234,10 @@ export function RemoveDocument({
 }): ReactNode {
   const queryClient = useQueryClient();
   const submitGuard = useSubmitGuard();
-  const [unsettledOf, holdThrough] = useListReadBound(["artifacts", artifact.issue_key]);
+  const { unsettled, holdThrough } = useListReadBound(
+    ["artifacts", artifact.issue_key],
+    artifact.id
+  );
   const remove = useKeyedWrite({
     inline: true,
     // The press carries the document it removes: the indicator names it, and the route takes its
@@ -262,7 +265,6 @@ export function RemoveDocument({
       return holdThrough(removed.id, list, press);
     },
   });
-  const unsettled = unsettledOf(artifact.id);
   // A removal the reader stopped may have been made, and Remove is its Retry (`onPress`). A list
   // read that has not settled is said in the words the Artifacts tab says for one that failed.
   const problem = remove.isError

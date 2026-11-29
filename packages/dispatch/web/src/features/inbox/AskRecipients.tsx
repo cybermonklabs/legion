@@ -29,11 +29,12 @@ const EMPTY_SUBSCRIBERS: readonly Subscriber[] = [];
 
 /** What the card says when the read of the ask's thread after an Unfollow has not settled, before
  *  why it has not (`useListReadBound`). */
-const FOLLOWERS_NOT_LOADED = "Could not load the followers.";
+export const FOLLOWERS_NOT_LOADED = "Could not load the followers.";
 
 /** What the card says when the read of the owner's subscribers after an Unsubscribe has not
- *  settled, before why it has not: its words for that read failing (`useListReadBound`). */
-const SUBSCRIBERS_NOT_LOADED = "Subscribers unavailable.";
+ *  settled, before why it has not (`useListReadBound`): the words that open the line of a failed
+ *  subscribers read, which goes on to name the Envoy listener as why. */
+export const SUBSCRIBERS_NOT_LOADED = "Subscribers unavailable.";
 
 /** The ask's owner, whose topic subscribers also hear every event on the ask. An ask on an
  *  issue (including one in an issue-linked document) routes through the issue's topics; an
@@ -288,19 +289,21 @@ export function AskRecipients({
   const [open, setOpen] = useState(false);
   // An Unfollow reads the ask's thread again, and an Unsubscribe the owner's subscribers, which
   // the header and every card of the owner's asks read too. Every card takes each read's one
-  // hold, and says why it has not settled on the card whose press made it alone
-  // (`useListReadBound`), each card by the ask it shows.
-  const [followersUnsettledOf, holdThroughFollowers, readFollowersAgain, readingFollowers] =
-    useListReadBound(["ask-thread", askId]);
-  const [subscribersUnsettledOf, holdThroughSubscribers, readSubscribersAgain, readingSubscribers] =
-    useListReadBound(["subscribers", subscription?.id]);
+  // hold, by the ask it shows (`useListReadBound`): the thread's read is that ask's own, so every
+  // card of the ask says why it has not settled, and the subscribers' read is the owner's, so the
+  // cards of the ask whose press made it say why, and no card of the owner's other asks does.
+  const followersRead = useListReadBound(["ask-thread", askId], askId);
+  const subscribersRead = useListReadBound(["subscribers", subscription?.id], askId);
   // Each is a `DELETE`: made again after one that landed, it finds the session off the ask
   // already (`404 FOLLOWER_NOT_FOUND`, `404 SUBSCRIBER_NOT_FOUND`), which is the change done
   // (`removedEvenIfGone`). Each press carries the ask it is of, and an Unsubscribe the owner's
   // subscription too: `retry()` runs the newest render's `write` with the press's own values
   // (`useKeyedWrite`), and a host may draw one card for one ask after another, so the Retry of a
-  // press the reader stopped, what its landing reads again, and the card that says why that read
-  // has not settled, are of that press's ask, not of the one the card shows.
+  // press the reader stopped, and what its landing reads again, are of that press's ask, not of
+  // the one the card shows. Its landing's hold is the newest render's too: it is kept with the
+  // read of the ask, or the owner, the card shows by then, for the press's ask as its row. So
+  // where the card has moved to another ask, no card says why an Unfollow's read has not settled,
+  // and the press's ask's cards say it of an Unsubscribe's only where both asks have one owner.
   //
   // Each is pending, and every Unfollow or every Unsubscribe held, through the read that draws
   // what it cut. That read settles either way, and a failed one lets it go. A read that has not
@@ -316,7 +319,7 @@ export function AskRecipients({
     label: (press) => `${text.sessionText(press.sessionId, undefined)} taken off this ask`,
     onMutate: pressOfWrite,
     onSuccess: (_result, pressed, press: WritePress) =>
-      holdThroughFollowers(
+      followersRead.holdThrough(
         pressed.askId,
         invalidateWaitingForPaused(queryClient, ["ask-thread", pressed.askId]),
         press
@@ -340,14 +343,12 @@ export function AskRecipients({
       `${text.sessionText(press.sessionId, subscribers.find((row) => row.session_id === press.sessionId)?.title)} unsubscribed from ${press.subscription?.label ?? "this ask"}`,
     onMutate: pressOfWrite,
     onSuccess: (_result, pressed, press: WritePress) =>
-      holdThroughSubscribers(
+      subscribersRead.holdThrough(
         pressed.askId,
         invalidateWaitingForPaused(queryClient, ["subscribers", pressed.subscription?.id]),
         press
       ),
   });
-  const followersUnsettled = followersUnsettledOf(askId);
-  const subscribersUnsettled = subscribersUnsettledOf(askId);
 
   if (
     followers.length === 0 &&
@@ -499,15 +500,15 @@ export function AskRecipients({
             retrying={unfollow.isPending}
           />
         </div>
-      ) : followersUnsettled === undefined ? null : (
+      ) : followersRead.unsettled === undefined ? null : (
         <div className="mt-2">
           {/* The unfollow landed, and the read of the ask's thread that draws it has not
               settled: Retry reads it again (`readAgain`), held while that read is out, and never
               unfollows again. */}
           <QueryError
-            message={`${FOLLOWERS_NOT_LOADED} ${followersUnsettled}.`}
-            onRetry={readFollowersAgain}
-            retrying={readingFollowers}
+            message={`${FOLLOWERS_NOT_LOADED} ${followersRead.unsettled}.`}
+            onRetry={followersRead.readAgain}
+            retrying={followersRead.retrying}
           />
         </div>
       )}
@@ -521,15 +522,15 @@ export function AskRecipients({
             retrying={unsubscribe.isPending}
           />
         </div>
-      ) : subscribersUnsettled === undefined ? null : (
+      ) : subscribersRead.unsettled === undefined ? null : (
         <div className="mt-2">
           {/* The unsubscribe landed, and the read of the owner's subscribers that draws it has
               not settled: Retry reads them again (`readAgain`), held while that read is out, and
               never unsubscribes again. */}
           <QueryError
-            message={`${SUBSCRIBERS_NOT_LOADED} ${subscribersUnsettled}.`}
-            onRetry={readSubscribersAgain}
-            retrying={readingSubscribers}
+            message={`${SUBSCRIBERS_NOT_LOADED} ${subscribersRead.unsettled}.`}
+            onRetry={subscribersRead.readAgain}
+            retrying={subscribersRead.retrying}
           />
         </div>
       )}

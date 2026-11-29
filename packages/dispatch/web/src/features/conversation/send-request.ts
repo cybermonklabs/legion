@@ -8,6 +8,7 @@ import type {
   DeliveryCapability,
   EditCommentInput,
 } from "../../api/types";
+import type { WritePress } from "../../components/focus-place";
 import { newSendKey } from "../../lib/send-key";
 import { draftParties } from "../refs/party-references";
 import { retriesUnderItsKey, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
@@ -41,6 +42,11 @@ export type SaveCommentEdit = (
  *  reload saves through (`held-sends.ts`): the comment's new body with the ids it carries. */
 export const saveCommentEdit: SaveCommentEdit = (id, body, carried, bounds) =>
   api.editComment(id, { body, ...carried }, bounds);
+
+/** A host's hold through the read that draws a comment an edit saved, handed the comment and the
+ *  press Save was pressed under (`MentionComposer`'s `holdAfterSave`): it answers once that read
+ *  settles or its bound ends. */
+export type HoldAfterSave = (id: string, press: WritePress) => Promise<void>;
 
 /**
  * A statement of the issue's spec (one of its `requirement` blocks) that a comment is on, as the

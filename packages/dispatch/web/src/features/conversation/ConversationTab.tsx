@@ -5,7 +5,7 @@ import { Link } from "react-router-dom";
 
 import { api, issueStateRequest, type WriteBounds } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
-import { invalidateWaitingForPaused, replaceQueryData } from "../../api/query-client";
+import { joinReadOut, replaceQueryData } from "../../api/query-client";
 import { useListReadBound } from "../../api/read-bound";
 import type {
   Agent,
@@ -115,7 +115,7 @@ import { threadRepliesSendKey, threadReplySendKey, usePhoneThread } from "./useP
 
 /** What the Conversation says when its read failed, and when the read of the comments after a
  *  comment's edit has not settled, before why it has not (`useListReadBound`). */
-const CONVERSATION_NOT_LOADED = "Could not load the conversation.";
+export const CONVERSATION_NOT_LOADED = "Could not load the conversation.";
 
 interface ConversationTabProps {
   /** Every artifact on the issue by id - uploads and images as well as documents, which is
@@ -770,8 +770,12 @@ function CommentTurn({
   // Every turn's edit reads the issue's comments again, so every turn takes that read's one hold,
   // and says why it has not settled on the turn whose save made it alone (`useListReadBound`),
   // each turn by its own id.
-  const [commentsUnsettledOf, holdThroughComments, readCommentsAgain, readingComments] =
-    useListReadBound(["comments", issueKey]);
+  const {
+    unsettled: commentsUnsettled,
+    holdThrough: holdThroughComments,
+    readAgain: readCommentsAgain,
+    retrying: readingComments,
+  } = useListReadBound(["comments", issueKey], item.id);
   /** One attempt of a comment edit's save, under the composer's key (`sendRequest`): the write
    *  alone, which answers as it lands, so the send's deadline counts nothing past it. Edit is
    *  hidden on the card while it is out. */
@@ -786,25 +790,22 @@ function CommentTurn({
     },
     []
   );
-  /** The hold after a save landed (`ThreadCard`'s `holdAfterEdit`): the comments are read again,
-   *  waiting on a fetch the network has paused, and the editor stays as it was while the save was
-   *  out, with Edit hidden, until that read settles or the request deadline
-   *  (`REQUEST_DEADLINE_MS`) has passed since the write landed. Past it the turn says why the
-   *  read has not settled (`commentsUnsettled`), with a Retry that reads the comments again and
-   *  never saves again. The hold is the press's Save was pressed under (`pressOfWrite`). */
+  /** The hold after a save landed (`ThreadCard`'s `holdAfterEdit`): the editor stays as it was
+   *  while the save was out, with Edit hidden, through the read of the comments the save's
+   *  landing set off (`held-sends.ts`'s `refreshAfter`), joined rather than asked again
+   *  (`joinReadOut`) and waited on where the network has paused it, until that read settles or
+   *  the request deadline (`REQUEST_DEADLINE_MS`) has passed since the write landed. Past it the
+   *  turn says why the read has not settled (`commentsUnsettled`), with a Retry that reads the
+   *  comments again and never saves again. The hold is the press's Save was pressed under
+   *  (`pressOfWrite`). */
   const holdAfterEdit = useCallback(
     async (id: string, press: WritePress) => {
       setHeldEditId(id);
-      await holdThroughComments(
-        item.id,
-        invalidateWaitingForPaused(queryClient, ["comments", issueKey]),
-        press
-      );
+      await holdThroughComments(item.id, joinReadOut(queryClient, ["comments", issueKey]), press);
       setHeldEditId(undefined);
     },
     [holdThroughComments, issueKey, item.id, queryClient]
   );
-  const commentsUnsettled = commentsUnsettledOf(item.id);
   const replySendKey = useMemo(
     () => threadReplySendKey(sendKey, item.root.id),
     [item.root.id, sendKey]

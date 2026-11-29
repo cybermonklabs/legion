@@ -3,7 +3,6 @@ import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import type { Suggestion } from "../../api/types";
-import type { WritePress } from "../../components/focus-place";
 import { Pill } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
@@ -36,7 +35,7 @@ import { KeptReplyToDeleted } from "../conversation/KeptDraftOffers";
 import { KeptReply } from "../conversation/KeptReply";
 import { MentionComposer } from "../conversation/MentionComposer";
 import { passageItem, ReplyQuote } from "../conversation/ReplyQuote";
-import type { SaveCommentEdit } from "../conversation/send-request";
+import type { HoldAfterSave, SaveCommentEdit } from "../conversation/send-request";
 import { useUnsentDrafts } from "../conversation/unsent-drafts";
 import { composerNameOf } from "../conversation/useKeptDrafts";
 import { AgentName } from "../refs/AgentName";
@@ -133,7 +132,7 @@ export interface ThreadCardProps {
   /** The host's hold through the read that draws a comment the card's editor saved, which keeps
    *  the editor as it was while the save was out until that read settles or its bound ends
    *  (`MentionComposer`'s `holdAfterSave`); with none, the editor goes as the save lands. */
-  holdAfterEdit?: (id: string, press: WritePress) => Promise<void>;
+  holdAfterEdit?: HoldAfterSave;
   onRetryAction(): void;
   onSelect?(): void;
   onToggle(): void;

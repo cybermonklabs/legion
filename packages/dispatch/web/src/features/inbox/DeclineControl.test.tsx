@@ -117,6 +117,11 @@ const DISPATCH_WORDS =
   "The person chose not to answer this question. Decide the next step without an answer. " +
   "Do not ask this question again unless the facts change. Write in your work what you assumed.";
 
+/** What a decline the reader stopped says, in the dialog and beside Decline to answer alike. */
+const STOPPED_DECLINE = stoppedWriteNote("your decline", "made", {
+  anew: "Pressing Decline to answer again sends a new decline.",
+});
+
 /** The ask as the server hands it back once the person has declined it, with `note` as the
  *  reason they wrote; an empty note leaves an empty reason. */
 function declinedAsk(note: string): Ask {
@@ -447,9 +452,6 @@ test("a decline stopped after its dialog closed shows that it may have been made
     />
   );
   const card = within(view.container);
-  const stopped = stoppedWriteNote("your decline", "made", {
-    anew: "Pressing Decline to answer again sends a new decline.",
-  });
   try {
     // As in the row of a decline stopped in its dialog: the who-am-I read settles inside `act`
     // before the first press, rather than land outside it.
@@ -464,13 +466,13 @@ test("a decline stopped after its dialog closed shows that it may have been made
 
     await stopTheLateWrite(queryClient);
     expect(card.queryByRole("dialog")).toBeNull();
-    expect(card.getByRole("alert").textContent).toBe(stopped);
+    expect(card.getByRole("alert").textContent).toBe(STOPPED_DECLINE);
     expect(control.textContent).toBe("Decline to answer");
 
     await user.click(control);
     const reopened = card.getByRole("dialog", { name: "Decline to answer" });
     expect(card.getAllByRole("alert")).toEqual([within(reopened).getByRole("alert")]);
-    expect(within(reopened).getByRole("alert").textContent).toBe(stopped);
+    expect(within(reopened).getByRole("alert").textContent).toBe(STOPPED_DECLINE);
   } finally {
     realClock();
     view.unmount();
@@ -738,11 +740,7 @@ test("a decline the reader stopped says it may have been made, not that it faile
     const dialog = card.getByRole("dialog", { name: "Decline to answer" });
     await user.click(within(dialog).getByRole("button", { name: "Decline to answer" }));
     await stopTheLateWrite(queryClient);
-    expect(within(dialog).getByRole("alert").textContent).toBe(
-      stoppedWriteNote("your decline", "made", {
-        anew: "Pressing Decline to answer again sends a new decline.",
-      })
-    );
+    expect(within(dialog).getByRole("alert").textContent).toBe(STOPPED_DECLINE);
   } finally {
     realClock();
     view.unmount();
