@@ -157,7 +157,7 @@ func TestGCPLive(t *testing.T) {
 	if _, err := store.Describe(ctx, expiring, secretstore.ReadOptions{}); !errors.Is(err, secretstore.ErrNotFound) {
 		t.Fatalf("Describe(expiring) = %v, want ErrNotFound", err)
 	}
-	if _, err := store.Read(ctx, expiring); !errors.Is(err, secretstore.ErrNotFound) {
+	if _, err := store.Read(ctx, expiring, secretstore.ReadOptions{}); !errors.Is(err, secretstore.ErrNotFound) {
 		t.Fatalf("Read(expiring) = %v, want ErrNotFound: Secret Manager still holds its value, and the store must not release it", err)
 	}
 
@@ -167,13 +167,13 @@ func TestGCPLive(t *testing.T) {
 	if _, err := store.Describe(ctx, prefix+"missing", secretstore.ReadOptions{}); !errors.Is(err, secretstore.ErrNotFound) {
 		t.Fatalf("Describe(missing) = %v, want ErrNotFound", err)
 	}
-	if v, err := store.Read(ctx, served); err != nil || v != "live-value" {
+	if v, err := store.Read(ctx, served, secretstore.ReadOptions{}); err != nil || v != "live-value" {
 		t.Fatalf("Read(served) = %d bytes, %v", len(v), err)
 	}
-	if _, err := store.Read(ctx, disabled); !errors.Is(err, secretstore.ErrNotFound) {
+	if _, err := store.Read(ctx, disabled, secretstore.ReadOptions{}); !errors.Is(err, secretstore.ErrNotFound) {
 		t.Fatalf("Read(disabled) = %v, want ErrNotFound", err)
 	}
-	if _, err := store.Read(ctx, noVersion); !errors.Is(err, secretstore.ErrNotFound) {
+	if _, err := store.Read(ctx, noVersion, secretstore.ReadOptions{}); !errors.Is(err, secretstore.ErrNotFound) {
 		t.Fatalf("Read(no-version) = %v, want ErrNotFound", err)
 	}
 }

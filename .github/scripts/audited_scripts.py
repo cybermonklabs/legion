@@ -122,8 +122,9 @@ AUDITED_SCRIPTS = {
     ),
     # It moves into packages/envoy (`cd "$(dirname "$0")/.."`) and runs one `go test -json
     # -count=1 -timeout "${GO_TEST_TIMEOUT:-5m}" -run '^(TEST|…)$'` over the packages before its
-    # `--`, the -run built from the test names after it, then counts each test's `aws` and `gcp`
-    # passes. tee keeps the same report for the job's artifact when RUNNER_TEMP is set.
+    # `--`, the -run built from the test names after it, then counts each test's passes on each
+    # store the registry holds (the base names of internal/cipher/secretstore/backends' files).
+    # tee keeps the same report for the job's artifact when RUNNER_TEMP is set.
     # GO_TEST_SKIP adds a -skip. The job sets neither GO_TEST_SKIP nor GO_TEST_TIMEOUT.
     # envoy-go's count step passes the argument list below.
     "packages/envoy/scripts/backend-count.sh": AuditedScript(
@@ -133,7 +134,7 @@ AUDITED_SCRIPTS = {
                 f"go test -json -count=1 -timeout 5m -run '^({'|'.join(BACKEND_COUNT_TESTS)})$' "
                 "./cmd/cipher/ ./internal/cipher/api/",
         },
-        sha256="72220ae1442d203bab6959f374fb5f0b55dfd6a34ead0e6a6222d7d82d0bb9e7",
+        sha256="5d32f894f30f869de8bf2c86a4baa0e5d5d5f99bbb9e533f45a1b084ad14cdb5",
     ),
     # It moves into packages/envoy/infra (`cd "$(dirname "$0")/.."`) and, given `run`, runs one
     # `go test -json -count=1 -race` through gotestsum, which writes a separate test2json file.

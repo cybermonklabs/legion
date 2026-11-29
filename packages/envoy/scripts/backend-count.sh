@@ -2,7 +2,7 @@
 # packages/envoy/scripts/backend-count.sh
 #
 # Counts, for each test it names, the runs that passed on each store backend: the test's own
-# subtest of each store the registry holds (onEachStore, cmd/cipher/secret_kind_test.go), so a
+# subtest of each store the registry holds (onEachStore, cmd/cipher/store_rig_test.go), so a
 # store or use change cannot pass on one backend alone. The stores are the base names of the
 # registry's files, internal/cipher/secretstore/backends/*.go other than backends.go and the
 # tests (BACKEND_COUNT_REGISTRY names another directory, for this script's own test); with none
