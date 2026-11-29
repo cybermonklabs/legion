@@ -584,14 +584,16 @@ describe("exportJjSessionAttribution", () => {
 
   /** The jj commands the working-copies row below runs, counted as the templates row counts its
    *  own: the row's bound is that count times each command's guard. */
-  const COPIES_ROW_JJ_COMMANDS = 12;
+  const COPIES_ROW_JJ_COMMANDS = 15;
 
   // Each task of an issue works in a jj workspace of its own beside the issue's, all of them
   // workspaces of the issue's clone, and the pane's LEGION_WORKSPACE names the issue's alone. So
   // the issue key belongs in a commit of each working copy of that clone, and in no commit of
-  // another clone of the same repository. Real jj, skipped and refused as the templates row is;
-  // the clone and its workspaces are made before the overlay is written, as provisioning makes
-  // them before the pane starts.
+  // another clone of the same repository. Under tmux that clone is the repository's one clone on
+  // the host, and another issue's working copy is a workspace of it too, so a commit there carries
+  // this pane's key as well: the scope is the clone, as the file's header says. Real jj, skipped
+  // and refused as the templates row is; the clone and its workspaces are made before the overlay
+  // is written, as provisioning makes them before the pane starts.
   it.skipIf(JJ === null && !ON_ACTIONS)(
     "the issue key is in a commit of each working copy of the issue's clone",
     async () => {
@@ -606,10 +608,12 @@ describe("exportJjSessionAttribution", () => {
       const { run: jj, ran } = countedJj(JJ, env, COPIES_ROW_JJ_COMMANDS);
 
       // The issue's clone, the issue's working copy and a task's beside it, both jj workspaces of
-      // that clone, and a second clone of the same repository, which is no clone of the pane's.
+      // that clone, another issue's working copy of that clone, as the tmux runtime's shared clone
+      // holds it, and a second clone of the same repository, which is no clone of the pane's.
       const clone = path.join(root, "repos", "widgets");
       const issue = path.join(root, "workspaces", "acme-7");
       const task = path.join(root, "workspaces", "acme-7.b");
+      const otherIssue = path.join(root, "workspaces", "acme-8");
       const second = path.join(root, "elsewhere", "widgets");
       await mkdir(clone, { recursive: true });
       await mkdir(path.dirname(issue));
@@ -620,6 +624,7 @@ describe("exportJjSessionAttribution", () => {
       await jj(clone, "bookmark", "create", "main", "-r", "@-");
       await jj(clone, "workspace", "add", issue, "--name", "acme-7");
       await jj(clone, "workspace", "add", task, "--name", "acme-7.b");
+      await jj(clone, "workspace", "add", otherIssue, "--name", "acme-8");
       await jj(path.dirname(second), "git", "clone", clone, second);
 
       const state = path.join(root, "state");
@@ -639,6 +644,7 @@ describe("exportJjSessionAttribution", () => {
       const pair = `Omp-Session: ${ROOT_ID}\nLegion-Role: implementer\n`;
       for (const [name, dir, trailers] of [
         ["the issue's working copy", issue, `${pair}Dispatch: ACME-7\n`],
+        ["another issue's working copy of the same clone", otherIssue, `${pair}Dispatch: ACME-7\n`],
         ["a task's working copy beside it", task, `${pair}Dispatch: ACME-7\n`],
         ["a second clone of the same repository", second, pair],
       ] as const) {

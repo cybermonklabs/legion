@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
-	"github.com/sjawhar/legion/daemon/internal/testkernel"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -35,7 +34,7 @@ func TestATasksWorkingCopyIsAWorkspaceOfTheIssuesClone(t *testing.T) {
 		{branch: "legion/WIDGETS-42.b.2", dir: "widgets-42.b.2", file: "b.txt"},
 	} {
 		head := pushRemoteBranch(t, run.remote, task.branch, task.file)
-		working, err := ProvisionTask(context.Background(), run, issue.Dir, task.branch, req.Log)
+		working, err := ProvisionTask(context.Background(), context.Background(), run, issue.Dir, task.branch, req.Log)
 		if err != nil {
 			t.Fatalf("ProvisionTask(%s): %v", task.branch, err)
 		}
@@ -79,12 +78,141 @@ func TestATasksBranchThatOriginLacksMakesNoWorkingCopy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Provision: %v", err)
 	}
-	_, err = ProvisionTask(context.Background(), run, issue.Dir, "legion/WIDGETS-42.e", req.Log)
+	_, err = ProvisionTask(context.Background(), context.Background(), run, issue.Dir, "legion/WIDGETS-42.e", req.Log)
 	if err == nil || !strings.Contains(err.Error(), "legion/WIDGETS-42.e") {
 		t.Fatalf("ProvisionTask of a branch origin lacks = %v, want a refusal naming the branch", err)
 	}
 	if _, statErr := os.Stat(filepath.Join(filepath.Dir(issue.Dir), "widgets-42.e")); !errors.Is(statErr, fs.ErrNotExist) {
 		t.Errorf("the refused working copy's directory = %v, want none", statErr)
+	}
+}
+
+// The wait for the clone's lock ends with its caller's context: a provision of a task's working
+// copy while another holder keeps the clone's lock (CloneLock) is refused once its context ends,
+// naming the lock it waited for and the context's reason, and makes nothing; the holder keeps the
+// lock. The answer is waited for with no span of its own (testwait.Receive), so a wait that never
+// reads its context fails the row by name at the test binary's deadline.
+func TestTheWaitForTheClonesLockEndsWithItsContext(t *testing.T) {
+	t.Parallel()
+	run := newLocalRunner(t)
+	req := provisionRequest(t)
+	issue, err := Provision(context.Background(), run, req)
+	if err != nil {
+		t.Fatalf("Provision: %v", err)
+	}
+	const branch = "legion/WIDGETS-42.d"
+	pushRemoteBranch(t, run.remote, branch, "d.txt")
+	holder := CloneLock(issue.Clone)
+	holder.Lock()
+	t.Cleanup(holder.Unlock)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	answer := make(chan error, 1)
+	go func() {
+		_, err := ProvisionTask(ctx, context.Background(), run, issue.Dir, branch, req.Log)
+		answer <- err
+	}()
+	err = testwait.Receive(t, "ProvisionTask's answer once its context ended", answer)
+	lock := filepath.Join(issue.Clone, ".git")
+	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "wait for the lock of the shared clone, a flock of "+lock) {
+		t.Fatalf("ProvisionTask while another holder keeps the clone's lock = %v, want the wait for the lock of %s refused with its context's deadline", err, lock)
+	}
+	if _, statErr := os.Stat(filepath.Join(filepath.Dir(issue.Dir), "widgets-42.d")); !errors.Is(statErr, fs.ErrNotExist) {
+		t.Errorf("the refused working copy's directory = %v, want none", statErr)
+	}
+	if other := CloneLock(issue.Clone); other.TryLock() {
+		other.Unlock()
+		t.Errorf("the clone's lock was free after the refused wait, while its holder keeps it")
+	}
+}
+
+// lostTask is an issue whose task's working copy was made on its branch, which origin has at head,
+// and then lost, as a volume that went loses it: forgotten, its directory gone, the shared clone
+// and its bookmark of the branch kept.
+type lostTask struct {
+	run         *recordingRunner
+	req         Request
+	issue, head string
+	task        Workspace
+}
+
+func taskThenLost(t *testing.T, branch string) lostTask {
+	t.Helper()
+	run := newLocalRunner(t)
+	req := provisionRequest(t)
+	issue, err := Provision(context.Background(), run, req)
+	if err != nil {
+		t.Fatalf("Provision: %v", err)
+	}
+	head := pushRemoteBranch(t, run.remote, branch, "task.txt")
+	task, err := ProvisionTask(context.Background(), context.Background(), run, issue.Dir, branch, req.Log)
+	if err != nil {
+		t.Fatalf("ProvisionTask(%s): %v", branch, err)
+	}
+	runSetup(t, task.Clone, "jj", "workspace", "forget", filepath.Base(task.Dir), "-R", task.Clone)
+	if err := os.RemoveAll(task.Dir); err != nil {
+		t.Fatal(err)
+	}
+	return lostTask{run: run, req: req, issue: issue.Dir, head: head, task: task}
+}
+
+// moveTaskBookmark moves the bookmark of l's task in the shared clone onto a new commit on top of
+// it, described as description ("" for none), as a move never pushed does, and returns the commit.
+func (l lostTask) moveTaskBookmark(t *testing.T, description string) string {
+	t.Helper()
+	runSetup(t, l.task.Clone, "jj", "new", "--no-edit", jjString(l.task.Bookmark), "-m", description, "--ignore-working-copy")
+	runSetup(t, l.task.Clone, "jj", "bookmark", "set", l.task.Bookmark, "-r", jjString(l.task.Bookmark)+"+", "--ignore-working-copy")
+	return commitOf(t, l.task.Clone, jjString(l.task.Bookmark))
+}
+
+// A task's working copy names no default branch, and GitHub holds its branch and the task's
+// commits from the task's start (ProvisionTask). So each refusal of a task's bookmark that names
+// ways out names only those that keep that branch, never a start from a default branch nor a
+// deletion of the branch on GitHub, which would delete the task's commits and leave a branch
+// neither the clone nor origin has: a deletion in the shared clone never pushed is restored or
+// cancelled, and a conflict keeps an added commit, also where an issue's working copy would set an
+// undescribed move aside and start at its default branch. Each refusal is read whole, and the
+// provision registers nothing.
+func TestATasksBookmarkIsRefusedWithTheWaysOutThatKeepItsBranch(t *testing.T) {
+	t.Parallel()
+	const branch = "legion/WIDGETS-42.d"
+	for _, tc := range []struct {
+		name string
+		// leave puts the bookmark of branch, tracked at l.head in the shared clone, in the row's
+		// state, and returns the refusal ProvisionTask must answer with.
+		leave func(t *testing.T, l lostTask) string
+	}{
+		{"deleted in the shared clone and never pushed", func(t *testing.T, l lostTask) string {
+			runSetup(t, l.task.Clone, "jj", "bookmark", "delete", branch, "--ignore-working-copy")
+			return "Bookmark " + branch + " was deleted in the shared clone " + l.task.Clone + " and the deletion never pushed, while " + branch + "@origin is tracked at " +
+				l.head + "; workspace " + l.task.Dir + " was not created. Restore it: " + wayOut(l.task.Clone, "bookmark", "set", jjString(branch), "-r", originRow(branch)) +
+				". Cancel the deletion, and the next provisioning adopts origin's branch: " + wayOut(l.task.Clone, "bookmark", "forget", exactName(branch))
+		}},
+		{"moved in the shared clone while origin moved", func(t *testing.T, l lostTask) string {
+			local := l.moveTaskBookmark(t, "never pushed")
+			moved := pushRemoteBranch(t, l.run.remote, branch, "moved.txt")
+			return "Bookmark " + branch + " is conflicted (adds " + local + ", " + moved + "; removes " + l.head + "); workspace " + l.task.Dir +
+				" was not created. Keep one of its added commits: " + wayOut(l.task.Clone, "bookmark", "set", jjString(branch), "-r", "<commit>")
+		}},
+		{"moved onto an undescribed commit, then deleted on GitHub", func(t *testing.T, l lostTask) string {
+			local := l.moveTaskBookmark(t, "")
+			runSetup(t, l.req.StateDir, "git", "--git-dir="+l.run.remote, "update-ref", "-d", "refs/heads/"+branch)
+			return "Bookmark " + branch + " is conflicted (adds " + local + "; removes " + l.head + "), one side a deletion; workspace " + l.task.Dir +
+				" was not created. Keep its added commit: " + wayOut(l.task.Clone, "bookmark", "set", jjString(branch), "-r", local)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			l := taskThenLost(t, branch)
+			want := tc.leave(t, l)
+			before := len(l.run.Calls())
+			_, err := ProvisionTask(context.Background(), context.Background(), l.run, l.issue, branch, l.req.Log)
+			if err == nil || err.Error() != want {
+				t.Fatalf("ProvisionTask of the task's bookmark %s = %v,\nwant %q", tc.name, err, want)
+			}
+			nothingProvisioned(t, l.run, before, l.task, "the refusal", "jj", "bookmark", "track")
+		})
 	}
 }
 
@@ -149,12 +277,10 @@ const (
 // Two processes that add a working copy to one clone take turns: a process that holds the clone's
 // lock (CloneLock), as a pane's shim or the daemon does for the length of what it adds, keeps a
 // second process's ProvisionTask of the same clone waiting until it lets go. The second is read as
-// waiting from the kernel's own list of waiting locks (/proc/locks), so the row does not rest on a
-// time the second could take under load. A kernel with no such list (gVisor's) cannot run the row:
-// it skips there outside CI and fails under CI, before it provisions or starts any process
-// (testkernel.RequireFlockList).
+// waiting from the line ProvisionTask logs when its first try of the lock is refused, before it
+// waits (CloneLocker.LockContext, which tries the lock again at each tick and so never waits in the
+// kernel), so the row does not rest on a time the second could take under load.
 func TestTwoProvisionsOfOneCloneTakeTurns(t *testing.T) {
-	testkernel.RequireFlockList(t)
 	t.Parallel()
 	run := newLocalRunner(t)
 	req := provisionRequest(t)
@@ -184,12 +310,13 @@ func TestTwoProvisionsOfOneCloneTakeTurns(t *testing.T) {
 	if err := second.Start(); err != nil {
 		t.Fatal(err)
 	}
-	// Either the second is seen waiting on a lock, or it went on without one: the line it writes
+	// Either the second is seen waiting for the lock, or it went on without one: the line it writes
 	// once it has ended, its working copy there or not, ends the wait too, and the order below
 	// fails.
-	waitForLog(t, log, "the second waiting on a lock or ended", func(lines []string) bool {
-		return slices.ContainsFunc(lines, func(line string) bool { return line == "second added" || strings.HasPrefix(line, "second failed") }) ||
-			slices.Contains(lines, "second asks") && testwait.WaitsOnAFlock(t, second.Process.Pid)
+	waitForLog(t, log, "the second waiting for the lock or ended", func(lines []string) bool {
+		return slices.ContainsFunc(lines, func(line string) bool {
+			return line == "second waits" || line == "second added" || strings.HasPrefix(line, "second failed")
+		})
 	})
 	if err := os.WriteFile(release, nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -204,7 +331,7 @@ func TestTwoProvisionsOfOneCloneTakeTurns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := OutputLines(string(written)), []string{"first holds", "second asks", "first lets go", "second added"}; !slices.Equal(got, want) {
+	if got, want := OutputLines(string(written)), []string{"first holds", "second asks", "second waits", "first lets go", "second added"}; !slices.Equal(got, want) {
 		t.Errorf("the two processes logged %q, want %q: the second added its working copy while the first held the clone's lock", got, want)
 	}
 	if _, err := os.Stat(filepath.Join(filepath.Dir(issue.Dir), "widgets-42.d")); err != nil {
@@ -252,7 +379,13 @@ func TestHelperProvision(t *testing.T) {
 		lock.Unlock()
 	case "provision":
 		appendLine(t, log, "second asks")
-		if _, err := ProvisionTask(context.Background(), NewRunner(procgroup.NoReaper, testTimeout, testTools(t)), issue, branch, func(line string) { t.Log(line) }); err != nil {
+		logged := func(line string) {
+			t.Log(line)
+			if strings.HasSuffix(line, "waits for its lock") {
+				appendLine(t, log, "second waits")
+			}
+		}
+		if _, err := ProvisionTask(context.Background(), context.Background(), NewRunner(procgroup.NoReaper, testTimeout, testTools(t)), issue, branch, logged); err != nil {
 			appendLine(t, log, "second failed: "+err.Error())
 			t.Fatalf("ProvisionTask: %v", err)
 		}

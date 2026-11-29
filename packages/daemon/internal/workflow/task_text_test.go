@@ -228,22 +228,40 @@ func TestAStepOfASecondTaskNamesItsOwnWorkingCopy(t *testing.T) {
 
 // The twin: the task that holds the issue's own branch, and a task whose row holds no branch, as
 // each task of a release before tasks had branches of their own, are told today's line, the
-// issue's own working copy, and a send leaves it the issue's.
+// issue's own working copy, and a send leaves it the issue's. So is the task of an issue whose key
+// claim.IsIssueKey refuses: its own branch is read as claim.IssueBranch writes it and never parsed
+// (workingCopyName), as WorkingCopy names the working copy of any key.
 func TestTheTaskOfTheIssuesBranchIsTodaysLine(t *testing.T) {
 	t.Parallel()
+	steps := []string{"implementer", "reviewer"}
 	for _, tc := range []struct {
-		name string
+		name, key string
+		// steps are the words of the one task a of the plan the issue's owner gave (seedStepsPlan),
+		// and none for an issue whose owner gave none: its first step gives it the one task default
+		// on the project's default steps (defaultRows), which takes its branch at that start.
+		steps []string
 		// assigned is whether the task's first start gave it its branch (record.Store.AssignTaskBranch).
 		assigned bool
+		// role is the worker the opened gate starts, and opening its task after the working copy line.
+		role    claim.Role
+		opening string
 	}{
-		{"the row holds legion/LEGION-208", true},
-		{"the row holds none", false},
+		{"the row holds legion/LEGION-208", "LEGION-208", steps, true, claim.RoleImplementer,
+			"Continue root. Issue: LEGION-208. Phase: implementing. Task: a. Step 1 of 2: implementer."},
+		{"the row holds none", "LEGION-208", steps, false, claim.RoleImplementer,
+			"Continue root. Issue: LEGION-208. Phase: implementing. Task: a. Step 1 of 2: implementer."},
+		// A key of the form of the admit tests' lingering root. No architect's token names it
+		// (claim.NewToken), so no owner gives it a plan.
+		{"the row holds legion/LEGION-LINGER, of a key claim.IsIssueKey refuses", "LEGION-LINGER", nil, false, claim.RolePlanner,
+			"Continue root. Issue: LEGION-LINGER. Phase: planning. Task: default. Step 1 of 5: planner."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			engine := textEngine()
-			root := stepRoot(t, pool, phase.Admitted)
-			seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
+			root := stepRootOf(t, pool, tc.key, phase.Admitted)
+			if tc.steps != nil {
+				seedStepsPlan(t, pool, root.Key, root.Generation, tc.steps...)
+			}
 			if tc.assigned {
 				var branch string
 				seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -251,17 +269,21 @@ func TestTheTaskOfTheIssuesBranchIsTodaysLine(t *testing.T) {
 					branch, err = record.NewStore().AssignTaskBranch(t.Context(), tx, root.Key, root.Generation, "a")
 					return err
 				})
-				if branch != "legion/LEGION-208" {
-					t.Fatalf("the branch the one task of a plan of one takes = %q, want legion/LEGION-208: the case's own premise", branch)
+				if branch != claim.IssueBranch(root.Key) {
+					t.Fatalf("the branch the one task of a plan of one takes = %q, want %s: the case's own premise", branch, claim.IssueBranch(root.Key))
 				}
 			}
 
 			move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
-			implementer := lastStart(t, pool, root.Key, claim.RoleImplementer)
-			hasPrefix(t, "implementer", implementer,
-				"Working copy: branch legion/LEGION-208, directory /work/LEGION-208.\nContinue root. Issue: LEGION-208. Phase: implementing. Task: a. Step 1 of 2: implementer.")
-			if sent := engine.WorkingCopyAtSend(implementer, root.Key, ghrepo.MustParse(root.Repo)); sent != implementer {
-				t.Fatalf("the implementer's task sent = %q, want it as composed, %q", sent, implementer)
+			if tc.steps == nil {
+				if task := planStandingOf(t, pool, engine, root.Key, root.Generation).task(t); task.Branch != claim.IssueBranch(root.Key) {
+					t.Fatalf("the branch task %s took at its start = %q, want %s: the case's own premise, a start on the issue's own branch", task.Task, task.Branch, claim.IssueBranch(root.Key))
+				}
+			}
+			started := lastStart(t, pool, root.Key, tc.role)
+			hasPrefix(t, string(tc.role), started, "Working copy: branch "+claim.IssueBranch(root.Key)+", directory /work/"+root.Key+".\n"+tc.opening)
+			if sent := engine.WorkingCopyAtSend(started, root.Key, ghrepo.MustParse(root.Repo)); sent != started {
+				t.Fatalf("the %s's task sent = %q, want it as composed, %q", tc.role, sent, started)
 			}
 		})
 	}

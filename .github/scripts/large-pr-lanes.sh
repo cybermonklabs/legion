@@ -172,7 +172,7 @@ earlier_runs() {
     --jq ".workflow_runs[] | select(.path == \"$WORKFLOW_PATH\" and .id < $GITHUB_RUN_ID) | .id") || return 1
   while read -r id; do
     [ -n "$id" ] || continue
-    state=$(gh_read gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs?filter=latest&per_page=100" \
+    state=$(gh_read gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs?filter=latest&per_page=30" \
       --jq '.jobs[] | select(.name == "ci-ok") | "\(.status) \(.conclusion // "-")"') || return 1
     echo "$id $state"
   done < <(sort -n <<<"$runs")
@@ -247,9 +247,12 @@ conclude() {
 
 # read_jobs <run id>: one tab-separated row per job of that run, its newest execution
 # (`filter=latest`): name, status, conclusion, attempt, URL. Fails, with a warning, when GitHub
-# refused the read at every attempt.
+# refused the read at every attempt. Both reads of a run's jobs here take 30 jobs to a page and
+# follow every page: an approval-time run calls ci.yaml, which can have more than 100 jobs, and on
+# 2026-11-28 this route at 100 to a page answered HTTP 502 after 11 s on both tries for the 122
+# jobs of run 46179591750, where each of its five pages at 30 answered in 0.9 to 4.9 s.
 read_jobs() {
-  gh_read gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$1/jobs?filter=latest&per_page=100" \
+  gh_read gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$1/jobs?filter=latest&per_page=30" \
     --jq '.jobs[] | [.name, .status, (.conclusion // "-"), (.run_attempt | tostring), .html_url] | @tsv' && return 0
   echo "::warning::GitHub refused run $1's jobs at every attempt gh-read.sh made; reading again in $HOLD_POLL s" >&2
   return 1

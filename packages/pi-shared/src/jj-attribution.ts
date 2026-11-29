@@ -43,6 +43,17 @@
 // them carries the issue key, and a commit in a repository a role creates
 // inside one of them, which has a `.jj/repo` of its own, does not.
 //
+// What that clone holds is the runtime's. In a Kubernetes issue pod it is the
+// pod's own, so its workspaces are the issue's working copies alone. Under
+// tmux it is the one clone of the repository on the host, and every issue's
+// working copy of that repository is a workspace of it, so a commit the pane
+// makes in another issue's working copy of that repository carries this
+// pane's key too. No scope can be narrower there: the writer knows only
+// `LEGION_WORKSPACE`, the tasks' working copies are made after the overlay,
+// and jj matches `--when.workspaces` as a path prefix, while a task's working
+// copy sits beside the issue's under a name of its own, as every other
+// issue's working copy does.
+//
 // The scoped table repeats the pair before the issue line, because a scoped
 // `templates.commit_trailers` replaces the key rather than adding to it: a
 // scope carrying the issue line alone would drop the pair from every commit

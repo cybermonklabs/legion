@@ -40,7 +40,7 @@ func refusedBy(err error, code, constraint string) bool {
 // The outbox refuses a task_branch row before the migration and queues it after. Every kind the
 // check admitted before, read off the schema by queueing each kind the lanes run, is still queued
 // after, since the migration writes the list whole: a list that leaves out one kind of the list it
-// stands above (20261126163320_state_events) refuses that kind's rows from the migration on. A
+// stands above (20261126164240_run_retros) refuses that kind's rows from the migration on. A
 // kind that is none is still refused. A name given twice in one generation is refused by the
 // table's own key.
 func TestMigrationTaskCopiesKeepsEachTaskAndEveryOutboxKind(t *testing.T) {
@@ -225,7 +225,7 @@ func TestTheTaskCopiesWayBackLeavesTheReleaseBeforesSchemaAndTheMigrationApplies
 				continue
 			}
 			if err := queue(string(kind)); err != nil {
-				t.Errorf("queue a %s row after the way back: %v, want every kind of 20261126163320's list admitted", kind, err)
+				t.Errorf("queue a %s row after the way back: %v, want every kind of 20261126164240's list admitted", kind, err)
 			}
 		}
 	}

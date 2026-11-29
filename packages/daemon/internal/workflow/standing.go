@@ -93,8 +93,12 @@ func workingCopyOf(issue record.Issue, name string, dir func(key string, repo gh
 // copy line names (workingCopyAt) and the runtime places (Config.WorkspaceDir): key for the
 // issue's own branch, and <KEY>.<part>, the branch without legion/, for the branch of a task of its
 // own (claim.BranchName), so claim.IssueBranch of the name is the branch again. False for a branch
-// of another issue or of no task of one.
+// of another issue or of no task of one. The issue's own branch is read as claim.IssueBranch
+// writes it, whatever the key's form, as WorkingCopy names it: only a task's branch is parsed.
 func workingCopyName(key, branch string) (string, bool) {
+	if branch == claim.IssueBranch(key) {
+		return key, true
+	}
 	issue, name, ok := claim.BranchName(branch)
 	if !ok || issue != key {
 		return "", false

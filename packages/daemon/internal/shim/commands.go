@@ -2,9 +2,7 @@ package shim
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"os/exec"
 	"slices"
@@ -196,19 +194,19 @@ func describedArgs(jj, dir string) []string {
 // It runs in the working copy of the task whose branch the request names (adoptionDir): the
 // workspace the shim's environment names in LEGION_WORKSPACE, which the runtime sets on every
 // pane, for the issue's own branch, and the task's working copy beside it otherwise, made first
-// when it is not there. Every role of a task shares its working copy, so a working copy the
-// previous role left described (its pushed commit) is kept as it is, and the incoming role starts
-// on a fresh one of its own (`jj new`): otherwise its work would land in the previous role's
-// commit, authored by the previous role's App. One read decides which of the two changes the
-// working copy needs, and only that one runs: `jj metaedit --update-author` on an undescribed @
-// (adoptionArgs), `jj new` on a described one. That read, like any jj command run without
-// --ignore-working-copy, first snapshots the working copy. Both commands run in the working copy
-// itself, never in the shim's own directory: jj reads the repository of the directory it runs in,
-// whatever -R names, and migrates that repository's legacy configuration (workspace.RunCommand). A
-// failure is answered in workspace.RunCommand's words, which name the command and its exit or its
-// timeout, with jj's standard error: the daemon decides what a failed adoption means. A shim
-// without LEGION_WORKSPACE was not started by a runtime, and refuses; a PATH without jj refuses
-// naming jj and the PATH searched (openWorkspace).
+// when it is not there and checked out when its checkout never finished. Every role of a task
+// shares its working copy, so a working copy the previous role left described (its pushed commit)
+// is kept as it is, and the incoming role starts on a fresh one of its own (`jj new`): otherwise
+// its work would land in the previous role's commit, authored by the previous role's App. One read
+// decides which of the two changes the working copy needs, and only that one runs: `jj metaedit
+// --update-author` on an undescribed @ (adoptionArgs), `jj new` on a described one. That read,
+// like any jj command run without --ignore-working-copy, first snapshots the working copy. Both
+// commands run in the working copy itself, never in the shim's own directory: jj reads the
+// repository of the directory it runs in, whatever -R names, and migrates that repository's legacy
+// configuration (workspace.RunCommand). A failure is answered in workspace.RunCommand's words,
+// which name the command and its exit or its timeout, with jj's standard error: the daemon decides
+// what a failed adoption means. A shim without LEGION_WORKSPACE was not started by a runtime, and
+// refuses; a PATH without jj refuses naming jj and the PATH searched (openWorkspace).
 func (s *shim) runAdoption(request shimwire.AdoptWorkingCopy) error {
 	env := append(slices.Clone(s.cfg.Env), "JJ_USER="+request.JJUser, "JJ_EMAIL="+request.JJEmail)
 	budget := time.Duration(request.TimeoutMs) * time.Millisecond
@@ -239,11 +237,18 @@ func (s *shim) runAdoption(request shimwire.AdoptWorkingCopy) error {
 // working copy issue (LEGION_WORKSPACE) and the branch, never from a path the daemon sends: issue
 // itself for "" — the frame of a daemon before the branch — and for the issue's own branch, and
 // the task's working copy beside it otherwise (workspace.TaskDir), a branch of another issue
-// refused. A task's working copy that is not there yet is made here, a workspace of the issue's
-// clone on the task's branch as origin has it (workspace.ProvisionTask, under the clone's lock
-// across processes), with the git and jj of PATH, started through the shim's guard as every child
-// it waits for is (shim.children), and the adoption's budget for each command. Each task's
-// working copy is warmed for CodeGraph as the issue's is (warmCodegraphOf).
+// refused. A task's working copy goes through workspace.ProvisionTask at every adoption, with the
+// git and jj of PATH, started through the shim's guard as every child it waits for is
+// (shim.children): it makes the working copy where it is not there, a workspace of the issue's
+// clone on the task's branch as origin has it, and brings one that is there up to date, so a
+// checkout that the adoption's budget or a stop of the shim cut short, which leaves a registered
+// working copy with no file, is finished by the next adoption. The wait for the clone's lock and
+// each command before the checkout hold the adoption's context and budget (ctx, budget); the
+// checkout holds workspace.CheckoutTimeout under the shim's command context (s.commands), which
+// ends with the shim, since a whole checkout outlives an adoption's budget. Such an adoption then
+// fails at its next command, as the daemon, which waits for the budget, has read it, and the next
+// adoption finds the working copy whole. Each task's working copy is warmed for CodeGraph as the
+// issue's is (warmCodegraphOf).
 func (s *shim) adoptionDir(ctx context.Context, budget time.Duration, jj, issue, branch string) (string, error) {
 	if branch == "" {
 		return issue, nil
@@ -255,17 +260,13 @@ func (s *shim) adoptionDir(ctx context.Context, budget time.Duration, jj, issue,
 	if dir == issue {
 		return issue, nil
 	}
-	if _, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) {
-		git, err := exec.LookPath("git")
-		if err != nil {
-			return "", fmt.Errorf("worker-shim: git is not on PATH (%s); no git to make the working copy of %s with", os.Getenv("PATH"), branch)
-		}
-		run := workspace.NewRunner(s.children.Starter(), budget, map[string]string{"git": git, "jj": jj})
-		if _, err := workspace.ProvisionTask(ctx, run, issue, branch, func(line string) { s.log.Printf("[worker-shim] %s", line) }); err != nil {
-			return "", fmt.Errorf("worker-shim: make the working copy of %s: %w", branch, err)
-		}
-	} else if err != nil {
-		return "", fmt.Errorf("worker-shim: the working copy of %s: %w", branch, err)
+	git, err := exec.LookPath("git")
+	if err != nil {
+		return "", fmt.Errorf("worker-shim: git is not on PATH (%s); no git to make the working copy of %s with", os.Getenv("PATH"), branch)
+	}
+	run := workspace.NewRunner(s.children.Starter(), budget, map[string]string{"git": git, "jj": jj})
+	if _, err := workspace.ProvisionTask(ctx, s.commands, run, issue, branch, func(line string) { s.log.Printf("[worker-shim] %s", line) }); err != nil {
+		return "", fmt.Errorf("worker-shim: make the working copy of %s: %w", branch, err)
 	}
 	s.warmCodegraphOf(dir)
 	return dir, nil

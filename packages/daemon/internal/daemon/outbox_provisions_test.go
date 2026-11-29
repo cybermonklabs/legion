@@ -377,8 +377,8 @@ func hostWorkspace(t *testing.T, stateDir, repo, issue string) {
 // no such list (gVisor's) cannot run the row: it skips there outside CI and fails under CI, before
 // it takes any lock (testkernel.RequireFlockList).
 func TestTheStoreLockOfACloneWaitsForTheClonesLockAcrossProcesses(t *testing.T) {
-	testkernel.RequireFlockList(t)
 	t.Parallel()
+	testkernel.RequireFlockList(t)
 	clone := filepath.Join(t.TempDir(), "repos", "github.com", "acme", "widgets")
 	if err := os.MkdirAll(filepath.Join(clone, ".git"), 0o700); err != nil {
 		t.Fatal(err)
