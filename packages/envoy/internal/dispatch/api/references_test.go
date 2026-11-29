@@ -1713,19 +1713,13 @@ func (r horizonReadReading) String() string {
 // oldestEventWriter names the oldest event writer of database, the transaction that holds the
 // event log's horizon back, as the horizon's own stall diagnosis reads it (events.StallHolderSQL):
 // its client and how long its transaction has stood, on the database's clock. It reads on the
-// server's pool under the test binary's deadline alone, since it runs once the shared wait has
-// given up.
+// server's pool under t's context, with no bound of its own (INFRA-3149's R5): it runs once the
+// shared wait has given up, so only the test binary's own guard bounds it.
 func oldestEventWriter(t *testing.T, database *store.Store) string {
-	ctx := context.Background()
-	if deadline, bounded := t.Deadline(); bounded {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithDeadline(ctx, deadline)
-		defer cancel()
-	}
 	var kind, state, application, name, query string
 	var pid int32
 	var stood *float64
-	err := database.Pool.QueryRow(ctx, `select kind, pid, state, application_name, database, query, extract(epoch from clock_timestamp() - started)::float8 from (`+
+	err := database.Pool.QueryRow(t.Context(), `select kind, pid, state, application_name, database, query, extract(epoch from clock_timestamp() - started)::float8 from (`+
 		events.StallHolderSQL+`) holder`).Scan(&kind, &pid, &state, &application, &name, &query, &stood)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
