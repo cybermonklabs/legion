@@ -13,17 +13,27 @@
 # tree of this repository, read from disk as it stands: the scratch copy a negative control
 # mutates. Nothing is checked out and the working copy is never written.
 #
-# What it reads. At each side it finds every Go file under packages/envoy that names XidWindowOf
-# or XidBatchedWindow (`git grep` at a revision, grep in a directory), takes the package
+# What it reads. At each side it finds every Go file under packages/envoy that names XidWindowOf,
+# XidBatchedWindow or XidShape (`git grep` at a revision, grep in a directory), takes the package
 # directories that hold one (`git archive` of those directories into a directory of this run's own
 # at a revision), and reads every Go file of those packages with go/parser and go/scanner, through
 # a reader this script writes into its own directory and builds with the go on PATH. A
 # declaration is one of:
 #   - a use of XidWindowOf or XidBatchedWindow, or of a package-level window a package names
 #     (specVersionWindow, xidRigWindow), wherever it stands;
+#   - a storetest.XidShape composite literal, its type written or elided in a list or map of
+#     shapes, and, outside storetest itself, an assignment or an increment to a field named
+#     Statements (`shape := storetest.XidBatchedWindow; shape.Statements = 9`): a window built
+#     field by field is a declaration as a call of XidWindowOf is, counted by the statements it
+#     declares, so a new one is listed and refused unless it is a case the Verification names at
+#     storetest.XidBatchedWindow;
 #   - a call of a window helper, a function of the package whose own body declares a window and
 #     that no single test case names (measureBatched), read as the windows that helper declares;
-#   - the definitions of the window helpers themselves, XidWindowOf and XidBatchedWindow.
+#   - the definitions of the window helpers themselves, XidWindowOf and XidBatchedWindow;
+#   - the definitions of the assertion that judges every window, storetest.AssertXidWindows, of
+#     each function and method of its package it reaches through the package's references (the
+#     report's verdict and each window's, as AssertXidWindows reads them), and of the type
+#     XidShape, so a head that loosens the judgment itself, and no declaration, prints CHANGED.
 # Each is keyed by where it stands, never by its line: its package, its test function or the
 # package-level table that holds it, the t.Run subtest and the case of a table it stands in (a
 # route row or a step, by its name), and its place among the declarations that share that key. A
@@ -91,8 +101,9 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-# What a file names when it declares an xid window.
-readonly window_pattern='XidWindowOf|XidBatchedWindow'
+# What a file names when it declares an xid window: a window helper, or the type every window is,
+# which a window built as a composite literal names.
+readonly window_pattern='XidWindowOf|XidBatchedWindow|XidShape'
 # The package the route-table rows and the tests it names are keyed under.
 readonly api_package='internal/dispatch/api:api'
 # The new cases this Verification names, each at storetest.XidBatchedWindow: the rows of the
@@ -142,6 +153,15 @@ import (
 const (
 	windowOf      = "XidWindowOf"
 	batchedWindow = "XidBatchedWindow"
+	// shapeType is the type every window is a value of, and statementsField its field that bounds
+	// a window's statements.
+	shapeType       = "XidShape"
+	statementsField = "Statements"
+	// assertWindows is the assertion that judges every measured window against its shape.
+	assertWindows = "AssertXidWindows"
+	// rigDir is the package directory of the rig itself, whose own code assigns the Statements of
+	// its windows and transactions (XidWindow, XidTransaction), never of a shape.
+	rigDir = "internal/dispatch/store/storetest"
 	// The marks a written-out constant stands between until its strings are joined.
 	openMark  = "\u27e8"
 	closeMark = "\u27e9"
@@ -385,8 +405,87 @@ func isBatched(n ast.Node) bool {
 	return false
 }
 
-// isWindow says whether expr is a window: a call of XidWindowOf, XidBatchedWindow, or a
-// package-level window.
+// isShape says whether expr names the type XidShape, qualified or not.
+func isShape(expr ast.Expr) bool {
+	switch x := expr.(type) {
+	case *ast.Ident:
+		return x.Name == shapeType
+	case *ast.SelectorExpr:
+		return x.Sel.Name == shapeType
+	}
+	return false
+}
+
+// holdsShapes says whether expr is the type of a list or a map of shapes, whose composite literal
+// may leave out the type of each shape it holds.
+func holdsShapes(expr ast.Expr) bool {
+	switch x := expr.(type) {
+	case *ast.ArrayType:
+		return isShape(x.Elt)
+	case *ast.MapType:
+		return isShape(x.Value)
+	}
+	return false
+}
+
+// elidedShape is the shape element is, an element of a list or a map of shapes, where it writes
+// no type of its own: a composite literal with none, or an entry whose value is one.
+func elidedShape(element ast.Expr) *ast.CompositeLit {
+	if pair, ok := element.(*ast.KeyValueExpr); ok {
+		element = pair.Value
+	}
+	if lit, ok := element.(*ast.CompositeLit); ok && lit.Type == nil {
+		return lit
+	}
+	return nil
+}
+
+// isStatementsField says whether expr selects a field named Statements.
+func isStatementsField(expr ast.Expr) bool {
+	selector, ok := expr.(*ast.SelectorExpr)
+	return ok && selector.Sel.Name == statementsField
+}
+
+// shapeCount is the statement count the shape literal lit declares, as the comparison prints it:
+// its Statements field, keyed or first, or `?` where it writes none.
+func (p *pkgInfo) shapeCount(lit *ast.CompositeLit) string {
+	for index, element := range lit.Elts {
+		if pair, ok := element.(*ast.KeyValueExpr); ok {
+			if key, ok := pair.Key.(*ast.Ident); ok && key.Name == statementsField {
+				return p.words(pair.Value)
+			}
+			continue
+		}
+		if index == 0 {
+			return p.words(element)
+		}
+	}
+	return "?"
+}
+
+// shapeUse is the count and the value of the shape literal lit, one that leaves its type out
+// named by it.
+func (p *pkgInfo) shapeUse(lit *ast.CompositeLit) use {
+	value := p.words(lit)
+	if lit.Type == nil {
+		value = shapeType + " " + value
+	}
+	return use{count: p.shapeCount(lit), value: value}
+}
+
+// assignedUse is the count and the value of assign, which assigns the Statements field at its
+// left side index: the value it assigns there, where it assigns one value to each left side, or
+// else the whole statement (`shape.Statements += 1`).
+func (p *pkgInfo) assignedUse(assign *ast.AssignStmt, index int) use {
+	count := p.words(assign)
+	if assign.Tok == token.ASSIGN && len(assign.Lhs) == len(assign.Rhs) {
+		count = p.words(assign.Rhs[index])
+	}
+	return use{count: count, value: p.words(assign)}
+}
+
+// isWindow says whether expr is a window: a call of XidWindowOf, XidBatchedWindow, a shape
+// literal, or a package-level window.
 func (p *pkgInfo) isWindow(expr ast.Expr) bool {
 	for {
 		paren, ok := expr.(*ast.ParenExpr)
@@ -400,6 +499,8 @@ func (p *pkgInfo) isWindow(expr ast.Expr) bool {
 		return isWindowOf(x)
 	case *ast.SelectorExpr:
 		return isBatched(x)
+	case *ast.CompositeLit:
+		return isShape(x.Type)
 	case *ast.Ident:
 		return x.Name == batchedWindow || p.named[x.Name]
 	}
@@ -407,7 +508,7 @@ func (p *pkgInfo) isWindow(expr ast.Expr) bool {
 }
 
 // countOf is the statement count of the first window expr holds, as the comparison prints it:
-// XidWindowOf's first argument, or XidBatchedWindow.
+// XidWindowOf's first argument, XidBatchedWindow, or a shape literal's Statements.
 func (p *pkgInfo) countOf(expr ast.Node, depth int) string {
 	count := "?"
 	ast.Inspect(expr, func(n ast.Node) bool {
@@ -425,6 +526,11 @@ func (p *pkgInfo) countOf(expr ast.Node, depth int) string {
 		case *ast.SelectorExpr:
 			if isBatched(x) {
 				count = batchedWindow
+				return false
+			}
+		case *ast.CompositeLit:
+			if isShape(x.Type) {
+				count = p.shapeCount(x)
 				return false
 			}
 		case *ast.Ident:
@@ -549,7 +655,17 @@ func (w *walker) visit(c ast.Node, path []string) bool {
 	case nil:
 		return false
 	case *ast.CompositeLit:
+		// A shape literal declares a window as a call of XidWindowOf does, but in XidWindowOf's
+		// own body, which the helper's definition holds.
+		recording := !w.mapping && w.top != windowOf
+		if recording && isShape(x.Type) {
+			w.emit(path, w.p.shapeUse(x), x)
+		}
+		elided := recording && holdsShapes(x.Type)
 		for _, element := range x.Elts {
+			if lit := elidedShape(element); elided && lit != nil {
+				w.emit(path, w.p.shapeUse(lit), lit)
+			}
 			if label, ok := caseLabel(element); ok {
 				w.walk(element, with(path, "case "+strconv.Quote(label)))
 			} else {
@@ -557,6 +673,22 @@ func (w *walker) visit(c ast.Node, path []string) bool {
 			}
 		}
 		return false
+	case *ast.AssignStmt:
+		// An assignment to a shape's Statements declares the window that shape then is. The rig's
+		// own code assigns only its windows' and transactions' statements.
+		if !w.mapping && w.p.dir != rigDir {
+			for index, left := range x.Lhs {
+				if isStatementsField(left) {
+					w.emit(path, w.p.assignedUse(x, index), x)
+				}
+			}
+		}
+		return true
+	case *ast.IncDecStmt:
+		if !w.mapping && w.p.dir != rigDir && isStatementsField(x.X) {
+			w.emit(path, use{count: w.p.words(x), value: w.p.words(x)}, x)
+		}
+		return true
 	case *ast.CallExpr:
 		if isWindowOf(x) {
 			if !w.mapping {
@@ -631,6 +763,7 @@ func (p *pkgInfo) declarations() []record {
 	p.refs, p.owners = map[string]map[string]bool{}, map[string][]string{}
 	var funcs []funcAt
 	var specs []specAt
+	var shapes []*ast.TypeSpec
 	for _, file := range p.files {
 		for _, decl := range file.ast.Decls {
 			switch d := decl.(type) {
@@ -638,6 +771,14 @@ func (p *pkgInfo) declarations() []record {
 				p.names[d.Name.Name] = true
 				funcs = append(funcs, funcAt{d, file})
 			case *ast.GenDecl:
+				if d.Tok == token.TYPE {
+					for _, s := range d.Specs {
+						if spec := s.(*ast.TypeSpec); spec.Name.Name == shapeType {
+							shapes = append(shapes, spec)
+						}
+					}
+					continue
+				}
 				if d.Tok != token.VAR && d.Tok != token.CONST {
 					continue
 				}
@@ -675,6 +816,27 @@ func (p *pkgInfo) declarations() []record {
 	for _, s := range specs {
 		w := &walker{p: p, top: s.name.Name, mapping: true, records: &records}
 		w.walk(s.value, []string{"var " + s.name.Name})
+	}
+	// The assertion that judges every window (AssertXidWindows) and each name of its package it
+	// reaches through the package's references: main's assertions, whose definitions are compared
+	// as the window helpers' are.
+	judged := map[string]bool{}
+	var frontier []string
+	for _, f := range funcs {
+		if f.decl.Recv == nil && f.decl.Name.Name == assertWindows && f.decl.Body != nil && !judged[assertWindows] {
+			judged[assertWindows] = true
+			frontier = append(frontier, assertWindows)
+		}
+	}
+	for len(frontier) > 0 {
+		next := frontier[0]
+		frontier = frontier[1:]
+		for name := range p.refs[next] {
+			if !judged[name] {
+				judged[name] = true
+				frontier = append(frontier, name)
+			}
+		}
 	}
 	// The tests that reach each top-level declaration through the package's references.
 	for _, f := range funcs {
@@ -731,7 +893,8 @@ func (p *pkgInfo) declarations() []record {
 			p.helpers[f.decl.Name.Name] = true
 		}
 	}
-	// The recording pass: the definitions of the window helpers, and every declaration.
+	// The recording pass: the definitions of the window helpers and of the assertion, and every
+	// declaration.
 	for _, f := range funcs {
 		if f.decl.Body == nil {
 			continue
@@ -739,6 +902,9 @@ func (p *pkgInfo) declarations() []record {
 		if f.decl.Recv == nil && f.decl.Name.Name == windowOf {
 			w := &walker{p: p, top: windowOf, owners: "-", records: &records}
 			w.emit([]string{"definition func " + windowOf}, use{count: "-", value: p.words(f.decl)}, f.decl)
+		} else if judged[f.decl.Name.Name] {
+			w := &walker{p: p, top: f.decl.Name.Name, owners: "-", records: &records}
+			w.emit([]string{"definition func " + displayName(f.decl)}, use{count: "-", value: p.words(f.decl)}, f.decl)
 		}
 		path := []string{displayName(f.decl)}
 		if mappedOnce(f) {
@@ -755,6 +921,10 @@ func (p *pkgInfo) declarations() []record {
 			continue
 		}
 		w.walk(s.value, []string{"var " + s.name.Name})
+	}
+	for _, spec := range shapes {
+		w := &walker{p: p, top: shapeType, owners: "-", records: &records}
+		w.emit([]string{"definition type " + shapeType}, use{count: "-", value: p.words(spec)}, spec)
 	}
 	return records
 }
@@ -796,7 +966,7 @@ xid_window_bounds_side() {
   fi
   ((${#files[@]} > 0)) ||
     fail "$name" "find a Go file that declares an xid window" \
-      "no Go file under packages/envoy at $side_label names XidWindowOf or XidBatchedWindow"
+      "no Go file under packages/envoy at $side_label names XidWindowOf, XidBatchedWindow or XidShape"
   for path in "${files[@]}"; do
     path="${path%/*}"
     [[ " ${dirs[*]} " == *" $path "* ]] || dirs+=("$path")
