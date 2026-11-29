@@ -785,38 +785,37 @@ func (e *Engine) mergeForwardLanded(ctx context.Context, tx pgx.Tx, issue record
 		return err
 	}
 	review := w.passedStep(at, phase.Reviewing)
-	landing := record.MergeForwardMessage{Head: asked.Head, Landed: pr.HeadSHA, Base: asked.Base, Phase: at, PullRequest: pr.Number, Why: asked.Why}
-	messages := make([]record.MergeForwardMessage, 0, 2)
+	// CONTROL BRANCH, never merged (dispatch://INFRA-4112, check v-key-messages): the landed and the
+	// review addressed as one list, as at c0fb89bb, which names each claim once.
+	var recipients []roleRecipient
 	worker, told := e.mergeForwardWorker(issue, at, record.MergeForwardLanded)
-	// The reviewer as the worker is told the review alone, which covers the landed.
-	if told && record.MergeForwardOwedAt(*asked, at) && (!review || worker != claim.RoleReviewer) {
-		toWorker := landing
-		toWorker.Role, toWorker.Step = worker, record.MergeForwardLanded
-		messages = append(messages, toWorker)
+	if told && record.MergeForwardOwedAt(*asked, at) {
+		recipients = append(recipients, roleRecipient{issue: issue.Key, role: worker, row: issue.Key})
 	}
 	if review {
-		toReviewer := landing
-		toReviewer.Role, toReviewer.Step = claim.RoleReviewer, record.MergeForwardReview
-		if at == phase.Step {
-			toReviewer.Worker = worker
-		}
-		if tells := toReviewer.Tells(); tells != "" {
-			one, err := e.oneAgent(ctx, tx, issue, tells, claim.RoleReviewer)
-			if err != nil {
-				return err
-			}
-			toReviewer.OneAgent = one
-		}
-		messages = append(messages, toReviewer)
+		recipients = append(recipients, roleRecipient{issue: issue.Key, role: claim.RoleReviewer, row: issue.Key})
 	}
-	reviewAsked := false
-	for _, message := range messages {
-		sent, err := e.sendToWorker(ctx, tx, issue, message)
-		if err != nil {
+	addressed, err := e.addressRoles(ctx, tx, issue.Project, recipients, nil)
+	if err != nil {
+		return err
+	}
+	for _, to := range addressed {
+		if lostSlot(to.token, e.cfg.Deployment) {
+			continue
+		}
+		message := record.MergeForwardMessage{Role: to.role, Claim: to.token, Step: record.MergeForwardLanded, Head: asked.Head, Landed: pr.HeadSHA,
+			Base: asked.Base, Phase: at, PullRequest: pr.Number, Why: asked.Why}
+		if review && to.role == claim.RoleReviewer {
+			message.Step = record.MergeForwardReview
+			if at == phase.Step {
+				message.Worker = worker
+			}
+		}
+		if err := e.enqueue(ctx, tx, to.issue, message); err != nil {
 			return err
 		}
-		reviewAsked = reviewAsked || (sent && message.Step == record.MergeForwardReview)
 	}
+	reviewAsked := review
 	landed := *asked
 	landed.Landed, landed.ReviewAsked = pr.HeadSHA, reviewAsked
 	pr.MergeForward = &landed
