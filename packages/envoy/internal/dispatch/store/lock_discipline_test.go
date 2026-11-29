@@ -37,10 +37,8 @@ import (
 const shortLockTimeout = 100 * time.Millisecond
 
 // underLocking gives store the lock discipline a test runs it under (Store.locking): timeout as its
-// Timeout, zero for production's, and a clocktest.Fake as its clock, which the runner's pause
-// between two attempts, its lock watch, the bounds of a holder's diagnosis and the bound on the
-// restore of a concurrent build's session settings run on. It returns the fake, which moves only
-// where the test moves it.
+// Timeout, zero for production's, and a clocktest.Fake as the store's clock, on which every timer
+// Store.clock's doc lists runs. It returns the fake, which moves only where the test moves it.
 func underLocking(store *Store, timeout time.Duration) *clocktest.Fake {
 	fake := clocktest.New(time.Unix(0, 0).UTC())
 	store.clock = fake

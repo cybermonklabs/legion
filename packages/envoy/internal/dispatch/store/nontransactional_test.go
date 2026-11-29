@@ -193,7 +193,9 @@ func TestMigrateTransactionalFailureStillRollsBackTheWholeMigration(t *testing.T
 // timeout on every attempt, and a migration that fails, transactional or a concurrent build. Each
 // step frees the key with pg_advisory_unlock before it returns (unlockMigrations,
 // freeKeyThenClose). A close alone frees it only once Postgres has ended the connection's backend,
-// which pgx's Close does not wait for.
+// which pgx's Close does not wait for. Where a build frees the key by its close alone, the
+// concurrent-build row finds the key still held at migrate's return in 13 of 300 runs in the pod
+// (-count=300, no -race), so one green run does not show that the unlock is there.
 //
 // Each row reads pg_locks on a connection of its own, opened before migrate starts, the moment
 // migrate returns, and fails naming each session that still holds the key, beside the sessions the

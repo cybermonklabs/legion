@@ -1393,20 +1393,27 @@ func TestCensusAdmitsTheBackfillIndexes(t *testing.T) {
 // set, for the reason TestCensusAdmitsTheSplitProjectKeyMigrationsAndRefusesTheOldIndexShape gives.
 //
 // The database is a copy of the newest template, which many tests take, with each version's down
-// file run and its row taken out of schema_migrations: each builds one index, its down file drops
-// that index, and no other migration names it, which the test checks first
-// (lateIndexNamedElsewhere), so the copy holds what applying every other migration in order holds.
-// Applying them in order needed a template at the version before the first, which no other test
-// asks for, and the 50 migrations above it, one at a time.
+// file run and its row taken out of schema_migrations. Before it runs a version's down file, the
+// test checks three things on the texts with their comments blanked (pgmigrate.WithoutComments):
+// that the down file holds one drop index statement (lateIndexDrop); that the version's own up
+// migration builds an index of the name that statement drops (lateIndexBuild), each name read as
+// Postgres reads it (sqlName) and the drop's schema left out; and that no other forward migration
+// of the shipped set holds that name, in any case, with no ASCII letter, digit, _ or $ on either
+// side. The other versions' down and census files are not read: no runner applies them. So the
+// copy holds what applying every other migration in order holds. Applying them in order needed a
+// template at the version before the first, which no other test asks for, and the 50 migrations
+// above it, one at a time.
 func requireCensusAdmitsLateIndexes(t *testing.T, versions ...int) {
 	t.Helper()
 	ctx := context.Background()
-	if err := lateIndexNamedElsewhere(migrationFiles, versions); err != nil {
-		t.Fatal(err)
-	}
 	late := map[int]bool{}
 	for _, version := range versions {
 		late[version] = true
+	}
+	migrations := shippedMigrations(t)
+	texts := make([]string, len(migrations))
+	for i, migration := range migrations {
+		texts[i] = pgmigrate.WithoutComments(migration.SQL)
 	}
 	store := openMigratedTestStore(t, latestVersion)
 	for _, version := range versions {
@@ -1417,6 +1424,31 @@ func requireCensusAdmitsLateIndexes(t *testing.T, versions ...int) {
 		down, err := migrationFiles.ReadFile(names[0])
 		if err != nil {
 			t.Fatal(err)
+		}
+		drops := lateIndexDrop.FindAllStringSubmatch(pgmigrate.WithoutComments(string(down)), -1)
+		if len(drops) != 1 {
+			t.Fatalf("migration %d: %s drops %d indexes, comments aside, want one", version, names[0], len(drops))
+		}
+		index := sqlName(drops[0][1])
+		mentions := regexp.MustCompile(`(?i)(?:^|[^a-z0-9_$])` + regexp.QuoteMeta(index) + `(?:[^a-z0-9_$]|$)`)
+		built := false
+		var namers []string
+		for i, migration := range migrations {
+			if migration.Version == version {
+				for _, build := range lateIndexBuild.FindAllStringSubmatch(texts[i], -1) {
+					built = built || sqlName(build[1]) == index
+				}
+				continue
+			}
+			if mentions.MatchString(texts[i]) {
+				namers = append(namers, migration.Name)
+			}
+		}
+		if !built {
+			t.Fatalf("migration %d: %s builds no index %s, the index %s drops, comments aside", version, strings.TrimSuffix(names[0], ".down.sql")+".up.sql", index, names[0])
+		}
+		if len(namers) != 0 {
+			t.Fatalf("migration %d: other forward migrations name %s, the index %s drops, comments aside: %s; so a copy of the newest template with that down file run does not hold what applying every other migration in order holds", version, index, names[0], strings.Join(namers, ", "))
 		}
 		if _, err := store.Pool.Exec(ctx, string(down)); err != nil {
 			t.Fatalf("%s: %v", names[0], err)
@@ -1456,55 +1488,32 @@ func requireCensusAdmitsLateIndexes(t *testing.T, versions ...int) {
 	}
 }
 
-// downDropsIndex is the statement of a late version's down file: its drop of the version's index,
-// on a line of its own, so a comment that mentions DROP INDEX is no match.
-var downDropsIndex = regexp.MustCompile(`(?im)^\s*drop\s+index\s+(?:concurrently\s+)?(?:if\s+exists\s+)?([a-z_][a-z0-9_]*)`)
+// lateIndexDrop matches a drop index statement on text whose comments are blanked: drop index,
+// then concurrently and if exists where it has them, then the index under its schema or not, then
+// the semicolon that ends the statement, so a drop of a list of indexes, or with cascade or
+// restrict, is no match. Each name is a SQL identifier, bare or quoted (sqlIdentifier, read through
+// sqlName). It captures the index's own name, without its schema.
+var lateIndexDrop = regexp.MustCompile(`(?i)\bdrop\s+index\s+(?:concurrently\s+)?(?:if\s+exists\s+)?` +
+	`(?:` + sqlIdentifier + `\s*\.\s*)?(` + sqlIdentifier + `)\s*;`)
 
-// lateIndexNamedElsewhere answers an error naming each file under files' migrations/ that names,
-// as a whole word, the index a version of versions drops in its down file, the version's own up
-// and down files aside, and an error naming a version whose down files are not one, or whose down
-// file drops no index or more than one. requireCensusAdmitsLateIndexes runs each version's down
-// file over a copy of the newest template, which holds what applying every other migration in
-// order holds only while no other migration names that index.
-func lateIndexNamedElsewhere(files fs.FS, versions []int) error {
-	var problems []error
-	for _, version := range versions {
-		downs, err := fs.Glob(files, fmt.Sprintf("migrations/%d_*.down.sql", version))
-		if err != nil || len(downs) != 1 {
-			problems = append(problems, fmt.Errorf("the down files of %d are %v (%v), want one", version, downs, err))
-			continue
-		}
-		down, err := fs.ReadFile(files, downs[0])
-		if err != nil {
-			problems = append(problems, err)
-			continue
-		}
-		drops := downDropsIndex.FindAllSubmatch(down, -1)
-		if len(drops) != 1 {
-			problems = append(problems, fmt.Errorf("%s drops %d indexes, want one", downs[0], len(drops)))
-			continue
-		}
-		index := string(drops[0][1])
-		own := map[string]bool{downs[0]: true, strings.TrimSuffix(downs[0], ".down.sql") + ".up.sql": true}
-		names := regexp.MustCompile(`(?i)\b` + regexp.QuoteMeta(index) + `\b`)
-		err = fs.WalkDir(files, "migrations", func(name string, entry fs.DirEntry, err error) error {
-			if err != nil || entry.IsDir() || own[name] {
-				return err
-			}
-			body, err := fs.ReadFile(files, name)
-			if err != nil {
-				return err
-			}
-			if names.Match(body) {
-				problems = append(problems, fmt.Errorf("%s names %s, the index %s drops, so a copy of the newest template with that down file run no longer holds what applying every other migration in order holds", name, index, downs[0]))
-			}
-			return nil
-		})
-		if err != nil {
-			problems = append(problems, err)
-		}
+// lateIndexBuild matches the head of a create index statement on text whose comments are blanked:
+// create, then unique where it has it, then index, then concurrently and if not exists where it has
+// them, then the name of the index it builds, which takes no schema (sqlIdentifier, read through
+// sqlName), then on. It captures that name.
+var lateIndexBuild = regexp.MustCompile(`(?i)\bcreate\s+(?:unique\s+)?index\s+(?:concurrently\s+)?(?:if\s+not\s+exists\s+)?` +
+	`(` + sqlIdentifier + `)\s+on\b`)
+
+// sqlIdentifier matches one SQL identifier: a bare one, or a quoted one, inside which a doubled
+// quote stands for one.
+const sqlIdentifier = `(?:[a-z_][a-z0-9_$]*|"(?:[^"]|"")+")`
+
+// sqlName is the name an identifier sqlIdentifier matched names, as Postgres reads it: a bare
+// one folded to lower case, a quoted one as written, without its quotes.
+func sqlName(identifier string) string {
+	if quoted, ok := strings.CutPrefix(identifier, `"`); ok {
+		return strings.ReplaceAll(strings.TrimSuffix(quoted, `"`), `""`, `"`)
 	}
-	return errors.Join(problems...)
+	return strings.ToLower(identifier)
 }
 
 // blockRefsIndexCensus is the census of the two migrations of block_refs' index of targets - the
