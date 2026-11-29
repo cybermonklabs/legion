@@ -4,10 +4,13 @@ import type { TreeAnswer, TreeAnswerNode } from "../tree-read/tree-read";
 
 /**
  * Which entry of the node menu is grey, and the body of each write that is not (R2 to R5 of
- * INFRA-5705's spec, its Design's "Which entry is grey"). One pure module: it reads the held tree
- * read (`TreeAnswer`, every page the page has loaded merged into it) and nothing else, imports no
- * React, and holds no word a reader sees - each grey reason is a key of `ANSWER_LINES`
- * (`page-words-r.ts`) that starts `grey_`.
+ * INFRA-5705's spec, its Design's "Which entry is grey"). One pure module: the verdicts read the
+ * held tree read (`PlacementInput.held`, every page the page has loaded merged into it, with each
+ * taken move drawn over it), the nodes whose children may go on past the loaded pages as the
+ * server's walk of its own read stands them (`PlacementInput.open`), and whether a taken move left
+ * the node right after a sibling past those pages (`PlacementInput.placeUnread`), and nothing
+ * else. It imports no React, and holds no word a reader sees - each grey reason is a key of
+ * `ANSWER_LINES` (`page-words-r.ts`) that starts `grey_`.
  *
  * It reads, for each node, `kind`, `supertag`, `parent`, `rank`, `document`, `block_id`,
  * `placement_seq`, `read_only`, `issue`, `role`, `state` and `text_tree`, and for the answer
@@ -22,9 +25,9 @@ import type { TreeAnswer, TreeAnswerNode } from "../tree-read/tree-read";
  * It decides nothing that only the server can decide: whether a parent is in the walk, whether a
  * move empties a container and whether a delete is possible come back as refusals (R8), and
  * Delete on a node R2 admits is answered `{ kind: "ask" }`, for the dry run to settle. Where a
- * body names a sibling or a last child that may stand on a page the page has not loaded (the
- * answer holds a `cursor`), the answer is `{ kind: "read_next" }`: the caller reads the next page
- * and asks again.
+ * body names a sibling or a last child that may stand on a page the page has not loaded (its
+ * parent is among `open`, or `placeUnread` holds), the answer is `{ kind: "read_next" }`: the
+ * caller reads the next page and asks again.
  */
 
 /** The entries of the node menu this module answers: R1's, in R1's order, but Lens, R1's last,

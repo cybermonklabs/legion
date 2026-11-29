@@ -10,6 +10,7 @@ import type { DrawnRow } from "../tree-fold";
 import { readNextTreePage, type TreeAnswer } from "../tree-read/tree-read";
 import { READER_ACTS } from "../useNodeEditing";
 import {
+  drawnRead,
   heldRead,
   type NewEntry,
   type NodeWritesIssue,
@@ -201,7 +202,15 @@ export function editingRead(
   outline: Pick<OutlineEdits, "editor" | "issue">,
   readId: string
 ): TreeAnswer | undefined {
-  const read = heldRead(client, outline.issue.key);
+  return editingOf(heldRead(client, outline.issue.key), outline, readId);
+}
+
+/** `read`, Graph's held read of the outline's issue, as `editingRead` answers it. */
+function editingOf(
+  read: TreeAnswer | undefined,
+  outline: Pick<OutlineEdits, "editor" | "issue">,
+  readId: string
+): TreeAnswer | undefined {
   const held = read === undefined ? undefined : (outline.editor?.held?.(read) ?? read);
   if (held?.converted !== true) return undefined;
   let ids = heldIds.get(held);
@@ -233,16 +242,18 @@ export function verdictsFor(
   outline: Pick<OutlineEdits, "editor" | "issue">,
   ask: VerdictsAsk
 ): { readonly held: TreeAnswer; readonly verdicts: Placement } | undefined {
-  const held = editingRead(client, outline, ask.node);
-  const server = serverRead(client, outline.issue.key);
-  if (held === undefined || server === undefined) return undefined;
+  const { key } = outline.issue;
+  const server = serverRead(client, key);
+  if (server === undefined) return undefined;
+  const held = editingOf(drawnRead(client, key, server), outline, ask.node);
+  if (held === undefined) return undefined;
   const verdicts = placementOf({
     closed: outline.issue.closed,
     held,
     kinds: ask.kinds,
     node: ask.node,
     open: openOf(server),
-    placeUnread: placeUnread(client, outline.issue.key, ask.node),
+    placeUnread: placeUnread(client, key, server, ask.node),
     row: ask.row,
     unplaced: ask.unplaced,
     zoomRoot: outline.issue.zoomRoot,
