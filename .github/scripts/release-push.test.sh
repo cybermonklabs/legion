@@ -117,7 +117,10 @@
 # git, sort and mktemp first on PATH fail each read fold-check, fold-orphans,
 # fold-notes and `version` make, one at a time, each refused by name and never
 # taken for an empty answer or a changie refusal, then fail none, where each
-# command runs as without them.
+# command runs as without them. A .changie.yaml whose read fails, or whose blob
+# git cannot read, is refused as that read, never as a directory that is no
+# package; and `version` reads npm's own error code from its JSON answer,
+# whatever its log lines show.
 #
 # Run from anywhere: .github/scripts/release-push.test.sh
 # CI runs it in ci.yaml's test job.
@@ -397,19 +400,38 @@ check "forged refs with a space and a newline: git ignores both" "$(is "$(printf
 echo
 echo "Case 10b: version releases the tag an earlier attempt pushed, else the bump since the newest tag"
 # The stub npm, first on PATH. It logs each call to $NPM_TEST_DIR/npm-calls as
-# one line, each argument in brackets, answers with $NPM_TEST_VERSION, and fails
-# as npm 10 does for a package it does not have when $NPM_TEST_FAIL is 404, and
-# as it does when the registry cannot be reached when it is anything else.
+# one line, each argument in brackets, and answers as npm 10.9 did on
+# 2026-11-29: with --json, the version as a JSON string on stdout, or a failure
+# as a JSON object whose .error.code names it, with its log lines on stderr.
+# $NPM_TEST_FAIL picks the failure: 404 (a package npm does not have), 404-silent
+# (the same under loglevel=silent, no log line), 404-color (the same with colour
+# forced on stderr), network (a registry it cannot reach), and bare (no output).
 mkdir -p "$work/bin"
 cat > "$work/bin/npm" <<'NPM'
 #!/usr/bin/env bash
 { printf '[%s]' "$@"; printf '\n'; } >> "$NPM_TEST_DIR/npm-calls"
+json=false
+for arg in "$@"; do [ "$arg" != --json ] || json=true; done
+answer() { ! "$json" || printf '{\n  "error": {\n    "code": "%s",\n    "summary": "%s"\n  }\n}\n' "$1" "$2"; }
 case ${NPM_TEST_FAIL:-} in
-  '') ;;
-  404) printf 'npm error code E404\nnpm error 404 Not Found - GET https://registry.npmjs.org/@example%%2fpkg - Not found\n' >&2; exit 1 ;;
-  *) printf 'npm error code ECONNREFUSED\nnpm error FetchError: request to https://registry.npmjs.org/@example%%2fpkg failed\n' >&2; exit 1 ;;
+  '') if "$json"; then printf '"%s"\n' "$NPM_TEST_VERSION"; else echo "$NPM_TEST_VERSION"; fi ;;
+  404)
+    answer E404 'Not Found - GET https://registry.npmjs.org/@example%2fpkg - Not found'
+    printf 'npm error code E404\nnpm error 404 Not Found - GET https://registry.npmjs.org/@example%%2fpkg - Not found\n' >&2
+    exit 1 ;;
+  404-silent)
+    answer E404 'Not Found - GET https://registry.npmjs.org/@example%2fpkg - Not found'
+    exit 1 ;;
+  404-color)
+    answer E404 'Not Found - GET https://registry.npmjs.org/@example%2fpkg - Not found'
+    printf '\033[1mnpm\033[22m \033[31merror\033[39m \033[94mcode\033[39m E404\n' >&2
+    exit 1 ;;
+  network)
+    answer ECONNREFUSED 'FetchError: request to https://registry.npmjs.org/@example%2fpkg failed'
+    printf 'npm error code ECONNREFUSED\nnpm error FetchError: request to https://registry.npmjs.org/@example%%2fpkg failed\n' >&2
+    exit 1 ;;
+  *) exit 1 ;;
 esac
-echo "$NPM_TEST_VERSION"
 NPM
 chmod +x "$work/bin/npm"
 # version_run <clone> <arg>...: runs `release-push.sh version <arg>...` from
@@ -496,14 +518,21 @@ change "$work/v/c" packages/pkg/index.js "fix: a bug"
 NPM_TEST_VERSION=2.3.4 version_run "$work/v/c" pkg-v --first-npm @example/pkg -- packages/pkg/
 check "no tag, --first-npm: exits 0" "$(is "$rc" 0)"
 check "no tag, --first-npm: bumps npm's version over the whole history" "$(is "$out" "$(outputs 2.3.5 pkg-v2.3.5 false)")"
-check "no tag, --first-npm: asked npm for the package's version" "$(is "$npm_calls" '[view][@example/pkg][version]')"
+check "no tag, --first-npm: asked npm for the package's version, as JSON" "$(is "$npm_calls" '[view][--json][@example/pkg][version]')"
 check "no tag, --first-npm: logs the bump from npm's version" "$(contains "$err" '^Bumping v2\.3\.4 -> pkg-v2\.3\.5$')"
-NPM_TEST_FAIL=404 version_run "$work/v/c" pkg-v --first-npm @example/pkg -- packages/pkg/
-check "no tag, npm has no such package: starts from 0.0.0" "$(is "$rc $out" "0 $(outputs 0.0.1 pkg-v0.0.1 false)")"
+# npm has no such package whatever its log lines say: its JSON code is E404 with them, with none
+# under loglevel=silent, and with them coloured.
+for fail in 404 404-silent 404-color; do
+  NPM_TEST_FAIL=$fail version_run "$work/v/c" pkg-v --first-npm @example/pkg -- packages/pkg/
+  check "no tag, npm has no such package ($fail): starts from 0.0.0" "$(is "$rc $out" "0 $(outputs 0.0.1 pkg-v0.0.1 false)")"
+done
 NPM_TEST_FAIL=network version_run "$work/v/c" pkg-v --first-npm @example/pkg -- packages/pkg/
 check "no tag, npm unreachable: exits 1 printing nothing, never a line from 0.0.0" "$(is "$rc|$out" "1|")"
-check "no tag, npm unreachable: the error says npm's version is unknown, with npm's own first line" \
-  "$(contains "$err" '^::error::release-push\.sh version: npm view @example/pkg failed other than with E404, so the version npm carries is unknown: npm error code ECONNREFUSED$')"
+check "no tag, npm unreachable: the error names npm's own code, then its output" \
+  "$(is "$(contains "$err" '^::error::release-push\.sh version: npm view @example/pkg failed with ECONNREFUSED, not E404, so the version npm carries is unknown')|$(contains "$err" '"code": "ECONNREFUSED"')" "true|true")"
+NPM_TEST_FAIL=bare version_run "$work/v/c" pkg-v --first-npm @example/pkg -- packages/pkg/
+check "no tag, npm failing with no output: exits 1 printing nothing, saying npm gave no code" \
+  "$(is "$rc|$out|$(contains "$err" '^::error::release-push\.sh version: npm view @example/pkg failed with no error code in its JSON answer, not E404')" "1||true")"
 # @sjawhar/claude-envoy's own case, which release.yaml's claude_envoy_build runs: npm carries a
 # 0.0.0 placeholder of the package, so npm answers and the fallback above is never reached, and
 # no claude-envoy-v tag exists yet. The first release comes from the whole history of the paths,
@@ -514,7 +543,7 @@ NPM_TEST_VERSION=0.0.0 version_run "$work/v/c" pkg-v --first-npm @example/pkg --
 check "no tag, npm's 0.0.0 placeholder: exits 0" "$(is "$rc" 0)"
 check "no tag, npm's 0.0.0 placeholder: the first release reads the whole history" \
   "$(is "$out" "$(outputs 0.1.0 pkg-v0.1.0 false)")"
-check "no tag, npm's 0.0.0 placeholder: asked npm for the package's version" "$(is "$npm_calls" '[view][@example/pkg][version]')"
+check "no tag, npm's 0.0.0 placeholder: asked npm for the package's version, as JSON" "$(is "$npm_calls" '[view][--json][@example/pkg][version]')"
 check "no tag, npm's 0.0.0 placeholder: logs the bump from the placeholder" "$(contains "$err" '^Bumping v0\.0\.0 -> pkg-v0\.1\.0$')"
 version_run "$work/v/c" pkg-v -- packages/pkg/
 check "no tag, no --first-npm: exits 1 printing nothing" "$(is "$rc|$out" "1|")"
@@ -2472,6 +2501,31 @@ check "fold-orphans, sort failing over the unlisted files: refused naming the so
 fail_run "$rt" '' '' fold-orphans packages/quiet
 check "fold-orphans through the stubs failing nothing: the unlisted files are refused, sorted, as without them" \
   "$(is "$rc|$(contains "$err" "^::error::release-push\.sh fold-orphans: packages/link/$u/INFRA-1-fine\.yaml .* at HEAD: each is under the \.changes/ of a package this command was not given")" "1|true")"
+# Whether HEAD holds a package's .changie.yaml is a read too. The glob fails it under either name
+# git gives it (a tree listing of the file, or a test of the object), and that failure is refused
+# as what failed, never taken for a directory that is no package. A .changie.yaml whose blob git
+# cannot read is still one HEAD's tree holds: the render refuses it by name, and nothing tells
+# the reader to mend .github/changelog-packages.
+config_read='@(ls-tree HEAD -- */.changie.yaml|cat-file -e HEAD:*/.changie.yaml)'
+for command in fold-check fold-notes; do
+  args=(packages/plain)
+  [ "$command" = fold-check ] || args=(1.0.0 "$refuse_notes" packages/plain odd-v)
+  fail_run "$rt" "$config_read" '' "$command" "${args[@]}"
+  check "$command, the read of whether HEAD holds the .changie.yaml failing: refused as that read, never as no package" \
+    "$(is "$rc|$(contains "$err" "^::error::release-push\.sh $command: reading whether HEAD holds packages/plain/\.changie\.yaml failed\$")|$(contains "$err" 'no \.changie\.yaml')" "1|true|false")"
+done
+mb="$work/fold-missing-blob"
+cp -R "$rt" "$mb"
+blob=$(git -C "$mb" rev-parse HEAD:packages/plain/.changie.yaml)
+rm "$mb/.git/objects/${blob:0:2}/${blob:2}"
+for command in fold-check fold-notes; do
+  args=(packages/plain)
+  [ "$command" = fold-check ] || args=(1.0.0 "$refuse_notes" packages/plain odd-v)
+  rm -f "$refuse_notes"
+  fail_run "$mb" '' '' "$command" "${args[@]}"
+  check "$command, a .changie.yaml whose blob git cannot read: refused as the render's read, never as no package, changie not run" \
+    "$(is "$rc|$(contains "$err" "^::error::release-push\.sh $command: putting packages/plain.s \.changie\.yaml and fragments, as HEAD holds them, where changie renders them failed, so changie did not run\$")|$(contains "$err" 'no \.changie\.yaml')|$(ran_changie)" "1|true|false|false")"
+done
 git_fail_notes="$work/git-fail.md"
 # git_fail_run <commit> <git glob> <command> <arg>...: runs that command of the script under
 # test in the template's clone at <commit>, detached, with the stub git failing <git glob>

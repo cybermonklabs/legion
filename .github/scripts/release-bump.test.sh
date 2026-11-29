@@ -16,8 +16,11 @@
 # Case 3 reads a --patch-path over the docs: commit, which bumps nothing on its own, so the
 # --patch-path read alone decides between a patch and none. A stub git first on PATH runs the
 # real one, and fails that read (`git log -1`) as git fails in a repository it cannot read when
-# GIT_FAIL_PATCH_READ is set: the failure must refuse, where an unread log once printed none,
-# which skips the release.
+# GIT_FAIL_PATCH_READ is set: the failure must refuse, since none skips the release.
+#
+# Case 4 gives commits that touch pkg/ a message with no text to classify: U+2003 alone, which
+# the shell's [:space:] matches under C.UTF-8, the runner's locale, and an empty one. Each still
+# touches the paths, so it is never empty: none without a --patch-path, a patch with one.
 #
 # Run from anywhere: .github/scripts/release-bump.test.sh
 # CI runs it in ci.yaml's test job.
@@ -137,5 +140,23 @@ check "the --patch-path read failing: the error says whether a commit bumps the 
   "$(contains "$err" "^::error::release-bump\.sh: reading the commits in $breaking\.\.$docs that touch a --patch-path failed, so whether one bumps the patch version is unknown")"
 GIT_FAIL_PATCH_READ=1 patch_bump "$fix..$feat" --patch-path pkg/ -- pkg/
 check "a feat: in the range decides alone, and the --patch-path is never read: minor" "$(is "$rc $out" "0 1.3.0")"
+
+echo
+echo "Case 4: a commit that touches the paths is never empty, whatever its message"
+# U+2003 (EM SPACE) as its UTF-8 bytes, so the message does not depend on the test's own locale.
+em=$(printf '\342\200\203')
+check "C.UTF-8's [:space:] matches U+2003, so this case reads that message as the runner's shell does" \
+  "$(LC_ALL=C.UTF-8 bash -c '[[ $1 == [[:space:]] ]]' _ "$em" && echo true || echo false)"
+blank=$(commit pkg "$em")
+printf 'an empty message\n' >> "$repo/pkg/file"
+git -C "$repo" add -A
+git -C "$repo" commit -q --allow-empty-message -m ''
+unsaid=$(git -C "$repo" rev-parse HEAD)
+LC_ALL=C.UTF-8 bump 1.2.3 "$other..$blank"
+check "a message of U+2003 alone, no --patch-path: none, never empty" "$(is "$rc $out" "0 none")"
+LC_ALL=C.UTF-8 patch_bump "$other..$blank" --patch-path pkg/ -- pkg/
+check "a message of U+2003 alone in a --patch-path: patch, never empty, which skips the release" "$(is "$rc $out" "0 1.2.4")"
+LC_ALL=C.UTF-8 patch_bump "$blank..$unsaid" --patch-path pkg/ -- pkg/
+check "an empty message in a --patch-path: patch, never empty" "$(is "$rc $out" "0 1.2.4")"
 
 summary "release-bump.sh"

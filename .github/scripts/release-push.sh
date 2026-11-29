@@ -20,8 +20,9 @@
 #            every --patch-path passed through. Without such a tag the release
 #            line has not started, which is an error, unless --first-npm names
 #            the npm package whose published version stands in for the tag,
-#            over the whole history: 0.0.0 when npm answers E404, that it has no
-#            such package, and an ::error:: when npm fails any other way. `.github/scripts/release-bump.sh#empty` (no commit in the paths) and `none` (no version-bumping
+#            over the whole history: 0.0.0 when the error code of npm's JSON
+#            answer (`npm view --json`) is E404, that it has no such package,
+#            and an ::error:: when npm fails any other way. `.github/scripts/release-bump.sh#empty` (no commit in the paths) and `none` (no version-bumping
 #            commit: a ::notice and a job-summary line) both give skip=true.
 #            --expect <X.Y.Z> is for a publish job checking what its build job
 #            handed it. When the tags now give another version, or nothing to
@@ -841,6 +842,18 @@ group_commits() {
   wait "$!" || fail_error "listing the commits HEAD holds that no lower $prefix tag holds failed"
 }
 
+# changie_config_at_head <package-dir>: true when HEAD's tree holds
+# <package-dir>/.changie.yaml, false when it does not. The tree is listed with
+# its status read, and only the entry decides: a listing git fails to make is
+# refused as what failed, never taken for a package with no .changie.yaml, and
+# a blob git cannot read is left to the render, which refuses it by name.
+changie_config_at_head() {
+  local listed
+  listed=$(git ls-tree HEAD -- "$1/.changie.yaml") ||
+    fail_error "reading whether HEAD holds $1/.changie.yaml failed"
+  [ -n "$listed" ]
+}
+
 # fragments_of <package-dir>: set fragments to the changelog fragments of
 # <package-dir> that HEAD holds, in name order, which fold-notes and fold-check
 # both render: the entries directly in <package-dir>/.changes/unreleased/
@@ -1056,19 +1069,31 @@ case "$command" in
         prev_version=${prev_tag#"$prefix"}
         range="$prev_tag..HEAD"
       elif [ -n "$first_npm" ]; then
-        # npm's E404 says it has no such package, whose line starts at 0.0.0.
-        # npm failing any other way gave no version, and is refused: read as
+        # npm's JSON answer carries its own error code: E404 says it has no
+        # such package, whose line starts at 0.0.0. Its log lines are not read,
+        # since its loglevel and colour settings hide or change them. Any other
+        # failure, or none it names, gave no version and is refused: read as
         # none, the release would number itself from 0.0.0 over a package npm
         # may carry.
+        npm_out=$(mktemp)
+        on_exit_remove "$npm_out"
         npm_err=$(mktemp)
         on_exit_remove "$npm_err"
-        if prev_version=$(npm view "$first_npm" version 2>"$npm_err"); then
-          :
-        elif grep -Eq '^npm (error|ERR!) code E404$' "$npm_err"; then
-          prev_version=0.0.0
+        if npm view --json "$first_npm" version >"$npm_out" 2>"$npm_err"; then
+          prev_version=$(jq -er 'if type == "string" then . else error("no version string") end' "$npm_out") || {
+            echo "::error::release-push.sh version: npm view --json $first_npm answered no version string, so the version npm carries is unknown; its answer follows" >&2
+            cat "$npm_out" >&2
+            exit 1
+          }
         else
-          echo "::error::release-push.sh version: npm view $first_npm failed other than with E404, so the version npm carries is unknown: $(head -n 1 "$npm_err")" >&2
-          exit 1
+          npm_code=$(jq -r '.error.code // empty' "$npm_out" 2>/dev/null) || npm_code=''
+          if [ "$npm_code" = E404 ]; then
+            prev_version=0.0.0
+          else
+            echo "::error::release-push.sh version: npm view $first_npm failed with ${npm_code:-no error code in its JSON answer}, not E404, so the version npm carries is unknown; npm's own output follows" >&2
+            cat "$npm_out" "$npm_err" >&2
+            exit 1
+          fi
         fi
         range=HEAD
       else
@@ -1402,10 +1427,10 @@ case "$command" in
     [[ $prefix =~ $tag_prefix_re ]] ||
       fail_error "tag prefix $(quote_all "$prefix") holds more than letters, digits, '.', '_' and '-'; refusing it"
     fragments_of "$dir"
-    # fragments_of read HEAD's tree, so a .changie.yaml git does not find here
-    # is absent: the directory is no package, and its empty listing is refused
-    # rather than read as a release with no entries.
-    git cat-file -e "HEAD:$dir/.changie.yaml" 2>/dev/null ||
+    # fragments_of read HEAD's tree, so a .changie.yaml HEAD's tree does not
+    # list is absent: the directory is no package, and its empty listing is
+    # refused rather than read as a release with no entries.
+    changie_config_at_head "$dir" ||
       fail_error "$dir holds no .changie.yaml at HEAD to render its fragments with"
     group_commits "$prefix" "$version"
     # The release's own entries: the fragments the commits of this release
@@ -1455,10 +1480,10 @@ case "$command" in
     refused=() unconfigured=()
     for dir in "$@"; do
       fragments_of "$dir"
-      # fragments_of read HEAD's tree, so a .changie.yaml git does not find here
-      # is absent: the directory is no package, and its empty listing is no
+      # fragments_of read HEAD's tree, so a .changie.yaml HEAD's tree does not
+      # list is absent: the directory is no package, and its empty listing is no
       # package without fragments. Every such directory is named below.
-      if ! git cat-file -e "HEAD:$dir/.changie.yaml" 2>/dev/null; then
+      if ! changie_config_at_head "$dir"; then
         unconfigured+=("$dir")
         continue
       fi

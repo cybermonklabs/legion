@@ -72,13 +72,15 @@ for patch_path in "${patch_paths[@]}"; do
   fi
 done
 
-messages=$(git log "$range" --format='%s%n%b' "$@" | sed -E 's/^[*-] +//')
-# The shell looks for a character that is no whitespace itself: a command doing it could fail
-# and read as no commit.
-if ! [[ $messages == *[![:space:]]* ]]; then
+# Whether a commit in the range touches the paths is read from the commits git lists, never from
+# their messages: a commit whose message is empty, or whitespace alone, still touches them. Each
+# read is a plain assignment, so a log git fails to make fails the script.
+touching=$(git rev-list -n 1 "$range" "$@")
+if [ -z "$touching" ]; then
   echo "empty"
   exit 0
 fi
+messages=$(git log "$range" --format='%s%n%b' "$@" | sed -E 's/^[*-] +//')
 
 bump=none
 while IFS= read -r msg; do
