@@ -110,22 +110,32 @@ func (c *HTTPClient) ListIssues(ctx context.Context, project string, statuses []
 				continue
 			}
 		}
-		issues = append(issues, IssueSummary{
-			Key:          issue.Key,
-			Title:        issue.Title,
-			Status:       issue.Status,
-			Parent:       issue.Parent,
-			Rank:         issue.Rank,
-			Priority:     issue.Priority,
-			Resolved:     resolvedPriority(issue.ResolvedPriority, issue.PriorityFrom),
-			HandedOver:   CarriesLegionLabel(issue.Labels),
-			Labels:       issue.Labels,
-			LastSeq:      issue.LastSeq,
-			ResolvedRepo: deref(issue.ResolvedRepo),
-			BlockedBy:    issue.BlockedBy,
-			ClaimedBy:    issue.Claim.holder(),
-			ClaimUnread:  issue.Claim.unread(),
-		})
+		issues = append(issues, issue.summary())
+	}
+	return issues, nil
+}
+
+// ParkedLabelled reads GET /api/v1/issues?project=<project>&label=legion&status=backlog&status=icebox:
+// the issues of project that carry LegionLabel and stand in backlog or icebox, in Dispatch's
+// order, each as the listing answers it. Those are the issues a person's approval can queue as
+// that person's handover (intake.DispatchArtifact.MayQueueHandover), and the listing is the read
+// of them that does not grow with one issue's history: a listing row carries no document, ask or
+// child of its issue, where the issue's detail (GetIssue) carries each version of each of its
+// documents. One such detail ran to 9.7 MB and took 11 s, past the request bound
+// (requestTimeout). Dispatch matches the label without case, as CarriesLegionLabel does.
+func (c *HTTPClient) ParkedLabelled(ctx context.Context, project string) ([]IssueSummary, error) {
+	query := url.Values{}
+	query.Set("project", project)
+	query.Set("label", LegionLabel)
+	query["status"] = []string{"backlog", "icebox"}
+
+	var response []issueSummaryResponse
+	if err := c.request(ctx, http.MethodGet, "/api/v1/issues?"+query.Encode(), nil, &response); err != nil {
+		return nil, err
+	}
+	issues := make([]IssueSummary, len(response))
+	for i, issue := range response {
+		issues[i] = issue.summary()
 	}
 	return issues, nil
 }
