@@ -892,7 +892,7 @@ func (i Issue) OwnersPlace() bool {
 // the place, PlaceRole, is the architect), and "" everywhere else. It is the role of that place
 // (PlaceWorker's Worker.Role, which workflow's startOwnersStep raises the entry on): at a step of
 // the key owner, the owner's acceptance among them, the step's own role (StepRole), and at the
-// owner's retro the role of the phase retro (phase.RoleFor). There the role that works the issue
+// owner's retro the role of the owner's retro (ownersRetroRole). There the role that works the issue
 // (RoleAt) is the architect, whose own row and claim count the architect's own starts and not the
 // step that runs, so a reader of the entry of the issue's place reads this role's row instead
 // (projection.Project). It is "" at a place another agent works, at admitted, while the issue is
@@ -903,7 +903,7 @@ func (i Issue) OwnersRowRole() claim.Role {
 		return ""
 	}
 	if i.Phase == phase.Retro {
-		return phase.RoleFor(phase.Retro)
+		return ownersRetroRole
 	}
 	return i.StepRole
 }
@@ -3203,6 +3203,9 @@ type Store interface {
 	// OwnerStepPending says whether issue's outbox still holds an unpublished owner-step of the
 	// run step names (Postgres.OwnerStepPending).
 	OwnerStepPending(ctx context.Context, tx pgx.Tx, issue string, step NoticeStep) (bool, error)
+	// DropOwnerSteps deletes the owner-steps of the run step names that issue's outbox holds and
+	// no runner leased (Postgres.DropOwnerSteps).
+	DropOwnerSteps(ctx context.Context, tx pgx.Tx, issue string, step NoticeStep) error
 	// KeepStartTotals keeps what the latest start of place on issue read of its agent, on the
 	// place's row, which the run's end reads with the start. The next start of the place clears it.
 	KeepStartTotals(ctx context.Context, tx pgx.Tx, issue string, place StepPlace, start StartTotals) error

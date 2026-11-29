@@ -3,6 +3,7 @@ package record
 import (
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 )
@@ -26,14 +27,86 @@ func planSteps(t *testing.T, steps string, types ...plan.Type) []PlanStep {
 	return NameAgents(nil, nil, nil, rows)
 }
 
+// The one rule of who works a place of a task. At a step it is the step's own role and agent. The
+// retro of a task is done by the agent of its last step of the type implementation, as the role of
+// that step, and where the task has no such step, or that step's key is owner, by the owner, on the
+// implementer's row. The rule reads each step's type, never its role's name: a coder of the type
+// implementation does its task's retro, and a task whose only step is of the type testing has the
+// owner's. The retro's agent is the last such step's, never the first's: in
+// `implementer:x reviewer implementer:y` it is y, in `coder reviewer implementer:owner` the owner,
+// and in `implementer:owner reviewer coder` the coder. The merge and a step the task does not hold
+// have no worker. The control is the rule that takes the first step of the type implementation in
+// place of the last, which fails those three retro rows.
+func TestOneRuleNamesWhoWorksEachPlaceOfATask(t *testing.T) {
+	t.Parallel()
+	retro := TaskPlace{Kind: PlaceRetro}
+	step := func(n int) TaskPlace { return TaskPlace{Kind: PlaceStep, Position: n} }
+	owner := plan.Agent{Key: "owner"}
+	for _, tc := range []struct {
+		name      string
+		steps     []PlanStep
+		place     TaskPlace
+		ok        bool
+		role      claim.Role
+		agent     plan.Agent
+		at        int
+		claimRole claim.Role
+		named     claim.Agent
+	}{
+		{"a step with no key", planSteps(t, "implementer tester", plan.TypeImplementation, plan.TypeTesting), step(2),
+			true, "tester", plan.Agent{Task: "a", Place: 2}, 2, "tester", "tester"},
+		{"a step of the key owner", planSteps(t, "implementer:owner tester", plan.TypeImplementation, plan.TypeTesting), step(1),
+			true, "implementer", owner, 1, claim.RoleArchitect, ""},
+		{"the retro of the implementer", planSteps(t, "implementer tester", plan.TypeImplementation, plan.TypeTesting), retro,
+			true, "implementer", plan.Agent{Task: "a", Place: 1}, 1, "implementer", "implementer"},
+		{"the retro of the last implementation step", planSteps(t, "implementer:x reviewer implementer:y", plan.TypeImplementation, plan.TypeReview, plan.TypeImplementation), retro,
+			true, "implementer", plan.Agent{Key: "y"}, 3, "implementer", "implementer-2"},
+		{"the retro of a task with no implementation step", planSteps(t, "tester", plan.TypeTesting), retro,
+			true, "implementer", owner, 0, claim.RoleArchitect, ""},
+		{"the retro of an implementer of the key owner", planSteps(t, "implementer:owner reviewer", plan.TypeImplementation, plan.TypeReview), retro,
+			true, "implementer", owner, 1, claim.RoleArchitect, ""},
+		{"the retro after a later step of the key owner", planSteps(t, "implementer reviewer implementer:owner", plan.TypeImplementation, plan.TypeReview, plan.TypeImplementation), retro,
+			true, "implementer", owner, 3, claim.RoleArchitect, ""},
+		{"the retro of the owner's last step after a coder", planSteps(t, "coder reviewer implementer:owner", plan.TypeImplementation, plan.TypeReview, plan.TypeImplementation), retro,
+			true, "implementer", owner, 3, claim.RoleArchitect, ""},
+		{"the retro of a coder after the owner's step", planSteps(t, "implementer:owner reviewer coder", plan.TypeImplementation, plan.TypeReview, plan.TypeImplementation), retro,
+			true, "coder", plan.Agent{Task: "a", Place: 3}, 3, "coder", "coder"},
+		{"the retro of a coder of the type implementation", planSteps(t, "coder checker", plan.TypeImplementation, plan.TypeTesting), retro,
+			true, "coder", plan.Agent{Task: "a", Place: 1}, 1, "coder", "coder"},
+		{"the retro of a checker alone", planSteps(t, "checker", plan.TypeTesting), retro,
+			true, "implementer", owner, 0, claim.RoleArchitect, ""},
+		{"the merge", planSteps(t, "implementer", plan.TypeImplementation), TaskPlace{Kind: PlaceMerge}, false, "", plan.Agent{}, 0, "", ""},
+		{"no act", planSteps(t, "implementer", plan.TypeImplementation), TaskPlace{}, false, "", plan.Agent{}, 0, "", ""},
+		{"a step the task does not hold", planSteps(t, "implementer", plan.TypeImplementation), step(2), false, "", plan.Agent{}, 0, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			worker, ok := PlaceWorker("a", tc.place, tc.steps)
+			if ok != tc.ok || worker.Role != tc.role || worker.Agent != tc.agent || worker.Step != tc.at {
+				t.Fatalf("PlaceWorker(%+v) = (%+v, %t), want ({Role:%s Agent:%+v Step:%d}, %t)", tc.place, worker, ok, tc.role, tc.agent, tc.at, tc.ok)
+			}
+			if !ok {
+				return
+			}
+			if got := worker.ClaimRole(); got != tc.claimRole {
+				t.Errorf("ClaimRole = %q, want %q", got, tc.claimRole)
+			}
+			if got := worker.Name(tc.steps); got != tc.named {
+				t.Errorf("Name = %q, want %q", got, tc.named)
+			}
+			if got, want := worker.Owner(), tc.agent == owner; got != want {
+				t.Errorf("Owner = %t, want %t", got, want)
+			}
+		})
+	}
+}
+
 // The owner's report of a step finds it running exactly where the task has plan rows, runs, stands
 // at the place the report names, the issue stands, unheld, in the phase of that place, and the
 // owner does it; and, on a run with no plan rows, where the report names the default steps'
 // acceptance, step 5, while the issue stands, unheld, in accepting. Its refusal,
-// OWNER_STEP_NOT_RUNNING, names who works the place where it does not hold.
-//
-// The row of the owner's retro needs the owner's retro of a task with no step of the type
-// implementation (P4's PlaceWorker), and fails before it.
+// OWNER_STEP_NOT_RUNNING, names who works the place where it does not hold. The owner's retro is
+// the retro of a task with no step of the type implementation (PlaceWorker).
 func TestTheOwnersStepRunsOnlyWhereTheOwnerDoesThePlaceTheTaskRunsAt(t *testing.T) {
 	t.Parallel()
 	owned := planSteps(t, "implementer:owner tester", plan.TypeImplementation, plan.TypeTesting)

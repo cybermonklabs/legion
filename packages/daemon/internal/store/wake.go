@@ -206,6 +206,20 @@ func (s *Store) CancelPodBackstopsOf(ctx context.Context, project, issue string,
 	})
 }
 
+// CancelPodBackstopsBut cancels, in a transaction of its own, every open backstop of issue but the
+// one of the claim keep: the close of an issue whose retro after its close is open takes over the
+// released pod of every claim of the issue but that retro's agent, which the close kept and whose
+// backstop is what brings it back to the retro (the outbox's forgetIdleRelease).
+func (s *Store) CancelPodBackstopsBut(ctx context.Context, project, issue string, keep claim.Token) error {
+	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `delete from pod_wake_backstops where project = $1 and issue = $2 and not fired and claim <> $3`,
+			project, issue, string(keep)); err != nil {
+			return fmt.Errorf("cancel the backstops of %s but %s's: %w", issue, keep, err)
+		}
+		return nil
+	})
+}
+
 // ReleasedClaimsIn is every released claim of issue, in a transaction of its own: what the
 // release's own arming of backstops reads, and what a caller outside a fact transaction asks.
 func (s *Store) ReleasedClaimsIn(ctx context.Context, project, issue string) ([]supervise.Claim, error) {

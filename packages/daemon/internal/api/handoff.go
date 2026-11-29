@@ -238,13 +238,30 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.writeFailure(w, r, http.StatusConflict, "CHECK_LOOK_NOT_SERVED", doneNotServed(grant.Issue, position.check, position.retro))
 		return
 	}
+	// The phase this completion is of is the issue's where the role works it (record.Issue.RoleAt:
+	// the role of the claim that works the task's place, so a role the deployment or the plan
+	// defines is current only at its own step, and at a step or a retro the owner does no worker's
+	// completion is, since that role is the architect), and otherwise the phase the role left in
+	// the task (record.PhaseLeftBy, the workflow's own reading: the retro, for the agent of the
+	// task's retro once the issue stands past it, whichever role it is, and phase.LeftBy for every
+	// other). A report of the retro, current or of a retro the issue has left, is reported as the
+	// implementer reports its retro, by whichever role's agent does it, so a role of the deployment
+	// whose retro report lands after the issue moved on is not asked for a step's verdict. Whether
+	// the role works the phase the issue stands in is read once, here, for the phase this
+	// completion is of and for the entry fence's row below.
+	works := issue.RoleAt(issue.Phase) == grant.Role
+	of := record.PhaseLeftBy(grant.Role, issue.Phase, position.task, position.steps)
+	if works {
+		of = issue.Phase
+	}
 	// What a report of a step carries is one rule, which the owner's complete_step takes too
 	// (stepReportRefusal). The rules read the role the grant's claim holds, never the settings or
 	// the plan: a role outside Legion's six is a role of the deployment or of the issue's plan,
 	// whichever agent's claim, named for that role or keyed and on a step of it, holds it, and
-	// reports its step as a tester does, with the verdict pass or fail and the commit it read. A
-	// worker's review step is decided by the reviews on GitHub, so its report carries no verdict.
-	if refusal := stepReportRefusal(grant.Role, false, false, req.Verdict, req.Commit, grant.Issue); refusal != nil {
+	// reports its step as a tester does, with the verdict pass or fail and the commit it read, and
+	// its retro, where it does the retro, as the implementer does, with no verdict. A worker's review
+	// step is decided by the reviews on GitHub, so its report carries no verdict.
+	if refusal := stepReportRefusal(grant.Role, of == phase.Retro, false, req.Verdict, req.Commit, grant.Issue); refusal != nil {
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
 	}
@@ -287,10 +304,9 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_STALE_GENERATION", staleCompletion(grant.Issue, issue.Generation, serving, c.Pending))
 		return
 	}
-	// Whether the role works the phase the issue stands in is read once (record.Issue.RoleAt: at
-	// step, the role of the running step, so a role the deployment defines works only its own step),
-	// for the entry fence's row and for the phase this completion is of below.
-	works := issue.RoleAt(issue.Phase) == grant.Role
+	// Whether the role works the phase the issue stands in was read once above (works, by
+	// record.Issue.RoleAt: at step, the role of the running step, so a role the deployment defines
+	// works only its own step, and at a step or a retro the owner does, no worker's role works it).
 	// The entry fence holds the completion to the phase entry its claim serves (intake.EntryFence),
 	// on this route's read, before the fact's lock: the refusal here is the early one, and the
 	// workflow judges the same rule again on the row its own transaction reads. The row is the run
@@ -320,19 +336,14 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
 	}
-	// The phase this completion is of is the issue's where the role works it, the phase the role
-	// left otherwise (phase.LeftBy), and the issue's for the architect, which leaves none. The
-	// record a phase with a handoff ends with is read back and
-	// held to the completion before anything is recorded: always when the role works the issue's
+	// The record a phase with a handoff ends with is read back and held to the completion before
+	// anything is recorded, of the phase this completion is of (above), which for the architect,
+	// which leaves no phase, is the issue's: always when the role works the issue's
 	// phase, and for a phase it left only when the completion names one. A completion of a left
 	// phase that names none is the engine's to decide (workflow's leftItsPhase), which answers
 	// HANDOFF_NOT_CURRENT_PHASE when the role's completion of that phase already stands or no role
 	// works the issue's phase. A phase that writes none takes no record, and a completion of such a
 	// phase that names one is refused.
-	of := phase.LeftBy(grant.Role, issue.Phase)
-	if works {
-		of = issue.Phase
-	}
 	if of == "" {
 		of = issue.Phase
 	}

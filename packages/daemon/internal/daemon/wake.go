@@ -713,7 +713,14 @@ func (r *outbox) armBackstops(ctx context.Context, issue record.Issue) error {
 	var worker claim.Token
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		role, worker, err = workflow.BackstopTargetAt(ctx, r.records, tx, r.project, issue)
+		if role, worker, err = workflow.BackstopTargetAt(ctx, r.records, tx, r.project, issue); err != nil || role != "" {
+			return err
+		}
+		// An issue out of the workflow, whose phase no role works, keeps the owner's claim for the
+		// retro after its close where the owner does it, and that claim gets the owner's backstop.
+		if worker, err = workflow.RetroBackstopTarget(ctx, r.records, tx, issue); err == nil && worker != "" {
+			role = claim.RoleArchitect
+		}
 		return err
 	}); err != nil {
 		return fmt.Errorf("the claim a backstop of %s is armed for: %w", issue.Key, err)
@@ -971,8 +978,19 @@ func (r *outbox) takeOverRelease(ctx context.Context, issue string, token claim.
 // issue's work, which is the one event of every caller, so a change to the idle release here must
 // keep the delete of the disks' record. A linger and a park keep both, because their issue comes
 // back. A runner with no tree store does nothing, as takeOverRelease says.
+//
+// The work of an issue whose retro after its close is its owner's is not over for that owner, whose
+// claim the close kept for the retro (workflow's spareRetroAgent): the backstop of that claim stays,
+// so the release of its pod before or after the close still brings it back to the retro, and every
+// other backstop of the issue goes (keptRetroOwner).
 func (r *outbox) forgetIdleRelease(ctx context.Context, issue string) {
-	r.takeOverRelease(ctx, issue, "")
+	if kept := r.keptRetroOwner(ctx, issue); kept != "" && r.trees != nil {
+		if err := r.trees.CancelPodBackstopsBut(ctx, r.project, issue, kept); err != nil {
+			r.log.Warn("wake: could not forget the wakes of a pod another path took over", "issue", issue, "kept", kept, "error", err)
+		}
+	} else {
+		r.takeOverRelease(ctx, issue, "")
+	}
 	if r.trees == nil {
 		return
 	}
@@ -982,4 +1000,26 @@ func (r *outbox) forgetIdleRelease(ctx context.Context, issue string) {
 	if err := r.trees.DeleteIssuePodDisks(ctx, issue); err != nil {
 		r.log.Warn("wake: could not delete the record of the disks of the pods of a finished issue", "issue", issue, "error", err)
 	}
+}
+
+// keptRetroOwner is the owner's claim (record.OwnerClaim) where the open retro after issue's close
+// is the owner's (workflow.RetroBackstopTarget), "" where it is not or the read fails, which is
+// logged: the claim whose backstop an issue's close keeps (forgetIdleRelease).
+func (r *outbox) keptRetroOwner(ctx context.Context, issue string) claim.Token {
+	if r.pool == nil || r.records == nil {
+		return ""
+	}
+	var kept claim.Token
+	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		stored, err := r.records.Issue(ctx, tx, issue)
+		if err != nil || stored == nil {
+			return err
+		}
+		kept, err = workflow.RetroBackstopTarget(ctx, r.records, tx, *stored)
+		return err
+	}); err != nil {
+		r.log.Warn("wake: could not read the owner of an open retro after a close; every backstop of the issue goes", "issue", issue, "error", err)
+		return ""
+	}
+	return kept
 }
