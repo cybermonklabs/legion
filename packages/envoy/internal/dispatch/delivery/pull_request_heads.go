@@ -396,10 +396,11 @@ func headIssueBefore(ctx context.Context, tx pgx.Tx, repoFull string, number int
 	return issue, nil
 }
 
-// headWriteRollback bounds the rollback of that transaction, which runs on a context of its
-// own and so is bounded by nothing else. Two seconds is longer than the one statement each
-// rollback here can be undoing and far inside any caller's own patience.
-const headWriteRollback = 2 * time.Second
+// ownContextRollbackBound bounds a rollback rollbackOnItsOwnContext runs, which runs on a context
+// of its own and so is bounded by nothing else. A rollback discards what its transaction wrote
+// without undoing it statement by statement, and two seconds is far inside any caller's own
+// patience.
+const ownContextRollbackBound = 2 * time.Second
 
 // rollbackOnItsOwnContext rolls tx back on a context of its own, not the caller's: the caller's
 // is cancelled exactly when the rollback matters — a webhook consumer shutting down mid-write, a
@@ -408,7 +409,7 @@ const headWriteRollback = 2 * time.Second
 // database for as long as the process lives (api/duplicates.go makes the same argument for its
 // own read). A commit that already ran absorbs this one (store.Pool's trackedTx).
 func rollbackOnItsOwnContext(ctx context.Context, tx pgx.Tx) {
-	rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), headWriteRollback)
+	rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), ownContextRollbackBound)
 	defer cancel()
 	_ = tx.Rollback(rollback)
 }

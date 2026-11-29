@@ -386,7 +386,7 @@ func (r *WindowReconcile) readQueue(ctx context.Context, repo windowRepo, cost *
 	// The rows no entry names: out of the queue when every entry named its pull request, and,
 	// when one did not, each row held as queued with its queue place unread.
 	others := `update pull_request_window_facts set queued = false, unread = ` + unreadEdit("$4", "$5") + `, updated_at = now()
-		where repo = $1 and not (number = any($2::integer[])) and updated_at < $3 and (queued or 'queue' = any(unread))`
+		where repo = $1 and not (number = any($2::integer[])) and updated_at < $3 and (queued or unread && $5::text[])`
 	add, clear := windowNames(), windowNames(mergewindow.UnreadQueue)
 	if !everyPull {
 		others = `update pull_request_window_facts set unread = ` + unreadEdit("$4", "$5") + `, updated_at = now()
@@ -718,7 +718,7 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 		_, err := tx.Exec(ctx, `
 			update pull_request_window_facts
 			set head_sha = $3, draft = $4, queued = false, read_at = $5, updated_at = now(),
-				event_at = greatest(event_at, $6), unread = `+unreadEdit("$7", "$8")+`
+				event_at = greatest(event_at, $6), queue_event_at = greatest(queue_event_at, $6), unread = `+unreadEdit("$7", "$8")+`
 			where repo = $1 and number = $2`, repo.full, p.Number, p.Head, p.Draft, started, p.UpdatedAt,
 			windowNames(), windowNames(mergewindow.UnreadState, mergewindow.UnreadReviews, mergewindow.UnreadQueue))
 		if err != nil {
@@ -752,7 +752,7 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 		update pull_request_window_facts
 		set head_sha = $3, draft = $4, queued = $14, read_at = $5, updated_at = now(),
 			cross_repository = coalesce($11, cross_repository),
-			event_at = greatest(event_at, $12),
+			event_at = greatest(event_at, $12), queue_event_at = greatest(queue_event_at, $12),
 			stack_head = case when $6 then stack_head else $3 end,
 			stack_base = case when $6 then stack_base else $7 end,
 			stack_number = case when $6 then stack_number else $8 end,
