@@ -19,14 +19,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// parentTestingBaseMergeRun is workflow.baseMergeRun from internal/workflow/effects.go.
-const parentTestingBaseMergeRun = "Test the head merged with the tip of the pull request's base branch, read at the round's start once that tip carries each needed child's merge, in a checkout of your own outside the issue's workspace that you never push; record each result at the head with an `--observed` line naming that base commit, a carried pass too; size the round over the whole tested tree's difference."
-
 // TestALaterVersionChangesTheTextOfAHeldParentTestingTask runs check c-text-parent through the whole daemon.
 // The implementer of a parent with a done child completes but keeps its turn open. The tester's
 // start waits with "Text one". The owner changes only the text to "Text two", then the implementer's
 // turn ends and the daemon sends the tester's task. The base-merge sentence follows the closing
-// fence. The read on main at 7ee66be15a9b finds no owner's part there, so it sends "Text one".
+// fence. The sent task keeps the stored task's line after that fence unchanged.
 func TestALaterVersionChangesTheTextOfAHeldParentTestingTask(t *testing.T) {
 	t.Parallel()
 	natsURL := testnats.URL(t)
@@ -65,7 +62,13 @@ func TestALaterVersionChangesTheTextOfAHeldParentTestingTask(t *testing.T) {
 	}
 	stored := r.entryTask(claim.RoleTester)
 	holdsText(t, "stored tester", stored, one, two)
-	holdsParentTestingBaseMerge(t, "stored", stored)
+	_, storedLine, found := strings.Cut(stored, "\n"+one+"\n```\n")
+	if !found {
+		t.Fatalf("the stored tester's start task %q has no closing fence after %q", stored, one)
+	}
+	if storedLine == "" || strings.ContainsAny(storedLine, "\r\n") {
+		t.Fatalf("the stored tester's start task has %q after the closing fence, want one non-empty line with no line ending", storedLine)
+	}
 
 	r.editPlan(plan, map[string]any{"op": "replace", "find": one, "with": two}, 2)
 	running := r.registeredRunning(plan, 2)
@@ -79,7 +82,13 @@ func TestALaterVersionChangesTheTextOfAHeldParentTestingTask(t *testing.T) {
 	implementer.endTurn()
 	sent := takeText(tester)
 	holdsText(t, "tester", sent, two, one)
-	holdsParentTestingBaseMerge(t, "sent", sent)
+	_, sentLine, found := strings.Cut(sent, "\n"+two+"\n```\n")
+	if !found {
+		t.Fatalf("the sent tester's start task %q has no closing fence after %q", sent, two)
+	}
+	if sentLine != storedLine {
+		t.Fatalf("the sent tester's start task line after the closing fence = %q, want the stored line %q", sentLine, storedLine)
+	}
 }
 
 // addDoneChildForParentTesting creates and closes a child as a person in scratch Dispatch. It
@@ -108,13 +117,4 @@ func addDoneChildForParentTesting(r *ownerStepsRig) {
 		}
 		return done
 	})
-}
-
-// holdsParentTestingBaseMerge checks that the base-merge sentence is the last line, immediately
-// after the closing fence. The task text in this test has no backticks, so the fence has three.
-func holdsParentTestingBaseMerge(t *testing.T, where, task string) {
-	t.Helper()
-	if !strings.HasSuffix(task, "\n```\n "+parentTestingBaseMergeRun) {
-		t.Fatalf("the %s tester's start task = %q, want it to end with the closing fence and %q", where, task, " "+parentTestingBaseMergeRun)
-	}
 }

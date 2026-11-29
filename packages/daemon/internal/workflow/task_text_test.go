@@ -555,9 +555,7 @@ func TestALaterVersionChangesTheTextOfARunningTaskAlone(t *testing.T) {
 // from awaiting_children after its own pull request merged during the wait (returnTask, then
 // withBaseMergeRun), whose last line holds both sentences. The rewrite at the send (WithTaskText)
 // gives each the text "Text two" in place of "Text one" and changes nothing else, so each sentence
-// after the text stays, in its order. On main's read at 7ee66be15a9b, which takes only a
-// reviewer's round after the closing fence, rows 2, 3, 4 and 6 hold no owner's part, and their
-// tasks are sent with "Text one".
+// after the text stays, in its order.
 func TestAHeldStartTakesTheNewTaskTextAndKeepsTheDaemonsLastLine(t *testing.T) {
 	t.Parallel()
 	const one, two = "Text one", "Text two"
