@@ -152,7 +152,7 @@ jobs:
       # built from this tree keeps it in the session's consumer filter, so a message stored on it
       # after the stream gained the subject reaches the session (INFRA-557).
       - name: Delivery of a topic only a newer build's stream subject captures
-        run: bun test src/__tests__/newer-subject-delivery.test.ts
+        run: ../../.github/scripts/harness-pool.sh start packages/envoy-client/src/__tests__/newer-subject-delivery.test.ts ../../.github/scripts/bun_test_run.py newer-subject-delivery bun test src/__tests__/newer-subject-delivery.test.ts
         working-directory: packages/envoy-client
       # Through the package's own test script, so the file's hooks get the one --timeout that
       # packages/pi-envoy/package.json sets, as the pi-envoy job's run gives them.
