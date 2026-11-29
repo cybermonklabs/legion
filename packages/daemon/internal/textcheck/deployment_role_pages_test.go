@@ -13,8 +13,9 @@ import (
 // hook's `roles` take any role of `roles` beside Legion's, as config.readHookRoles and
 // checkDeploymentRoleKeys do. The deployment guide says an issue pod built before a role was
 // defined runs it only once its update round or its release replaces the pod: until then a start
-// the workflow asks for waits, and a launch the supervisor makes itself is refused and charged as a
-// launch failure (runtime.ErrAwaitsPodUpdate). Each text is read as prose (proseOf), so a
+// the workflow asks for waits, and a launch the supervisor makes itself waits too, refused with a
+// wait that names the pod and charged nothing (runtime.AwaitsPodUpdate), and no longer that such a
+// launch is charged as a launch failure. Each text is read as prose (proseOf), so a
 // comment's layout decides nothing.
 func TestTheOperatorTextsSayWhatARoleOfTheDeploymentTakes(t *testing.T) {
 	for _, text := range []struct {
@@ -30,9 +31,9 @@ func TestTheOperatorTextsSayWhatARoleOfTheDeploymentTakes(t *testing.T) {
 			path: "docs/deployment.md",
 			want: []string{
 				"An issue pod built before the role was defined runs it once the pod's update round or its release replaces the pod.",
-				"Until then a start the workflow asks for waits, and a launch the supervisor makes itself, such as an operator's resume or a retry, is refused and charged as a launch failure",
+				"Until then a start the workflow asks for waits, and a launch the supervisor makes itself, such as an operator's spawn, a resume or a retry, waits too: it is refused with a wait that names the pod, is charged nothing, and is tried again every minute.",
 			},
-			gone: []string{"and until then the role's start waits."},
+			gone: []string{"and until then the role's start waits.", "is refused and charged as a launch failure"},
 		},
 	} {
 		prose := proseOf(shippedText(t, text.path))

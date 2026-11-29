@@ -260,8 +260,8 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 			Priority: &priority,
 			Workers:  map[claim.Role]api.PhaseView{},
 		}
-		for _, role := range waitingForPod[issue.Key] {
-			view.StartWaitsForPod = append(view.StartWaitsForPod, string(role))
+		for _, waiting := range waitingForPod[issue.Key] {
+			view.StartWaitsForPod = append(view.StartWaitsForPod, string(waiting.Role))
 		}
 		// The priority Dispatch resolves the issue to, absent where Dispatch sent none
 		// (api.Issue.ResolvedPriority), and the issue it resolves it from, empty where it is the

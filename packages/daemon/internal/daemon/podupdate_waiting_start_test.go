@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // checkerRole is a role the deployment defined after the rig's issue pod was built.
@@ -33,12 +34,14 @@ func podBuiltBeforeChecker(t *testing.T, roles ...podUpdateRole) *podUpdateRig {
 }
 
 // startWaits queues a start of role on the rig's issue whose last try left lastError, as the
-// outbox leaves a start on its backoff, due a day from now so no lane runs it meanwhile.
+// outbox leaves a start on its backoff, due a day from now so no lane runs it meanwhile. It is
+// queued at the rig's clock, as production's store and daemon read one clock: the walk reads when
+// the row was queued against the moment of a decline of the pod (waitBegan, podKeepStands).
 func (r *podUpdateRig) startWaits(role claim.Role, lastError string) {
 	r.t.Helper()
-	if _, err := r.pool.Exec(r.ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+	if _, err := r.pool.Exec(r.ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at)
 		values ('supervise', $1, jsonb_build_object('op', 'start', 'tree', $1::text, 'role', $2::text, 'generation', 1), 1,
-		now() + interval '1 day', $3)`, podUpdateIssue, string(role), lastError); err != nil {
+		now() + interval '1 day', $3, $4)`, podUpdateIssue, string(role), lastError, r.clock.Now()); err != nil {
 		r.t.Fatalf("queue the start of %s that waits: %v", role, err)
 	}
 }
@@ -161,5 +164,58 @@ func TestARoundOpenAtBootThatAStartWaitsOnGoesOn(t *testing.T) {
 	}
 	if ended := loggedMessages(t, rig.logs.String(), roundEndsOverDrainingDriftLine); len(ended) > 0 {
 		t.Errorf("the sweep ended the round as one over drift that drains: %v", ended)
+	}
+}
+
+// The two other places a round found open at the boot is first read, by the issue where no claim
+// records a pod (podlessBootReading) and at a launch into the round's pod before the first sweep
+// (bootReadingAtLaunch), keep the round going where a start waits on the pod, as the place by claim
+// does (TestARoundOpenAtBootThatAStartWaitsOnGoesOn): the round's drift only drains, but the start
+// needs the pod replaced, so neither place ends the round as one over drift that drains nor keeps
+// the pod for that drift, and each writes the round's reasons again, the waiting start's among
+// them, with no mark of a drift that breaks. The control is each place read on Breaks rather than
+// OpensRound, which ends the round by the issue and keeps the pod at the launch.
+func TestARoundOpenAtBootThatAStartWaitsOnGoesOnByIssueAndAtALaunch(t *testing.T) {
+	t.Parallel()
+	const olderReasons = "image ghcr.io/cybermonklabs/legion-worker@sha256:old, now ghcr.io/cybermonklabs/legion-worker@sha256:new"
+	image := driftOf(runtime.DriftImage)
+	want := runtime.DriftReasons{image, {Kind: runtime.DriftRoles, Text: waitingStartReason(checkerRole, podUpdatePod)}}.String()
+	for _, tc := range []struct {
+		name   string
+		member podUpdateRole
+		read   func(*podUpdateRig)
+	}{
+		{name: "by the issue", member: suspendedRole(claim.RoleImplementer, supervise.SuspendedByDaemon),
+			read: func(r *podUpdateRig) { r.tick() }},
+		{name: "at a launch", member: releasedUnasked(claim.RoleImplementer), read: func(r *podUpdateRig) {
+			if _, err := r.s.roundPodEndsAtLaunch(r.ctx, r.tokens[claim.RoleImplementer], podUpdatePod); err != nil {
+				r.t.Fatalf("the launch's reading of the round: %v", err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			member := tc.member
+			member.round, member.reasons = podUpdateRound, olderReasons
+			rig := podBuiltBeforeChecker(t, member)
+			rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
+			rig.rt.ScriptIssuePodDrift(podUpdateIssue, image)
+			rig.startWaits(checkerRole, checkerWaits)
+			tc.read(rig)
+			rig.awaitPosted(claim.RoleImplementer)
+
+			if ended := loggedMessages(t, rig.logs.String(), roundEndsOverDrainingDriftLine); len(ended) > 0 {
+				t.Errorf("the reading ended the round as one over drift that drains: %v", ended)
+			}
+			for _, kept := range rig.launchKeptBecause(claim.RoleImplementer) {
+				if strings.Contains(kept, "keep working under") {
+					t.Errorf("the launch kept the pod %q, want no keep for drift that drains: a start waits on the pod", kept)
+				}
+			}
+			if c := rig.claimOf(claim.RoleImplementer); c.UpdateReasons != want || runtime.Breaks(c.UpdateReasons) {
+				t.Errorf("the implementer records round %q for %q, want its reasons written again as %q, with no mark of a drift that breaks",
+					c.UpdateRound, c.UpdateReasons, want)
+			}
+		})
 	}
 }

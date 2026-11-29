@@ -16,10 +16,11 @@ type DriftKind string
 // The kinds of drift, one per facet PodDrift reads (the Sandbox runtime's podShapeDrift,
 // leakCheckDrift, accountDrift and driftedInPod), one for a recorded shape that cannot be read, one
 // for the floor of the daemon contracts whose pods this daemon can still run roles in, and one for
-// the repository a pod was built from where the issue's record has left it, the one reason the
-// daemon decides itself (internal/daemon's repositoryDrift). The exchange identity is two kinds:
-// the drift under which a launch into the pod is refused until a round replaces it, and every
-// other drift of it.
+// the repository a pod was built from where the issue's record has left it. The daemon decides two
+// reasons itself: that repository (internal/daemon's repositoryDrift), and a role the pod was
+// built without whose start waits on its row (internal/daemon's waitingStartDrift, a reason of
+// DriftRoles). The exchange identity is two kinds: the drift under which a launch into the pod is
+// refused until a round replaces it, and every other drift of it.
 const (
 	DriftImage                  DriftKind = "image"
 	DriftResources              DriftKind = "resources"
@@ -80,8 +81,9 @@ var driftDeclarations = []DriftDeclaration{
 		"compare, so nothing shows the pod's roles can keep working."},
 	{Kind: DriftRoles, Drains: true, StartWaits: true, Reason: "A pod's launcher runs only the roles its template was " +
 		"built with, and every one of them keeps working in it. Only a role the deployment defined since " +
-		"cannot start in it: its start waits on its outbox row (roleWaitsForItsPod) and its launch writes " +
-		"nothing (ErrAwaitsPodUpdate). So the drift opens a round only where a start or a claim of such a " +
+		"cannot start in it: a start with a row waits on that row (roleWaitsForItsPod), and a launch with " +
+		"no row is refused with a wait that names the pod and is charged nothing (AwaitsPodUpdate); " +
+		"neither writes anything. So the drift opens a round only where a start or a claim of such a " +
 		"role waits, and that round, whose read keeps a pod that holds work, asks each role to push first."},
 	{Kind: DriftLeakCheck, Drains: true, Reason: "A pod keeps the leak check its install was made under, and a kept pod's " +
 		"roles are told that digest (keptPod.checker), so every push stays checked."},

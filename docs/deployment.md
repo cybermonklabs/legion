@@ -858,7 +858,9 @@ Such a role is a phase worker: `worker_backends`, `role_config_files`, `worker_s
 Under `runtime: kubernetes` every issue pod is built for it beside Legion's six, whatever the issue's plan names, with its Secret and its launcher connection.
 The launcher starts its shim, with a state home of its own, only when the daemon starts the role.
 An issue pod built before the role was defined runs it once the pod's update round or its release replaces the pod.
-Until then a start the workflow asks for waits, and a launch the supervisor makes itself, such as an operator's resume or a retry, is refused and charged as a launch failure ([Kubernetes](kubernetes.md)).
+Until then a start the workflow asks for waits, and a launch the supervisor makes itself, such as an operator's spawn, a resume or a retry, waits too: it is refused with a wait that names the pod, is charged nothing, and is tried again every minute.
+Either wait opens the pod's update round, which asks each role in the pod to push first and replaces the pod only when no work that origin does not hold is left on it.
+Where an earlier read of the pod's workspace, made after the wait began, found such work or failed, the round waits until a role of the issue starts or runs a turn, an hour after a read that failed, or until the pod goes, and the project's controller is told once ([Kubernetes](kubernetes.md)).
 
 ## Phase workers on Claude Code
 

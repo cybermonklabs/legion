@@ -54,14 +54,19 @@ func roundKeeps(reasons string, read workspaceRead) bool {
 // is written does it end the round (endPodUpdates): each claim that answered gets the task the
 // round held (supervise.PodUpdateEnded), and the pod and its roles keep working on the old image
 // and settings, a turn that runs at the bound included. The walk opens a round over the pod for a
-// drift that breaks it (dispatch://INFRA-4754), which no keep holds back, and for a start that
-// waits on it (waitingStartDrift), which the keep holds back while it stands (podKeepStands): once
-// a claim of the issue starts or runs a turn after the read, or the pod moves, the walk opens that
-// round again, and its read replaces the pod or keeps it again. The idle release reads the same row
-// as its own decline. The project's controller's request (requestPodUpdate) can still open a round,
-// and that round's own read before its replacement keeps the pod again where it still finds such
-// work or fails. A write that fails ends nothing: the round stays open, and the next sweep reads
-// the workspace again. group is the issue's claims, the round's members among them.
+// drift that breaks it (dispatch://INFRA-4754), which no keep holds back, and for a start or a
+// claim that waits on it (waitingStartDrift, rolesDrift), which the keep holds back while it
+// stands, where a wait on the pod began before the read (podKeepStands, waitBegan): once a claim of
+// the issue starts or runs a turn after the read, the pod moves, or, where the read failed, an
+// hour after it (pods.DeclineUnreadRetry), the walk opens that round again, and its read replaces
+// the pod or keeps it again; a wait that begins only after the read, with no wait on the pod
+// before it, opens the round at once. While the keep holds the round back, the controller is told
+// of each claim that waits (tellWaitHeld), and of each start, by its row (the outbox's
+// roleWaitsForItsPod). The idle release reads the same row as its own decline. The project's
+// controller's request (requestPodUpdate) can still open a round, and that round's own read before
+// its replacement keeps the pod again where it still finds such work or fails. A write that fails
+// ends nothing: the round stays open, and the next sweep reads the workspace again. group is the
+// issue's claims, the round's members among them.
 func (s *supervision) keepPodForRound(ctx context.Context, issue, round, pod, reasons string, read workspaceRead, group []supervise.Claim) {
 	keep, err := s.supervisor.store.PodKeepOf(ctx, s.plan.project, issue)
 	if err == nil {
@@ -79,25 +84,202 @@ func (s *supervision) keepPodForRound(ctx context.Context, issue, round, pod, re
 	}
 }
 
-// podKeepStands is whether the issue's decline row still holds pod at now: the record of an
-// earlier round's keep of it (recordPodKept), or of the idle release's own decline of it, which is
-// the same row. It reads the row (store.Store.IdleDeclineOf) by the one rule that ends a decline
+// podKeepStands is whether the issue's decline row still holds pod at now against a wait that
+// began at since, and that row: the record of an earlier round's keep of it (recordPodKept), of
+// the idle release's own decline of it, or of the close of a left pod, which all write the one row
+// of the issue. It reads the row (store.Store.IdleDeclineOf) by the one rule that ends a decline
 // (pods.IdleDecline.Stands): a start of a claim of the issue after the last read, a turn that a
 // live claim of it started after that read, another pod than the one read, or, for a read that
-// failed, pods.DeclineUnreadRetry since it. group is the issue's claims as the sweep read them
-// (podUpdateGroups, which leaves the retired out: they run nothing that could change the
-// workspace). The walk asks it only where nothing but a start that waits on the pod would open a
-// round over it (reconcileIssuePodUpdate); no row is no keep.
-func (s *supervision) podKeepStands(ctx context.Context, issue, pod string, group []supervise.Claim, now time.Time) (bool, error) {
+// failed, pods.DeclineUnreadRetry since it. And it holds the round back only where its last read
+// began at since or after it, the moment the oldest start or claim that waits on the pod began to
+// wait (waitBegan): a read made before every such wait began was made for nothing that waits now,
+// and no round has asked the roles to push for them, so the walk opens the round, whose own read
+// keeps the pod again or replaces it (pods.IdleDecline.CheckedSince). group is the issue's claims as the
+// sweep read them (podUpdateGroups, which leaves the retired out: they run nothing that could
+// change the workspace). The walk asks it only where nothing but a start or a claim that waits on
+// the pod would open a round over it (reconcileIssuePodUpdate); no row is no keep.
+func (s *supervision) podKeepStands(ctx context.Context, issue, pod string, group []supervise.Claim, since, now time.Time) (pods.IdleDecline, bool, error) {
 	declined, err := s.supervisor.store.IdleDeclineOf(ctx, s.plan.project, issue)
 	if err != nil {
-		return false, err
+		return pods.IdleDecline{}, false, err
 	}
+	return declined, declined.Stands(declineView(issue, pod, group), now) && declined.CheckedSince(since), nil
+}
+
+// declineView is the view of issue's pod the decline rule reads (pods.IdleDecline.Stands): the pod,
+// and of each claim of group what can end a decline, its role, state, newest start row and newest
+// turn.
+func declineView(issue, pod string, group []supervise.Claim) pods.IdleView {
 	view := pods.IdleView{Issue: issue, PodUID: pod, Claims: make([]pods.IdleClaim, 0, len(group))}
 	for _, c := range group {
 		view.Claims = append(view.Claims, pods.IdleClaim{Role: c.Role, State: c.State, LastStartRow: c.LastStartRow, LastTurnStart: c.LastTurnStart})
 	}
-	return declined.Stands(view, now), nil
+	return view
+}
+
+// podWaitHeld is what the walk last told the controller of an issue whose pod's round, which the
+// starts or claims waiting on the pod would open, something holds back (tellWaitOnce): what holds
+// it, by the pod, a word for the holder (a decline's reason, or the pause's hold) and the moment
+// that holder began, and the roles it named. Only the walk reads and writes it, under its turn
+// (podUpdateWalkTurn).
+type podWaitHeld struct {
+	pod, holder string
+	at          time.Time
+	roles       []claim.Role
+}
+
+// tellWaitHeld tells the controller, once for each decline, of each claim of group whose launch
+// waits on pod (supervise.Claim.AwaitsPod: a role the pod was built without, launched with no
+// start row) while declined holds back the round that would end the wait (podKeepStands): one
+// pod-wait-held notice that names the roles not told of this decline yet, the pod, what the
+// decline found and what ends the wait (podWaitDeclinedWords). A start that waits on its row is told
+// by its own fence (the outbox's roleWaitsForItsPod), which marks the row. The mark of this
+// telling is the supervision's (podWaitHeldTold), so a restart tells again; a restart also begins
+// each such claim's wait again (supervise.Claim.AwaitsPodSince), so the round opens first over a
+// decline read before it.
+func (s *supervision) tellWaitHeld(ctx context.Context, issue, pod string, group []supervise.Claim, declined pods.IdleDecline) {
+	s.tellWaitOnce(ctx, issue, pod, podWaitHeld{pod: declined.PodUID, holder: declined.Reason, at: declined.At}, awaitingRoles(group, pod),
+		func(roles []claim.Role) string { return podWaitDeclinedWords(issue, pod, roles, declined, true) },
+		"supervise: a decline of this issue's pod holds back the round a claim that waits on the pod would open; the controller is told")
+}
+
+// awaitingRoles is the role of each claim of group that records no process and whose launch waits
+// on pod (supervise.Claim.AwaitsPod), each once, in the group's order.
+func awaitingRoles(group []supervise.Claim, pod string) []claim.Role {
+	var roles []claim.Role
+	for _, c := range group {
+		if c.Locator == nil && podOf(c.AwaitsPod) == pod && !slices.Contains(roles, c.Role) {
+			roles = append(roles, c.Role)
+		}
+	}
+	return roles
+}
+
+// tellWaitOnce queues one pod-wait-held notice of issue, in words, of each role of waiting the walk
+// has not told the controller of under holder yet (podWaitHeldTold), and marks those roles told
+// once the notice is queued; a holder other than the one marked begins the mark again. A notice
+// the store does not take is told again at the next sweep, and line is the line that says the
+// notice was queued.
+func (s *supervision) tellWaitOnce(ctx context.Context, issue, pod string, holder podWaitHeld, waiting []claim.Role, words func([]claim.Role) string, line string) {
+	if s.plan.enqueue == nil {
+		return
+	}
+	told := s.podWaitHeldTold[issue]
+	if told.pod != holder.pod || told.holder != holder.holder || !told.at.Equal(holder.at) {
+		told = holder
+	}
+	var roles []claim.Role
+	for _, role := range waiting {
+		if !slices.Contains(told.roles, role) {
+			roles = append(roles, role)
+		}
+	}
+	if len(roles) == 0 {
+		return
+	}
+	notice := record.ControllerNotice{Kind: record.PodWaitHeldNotice, Role: roles[0], Reason: words(roles)}
+	if _, err := s.plan.enqueue(ctx, issue, notice); err != nil {
+		if ctx.Err() == nil {
+			s.log.Error("supervise: tell the controller of a role whose pod's round is held back; telling again at the next sweep",
+				"issue", issue, "pod", pod, "roles", roles, "holder", holder.holder, "error", err)
+		}
+		return
+	}
+	s.log.Info(line, "issue", issue, "pod", pod, "roles", roles, "holder", holder.holder)
+	told.roles = append(slices.Clone(told.roles), roles...)
+	if s.podWaitHeldTold == nil {
+		s.podWaitHeldTold = map[string]podWaitHeld{}
+	}
+	s.podWaitHeldTold[issue] = told
+}
+
+// tellPauseHeldWait tells the controller, once for each hold, of each role that waits on pod while
+// a project's pause that has ended still holds it (roundClock.held): each start of waiting whose
+// role the pod was built without (waitsOnPod) and each claim of group whose launch waits on the pod
+// (awaitingRoles). The resume ends the hold of a pod only where a role of it is live
+// (store.Store.EndLivePausePodHold), and a role that waits on the pod is never live in it, so where
+// it is the only role the pause owes a launch in the pod the hold stands until another role of the
+// pod is ready or the pod is deleted, and no round opens meanwhile (section C of INFRA-4333's table
+// of paths). While the pause is open nothing is told: the pause holds every pod of the project, and
+// its resume is what ends the holds. A pause that cannot be read tells nothing this sweep.
+func (s *supervision) tellPauseHeldWait(ctx context.Context, issue, pod string, group []supervise.Claim, waiting []record.WaitingStart, holds podHolds) {
+	var roles []claim.Role
+	for _, w := range waiting {
+		if waitsOnPod(s.runtime, issue, pod, w.Role) && !slices.Contains(roles, w.Role) {
+			roles = append(roles, w.Role)
+		}
+	}
+	for _, role := range awaitingRoles(group, pod) {
+		if !slices.Contains(roles, role) {
+			roles = append(roles, role)
+		}
+	}
+	standing := slices.IndexFunc(holds, func(h store.PausePodHold) bool { return h.EndedAt.IsZero() })
+	if len(roles) == 0 || standing < 0 {
+		return
+	}
+	if _, open, err := s.supervisor.store.OpenPause(ctx, s.cfg.Project); err != nil || open {
+		if err != nil && ctx.Err() == nil {
+			s.log.Error("supervise: read whether this project's pause is open; nothing is told this sweep of a role that waits on a pod a pause holds",
+				"issue", issue, "error", err)
+		}
+		return
+	}
+	hold := holds[standing]
+	s.tellWaitOnce(ctx, issue, pod, podWaitHeld{pod: pod, holder: fmt.Sprintf("pause hold %d", hold.ID), at: hold.HeldAt}, roles,
+		func(roles []claim.Role) string { return podWaitPauseHeldWords(issue, pod, roles) },
+		"supervise: the hold of an ended pause keeps this issue's pod, and a role that waits on the pod's round is told to the controller")
+}
+
+// podWaitPauseHeldWords is what the controller is told of roles of issue that wait on pod, the
+// issue's pod built before the deployment defined them, while the hold of a pause that has ended
+// keeps the pod (tellPauseHeldWait): what holds the round back, and what ends the hold. The
+// controller agent reads it in its session and people read it in its history, so it follows
+// ASD-STE100.
+func podWaitPauseHeldWords(issue, pod string, roles []claim.Role) string {
+	names := make([]string, len(roles))
+	for i, role := range roles {
+		names[i] = string(role)
+	}
+	who := strings.Join(names, ", ")
+	return fmt.Sprintf("%s of %s cannot start. The pod %s of %s was made before the deployment defined %s, so only the update round of the pod lets %s start. "+
+		"The pause of the project ended, but its hold of the pod stands, because no role runs in the pod now. "+
+		"While the hold stands, the daemon opens no update round for the pod. "+
+		"The hold ends when a role that the pod has becomes ready in the pod, for example after `legion claims resume`, or when the pod is deleted. "+
+		"Then the daemon opens the update round. The round asks each role to push, and replaces the pod only if its read finds no work that origin does not hold. "+
+		"You are told this once.",
+		who, issue, pod, issue, who, who)
+}
+
+// podWaitDeclinedWords is what the controller is told of roles of issue that wait on pod, the issue's
+// pod built before the deployment defined them, while the decline on record holds the pod
+// (podKeepStands, the outbox's roleWaitsForItsPod): what the last read of the workspace found or
+// that it failed, and what ends the wait. round is whether a claim of the issue records a process
+// in the pod or waits on it, so the walk opens the update round once the decline ends; without one
+// no round can open, and the idle release, which reads the same decline, holds the pod. The
+// controller agent reads it in its session and people read it in its history, so it follows
+// ASD-STE100.
+func podWaitDeclinedWords(issue, pod string, roles []claim.Role, declined pods.IdleDecline, round bool) string {
+	names := make([]string, len(roles))
+	for i, role := range roles {
+		names[i] = string(role)
+	}
+	who := strings.Join(names, ", ")
+	found := "The last read of its workspace found work that no branch or tag on origin holds."
+	ends := fmt.Sprintf("The wait ends when a role of %s starts or runs a turn, or when the pod goes. Have a role push that work first.", issue)
+	if declined.Reason == pods.DeclineWorkspaceUnread {
+		found = "The last read of its workspace failed."
+		ends = fmt.Sprintf("The wait ends one hour after that read, when a role of %s starts or runs a turn, or when the pod goes.", issue)
+	}
+	then := "Then the daemon opens the update round of the pod. The round asks each role to push, and replaces the pod only if its read finds no such work."
+	if !round {
+		then = fmt.Sprintf("No role runs in the pod, so the daemon opens no update round for it. Then the idle release reads the workspace again before it releases the pod. "+
+			"If no role of %s runs, start one in this pod, for example with `legion claims resume`.", issue)
+	}
+	return fmt.Sprintf("%s of %s cannot start. The pod %s of %s was made before the deployment defined %s. %s "+
+		"The daemon keeps the pod and opens no update round for %s while that read stands. %s %s "+
+		"You can also ask for an update round of the pod now. You are told this once.",
+		who, issue, pod, issue, who, found, who, ends, then)
 }
 
 // recordPodKept writes the record of a round's keep of pod, the issue's pod of round, for read
@@ -215,10 +397,12 @@ func podKeptMessage(issue, pod, reasons string, work runtime.WorkspaceWork) stri
 // the round's replacement found work that no branch or tag on origin holds (failed nil), or could
 // not be made (failed). It names the pod, what the read found or why it failed, the state of each
 // claim of the issue, what the round was opened for, that the daemon pushes and saves nothing, that
-// the daemon opens a round of its own over the pod for a drift that breaks it, and for a role that
-// must start and that the pod lacks only again after a role of the issue starts or runs a turn
-// (podKeepStands), that the project's controller can still ask for a round over the kept pod
-// (requestPodUpdate), which keeps the pod again where its read still finds work or fails, what the
+// the daemon opens a round of its own over the pod for a drift that breaks it, and, for a role that
+// must start and that the pod lacks and that waited before this read, again only after a role of the
+// issue starts or runs a turn, an hour after a read that failed, or once the pod moves, while a role
+// that begins to wait after it with none waiting before opens the round at once (podKeepStands),
+// that the project's controller can still ask for a round over the kept pod (requestPodUpdate),
+// that each such round keeps the pod while its read finds work or fails, said once, what the
 // idle release reads before it releases the pod, and how the work is pushed. The architect reads it
 // in its session and people read it in its history, so it follows ASD-STE100. The read's error is
 // the far side's text as the daemon keeps it (readError).
@@ -229,8 +413,11 @@ func roundKeptMessage(issue, pod, reasons string, claims store.ClaimStates, work
 		"The daemon does not push this work and does not save it. "+
 			"The daemon opens an update round of its own over the pod for a change that stops each role from working in it. "+
 			"It also opens one for a role that must start in the pod but that the pod does not have. "+
-			"It opens that round again only after a role of the issue starts or runs a turn, and that round also keeps the pod if its read still finds work that origin does not hold, or if the read fails. "+
-			"The project's controller can still ask for a round. That round keeps the pod again if its read still finds work that origin does not hold, or if the read fails. "+
+			"If such a role waited before this read, the daemon opens that round again only after a role of the issue starts or runs a turn, "+
+			"one hour after the read if the read failed, or when the pod moves. "+
+			"If no role waited before this read, a role that starts to wait after it opens that round at once. "+
+			"The project's controller can also ask for a round. "+
+			"Each round, the daemon's or the controller's, keeps the pod again while its read finds work that origin does not hold, or while the read fails. "+
 			"After a role of the issue starts or runs a turn, the daemon reads the workspace again before it releases the idle pod.",
 		fmt.Sprintf("To keep the work, have a role of %s push it to legion/%s. If no role of %s runs, start one in this pod, for example with `legion claims resume` or `legion claims retry`. "+
 			"You are told this once for this pod.", issue, issue, issue))

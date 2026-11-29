@@ -224,6 +224,15 @@ type HeldRow struct {
 	WaitsOn int64
 }
 
+// WaitingStart is a role whose start row waits because its issue's pod was built before the
+// deployment defined it (Store.StartsWaitingForPod), and QueuedAt the moment the oldest such row of
+// that role was queued: the wait began no earlier, so the daemon's update round reads it against
+// an earlier keep of the pod (internal/daemon's podKeepStands).
+type WaitingStart struct {
+	Role     claim.Role
+	QueuedAt time.Time
+}
+
 // pauseHold is one shape of outbox row a project's pause holds: every row of kind, or, where op
 // is set, the rows of kind whose supervise op is op.
 type pauseHold struct {

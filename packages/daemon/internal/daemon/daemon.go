@@ -2086,6 +2086,12 @@ type supervision struct {
 	// one goroutine all the same.
 	podUpdateEndedMu sync.Mutex
 	podUpdateEnded   map[string]string
+	// podWaitHeldTold is, by issue, the decline whose hold of the round that claims waiting on
+	// the issue's pod would open the walk last told the controller of, with the roles it named
+	// (tellWaitHeld). Only the walk reads and writes it, under its turn (podUpdateWalkTurn), so it
+	// takes no mutex of its own; nil is nothing told. A restart forgets it, and each such claim's
+	// wait begins again with it (supervise.Claim.AwaitsPodSince).
+	podWaitHeldTold map[string]podWaitHeld
 	// podUpdateBootMu guards podUpdateBootSwept, podUpdateBootRounds and podUpdateRestated: whether
 	// the daemon's first sweep has run, and the rounds that sweep found open, an older daemon's,
 	// whose pod's drift no sweep has read since (noteBootRounds). Such a round ends with no

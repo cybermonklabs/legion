@@ -284,13 +284,13 @@ func (s *supervision) podUpdateGroups(claims []supervise.Claim) ([]string, map[s
 			continue
 		}
 		// c is a copy of the claim in claims, so what is set on it stays in the group. Only a
-		// claim that records no process is read for the pod its launch waits on, since every
-		// reader takes c.Locator first (podLocator, awaitsRoundPod). Every claim is read for the
-		// pods an agent of it registered a session in, which keep a pod the claim has left since
-		// (workOnRoundPod).
+		// claim that records no process is read for the pod its launch waits on, and since when,
+		// since every reader takes c.Locator first (podLocator, awaitsRoundPod, waitBegan). Every
+		// claim is read for the pods an agent of it registered a session in, which keep a pod the
+		// claim has left since (workOnRoundPod).
 		if m, ok := s.supervisor.Machine(c.Token); ok {
 			if c.Locator == nil {
-				c.AwaitsPod = m.AwaitsPod()
+				c.AwaitsPod, c.AwaitsPodSince = m.AwaitsPod(), m.AwaitsPodSince()
 			}
 			c.RegisteredPods = m.RegisteredPods()
 		}
@@ -455,10 +455,11 @@ func (s *supervision) podPauseHolds(ctx context.Context, claims []supervise.Clai
 // with no replacement (endRoundOverDrainingDrift), and its pod keeps working. Only then is a
 // complete round acted on, and only then is a round opened, for a kind that breaks or for a start
 // that waits on the pod (waitingStartDrift), or kept open. A pod whose drift opens a round only
-// for a waiting start, nothing of it breaking, opens none while an earlier round's keep of that
-// pod stands (podKeepStands): that round's read found work that origin does not hold, and a round
-// opened again before a role of the issue starts or runs a turn would ask every role again and
-// read the same work.
+// for a waiting start or claim, nothing of it breaking, opens none while a decline of that pod
+// stands whose read came after the oldest such wait began (podKeepStands): that read found work
+// that origin does not hold, or failed, and a round opened again before a role of the issue starts
+// or runs a turn would ask every role again and read the same work. The controller is told of the
+// wait then (tellWaitHeld). A decline read before every such wait began holds no round back.
 //
 // The sweep decides the end of a round once (dispatch://INFRA-4109 R6). Every end it makes is
 // posted to the round's members and kept as the issue's ended round (endPodUpdates,
@@ -555,7 +556,7 @@ func (s *supervision) podPauseHolds(ctx context.Context, claims []supervise.Clai
 // the first branch of the opening step, openPodUpdateUnderLimits): the pause kept that pod for
 // its stopped roles, and a round would ask them to push work for a replacement while nothing of
 // theirs runs.
-func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string, group []supervise.Claim, waiting []claim.Role, sweep *podUpdateSweep, clock roundClock) *podReplacement {
+func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string, group []supervise.Claim, waiting []record.WaitingStart, sweep *podUpdateSweep, clock roundClock) *podReplacement {
 	if sweep.ended[issue] != "" {
 		// A claim of the issue still records the round the sweep has ended (podUpdateSweep.ended
 		// keeps no other), so the issue is decided from the group as that end leaves it.
@@ -627,9 +628,13 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 		// (roundPodEndsAtLaunch), so at every moment it sees one or the other.
 		if !drift.reasons.OpensRound() {
 			// A round open at the boot, an older daemon's or one this daemon opened before its
-			// restart for a start that waited, over a pod whose drift only drains and that no start
-			// waits on: the pod's roles keep working under that drift, so the round ends with no
-			// replacement (dispatch://INFRA-4754 R1).
+			// restart for a start or a claim that waited, over a pod whose drift only drains and that
+			// no start waits on: the pod's roles keep working under that drift, so the round ends with
+			// no replacement (dispatch://INFRA-4754 R1). A claim's wait is in its machine's memory only
+			// (supervise.Claim.AwaitsPod), so a round only that wait opened ends here when this reading
+			// comes before the claim's next try records the pod again (launchUnfinished, its minute's
+			// retry); the sweep after that try reads the wait and opens the round again, as the two
+			// other boot places do (podlessBootReading, bootReadingAtLaunch).
 			s.endRoundOverDrainingDrift(issue, group, open, pod, drift.reasons)
 			s.takeBootRound(open)
 			return nil
@@ -652,13 +657,18 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 		// Only a start or a claim that waits on the pod opens this round (waitingStartDrift,
 		// rolesDrift: a role the pod was built without), and nothing of the drift breaks the pod,
 		// so the round's read keeps a pod whose workspace holds work that origin does not hold
-		// (roundKeeps). While an earlier round's keep of this pod stands (podKeepStands), the walk
-		// opens none: no role of the issue has started or run a turn since that read, so a round
-		// now would ask every role again and its read would find the same work. Once the keep
-		// ends, the next sweep opens the round, whose read replaces the pod or keeps it again. A
-		// keep that cannot be read opens nothing at this sweep, since nobody has read whether it
-		// stands.
-		stands, err := s.podKeepStands(ctx, issue, pod, group, clock.now)
+		// (roundKeeps). While a decline of this pod stands whose read came after the oldest such
+		// wait began (podKeepStands, waitBegan) — an earlier round's keep, the idle release's own
+		// decline or a left pod's close, one row of the issue — the walk opens none: no role of the
+		// issue has started or run a turn since that read, so a round now would ask every role again
+		// and its read would find the same work. The controller is told of each claim that waits
+		// on the pod then, once for the decline (tellWaitHeld); a start that waits on its row is
+		// told by its own fence (the outbox's roleWaitsForItsPod). A decline read before every wait
+		// began holds nothing back: no round has asked the roles to push for these waits, so the
+		// round opens, and its own read keeps the pod again or replaces it. Once the decline ends,
+		// the next sweep opens the round. A decline that cannot be read opens nothing at this
+		// sweep, since nobody has read whether it stands.
+		declined, stands, err := s.podKeepStands(ctx, issue, pod, group, waitBegan(s.runtime, issue, pod, group, waiting), clock.now)
 		if err != nil {
 			if ctx.Err() == nil {
 				s.log.Error("supervise: read whether an earlier update round's keep of this issue's pod stands; no round opens over it for the start that waits on it this sweep",
@@ -667,6 +677,7 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 			return nil
 		}
 		if stands {
+			s.tellWaitHeld(ctx, issue, pod, group, declined)
 			return nil
 		}
 	}
@@ -727,6 +738,9 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 	case step.pauseHeld:
 		s.log.Info("supervise: a project's pause holds this drifted issue's pod; no update round opens over it until the hold ends",
 			"issue", issue, "pod", pod, "kinds", drift.reasons.Kinds(), "reasons", terms)
+		// A hold that outlives its pause holds back the round a start or a claim that waits on
+		// the pod needs, and no role of the pod may come up to end it: the controller is told.
+		s.tellPauseHeldWait(ctx, issue, pod, group, waiting, clock.holds)
 	case step.opened:
 		s.log.Info(roundOpensLine, "issue", issue, "round", round, "pod", pod, "kinds", drift.reasons.Kinds(), "reasons", terms)
 	}
@@ -2715,7 +2729,7 @@ func (s *supervision) bootReadingAtLaunch(ctx context.Context, issue string, gro
 // start, a record that cannot be read is an error, as an unread drift is: nobody has read whether
 // the issue left the pod's repository, so the reading decides nothing of the round
 // (errBootRecordUnread).
-func (s *supervision) bootIssuePodDrift(ctx context.Context, reader runtime.IssuePodDriftReader, issue string, group []supervise.Claim, round, pod string, waiting []claim.Role) (runtime.DriftReasons, error) {
+func (s *supervision) bootIssuePodDrift(ctx context.Context, reader runtime.IssuePodDriftReader, issue string, group []supervise.Claim, round, pod string, waiting []record.WaitingStart) (runtime.DriftReasons, error) {
 	reasons, err := reader.IssuePodDrift(ctx, issue, pod, groupRoles(group))
 	if err != nil {
 		return nil, err
@@ -3137,7 +3151,7 @@ func lateRoundUntold(group []supervise.Claim, round string, clock roundClock) bo
 // pod a process runs in. Read here, the round would wait for a claim to record a pod again
 // wherever the runtime replaces no pod by issue, and that claim's every launch is refused until
 // the round replaces the pod.
-func (s *supervision) podlessRound(ctx context.Context, issue string, group []supervise.Claim, round string, waiting []claim.Role, clock roundClock) *podReplacement {
+func (s *supervision) podlessRound(ctx context.Context, issue string, group []supervise.Claim, round string, waiting []record.WaitingStart, clock roundClock) *podReplacement {
 	if pods, ok := s.runtime.(runtime.IssuePodReader); ok {
 		sandboxPod, read := pods.IssuePod(issue)
 		if read && supervise.PodRound(sandboxPod) != round {
@@ -3182,7 +3196,7 @@ func (s *supervision) podlessRound(ctx context.Context, issue string, group []su
 // terms go to the replacement by issue this same sweep. A round this daemon opened, a round
 // already read, a round that keeps its terms at the boot (keepsItsTermsAtBoot), and a runtime that
 // cannot read by issue decide nothing here.
-func (s *supervision) podlessBootReading(ctx context.Context, issue string, group []supervise.Claim, round, pod string, waiting []claim.Role, clock roundClock) (string, bool) {
+func (s *supervision) podlessBootReading(ctx context.Context, issue string, group []supervise.Claim, round, pod string, waiting []record.WaitingStart, clock roundClock) (string, bool) {
 	reader, ok := s.runtime.(runtime.IssuePodDriftReader)
 	if !ok || !s.bootRoundUnread(group, round) {
 		return "", false
@@ -4014,10 +4028,14 @@ type podDrift struct {
 // lacks (waitingStartDrift, a reason of runtime.DriftRoles), and then the repository the pod was
 // built from read against the repository the issue's record holds now (repositoryDrift, a reason of
 // runtime.DriftRepository), with the reading that says what the reasons are worth (podReading). A
-// claim's awaited pod is asked about as the pod of a process there is: the runtime refused that
-// claim's launch because the pod lacks the exchange identity a pod built now carries, which is
-// drift PodDrift reports of the pod, of a kind that breaks it (runtime.DriftExchangeIdentity), so
-// the round opens over it.
+// claim's awaited pod is asked about as the pod of a process there is, read for the claim's own
+// role: the runtime refused that claim's launch because the pod lacks the exchange identity a pod
+// built now carries, drift PodDrift reports of the pod of a kind that breaks it
+// (runtime.DriftExchangeIdentity), or because the pod was built before the deployment defined the
+// claim's role (runtime.AwaitsPodUpdate), which PodDrift reads for that role as a reason of
+// runtime.DriftRoles, a kind that drains and that a start waits on. Either way the round opens
+// over it; over the second, a decline of the pod read after the wait began holds it back
+// (podKeepStands), as for a start that waits on its row.
 //
 // It reads podUnread when the runtime could not be asked at all: an error is never a statement
 // that something drifted, and a round must neither open nor end on one.
@@ -4044,7 +4062,7 @@ type podDrift struct {
 // correction can land while a round that another drift opened runs, and each message of that
 // round on the issue reads the record against that repository when it is written (roundMove's
 // callers).
-func (s *supervision) groupDrift(ctx context.Context, issue string, group []supervise.Claim, waiting []claim.Role) podDrift {
+func (s *supervision) groupDrift(ctx context.Context, issue string, group []supervise.Claim, waiting []record.WaitingStart) podDrift {
 	var reasons runtime.DriftReasons
 	for _, c := range group {
 		loc := podLocator(c)
@@ -4086,8 +4104,8 @@ func (s *supervision) groupDrift(ctx context.Context, issue string, group []supe
 // roleWaitsForItsPod writes). Such a start makes no claim, so no claim's role names it. The walk
 // reads it once for the project rather than once per issue (walkPodUpdates), and a launch's reading
 // of a round found open at the boot reads it at that launch (bootReadingAtLaunch).
-func (s *supervision) startsWaitingForPod(ctx context.Context) (map[string][]claim.Role, error) {
-	var waiting map[string][]claim.Role
+func (s *supervision) startsWaitingForPod(ctx context.Context) (map[string][]record.WaitingStart, error) {
+	var waiting map[string][]record.WaitingStart
 	err := store.TransactWith(ctx, s.supervisor.store.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		waiting, err = record.NewStore().StartsWaitingForPod(ctx, tx, s.cfg.Project)
@@ -4097,27 +4115,62 @@ func (s *supervision) startsWaitingForPod(ctx context.Context) (map[string][]cla
 }
 
 // waitingStartDrift is a reason of runtime.DriftRoles, the kind a start waits on, for each role of
-// waiting, the roles whose start waits for issue's pod (startsWaitingForPod), where the runtime
-// still says the issue's live pod is pod and was built without that role (runtime.IssuePodRoles).
-// It is one of the two reasons the daemon decides itself (repositoryDrift is the other): such a
-// start makes no claim, so no PodDrift of a claim reads the pod for its role (the runtime reads a
-// pod against the roles it is read for, rolesDrift). Its kind drains, since every role the pod was
-// built with keeps working in it, and opens a round at once (runtime.DriftReasons.OpensRound): the
-// round asks each role to push first, and its read of the workspace keeps a pod that holds work
-// that origin does not hold (roundKeeps). A role the pod holds, another pod or none, and a runtime
-// with no pods add none: the start goes on at its row's next try.
-func (s *supervision) waitingStartDrift(issue, pod string, waiting []claim.Role) runtime.DriftReasons {
-	podRoles, ok := s.runtime.(runtime.IssuePodRoles)
-	if !ok || pod == "" {
-		return nil
-	}
+// waiting, the starts that wait for issue's pod (startsWaitingForPod), where the runtime still says
+// the issue's live pod is pod and was built without that role (waitsOnPod). It is one of the two
+// reasons the daemon decides itself (repositoryDrift is the other): such a start makes no claim,
+// so no PodDrift of a claim reads the pod for its role (the runtime reads a pod against the roles
+// it is read for, rolesDrift). Its kind drains, since every role the pod was built with keeps
+// working in it, and opens a round at once (runtime.DriftReasons.OpensRound): the round asks each
+// role to push first, and its read of the workspace keeps a pod that holds work that origin does
+// not hold (roundKeeps). A role the pod holds, another pod or none, and a runtime with no pods add
+// none: the start goes on at its row's next try.
+func (s *supervision) waitingStartDrift(issue, pod string, waiting []record.WaitingStart) runtime.DriftReasons {
 	var reasons runtime.DriftReasons
-	for _, role := range waiting {
-		if live, lacks := podRoles.PodLacksRole(issue, role); lacks && live == pod {
-			reasons = append(reasons, runtime.DriftReason{Kind: runtime.DriftRoles, Text: waitingStartReason(role, pod)})
+	for _, w := range waiting {
+		if waitsOnPod(s.runtime, issue, pod, w.Role) {
+			reasons = append(reasons, runtime.DriftReason{Kind: runtime.DriftRoles, Text: waitingStartReason(w.Role, pod)})
 		}
 	}
 	return reasons
+}
+
+// waitsOnPod is whether a start of role waits on pod, issue's pod: the runtime still says the
+// issue's live pod is pod and was built without role (runtime.IssuePodRoles). A runtime with no
+// pods, and no pod, answer no.
+func waitsOnPod(rt runtime.Runtime, issue, pod string, role claim.Role) bool {
+	podRoles, ok := rt.(runtime.IssuePodRoles)
+	if !ok || pod == "" {
+		return false
+	}
+	live, lacks := podRoles.PodLacksRole(issue, role)
+	return lacks && live == pod
+}
+
+// waitBegan is the moment the oldest wait on pod, issue's pod, began: of each start of waiting
+// that waits on pod (waitsOnPod), the moment its oldest row was queued
+// (record.WaitingStart.QueuedAt), and of each claim of group that records no process and whose
+// launch waits on pod (supervise.Claim.AwaitsPod), the moment that wait began (AwaitsPodSince).
+// The walk reads a decline of the pod against it (podKeepStands). Nothing it can date is the zero
+// time, which every decline was read after, so such a decline holds the round back as it did
+// before any wait was dated.
+func waitBegan(rt runtime.Runtime, issue, pod string, group []supervise.Claim, waiting []record.WaitingStart) time.Time {
+	var oldest time.Time
+	older := func(at time.Time) {
+		if !at.IsZero() && (oldest.IsZero() || at.Before(oldest)) {
+			oldest = at
+		}
+	}
+	for _, w := range waiting {
+		if waitsOnPod(rt, issue, pod, w.Role) {
+			older(w.QueuedAt)
+		}
+	}
+	for _, c := range group {
+		if c.Locator == nil && podOf(c.AwaitsPod) == pod {
+			older(c.AwaitsPodSince)
+		}
+	}
+	return oldest
 }
 
 // waitingStartReason is the text of the reason waitingStartDrift adds to a round, as the round's
