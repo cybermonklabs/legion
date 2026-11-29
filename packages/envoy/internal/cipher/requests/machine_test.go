@@ -645,7 +645,7 @@ type abandoningDescriber struct {
 	cancel context.CancelFunc
 }
 
-func (d abandoningDescriber) Describe(ctx context.Context, id string) (secretstore.Listing, error) {
+func (d abandoningDescriber) Describe(ctx context.Context, id string, _ secretstore.ReadOptions) (secretstore.Listing, error) {
 	d.cancel()
 	return secretstore.Listing{}, fmt.Errorf("describe %s: %w", id, ctx.Err())
 }
@@ -980,10 +980,10 @@ type gatedReader struct {
 	gate    chan struct{}
 }
 
-func (g gatedReader) Read(ctx context.Context, source string) (string, error) {
+func (g gatedReader) Read(ctx context.Context, source string, _ secretstore.ReadOptions) (string, error) {
 	g.entered <- struct{}{}
 	<-g.gate
-	return g.Reader.Read(ctx, source)
+	return g.Reader.Read(ctx, source, secretstore.ReadOptions{})
 }
 
 // TestRevokeByApproverIsLimitedToTheApproverOrOperator pins that a human may end only a grant they
