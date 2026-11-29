@@ -19,8 +19,7 @@ const mergeHoldsChangedVersion = 20261126110259
 // thirty-three in all, conflict_confirm, merge_forward, design_changes, phase_ended,
 // pending_basis_seed and reparent_seed among them, since the migration rewrites the list whole and
 // a kind left out would stop its own effect. A kind that is none is still refused, and so is a kind
-// of the merge the daemon no longer submits. The test migrates through this version alone:
-// 20261129041016 removes the merge holds and their kind again (migration_20261129041016_test.go).
+// of the merge the daemon no longer submits.
 func TestTheOutboxTakesTheMergeHoldsKindWith20261126110259(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

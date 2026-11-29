@@ -240,11 +240,10 @@ type pauseHold struct {
 // writes of Dispatch (the gate, pending-basis and re-parent seeds among them), the reconcile of a
 // tree's news of its approved design (design_changes), which reads Dispatch and writes the news
 // record and tells a role only by a news-only start, which is a start this list holds, the
-// controller's notices
-// (controller_notice), since the pause never holds the controller (spec Design item 8), and the
-// state events (LaneState), since a pause's own claim moves are changes Dispatch observes. A state
-// row carries the bare project key, which the pause's project scope matches, so it runs through
-// the pause only because its kind is none of these.
+// controller's notices (controller_notice), since the pause never holds the controller (spec
+// Design item 8), and the state events (LaneState), since a pause's own claim moves are changes
+// Dispatch observes. A state row carries the bare project key, which the pause's project scope
+// matches, so it runs through the pause only because its kind is none of these.
 //
 // The outbox's claim reads the list as SQL literals (store.go's outboxPauseFree, built from it),
 // so DueRows, ClaimRow, HeldRows and PauseHeldRows hold exactly these rows, and the resume marks

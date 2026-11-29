@@ -1096,9 +1096,9 @@ func TestTheServingRunBackfillsForARelaunchingClaim(t *testing.T) {
 // state_boot) and dispatch://INFRA-5602's 20261126164240 (retro_bound) do: the case of a database
 // main migrated applies a version left out of the list before the list's own rewrites of that
 // check, which do not name the later kind, so the row seeded of that kind fails the upgrade. So
-// does the removal of the merge holds' 20261129041016, which writes the check without the
-// kind of 20261126110259: applied as main's, before the lists that name that kind, it would leave
-// the check admitting a kind no lane runs. So does one that reads a column or a table a version of
+// does the removal of the merge holds' 20261129041016, whose list names every kind a lane runs:
+// applied as main's, the seeds take a row of each later kind, and the upgrade fails on those rows
+// at an earlier rewrite (20261105081500). So does one that reads a column or a table a version of
 // the list adds, as t-e-54's 20261116144907 reads claims.abandoned_session (20261029121200),
 // dispatch://INFRA-5463's 20261123212127 reads claims.last_start_failure (20261029121000) and
 // 20261126164240 fills run_retros from step_starts (20261117004117) and phases.step_task
