@@ -78,6 +78,11 @@ func TestPodUpdateTellsNobodyOfARoundWhoseRoleThePauseStopped(t *testing.T) {
 	}
 }
 
+// After a project's pause ends, an update round left open over a pod whose one role, the
+// architect, the pause stopped goes on over that pod while the pause's hold still stands: the store
+// reads the pod as unused (store.PausePodHold.UnusedSince), so the hold no longer keeps the round
+// waiting (podHolds.held). The round replaces the pod by issue over the launcher's clean read of
+// every head of its disk, which ends the hold, and launches no role.
 func TestTheResumeLetsAnArchitectOnlyPodsOpenRoundReleaseItsCleanDisk(t *testing.T) {
 	t.Parallel()
 	r := newPauseDaemonRig(t, nil)
@@ -88,7 +93,7 @@ func TestTheResumeLetsAnArchitectOnlyPodsOpenRoundReleaseItsCleanDisk(t *testing
 	r.seed(r.root(issue, phase.Implementing), running)
 	r.rt.ScriptIssuePod(issue, running.Locator.Sandbox.PodUID)
 	r.boot()
-	pause := r.pauseProject()
+	r.pauseProject()
 	r.awaitState(architect, supervise.StateSuspended, "the pause stops the architect")
 	r.advance(pauseRigPodUpdateGrace + time.Minute)
 	if n := r.replacedPods(issue); n != 0 || !r.openPodHold(issue) {
@@ -103,8 +108,14 @@ func TestTheResumeLetsAnArchitectOnlyPodsOpenRoundReleaseItsCleanDisk(t *testing
 	if got := len(r.rt.launchesOf(architect)); got != before {
 		t.Fatalf("the resume or round launched the architect %d times, want none", got-before)
 	}
+	// The round's read before its replacement is the first read of the disk: no read is made while
+	// the pause stands, and the round on the claim keeps the unowned release from reading the pod
+	// until the round ends (workflow.UnownedPodRelease).
+	reads := r.rt.CallsOf("PodWorkspaceWork")
+	if len(reads) == 0 || !reads[0].AllHeads {
+		t.Fatalf("disk reads = %+v, want the round's read before its replacement to read every head", reads)
+	}
 	if c := r.claim(architect); c.UpdateRound != "" {
 		t.Fatalf("the architect still records round %q after the replacement", c.UpdateRound)
 	}
-	t.Logf("pause %d ended; the clean architect-only pod was replaced once without launching its role", pause.ID)
 }

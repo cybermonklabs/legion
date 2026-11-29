@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"math"
 	"testing"
 	"time"
 
@@ -9,19 +10,118 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-func pauseIdleView(t *testing.T, st *Store) pods.IdleView {
+// unusedHoldOf is the one hold PausePodHoldsSince reads for the root issue's pod, read at an hour
+// past pausedAt, with the idle view of the same pod (idleViewOf): the round clock's and the
+// unowned release's reading of unusedPausePod.
+func unusedHoldOf(t *testing.T, st *Store) (PausePodHold, pods.IdleView) {
 	t.Helper()
-	var view pods.IdleView
-	if err := Transact(context.Background(), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		view, err = readIdleView(ctx, tx, "legion", rootIssue, st.idleRecordsOf())
-		return err
-	}); err != nil {
+	holds, err := st.PausePodHoldsSince(context.Background(), "LEGION", pausedAt, pausedAt.Add(time.Hour))
+	if err != nil || len(holds) != 1 {
+		t.Fatalf("holds = %+v, %v, want the one hold of %s", holds, err, rootIssue)
+	}
+	return holds[0], idleViewOf(t, st, rootIssue)
+}
+
+// heldAndResumedPod is the root issue's pod as a pause left it once it ended: the pause held the
+// pod at pausedAt and ended a minute later, which it answers. The pod has no claim.
+func heldAndResumedPod(t *testing.T, st *Store) time.Time {
+	t.Helper()
+	openRunningTree(t, st)
+	pause, _ := pauseLegion(t, st, pausedAt)
+	if _, err := holdPod(st, pause, rootIssue, pausedAt); err != nil {
 		t.Fatal(err)
 	}
-	return view
+	ended := pausedAt.Add(time.Minute)
+	endPause(t, st, pause.ID, ended)
+	return ended
+}
+
+// A row a pause held keeps the pod by one rule alone (unusedPausePod), whatever the row's kind,
+// and the rows that wait for a role (idleWaitingRow) do not restate it. A start queued for news
+// alone, a worker start that waits for an admission slot its issue does not hold, a phase-ended
+// message to a role with no claim on the issue, and a role message are each a row no waiting rule
+// counts. Each of them, held by the pause, keeps the pod used after the pause ended, for both
+// readers of the rule. With no such row, the same pod reads unused from the pause's end.
+func TestAHeldRowKeepsItsPodUsedThoughNoWaitingRuleCountsIt(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := context.Background()
+	ended := heldAndResumedPod(t, st)
+	servingReleasedClaim(t, st, claim.RoleArchitect)
+	if hold, view := unusedHoldOf(t, st); !view.PauseUnused || !hold.UnusedSince.Equal(ended) {
+		t.Fatalf("control: with no held row, unused = %t since %s, want unused since the pause's end %s",
+			view.PauseUnused, hold.UnusedSince, ended)
+	}
+	var pause int64
+	if err := st.Pool().QueryRow(ctx, `select id from project_pauses where project = 'LEGION'`).Scan(&pause); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ kind, payload string }{
+		{"supervise", `{"op":"start","news":true,"role":"implementer"}`},
+		{"supervise", `{"op":"start","needsSlot":true,"role":"implementer"}`},
+		{"phase_ended", `{"role":"tester"}`},
+		{"role_message", `{"role":"legion-legion-legion-208-architect","body":"held work"}`},
+	} {
+		var id int64
+		if err := st.Pool().QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token, held_by_pause)
+			values ($1, $2, $3::jsonb, 0, now(), '', '', $4) returning id`, tc.kind, rootIssue, tc.payload, pause).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		hold, view := unusedHoldOf(t, st)
+		if view.Waiting {
+			t.Errorf("held %s %s waits for a role; the waiting rows must leave held rows to unusedPausePod", tc.kind, tc.payload)
+		}
+		if view.PauseUnused || !hold.UnusedSince.IsZero() {
+			t.Errorf("held %s %s: unused = %t since %s, want the held row to keep its pod used", tc.kind, tc.payload,
+				view.PauseUnused, hold.UnusedSince)
+		}
+		if _, err := st.Pool().Exec(ctx, `delete from outbox where id = $1`, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// unusedPausePod reads a claim that may still run in the pod by claimMayRun, the store's one
+// statement of such a claim, so the held pod of an ended pause reads unused exactly where
+// StoredClaimMayRun reads that the pod's one claim may not run: for every claim state, with a
+// locator recorded and with none.
+func TestTheUnusedPodReadsAClaimThatMayRunAsClaimMayRunDoes(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := context.Background()
+	ended := heldAndResumedPod(t, st)
+	token := claim.Token("legion-legion-legion-208-implementer")
+	locator := &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: token, Incarnation: "31001:900001",
+		Tmux: &runtime.TmuxLocator{Window: "@3", Pane: "%41"}}
+	seen := map[bool]int{}
+	for _, state := range supervise.States() {
+		for _, at := range []*runtime.Locator{nil, locator} {
+			c := supervise.Claim{Token: token, Project: "legion", Tree: rootIssue, Issue: rootIssue,
+				Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, State: state, Locator: at}
+			if state == supervise.StateSuspended {
+				c.SuspendedBy = supervise.SuspendedByReleased
+			}
+			if err := st.PutClaim(ctx, c); err != nil {
+				t.Fatalf("put the %s claim with locator %t: %v", state, at != nil, err)
+			}
+			may, err := st.StoredClaimMayRun(ctx, token, math.MaxInt64)
+			if err != nil {
+				t.Fatal(err)
+			}
+			seen[may]++
+			hold, view := unusedHoldOf(t, st)
+			if view.PauseUnused == may || hold.UnusedSince.IsZero() != may || (!may && !hold.UnusedSince.Equal(ended)) {
+				t.Errorf("a %s claim with locator %t: claimMayRun = %t, but unused = %t since %s", state, at != nil, may,
+					view.PauseUnused, hold.UnusedSince)
+			}
+		}
+	}
+	if seen[true] == 0 || seen[false] == 0 {
+		t.Fatalf("claims read as may run / may not run = %d / %d, want both kinds read", seen[true], seen[false])
+	}
 }
 
 func TestAnEarlierPauseHoldProtectsALaunchOwedByALaterPause(t *testing.T) {
@@ -55,7 +155,7 @@ func TestAnEarlierPauseHoldProtectsALaunchOwedByALaterPause(t *testing.T) {
 		if h.Pause != first.ID || h.End != "" || !h.EndedAt.IsZero() || (!h.UnusedSince.IsZero()) != wantUnused {
 			t.Fatalf("original hold = %+v, want unused=%t without a fabricated durable end", h, wantUnused)
 		}
-		if view := pauseIdleView(t, st); view.PauseUnused != wantUnused || !view.PauseHeld {
+		if view := idleViewOf(t, st, rootIssue); view.PauseUnused != wantUnused || !view.PauseHeld {
 			t.Fatalf("idle view unused=%t held=%t, want unused=%t held=true", view.PauseUnused, view.PauseHeld, wantUnused)
 		}
 	}
@@ -64,34 +164,6 @@ func TestAnEarlierPauseHoldProtectsALaunchOwedByALaterPause(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(true)
-}
-
-func TestAPauseHeldRowDoesNotOverrideIdleDeliveryExclusions(t *testing.T) {
-	t.Parallel()
-	st := migratedStore(t)
-	openRunningTree(t, st)
-	pause, _ := pauseLegion(t, st, pausedAt)
-	for _, tc := range []struct {
-		kind, payload string
-		waits         bool
-	}{
-		{"supervise", `{"op":"start","news":true,"role":"implementer"}`, false},
-		{"supervise", `{"op":"start","needsSlot":true,"role":"implementer"}`, false},
-		{"phase_ended", `{"role":"tester"}`, false},
-		{"role_message", `{"role":"LEGION-1-architect","body":"held work"}`, true},
-	} {
-		var id int64
-		if err := st.Pool().QueryRow(context.Background(), `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token, held_by_pause)
-			values ($1, $2, $3::jsonb, 0, now(), '', '', $4) returning id`, tc.kind, rootIssue, tc.payload, pause.ID).Scan(&id); err != nil {
-			t.Fatal(err)
-		}
-		if view := pauseIdleView(t, st); view.Waiting != tc.waits {
-			t.Errorf("held %s %s waits=%t, want %t", tc.kind, tc.payload, view.Waiting, tc.waits)
-		}
-		if _, err := st.Pool().Exec(context.Background(), `delete from outbox where id = $1`, id); err != nil {
-			t.Fatal(err)
-		}
-	}
 }
 
 func TestAReplacementEndsOnlyThePauseHoldItRecordedDespiteClockSkew(t *testing.T) {

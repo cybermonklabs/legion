@@ -11,10 +11,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// The pause keeps disks, not idle sessions: once it ends, an unused pod can go
-// through the ordinary launcher's workspace check without waking a role first.
+// Once a project's pause has ended, the unowned release takes a pod the pause's hold still stands
+// on where nothing uses it any more (store's unusedPausePod), with no role started first. The
+// pod's launcher reads every head of the disk (record.IssueWorkspaceCheck.AllHeads): a clean read
+// lets the release delete a pod-owned disk and ends the hold as deleted, and a read that finds work
+// or fails keeps the pod under the unowned_ hold of what it found, with no notice that would wake
+// the architect the pause stopped. A Sandbox that keeps its volume is released with no read: it is
+// suspended, and its volume stays.
 func TestTheUnownedSweepReleasesAnUnusedPodAfterItsPauseEnds(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -99,9 +105,9 @@ func TestTheUnownedSweepReleasesAnUnusedPodAfterItsPauseEnds(t *testing.T) {
 					t.Fatalf("queued %d workspace-kept notices, want no architect woken for a post-pause read", notices)
 				}
 			} else {
-				if text := logs.String(); !strings.Contains(text, `"cause":"post_pause_repair"`) ||
+				if text := logs.String(); !strings.Contains(text, "outbox: released the pod of an issue no role can use") ||
 					!strings.Contains(text, "architect=suspended") || !strings.Contains(text, "implementer=suspended") {
-					t.Fatalf("the post-pause teardown did not name its cause and the stopped claim states: %s", text)
+					t.Fatalf("the post-pause teardown did not log the release with the stopped claim states: %s", text)
 				}
 				if end != string(store.PausePodHoldDeleted) {
 					t.Fatalf("the released pod's pause hold ended %q, want deleted", end)
@@ -128,6 +134,9 @@ func pausedUnusedPod(t *testing.T, rig *idleRig) {
 	}
 }
 
+// An update round recorded on a claim of the pod keeps a pod a pause's hold stands on, though the
+// store reads it as unused: the round's own read decides the pod (workflow.UnownedPodRelease), so
+// the release marks nothing and records the pause's hold.
 func TestThePostPauseSweepKeepsAPodStillNeededByAClaim(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRig(t)
@@ -138,39 +147,12 @@ func TestThePostPauseSweepKeepsAPodStillNeededByAClaim(t *testing.T) {
 	if got := rig.queuedBy(t, func() { rig.w.releaseUnownedPods(context.Background()) }); len(got) != 0 {
 		t.Fatalf("queued %v for a pod that is still needed", got)
 	}
-	if end := podHoldEnd(t, rig.pool, rig.issue.Key); end != "" {
-		t.Fatalf("the needed pod's hold ended %q", end)
+	var reason string
+	if err := rig.pool.QueryRow(context.Background(), `select reason from pod_holds where issue = $1 and not ended`, rig.issue.Key).Scan(&reason); err != nil {
+		t.Fatalf("read the pod's standing hold: %v", err)
 	}
-}
-
-// An idle release of the last running role suspends its kept Sandbox and removes
-// the pod without deleting its volume or recording a process on the claim.
-func TestTheLastIdleRolesReleaseSuspendsAKeptSandbox(t *testing.T) {
-	t.Parallel()
-	rig := newIdleRig(t)
-	name := sandbox.SandboxName(rig.token)
-	api := newIssueSandboxAPI(keptIssueSandbox(name, "sandbox-uid", rig.issue.Tree, rig.issue.Key, "Running"))
-	api.reconcile()
-	api.run(t)
-	if !api.pod(name) {
-		t.Fatal("the fixture did not start the idle role's pod")
-	}
-	rt := issueSandboxRuntime(t, api, rig.st)
-	rig.sup.deps.Runtime = &sandboxTeardowns{releaseRuntime: rig.rt, sandboxes: rt}
-	rig.w.releaseIdlePods(context.Background())
-	rig.drain(t)
-	if got := api.mode(name); got != "Suspended" {
-		t.Fatalf("Sandbox after the last role's idle release = %s, want Suspended", got)
-	}
-	api.reconcile()
-	if api.pod(name) {
-		t.Fatal("the last role's idle release left its pod running")
-	}
-	if got := rig.storedClaim(t, rig.token); got.Locator != nil || string(got.State) != "suspended" {
-		t.Fatalf("last role after release = %+v", got)
-	}
-	if api.uid(name) != "sandbox-uid" {
-		t.Fatal("the release did not keep the Sandbox-owned disk")
+	if want := workflow.IdleHoldUnownedPauseHeld.String(); reason != want {
+		t.Fatalf("the pod is kept under %q, want %q", reason, want)
 	}
 }
 

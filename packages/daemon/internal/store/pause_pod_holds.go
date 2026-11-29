@@ -68,9 +68,12 @@ const (
 type PausePodHold struct {
 	ID    int64
 	Pause int64
-	// UnusedSince is the ended pause's moment while its durable hold still
-	// stands, no claim uses the pod and no held delivery or launch is owed.
-	// A round can count past this moment only with an all-head disk read.
+	// UnusedSince is, as PausePodHoldsSince reads it, the end of the hold's pause where the hold
+	// still stands and its pod is unused (unusedPausePod), and zero otherwise. Only
+	// PausePodHoldsSince fills it: every other read of a hold leaves it zero. An update round
+	// counts such a hold as keeping its pod up to that moment alone (internal/daemon's heldUntil),
+	// and replaces the pod only over a read of every head of its disk that found it clean
+	// (internal/daemon's podHolds.unused).
 	UnusedSince time.Time
 	// Project is the pause's project, the Dispatch key.
 	Project string
@@ -210,13 +213,25 @@ func (s *Store) OpenPausePodHolds(ctx context.Context, project string) ([]PauseP
 	return holds, nil
 }
 
-// unusedPausePod is the one unused-disk predicate for both the unowned release
-// and the round clock. Resumes belong to the issue, not just the pause that
-// first acquired its still-open hold: a later pause can owe that pod a launch.
+// unusedPausePod is the predicate, over project (the claim token's spelling) and issue as SQL
+// expressions, of a pod a pause's hold keeps for nothing more:
+//
+//   - no pause of the project stands;
+//   - no claim of the issue may still run in the pod (claimMayRun, the store's one statement of
+//     such a claim: a state outside suspended, failed and retired, or a locator still recorded);
+//   - no outbox row of the issue that a pause held is still queued (outbox.held_by_pause), of any
+//     kind. A held row keeps the pod here and nowhere else: the waiting rows of the idle rules
+//     (idleWaitingRow) leave held rows to this predicate;
+//   - no resume of any pause still owes a role of the issue a launch: no first turn, close or
+//     ready stamped it (pod_resumes.first_turn_at, closed_at, pod_ready_at). It reads the resumes
+//     of every pause, not only those of the pause whose hold stands, since a later pause opens no
+//     second hold over a hold that stands (OpenPausePodHoldTx) and can still owe the pod a launch.
+//
+// The unowned release reads it (pods.IdleView.PauseUnused, readIdleView), and so does the update
+// round's clock (PausePodHold.UnusedSince, PausePodHoldsSince).
 func unusedPausePod(project, issue string) string {
 	return `not exists (select 1 from project_pauses active where lower(active.project) = ` + project + ` and active.ended_at is null)
-		and not exists (select 1 from claims c where c.project = ` + project + ` and c.issue = ` + issue + `
-			and (c.state not in ('suspended', 'failed', 'retired') or c.locator is not null))
+		and not exists (select 1 from claims c where c.project = ` + project + ` and c.issue = ` + issue + ` and ` + claimMayRun + `)
 		and not exists (select 1 from outbox o where o.issue = ` + issue + ` and o.held_by_pause is not null)
 		and not exists (select 1 from pod_resumes owed where owed.project = ` + project + ` and owed.issue = ` + issue + `
 			and owed.pause_id is not null and owed.first_turn_at is null and owed.closed_at is null and owed.pod_ready_at is null)`
@@ -224,12 +239,14 @@ func unusedPausePod(project, issue string) string {
 
 // PausePodHoldsSince is every hold of project's pods that stands, that ended after since, whose
 // pause let out a launch of the pod after since, or whose pause still owes a role of the pod a
-// launch, by issue and then by when it began, each with its latest let-out (PausePodHold.LetOut)
-// and each role its pause still owes a launch (PausePodHold.Owed), read in the one statement:
-// what one sweep of the update rounds reads (decision 12 of dispatch://INFRA-3759). A round waits
-// over a pod a hold stands on, and its bound moves by the time a hold kept its pod after the round
-// opened, which runs on to the let-out of the last launch its pause held for a role of the pod,
-// so since is the opening of the oldest round the sweep reads.
+// launch, by issue and then by when it began, each with its latest let-out (PausePodHold.LetOut),
+// each role its pause still owes a launch (PausePodHold.Owed), and, for a hold that stands over an
+// unused pod, its pause's end (PausePodHold.UnusedSince), read in the one statement: what one
+// sweep of the update rounds reads (decision 12 of dispatch://INFRA-3759). A round waits over a pod
+// a hold stands on, unless the pod is unused, and its bound moves by the time a hold kept its pod
+// after the round opened, which runs on to the let-out of the last launch its pause held for a role
+// of the pod, or, for an unused pod, to its pause's end. So since is the opening of the oldest
+// round the sweep reads.
 //
 // now is the sweep's own reading of the clock, and it is the let-out of a launch that still waits
 // in the wake pacing's queue: a place in the queue has no moment until the pacer lets it out, so

@@ -72,16 +72,14 @@ var idleWaitingKinds = []string{"supervise", "notice", "phase_ended", "hook_prom
 // first attempt wakes it (the daemon's wakeForDelivery). The row's attempts go on either way,
 // about one a minute on its backoff, and the Envoy listener answers each `404` with a WARN request
 // line, a refusal exception and a role wake report.
-// A role_message parked by a pause is also a pending delivery. No other held
-// row bypasses these exclusions.
 //
 // A pod held for any of them would stand idle for all that time. The teardown passes over one
 // start of this predicate: a wake's own start of a role the release recorded, with a wake since
 // the mark (wakeStartRow, IssueRelease). That start waits for the teardown and starts the role in
 // the pod that comes back.
-const idleWaitingRow = `((kind = 'role_message' and held_by_pause is not null) or (kind = any($2) and not (kind = 'supervise' and coalesce(payload->>'news', '') = 'true')
+const idleWaitingRow = `kind = any($2) and not (kind = 'supervise' and coalesce(payload->>'news', '') = 'true')
 	and not (` + slotWaitingStart + `)
-	and not (` + heldMessageForNoClaimThisPodAnswers + `)))`
+	and not (` + heldMessageForNoClaimThisPodAnswers + `)`
 
 // slotWaitingStart is the predicate, over an outbox row the statement names `outbox`, of a worker
 // start marked as waiting for its issue's admission slot (record.SuperviseRequest.NeedsSlot, which
@@ -976,9 +974,11 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 	if err != nil {
 		return pods.IdleView{}, fmt.Errorf("read the declined release of %s: %w", issue, err)
 	}
-	// The pause's two facts, read by the view's project token as readOpenPauseByToken reads a
-	// pause (which says why): project_pauses and the pod holds carry its Dispatch key, which
-	// project, the token (claim.ProjectToken), lowercases for every key project_pauses admits.
+	// The pause's three facts, read by the view's project token as readOpenPauseByToken reads a
+	// pause (which says why): whether the project is paused, whether a hold stands on the pod, and
+	// whether the pod is unused (unusedPausePod). project_pauses and the pod holds carry the
+	// pause's Dispatch key, which project, the token (claim.ProjectToken), lowercases for every key
+	// project_pauses admits.
 	// The view is read under treelifecycle.Serialize, which the pause's own transaction takes
 	// too, so a release is marked either before a pause or not at all (ReleaseIdleIssue,
 	// decision 12 of dispatch://INFRA-3759).

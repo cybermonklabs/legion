@@ -11,30 +11,32 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// A role_message whose post-resume publish failed still owes the paused role its
-// message. The release must not take the pod and make that retry look unowed.
+// A role_message a pause held, whose post-resume publish failed, still owes the paused role its
+// message. A held row keeps the pod by the pause's rule alone (store's unusedPausePod), and the
+// rows that wait for a role do not count it (store's idleWaitingRow), so the unowned release keeps
+// the pod under unowned_pause_held rather than unowned_delivery_waiting, and marks no release that
+// would take the pod and make the retry look unowed.
 func TestAPauseHeldRoleMessageKeepsItsPodAfterAPublishFails(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRig(t)
 	pausedUnusedPod(t, rig)
 	ctx := context.Background()
-	var message int64
-	if err := rig.pool.QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, held_by_pause)
+	if _, err := rig.pool.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, held_by_pause)
 		values ('role_message', $1, $2, 1, now() + interval '1 minute', 'holder_lapsed: gone',
-			(select max(id) from project_pauses where project = 'LEGION')) returning id`, rig.issue.Key,
-		`{"role":"`+string(rig.token)+`","body":"the checks settled"}`).Scan(&message); err != nil {
+			(select max(id) from project_pauses where project = 'LEGION'))`, rig.issue.Key,
+		`{"role":"`+string(rig.token)+`","body":"the checks settled"}`); err != nil {
 		t.Fatal(err)
 	}
 	rig.w.releaseUnownedPods(ctx)
 	if rig.marked(t) {
 		t.Fatal("marked a release over the pause-held message's failed publish; its retry would lose the pause's debt")
 	}
-	var waiting bool
-	if err := rig.pool.QueryRow(ctx, `select exists (select 1 from outbox where id = $1 and held_by_pause is not null)`, message).Scan(&waiting); err != nil || !waiting {
-		t.Fatalf("the role message is still queued for its next wake = %t, %v", waiting, err)
+	var reason string
+	if err := rig.pool.QueryRow(ctx, `select reason from pod_holds where issue = $1 and not ended`, rig.issue.Key).Scan(&reason); err != nil {
+		t.Fatalf("read the pod's standing hold: %v", err)
 	}
-	if end := podHoldEnd(t, rig.pool, rig.issue.Key); end != "" {
-		t.Fatalf("the undelivered message's pod hold ended %q", end)
+	if want := workflow.IdleHoldUnownedPauseHeld.String(); reason != want {
+		t.Fatalf("the pod is kept under %q, want %q: a held row keeps its pod by the pause's rule", reason, want)
 	}
 }
 

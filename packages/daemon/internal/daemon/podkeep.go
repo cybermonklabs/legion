@@ -48,14 +48,14 @@ func (s *supervision) keepPodForRound(ctx context.Context, issue, round, pod, re
 	if err == nil {
 		var told bool
 		if told, err = s.recordPodKept(ctx, issue, round, pod, reasons, read, group, keep.Phase); err == nil {
+			line, why := "supervise: the read of this update round's pod found work that no branch or tag on origin holds, or could not be made; the round ends with no replacement, and the pod and its roles keep working on the old image and settings",
+				[]any{"told", told}
 			if read.allHeads {
-				s.log.Info("supervise: kept an unused pod after its project's pause; its complete disk read found unpushed work or failed, and the round ended without starting a role",
-					append([]any{"issue", issue, "round", round, "pod", pod, "reasons", reasons, "cause", "post_pause_round_keep"}, read.attrs()...)...)
-				s.endPodUpdates(issue, group, round)
-				return
+				line, why = "supervise: kept an unused pod after its project's pause; its complete disk read found unpushed work or failed, and the round ended without starting a role",
+					[]any{"cause", "post_pause_round_keep"}
 			}
-			s.log.Info("supervise: the read of this update round's pod found work that no branch or tag on origin holds, or could not be made; the round ends with no replacement, and the pod and its roles keep working on the old image and settings",
-				append([]any{"issue", issue, "round", round, "pod", pod, "reasons", reasons, "told", told}, read.attrs()...)...)
+			attrs := append([]any{"issue", issue, "round", round, "pod", pod, "reasons", reasons}, why...)
+			s.log.Info(line, append(attrs, read.attrs()...)...)
 			s.endPodUpdates(issue, group, round)
 			return
 		}
