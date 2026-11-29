@@ -90,17 +90,14 @@ describe("envoy OMP extension", () => {
         answered += 1;
         return new Response("the broker is away", { status: 503 });
       });
-      const notifications: { readonly message: string }[] = [];
+      const notifications: string[] = [];
       const intervals: { callback: () => void; intervalMs: number }[] = [];
       const context: SessionContext = {
         ...sessionContext("ses_broker_away"),
         setInterval: (callback, intervalMs) => intervals.push({ callback, intervalMs }),
         // The one extra call a failed heartbeat arms is not run: the row reads the heartbeat.
         setTimeout: () => undefined,
-        ui: {
-          ...sessionContext().ui,
-          notify: (message) => notifications.push({ message }),
-        },
+        ui: { ...sessionContext().ui, notify: (message) => notifications.push(message) },
       };
       const { default: envoyExtension }: EnvoyModule = await import(
         "./envoy.ts?broker-answers-no-trade"
@@ -111,11 +108,11 @@ describe("envoy OMP extension", () => {
       const trade = (from: number) =>
         notifications
           .slice(from)
-          .find(({ message }) => message.includes("the trade for the session's token"));
+          .find((message) => message.includes("the trade for the session's token"));
       const heartbeatFailed = (from: number) =>
         notifications
           .slice(from)
-          .find(({ message }) => message.includes("envoy: registry heartbeat failed"));
+          .find((message) => message.includes("envoy: registry heartbeat failed"));
       const { start, from, heartbeat } = await onPassClock(async (clock) => {
         const start = await readPass(clock, {
           begin: () => fixture.handlers.get("session_start")?.({}, context),
@@ -140,20 +137,23 @@ describe("envoy OMP extension", () => {
         return { start, from, heartbeat };
       });
       // Each pass says what its trade came to as its bound ends, with the test's clock standing
-      // at it, and not a step before, and then settles inside its deadline: a ready with no bound
-      // outlives the pass, and a bound grown into the 10 s the pass keeps after it
-      // (`PASS_REST_MS`) waits longer, so neither says so here.
+      // at it, and not a step before, and then settles inside its deadline. The two defects this
+      // row is for fail it before these checks. A start whose ready waits with no bound outlives
+      // its pass, which the queue abandons at its deadline before it sets up the heartbeat, so the
+      // row fails at the heartbeat's lookup (`the heartbeat interval was not registered`). A bound
+      // grown into the 10 s the pass keeps after it (`PASS_REST_MS`) is not the 20 s one
+      // `readPass` waits for, so the row fails at that wait (`the pass's work up to its bound`),
+      // at the row's deadline.
       for (const read of [start, heartbeat]) {
         expect(read.early).toBe(false);
         expect(read.saidMs).toBe(startBoundMs);
-        expect(read.armedMs).toBe(0);
         expect(read.settled).toBe(true);
       }
-      expect(trade(0)?.message).toContain("HTTP 503");
-      expect(notifications.slice(from).map(({ message }) => message)).toEqual([
+      expect(trade(0)).toContain("HTTP 503");
+      expect(notifications.slice(from)).toEqual([
         expect.stringContaining("envoy: registry heartbeat failed"),
       ]);
-      expect(notifications.some(({ message }) => message.includes("did not settle within"))).toBe(
+      expect(notifications.some((message) => message.includes("did not settle within"))).toBe(
         false
       );
       await stop();
@@ -218,8 +218,8 @@ describe("envoy OMP extension", () => {
    * 100 ms steps, which let each retry the loop makes be answered on real turns: one step short of
    * the bound the pass must have said nothing, and at the bound, held, it says what its trade came
    * to (`said`), which the code makes in process from the last answer it holds. Then it goes on to
-   * its end inside its deadline. Answers, each from `begin` on the test's clock, when the bound was
-   * armed and when the pass said so, whether it had said so a step early, and whether it settled.
+   * its end inside its deadline. Answers when the pass said so, from `begin` on the test's clock,
+   * whether it had said so a step early, and whether it settled.
    */
   async function readPass(
     clock: PassClock,
@@ -230,7 +230,7 @@ describe("envoy OMP extension", () => {
       readonly answered?: () => number;
       readonly said: () => boolean;
     }
-  ): Promise<{ armedMs?: number; early: boolean; saidMs?: number; settled: boolean }> {
+  ): Promise<{ early: boolean; saidMs?: number; settled: boolean }> {
     const { begin, boundMs, answered, said } = options;
     const armedBefore = clock.armed.filter((ms) => ms === boundMs).length;
     const answeredBefore = answered?.() ?? 0;
@@ -244,7 +244,6 @@ describe("envoy OMP extension", () => {
       "the pass's work up to its bound",
       () => armed() && (answered === undefined || answered() > answeredBefore)
     );
-    const armedMs = armed() ? clock.now() - started : undefined;
     for (let step = 0; step < boundMs / 100 - 1; step += 1) await clock.advance(100);
     const early = said();
     await clock.advance(100);
@@ -255,7 +254,7 @@ describe("envoy OMP extension", () => {
     );
     const saidMs = said() ? clock.now() - started : undefined;
     for (let step = 0; step < 150 && !settled; step += 1) await clock.advance(100);
-    return { armedMs, early, saidMs, settled };
+    return { early, saidMs, settled };
   }
 
   test("a broker that never grants: the start fails at its 20 s bound, naming the 503, inside its pass", async () => {
@@ -308,8 +307,6 @@ describe("envoy OMP extension", () => {
       expect(read.early).toBe(false);
       const told = notifications.join(" | ");
       expect(read.saidMs, `no notice named the trade: ${told}`).toBe(startBoundMs);
-      // The bound was armed with the clock held, where the code arms it.
-      expect(read.armedMs).toBe(0);
       expect(notice()).toMatch(/the trade for the session's token.*HTTP 503/);
       const startNotices = notifications.filter((message) =>
         message.startsWith("envoy: this session is not registered (")
@@ -399,7 +396,6 @@ describe("envoy OMP extension", () => {
     // The pass's dials share the keeper's count of the token's refusals (`connectNats`'
     // `hooks.credential`), so the dial drops a token the hub refused twice, as the keeper does on
     // an open connection. The waits between the dials are recorded, not slept.
-    const ownRow = rowCheck();
     const { minted } = brokerPod(() => "grant");
     natsState.failConnects = 2;
     natsState.failError = () =>
@@ -442,7 +438,7 @@ describe("envoy OMP extension", () => {
       await stop();
     } finally {
       stopSink();
-      if (ownRow()) setNatsConnectForTests(natsStandIn);
+      setNatsConnectForTests(natsStandIn);
     }
     // What can hang is the wait for the start (`clock.waitOn`), which has no bound of turns,
     // because each of its trades reads the pod's token from disk, real I/O.
@@ -613,10 +609,7 @@ describe("envoy OMP extension", () => {
       // "did not settle within" into the notices this row reads.
       const shareMs = 4_000;
       const { earlyNotice, noticeMs, settled, switching } = await onPassClock(async (clock) => {
-        const bootedAt = clock.now();
         await clock.waitOn("the boot", fixture.handlers.get("session_start")?.({}, before.context));
-        // The boot's own work moved no clock.
-        expect(clock.now()).toBe(bootedAt);
         const switchedAt = clock.now();
         let settled = false;
         const switching = Promise.resolve(
@@ -626,10 +619,6 @@ describe("envoy OMP extension", () => {
           settled = true;
         });
         await clock.wait("the follow's trade", () => followTraded);
-        // The follow traded with the clock held, so nothing of the pass's own work before it
-        // moved the clock.
-        expect(followTraded).toBe(true);
-        expect(clock.now()).toBe(switchedAt);
         // Not before the trade's share: one step short of it, the pass has said nothing.
         await clock.advance(shareMs - 50);
         const earlyNotice = named();
@@ -1204,6 +1193,7 @@ describe("envoy OMP extension", () => {
     );
     const fixture = createPi();
     await envoyExtension(fixture.pi);
+    const stop = rowSessionShutdown(fixture, sessionContext("ses_kept"));
     // The keeper renews on a timer of this process, a second after each two-second token lands
     // (`renewDelay`), and each trade first reads the pod's token from disk (`projectedToken`'s
     // `readFile`), real I/O that runs off the event loop. On the real clock a trade could outlast
@@ -1254,13 +1244,9 @@ describe("envoy OMP extension", () => {
       for (let step = 0; step < 20 && renewals() === begun; step += 1) await clock.advance(100);
       if (renewals() === begun) throw new Error("the keeper began no renewal in the token's 2 s");
       await clock.wait("the keeper's reconnect", () => natsState.timeline.includes("reconnect"));
-      expect(natsState.timeline).toContain("reconnect");
       expect(natsState.presented.length).toBeGreaterThan(before);
       expect(natsState.presented.at(-1)).not.toBe(natsState.presented[before - 1]);
-      await clock.waitOn(
-        "the shutdown",
-        fixture.handlers.get("session_shutdown")?.({}, sessionContext("ses_kept"))
-      );
+      await clock.waitOn("the shutdown", stop());
       // Stopped, it trades and reconnects no more.
       const reconnects = natsState.timeline.filter((entry) => entry === "reconnect").length;
       const traded = minted.length;

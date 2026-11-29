@@ -806,6 +806,31 @@ function watchSettled<T>(pending: Promise<T> | T): {
 }
 
 /**
+ * Waits for `pending` to settle, and answers what it settled to, on the real clock or with the
+ * test's clock held (`onFakeTimers`): for a helper a row calls on either. The shared wait
+ * (`settled`, `@legion/test-fixtures/wait`) refuses to start on the test's clock, so this one runs
+ * real turns (`realTurn`), which move no clock, and ends at the row's deadline, read in real time
+ * (`realTimeDeadline`): a `pending` that has not settled by then fails here, naming `what` and that
+ * deadline, before the command's guard would end the row. It stops once its row has ended too
+ * (`stillOn`).
+ */
+export async function settledOnEitherClock<T>(what: string, pending: Promise<T>): Promise<T> {
+  const ownRow = rowCheck();
+  const watch = watchSettled(pending);
+  await heldUntil(
+    "settledOnEitherClock's wait",
+    what,
+    () => {
+      if (watch.settled()) return true;
+      stillOn(ownRow, `waiting for ${what}`);
+      return false;
+    },
+    realTurn
+  );
+  return await watch.promise;
+}
+
+/**
  * Settles `pending` on the test's clock (`onFakeTimers`), moving it a second at a time for at
  * most a minute, and answers with what it settled to. A write Dispatch keeps failing is asked
  * again under its key until the accept's 10 s bound: those pauses and that bound pass at once
@@ -1089,10 +1114,10 @@ export async function withEnvoyTimings<T>(
 /**
  * The `ENVOY_PASS_DEADLINE_MS` of the rows that must not lose a pass to its deadline: the three
  * rows of `heartbeat-registration.test.ts` that wedge a pass, a role move or a stall until the row
- * answers it, which set it through `withEnvoyTimings`, and the card-age row of
- * `consumer-delivery-cards.test.ts` whose host moves to another session, which sets it itself. An
- * hour, past the command's guard that each of those rows runs under. Each pass and role move is
- * abandoned at its deadline, a real `setTimeout` of the extension (`createRegistrationState`,
+ * answers it, and the card-age row of `consumer-delivery-cards.test.ts` whose host moves to another
+ * session, each of which sets it through `withEnvoyTimings`. An hour, past the command's guard
+ * that each of those rows runs under. Each pass and role move is abandoned at its deadline, a
+ * real `setTimeout` of the extension (`createRegistrationState`,
  * `src/registration-state.ts`), and at the deadline it has otherwise (the heartbeat's interval,
  * 90 s by default, or 30 s where that interval is shorter, as the heartbeat rows' 25 ms is) a host
  * slow enough could abandon a pass the row did not mean to. With an hour no deadline ends a

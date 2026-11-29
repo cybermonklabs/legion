@@ -6,11 +6,11 @@
 import { describe, expect, test } from "bun:test";
 import { claimEnvoyRole, subscribeLegionNotice } from "@legion/pi-shared/role-claim-bridge";
 import { until } from "@legion/test-fixtures/wait";
-import { logger } from "@oh-my-pi/pi-utils";
 import type { EnvoyModule } from "../test/envoy-module";
 import {
   ANY_CLIENT_INSTANCE,
   createPi,
+  rowLogSink,
   rowProbe,
   sessionContext,
   useExtensionHarness,
@@ -56,7 +56,7 @@ describe("envoy OMP extension", () => {
       return responseWithRegistration(input, init, {});
     };
     const warnings: string[] = [];
-    const stopSink = logger.registerLogSink((entry) => {
+    const stopSink = rowLogSink((entry) => {
       if (entry.level === "warn" && entry.message.includes("notice subjects")) {
         warnings.push(entry.message);
       }

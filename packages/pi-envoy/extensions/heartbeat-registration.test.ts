@@ -12,13 +12,14 @@ import { settled, until } from "@legion/test-fixtures/wait";
 import type { EnvoyModule } from "../test/envoy-module";
 import {
   createPi,
+  heartbeatTicks,
   onFakeTimers,
   realReadTmuxPlace,
   rowLogSink,
-  rowProbe,
   rowSessionShutdown,
   sessionContext,
   settle,
+  settledOnEitherClock,
   tmuxPlaceState,
   UNRACED_PASS_DEADLINE_MS,
   useExtensionHarness,
@@ -116,16 +117,17 @@ describe("envoy OMP extension", () => {
     // reading the count after a sleep a loaded machine outruns.
     // An hour, past the command's guard, so no deadline ends a pass (`UNRACED_PASS_DEADLINE_MS`).
     // The wedged pass then holds the queue until the row answers it, and only the tick's own
-    // refresh can move the count meanwhile. At the 5 s deadline the row had before, the wedged
-    // pass was abandoned on the real clock, and an ordinary pass behind it moved the count, so
-    // the row passed with that refresh removed.
+    // refresh can move the count meanwhile. A deadline a loaded host can reach abandons the
+    // wedged pass, and an ordinary pass behind it then moves the count, so the row would pass
+    // with the tick's own refresh removed.
     await withEnvoyTimings(
       { heartbeatMs: 25, passDeadlineMs: UNRACED_PASS_DEADLINE_MS },
       async () => {
         let wedgePass = false;
         const wedged = Promise.withResolvers<void>();
         const answered = Promise.withResolvers<void>();
-        let registrations = 0;
+        const intervals: (() => void)[] = [];
+        const ticks = heartbeatTicks(intervals);
         globalThis.fetch = standInFetch(async (input, init) => {
           if (new URL(input.toString()).pathname === "/v1/interests/subscribe") {
             // The call the pass awaits, as a socket that is accepted and never answered leaves it:
@@ -134,7 +136,7 @@ describe("envoy OMP extension", () => {
               wedgePass = false;
               wedged.resolve();
               await answered.promise;
-            } else registrations += 1;
+            } else ticks.accept();
           }
           return responseWithRegistration(input, init, {});
         });
@@ -142,32 +144,13 @@ describe("envoy OMP extension", () => {
           "./envoy.ts?heartbeat-wedged-pass"
         );
         const fixture = createPi();
-        const intervals: (() => void)[] = [];
         const context: SessionContext = {
           ...sessionContext("ses_wedged_pass"),
           setInterval: (callback) => intervals.push(callback),
         };
-        /**
-         * Ticks until the listener has accepted one more registration, and answers with the count
-         * it reached. A tick that lands inside the refresh interval posts nothing, so the row ticks
-         * again rather than deciding on one tick, and a refresh is awaited where it shows — at the
-         * listener. Once the row has ended, the probe throws before its next tick (`rowProbe`), so
-         * it ticks no extension into the rows after it.
-         */
-        const refreshed = (): Promise<number> => {
-          const seen = registrations;
-          return until(
-            "the listener to accept one more registration",
-            rowProbe(() => {
-              if (registrations > seen) return registrations;
-              intervals[0]?.();
-              return undefined;
-            })
-          );
-        };
         await envoyExtension(fixture.pi);
         await fixture.handlers.get("session_start")?.({}, context);
-        expect(registrations).toBe(1);
+        expect(ticks.registrations()).toBe(1);
 
         wedgePass = true;
         intervals[0]?.();
@@ -176,14 +159,14 @@ describe("envoy OMP extension", () => {
           "the tick's pass to reach the registration call it wedges in",
           wedged.promise
         );
-        expect(registrations).toBe(1);
+        expect(ticks.registrations()).toBe(1);
 
         // A refresh interval with nothing accepted: the tick posts the registration itself.
-        const second = await refreshed();
+        const second = await ticks.refreshed();
         expect(second).toBeGreaterThan(1);
 
         // And the ticks after it do too: the refresh resumes, it does not recover once.
-        expect(await refreshed()).toBeGreaterThan(second);
+        expect(await ticks.refreshed()).toBeGreaterThan(second);
 
         // Answer at last, so the pass settles and leaves no deadline timer behind.
         answered.resolve();
@@ -206,9 +189,9 @@ describe("envoy OMP extension", () => {
     // listener, rather than reading the count after a sleep a loaded machine outruns.
     // An hour, past the command's guard, so no deadline ends the pass or its move
     // (`UNRACED_PASS_DEADLINE_MS`). The move then stays parked until the row answers it, and only
-    // the tick's own refresh can move the count meanwhile. At the 5 s deadline the row had
-    // before, a loaded host could reach that deadline. The move was then abandoned, and an
-    // ordinary pass behind it could move the count in place of the tick.
+    // the tick's own refresh can move the count meanwhile. A deadline a loaded host can reach
+    // abandons the move, and an ordinary pass behind it then moves the count, so the row would
+    // pass with the tick's own refresh removed.
     await withEnvoyTimings(
       { heartbeatMs: 25, passDeadlineMs: UNRACED_PASS_DEADLINE_MS },
       async () => {
@@ -216,7 +199,8 @@ describe("envoy OMP extension", () => {
         let wedgeRoleRead = false;
         const parked = Promise.withResolvers<void>();
         const answered = Promise.withResolvers<void>();
-        let registrations = 0;
+        const intervals: (() => void)[] = [];
+        const ticks = heartbeatTicks(intervals);
         globalThis.fetch = standInFetch(async (input, init) => {
           const url = new URL(input.toString());
           if (url.pathname === `/v1/roles/${role}`) {
@@ -236,14 +220,13 @@ describe("envoy OMP extension", () => {
               topics: [`notifications.role.${role}`],
             });
           }
-          if (url.pathname === "/v1/interests/subscribe") registrations += 1;
+          if (url.pathname === "/v1/interests/subscribe") ticks.accept();
           return responseWithRegistration(input, init, {});
         });
         const { default: envoyExtension }: EnvoyModule = await import(
           "./envoy.ts?heartbeat-wedged-move"
         );
         const fixture = createPi();
-        const intervals: (() => void)[] = [];
         const context: SessionContext = {
           ...sessionContext("ses_wedged_move"),
           setInterval: (callback) => intervals.push(callback),
@@ -251,30 +234,19 @@ describe("envoy OMP extension", () => {
         await envoyExtension(fixture.pi);
         await fixture.handlers.get("session_start")?.({}, context);
         await fixture.tools.find((tool) => tool.name === "envoy_role_set")?.execute("", { role });
-        expect(registrations).toBe(1);
+        expect(ticks.registrations()).toBe(1);
 
         // This tick registers, then parks in the role move its pass awaits.
         wedgeRoleRead = true;
-        intervals[0]?.();
-        await until(
-          "the tick's registration, before its pass parks in the role move",
-          rowProbe(() => registrations === 2)
-        );
-        expect(registrations).toBe(2);
+        await ticks.registered();
+        expect(ticks.registrations()).toBe(2);
         await settled("the tick's role move to park in its read of the role", parked.promise);
-        expect(registrations).toBe(2);
+        expect(ticks.registrations()).toBe(2);
 
         // The move is still in flight, and a tick past the refresh interval refreshes the
         // registration regardless.
-        await until(
-          "a tick to refresh the registration",
-          rowProbe(() => {
-            if (registrations > 2) return true;
-            intervals[0]?.();
-            return false;
-          })
-        );
-        expect(registrations).toBe(3);
+        await ticks.refreshed();
+        expect(ticks.registrations()).toBe(3);
 
         // Answer at last, so the move and its pass settle and leave no deadline timer behind.
         answered.resolve();
@@ -292,18 +264,19 @@ describe("envoy OMP extension", () => {
     // The refresh is decided on a real-clock age, so a stall's tick posts once that age passes the
     // interval: the row ticks until each refresh reaches the listener.
     // An hour, past the command's guard, so no deadline ends the wedged pass
-    // (`UNRACED_PASS_DEADLINE_MS`): the stall lasts until the row answers it. At the 5 s deadline
-    // the row had before, a loaded host could reach that deadline. The episode then ended early,
-    // and an ordinary pass could refresh the registration in place of the tick.
+    // (`UNRACED_PASS_DEADLINE_MS`): the stall lasts until the row answers it. A deadline a loaded
+    // host can reach ends the episode early, and an ordinary pass then refreshes the registration,
+    // so the row would pass with the tick's own refresh removed.
     await withEnvoyTimings(
       { heartbeatMs: 25, passDeadlineMs: UNRACED_PASS_DEADLINE_MS },
       async () => {
         let wedgePass = false;
-        let registrations = 0;
+        const intervals: (() => void)[] = [];
+        const ticks = heartbeatTicks(intervals);
         const answered = Promise.withResolvers<void>();
         globalThis.fetch = standInFetch(async (input, init) => {
           if (new URL(input.toString()).pathname === "/v1/interests/subscribe") {
-            registrations += 1;
+            ticks.accept();
             if (wedgePass) {
               wedgePass = false;
               await answered.promise;
@@ -320,7 +293,6 @@ describe("envoy OMP extension", () => {
         });
         try {
           const fixture = createPi();
-          const intervals: (() => void)[] = [];
           const notifications: string[] = [];
           const context: SessionContext = {
             ...sessionContext("ses_stall_once"),
@@ -329,37 +301,21 @@ describe("envoy OMP extension", () => {
           };
           await envoyExtension(fixture.pi);
           await fixture.handlers.get("session_start")?.({}, context);
-          expect(registrations).toBe(1);
+          expect(ticks.registrations()).toBe(1);
 
           // A healthy tick before any stall is silent.
-          intervals[0]?.();
-          await until(
-            "the healthy tick's registration",
-            rowProbe(() => registrations === 2)
-          );
+          await ticks.registered();
           await settle();
           expect(notifications).toEqual([]);
 
+          // The tick whose pass registers, and then parks in that registration.
           wedgePass = true;
-          intervals[0]?.();
-          await until(
-            "the registration the stalled pass parks in",
-            rowProbe(() => registrations === 3)
-          );
+          await ticks.registered();
           // No tick has met the stall yet.
           expect(notifications).toEqual([]);
           // Three refreshes of the one stall, each a tick past the refresh interval posting the
           // registration on its own.
-          for (let refresh = 1; refresh <= 3; refresh += 1) {
-            await until(
-              `the stall's refresh ${refresh}`,
-              rowProbe(() => {
-                if (registrations >= 3 + refresh) return true;
-                intervals[0]?.();
-                return false;
-              })
-            );
-          }
+          for (let refresh = 1; refresh <= 3; refresh += 1) await ticks.refreshed();
           expect(notifications.filter((message) => message.includes("has stalled"))).toHaveLength(
             1
           );
@@ -374,12 +330,7 @@ describe("envoy OMP extension", () => {
           // The pass settles: the episode is over, and the tick after it is silent again.
           answered.resolve();
           for (let step = 0; step < 20; step += 1) await new Promise((r) => setImmediate(r));
-          const beforeHealthy = registrations;
-          intervals[0]?.();
-          await until(
-            "the healthy tick's registration after the stall",
-            rowProbe(() => registrations > beforeHealthy)
-          );
+          await ticks.registered();
           await settle();
           expect(notifications).toHaveLength(1);
           expect(
@@ -453,7 +404,8 @@ describe("envoy OMP extension", () => {
         places,
         /** The moment the session booted: the first registration's reading is stamped then. */
         bootedAt: Date.now(),
-        /** Ticks every interval the session registered, and waits for the registration it sends. */
+        /** Ticks every interval the session registered, and waits for the registration it sends,
+         *  on the real clock or the test's (`atPlaceLifetime`), until the row's deadline. */
         heartbeat: async () => {
           stillOn(ownRow, "ticking the placed session's heartbeat");
           const sent = Promise.withResolvers<void>();
@@ -462,7 +414,10 @@ describe("envoy OMP extension", () => {
             if (places.length > before) sent.resolve();
           };
           for (const tick of heartbeats) tick();
-          await sent.promise;
+          await settledOnEitherClock(
+            "the heartbeat's registration to reach the listener",
+            sent.promise
+          );
         },
         /** Shuts the session down, which stops its place cache's timer (`rowShutdown`). */
         shutDown,
@@ -534,8 +489,9 @@ describe("envoy OMP extension", () => {
           await session.shutDown();
         }
       });
-      // What can hang is the boot, a heartbeat's registration or the shutdown, should one wait on
-      // a timer, which the test's clock never runs here; the command's guard ends it.
+      // What can hang is the boot or the shutdown, should one wait on a timer, which the test's
+      // clock never runs here; the command's guard ends it. A heartbeat's registration that never
+      // comes ends at the row's deadline, naming it (`bootPlacedSession`).
     });
 
     test("the first registration waits on no reading, and the next carries its place", async () => {
@@ -592,8 +548,9 @@ describe("envoy OMP extension", () => {
           await session.shutDown();
         }
       });
-      // What can hang is the boot, a heartbeat's registration or the shutdown, should one wait on
-      // a timer, which the test's clock never runs here; the command's guard ends it.
+      // What can hang is the boot or the shutdown, should one wait on a timer, which the test's
+      // clock never runs here; the command's guard ends it. A heartbeat's registration that never
+      // comes ends at the row's deadline, naming it (`bootPlacedSession`).
     });
 
     test("a refused reading registers no place and clears the one it held", async () => {
@@ -614,8 +571,9 @@ describe("envoy OMP extension", () => {
           await session.shutDown();
         }
       });
-      // What can hang is the boot, a heartbeat's registration or the shutdown, should one wait on
-      // a timer, which the test's clock never runs here; the command's guard ends it.
+      // What can hang is the boot or the shutdown, should one wait on a timer, which the test's
+      // clock never runs here; the command's guard ends it. A heartbeat's registration that never
+      // comes ends at the row's deadline, naming it (`bootPlacedSession`).
     });
 
     test("a timed-out reading registers the last place read", async () => {
@@ -635,8 +593,9 @@ describe("envoy OMP extension", () => {
           await session.shutDown();
         }
       });
-      // What can hang is the boot, a heartbeat's registration or the shutdown, should one wait on
-      // a timer, which the test's clock never runs here; the command's guard ends it.
+      // What can hang is the boot or the shutdown, should one wait on a timer, which the test's
+      // clock never runs here; the command's guard ends it. A heartbeat's registration that never
+      // comes ends at the row's deadline, naming it (`bootPlacedSession`).
     });
 
     test("a reading that throws still registers the session, without a place", async () => {

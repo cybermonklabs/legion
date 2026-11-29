@@ -7,7 +7,7 @@
 import { describe, expect, setSystemTime } from "bun:test";
 import { BUS_UNANSWERED_PREFIX } from "@legion/contracts";
 import { INBOUND_FIRST_OPEN_BOUND_MS } from "@legion/envoy-client/inbound-outage";
-import { until } from "@legion/test-fixtures/wait";
+import { settled, until } from "@legion/test-fixtures/wait";
 import { logger } from "@oh-my-pi/pi-utils";
 import {
   bootConsumer,
@@ -16,7 +16,13 @@ import {
   type Registration,
   SESSION,
 } from "../test/consumer-delivery-session";
-import { onPassClock, rowProbe, settle, useExtensionHarness } from "../test/extension-harness";
+import {
+  onPassClock,
+  rowLogSink,
+  rowProbe,
+  settle,
+  useExtensionHarness,
+} from "../test/extension-harness";
 import { natsState, test } from "../test/listener-stand-in";
 
 useExtensionHarness();
@@ -180,7 +186,7 @@ describe("consumer delivery", () => {
   // the bound.
   test("the first registration that finds no relay subject is logged at once at warn, a later one of the same outage logs nothing more, and the notice, its card and its pane note wait for the bound", async () => {
     const logged: string[] = [];
-    const stopSink = logger.registerLogSink((entry) => {
+    const stopSink = rowLogSink((entry) => {
       if (entry.message.startsWith("envoy: ")) logged.push(`${entry.level} ${entry.message}`);
     });
     natsState.failConnects = 99;
@@ -406,7 +412,7 @@ describe("consumer delivery", () => {
   // receives nothing, that its inbound messages are unavailable, or that they are back.
   test("(e) the pane and the log tell a bus-outage 503 past the bound as a registration not recorded for certain, and the accepted registration after it as one the listener recorded", async () => {
     const logged: string[] = [];
-    const stopSink = logger.registerLogSink((entry) => {
+    const stopSink = rowLogSink((entry) => {
       if (entry.message.startsWith("envoy: ")) logged.push(`${entry.level} ${entry.message}`);
     });
     const session = await bootConsumer("consumer-unrecorded-lines", {
@@ -506,7 +512,7 @@ describe("consumer delivery", () => {
     try {
       const sent = session.registrations.length;
       session.release();
-      await navigating;
+      await settled("the session event's pass to end", Promise.resolve(navigating));
       await until(
         "the heartbeat's registration",
         rowProbe(() => session.registrations.length > sent)
@@ -519,11 +525,14 @@ describe("consumer delivery", () => {
     }
   });
 
-  // The outage report's own rule says that a stopping session is told nothing
-  // (`inboundUnavailable`'s `stopping`), since the refusal of every registration once the stop
-  // began does not reach this case: a registration already on the wire when the stop began is
-  // answered during it, and its refusal says nothing about what a session whose record is deleted
-  // next receives. A stopping host is never settled, so a notice raised then would be held
+  // A registration already on the wire when the stop began is answered during it, which the
+  // refusal of every registration once the stop began does not reach, and its refusal says nothing
+  // about what a session whose record is deleted next receives. Two layers keep the session silent
+  // then: the outage report's own rule that a stopping session is told nothing
+  // (`inboundUnavailable`'s `stopping`), and the extension's tell gate, which checks
+  // `shuttingDown` before the pane note, the notice and the log line. So the row catches a session
+  // told during the stop, and neither layer removed alone: with one removed, the other still keeps
+  // the session silent. A stopping host is never settled, so a notice raised then would be held
   // (`heldNotices`): the control row after it shows a notice held.
   test("a registration on the wire when the stop began and refused during it tells the session nothing", async () => {
     const session = await bootConsumer("consumer-stop-refused-on-wire");
@@ -539,8 +548,8 @@ describe("consumer delivery", () => {
     const stopping = session.stop();
     session.refuse({ status: 409, reason: "not_requested" });
     session.release();
-    await stopping;
-    await navigating;
+    await settled("the session's stop to end", stopping);
+    await settled("the session event's pass to end", Promise.resolve(navigating));
     await settle();
 
     expect(session.cards("Envoy inbound unavailable")).toEqual([]);

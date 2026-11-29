@@ -20,6 +20,7 @@ import {
   targetedDispatchEnvelope,
   UNRACED_PASS_DEADLINE_MS,
   useExtensionHarness,
+  withEnvoyTimings,
 } from "../test/extension-harness";
 import { response, rowCheck, test } from "../test/listener-stand-in";
 
@@ -209,26 +210,16 @@ describe("consumer delivery", () => {
       },
     });
 
-    // The row reads each frame's replies whole, and a frame the session holds is sent `progress`
-    // every 20 s (`RELAY_PROGRESS_INTERVAL_MS`) until it is answered, on an interval of this
-    // process that `createConsumerDelivery` arms as it receives the frame. On the real clock the
-    // BTW, held from its relay to its answer, and the next frame, held from its relay to its done,
-    // raced that interval with the row's own work, and a host slow enough put a `progress` in a
-    // list the row reads. So the frames are relayed on the test's clock (`onPassClock`), where
-    // each interval is armed and ends only once the clock moves, which it never does here. Nothing
-    // the row waits for needs it to: the side turn arms no timer (`runEphemeralTurn`; the stand-in
-    // answers once the row resolves it), the relay subject stays open, so no redial or resubscribe
-    // delay comes into it, the host writes each card after a microtask, and the Dispatch reply's
+    // The BTW is held from its relay to its answer, and the next frame from its relay to its done,
+    // so the frames are relayed on the test's clock (`onPassClock`), as the header of
+    // `consumer-delivery.test.ts` says. Beside what it lists, the side turn arms no timer
+    // (`runEphemeralTurn`; the stand-in answers once the row resolves it), and the Dispatch reply's
     // deadline and its attempt's silence bound (`DispatchClient`, 60 s and 20 s) end only once the
-    // clock moves, while the stand-in listener answers the reply at once. Everything between runs
-    // in process, on real turns, so each wait holds the clock for its count of turns (`hold`). The
-    // boot runs before, on the real clock: it holds no frame, so it arms no interval. Most
-    // consumer rows boot so; the refused-registration rows boot on the test's clock instead.
+    // clock moves, while the stand-in listener answers the reply at once.
     await onPassClock(async (clock) => {
       const btw = session.relay(1, targetedDispatchEnvelope("btw", "btw-running"));
       // The side turn starts on real turns, with the clock held.
       await clock.hold("the BTW's side turn", () => sideTurns === 1);
-      expect(sideTurns).toBe(1);
       const next = session.relay(2, peer("after-btw"));
       await clock.hold("the next frame's done", () => session.replies(next).includes("done"));
 
@@ -238,31 +229,17 @@ describe("consumer delivery", () => {
 
       answering.resolve({ replyText: "the answer" });
       await clock.hold("the BTW's done", () => session.replies(btw).includes("done"));
-      expect(session.replies(btw)).toContain("done");
       expect(session.dispatchReplies).toHaveLength(1);
       expect(session.cards("dispatch-btw-running")).toHaveLength(0);
     });
-    // What can hang is the boot's wait for its first registration (`bootConsumer`, on the real
-    // clock), which ends at the row's deadline; every wait on the test's clock ends by its own
-    // count of turns (`onPassClock`).
   });
 
   test("a card Escape cleared from the queue between received and done is shown once afterwards, and done only after that write", async () => {
     const session = await bootConsumer("consumer-queue-cleared", { turn: "streaming" });
 
-    // The frame is held from its relay to its done, and a held frame is sent `progress` every 20 s
-    // (`RELAY_PROGRESS_INTERVAL_MS`), on an interval of this process that `createConsumerDelivery`
-    // arms as it receives the frame. On the real clock the row's work from the relay to the done
-    // raced that interval, and a host slow enough put a `progress` in the replies the row reads.
-    // So the frame is relayed on the test's clock (`onPassClock`), as in the BTW row before: the
-    // interval is armed there and ends only once the clock moves, which it never does here.
-    // Nothing the row waits for needs it to: the relay subject stays open, so no redial or
-    // resubscribe delay comes into it, the host writes each card after a microtask, and each
-    // heartbeat pass's deadline and its listener calls' bounds end only once the clock moves,
-    // while the stand-in listener answers each call at once. Everything between runs in process,
-    // on real turns, so each wait holds the clock for its count of turns (`hold`, `run`). The
-    // boot runs before, on the real clock: it holds no frame, so it arms no interval. Most
-    // consumer rows boot so; the refused-registration rows boot on the test's clock instead.
+    // The frame is held from its relay to its done, so it is relayed on the test's clock
+    // (`onPassClock`), as the header of `consumer-delivery.test.ts` says. Beside what it lists,
+    // each heartbeat pass's deadline and its listener calls' bounds end only once the clock moves.
     await onPassClock(async (clock) => {
       const inbox = session.relay(5, peer("cleared"));
       const handed = () => session.cards("evt-cleared").length > 0;
@@ -286,9 +263,6 @@ describe("consumer delivery", () => {
       await session.tick(clock);
       expect(session.events.filter((event) => event === "written evt-cleared")).toHaveLength(1);
     });
-    // What can hang is the boot's wait for its first registration (`bootConsumer`, on the real
-    // clock), which ends at the row's deadline; every wait on the test's clock ends by its own
-    // count of turns (`onPassClock`).
   });
 
   // A peer's message whose JSON payload is nested past the depth the card's TOON encoder reaches
@@ -307,9 +281,8 @@ describe("consumer delivery", () => {
         1,
         JSON.stringify({ event_id: "evt-deep", source: "agent", topic: AGENT, payload: nested })
       );
-      // The answer that settles the frame: `done` once it is taken, `nak` once it failed. The
-      // harness's own `until`, which both sides removed, took a deadline of its own here (30_000);
-      // this wait ends at the row's deadline.
+      // The answer that settles the frame: `done` once it is taken, `nak` once it failed. The wait
+      // ends at the row's deadline.
       await until(
         "the frame's settling answer",
         rowProbe(
@@ -351,10 +324,8 @@ describe("consumer delivery", () => {
       // to the write ran inside that 30 s window, and a host slow enough would read 5 h 1 min.
       // So the row reads the time, relays the frame and has the host write it on the test's clock
       // (`onPassClock`), whose `Date.now()` moves only as the row moves it, which it never does
-      // here. No timer matters: the frame's 20 s progress interval (`RELAY_PROGRESS_INTERVAL_MS`)
-      // is armed and ends only once the clock moves, the host writes the card after a microtask,
-      // and the listener answers each call at once, in process. The boot runs before, on the real
-      // clock: it holds no frame, and the row reads no time of it.
+      // here. No timer matters, as the header of `consumer-delivery.test.ts` says of a row that
+      // holds a frame, and the row reads no time of the boot, which runs before, on the real clock.
       await onPassClock(async (clock) => {
         const sentAt = Date.now() - (5 * 3_600_000 + 30_000);
         const frame = JSON.stringify({ ...JSON.parse(peer("card-age-late")), issued_at: sentAt });
@@ -396,9 +367,6 @@ describe("consumer delivery", () => {
         // The card the host keeps is the one it was handed.
         expect(card.content).not.toContain("delivered:");
       });
-      // What can hang is the boot's wait for its first registration (`bootConsumer`, on the real
-      // clock), which ends at the row's deadline; every wait on the test's clock ends by its own
-      // count of turns (`onPassClock`).
     });
 
     // The mirror of the case above: a machine whose clock runs 4 h 45 min ahead of the listener's
@@ -447,81 +415,87 @@ describe("consumer delivery", () => {
     // reached it, from its own ledger record, and never when the session before it was shown it.
     test("an event in the session the host moved to reads that session's own delivery time", async () => {
       // An hour, past the command's guard, so no deadline ends a pass (`UNRACED_PASS_DEADLINE_MS`).
-      process.env.ENVOY_PASS_DEADLINE_MS = String(UNRACED_PASS_DEADLINE_MS);
-      const session = await bootConsumer("card-age-moved", { turn: "streaming" });
-      session.relay(1, peer("card-age-moved"));
-      await until(
-        "the relayed card",
-        rowProbe(() => session.cards("evt-card-age-moved").length > 0)
-      );
-      await session.take();
+      await withEnvoyTimings({ passDeadlineMs: UNRACED_PASS_DEADLINE_MS }, async () => {
+        const session = await bootConsumer("card-age-moved", { turn: "streaming" });
+        session.relay(1, peer("card-age-moved"));
+        await until(
+          "the relayed card",
+          rowProbe(() => session.cards("evt-card-age-moved").length > 0)
+        );
+        await session.take();
 
-      // The host resumes a session it left, whose file holds no record of this event: what that
-      // session was shown is its own file's, and this process's write for the session before it
-      // is not in it.
-      const mark = session.fixture.entries.length;
-      const movedFile = () => session.fixture.entries.slice(mark);
-      const resumed = sessionContext("ses_moved");
-      const movedContext = {
-        ...resumed,
-        sessionManager: { ...resumed.sessionManager, getBranch: movedFile, getEntries: movedFile },
-      };
-      await session.fixture.handlers.get("session_switch")?.({ reason: "resume" }, movedContext);
-      await settle();
+        // The host resumes a session it left, whose file holds no record of this event: what that
+        // session was shown is its own file's, and this process's write for the session before it
+        // is not in it.
+        const mark = session.fixture.entries.length;
+        const movedFile = () => session.fixture.entries.slice(mark);
+        const resumed = sessionContext("ses_moved");
+        const movedContext = {
+          ...resumed,
+          sessionManager: {
+            ...resumed.sessionManager,
+            getBranch: movedFile,
+            getEntries: movedFile,
+          },
+        };
+        await session.fixture.handlers.get("session_switch")?.({ reason: "resume" }, movedContext);
+        await settle();
 
-      const [card] = session.cards("evt-card-age-moved");
-      if (card === undefined) throw new Error("the card was not handed");
-      // Handed before this process started, as a card held across a restart is: the request time
-      // is no delivery time for it, so with nothing in this session's file it stays as it is.
-      const written = {
-        role: "custom",
-        customType: card.customType,
-        content: card.content,
-        display: true,
-        details: card.details,
-        timestamp: 1,
-      };
-      const contextHandler = session.fixture.handlers.get("context");
-      if (contextHandler === undefined) throw new Error("no context handler was registered");
-      const movedWithoutRecord =
-        JSON.stringify(await contextHandler({ messages: [written] }, movedContext)) ?? "";
+        const [card] = session.cards("evt-card-age-moved");
+        if (card === undefined) throw new Error("the card was not handed");
+        // Handed before this process started, as a card held across a restart is: the request
+        // time is no delivery time for it, so with nothing in this session's file it stays as it
+        // is.
+        const written = {
+          role: "custom",
+          customType: card.customType,
+          content: card.content,
+          display: true,
+          details: card.details,
+          timestamp: 1,
+        };
+        const contextHandler = session.fixture.handlers.get("context");
+        if (contextHandler === undefined) throw new Error("no context handler was registered");
+        const movedWithoutRecord =
+          JSON.stringify(await contextHandler({ messages: [written] }, movedContext)) ?? "";
 
-      // The write this session's host made, a minute and a half before this request.
-      const movedAt = Math.floor((Date.now() - 90_000) / 1_000) * 1_000;
-      const movedIso = `${new Date(movedAt).toISOString().slice(0, 19)}Z`;
-      const recorded = {
-        ...movedContext,
-        sessionManager: {
-          ...movedContext.sessionManager,
-          getBranch: () => [
-            ...movedFile(),
-            {
-              type: "custom",
-              customType: REPLAY_DELIVERED_ENTRY,
-              data: { event_id: "evt-card-age-moved", at: movedAt },
-            },
-          ],
-        },
-      };
-      const movedWithRecord = JSON.stringify(
-        await contextHandler({ messages: [written] }, recorded)
-      );
-      const live = JSON.stringify(
-        await contextHandler({ messages: [written] }, sessionContext(SESSION))
-      );
-      const liveAgain = JSON.stringify(
-        await contextHandler({ messages: [written] }, sessionContext(SESSION))
-      );
+        // The write this session's host made, a minute and a half before this request.
+        const movedAt = Math.floor((Date.now() - 90_000) / 1_000) * 1_000;
+        const movedIso = `${new Date(movedAt).toISOString().slice(0, 19)}Z`;
+        const recorded = {
+          ...movedContext,
+          sessionManager: {
+            ...movedContext.sessionManager,
+            getBranch: () => [
+              ...movedFile(),
+              {
+                type: "custom",
+                customType: REPLAY_DELIVERED_ENTRY,
+                data: { event_id: "evt-card-age-moved", at: movedAt },
+              },
+            ],
+          },
+        };
+        const movedWithRecord = JSON.stringify(
+          await contextHandler({ messages: [written] }, recorded)
+        );
+        const live = JSON.stringify(
+          await contextHandler({ messages: [written] }, sessionContext(SESSION))
+        );
+        const liveAgain = JSON.stringify(
+          await contextHandler({ messages: [written] }, sessionContext(SESSION))
+        );
 
-      // Never the time the session shown it first was shown it: with nothing in this session's
-      // file, its request states no delivery time at all.
-      expect(movedWithoutRecord).not.toContain("delivered:");
-      expect(movedWithRecord).toContain(`delivered: \\"${movedIso}\\"`);
-      // The session shown it first reads its own write, which its `message_end` fixed.
-      expect(live).toMatch(/\\n {2}delivered: \\"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\\"\\n/);
-      expect(live).not.toContain(movedIso);
-      // Returning to it reads the same bytes, so the provider's prompt cache reads them again.
-      expect(liveAgain).toBe(live);
+        // Never the time the session shown it first was shown it: with nothing in this session's
+        // file, its request states no delivery time at all.
+        expect(movedWithoutRecord).not.toContain("delivered:");
+        expect(movedWithRecord).toContain(`delivered: \\"${movedIso}\\"`);
+        // The session shown it first reads its own write, which its `message_end` fixed.
+        expect(live).toMatch(/\\n {2}delivered: \\"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\\"\\n/);
+        expect(live).not.toContain(movedIso);
+        // Returning to it reads the same bytes, so the provider's prompt cache reads them again.
+        expect(liveAgain).toBe(live);
+      });
       // What can hang is the boot's wait for its first registration (`bootConsumer`) or the wait
       // for the relayed card, each of which ends at the row's deadline.
     });

@@ -8,11 +8,25 @@
 // rows of one subject and stays under 1,000 lines.
 // They boot one session (`../test/consumer-delivery-session`) on one harness
 // (`../test/extension-harness`).
+//
+// A frame the session holds is sent `progress` every 20 s (`RELAY_PROGRESS_INTERVAL_MS`) until it
+// is answered, on an interval of this process that `createConsumerDelivery` arms as it receives
+// the frame. On the real clock a row of the three files that reads a held frame's replies whole
+// raced that interval with its own work, and a host slow enough put a `progress` in a list the row
+// reads. So such a row relays its frames on the test's clock (`onPassClock`), where each interval
+// is armed and ends only once the clock moves, which it never does there. Nothing such a row waits
+// for needs it to: the relay subject stays open, so no redial or resubscribe delay comes into it,
+// the host writes each card after a microtask, and the stand-in listener answers each call at
+// once. Everything between runs in process, on real turns, so each wait holds the clock for its
+// count of turns (`hold`, `run`). The row boots before, on the real clock: the boot holds no
+// frame, so it arms no interval. Most consumer rows boot so; the refused-registration rows boot on
+// the test's clock instead. What can hang in such a row is the boot's wait for its first
+// registration (`bootConsumer`, on the real clock), which ends at the row's deadline; every wait
+// on the test's clock ends by its own count of turns (`onPassClock`).
 import { describe, expect } from "bun:test";
 import { legacyDispatchIssueSubject } from "@legion/contracts";
 import { deliverSubject, RelayHeader } from "@legion/envoy-client/consumer-delivery";
 import { until } from "@legion/test-fixtures/wait";
-import { logger } from "@oh-my-pi/pi-utils";
 import { REPLAY_STATE_ENTRY } from "../src/missed-messages";
 import {
   bootConsumer,
@@ -26,6 +40,7 @@ import type { EnvoyModule } from "../test/envoy-module";
 import {
   createPi,
   onPassClock,
+  rowLogSink,
   rowProbe,
   rowSessionShutdown,
   sessionContext,
@@ -97,19 +112,8 @@ describe("consumer delivery", () => {
   test("answers received before any host work and done only once each card is written, in stream order", async () => {
     const session = await bootConsumer("consumer-order", { turn: "streaming" });
 
-    // The row reads each frame's replies whole, and a frame the session holds is sent `progress`
-    // every 20 s (`RELAY_PROGRESS_INTERVAL_MS`) until it is answered, on an interval of this
-    // process that `createConsumerDelivery` arms as it receives the frame. On the real clock the
-    // three frames, held from their relay to the take, raced that interval with the row's work,
-    // and a host slow enough put a `progress` in a list the row reads. So the frames are relayed
-    // on the test's clock (`onPassClock`), as in the BTW row below, where each interval is armed
-    // and ends only once the clock moves, which it never does here. Nothing the row waits for
-    // needs it to: the relay subject stays open, so no redial or resubscribe delay comes into it,
-    // the host writes each card after a microtask, and the stand-in listener answers each call at
-    // once. Everything between runs in process, on real turns, so each wait holds the clock for
-    // its count of turns (`hold`, `run`). The boot runs before, on the real clock: it holds no
-    // frame, so it arms no interval. Most consumer rows boot so; the refused-registration rows
-    // boot on the test's clock instead.
+    // The three frames are held from their relay to the take, so they are relayed on the test's
+    // clock (`onPassClock`), as this file's header says.
     await onPassClock(async (clock) => {
       const inboxes = [1, 2, 3].map((seq) => session.relay(seq, peer(`order-${seq}`)));
       await clock.hold("the third frame's card", () => session.cards("evt-order-3").length > 0);
@@ -133,9 +137,6 @@ describe("consumer delivery", () => {
         );
       }
     });
-    // What can hang is the boot's wait for its first registration (`bootConsumer`, on the real
-    // clock), which ends at the row's deadline; every wait on the test's clock ends by its own
-    // count of turns (`onPassClock`).
   });
 
   test("a frame written before a restart and relayed again after it is answered done and not shown again", async () => {
@@ -406,7 +407,7 @@ describe("consumer delivery", () => {
     ];
     let answer = () => response({});
     const warnings: string[] = [];
-    const stopSink = logger.registerLogSink((entry) => {
+    const stopSink = rowLogSink((entry) => {
       if (entry.level === "warn" && entry.message.includes("subscription removal")) {
         warnings.push(entry.message);
       }

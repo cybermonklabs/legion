@@ -152,7 +152,6 @@ describe("envoy OMP extension", () => {
   // start of Oh My Pi causes, and answers the next one: the pass dials again rather than register
   // with no relay.
   test("a first NATS dial that fails once is dialed again, and the session_start pass registers with its relay", async () => {
-    const ownRow = rowCheck();
     globalThis.fetch = standInFetch(async (input, init) =>
       responseWithRegistration(input, init, {})
     );
@@ -184,7 +183,7 @@ describe("envoy OMP extension", () => {
       ).toEqual([]);
       expect(notifications.filter((message) => message.includes("not registered"))).toEqual([]);
     } finally {
-      if (ownRow()) setNatsConnectForTests(natsStandIn);
+      setNatsConnectForTests(natsStandIn);
     }
     // Every wait on the test's clock above ends by its own count of turns or steps
     // (`onPassClock`). The module's import and the extension's load before it are awaited on the
@@ -195,7 +194,6 @@ describe("envoy OMP extension", () => {
   // start blocks the event loop as a fresh one does, and its pass also reads the interests the
   // session registered before. The dial the hub closes is dialed again there too.
   test("a session resumed in a new pod, whose first dial the hub closes, is dialed again and registers with its relay in its session_start pass", async () => {
-    const ownRow = rowCheck();
     const registrations: { readonly consumer: boolean }[] = [];
     globalThis.fetch = standInFetch(async (input, init) => {
       const url = new URL(input.toString());
@@ -249,7 +247,7 @@ describe("envoy OMP extension", () => {
       ).toEqual([]);
       expect(notifications.filter((message) => message.includes("not registered"))).toEqual([]);
     } finally {
-      if (ownRow()) setNatsConnectForTests(natsStandIn);
+      setNatsConnectForTests(natsStandIn);
     }
     // Every wait on the test's clock above ends by its own count of turns or steps
     // (`onPassClock`). The module's import and the extension's load before it are awaited on the
@@ -832,7 +830,6 @@ describe("envoy OMP extension", () => {
     // clock, so the row runs on the test's clock (`onPassClock`), which the start's own work does
     // not move: the bound is then the whole 7.5 s. On the real clock the row read it as more than
     // 6 s, which a host slow enough to spend 1.5 s of the pass before its dial failed would fail.
-    const ownRow = rowCheck();
     await withEnvoyTimings({ heartbeatMs: 5_000, passDeadlineMs: 7_500 }, () =>
       onPassClock(async (clock) => {
         globalThis.fetch = standInFetch(async (input, init) =>
@@ -856,7 +853,7 @@ describe("envoy OMP extension", () => {
           // the one dial is bounded by the whole deadline, which nothing has spent.
           expect(bounds).toEqual([7_500]);
         } finally {
-          if (ownRow()) setNatsConnectForTests(natsStandIn);
+          setNatsConnectForTests(natsStandIn);
         }
       })
     );
@@ -944,7 +941,9 @@ describe("envoy OMP extension", () => {
         setNatsConnectForTests(natsStandIn);
       }
     });
-    // What can hang is the import of the row's own instance, or a session's boot or shutdown, each
+    // What can hang is the import of the row's own instance, awaited before the clock, or a
+    // session's load in the loop, awaited in the clock's body but not through the clock: neither
+    // has a bound of its own, and the command's guard ends them. A session's start or shutdown is
     // held for at most 10_000 turns of the test's clock.
   });
 
