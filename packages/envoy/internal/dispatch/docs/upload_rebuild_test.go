@@ -467,7 +467,7 @@ func listenerConnection(t *testing.T, service *Service, id string) func() {
 		testwait.Eventually(t, "the closed listener connection to leave pg_stat_activity", func() bool {
 			var listed bool
 			if err := service.store.Pool.QueryRow(context.Background(),
-				`select exists (select 1 from pg_stat_activity where pid = $1)`, pid).Scan(&listed); err != nil {
+				`select exists (select 1 from pg_stat_activity where datname = current_database() and pid = $1)`, pid).Scan(&listed); err != nil {
 				t.Fatalf("read pg_stat_activity: %v", err)
 			}
 			return !listed

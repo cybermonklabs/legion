@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"maps"
 	"slices"
 
@@ -104,7 +103,7 @@ func (s *Service) rebuildUpload(ctx context.Context, op *liveOperation, tree *pm
 		return nil, 0, err
 	}
 	op.fork = fork
-	slog.Info("dispatch: an upload past the decode cap rebuilt its document's history",
+	s.log().Info("dispatch: an upload past the decode cap rebuilt its document's history",
 		"room", artifactID, "removed_updates", report.RemovedUpdates, "removed_snapshots", report.RemovedSnapshots,
 		"head", report.Head, "replaced_history_clients", len(retired))
 	return seed, persistence.Version(report.Head), nil
@@ -192,7 +191,7 @@ func (s *Service) refuseRetiredClients(info websocket.PeerUpdateInfo) error {
 	for _, carried := range []*crdt.IDSet{ids.Inserts, ids.Deletes} {
 		for _, client := range carried.Clients() {
 			if _, retired := instance.retired[client]; retired {
-				slog.Info("dispatch: refused a browser's update carrying the history its document's rebuild replaced",
+				s.log().Info("dispatch: refused a browser's update carrying the history its document's rebuild replaced",
 					"room", info.Room, "update_bytes", len(info.Update), "client", uint64(client))
 				return &websocket.PeerClose{Code: documentSchemaCloseCode, Reason: documentRebuiltCloseReason}
 			}
