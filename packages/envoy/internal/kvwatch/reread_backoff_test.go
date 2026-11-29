@@ -22,7 +22,9 @@ func TestARereadBackoffDoublesToItsCapAndStartsAgainOnceAReadCompletes(t *testin
 	if _, err := kv.Put("one", []byte("1")); err != nil {
 		t.Fatalf("put: %v", err)
 	}
-	whole := func(ctx context.Context, kv jetstream.KeyValue) (jetstream.KeyWatcher, error) { return kv.WatchAll(ctx) }
+	whole := func(ctx context.Context, kv jetstream.KeyValue) (jetstream.KeyWatcher, error) {
+		return kv.WatchAll(ctx)
+	}
 	handle := scripted(kv, stallsAfter(0), stallsAfter(0), stallsAfter(0), stallsAfter(0), whole, stallsAfter(0))
 	into := newSeen()
 	arm := &armed{}
