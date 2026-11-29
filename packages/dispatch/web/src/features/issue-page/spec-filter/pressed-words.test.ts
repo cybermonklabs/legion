@@ -384,6 +384,22 @@ test("a press the browser answers before a line's last space stays there where a
   });
 });
 
+// The end of a paragraph ends the line the press was on, as a hard break does: a statement holds
+// one paragraph or more (`pmdoc/schema/blocks.json`'s `requirement`), and the view draws each as a
+// `p`. A press the browser answers before the last space of a paragraph that a picture naming no
+// artifact ends goes to the end of that paragraph, past the picture, and says it is past the atom,
+// and not into the next paragraph.
+test("a press past a picture that names no artifact, which ends a paragraph, goes to the end of that paragraph", () => {
+  const empty = [new DOMRect(718, 495, 0, 19)];
+  const html = `<p>${LINE_END}${EMPTY_LINK}</p><p>Second paragraph.</p>`;
+  expect(withLines(empty, () => pressIn(html, LINE_END, LINE_END.length - 1))).toEqual({
+    x: 1,
+    y: 2,
+    offset: LINE_END.length,
+    pastAtom: true,
+  });
+});
+
 /** The press at the end of `NOTE` at the point (`x`, `y`): it stays inside the atom after the
  *  note, at its start, or with `pastAtom`, goes after it. */
 function noteEnd(x: number, y: number, pastAtom?: true): CaretAt {

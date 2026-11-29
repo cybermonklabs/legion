@@ -2952,11 +2952,12 @@ test("a press past an atom that ends a statement's block puts the caret after it
 /**
  * Presses statement r1's words in the blank space past the end of the line that the element
  * `marked` finds in them ends, and waits for the caret to stand in the run of places `caret` sets
- * `between` to in the editor's paragraph, which holds no text. The words are `text`, drawn from
- * the server's reading with `names` as the page's batched read named its references, and the
- * stage's editable holds `held`, a plain paragraph standing in for the editor's drawing. The
- * browser answers the point with the end of the element's last text, as Chromium answers a point
- * past the end of the line a marked element ends, or, where the element holds no text - a
+ * `between` to in the editor's first paragraph, which holds no text. The words are `text`, drawn
+ * from the server's reading with `names` as the page's batched read named its references, and the
+ * stage's editable holds `held`, a plain paragraph standing in for the editor's drawing, and after
+ * it `heldAfter`, the block's paragraphs after its first, where the statement holds more than one.
+ * The browser answers the point with the end of the element's last text, as Chromium answers a
+ * point past the end of the line a marked element ends, or, where the element holds no text - a
  * picture, a link drawn with no words - with the place right after it in its parent, as Chromium
  * answers a point past a picture that ends a line; happy-dom lays nothing out, so the element is
  * given one box, on the press's line, that the press stands right of.
@@ -2964,19 +2965,26 @@ test("a press past an atom that ends a statement's block puts the caret after it
 async function pressPastLineEnd({
   caret,
   held,
+  heldAfter,
   marked,
   names,
   text,
 }: {
   caret: (paragraph: HTMLElement, between: Range) => void;
   held: ReactNode;
+  heldAfter?: ReactNode;
   marked: (words: HTMLElement) => Element | null;
   names?: ReadonlyMap<string, string>;
   text: string;
 }): Promise<void> {
   const user = userEvent.setup();
   const { restore, view } = stageStatement({
-    block: <p>{held}</p>,
+    block: (
+      <>
+        <p>{held}</p>
+        {heldAfter}
+      </>
+    ),
     names,
     text,
     tree: displayTree(text),
@@ -3112,6 +3120,80 @@ test("a press past inline HTML that a hard break follows puts the caret after it
       return atom;
     },
     text: "Kept by <name>\\\nSecond line.",
+  });
+});
+
+// A statement's block holds one paragraph or more (`pmdoc/schema/blocks.json`'s `requirement`),
+// and the end of a paragraph ends the line the press was on, as a hard break does. A press past
+// inline HTML that ends the first of two paragraphs says it fell past an atom, and the caret goes
+// after the atom, in that paragraph, before the separator and the break ProseMirror draws after an
+// atom that ends a paragraph. Counted on to the second paragraph's text, the press would put the
+// caret at the start of the second paragraph.
+test("a press past inline HTML that ends a statement's first paragraph puts the caret after it, in that paragraph", async () => {
+  await pressPastLineEnd({
+    caret: (paragraph, between) => {
+      const atom = paragraph.querySelector('[data-type="html"]');
+      const separator = paragraph.querySelector(".ProseMirror-separator");
+      if (atom === null || separator === null) {
+        throw new Error("the editor's first paragraph holds no inline HTML and no separator");
+      }
+      between.setStartAfter(atom);
+      between.setEndBefore(separator);
+    },
+    held: (
+      <>
+        {"First words, kept by "}
+        <span contentEditable={false} data-type="html">
+          {"<name>"}
+        </span>
+        <img alt="" className="ProseMirror-separator" />
+        <br className="ProseMirror-trailingBreak" />
+      </>
+    ),
+    heldAfter: <p>{"Second paragraph."}</p>,
+    marked: (words) => {
+      const atom = words.querySelector('[data-type="html"]');
+      expect(atom?.textContent).toBe("<name>");
+      expect(atom?.parentElement?.textContent).toBe("First words, kept by <name>");
+      expect(atom?.parentElement?.nextElementSibling?.textContent).toBe("Second paragraph.");
+      return atom;
+    },
+    text: "First words, kept by <name>\n\nSecond paragraph.",
+  });
+});
+
+// The same press past a reference that ends the first of two paragraphs: the editor holds the
+// reference as written, as text, so the caret goes to the end of that text, in the first
+// paragraph. Counted on to the second paragraph's text, the press would put the caret at the start
+// of the second paragraph.
+test("a press past a reference that ends a statement's first paragraph puts the caret after it, in that paragraph", async () => {
+  const cited = "dispatch://CORE-2";
+  await pressPastLineEnd({
+    caret: (paragraph, between) => {
+      const written = paragraph.querySelector("span[hidden]")?.firstChild;
+      if (written == null) {
+        throw new Error("the editor's first paragraph holds no reference as written");
+      }
+      between.setStart(written, cited.length);
+      between.setEnd(paragraph, paragraph.childNodes.length);
+    },
+    held: (
+      <>
+        {"Read "}
+        <span contentEditable={false}>CORE-2 The other issue</span>
+        <span hidden>{cited}</span>
+      </>
+    ),
+    heldAfter: <p>{"Second paragraph."}</p>,
+    marked: (words) => {
+      const link = words.querySelector(`a[data-row-reference="${cited}"]`);
+      expect(link?.textContent).toBe("CORE-2 The other issue");
+      expect(link?.parentElement?.textContent).toBe("Read CORE-2 The other issue");
+      expect(link?.parentElement?.nextElementSibling?.textContent).toBe("Second paragraph.");
+      return link;
+    },
+    names: new Map([[cited, "The other issue"]]),
+    text: `Read ${cited}\n\nSecond paragraph.`,
   });
 });
 
