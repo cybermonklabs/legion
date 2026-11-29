@@ -672,9 +672,11 @@ func TestWorkHoldLetsTheRetroAfterACloseStart(t *testing.T) {
 // and the opening starts nothing of it. Here the hold stopped the child's implementer at work in
 // implementing, and the claim kept its phase task. The child then merged and closed with its
 // production check open on the implementer, and the opening starts no claim of an issue out of the
-// workflow (treeClaims). The look's start, run while the gate is still closed, ends the hold of the
-// claim (startOfAHeldClaim, supervise.Machine.EndHold): the claim is started in its session with
-// the look's task alone, no opening's sentences and not the phase task, and no start is left.
+// workflow (treeClaims). The look's start, run while the gate is still closed, gives the look id the
+// check holds for that look (checkLookID), so the look's fence (checkLookHolds) lets it through. It
+// ends the hold of the claim (startOfAHeldClaim, supervise.Machine.EndHold): the claim is started
+// in its session with the look's task alone, no opening's sentences and not the phase task, and no
+// start is left.
 // Without that end, the look's start waits for the tree's record of the hold to end, and this row
 // fails.
 func TestWorkHoldLeavesAClosedMembersCheckLookAlone(t *testing.T) {
@@ -687,7 +689,7 @@ func TestWorkHoldLeavesAClosedMembersCheckLookAlone(t *testing.T) {
 	check := openCheck(closed, "a1b2c3d4")
 	putProductionCheck(t, m.pool, m.records, check)
 	look := record.SuperviseRequest{Op: "start", Tree: closed.Tree, Role: claim.RoleImplementer, Generation: closed.Generation,
-		CheckLook: 1, CheckOpenedAt: check.OpenedAt, Task: "Production check of " + closed.Key}
+		CheckLook: 1, CheckOpenedAt: check.OpenedAt, LookID: checkLookID, Task: "Production check of " + closed.Key}
 	enqueueOutbox(t, m.pool, m.records, mustOutboxRow(t, closed.Key, look, m.clock.Now()))
 
 	m.wantStartedAlone(look, "the look's start")
@@ -1058,9 +1060,9 @@ func TestARetroAfterACloseSurvivesARestart(t *testing.T) {
 // close opens both for the implementer (INFRA-5602's s12). Each start is delivered in turn: the
 // one queued behind the other's running turn waits until that turn ends, and the report a turn
 // makes is routed by what it names and what its claim serves: the look's report names its check
-// (checkOpenedAt, which main's #5463 made the one field that selects a check report) and goes to
-// the check, the retro's names none and, from the claim serving the retro, goes to the retro —
-// whichever start came first.
+// (checkOpenedAt, which main's #5463 made the one field that selects a check report) and gives the
+// look id its task gave (checkLookID), and goes to the check, the retro's names none and, from the
+// claim serving the retro, goes to the retro — whichever start came first.
 func TestARetroAndALookOfOneClaimAreServedInTurn(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1081,14 +1083,14 @@ func TestARetroAndALookOfOneClaimAreServedInTurn(t *testing.T) {
 
 			retroRow := retroStart(t, root, claim.RoleImplementer, run, 78)
 			lookRow := mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Tree, Role: claim.RoleImplementer,
-				Generation: root.Generation, CheckLook: 1, CheckOpenedAt: check.OpenedAt, Task: "Production check of " + root.Key}, time.Now())
+				Generation: root.Generation, CheckLook: 1, CheckOpenedAt: check.OpenedAt, LookID: checkLookID, Task: "Production check of " + root.Key}, time.Now())
 			lookRow.ID = 79
 			first, second := lookRow, retroRow
 			if tc.retroFirst {
 				first, second = retroRow, lookRow
 			}
 			opened := check.OpenedAt
-			lookReport := api.HandoffCompleteRequest{Summary: "production carries the merge", Verdict: "pass", CheckOpenedAt: &opened}
+			lookReport := api.HandoffCompleteRequest{Summary: "production carries the merge", Verdict: "pass", CheckOpenedAt: &opened, LookID: checkLookID}
 			report := func(row record.OutboxRow) api.HandoffCompleteRequest {
 				if row.ID == retroRow.ID {
 					return retroReport()

@@ -578,7 +578,8 @@ func KeptOperatorTask(pending *Delivery) bool {
 // openingTask is the one task the hold's end gives a claim it stopped (EndHold): task, the start's
 // own, unless the opening keeps the task the claim kept (OpeningKeeps). Then it is the kept task's
 // work behind task's opening sentences (RequestDeliver.Opening): its phase, run, entry, kept
-// decisions, check look and review round, under task's id and row, a resend of its entry
+// decisions, check look with that look's id (Delivery.LookID, which the look fence lookHolds reads)
+// and review round, under task's id and row, a resend of its entry
 // (RequestDeliver.ResendEntry), so the row decides it and the entry the claim was given stands.
 // kept says which of the two it is. A task of an issue that has left the workflow (leftWorkflow)
 // is always the one task: the claim's kept task is work of a phase that issue has left, and the
@@ -612,7 +613,7 @@ func (m *Machine) openingTask(task RequestDeliver) (one RequestDeliver, kept boo
 		}
 	}
 	one.Phase, one.Generation, one.Entry, one.ResendEntry = p.Phase, p.Generation, p.Entry, true
-	one.Kept, one.CheckLook, one.RoundNamed = p.Kept, p.CheckLook, p.RoundNamed
+	one.Kept, one.CheckLook, one.LookID, one.RoundNamed = p.Kept, p.CheckLook, p.LookID, p.RoundNamed
 	return one, true
 }
 

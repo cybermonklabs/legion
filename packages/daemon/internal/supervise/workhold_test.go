@@ -985,6 +985,44 @@ func TestWorkHoldReleaseStartsTheClaimWithItsKeptTask(t *testing.T) {
 	})
 }
 
+// The hold's opening that keeps a look's task the claim kept (OpeningKeeps) gives the one task the
+// look's id with the look (openingTask, Delivery.LookID). The look fence (lookHolds) holds a look's
+// task only while it carries the current id of its look, so the kept look's task reaches the agent
+// behind the opening's sentences, and the send does not drop it.
+func TestWorkHoldOpeningKeepsTheLookIDOfAKeptLookTask(t *testing.T) {
+	look := CheckLook{Look: 1, OpenedAt: time.Date(2026, 11, 27, 10, 0, 0, 0, time.UTC)}
+	const (
+		lookID   = "LOOKID00000000000000000001"
+		lookTask = "Production check of LEGION-209 (look 1)."
+	)
+	h, fence := newLookHarness(t, queuedClaim())
+	fence.open(look, lookID)
+	h.reach(StateRegistered)
+	h.must(RequestDeliver{Claim: h.token, Task: lookTask, ID: "outbox:7", Row: 7, Generation: 1, CheckLook: look, LookID: lookID})
+	h.must(RequestSuspend{Claim: h.token, By: SuspendedByReleased, Reason: "the idle pod was released"})
+	h.must(directHoldStop(h))
+	h.wantHeld()
+
+	start := openingStart(h)
+	if resumed, err := h.m.EndHold(h.ctx, &start); !resumed || err != nil {
+		t.Fatalf("the hold's end = %v, %v; want the claim started", resumed, err)
+	}
+	want := holdOpening + "\n\n" + lookTask
+	if p := h.claim().Pending; p == nil || p.ID != start.ID || p.Task != want || !p.CheckLook.same(look) || p.LookID != lookID {
+		t.Fatalf("the claim holds %+v, want the kept look's task %q under %s, of look %d with its id", p, want, start.ID, look.Look)
+	}
+	if stored := h.store.load(h.token).Pending; stored == nil || stored.ID != start.ID || stored.LookID != lookID {
+		t.Fatalf("the store holds %+v, want the one task under %s with the look's id", stored, start.ID)
+	}
+	sent := len(h.prompts())
+	h.connect()
+	h.register()
+	h.ready()
+	if prompts := h.wantPrompts(sent + 1); !strings.HasSuffix(prompts[sent].Message, want) {
+		t.Fatalf("the started claim was sent %q, want the kept look's task %q", prompts[sent].Message, want)
+	}
+}
+
 // The hold's end keeps no task of news alone (Delivery.NewsOnly). Such a task holds no work, so
 // the one task is the opening start's own, and the news the kept task told, which no turn
 // confirmed, is still owed for the opening's start to carry (the daemon's startNewsOf). A kept
