@@ -27,13 +27,12 @@ const dispatchPropertyFixture = "../../../contracts/fixtures/dispatch-frame-prop
 
 // dispatchPropertyFrames is how many frames generatedDispatchFrames writes, and
 // dispatchWithheldSample how many of those the edge withholds the fixture records, in order.
-// dispatchPropertyShards is how many parallel subtests the frames' verdicts are split among: 32, so
-// that each shard's 3,125 verdicts take about half a second under -race on CI's runner, where a
-// shard of 12,500 took 1.4 to 2.2 s.
+// dispatchPropertyShards is how many subtests the frames' verdicts are split among: 64, so that
+// each shard judges at most 1,563 frames and stays well under the 1 s a leaf may take.
 const (
 	dispatchPropertyFrames = 100_000
 	dispatchWithheldSample = 200
-	dispatchPropertyShards = 32
+	dispatchPropertyShards = 64
 )
 
 // dispatchPropertyRecord is the fixture: the generated frames the edge passes on the session's own
@@ -122,16 +121,17 @@ func TestEdgeFrameVerdictOnGeneratedDispatchFrames(t *testing.T) {
 	own := contracts.LegacyAgentSubject("ses_v")
 	frames := generatedDispatchFrames()
 	// A frame's verdict is a function of that frame alone (edgeFrameVerdict with no repository
-	// reader keeps no state), so the frames are judged in dispatchPropertyShards parallel subtests,
-	// each writing the verdicts of its own run of frames, and read back in frame order once every
-	// shard has ended (the group's t.Run returns after its parallel subtests).
+	// reader keeps no state), so the frames are judged in dispatchPropertyShards subtests, each a
+	// leaf of its own. The shards run in turn in this test's one parallel slot, so the property's
+	// CPU work holds one slot of the leg and not one per shard. Each shard writes the verdicts of
+	// its own run of frames into passes, which are read back in frame order after the group's
+	// t.Run returns.
 	passes := make([]bool, len(frames))
 	t.Run("verdicts", func(t *testing.T) {
 		size := (len(frames) + dispatchPropertyShards - 1) / dispatchPropertyShards
 		for start := 0; start < len(frames); start += size {
 			end := min(start+size, len(frames))
 			t.Run(fmt.Sprintf("frames_%06d_to_%06d", start, end-1), func(t *testing.T) {
-				t.Parallel()
 				projects := []string{"PRIV"}
 				for i := start; i < end; i++ {
 					passes[i] = edgeFrameVerdict(nil, "ses_v", projects, own, []byte(frames[i])) == framePasses()
