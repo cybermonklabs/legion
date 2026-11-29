@@ -272,22 +272,22 @@ type routeDecl struct {
 	// ResultsScope is a route a results token may call: a token the secrets broker minted from a
 	// result entry for one CI run, which holds the scope results alone and names a person, one
 	// project and the run (model.Credential.ResultsOnly). Every route that does not state
-	// ResultsScope, and GET /ws/live beside them, answers such a token 403 RESULTS_ONLY_TOKEN
-	// before anything else the route does (refuseLimitedToken), so a route added later stays
-	// closed to it until its file states it. It is no value of OAuthScopes: a scope there is one
-	// the caller must hold, and no person holds results, so ResultsScope says what a credential
-	// that holds results alone may still call rather than what a route requires; for the same
-	// reason the route index (GET /api/v1), the OpenAPI document and the reference generated from
-	// it do not carry it, and only the limited-token gate reads it.
+	// ResultsScope, and GET /ws/live and GET /ws/doc/{room} beside them, answers such a token 403
+	// RESULTS_ONLY_TOKEN before anything else the route does (refuseLimitedToken), so a route
+	// added later stays closed to it until its file states it. It is no value of OAuthScopes: a
+	// scope there is one the caller must hold, and no person holds results, so ResultsScope says
+	// what a credential that holds results alone may still call rather than what a route requires;
+	// for the same reason the route index (GET /api/v1), the OpenAPI document and the reference
+	// generated from it do not carry it, and only the limited-token gate reads it.
 	ResultsScope bool
 
 	// ApproveOnly is a route an approve-only token may call: the token the secrets broker mints
 	// for a person's approve grant, binds to its own pod's key and spends through its proxy, never
 	// released (model.Credential.ApproveOnly). It acts as its person with the scopes person and
 	// approve (brokerApproveOnlyScopes), and every route that does not state ApproveOnly, and GET
-	// /ws/live beside them, answers it 403 APPROVE_ONLY_TOKEN before anything else the route does
-	// (refuseLimitedToken), so a route added later stays closed to it until its file states
-	// it.
+	// /ws/live and GET /ws/doc/{room} beside them, answers it 403 APPROVE_ONLY_TOKEN before
+	// anything else the route does (refuseLimitedToken), so a route added later stays closed to it
+	// until its file states it.
 	//
 	// The routes that state it are the routes whose OAuthScopes name approve, the routes that
 	// settle what a person settles, less two: the mint and the change of a personal token, since a

@@ -1,11 +1,11 @@
 // results_token_test.go holds Dispatch to its results list: a results token - one the secrets
 // broker minted from a result entry for one CI run, the scope results alone beside the project
 // scope results, a person, one project and the run - reaches the routes whose declarations state
-// ResultsScope and nothing else. Every other row of the table and GET /ws/live answer it 403
-// RESULTS_ONLY_TOKEN before the route's handler, before the sign-in check and before its
-// Idempotency-Key is read (refuseLimitedToken). The walks send the read-only walks' probes
-// (readOnlyWalkToken.probe) with this token and this list (limitedToken); the read-only token
-// is held to the read class instead (read_only_token_test.go).
+// ResultsScope and nothing else. Every other row of the table, GET /ws/live and GET
+// /ws/doc/{room} answer it 403 RESULTS_ONLY_TOKEN before the route's handler, before the sign-in
+// check and before its Idempotency-Key is read (refuseLimitedToken). The walks send the read-only
+// walks' probes (readOnlyWalkToken.probe) with this token and this list (limitedToken); the
+// read-only token is held to the read class instead (read_only_token_test.go).
 package api
 
 import (
@@ -52,7 +52,7 @@ type limitedAnswer struct {
 }
 
 // limitedToken is a broker token Dispatch serves on a list of its own, the routes whose
-// declarations state its mark, and answers 403 on every other row and on GET /ws/live, before the
+// declarations state its mark, and answers 403 on every other row and on both sockets, before the
 // row's handler: a results token (routeDecl.ResultsScope), which refuseLimitedToken holds to its
 // list. The two walks below take one.
 type limitedToken struct {

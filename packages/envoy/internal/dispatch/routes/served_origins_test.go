@@ -138,9 +138,9 @@ func TestAFormerHostIsNotServed(t *testing.T) {
 		if status, body := read(host); status != http.StatusOK || status != canonicalStatus || body != canonicalBody {
 			t.Errorf("GET /auth/whoami with a session cookie at Host %s: %d %s, want the canonical Host's 200 %s", host, status, strings.TrimSpace(body), strings.TrimSpace(canonicalBody))
 		}
-		// A document socket writes on the cookie alone, so at a former host it is refused as every
-		// cookie write is, an Authorization header beside the cookie included, since the socket reads
-		// none; at the served host it passes the fence to the socket's own upgrade.
+		// A document socket can write on the cookie, so at a former host it is refused as every
+		// cookie write is, whatever Authorization header rides beside the cookie; at the served host
+		// it passes the fence to the socket's own upgrade.
 		socket := func(at, origin, authorization string) (int, string) {
 			request := httptest.NewRequest(http.MethodGet, "https://"+at+"/ws/doc/an-artifact", nil)
 			request.Header.Set("Origin", origin)
