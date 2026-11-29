@@ -74,7 +74,10 @@ const privateRoleLaneRefusedLine = "envoy role lane: the NATS user may not subsc
 // second subscription, which a static grant naming no private subject makes (such a hub holds no
 // private project), is logged once and leaves the public lanes serving: the client keeps the
 // refused subscription, which Client.ResendRefusedCore sends again as it sends a refused public
-// lane, and CoreSubOK reads the public lanes alone.
+// lane, and CoreSubOK reads the public lanes alone. A lane that connects by an nkey seed
+// (Client.ConnectsBySeed) subscribes no private role lane and never asks for one: a hub that stores
+// a client's seed holds no private project (dispatch://INFRA-3862/spec#b-r-envoy-isolation), so it
+// could only refuse the subscription.
 func ConnectRoleLane(urls []string, machineID string, handler nats.MsgHandler, options ...ConnectOption) (*Client, string, error) {
 	queues := []string{RoleLaneQueue, ListenerQueue(machineID)}
 	// The options are read once here: openRoleLane reads them again for the client it builds, and
@@ -94,6 +97,9 @@ func ConnectRoleLane(urls []string, machineID string, handler nats.MsgHandler, o
 		return nil, "", err
 	}
 	client.coreQueues = queues
+	if client.bySeed {
+		return client, queue, nil
+	}
 	if err := client.subscribePrivateRoleLane(queue, handler, logger); err != nil {
 		client.Close()
 		return nil, "", err

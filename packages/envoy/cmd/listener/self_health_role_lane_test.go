@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -37,14 +38,17 @@ const roleLaneInactiveText = "role lane subscription inactive"
 // listener whose bus, caches and bound durable are on another server, with the self-health monitor
 // running over both at roleLaneProbePeriod. The lane server's one user may subscribe to the role
 // lane's subject, in either queue group, under granted, and not under revoked, and the test changes
-// that grant by a reload or a restart. The server traces every protocol line, so the test counts the
-// subscriptions the lane sends and the server's refusals of them. busLogs holds what the bus logs
-// through the default logger, the lane's line for a change of queue group among it. Each probe runs
-// under gate, so a test that holds it orders a change of the grant against the probes
-// (reloadBetweenProbes).
+// that grant by a reload or a restart (config). The lane presents no credential and the server
+// admits it as that user, as an open test server admits a listener: a lane that connects by a seed
+// subscribes no private role lane (bus.Client.ConnectsBySeed), which
+// TestTheSelfHealthProbeLogsNothingForAHealthyRoleLane has the probe ask for again. The server
+// traces every protocol line, so the test counts the subscriptions the lane sends and the server's
+// refusals of them. busLogs holds what the bus logs through the default logger, the lane's line for
+// a change of queue group among it. Each probe runs under gate, so a test that holds it orders a
+// change of the grant against the probes (reloadBetweenProbes).
 type roleLaneHealthRig struct {
 	server           *testnats.Server
-	uri, seed        string
+	uri              string
 	public           string
 	granted, revoked string
 	lane             *bus.Client
@@ -64,13 +68,12 @@ func newRoleLaneHealthRig(t *testing.T, consumer string) *roleLaneHealthRig {
 	t.Helper()
 	rig := &roleLaneHealthRig{received: make(chan string, 16), logs: &lockedBuffer{}, busLogs: &lockedBuffer{}}
 	logtest.SetDefault(t, slog.NewJSONHandler(rig.busLogs, nil))
-	rig.seed, rig.public = testnats.User(t)
-	rig.granted = testnats.SubscribeGrantConfig(rig.public, "_INBOX.>", contracts.RoleTopicPrefix+">")
-	rig.revoked = testnats.SubscribeGrantConfig(rig.public, "_INBOX.>")
-	rig.server, rig.uri = testnats.StartConfig(t, rig.granted, []string{"-DV", "-js"}, false)
-	seed := rig.seed
+	_, rig.public = testnats.User(t)
+	rig.granted = rig.config("_INBOX.>", contracts.RoleTopicPrefix+">")
+	rig.revoked = rig.config("_INBOX.>")
+	rig.server, rig.uri = testnats.StartConfig(t, rig.granted, []string{"-DV", "-js"}, true)
 	lane, _, err := bus.ConnectRoleLane([]string{rig.uri}, roleLaneHealthMachine, func(msg *natsgo.Msg) { rig.received <- msg.Subject },
-		bus.WithEnvironment(testnats.SeedOnly(seed)))
+		bus.WithEnvironment(testnats.SeedOnly("")))
 	if err != nil {
 		t.Fatalf("open the role lane: %v", err)
 	}
@@ -118,6 +121,13 @@ func newRoleLaneHealthRig(t *testing.T, consumer string) *roleLaneHealthRig {
 	}
 	t.Cleanup(rig.stop)
 	return rig
+}
+
+// config is the lane server's configuration: its one user, held to subscribe only to allow's
+// subjects (testnats.SubscribeGrantConfig), as which it admits a client that presents no
+// credential (no_auth_user).
+func (r *roleLaneHealthRig) config(allow ...string) string {
+	return testnats.SubscribeGrantConfig(r.public, allow...) + fmt.Sprintf("no_auth_user: %q\n", r.public)
 }
 
 // reloadBetweenProbes reloads the server with config while no probe runs. A probe that sent the
@@ -241,7 +251,7 @@ func (r *roleLaneHealthRig) requireDelivers(t *testing.T) {
 // receive it.
 func (r *roleLaneHealthRig) requireDeliversOn(t *testing.T, topic string) {
 	t.Helper()
-	conn, err := testnats.ConnectSeed(t, r.uri, r.seed)
+	conn, err := testnats.ConnectSeed(t, r.uri, "")
 	if err != nil {
 		t.Fatalf("connect the publisher: %v", err)
 	}
@@ -298,7 +308,7 @@ func TestTheSelfHealthProbeFailsWhileTheRoleLaneIsRefusedAndStopsOnceItIsBack(t 
 	t.Run("a reload takes away only the shared group's grant", func(t *testing.T) {
 		rig := newRoleLaneHealthRig(t, "role-lane-health-shared")
 		machineQueue := bus.ListenerQueue(roleLaneHealthMachine)
-		rig.revoked = testnats.SubscribeGrantConfig(rig.public, "_INBOX.>", contracts.RoleTopicPrefix+"> "+machineQueue)
+		rig.revoked = rig.config("_INBOX.>", contracts.RoleTopicPrefix+"> "+machineQueue)
 		from := rig.traceFrom()
 		rig.revoke(t)
 		waitFor(t, "the self-health probe to fail on the role lane", func() bool { return rig.failures() >= 1 })
@@ -397,7 +407,7 @@ func TestTheSelfHealthProbeLogsNothingForAHealthyRoleLane(t *testing.T) {
 	from := rig.traceFrom()
 	waitFor(t, "ten probes", func() bool { return rig.probes.Load() >= 10 })
 	privateLane := contracts.PrivateSubject("*", contracts.RoleTopicPrefix+">")
-	rig.reloadBetweenProbes(t, testnats.SubscribeGrantConfig(rig.public, "_INBOX.>", contracts.RoleTopicPrefix+">", privateLane))
+	rig.reloadBetweenProbes(t, rig.config("_INBOX.>", contracts.RoleTopicPrefix+">", privateLane))
 	reloaded := rig.traceFrom()
 	waitFor(t, "a probe to send the private role lane again under the new grant", func() bool {
 		return strings.Contains(rig.server.Log()[reloaded:], "<<- [SUB "+privateLane+" ")
