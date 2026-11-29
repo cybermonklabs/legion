@@ -1796,7 +1796,7 @@ DATABASE_SKIPS_PATTERN = "|".join(
 UNIT_TEST_TIMEOUT = "20m"
 
 # The tests envoy-go's step "Count the store-form rows on each backend" runs through
-# packages/envoy/scripts/backend-count.sh, by package, counting each one's `aws` and `gcp` passes
+# packages/envoy/scripts/backend-count.sh, by package, counting each one's passes on each store
 # (the verification's check c8). It runs them in envoy-go-skips, with the job's env, no -tags and
 # no -race, the build the unit legs run cmd/cipher and internal/cipher/api in, so a second run in
 # a leg asked nothing the count does not: the legs skip them by name, and the count is their one
@@ -2083,7 +2083,6 @@ UNIT_ALONE_TESTS = {
         "TestEnrollThroughTheHelperPastTheBoundSaysTheOutcomeIsUnknown",
         "TestExecLearnsOfAGrantAfterAFullHold",
         "TestExecLearnsOfTheGrantWithinASecond",
-        "TestGCPSecretMetadataSourceIsPresentWhenItYieldsAToken",
         "TestIdentity",
     ],
     "cmd/dispatch": [
@@ -2095,6 +2094,17 @@ UNIT_ALONE_TESTS = {
         "TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument",
         "TestSIGTERMWithOpenStreamsExitsPromptlyAndSettlesTheOwedDocument",
         "TestSIGTERMWithTheDatabaseUnansweringExitsWithinTheShutdownBudget",
+    ],
+    "internal/cipher/secretstore/gcp": [
+        "TestGcloudLoginListAtItsDeadlineKillsGcloudsChild",
+        "TestGcloudLoginListThatNeverAnswersEndsAtTheCallDeadline",
+        "TestGcloudSettingsReadAtItsDeadlineKillsGcloudsChild",
+        "TestGcloudSettingsReadIsBestEffort",
+        "TestGcloudThatExitsLeavingAChildTakesTheChildWithIt",
+        "TestGcloudTokenRefreshAtItsDeadlineKillsGcloudsChild",
+        "TestGcloudTokenRefreshThatNeverAnswersEndsAtTheStoreDeadline",
+        "TestTheMetadataServerIsPresentWhenItYieldsAToken",
+        "TestWithNoSourceTheRefusalNamesEverySource",
     ],
     "internal/cistore": [
         "TestADeletedBucketFailsAWriteWithinTheBudget",

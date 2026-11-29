@@ -457,9 +457,11 @@ a hub that never drops the killed broker's connection fails line 6.
 
 ## backend-count.sh
 
-Counts, for each test it names, the runs that passed on each store backend: the test's
-own `aws` and `gcp` subtests (`onEachStore`, `cmd/cipher/secret_kind_test.go`),
-so a store or use change cannot pass on one backend alone.
+Counts, for each test it names, the runs that passed on each store the registry holds: the
+test's own subtest of each store (`onEachStore`, `cmd/cipher/store_rig_test.go`), so a store or
+use change cannot pass on one store alone. The stores are the base names of the registry's files,
+`internal/cipher/secretstore/backends/*.go` other than `backends.go` and the tests; a registry
+with none prints `UNKNOWN: no registry file` and exits 1.
 
 ```bash
 packages/envoy/scripts/backend-count.sh PACKAGE... -- TEST...
@@ -470,14 +472,16 @@ It runs only the named tests in only the named packages, `go test -count=1 -time
 `./` path under `packages/envoy`, and in a merge group a failed test runs once more (go-test.sh's
 header says when). It reads each subtest's result in the last attempt
 that ran it, so a test that failed once and passed on its rerun counts by its rerun, and prints
-`TEST aws=N gcp=M` for each, then `go_test_exit=E`, go-test.sh's exit status. It exits 1 when no
-package or no test is named, when a package is not a `./` path, when a name is not a Go test
-name, when a named test has no passing run on either backend (a test in none of the named
+`TEST aws=N gcp=M memory=K` for each, then `go_test_exit=E`, go-test.sh's exit status. It exits 1
+when no package or no test is named, when a package is not a `./` path, when a name is not a Go
+test name, when a named test has no passing run on some store (a test in none of the named
 packages included), when a test failed in its last attempt, or when go-test.sh failed. It counts
-only the tests it names, so the `aws` and `gcp` subtests of other tests cannot stand in for a
-new test's.
+only the tests it names, so another test's store subtests cannot stand in for a new test's.
 `GO_TEST_SKIP` is go test's `-skip` pattern: the negative control
-`GO_TEST_SKIP='^(TestA|TestB)$/^aws$'` makes both lines read `aws=0` and the run exit 1.
+`GO_TEST_SKIP='^(TestA|TestB)$/^memory$'` makes both lines read `memory=0` and the run exit 1.
+`backend-count.test.sh` holds it to that behind a stub `go` on `PATH`, which `envoy-go-checks`
+runs as "Count test for backend-count.sh": a named test with no memory pass fails naming memory,
+and a registry directory with no store file (`BACKEND_COUNT_REGISTRY`) is `UNKNOWN`.
 `GO_TEST_TIMEOUT` replaces the 5-minute `-timeout`, which `ci.yaml`'s `envoy-go` job counts
 in its time budget; the job runs it as "Count the store-form rows on each backend", over
 `./cmd/cipher/` and `./internal/cipher/api/`, as those tests' one run: the job's unit
@@ -665,6 +669,46 @@ run ends: the script prints none of gotestsum's own log but go-test.sh's lines, 
 repeats each failed test's output. CI keeps the events, every attempt's, in
 `$RUNNER_TEMP/go-test-events/forced-order-*.jsonl`, with go-test.sh's rerun report beside them. A
 local run deletes the temporary events file on exit.
+
+## store-forms-check.sh
+
+Runs every secret form of `agent-secrets` against a running broker on one store, the surface
+check of the CLI and the broker reading the same store:
+
+```bash
+packages/envoy/scripts/store-forms-check.sh --store memory
+DEV_BROKER_GCP_PREFIX=projects/<number>/secrets/<id prefix> DEV_BROKER_GCP_KMS_KEY_NAME=<key name> \
+  packages/envoy/scripts/store-forms-check.sh --store gcp
+```
+
+It starts `dev-broker.sh` in that store's mode, takes its banner's exports, enrolls a pod session
+under the stack's registrar (`dev-airlock-stands enroll-pod`, as the banner's own example does)
+whose key directory `AGENT_SECRETS_KEY_DIR` names, and with the `agent-secrets` the stack built
+runs, on a fresh name `STORE_CHECK_<hex>`: `secret create` (the value piped in), `show`, `list
+--json`, `set`, `retag --tier human`, `delete` and `restore`. Each write's reread is signed with
+that session, so the broker answers it with what it now serves, and a write's row needs that
+answer: `broker: serving ...` after create, set, retag and restore, `broker: ... is deleted in
+...` after delete. A reread the broker only accepted (HTTP 202, `broker: rereading ...`), its
+answer to an unsigned call, fails the row. The row also reads the write's effect back: `secret
+show --json` shows the tier retag set, the deletion delete scheduled and restore cleared (a
+restore only after a deletion is read), and the store itself, read without the CLI (the memory
+secrets file, or Secret Manager through `gcloud`), holds the value create and set wrote. `show`
+and `list --json` must name the secret. It prints `PASS <row>` (a write's with what it observed)
+or `FAIL <row>: <why>` per form and `store-forms-check: <n> rows ran, <m> passed`, and exits 0
+only when all seven passed; a stack that printed no banner, or that the session could not be
+enrolled in, runs no row and exits 1. `--control vanished` removes the secret behind the CLI's
+back after `create` (memory: from the file the broker follows; gcp: `gcloud secrets delete`), and
+the run must then fail on `show`. The GCP run leaves its secret deleted in Secret Manager's own
+sense (an expire time 30 days out); `gcloud secrets delete` removes it outright. It needs bash,
+jq and setsid (the stack runs in a session of its own), what `dev-broker.sh` needs, and for
+`--store gcp` gcloud; a missing one of jq, setsid or gcloud is refused by name, exit 2, before
+anything starts.
+`store-forms-check.test.sh` holds it to eight controls behind stand-ins for `dev-broker.sh`,
+`dev-airlock-stands` and `agent-secrets` on `PATH`, which `envoy-go-checks` runs as "Isolation
+test for store-forms-check.sh": a full pass on the broker's answers, a failed `show`, a banner
+without its exports, the vanished control, writes that change nothing, writes that take effect
+while the broker only accepts each reread, a stack the session cannot be enrolled in, and a
+machine without setsid.
 
 ## airlock-lean-axioms.sh
 

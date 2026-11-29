@@ -3187,7 +3187,11 @@ are a slow suite the merge queue runs, and the build and checks beside them stay
 The job keeps the setup they ran under there (Bun, the workspace install, Go and the go-envoy
 restore), so no harness loses a tool it reads. Each step queues its harness through the harness
 pool (#the-harness-pool), so they run beside each other, and the job's last step but the ci-ok
-report is their verdict.
+report is their verdict. The minter check's harness
+(packages/envoy/infra/scripts/operator-token-minters.test.sh) runs as one pool entry for each of
+its row files, all queued by one step from the harness's own list of them (`--parts`). Each part
+runs under OPERATOR_MINTERS_TEST_SLOTS=1, one row file and one item at a time, so it keeps about
+one core busy (rows (cy) and (cz) pin their overlapping review calls to one CPU).
 
 ## What the envoy-go job runs
 
@@ -3242,15 +3246,22 @@ product. Two kinds, each built from a list in `.github/scripts/ci_job_reads.py`,
 texts and the legs' `-skip` are both built from:
 
 - the unit packages' rows whose bound, measured from the test's own clock, is under twice its
-  slowest reading (`UNIT_ALONE_TESTS`, thirty-eight tests in twelve packages, by the rule of
+  slowest reading (`UNIT_ALONE_TESTS`, forty-five tests in twelve packages, by the rule of
   dispatch://INFRA-1075 that #2733 applied over its paired runs), one package and one test at a
   time (`-parallel 1`); the legs skip each by its name, which `hold_unit_alone_tests` holds to one
-  package of the module;
+  package of the module. Each line of the step "Test the rows whose bound is on time, alone" is
+  its package's own `-run`, built from that list, so a row added there and missing from the step
+  fails the ci-filters job naming the step;
 - the rows of the plain run the race build cannot make that measure time
-  (`RACE_IMPOSSIBLE_ALONE_*`): every xid window test, the xid rig's own tests, among them the
-  drops' teardown bound, which holds a child's admin logins past that child's connect end
-  (`STORETEST_TEARDOWN_HOLD`, which the step sets), the API's 200 ms bound on the issue list and
-  the auth service's restart storm.
+  (`RACE_IMPOSSIBLE_ALONE_*`): every xid window test, which judges the statement-free gaps of a
+  window against a bound; the xid rig's own tests, which read the thread clocks those gaps come
+  from, among them the drops' teardown bound, which holds a child's admin logins past that child's
+  connect end (`STORETEST_TEARDOWN_HOLD`, which the step sets); the API's 200 ms bound on the issue
+  list; and the auth service's restart storm, whose five hundred connections must all be admitted
+  within the callout's deadline. The documents package's line runs its test binary under Go's
+  cleanup detector (`-exec 'env GODEBUG=checkfinalizers=1'`), as its line in
+  envoy-go-race-impossible does, and each line's `-run` is derived from the race lane's packages
+  and their files' `//go:build !race` and `raceEnabled`, as that step's are.
 
 Measured with these legs on their own ubuntu-24.04-arm runners, each with its job's setup
 (throwaway run 45676312472): the unit legs took 607, 532, 398, 413 and 233 s as jobs, setup 76-90 s
@@ -3363,37 +3374,9 @@ the file, rather than test what xargs got. `.github/scripts/ci_job_reads.py#hold
 holds the file's `elsewhere` to the jobs those packages' steps are built for, so what the legs
 leave out and what the other jobs run cannot drift apart.
 
-Each leg's packages run in one go test under gotestsum through database-skips.sh --count-table,
-which also answers c8's ask that the database broker suites run with BROKER_TEST_DATABASE_URL set
-and that none skips: go test reports a skip as a pass, so the script counts the skips of the
-broker's packages among the leg's, ./internal/cipher/..., its command, ./cmd/cipherd/, and the
-writer hold's client, ./internal/holdrecord/, and fails on any there but the airlock's model
-comparisons, which `packages/envoy/scripts/database-skips.sh#EXPECTED_SKIPS` names (each needs a
-built Lean model of the airlock, and the airlock-lean job runs them). The auth service's
-natscallout runs in a unit leg too, beside its race run in envoy-go-race, since its hold rows open
-the broker's Postgres and skip without it: that run counts their skips
-(`.github/go-legs.yaml#twice`). A report that shows no run of one of those packages prints
-database_skips=UNKNOWN and fails too, a leg that holds none of them prints database_skips=NONE, and
-a failed test of any package of the leg fails it. The skips of the rest of the module are not
-counted; hold_envoy_legs holds every package of the broker's table to a unit leg, so each is
-counted in one. cmd/cipherd runs in legs 1 and 2, a group of its tests each, which go_legs.py pipes
-in as `-run=^(...)$` beside the package: the script counts the skips of the tests that -run
-selects, so each of its tests is counted in the one leg that runs it. The step's own -timeout and
-limit are counted on their lines in the workflow file.
-
-The step's -skip leaves out the rows another job runs. The two tests of the web app's display-tree
-fixture: without `--check` TestWebDisplayFixture writes the committed fixture rather than checking
-it, so a run in a leg would ask nothing of it, and TestTheWebFixtureFindsItsFilesFromAnyDirectory
-stats that same file, which would make it a read of envoy-go; envoy-go-build runs both, the first
-with the check, and both texts are built from the same list. The backend count's tests of
-cmd/cipher and internal/cipher/api, which envoy-go-skips' count step runs in the same build and env
-(`.github/scripts/ci_job_reads.py#BACKEND_COUNT_TESTS`). The rows whose bound is on time,
-which envoy-go-alone runs on a runner nothing else loads
-(`.github/scripts/ci_job_reads.py#UNIT_ALONE_TESTS`). And the pmdoc differential's two tests,
-which envoy-go-differential runs through
-`packages/envoy/internal/dispatch/pmdoc/gen/differential.sh`
-(`.github/scripts/ci_job_reads.py#DIFFERENTIAL_TESTS`): in a leg each would only skip, since
-nothing there sets PMDOC_DIFF_BASE or PMDOC_DIFF_OUT.
+What each leg's run counts, and the rows of other steps the step's -skip leaves out, are in
+.github/ci-notes/ci-job-envoy-go.md#what-the-unit-step-counts-and-skips. The step's own -timeout
+and limit are counted on their lines in the workflow file.
 
 ## What the database skip counter's own test holds it to
 
@@ -3526,8 +3509,8 @@ The step "Run the built agent-secrets against moto (moto)" runs
 `packages/envoy/cmd/cipher/secret_moto_test.go#TestTheBuiltCLIAgainstMoto`: the built
 agent-secrets against moto's AWS (Secrets Manager, STS and IAM), with no AWS account. It is the one
 run of the binary through the AWS SDK's own profile and credential chain, which the in-process
-tests replace (`useAWS`). The test sits behind the `moto` build tag, builds the CLI from this tree
-and starts moto itself in a test container (`startMoto`) from `motoImage`, the row of
+tests replace (`awstest.Use`). The test sits behind the `moto` build tag, builds the CLI from
+this tree and starts moto itself in a test container (`startMoto`) from `motoImage`, the row of
 `.github/ci-images.yaml` the job's pull step fetched before it, for the reason
 `.github/actions/pull-test-images` gives. The package's untagged tests run in a unit leg, so the
 step runs only what the tag adds: its -run comes from `.github/scripts/go-tagged-tests.sh`, and the
