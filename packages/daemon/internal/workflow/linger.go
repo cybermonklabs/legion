@@ -206,7 +206,7 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 		if err != nil {
 			return err
 		}
-		if check == nil || check.Open() || check.Generation != issue.Generation || check.MergeSHA != mergeOf(issue, *pr).SHA {
+		if check == nil || check.Open() || !e.checkOfMerge(check, issue.Generation, mergeOf(issue, *pr)) {
 			podFree = false
 		}
 		if !slices.Contains(spared, e.checkRole()) {
@@ -425,8 +425,8 @@ func (e *Engine) openCheckIfMerged(ctx context.Context, tx pgx.Tx, issue record.
 // parks and sets done again, also under a root reopened inside its linger (whose re-admission
 // leaves a member's generation as it was), never ran again, and keeps its check.
 func (e *Engine) closeCheckOfARunThatLeft(ctx context.Context, tx pgx.Tx, issue record.Issue, status string) error {
-	check, err := e.store.ProductionCheck(ctx, tx, issue.Key)
-	if err != nil || check == nil || !check.Open() || !ranAgain(issue, *check) {
+	check, err := e.earlierRunsOpenCheck(ctx, tx, issue)
+	if err != nil || check == nil {
 		return err
 	}
 	if status == record.DoneStatus {
@@ -434,7 +434,7 @@ func (e *Engine) closeCheckOfARunThatLeft(ctx context.Context, tx pgx.Tx, issue 
 		if err != nil {
 			return err
 		}
-		if pr != nil && pr.State == record.PullRequestMerged && !e.checksMerge(*check, *pr) {
+		if pr != nil && pr.State == record.PullRequestMerged && !e.checksMerge(*check, mergeOf(issue, *pr)) {
 			return nil
 		}
 	}

@@ -42,8 +42,9 @@ import (
 // at its bound with no task of this release. A look whose issue runs again keeps its id: its
 // checking role can hold that id from the look's task and report with it while the run holds the
 // issue (decision 7 of dispatch://INFRA-3518). Its leave, however it reaches the record (the
-// listing's reconcile after this pass among them), closes its check as not run, or as replaced
-// where a later merge opens one (leave: closeCheckOfARunThatLeft, openCheck), since this pass
+// listing's reconcile after this pass among them), closes its check as not run
+// (closeCheckOfARunThatLeft), and so does its next merge, as replaced by that merge, as the merge
+// stands it in verifying (closeEarlierCheck), since this pass
 // gives the check, which the way back left with no generation, the issue's generation less one
 // (bootGeneration), so no open look of it is left that needs a task.
 //

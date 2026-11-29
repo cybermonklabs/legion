@@ -177,11 +177,10 @@ const lookIDOutboxSweep = time.Second
 // task that must not come.
 const lookIDQuietSends = 3
 
-// What the driver reads of a look's task (workflow's checkTask): lookIDLine is the line that gives
-// the look's id, lookIDOpenedLine the part that gives the check's opening time, and lookIDNumber
-// the look's number.
+// What the driver reads of a look's task (workflow's checkTask), beside the look's id, which
+// lookIDOf reads: lookIDOpenedLine is the part that gives the check's opening time, and
+// lookIDNumber the look's number.
 var (
-	lookIDLine       = regexp.MustCompile("look id `([^`]+)`")
 	lookIDOpenedLine = regexp.MustCompile("check_opened_at `([^`]+)`")
 	lookIDNumber     = regexp.MustCompile(`Look (\d+), woken by`)
 )
@@ -310,14 +309,14 @@ func (r *lookIDLive) note(format string, args ...any) {
 // body of a route a role reads (read), with the moment it was read.
 type lookIDSeen struct {
 	mu    sync.Mutex
-	ids   []lookIDOf
+	ids   []seenLookID
 	texts []string
 	reads []lookIDRead
 }
 
-// lookIDOf is one look id the run saw, and where: the step, the part and the look whose task gave
-// it.
-type lookIDOf struct {
+// seenLookID is one look id the run saw, and where: the step, the part and the look whose task
+// gave it.
+type seenLookID struct {
 	id, where string
 }
 
@@ -336,17 +335,17 @@ func (s *lookIDSeen) task(where, text string, base bool) string {
 	if base {
 		return ""
 	}
-	found := lookIDLine.FindStringSubmatch(text)
-	if found == nil {
+	id, err := lookIDOf(text)
+	if err != nil {
 		return ""
 	}
-	if !slices.ContainsFunc(s.ids, func(seen lookIDOf) bool { return seen.id == found[1] }) {
+	if !slices.ContainsFunc(s.ids, func(seen seenLookID) bool { return seen.id == id }) {
 		if number := lookIDNumber.FindStringSubmatch(text); number != nil {
 			where += ", look " + number[1]
 		}
-		s.ids = append(s.ids, lookIDOf{id: found[1], where: where})
+		s.ids = append(s.ids, seenLookID{id: id, where: where})
 	}
-	return found[1]
+	return id
 }
 
 // read records body, the answer route gave at moment.
@@ -1207,11 +1206,11 @@ func (a *lookIDAgent) readLook(prompt shimwire.Prompt) lookRead {
 	}
 	read := lookRead{opened: at}
 	if !a.f.r.base {
-		found := lookIDLine.FindStringSubmatch(prompt.Message)
-		if found == nil {
-			a.f.r.fails("look-id", "the look's task gives no look id: %s", prompt.Message)
+		id, err := lookIDOf(prompt.Message)
+		if err != nil {
+			a.f.r.fails("look-id", "the look's task %v: %s", err, prompt.Message)
 		}
-		read.id = found[1]
+		read.id = id
 	}
 	return read
 }

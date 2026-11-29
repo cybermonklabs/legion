@@ -203,7 +203,8 @@ func (r *waitRig) firstID(issue, kind, field, value string) int64 {
 }
 
 // seedCheck records issue's production check of generation at merge with outcome, closed now, or
-// open where outcome is "", on issue's own pull request.
+// open where outcome is "", on issue's own pull request, its generation written as this release's
+// openCheck writes it: as Generation and as OpenedGeneration.
 func (r *waitRig) seedCheck(issue string, generation uint64, merge string, outcome record.CheckOutcome) {
 	r.t.Helper()
 	opened := r.now.Truncate(time.Microsecond)
@@ -212,7 +213,7 @@ func (r *waitRig) seedCheck(issue string, generation uint64, merge string, outco
 		number = waitChildNumber
 	}
 	check := record.ProductionCheck{Issue: issue, Project: "LEGION", Tree: waitRoot, Repo: waitRepo, Number: number, MergeSHA: merge,
-		OpenedAt: opened, BoundAt: opened.Add(48 * time.Hour), Role: claim.RoleTester, Looks: 1, Generation: generation}
+		OpenedAt: opened, BoundAt: opened.Add(48 * time.Hour), Role: claim.RoleTester, Looks: 1, Generation: generation, OpenedGeneration: generation}
 	if outcome != "" {
 		closed := opened
 		check.ClosedAt, check.Outcome = &closed, outcome

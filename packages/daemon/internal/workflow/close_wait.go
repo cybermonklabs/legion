@@ -470,7 +470,7 @@ func (e *Engine) closeChecksRead(ctx context.Context, tx pgx.Tx, fact intake.Clo
 // (D6): a read that counts, made after the issue's newest entry into verifying with each check's
 // basis at the newest merge (record.CloseWait.Unread), with nothing beneath it in the workflow, no
 // reason of a next change waiting, a reported one or a check Dispatch computes as failed, and no
-// change open, where no check of the issue's generation and merge stands (openCheck). So the
+// change open, where no check of the issue's generation and merge stands (checkOfMerge, openCheck). So the
 // bound never counts from a read that names an earlier merge, and a fail's next change opens the
 // check of its own merge. A merged root whose children still run opens its check at the read its
 // last child's leave queues, so its bound counts from that open. A project that runs no
@@ -490,7 +490,7 @@ func (e *Engine) openCheckAtRead(ctx context.Context, tx pgx.Tx, issue record.Is
 	if len(view.wait.Beneath) > 0 || len(changeReasons(issue, view)) > 0 || failed || view.facts.OpenChange {
 		return nil
 	}
-	if check := view.facts.Production; check != nil && check.Generation == issue.Generation && check.MergeSHA == issue.Merge.SHA {
+	if e.checkOfMerge(view.facts.Production, issue.Generation, issue.Merge) {
 		return nil
 	}
 	lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree)

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"reflect"
 	"slices"
@@ -536,13 +537,43 @@ func TestAReopenedRootsCheckStartsNoLookWhileItRunsAgain(t *testing.T) {
 
 // A done child a person parks and sets done again leaves twice more, each a close of the same
 // merge: the check it has stands, recorded or open, and no second check is opened over it, no
-// second bound row queued, no look started. A rerun's merge, of another pull request, still
-// replaces it (openCheck; TestAReplacedOpenCheckClosesNotRunNamingTheMergeThatReplacedIt).
+// second bound row queued, no look started (checkOfMerge). That holds for a recorded check an older
+// binary opened and closed before this release too, which the boot gave no generation, since it
+// gives one to an open check alone: its OpenedGeneration and Generation stay 0, and the merge alone
+// decides it. A rerun's merge, of another pull request, still replaces a check (openCheck;
+// TestAReplacedOpenCheckClosesNotRunNamingTheMergeThatReplacedIt).
 func TestADoneChildSetDoneAgainKeepsItsChecks(t *testing.T) {
 	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		older bool
+	}{
+		{name: "a check this release opened and recorded"},
+		{name: "a recorded check an older binary opened and closed before this release", older: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			doneChildSetDoneAgainKeepsItsCheck(t, tc.older)
+		})
+	}
+}
+
+// doneChildSetDoneAgainKeepsItsCheck is TestADoneChildSetDoneAgainKeepsItsChecks's walk, with the
+// recorded check left as an older binary leaves it where older says so.
+func doneChildSetDoneAgainKeepsItsCheck(t *testing.T, older bool) {
+	t.Helper()
 	rig := childCheckRig(t)
 	rig.apply("report", intake.CheckReport{Issue: "LEGION-209", Look: 1, Verdict: "pass", Summary: "seen"})
+	if older {
+		if _, err := rig.pool.Exec(context.Background(), `update production_checks set opened_generation = null, look_id = null, look_id_look = null,
+			look_id_opened_at = null, generation = 0 where issue = 'LEGION-209'`); err != nil {
+			t.Fatal(err)
+		}
+	}
 	recorded := productionCheck(t, rig.pool, "LEGION-209")
+	if recorded.Open() || older && (recorded.OpenedGeneration != 0 || recorded.Generation != 0) {
+		t.Fatalf("the recorded check = %+v, want it closed, with no generation where an older binary left it", recorded)
+	}
 	bounds := outboxKindCount(t, rig.pool, "LEGION-209", record.OutboxKindCheckBound)
 
 	rig.apply("parked", intake.DispatchIssue{Key: "LEGION-209", Seq: 3, Type: "issue.updated", Status: "backlog", Title: "child", Parent: "LEGION-208", Rank: "V"})
@@ -778,16 +809,7 @@ func TestAnEarlierRunsCheckClosesAtTheMergeOfTheRunThatRanAgain(t *testing.T) {
 				seedIssue(t, rig.pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "V", LastDispatchSeq: 1})
 				return rig
 			},
-			merge: func(t *testing.T, rig checkRig) {
-				rig.clock.now = rig.clock.now.Add(time.Hour)
-				if _, err := rig.pool.Exec(context.Background(), "update issues set phase = 'merging', status = 'retro' where key = 'LEGION-208'"); err != nil {
-					t.Fatal(err)
-				}
-				seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 45, Branch: "legion/LEGION-208", HeadSHA: "head-45", Failing: []string{}})
-				rig.apply("rerun-merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 45, MergeSHA: "merge-45"})
-				rig.apply("rerun-read", intake.CloseChecksRead{Issue: "LEGION-208", Generation: 8, ReadAt: rig.clock.now.Add(time.Second),
-					Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: "LEGION-208"}}})
-			},
+			merge: func(t *testing.T, rig checkRig) { mergeRunOf(t, rig, "LEGION-208", 45, rig.clock.now.Add(time.Hour)) },
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1294,23 +1316,30 @@ func reenterChild(t *testing.T, rig checkRig) {
 }
 
 // mergeRerun is the new run of the re-entered child LEGION-209 reaching merging on
-// sjawhar/legion#44, GitHub merging it at merge-44 at at, which stands it in verifying, and the
-// first read of its checks after that merge, which opens the check of that merge
-// (openCheckAtRead).
+// sjawhar/legion#44 and GitHub merging it at merge-44 at at, as mergeRunOf says.
 func mergeRerun(t *testing.T, rig checkRig, at time.Time) {
 	t.Helper()
+	mergeRunOf(t, rig, "LEGION-209", 44, at)
+}
+
+// mergeRunOf is the run of issue reaching merging on sjawhar/legion#number and GitHub merging it at
+// merge-<number> at at, which stands it in verifying, and the first read of its checks after that
+// merge, which opens the check of that merge where nothing holds it (openCheckAtRead).
+func mergeRunOf(t *testing.T, rig checkRig, issue string, number int, at time.Time) {
+	t.Helper()
 	rig.clock.now = at
-	if _, err := rig.pool.Exec(context.Background(), "update issues set phase = 'merging', status = 'retro' where key = 'LEGION-209'"); err != nil {
+	if _, err := rig.pool.Exec(context.Background(), "update issues set phase = 'merging', status = 'retro' where key = $1", issue); err != nil {
 		t.Fatal(err)
 	}
-	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-209", Repo: "sjawhar/legion", Number: 44, Branch: "legion/LEGION-209", HeadSHA: "head-44", Failing: []string{}})
-	rig.apply("rerun-merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 44, MergeSHA: "merge-44"})
-	if got := issueAt(t, rig.pool, "LEGION-209"); got != phase.Verifying {
-		t.Fatalf("the rerun after its merge = %s, want verifying", got)
+	head, merge := fmt.Sprintf("head-%d", number), fmt.Sprintf("merge-%d", number)
+	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: issue, Repo: "sjawhar/legion", Number: number, Branch: "legion/" + issue, HeadSHA: head, Failing: []string{}})
+	rig.apply("rerun-merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: number, MergeSHA: merge})
+	if got := issueAt(t, rig.pool, issue); got != phase.Verifying {
+		t.Fatalf("the rerun of %s after its merge = %s, want verifying", issue, got)
 	}
-	rerun := issueRecord(t, rig.pool, "LEGION-209")
-	rig.apply("rerun-read", intake.CloseChecksRead{Issue: "LEGION-209", Generation: rerun.Generation, ReadAt: at.Add(time.Second),
-		Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: "LEGION-209"}}})
+	rerun := issueRecord(t, rig.pool, issue)
+	rig.apply("rerun-read", intake.CloseChecksRead{Issue: issue, Generation: rerun.Generation, ReadAt: at.Add(time.Second),
+		Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: issue}}})
 }
 
 // readmittedRootRig is a root LEGION-208 with no issue under it, merged at generation 7 on
