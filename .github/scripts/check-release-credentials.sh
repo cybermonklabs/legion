@@ -115,13 +115,14 @@
 # steps are read as a job's steps are (each `run:` under its own `shell:`), and any other kind of
 # action, or one this check cannot read, runs dependency code. Each step's walk reads each local
 # action folder once, so a cycle ends and nesting costs one read per action; a folder or an action
-# file outside the checkout, every symbolic link followed, is one this check cannot read and never
-# reads. Command position is found by `.github/scripts/shell_commands.py#commands_of`, whose
-# docstring gives the rules it reads a `run:` by, as bash does: comments, quotes, line joins,
-# substitutions, redirections, the assignments and keywords before a command, and an interpreter,
-# `-c` or `eval` looked through. A variable in command position (`"$tool" build`), a command behind
-# `xargs` or `nohup`, or a program not on the list passes here; the job-level tripwire
-# (`release-push.sh no-credential`) and review hold the rest.
+# file outside the checkout, resolved as the runner resolves it (`..` removed as text, then every
+# symbolic link followed), is one this check cannot read and never reads. Command position is found
+# by `.github/scripts/shell_commands.py#commands_of`, whose docstring gives the rules it reads a
+# `run:` by, as bash does: comments, quotes, line joins, substitutions, redirections, the
+# assignments and keywords before a command, and an interpreter, `-c` or `eval` looked through. A
+# variable in command position (`"$tool" build`), a command behind `xargs` or `nohup`, or a program
+# not on the list passes here; the job-level tripwire (`release-push.sh no-credential`) and review
+# hold the rest.
 #
 # What this check is for, so it is held to the right bar: it pins the release workflows' shape
 # against drift — a later well-meant edit that puts dependency code, a cache or a credential in the
@@ -182,8 +183,7 @@ RELEASE = Path(".github/workflows/release.yaml")
 LISTENER = Path(".github/workflows/release-envoy-listener.yaml")
 INFRA = Path(".github/workflows/release-envoy-infra.yaml")
 NOTES_NAMES = Path(".github/workflows/release-notes-names.yaml")
-# The repository's checkout, where the script cds before Python runs: a local action's folder and
-# action file are read only inside it, every symbolic link followed.
+# The repository's checkout, where the script cds before Python runs.
 CHECKOUT = Path.cwd().resolve()
 
 # What makes a job credentialed: one of these scopes, or the deploy key's name anywhere in it, by
@@ -357,12 +357,12 @@ NO_SCOPE.lines = {}
 
 
 def resolved(path: Path) -> Path | None:
-    """path with every symbolic link followed, or None where that fails: a loop, a missing path or
-    a NUL byte. Strict, because Python 3.12's non-strict realpath stops at a loop and drops a `..`
-    after it as text, which can name a link out of the checkout."""
+    """path as GitHub's runner opens it: `..` removed as text first, as .NET's Path.GetFullPath
+    does, then every symbolic link followed; None where that fails (a loop, a missing path, a NUL
+    byte, or a chain of links too long for Python 3.12's recursive realpath)."""
     try:
-        return Path(os.path.realpath(path, strict=True))
-    except (OSError, ValueError):
+        return Path(os.path.realpath(os.path.normpath(path), strict=True))
+    except (OSError, ValueError, RecursionError):
         return None
 
 
@@ -384,10 +384,9 @@ def local_action_code(uses: str, seen: set[Path]) -> str | None:
 def composite_steps(uses: str, seen: set[Path]) -> tuple[list, str | None]:
     """A local action's steps, read off its action.yml in the checkout, or none and why it cannot
     be read as a composite action's (a folder that does not resolve; a folder or an action file
-    outside the checkout, every symbolic link followed, which it never opens; no action.yml; YAML
-    that does not parse; another kind of action). The one reader local_action_code and action_uses
-    share: seen holds the folders the step's walk has visited, and one visited before gives no
-    steps and no reason."""
+    outside the checkout (resolved), which it never opens; no action.yml; YAML that does not parse;
+    another kind of action). The one reader local_action_code and action_uses share: seen holds the
+    folders the step's walk has visited, and one visited before gives no steps and no reason."""
     directory = resolved(CHECKOUT / uses)
     if directory is None:
         return [], "has no action.yml in the checkout for this check to read"

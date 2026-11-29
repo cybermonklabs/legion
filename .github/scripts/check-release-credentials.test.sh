@@ -48,7 +48,7 @@ fixture() {
 run_check() {
   local root=$1
   set +e
-  out=$(cd "$root" && "./.github/scripts/check-release-credentials.sh" 2>&1)
+  out=$(cd "$root" && "./.github/scripts/check-release-credentials.sh" 2>&1 | tr -d '\000')
   status=$?
   set -e
 }
@@ -1263,8 +1263,7 @@ check "its two walks, for dependency code and for actions, each read each of the
 
 echo "case: a local action outside the checkout is refused and never read"
 # A valid composite action in a folder beside the fixtures' roots, so `./../beside-checkout` from a
-# root names it: the check refuses a folder by where it resolves, `..` and symbolic links
-# followed, before it opens anything there.
+# root names it: the check refuses a folder by where it resolves, before it opens anything there.
 mkdir -p "$work/beside-checkout"
 printf 'name: outside\nruns:\n  using: composite\n  steps:\n    - shell: bash\n      run: echo outside\n' \
   > "$work/beside-checkout/action.yml"
@@ -1313,8 +1312,7 @@ check "the names job's walk refuses it as an action off the allow-list" \
   "$(contains "$out" "which brings in './../beside-checkout (is outside the repository's checkout)', which is not on the checker's allow-list")"
 check "neither walk reads its action.yml (read: $reads)" "$(is "$reads" 0)"
 
-echo "case: a symbolic link that loops is refused as an action with no action.yml, not a crash, and a .. after it does not leave the checkout"
-# A link that loops is a folder this check cannot read, reported as one, not a crash.
+echo "case: a symbolic link that loops, or a chain of links too long to follow, is refused as an action with no action.yml, not a crash"
 root=$(fixture loop-symlink)
 mkdir -p "$root/.github/actions"
 ln -s loop "$root/.github/actions/loop"
@@ -1325,8 +1323,40 @@ check "names it as an action with no action.yml" \
   "$(contains "$out" "uses './.github/actions/loop', which has no action.yml in the checkout for this check to read")"
 check "reports it, not a traceback" "$(is "$(contains "$out" "Traceback")" false)"
 
-# Python 3.12's non-strict realpath stops at the loop and drops the `..` as text, so a check
-# resolving that way would read `evil`'s target outside the checkout.
+# Python 3.12's realpath recurses once per link, so a long chain raises RecursionError.
+root=$(fixture link-chain)
+mkdir -p "$root/.github/actions"
+python3 -c '
+import os, sys
+for i in range(1, 1501):
+    os.symlink(f"c{i + 1}", os.path.join(sys.argv[1], f"c{i}"))
+' "$root/.github/actions"
+mutate "$root/$RELEASE" $'      - run: echo hello\n' $'      - uses: ./.github/actions/c1\n'
+run_check "$root"
+check "a chain of 1500 symbolic links: exits 1" "$(is "$status" 1)"
+check "names it as an action with no action.yml" \
+  "$(contains "$out" "uses './.github/actions/c1', which has no action.yml in the checkout for this check to read")"
+check "reports it, not a traceback" "$(is "$(contains "$out" "Traceback")" false)"
+
+echo "case: a .. after a symbolic link is taken as text, as GitHub's runner takes it, so the check judges the action the step runs"
+# The runner removes a `..` as text before the kernel follows links (.NET's Path.GetFullPath), so
+# `hop/../evil` is `evil`.
+root=$(fixture dotdot-after-link)
+record_reads "$root"
+mkdir -p "$root/tools/inner" "$root/tools/evil" "$root/.github/actions"
+printf 'name: inside\nruns:\n  using: composite\n  steps:\n    - shell: bash\n      run: echo inside\n' \
+  > "$root/tools/evil/action.yml"
+ln -s ../../tools/inner "$root/.github/actions/hop"
+ln -s "$work/beside-checkout" "$root/.github/actions/evil"
+mutate "$root/$RELEASE" $'      - run: echo hello\n' $'      - uses: ./.github/actions/hop/../evil\n'
+run_check "$root"
+reads=$(reads_of "$root")
+check "a .. after a link into the checkout, and a link outside it: exits 1" "$(is "$status" 1)"
+check "names the folder the step runs as outside the checkout" \
+  "$(contains "$out" "uses './.github/actions/hop/../evil', which is outside the repository's checkout")"
+check "never reads an action.yml (read: $reads)" "$(is "$reads" 0)"
+
+# The `..` removes the loop as text, so the step runs `evil`'s target outside the checkout.
 root=$(fixture loop-dotdot-outside)
 record_reads "$root"
 mkdir -p "$root/.github/actions"
@@ -1336,21 +1366,15 @@ mutate "$root/$RELEASE" $'      - run: echo hello\n' $'      - uses: ./.github/a
 run_check "$root"
 reads=$(reads_of "$root")
 check "a looping link followed by .. and a link outside the checkout: exits 1" "$(is "$status" 1)"
-check "names it as an action with no action.yml" \
-  "$(contains "$out" "uses './.github/actions/loop/../evil', which has no action.yml in the checkout for this check to read")"
+check "names the folder the step runs as outside the checkout" \
+  "$(contains "$out" "uses './.github/actions/loop/../evil', which is outside the repository's checkout")"
 check "never reads an action.yml (read: $reads)" "$(is "$reads" 0)"
 check "reports it, not a traceback" "$(is "$(contains "$out" "Traceback")" false)"
 
 echo "case: a uses: path holding a NUL byte is refused as an action with no action.yml, not a crash"
 root=$(fixture nul-uses)
 mutate "$root/$RELEASE" $'      - run: echo hello\n' $'      - uses: "./.github/actions/x\\0y"\n'
-# Capture to a file before stripping NUL bytes: command substitution strips NULs with a bash
-# warning, and PIPESTATUS after a command substitution would not see a pipeline inside it.
-set +e
-(cd "$root" && "./.github/scripts/check-release-credentials.sh") >"$root/out" 2>&1
-status=$?
-set -e
-out=$(tr -d '\000' <"$root/out")
+run_check "$root"
 check "a uses: path holding a NUL byte: exits 1" "$(is "$status" 1)"
 check "names it as an action with no action.yml" \
   "$(contains "$out" "which has no action.yml in the checkout for this check to read")"
