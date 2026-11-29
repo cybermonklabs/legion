@@ -31,14 +31,15 @@ import (
 // internal/dispatch/workflowstore, the one writer of the nodes and tuples that hold them.
 //
 // Each write names as its actor legion-daemon:<PROJECT>, the session of the issue's project's
-// daemon, or the session of another project's daemon that the request's broker token proves
-// (isIssueDaemon). Dispatch refuses any other writer 403 STEP_WRITER. That holds the session
-// the body names, which a bearer bound to a session cannot make another's (403
+// daemon, or the session of another project's daemon that the request's broker token proves while
+// it holds legion-status (isIssueDaemon). Dispatch refuses any other writer 403 STEP_WRITER. That
+// holds the session the body names, which a bearer bound to a session cannot make another's (403
 // ACTOR_SESSION_MISMATCH); a credential that proves no session and acts for no person, such as
 // the shared agent token or a service account's, can name the session of the issue's project's
 // daemon and write, as the role-holders publish can while DISPATCH_LEGION_STATUS_SCOPE is off
 // (issue_role_holders.go). A credential that acts for a person cannot, a personal agent token
-// among them, whatever scopes it holds. Like the design gates'
+// among them, whatever scopes it holds, and a broker token that proves the daemon's session writes
+// only while it holds legion-status. Like the design gates'
 // publish the writes append no issue event and notify nobody, since an event would feed the
 // daemon's intake with facts it caused; and they read the issue with no open check, because the
 // merge that closes an issue ends a step of it.
@@ -262,9 +263,10 @@ func (s *server) writeIssueStep(w http.ResponseWriter, r *http.Request, write wo
 
 // requireIssueDaemon is the prelude of every record write: the caller's actor (requireActor) and
 // the issue key of the path, where the actor is a writer of the records of that issue
-// (isIssueDaemon). That writer is the session of its project's Legion daemon, or the session of
-// another project's daemon that the request's broker token proves. It refuses any other writer
-// 403 STEP_WRITER, naming what record and whose.
+// (isIssueDaemon). That writer is the session of its project's Legion daemon, on a credential that
+// acts for no person or on the daemon's own broker token, or the session of another project's
+// daemon that the request's broker token proves while it holds legion-status. It refuses any other
+// writer 403 STEP_WRITER, naming what record and whose, and what credential writes it.
 func (s *server) requireIssueDaemon(w http.ResponseWriter, r *http.Request, supplied *model.Actor, record string) (model.Actor, string, bool) {
 	actor, ok := s.requireActor(w, r, supplied)
 	if !ok {
@@ -273,8 +275,8 @@ func (s *server) requireIssueDaemon(w http.ResponseWriter, r *http.Request, supp
 	key := r.PathValue("key")
 	if !s.isIssueDaemon(r, actor, key) {
 		writeError(w, codeStepWriter, http.StatusForbidden, fmt.Sprintf(
-			"only a Legion daemon writes %s of %s: the session %s, or the session legion-daemon:<P> of another project's daemon whose broker token names P and proves that session",
-			record, key, legionDaemonSessionOf(key)))
+			"only a Legion daemon writes %s of %s: the session %s, on a credential that acts for no person or on the daemon's own broker token, which holds %s and proves that session, or the session legion-daemon:<P> of another project's daemon whose broker token holds %s, names P and proves that session",
+			record, key, legionDaemonSessionOf(key), model.ScopeLegionStatus, model.ScopeLegionStatus))
 		return model.Actor{}, "", false
 	}
 	return actor, key, true
