@@ -490,3 +490,23 @@ test("a text that mounts again 31 s after its map was read reads none", async ()
     page.close();
   }
 });
+
+// A question block added to another issue's spec: the ask.opened its settlement writes names that
+// spec as the block's document (`block_artifact`), so a page that shows no text bound to it reads
+// no map for it, and the new ask is in no map the page holds.
+test("an ask that settles into a block of another issue's document reads no question map", async () => {
+  const page = await openPage();
+  try {
+    await deliver(
+      page,
+      eventOf(
+        "ask.opened",
+        { issue: "CORE-9" },
+        { anchor: null, block_artifact: { id: "doc-x" }, block_id: "q9", id: "ask-x" }
+      )
+    );
+    expectCalls(page, []);
+  } finally {
+    page.close();
+  }
+});

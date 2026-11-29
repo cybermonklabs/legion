@@ -18,14 +18,18 @@
  * Each class window opens and closes the same way, and no wait in it is a fixed time. It opens
  * with the page clock moved `SETTLE_MS` on, so no fetch of the window before holds a query inside
  * the scheduler's interval, and then held still. Then the class write, as bob, and the `/ws/live`
- * frames of every event that write makes: an answer to a block ask makes two, the answer and,
- * about 250 ms on, the version its settlement writes. Then a comment by bob on A that writes no
- * `#` candidate, which reads no question map on either build, and its frame. The clock runs
- * `SETTLE_MS`, by which every refresh those events asked for has started, and flows again; the
- * comment is drawn, and every question-map request the page sent has its answer. The window's
- * count is every question-map request from the class write to that point, and beside it the
- * count of the window's events whose question-map rule names A's spec, the one document the page
- * shows (`documentOf`): R1 allows one request for each such event and none for any other.
+ * frames of every event that write makes: an answer to a block ask makes two, the answer and the
+ * version its settlement writes, 250 ms on in this harness (`DISPATCH_TEST_SETTLE_DELAY`,
+ * `e2e/run-server.sh`). Then a comment by bob on A that writes no `#` candidate, which reads no
+ * question map on either build, and its frame. The clock runs `SETTLE_MS`, by which every refresh
+ * those events asked for has started, and flows again; the comment is drawn, and every
+ * question-map request the page sent has its answer.
+ *
+ * Each question-map request counts against one document: a `kind=artifact` read against its
+ * `id`, and a read of a source against the `document` its answer names (`documentOf`). A request
+ * whose answer names no document fails the window. The window's requests to each document are
+ * then held to the window's events whose question-map rule names that document (`eventDocument`):
+ * R1 allows one request for each such event and none for any other document.
  *
  * The clock stands still while the events arrive so that every event of one class write lands in
  * one batch of the event feed (`BATCH_WINDOW_MS`), whenever the server delivers it and whatever
@@ -105,20 +109,25 @@ const B_BLOCK = "qb";
 const CLASSES = [
   "b_spec_version",
   "b_ask_without_block",
+  "b_block_ask_opened",
   "a_spec_version",
   "a_block_ask_answer",
 ] as const;
 type EventClass = (typeof CLASSES)[number];
 
-/** One `GET /api/v1/references/questions` the page sent. */
+/** One `GET /api/v1/references/questions` the page sent, and, once it has its answer, the
+ *  document it counts against: its own `id` for a `kind=artifact` read, the `document` its answer
+ *  names for a read of a source, and null for a request whose answer names none (a failed request,
+ *  a refusal, or a source whose text belongs to no document). */
 interface MapRequest {
   readonly kind: string;
   readonly id: string;
   answered: boolean;
+  document: string | null;
 }
 
 /** One event the page's `/ws/live` socket carried: its type, its payload's `id`, and the document
- *  whose question map it can change (`documentOf`). */
+ *  whose question map it can change (`eventDocumentOf`). */
 interface FeedEvent {
   readonly type: string;
   readonly id: unknown;
@@ -130,6 +139,7 @@ interface FeedEvent {
 const DOCUMENT_ASK_EVENTS: Readonly<Record<string, true>> = {
   "ask.anchor_refreshed": true,
   "ask.answered": true,
+  "ask.asked_of": true,
   "ask.edited": true,
   "ask.handed_back": true,
   "ask.opened": true,
@@ -183,7 +193,8 @@ function commentBody(shape: Shape, index: number): string {
     : `Note ${index}: the fix landed in #${6224 + before}.`;
 }
 
-/** Every question-map request `page` sends, in order, each marked once it has its answer. */
+/** Every question-map request `page` sends, in order, each marked once it has its answer and the
+ *  document it counts against has been read from that answer. */
 function recordMapRequests(page: Page): MapRequest[] {
   const sent: MapRequest[] = [];
   const byRequest = new Map<Request, MapRequest>();
@@ -192,19 +203,41 @@ function recordMapRequests(page: Page): MapRequest[] {
     if (request.method() !== "GET" || url.pathname !== "/api/v1/references/questions") return;
     const entry: MapRequest = {
       answered: false,
+      document: null,
       id: url.searchParams.get("id") ?? "",
       kind: url.searchParams.get("kind") ?? "",
     };
     sent.push(entry);
     byRequest.set(request, entry);
   });
-  const answer = (request: Request) => {
+  page.on("requestfinished", async (request) => {
+    const entry = byRequest.get(request);
+    if (entry === undefined) return;
+    const response = await request.response();
+    const ok = response?.ok() === true;
+    const answer: unknown = ok ? await response?.json().catch(() => undefined) : undefined;
+    entry.document = documentOf(entry, ok, answer);
+    entry.answered = true;
+  });
+  page.on("requestfailed", (request) => {
     const entry = byRequest.get(request);
     if (entry !== undefined) entry.answered = true;
-  };
-  page.on("requestfinished", answer);
-  page.on("requestfailed", answer);
+  });
   return sent;
+}
+
+/** The document a question-map request counts against: an answered `kind=artifact` read's own
+ *  `id`, and a read of a source the `document` its answer names; null where a request has no
+ *  answer or its answer names no document. */
+function documentOf(
+  request: Pick<MapRequest, "id" | "kind">,
+  ok: boolean,
+  answer: unknown
+): string | null {
+  if (!ok) return null;
+  if (request.kind === "artifact") return request.id;
+  const named = field(answer, "document");
+  return typeof named === "string" && named !== "" ? named : null;
 }
 
 /** `value[key]` where `value` is an object, else undefined: a read of a frame's JSON, which no
@@ -216,7 +249,7 @@ function field(value: unknown, key: string): unknown {
 /** The document whose question map an event can change, as the page's rule reads the event: a
  *  version's own document, and an ask event's block document or anchor document
  *  (`eventDocument`, `web/src/api/event-refresh.ts`). Undefined for every other event. */
-function documentOf(type: string, payload: unknown): unknown {
+function eventDocumentOf(type: string, payload: unknown): unknown {
   if (type === "artifact.version") return field(payload, "artifact_id");
   if (!Object.hasOwn(DOCUMENT_ASK_EVENTS, type)) return undefined;
   return (
@@ -236,7 +269,7 @@ function recordFeedEvents(page: Page): FeedEvent[] {
       const type = field(event, "type");
       if (typeof type !== "string") return;
       const body = field(event, "payload");
-      events.push({ document: documentOf(type, body), id: field(body, "id"), type });
+      events.push({ document: eventDocumentOf(type, body), id: field(body, "id"), type });
     });
   });
   return events;
@@ -307,9 +340,10 @@ async function setHidden(page: Page, hidden: boolean): Promise<void> {
 }
 
 // SLOW(>=2s): the shape's issue is seeded through the API (24 comments at `ci`), the page loads
-// it, and each of eight class windows and the hidden and shown steps waits for real writes, their
+// it, and each of ten class windows and the hidden and shown steps waits for real writes, their
 // frames and the page's refreshes, and runs the page clock past the refresh interval twice: 6 to
-// 9 s at `ci` on the base build.
+// 9 s at `ci` on the base build with eight windows, before the class of a question block added to
+// B's spec.
 test("question-map requests for each event, by event class, and the entry chunk in brotli", async ({
   browser,
 }) => {
@@ -440,18 +474,53 @@ test("question-map requests for each event, by event class, and the entry chunk 
         const ask = await createAsk(b.key, { question: `Plain question ${round} on B?` }, BOB);
         return [eventOf("ask.opened", ask.id, `B's ask of round ${round}`)];
       },
+      // A question block added to B's spec: its version, and the ask.opened its settlement
+      // writes, which names B's spec as the block's document.
+      b_block_ask_opened: async (round) => {
+        await writeVersion(
+          specB,
+          `:::ask{#${B_BLOCK}${round + 1} urgency="med" multiple="false"}\nWhich colour does round ${round} of B take?\n\n- Red\n- Blue\n:::`
+        );
+        return [
+          versionOf(specB, `B's block version of round ${round}`),
+          {
+            match: (event) => event.type === "ask.opened",
+            what: `the ask.opened of B's block of round ${round}`,
+          },
+        ];
+      },
       b_spec_version: async (round) => {
         await writeVersion(specB, `B's version note ${round}.`);
         return [versionOf(specB, `B's version of round ${round}`)];
       },
     };
-    // Each window's requests, and beside them its events whose question-map rule names A's spec,
-    // the one document the page shows: R1 allows one request for each such event.
-    const windows: Record<EventClass, { requests: number[]; a_spec_events: number[] }> = {
-      b_spec_version: { requests: [], a_spec_events: [] },
-      b_ask_without_block: { requests: [], a_spec_events: [] },
-      a_spec_version: { requests: [], a_spec_events: [] },
-      a_block_ask_answer: { requests: [], a_spec_events: [] },
+    /** A document as the line names it: A's and B's specs by name, any other by its id, and a
+     *  request whose answer named none as `no_document`. */
+    const label = (document: unknown): string =>
+      document === specA
+        ? "A_spec"
+        : document === specB
+          ? "B_spec"
+          : typeof document === "string"
+            ? document
+            : "no_document";
+    // Each window, round by round: its requests, those requests by the document each counts
+    // against, its events with the document each one's question-map rule names, and how many of
+    // those name A's spec, the one document the page shows.
+    const windows: Record<
+      EventClass,
+      {
+        requests: number[];
+        a_spec_events: number[];
+        documents: Record<string, number>[];
+        events: { type: string; document: string | null }[][];
+      }
+    > = {
+      b_spec_version: { a_spec_events: [], documents: [], events: [], requests: [] },
+      b_ask_without_block: { a_spec_events: [], documents: [], events: [], requests: [] },
+      b_block_ask_opened: { a_spec_events: [], documents: [], events: [], requests: [] },
+      a_spec_version: { a_spec_events: [], documents: [], events: [], requests: [] },
+      a_block_ask_answer: { a_spec_events: [], documents: [], events: [], requests: [] },
     };
     for (let round = 0; round < shape.repeats; round += 1) {
       for (const name of CLASSES) {
@@ -462,10 +531,22 @@ test("question-map requests for each event, by event class, and the entry chunk 
           await eventArrived(events, fromEvent, awaited);
         }
         await closeWindow(`${name} of round ${round}`);
-        windows[name].requests.push(requests.length - from);
-        windows[name].a_spec_events.push(
-          events.slice(fromEvent).filter((event) => event.document === specA).length
+        const sent = requests.slice(from);
+        const seen = events.slice(fromEvent);
+        const documents: Record<string, number> = {};
+        for (const request of sent) {
+          const key = label(request.document);
+          documents[key] = (documents[key] ?? 0) + 1;
+        }
+        windows[name].requests.push(sent.length);
+        windows[name].documents.push(documents);
+        windows[name].events.push(
+          seen.map((event) => ({
+            document: event.document === undefined ? null : label(event.document),
+            type: event.type,
+          }))
         );
+        windows[name].a_spec_events.push(seen.filter((event) => event.document === specA).length);
       }
     }
 
@@ -501,6 +582,7 @@ test("question-map requests for each event, by event class, and the entry chunk 
       comments: shape.comments,
       candidates: shape.candidates,
       repeats: shape.repeats,
+      specs: { A_spec: specA, B_spec: specB },
       load: {
         document_reads: load.length - sourceReads,
         source_reads: sourceReads,
@@ -525,8 +607,10 @@ test("question-map requests for each event, by event class, and the entry chunk 
         `${entry}'s vary`
       )
       .toContain("accept-encoding");
-    // R1, for each event: B's events name no document the page shows, so a B window makes no
-    // request, and an A window makes at most one for each of its events that names A's spec.
+    // R1, for each event: each window's requests to one document are at most its events whose
+    // question-map rule names that document, and a request whose answer names no document breaks
+    // the window. B's events name no document the page shows, so a B window makes no request at
+    // all.
     const none = Array.from({ length: shape.repeats }, () => 0);
     expect
       .soft(windows.b_spec_version.requests, "requests for a version of B's spec")
@@ -534,15 +618,27 @@ test("question-map requests for each event, by event class, and the entry chunk 
     expect
       .soft(windows.b_ask_without_block.requests, "requests for an ask opened on B")
       .toEqual(none);
-    for (const name of ["a_spec_version", "a_block_ask_answer"] as const) {
-      for (const [round, count] of windows[name].requests.entries()) {
-        const named = windows[name].a_spec_events[round] ?? 0;
-        expect
-          .soft(
-            count,
-            `${name} of round ${round}: more than one request for each of its ${named} events that name A's spec`
-          )
-          .toBeLessThanOrEqual(named);
+    expect
+      .soft(windows.b_block_ask_opened.requests, "requests for a question block added to B's spec")
+      .toEqual(none);
+    for (const name of CLASSES) {
+      for (const [round, documents] of windows[name].documents.entries()) {
+        const named = windows[name].events[round] ?? [];
+        for (const [document, count] of Object.entries(documents)) {
+          if (document === "no_document") {
+            expect
+              .soft(count, `${name} of round ${round}: requests whose answer names no document`)
+              .toBe(0);
+            continue;
+          }
+          const allowed = named.filter((event) => event.document === document).length;
+          expect
+            .soft(
+              count,
+              `${name} of round ${round}: requests to ${document}, against its ${allowed} events that name it`
+            )
+            .toBeLessThanOrEqual(allowed);
+        }
       }
     }
     expect.soft(hidden, "question-map requests while the page is hidden").toBe(0);
