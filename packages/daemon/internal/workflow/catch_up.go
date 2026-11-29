@@ -99,20 +99,7 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 	if err := queueCatchUp(ctx, tx, e.store, e.cfg.Steps, *issue, fact.Launch, fact.Relaunch, e.now(), hold); err != nil {
 		return intake.Result{}, err
 	}
-	// The catch-up names the acceptance that waits on this architect, and the session ready now
-	// may never have been given its owner-step. So the acceptance is told again after it where
-	// its run started and has not ended and no owner-step of that run is still queued
-	// (owedOwnersStep), and no owner-step of that run reached the session the claim runs in
-	// (toldThisSession): a fresh session, a launch that does not resume the session told, and the
-	// launch the operator's retry makes.
-	owed, ok, err := e.owedOwnersStep(ctx, tx, *issue)
-	if err != nil || !ok {
-		return intake.Result{}, err
-	}
-	if told, err := e.toldThisSession(ctx, tx, *issue, owed, fact.Launch); err != nil || told {
-		return intake.Result{}, err
-	}
-	return intake.Result{}, e.tellOwedStep(ctx, tx, *issue, owed, toldByCatchUp)
+	return intake.Result{}, e.tellOwedAfterCatchUp(ctx, tx, *issue, fact.Launch, toldByCatchUp)
 }
 
 // QueueCatchUp is the one composer of an architect's catch-up, which both the ready (claimReady)
@@ -156,8 +143,22 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 // The catch-up is due now. The one the wake pacing holds is the paced ready's alone (claimReady,
 // queueCatchUp): every other caller writes one no pacing holds (CatchUpTheTreesOwed for
 // HandOverKept).
-func QueueCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, steps []record.DesignStep, issue record.Issue, launch uint64, relaunch string, now time.Time) error {
-	return queueCatchUp(ctx, tx, store, steps, issue, launch, relaunch, now, nil)
+//
+// The catch-up names the acceptance that waits on issue's architect, and the session of launch
+// may never have been given its owner-step, so every caller tells that step after the catch-up by
+// the ready's one rule (owners, the workflow's Engine.TellOwedStepAfterCatchUp; claimReady's
+// tellOwedAfterCatchUp): a hand-over to a session the owner-step did not reach queues one
+// owner-step with the whole task, and none while an owner-step of the run is queued. A nil owners
+// tells nothing: an outbox a test builds with no engine.
+func QueueCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, steps []record.DesignStep, issue record.Issue, launch uint64,
+	relaunch string, now time.Time, owners OwedStepTeller) error {
+	if err := queueCatchUp(ctx, tx, store, steps, issue, launch, relaunch, now, nil); err != nil {
+		return err
+	}
+	if owners == nil {
+		return nil
+	}
+	return owners.TellOwedStepAfterCatchUp(ctx, tx, issue, launch)
 }
 
 // queueCatchUp is QueueCatchUp, and with a hold it writes the catch-up held instead: the row's

@@ -26,25 +26,30 @@ import (
 // One notice can reach no turn: it can be dropped, refused at its publish, or delivered to an
 // agent that died or lost its session before it read it, and the release of the owner's pod then
 // leaves the acceptance waiting with nothing that will tell anyone. So the daemon tells the step
-// again, with one owner-step, where no turn of the owner heard it, by four paths, each through one
-// writer (tellOwedStep):
+// again, with one owner-step, where no turn of the owner heard it, by these paths, each through
+// one writer (tellOwedStep):
 //
-//   - the owner's catch-up at each ready of its claim, to a session the told mark says was not
-//     told (claimReady, toldThisSession): a fresh session, a launch that does not resume the
-//     session the last owner-step reached, and the launch the operator's retry makes;
+//   - after each catch-up of the owner, to a session the told mark says was not told
+//     (tellOwedAfterCatchUp, toldThisSession): the catch-up at each ready of its claim
+//     (claimReady), where a fresh session, a launch that does not resume the session the last
+//     owner-step reached and the launch the operator's retry make are told, and the catch-up that
+//     no launch wrote, a hand-over of what the tree keeps among them (QueueCatchUp,
+//     TellOwedStepAfterCatchUp);
 //   - the periodic pass over an owner silent past the bound (ownerSilent), which the daemon's
 //     silence sweep mints for an architect idle over an open run of its issue;
 //   - the fire of the backstop that the release of the owner's pod arms at its acceptance
-//     (ownerBackstopFired), which wakes the owner too;
-//   - and the fire of the backstop that the first wake tick after the boot arms for an owner the
-//     release before released with none (the daemon's armMissedOwnerBackstops), which then acts
-//     as the backstop above.
+//     (ownerBackstopFired), which wakes the owner too, and the fire of the backstop that the first
+//     wake tick after the boot arms for an owner the release before released with none (the
+//     daemon's armMissedOwnerBackstops), which then acts as that backstop;
+//   - and the boot's repair of an acceptance a release before left with no owner at work
+//     (ownersAcceptanceRepair): run 2 of a run that release started under the architect above,
+//     and an owner it left failed, which is started again.
 //
 // No path tells while an owner-step of the same run waits to go (owedOwnersStep), and a path that
 // finds the owner's last report explaining its wait tells nothing until that report's bound has
-// passed (ReportExplainsQuiet). The owner's silence runs from the later of its last step and the
-// end of the run's last owner-step, told or not (record.IssueStepRun.NoticeEndedAt), so a notice
-// that reached no turn opens a silence of its own.
+// passed (ReportExplainsQuiet). The owner's silence runs from the latest of its last step, the
+// run's start and the end of the run's last owner-step, told or not (OwnerSilentSince,
+// record.IssueStepRun.NoticeEndedAt), so a notice that reached no turn opens a silence of its own.
 
 // ownersAcceptance is the owner's acceptance issue stands in on w, the walk of its run: the step
 // of accepting (standingStep), unheld, of an issue in the workflow. Every acceptance a plan this
@@ -147,31 +152,22 @@ func (e *Engine) owedOwnersStep(ctx context.Context, tx pgx.Tx, issue record.Iss
 	return owedStep{step: step, run: runs[open], task: task}, true, nil
 }
 
-// toldThisSession says whether an owner-step of the run owed names already reached the owner of
-// issue as its claim is ready now at launch (record.Store.OwnerStepTold, which the outbox writes
-// as the listener takes the notice), by the one rule of told (toldNow). A run no owner-step
-// reached is told again too. A delivered notice row is deleted, so the step's row is the one
-// record of it.
+// toldThisSession is the one rule of whether an owner-step of the run owed names already reached
+// the owner of issue as its claim is ready now at launch (record.Store.OwnerStepTold, which the
+// outbox writes as the listener takes the notice): published to the session the claim runs in
+// now, whose transcript holds the message, at this launch or at an earlier one this launch
+// resumed. A delivered notice row is deleted, so the step's row is the one record of it.
+//
+// The mark names the session the listener forwarded to, and a launch only where the claim the
+// outbox read ran in that session (the daemon's ownerToldMark). A mark that names a session is
+// decided by that session alone: a fresh session, after a loss or in the same launch whose resume
+// of the session told failed, was not given the message, and the catch-up tells it again. Only a
+// mark with no session, where the claim the outbox read recorded none, is decided by its launch. A
+// mark that names nobody reached nobody, and a run no owner-step reached is told again too.
 func (e *Engine) toldThisSession(ctx context.Context, tx pgx.Tx, issue record.Issue, owed owedStep, launch uint64) (bool, error) {
 	told, err := e.store.OwnerStepTold(ctx, tx, issue.Key, owed.step.place)
-	if err != nil {
+	if err != nil || told == (record.OwnerTold{}) {
 		return false, err
-	}
-	return toldNow(ctx, tx, e.store, issue, told, launch)
-}
-
-// toldNow is the one rule of whether a message whose mark is told reached the owner of issue as
-// its claim is ready now at launch: published to the session the claim runs in now, whose
-// transcript holds the message, at this launch or at an earlier one this launch resumed. The mark
-// names the session the listener forwarded to, and a launch only where the claim the outbox read
-// ran in that session (the daemon's ownerToldMark). A mark that names a session is decided by that
-// session alone: a fresh session, after a loss or in the same launch whose resume of the session
-// told failed, was not given the message, and the catch-up tells it again. Only a mark with no
-// session, where the claim the outbox read recorded none, is decided by its launch. A mark that
-// names nobody reached nobody.
-func toldNow(ctx context.Context, tx pgx.Tx, store record.Store, issue record.Issue, told record.OwnerTold, launch uint64) (bool, error) {
-	if told == (record.OwnerTold{}) {
-		return false, nil
 	}
 	if told.Session == "" {
 		return told.Launch == launch, nil
@@ -180,11 +176,46 @@ func toldNow(ctx context.Context, tx pgx.Tx, store record.Store, issue record.Is
 	if err != nil {
 		return false, nil
 	}
-	session, err := store.ClaimSession(ctx, tx, owner)
+	session, err := e.store.ClaimSession(ctx, tx, owner)
 	if err != nil {
 		return false, err
 	}
 	return told.Session == session, nil
+}
+
+// tellOwedAfterCatchUp tells the owner of issue its acceptance after a catch-up written for
+// launch: the catch-up names the acceptance that waits on this architect, and the session of
+// launch may never have been given its owner-step. So the acceptance is told again after it where
+// its run started and has not ended and no owner-step of that run is still queued
+// (owedOwnersStep), and no owner-step of that run reached the session the claim runs in
+// (toldThisSession): a fresh session, a launch that does not resume the session told, and the
+// launch the operator's retry makes. It is the one rule of every writer of a catch-up: the ready
+// (claimReady) and every caller of QueueCatchUp (TellOwedStepAfterCatchUp). path names the writer
+// in the log line.
+func (e *Engine) tellOwedAfterCatchUp(ctx context.Context, tx pgx.Tx, issue record.Issue, launch uint64, path string) error {
+	owed, ok, err := e.owedOwnersStep(ctx, tx, issue)
+	if err != nil || !ok {
+		return err
+	}
+	if told, err := e.toldThisSession(ctx, tx, issue, owed, launch); err != nil || told {
+		return err
+	}
+	return e.tellOwedStep(ctx, tx, issue, owed, path)
+}
+
+// OwedStepTeller tells the owner of issue its owed acceptance after a catch-up QueueCatchUp wrote
+// for launch, by the ready's one rule: the workflow's Engine (TellOwedStepAfterCatchUp), which the
+// daemon's outbox holds for the catch-ups its hand-overs write.
+type OwedStepTeller interface {
+	TellOwedStepAfterCatchUp(ctx context.Context, tx pgx.Tx, issue record.Issue, launch uint64) error
+}
+
+// TellOwedStepAfterCatchUp tells the owner of issue its acceptance after a catch-up that no ready
+// wrote, for launch, in the caller's transaction (tellOwedAfterCatchUp): a hand-over of what a
+// tree keeps (HandOverKept, CatchUpTheTreesOwed), an adoption, and a release of decisions a task
+// held.
+func (e *Engine) TellOwedStepAfterCatchUp(ctx context.Context, tx pgx.Tx, issue record.Issue, launch uint64) error {
+	return e.tellOwedAfterCatchUp(ctx, tx, issue, launch, toldByTreeCatchUp)
 }
 
 // ownerToldAgainLine is the line each telling again of an owner's acceptance logs as its fact
@@ -207,6 +238,7 @@ func (e *Engine) tellOwedStep(ctx context.Context, tx pgx.Tx, issue record.Issue
 // Each path of the telling again names itself in the log line (tellOwedStep).
 const (
 	toldByCatchUp     = "the owner's catch-up at its launch"
+	toldByTreeCatchUp = "a catch-up that no launch wrote: a hand-over, an adoption or a release of decisions"
 	toldByPass        = "the periodic pass over a silent owner"
 	toldByBackstop    = "the backstop of the owner's released pod"
 	toldByRepair      = "the boot's repair of an owner a release before left failed"

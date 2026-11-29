@@ -314,7 +314,9 @@ func (r *outbox) noticePublished(row record.OutboxRow, payload record.Notice, ar
 // (parkDecision), as does a notice of the issue pod's disk (tellControllerOfKeptPod). Those checks
 // read the claim from memory, outside ApplyFact's lock, which the
 // ready handler holds, so a copy can still lose the race to a ready; the notice executor checks
-// again when it runs the row.
+// again when it runs the row. An owner-step that is not queued again writes no end of its notice
+// here: the row the executor runs ends it as it finishes (finishOwnerStep), and an earlier
+// listener reports a failed forward only after that finish.
 func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reason, recipient string) error {
 	key := record.OutboxKey(reported.row)
 	issue, notice := reported.issue, reported.notice
@@ -334,7 +336,7 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 			}
 			r.log.Info("outbox notice not re-held: its architect stopped with its finished tree",
 				"issue", issue, "kind", notice.Kind, "topic", topic, "key", key, "reason", reason, "state", held.State, "stopping", held.Stopping)
-			return r.ownerStepEnded(ctx, issue, notice.OwnerStep)
+			return nil
 		}
 	}
 	if notice.Resends >= len(noticeReholdDelays) {
@@ -348,7 +350,7 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 		if notice.CatchUp != nil && notice.CatchUp.Kept != nil {
 			return r.spentKept(ctx, issue, reported.claims, key)
 		}
-		return r.ownerStepEnded(ctx, issue, notice.OwnerStep)
+		return nil
 	}
 	due := r.now().Add(noticeReholdDelays[notice.Resends])
 	if copyDueAtOnce(held.Claim, notice.Resends, recipient) {

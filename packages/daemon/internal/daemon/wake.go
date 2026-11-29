@@ -92,10 +92,14 @@ func (w *workflowRuntime) listenerLive(ctx context.Context) bool {
 // tickWakes fires the backstops that came due and warns about the resumes that are stuck, on the
 // daemon's own period (wakeTick). It runs only where release runs: with no idle period and no
 // store there is no released pod to wake and no resume to measure. Its first tick after the boot
-// also arms the backstop of each owner a release before this one released at its acceptance with
-// none (armMissedOwnerBackstops).
+// also repairs the owners' acceptances a release before left with no owner at work
+// (repairOwnersAcceptances) and arms the backstop of each owner that release released at its
+// acceptance with none (armMissedOwnerBackstops). Where release does not run (tmux, or
+// `idle_minutes: 0`), the repair of the owners' acceptances is applied at once instead, since
+// it needs no released pod, and nothing else of this tick runs.
 func (w *workflowRuntime) tickWakes(ctx context.Context) {
 	if w.idlePeriod <= 0 || w.idleStore == nil {
+		w.repairOwnersAcceptances(ctx, w.clockNow().UTC())
 		return
 	}
 	interval := w.idleTick

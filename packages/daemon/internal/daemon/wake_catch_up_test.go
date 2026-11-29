@@ -197,7 +197,7 @@ func pacedCatchUp(t *testing.T, pool *store.Pool, records record.Store, root str
 		if err != nil || stored == nil {
 			return fmt.Errorf("read %s: %w", root, err)
 		}
-		return workflow.QueueCatchUp(ctx, tx, records, config.DesignGateRootIssues.Steps(), *stored, launch, "", now)
+		return workflow.QueueCatchUp(ctx, tx, records, config.DesignGateRootIssues.Steps(), *stored, launch, "", now, nil)
 	}); err != nil {
 		t.Fatalf("queue the paced catch-up of %s: %v", root, err)
 	}
@@ -463,7 +463,7 @@ func TestAnOrdinaryCatchUpAndAHandOversAreNotDelayed(t *testing.T) {
 	// The hand-over's, which drops the ready's as every catch-up does (DropCatchUps): the composer
 	// every released decision's catch-up goes through (workflow.HandOverKept, CatchUpTheTreesOwed).
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return workflow.CatchUpTheTreesOwed(ctx, tx, records, config.DesignGateRootIssues.Steps(), []string{"LEGION-1"}, now)
+		return workflow.CatchUpTheTreesOwed(ctx, tx, records, config.DesignGateRootIssues.Steps(), []string{"LEGION-1"}, now, nil)
 	}); err != nil {
 		t.Fatalf("write the hand-over's catch-up: %v", err)
 	}

@@ -331,13 +331,14 @@ func (e *Engine) EnqueueNaming(ctx context.Context, tx pgx.Tx, issue, tree strin
 // holder refused the delivery or the listener's grant denied it — so a fresh catch-up would reach
 // nobody either, and what the ending releases waits for that architect's next launch, whose ready
 // names every unclaimed decision. A receipt timeout that draws a copy neither tells nor hands
-// over: the re-held copy carries the claims on (Store.MoveKeptClaims).
-func HandOverKept(ctx context.Context, tx pgx.Tx, store record.Store, steps []record.DesignStep, from int64, now time.Time) error {
+// over: the re-held copy carries the claims on (Store.MoveKeptClaims). The catch-up of a hand-over
+// tells the owner's acceptance after it as the ready's does (owners, QueueCatchUp).
+func HandOverKept(ctx context.Context, tx pgx.Tx, store record.Store, steps []record.DesignStep, from int64, now time.Time, owners OwedStepTeller) error {
 	trees, err := store.ReleaseKeptClaims(ctx, tx, from)
 	if err != nil || len(trees) == 0 {
 		return err
 	}
-	return CatchUpTheTreesOwed(ctx, tx, store, steps, trees, now)
+	return CatchUpTheTreesOwed(ctx, tx, store, steps, trees, now, owners)
 }
 
 // CatchUpTheTreesOwed writes a fresh catch-up to the architect of each of trees that has one to
@@ -350,8 +351,9 @@ func HandOverKept(ctx context.Context, tx pgx.Tx, store record.Store, steps []re
 // is paced: it answers a person who is waiting, and it reaches an architect the daemon did not
 // wake, so it is due at once (the zero moment QueueCatchUp reads as now). Nor does one carry the
 // sentence of what a relaunch ended, which only a launch's ready knows: the prompt the claim's
-// own machine sends carries that sentence whatever becomes of a catch-up.
-func CatchUpTheTreesOwed(ctx context.Context, tx pgx.Tx, store record.Store, steps []record.DesignStep, trees []string, now time.Time) error {
+// own machine sends carries that sentence whatever becomes of a catch-up. Each catch-up tells the
+// owner's owed acceptance after it by the ready's one rule (owners, QueueCatchUp).
+func CatchUpTheTreesOwed(ctx context.Context, tx pgx.Tx, store record.Store, steps []record.DesignStep, trees []string, now time.Time, owners OwedStepTeller) error {
 	launches, err := store.ArchitectLaunches(ctx, tx, trees)
 	if err != nil {
 		return err
@@ -371,7 +373,7 @@ func CatchUpTheTreesOwed(ctx context.Context, tx pgx.Tx, store record.Store, ste
 		if !hears {
 			continue
 		}
-		if err := QueueCatchUp(ctx, tx, store, steps, *root, launches[key], "", now); err != nil {
+		if err := QueueCatchUp(ctx, tx, store, steps, *root, launches[key], "", now, owners); err != nil {
 			return err
 		}
 	}

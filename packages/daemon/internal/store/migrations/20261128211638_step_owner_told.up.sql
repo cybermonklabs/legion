@@ -15,7 +15,8 @@
 -- a run no owner-step has reached (record.Postgres.RaiseStepStarts, OpenUncountedStep), 0 and ''.
 --
 -- step_starts.owner_notice_ended_at is the moment the last owner-step of the place's open run
--- ended: the outbox finished its row, told or not (the daemon's ownerStepEnded,
+-- ended: the outbox finished its row, told or not, and writes this in the transaction of that
+-- finish, where its delete removed the row under its lease (the daemon's finishOwnerStep,
 -- record.Postgres.MarkOwnerStepEnded), written only for the open run the notice names, so the late
 -- end of a notice of an earlier run writes nothing. The owner's silence runs from the latest of
 -- its last step, the run's start and this moment (workflow.OwnerSilentSince, which the daemon's

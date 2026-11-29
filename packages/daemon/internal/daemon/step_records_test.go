@@ -423,11 +423,11 @@ func (r *stepRecordsRig) rollBackOwnersPlans() {
 //     with no session and no model, since it has no claim to read them from, and the tree's
 //     architect, which keeps its sign_off, signs the child off. Before P1 the record named the
 //     tree's architect here, the architect that owned the child while its own held no role.
-func TestAChildsAcceptanceRecordNamesItsOwningArchitect(t *testing.T) {
+func TestAChildsAcceptanceRecordNamesItsOwnArchitect(t *testing.T) {
 	t.Parallel()
 	acceptance := func(r *stepRecordsRig, child string, agent claim.Token, session, model string) {
 		r.t.Helper()
-		r.waitStepsOf(child, "the child's acceptance as its owning architect's", func(read stepRecordsRead) error {
+		r.waitStepsOf(child, "the child's acceptance as its own architect's", func(read stepRecordsRead) error {
 			got := read.find("step", 5, 1)
 			switch {
 			case got.ID == "":

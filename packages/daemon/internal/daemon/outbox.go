@@ -106,7 +106,11 @@ type outbox struct {
 	// the list of a deployment that gates no step: the single step spec, which no person approves
 	// (record.RequiredSteps).
 	gatedSteps []record.DesignStep
-	log        *slog.Logger
+	// owners tells the owner of a root its owed acceptance after a catch-up a hand-over writes, by
+	// the ready's one rule (workflow.OwedStepTeller, the runtime's engine, which attach sets). A
+	// test that builds the runner by hand and leaves it nil tells no owner after a hand-over.
+	owners workflow.OwedStepTeller
+	log    *slog.Logger
 	// backstop is how long after a release its one open phase's worker is woken whatever else
 	// happens (config.IdleReleaseConfig.Backstop, `backstop_minutes`); zero where the deployment
 	// releases no pod, and then a release arms none.
@@ -536,8 +540,14 @@ func (r *outbox) noteLimit(row record.OutboxRow, err error) {
 	}
 }
 
+// finish deletes row under its lease. An owner-step row's finish also ends its notice, in the same
+// transaction and only where the delete removed the row (finishOwnerStep).
 func (r *outbox) finish(ctx context.Context, row record.OutboxRow) error {
+	step := ownerStepOfRow(row)
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if step != nil {
+			return r.finishOwnerStep(ctx, tx, row, *step)
+		}
 		return r.records.FinishOutbox(ctx, tx, row.ID, row.LeaseToken)
 	}); err != nil {
 		return fmt.Errorf("finish outbox row %d: %w", row.ID, err)
@@ -575,7 +585,9 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow) error {
 // drops is an input of the end of a merge's run. Every other refused row's finish writes nothing
 // a fact reads, so it runs in a plain transaction (store.Transact) and waits behind no fact. Each
 // line says the refusal as the row and the notice keep it (storetext.FarSideError); settle logged
-// it whole.
+// it whole. An owner-step row's finish here ends its notice beside the delete, as finish does
+// (finishOwnerStep): the silence handler reads that end in its own transaction, so it needs no
+// fact lock either.
 func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause error) error {
 	payload, err := record.DecodeOutboxPayload(row)
 	if err != nil {
@@ -720,6 +732,11 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 		}
 		if err := r.records.FinishLeasedOutbox(ctx, tx, row.ID, row.LeaseToken); err != nil {
 			return err
+		}
+		if notice, ok := payload.(record.Notice); ok && notice.OwnerStep != nil {
+			if err := r.records.MarkOwnerStepEnded(ctx, tx, row.Issue, *notice.OwnerStep, r.now()); err != nil {
+				return err
+			}
 		}
 		if told != nil {
 			store.OnCommit(ctx, told)
@@ -2032,17 +2049,11 @@ func (r *outbox) messageArtifact(ctx context.Context, row record.OutboxRow, arti
 // once, on the attempt that publishes it (noticeAnswered's wakeRan, notice_exceptions.go):
 // running the row is the wake only if the architect is given the catch-up to read.
 //
-// An owner-step row the executor finishes ends its notice here, told or not (ownerStepEnded): a
-// nil from deliverNotice is the one way a row finishes, so no end of the row can leave the end of
-// its notice out. A told one has its mark written at the publish (ownerStepTold), before this end.
-// A row a receipt_timeout answer copied (reholdNotice) ends here too, and its notice ends again
-// when the copy finishes; while the copy is queued, the periodic pass tells the owner nothing
-// (workflow's owedOwnersStep).
+// An owner-step row ends its notice when its row finishes, told or not, in the finish's own
+// transaction (finish, finishOwnerStep), so no end of the row here can leave the end of its notice
+// out. A told one has its mark written at the publish (ownerStepTold), before that end.
 func (r *outbox) notice(ctx context.Context, row record.OutboxRow, payload record.Notice) error {
 	if err := r.deliverNotice(ctx, row, payload); err != nil {
-		return err
-	}
-	if err := r.ownerStepEnded(ctx, row.Issue, payload.OwnerStep); err != nil {
 		return err
 	}
 	return r.settleTold(ctx, row, payload)

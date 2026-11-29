@@ -218,6 +218,76 @@ func TestAnOwnerWhoseReportExplainsItsWaitIsToldOnlyAfterThatBound(t *testing.T)
 	}
 }
 
+// The owner of a root stands at its own acceptance:owner with an open run whose owner-step reached
+// no session of its claim's launch, and a person's decision kept for its tree is handed over
+// (HandOverKept), as the outbox hands over what a catch-up that reached no architect named. Exactly
+// one catch-up and exactly one owner-step, with the resume task of the acceptance, are queued: every
+// caller of QueueCatchUp tells the owed step after it by the ready's one rule
+// (TellOwedStepAfterCatchUp). Where an owner-step of the run is still queued, the hand-over queues
+// the catch-up and no second owner-step.
+//
+// The control: HandOverKept that queues the catch-up alone, as at ed23d08a, queues no owner-step in
+// the first row.
+func TestAHandOverCatchUpTellsTheOwnersUntoldStep(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		queued bool
+	}{
+		{name: "the owner-step reached no session of the launch"},
+		{name: "an owner-step of the run is still queued", queued: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			root := stepRoot(t, pool, phase.Reviewing)
+			move(t, pool, stepEngine(nil), root.Key, TriggerReviewApproved, "", record.PhaseRow{})
+			if !tc.queued {
+				dropNotices(t, pool, root.Key)
+			}
+			seedIdleOwner(t, pool, root.Key, root.Key, time.Time{})
+			engine := engineAt(stepClock.Add(time.Hour))
+			records := record.NewStore()
+			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+				return records.AddParkedDecision(ctx, tx, record.ParkedDecision{Issue: root.Key, Ref: "dispatch://" + root.Key + "/ask/ask-1",
+					Decision: record.DecisionAskAnswered, Actor: "user:alice", At: stepClock})
+			})
+			// A catch-up that claims the kept decision, as one that reaches no architect would.
+			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+				stored, err := records.Issue(ctx, tx, root.Key)
+				if err != nil {
+					return err
+				}
+				return QueueCatchUp(ctx, tx, records, engine.cfg.Steps, *stored, 1, "", stepClock, nil)
+			})
+			claimed := noticesOf(t, pool, root.Key, "catch-up")
+			if len(claimed) != 1 || claimed[0].CatchUp == nil || claimed[0].CatchUp.Kept == nil {
+				t.Fatalf("the catch-up before the hand-over is %+v, want one that claims the kept decision", claimed)
+			}
+			var from int64
+			if err := pool.QueryRow(t.Context(), `select id from outbox where kind = $1 and issue = $2 and payload->>'kind' = 'catch-up'`,
+				string(record.OutboxKindNotice), root.Key).Scan(&from); err != nil {
+				t.Fatalf("read the catch-up's row: %v", err)
+			}
+
+			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+				return HandOverKept(ctx, tx, records, engine.cfg.Steps, from, stepClock.Add(time.Hour), engine)
+			})
+			if caught := noticesOf(t, pool, root.Key, "catch-up"); len(caught) != 1 || caught[0].CatchUp == nil || caught[0].CatchUp.Kept == nil {
+				t.Fatalf("the hand-over left the catch-ups %+v, want one that names the kept decision", caught)
+			}
+			told := ownerSteps(t, pool, root.Key)
+			run := record.NoticeStep{Task: "default", Kind: "step", Place: 5, Starts: 1}
+			if len(told) != 1 || told[0].OwnerStep == nil || *told[0].OwnerStep != run {
+				t.Fatalf("after the hand-over the outbox holds the owner-steps %+v, want exactly one of run %+v", told, run)
+			}
+			if !tc.queued && !strings.Contains(told[0].Reason, "Resume the existing phase work.") {
+				t.Fatalf("the hand-over's owner-step holds %q, want the resume task of the acceptance", told[0].Reason)
+			}
+		})
+	}
+}
+
 // A parent waits in awaiting_children holding the start of its acceptance:owner, and its last
 // child is done, its pull request merged during the wait: the return takes the parent to its
 // acceptance, queues exactly one owner-step with the whole task of the acceptance, the task the
