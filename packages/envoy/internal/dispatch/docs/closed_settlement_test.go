@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -40,8 +41,7 @@ const (
 	// closedSettlementVersionOne is the owed document's version 1. It is not the live text, so the
 	// document's settlement writes a version.
 	closedSettlementVersionOne = "Versioned before the document was edited.\n"
-	// closedSettlementDelay is the settle delay a test sets once the settlement it waits for may
-	// run: the fixture's own delay is an hour, so a settlement armed before then does not run.
+	// closedSettlementDelay is the settle delay set by the services in closed_settlement_bound_test.go.
 	closedSettlementDelay = 20 * time.Millisecond
 	// refusedKeystroke is what a browser types after the close margin, which the store refuses.
 	refusedKeystroke = "Typed after the close margin."
@@ -66,12 +66,13 @@ func TestAClosedIssuesOwedSettlementCompletes(t *testing.T) {
 // closedSettlementFixture is one document of issue CORE-1 that owes a settlement, with CORE-1 still
 // open: its live text, which its store holds, is closedSettlementText, and its version 1 is
 // closedSettlementVersionOne (createOwedDocument). Its seed arms no settlement and loads no room.
-// The service serves browsers on server, its settle delay is an hour, and held holds the room's
-// next append of a browser's update once a test arms it (holdOneRoomUpdate), until the test lets
-// it go.
+// The service serves browsers on server, its settlement timer runs on fake with production's
+// delay, which only the test moves, and held holds the room's next append of a browser's update
+// once a test arms it (holdOneRoomUpdate), until the test lets it go.
 type closedSettlementFixture struct {
 	database   *store.Store
 	service    *Service
+	fake       *clocktest.Fake
 	server     *httptest.Server
 	held       *heldStore
 	artifactID string
@@ -104,13 +105,14 @@ func newClosedSettlementFixtureTo(t *testing.T, logger *slog.Logger) closedSettl
 		entered:        make(chan struct{}),
 		release:        make(chan struct{}),
 	}
+	fake := clocktest.New(time.Now())
 	service := New(Deps{
 		Store:       database,
 		Persistence: held,
 		Events:      events.NewBroker(),
 		Identity:    headerIdentity(database),
 		Origins:     testOrigins,
-		Settle:      time.Hour,
+		Clock:       fake,
 		TestHooks:   true,
 		Logger:      logger,
 	})
@@ -123,14 +125,20 @@ func newClosedSettlementFixtureTo(t *testing.T, logger *slog.Logger) closedSettl
 	testcleanup.Add(t, held.let)
 	server := newTestServer(t, service)
 	createOwedDocument(t, database, service, "CORE-1", artifactID, "spec", closedSettlementText, closedSettlementVersionOne)
-	return closedSettlementFixture{database: database, service: service, server: server, held: held, artifactID: artifactID}
+	return closedSettlementFixture{database: database, service: service, fake: fake, server: server, held: held, artifactID: artifactID}
 }
 
-// settleSoon sets the service's settle delay to closedSettlementDelay, so the next settlement armed
-// runs at once. The delay is written once, before what it arms: the service's goroutines read it.
-func (f closedSettlementFixture) settleSoon() {
-	if f.service.settle != closedSettlementDelay {
-		f.service.settle = closedSettlementDelay
+// advanceArmedSettlement advances the fake one settle delay if a settlement is armed and none
+// is running. The callback takes the room's state lock, so release it before advancing.
+func (f closedSettlementFixture) advanceArmedSettlement() {
+	state := f.service.lockExistingState(f.artifactID)
+	if state == nil {
+		return
+	}
+	ready := state.settling == 0 && f.service.isSettleTimerArmed(state.settle)
+	f.service.unlockState(f.artifactID, state)
+	if ready {
+		f.fake.Advance(f.service.settle)
 	}
 }
 
@@ -138,10 +146,13 @@ func (f closedSettlementFixture) settleSoon() {
 // however young its pending row (resumeOwedSettlements), and that settlement runs at once.
 func (f closedSettlementFixture) resume(t *testing.T) {
 	t.Helper()
-	f.settleSoon()
 	if err := f.service.resumeOwedSettlements(context.Background(), 0); err != nil {
 		t.Fatalf("resume the owed settlements: %v", err)
 	}
+	if !f.settlementArmed() {
+		t.Fatal("the resumption armed no settlement of the document")
+	}
+	f.fake.Advance(f.service.settle)
 }
 
 // settlementArmed is whether the document's settlement timer is armed on the service.
@@ -284,10 +295,12 @@ func (f closedSettlementFixture) requireEnds(t *testing.T, peer *docstest.Peer, 
 // waitForNoSettlement waits until no settlement of the document is armed or running: the timer's
 // callback has returned, with what follows its settlement (followUpSettlement), and nothing armed
 // the settlement again. A settlement that stopped short is run again a settle delay later, so the
-// wait goes on through each retry until the retries end or fail the room.
+// wait moves the fake on to each retry (advanceArmedSettlement) until the retries end or fail the
+// room.
 func (f closedSettlementFixture) waitForNoSettlement(t *testing.T) {
 	t.Helper()
 	f.awaitSettlementFact(t, "no settlement of the document to be armed or running", func() bool {
+		f.advanceArmedSettlement()
 		state := f.service.lockExistingState(f.artifactID)
 		if state == nil {
 			return true
@@ -313,13 +326,15 @@ func (f closedSettlementFixture) requireNoVersionSince(t *testing.T, before int,
 		where, number, markdown, holding, before)
 }
 
-// requireSettledFromTheStore waits for the document's settlement after its issue closed and fails
-// unless it settled: a version past before holds the text the store holds, the document owes no
-// settlement, and its block index reads that version. It answers that version's text.
+// requireSettledFromTheStore waits for the document's settlement after its issue closed, moving
+// the fake on to each settlement armed (advanceArmedSettlement), and fails unless it settled: a
+// version past before holds the text the store holds, the document owes no settlement, and its
+// block index reads that version. It answers that version's text.
 func (f closedSettlementFixture) requireSettledFromTheStore(t *testing.T, before int) string {
 	t.Helper()
 	ctx := context.Background()
 	f.awaitSettlementFact(t, "the closed issue's document to settle and owe no settlement", func() bool {
+		f.advanceArmedSettlement()
 		owed, err := settlementPending(ctx, f.database.Pool, f.artifactID)
 		return err == nil && !owed
 	})
@@ -357,7 +372,6 @@ func settleAnAppendInsideTheCloseMargin(t *testing.T) {
 	before := latestVersionNumber(t, f.service, f.artifactID)
 	const typed = "Typed while the issue was open."
 	holdClosedIssueRoomUpdate(t, f.service, f.held, func() { typeOver(t, alice, closedSettlementParagraph, typed) })
-	f.settleSoon()
 
 	writeIssueClosed(t, f.database, "CORE-1", true)
 	recorded := make(chan struct{})
@@ -381,7 +395,8 @@ func settleAnAppendInsideTheCloseMargin(t *testing.T) {
 }
 
 // loadWhileOpen loads the document's room while CORE-1 is open (warmLiveDocument), and the load
-// arms the settlement the document owes, an hour out (onLoadDocument).
+// arms the settlement the document owes on the fixture's fake, which the test has not moved
+// (onLoadDocument).
 func (f closedSettlementFixture) loadWhileOpen(t *testing.T) {
 	t.Helper()
 	if err := f.service.warmLiveDocument(context.Background(), f.artifactID); err != nil {
@@ -408,7 +423,6 @@ func settleOnARoomLoad(t *testing.T) {
 	if roomResident(f.service, f.artifactID) {
 		t.Fatal("a room holds the document before the reader opens it")
 	}
-	f.settleSoon()
 
 	connectWithScope(t, f.server.URL, f.artifactID, "alice", "readonly", closedSettlementText)
 	f.requireSettledFromTheStore(t, before)
@@ -436,10 +450,10 @@ func settleOnTheResumption(t *testing.T) {
 }
 
 // ArmedBeforeTheClose: the document's room loads while CORE-1 is open and arms the settlement the
-// document owes an hour out, and CORE-1 closes before it runs. The close stops that settlement
-// (closeRecordLocked) and closes the room, and no version is written; the document's
-// pending-settlement row keeps the work, and the resumption pass settles the document on the
-// closed issue.
+// document owes on the fixture's fake, and CORE-1 closes before the test moves it. The close stops
+// that settlement (closeRecordLocked) and closes the room, and no version is written; the
+// document's pending-settlement row keeps the work, and the resumption pass settles the document
+// on the closed issue.
 func settleWhatTheCloseStopped(t *testing.T) {
 	f := newClosedSettlementFixture(t)
 	before := latestVersionNumber(t, f.service, f.artifactID)

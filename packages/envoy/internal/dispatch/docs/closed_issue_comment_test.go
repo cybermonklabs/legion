@@ -91,7 +91,7 @@ func TestAnAnchoredCommentOnAClosedIssueWithNoRoomFailsNoRoom(t *testing.T) {
 	artifactID := createDocument(t, database, "# First")
 	fake := clocktest.New(time.Now())
 	deps := testServiceDeps(database)
-	deps.Clock, deps.Settle, deps.Logger = fake, 50*time.Millisecond, logger
+	deps.Clock, deps.Settle, deps.Logger = fake, DefaultSettle, logger
 	service := New(deps)
 	service.SetFormGate(formKept)
 	closedIssueRoomShutdown(t, service)

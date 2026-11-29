@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,6 +16,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -300,11 +302,19 @@ func publishWaitsForALoadingRoom() bool {
 // A failure drops the room's settlement: the queued one is stopped, a running one refuses, and
 // its retry stops because the generation moved. The reloaded room arms one on its next update
 // alone, so the ask blocks the dropped settlement would have indexed stayed out of the open
-// asks until someone edited the document. The replacement settles once instead.
+// asks until someone edited the document. The replacement settles once instead. The service's
+// settlement timer runs on a fake with production's delay, which the test moves only once the
+// replacement's load has armed it.
 func TestAFailedRoomsReplacementSettlesWithoutAnotherEdit(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "# First")
+	fake := clocktest.New(time.Now())
+	deps := testServiceDeps(database)
+	deps.Clock, deps.Settle = fake, DefaultSettle
+	service := New(deps)
+	service.SetFormGate(formKept)
+	closedIssueRoomShutdown(t, service)
 	ctx := testwait.Context(t)
 	seedServiceText(t, service, artifactID,
 		":::ask{#ask-block urgency=\"high\" multiple=\"false\" state=\"open\"}\nWhich transport?\n:::\n")
@@ -317,12 +327,16 @@ func TestAFailedRoomsReplacementSettlesWithoutAnotherEdit(t *testing.T) {
 
 	service.failRoom(artifactID, errors.New("injected room failure"))
 	awaitRecovered(t, service, artifactID)
-	// Nothing else reads the delay now: no settlement is armed and the reload below runs on
-	// this goroutine. The replacement's settlement then runs on its own 10 ms timer.
-	service.settle = 10 * time.Millisecond
+	// The fake has not moved, so the first load's timer would still be due at this deadline.
+	due := fake.Now().Add(DefaultSettle)
+	if slices.Contains(fake.Armed(), due) {
+		t.Fatalf("the failed room left a settlement armed for %v", due)
+	}
 	if err := service.warmLiveDocument(ctx, artifactID); err != nil {
 		t.Fatalf("load the replacement room: %v", err)
 	}
+	fake.AwaitArmedAt(t, "the replacement room's settlement", due)
+	fake.Set(due)
 
 	testwait.Until(t, "the failed room's replacement to settle and index its ask block", func() (int, bool) {
 		count := indexedAsks(t, service, artifactID)
