@@ -383,7 +383,6 @@ func TestTheFormsDrainPassesOverMoreStuckDocumentsThanOnePassTakes(t *testing.T)
 		for index := range stuck {
 			slug := fmt.Sprintf("stuck-%d", index)
 			t.Run(slug, func(t *testing.T) {
-				t.Parallel()
 				stuck[index] = createIndexedDocument(t, database, service, slug, "The plan: dispatch://CORE-2/plan.\n")
 				if err := service.InjectUnknownElementForTest(ctx, stuck[index]); err != nil {
 					t.Fatalf("write an element this build does not know into %s: %v", stuck[index], err)

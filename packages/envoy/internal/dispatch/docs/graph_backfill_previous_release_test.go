@@ -302,7 +302,6 @@ func TestEveryMarkingStatementKeepsOrRaisesTheRuleAsR13States(t *testing.T) {
 		}},
 	} {
 		t.Run(statement.name, func(t *testing.T) {
-			t.Parallel()
 			database, lower := blockIndexService(t)
 			higher := markingRuleBuild(t, database, nextBuildCommit, higherRule)
 
