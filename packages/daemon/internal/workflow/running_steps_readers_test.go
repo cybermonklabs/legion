@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -166,9 +167,9 @@ func TestEachResumePathReachesEachRunningStep(t *testing.T) {
 		seedReleasedClaim(t, rig.pool, claim.RoleReviewer, "session-reviewer")
 		seedReleasedClaim(t, rig.pool, claim.RoleTester, "session-tester")
 		var woke []claim.Token
-		if err := pgx.BeginFunc(t.Context(), rig.pool, func(tx pgx.Tx) error {
+		if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 			var err error
-			woke, err = rig.engine.wakeOnSettlement(t.Context(), tx, settlement("head1", "build"))
+			woke, err = rig.engine.wakeOnSettlement(ctx, tx, settlement("head1", "build"))
 			return err
 		}); err != nil {
 			t.Fatalf("wake on the settlement: %v", err)
