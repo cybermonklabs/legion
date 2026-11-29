@@ -247,6 +247,12 @@ func (e *Engine) requestDoor(ctx context.Context, tx pgx.Tx, issue record.Issue,
 // before personClosedPast ended the change, and a park during a change leaves one still: no leave
 // ends a change. The door has already taken the request, so StartNextChange's guard, reading the
 // change as open, would start nothing and leave the issue at done for good.
+//
+// The change carries, beside the request, every open reason that only a merge or a withdrawal
+// ends (requestedChangeReasons): the requests and reported defects a parked change carried, which
+// a park ends none of, and any no change carries. Left to the change they rode in, which never
+// merges, each would be a reason again once this change merged (record.CarriedNow), and the judge
+// of the close would start one more change on it with nobody asking.
 func (e *Engine) StartRequestedChange(ctx context.Context, tx pgx.Tx, key string, request Request, place ChangePlace) error {
 	issue, err := e.store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {
@@ -255,8 +261,28 @@ func (e *Engine) StartRequestedChange(ctx context.Context, tx pgx.Tx, key string
 	if issue.Phase == phase.Done && record.OnNextChange(*issue) {
 		issue.NextChange = 0
 	}
+	open, err := e.store.OpenDefects(ctx, tx, issue.Key)
+	if err != nil {
+		return err
+	}
 	place.Request = &request
-	return e.StartNextChange(ctx, tx, *issue, nil, place)
+	return e.StartNextChange(ctx, tx, *issue, requestedChangeReasons(open), place)
+}
+
+// requestedChangeReasons is each of open, an issue's open reasons, that the change a request
+// starts carries on: a request and a reported defect (record.DefectKindRequest,
+// record.DefectKindDefect), which hold the close until a merged change carries them or a withdrawal
+// ends them, whatever generation carried them before. A check's reason and a production check's
+// are left out: a carry of one always holds (record.CarriedNow), and one no change carries is the
+// judge's, which reads the checks at the change's merge (changeReasons).
+func requestedChangeReasons(open []record.Defect) []record.Defect {
+	var reasons []record.Defect
+	for _, defect := range open {
+		if defect.Open() && (defect.Kind == record.DefectKindRequest || defect.Kind == record.DefectKindDefect) {
+			reasons = append(reasons, defect)
+		}
+	}
+	return reasons
 }
 
 // pendingRequestEvent is a newer Dispatch event of an issue whose request waits for its merge
