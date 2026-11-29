@@ -97,10 +97,11 @@ type MemberOwns struct {
 
 func (e *MemberOwns) Unwrap() error { return ErrMemberOwns }
 
-func (e *MemberOwns) Error() string { return e.Message(nil) }
+func (e *MemberOwns) Error() string { return e.Message(nil, true) }
 
-// Message describes the ownership conflict. A nil sees function names every project.
-func (e *MemberOwns) Message(sees func(string) bool) string {
+// Message describes the conflict without naming projects or groups the caller cannot list.
+// A nil sees function names every project.
+func (e *MemberOwns) Message(sees func(string) bool, listsGroups bool) string {
 	var projects []string
 	for _, key := range e.Projects {
 		if sees == nil || sees(key) {
@@ -119,7 +120,14 @@ func (e *MemberOwns) Message(sees func(string) bool) string {
 		owned = append(owned, fmt.Sprintf("%d %s you cannot see", hidden, noun))
 	}
 	if len(e.Groups) > 0 {
-		owned = append(owned, "groups: "+strings.Join(e.Groups, ", "))
+		switch {
+		case listsGroups:
+			owned = append(owned, "groups: "+strings.Join(e.Groups, ", "))
+		case len(e.Groups) == 1:
+			owned = append(owned, "1 group you cannot list")
+		default:
+			owned = append(owned, fmt.Sprintf("%d groups you cannot list", len(e.Groups)))
+		}
 	}
 	return "Cannot make this member limited. They own " + strings.Join(owned, " and ") +
 		". Give these projects or groups to another full member first."

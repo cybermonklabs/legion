@@ -150,7 +150,7 @@ func (s *server) putMember(w http.ResponseWriter, r *http.Request) {
 		viewer, ok := store.ViewerFrom(ctx)
 		writeError(w, "MEMBER_OWNS", http.StatusConflict, owned.Message(func(key string) bool {
 			return ok && (viewer.All || slices.Contains(viewer.Sees, key))
-		}))
+		}, viewer.Open))
 		return
 	}
 	if err != nil {
