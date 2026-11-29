@@ -39,7 +39,10 @@ func TestARowWhoseRecordTheBucketsMaxAgeExpiredLeavesTheCacheAndLogsNothing(t *t
 		return fmt.Sprint(err), errors.Is(err, natsgo.ErrKeyNotFound)
 	})
 	if _, cached := s.cached(h.key()); !cached {
-		t.Fatal("the copy dropped the row before a pass: the expiry delivered something, and this row tests nothing")
+		t.Fatal("the copy dropped the row with no MaxAge read: the expiry delivered something, and this row tests nothing")
+	}
+	if err := s.learnMaxAge(); err != nil {
+		t.Fatalf("read the bucket's MaxAge: %v", err)
 	}
 
 	logs := &logtest.Buffer{}
@@ -49,6 +52,45 @@ func TestARowWhoseRecordTheBucketsMaxAgeExpiredLeavesTheCacheAndLogsNothing(t *t
 	}
 	if row, cached := s.cached(h.key()); cached {
 		t.Fatalf("the copy still holds the row of an expired record after a pass: %+v", row)
+	}
+}
+
+// The expiry sweep drops the row of a record the bucket's MaxAge expired that no pass reads again, a
+// settled head's, and drops none before the store has read the bucket's MaxAge.
+func TestTheExpirySweepDropsAnExpiredRowNoPassReadsOnceItKnowsTheMaxAge(t *testing.T) {
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	s, err := Open(t.Context(), conn, logging.New("test"), WithReplicas(1), WithTTL(3*time.Second))
+	if err != nil {
+		t.Fatalf("open the store over a bucket of a 3 s MaxAge: %v", err)
+	}
+	t.Cleanup(s.StopWatch)
+	h := head{owner: "example-org", repo: "example-repo", number: "79", sha: "cccccccccccccccccccccccccccccccccccccccc"}
+	if err := recordCheck(s, h.owner, h.repo, h.number, h.sha, "build", "903", "https://example.test/903", "completed", "success", "2026-11-22T00:05:00Z"); err != nil {
+		t.Fatalf("record the finished check: %v", err)
+	}
+	waitCacheChecks(t, s, h.owner, h.repo, h.number, h.sha, 1)
+	testwait.Until(t, "the server to expire the record by the bucket's MaxAge", func() (string, bool) {
+		_, err := s.kv().Get(h.key())
+		return fmt.Sprint(err), errors.Is(err, natsgo.ErrKeyNotFound)
+	})
+
+	s.sweepExpired()
+	s.mu.RLock()
+	_, kept := s.cache.Get(h.key())
+	s.mu.RUnlock()
+	if !kept {
+		t.Fatal("the sweep dropped a row before the store read the bucket's MaxAge")
+	}
+	if err := s.learnMaxAge(); err != nil {
+		t.Fatalf("read the bucket's MaxAge: %v", err)
+	}
+	s.sweepExpired()
+	s.mu.RLock()
+	row, kept := s.cache.Get(h.key())
+	s.mu.RUnlock()
+	if kept {
+		t.Fatalf("the sweep left the row of an expired record in the copy: %+v", row)
 	}
 }
 

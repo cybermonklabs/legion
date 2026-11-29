@@ -26,7 +26,7 @@ type cachedRecord struct {
 	Revision uint64
 	// stored is when the bucket stored that record, in Unix milliseconds on the server's clock, and
 	// 0 where the entry named no time: the bucket's MaxAge expires the record from the bucket with
-	// no marker, and the copy drops the row for it (Store.pruneExpired).
+	// no marker, and the copy drops the row for it (Store.expired).
 	stored         int64
 	Generation     uint64
 	LastEventAt    int64

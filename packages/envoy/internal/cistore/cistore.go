@@ -24,6 +24,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -420,10 +421,12 @@ type Store struct {
 	// observation is this old is given up for good (stopVerify). Zero, in a writer's store, which
 	// gives nothing up.
 	ttl time.Duration
-	// maxAge is the MaxAge of the bucket's stream as Open read it: the server removes a record that
-	// old with no marker, so the watcher delivers nothing for it, and the copy drops its row by this
-	// age itself (pruneExpired). Zero, in a writer's store, which keeps no copy.
-	maxAge time.Duration
+	// maxAge is the MaxAge of the bucket in milliseconds, as the store last read it from the
+	// bucket's status (learnMaxAge, which the expiry sweep runs: keepExpiry), 0 until a read has
+	// answered and maxAgeNone where the bucket has none. The server removes a record that old with
+	// no marker, so the watcher delivers nothing for it, and the copy drops its row by this age
+	// itself (cached, sweepExpired). While it is 0 no row is dropped for its age.
+	maxAge atomic.Int64
 	// now is the clock a claim is stamped by (ClaimSettlement, refreshClaim); nil is time.Now. A
 	// test sets it to drive the summary loop, which is passed the same clock's time, through the
 	// verify timeouts and backoffs without waiting them out.
@@ -502,12 +505,6 @@ func Open(ctx context.Context, nc *nats.Conn, logger *logging.Logger, opts ...Op
 	if err != nil {
 		return nil, err
 	}
-	// One read, bounded by the JetStream context's MaxWait: a context with no deadline, as a test's
-	// is, is one nats.go's request refuses.
-	stream, err := js.StreamInfo("KV_" + bus.CIStateBucket)
-	if err != nil {
-		return nil, fmt.Errorf("cistore: read the CI bucket's stream for its MaxAge: %w", err)
-	}
 	s := &Store{
 		combiners:       map[string]*keyCombiner{},
 		rewatched:       make(chan struct{}),
@@ -516,7 +513,6 @@ func Open(ctx context.Context, nc *nats.Conn, logger *logging.Logger, opts ...Op
 		verify:          o.verify,
 		summaryObserver: o.summaryObserver,
 		ttl:             o.ttl,
-		maxAge:          stream.Config.MaxAge,
 	}
 	s.cache = newCICopy(s)
 	s.watcher = kvwatch.New("cistore", kv, ciCache{s}, kvwatch.WithLogger(logger.Slog()))
@@ -819,32 +815,73 @@ func (s *Store) takeChanges() (keys map[string]struct{}, reset bool) {
 	return keys, reset
 }
 
-// cached returns key's row, and whether the cache holds one.
+// maxAgeNone is maxAge for a bucket whose status answered with no MaxAge: nothing expires.
+const maxAgeNone = -1
+
+// cached returns key's row, and whether the cache holds one. A row whose record the bucket's MaxAge
+// has expired (expired) is no row: cached takes it out of the copy and marks the key changed, so
+// the summary loop files it again and finds nothing, and no held line, verify answer or settlement
+// acts on it.
 func (s *Store) cached(key string) (cachedRecord, bool) {
 	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.cache.Get(key)
+	row, ok := s.cache.Get(key)
+	s.mu.RUnlock()
+	if !ok || !s.expired(row) {
+		return row, ok
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if current, still := s.cache.Get(key); still && current.Revision == row.Revision {
+		s.dropExpiredLocked(key)
+	}
+	return cachedRecord{}, false
 }
 
-// pruneExpired drops from the copy every row whose record the bucket's MaxAge has expired by the
-// wall clock, the clock the server expires records by, never a summary pass's own now, which a
-// test moves: the server removes such a record with no delete or purge marker, so the watcher
-// delivers nothing for it, and only a read of the whole bucket would sweep it. Each drop is a
-// change for the summary loop (markChangedLocked), which then finds no row of the key: no held
-// line, verify answer or settlement acts on it. Copy.Remove keeps the key's fence, as an expiry the
-// bucket never delivers asks; the next completed read of the bucket sweeps it. A row with no stored
-// time is kept.
-func (s *Store) pruneExpired() {
-	if s.maxAge <= 0 {
+// expired reports whether the bucket's MaxAge has expired r's record by the wall clock, the clock
+// the server expires records by, never a summary pass's own now, which a test moves. It answers
+// false until the store has read the bucket's MaxAge (learnMaxAge), and for a row with no stored
+// time.
+func (s *Store) expired(r cachedRecord) bool {
+	age := s.maxAge.Load()
+	return age > 0 && r.stored != 0 && r.stored <= time.Now().UnixMilli()-age
+}
+
+// dropExpiredLocked takes key's row out of the copy for its record's expiry and marks the key a
+// change for the summary loop. Copy.Remove keeps the key's fence, as an expiry the bucket never
+// delivers asks; the next completed read of the bucket sweeps it. Callers hold s.mu.
+func (s *Store) dropExpiredLocked(key string) {
+	s.cache.Remove(key)
+	s.markChangedLocked(key)
+}
+
+// learnMaxAge reads the bucket's MaxAge from its status, one request bounded by the JetStream
+// context's wait, and keeps it for expired. A read that fails changes nothing.
+func (s *Store) learnMaxAge() error {
+	status, err := s.kv().Status()
+	if err != nil {
+		return err
+	}
+	age := int64(maxAgeNone)
+	if ttl := status.TTL(); ttl > 0 {
+		age = ttl.Milliseconds()
+	}
+	s.maxAge.Store(age)
+	return nil
+}
+
+// sweepExpired drops from the copy every row whose record the bucket's MaxAge has expired: a row the
+// summary loop never reads again, such as a settled head's, would otherwise stay until a read of the
+// whole bucket. The expiry sweep runs it each expirySweep (keepExpiry); MaxAge is days, so the walk
+// of every row costs nothing beside it.
+func (s *Store) sweepExpired() {
+	if s.maxAge.Load() <= 0 {
 		return
 	}
-	before := time.Now().Add(-s.maxAge).UnixMilli()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for key, row := range s.cache.All() {
-		if row.stored != 0 && row.stored <= before {
-			s.cache.Remove(key)
-			s.markChangedLocked(key)
+		if s.expired(row) {
+			s.dropExpiredLocked(key)
 		}
 	}
 }

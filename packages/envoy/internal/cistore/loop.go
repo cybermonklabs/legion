@@ -71,6 +71,7 @@ func StartSummaryLoop(ctx context.Context, store *Store, pub Publisher, debounce
 		panic("cistore: non-positive tick for StartSummaryLoop")
 	}
 	wake := store.attachSummary()
+	go store.keepExpiry(ctx)
 	start := time.Now()
 	z := newSummarizer(store, debounce)
 	z.observer = store.summaryObserver
@@ -104,6 +105,41 @@ func StartSummaryLoop(ctx context.Context, store *Store, pub Publisher, debounce
 			}
 		}
 	}()
+}
+
+// expiryRetry is how long the expiry sweep waits before it asks the bucket's MaxAge again after a
+// read that did not answer, and expirySweep how long it waits between two sweeps once it has one:
+// MaxAge is days, so an hour holds a row no longer than that past its record's expiry.
+const (
+	expiryRetry = 30 * time.Second
+	expirySweep = time.Hour
+)
+
+// keepExpiry is the store's expiry sweep, which the summary loop starts and its context ends. It
+// reads the bucket's MaxAge (learnMaxAge) off the listener's start path, asking again each
+// expiryRetry until a read answers, and drops no row for its age until one has (Store.expired);
+// then each expirySweep it reads MaxAge again and drops every expired row (sweepExpired). A read
+// that fails is logged at WARN, and a MaxAge already read stays in force.
+func (s *Store) keepExpiry(ctx context.Context) {
+	timer := time.NewTimer(0)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+		}
+		if err := s.learnMaxAge(); err != nil {
+			s.logger.Warn("cistore did not read the CI bucket's MaxAge; it drops no expired row until a read answers",
+				slog.String("error", err.Error()))
+		}
+		if s.maxAge.Load() == 0 {
+			timer.Reset(expiryRetry)
+			continue
+		}
+		s.sweepExpired()
+		timer.Reset(expirySweep)
+	}
 }
 
 // gridIndexAtOrAfter returns the least k for which start + k*tick is at or after the wall-clock
@@ -399,21 +435,19 @@ func newSummarizer(store *Store, debounce time.Duration) *summarizer {
 	}
 }
 
-// pass runs one pass at now (wall-clock milliseconds). It first drops the rows whose records the
-// bucket's MaxAge has expired (Store.pruneExpired), so nothing below acts on one. It looks at each
-// verify wait whose record changed or that is due (checkVerify), files each record the change feed
-// names by its verdict, takes every queued record due by now, and attempts the due ones in key
-// order, queueing each attempted record at now so the next pass looks at it again. Filing a record
-// it holds past heldAfter logs what holds it, once (oweHeldLocked), after the pass's verify waits
-// and settlements
-// (logOwed), since each line reads its record from the bucket. It returns how many records it holds
+// pass runs one pass at now (wall-clock milliseconds). It looks at each verify wait whose record
+// changed or that is due (checkVerify), files each record the change feed names by its verdict,
+// takes every queued record due by now, and attempts the due ones in key order, queueing each
+// attempted record at now so the next pass looks at it again. A row whose record the bucket's MaxAge
+// has expired reads as no row (Store.cached). Filing a record it holds past heldAfter logs what
+// holds it, once (oweHeldLocked), after the pass's verify waits and settlements (logOwed), since
+// each line reads its record from the bucket. It returns how many records it holds
 // back (verdictHeld) and, when the queue or a verify wait is not empty, the earliest millisecond it
 // has to run again.
 func (z *summarizer) pass(pub Publisher, logger *logging.Logger, now int64) (held int, next int64, ok bool) {
 	if z.observer != nil {
 		defer z.observer.SummaryPassEnded()
 	}
-	z.store.pruneExpired()
 	z.mu.Lock()
 	keys, reset := z.store.takeChanges()
 	if reset {
