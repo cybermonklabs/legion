@@ -10,11 +10,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The ids GET /blocks lists address delete and move; the edits land through the same
@@ -296,8 +298,8 @@ func TestDocumentEditsWriteAColonLineIntoCodeInsideATypedBlock(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour, MarkWait: 50 * time.Millisecond})
-		t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
+		documentService = docs.New(docs.Deps{Store: database, Clock: clocktest.New(time.Now()), MarkWait: 50 * time.Millisecond})
+		t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
 		return documentService
 	})
 	const (
@@ -398,8 +400,8 @@ func TestAcceptingASuggestionStoresBlocksTheDocumentReadsBack(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour, MarkWait: 50 * time.Millisecond})
-		t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
+		documentService = docs.New(docs.Deps{Store: database, Clock: clocktest.New(time.Now()), MarkWait: 50 * time.Millisecond})
+		t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
 		return documentService
 	})
 	const (
@@ -600,8 +602,8 @@ func TestAcceptingASuggestionIsJudgedByTheDocumentItStores(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour, MarkWait: 50 * time.Millisecond})
-		t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
+		documentService = docs.New(docs.Deps{Store: database, Clock: clocktest.New(time.Now()), MarkWait: 50 * time.Millisecond})
+		t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
 		return documentService
 	})
 	const (
@@ -682,8 +684,8 @@ func TestASuggestionsBlocksOverAHeadingsTextStandInItsPlace(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour, MarkWait: 50 * time.Millisecond})
-		t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
+		documentService = docs.New(docs.Deps{Store: database, Clock: clocktest.New(time.Now()), MarkWait: 50 * time.Millisecond})
+		t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
 		return documentService
 	})
 	const (
@@ -714,8 +716,8 @@ func TestAcceptingAnEmptySuggestionInATypedBlock(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour, MarkWait: 50 * time.Millisecond})
-		t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
+		documentService = docs.New(docs.Deps{Store: database, Clock: clocktest.New(time.Now()), MarkWait: 50 * time.Millisecond})
+		t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
 		return documentService
 	})
 	for index, test := range []struct {
@@ -776,8 +778,8 @@ func TestAcceptingASuggestionAroundATypedBlock(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour, MarkWait: 50 * time.Millisecond})
-		t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
+		documentService = docs.New(docs.Deps{Store: database, Clock: clocktest.New(time.Now()), MarkWait: 50 * time.Millisecond})
+		t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
 		return documentService
 	})
 	const (
@@ -806,8 +808,8 @@ func TestDocumentEditsReplaceInACodeBlockWritesWithAsSent(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour, MarkWait: 50 * time.Millisecond})
-		t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
+		documentService = docs.New(docs.Deps{Store: database, Clock: clocktest.New(time.Now()), MarkWait: 50 * time.Millisecond})
+		t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
 		return documentService
 	})
 	for index, test := range []struct {

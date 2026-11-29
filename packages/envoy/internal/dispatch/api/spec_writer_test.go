@@ -22,9 +22,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -481,14 +483,21 @@ type specWriterServer struct {
 	handler  http.Handler
 	database *store.Store
 	served   *server
+	// documentClock is the fake clock the server's document service runs on, which the rigs'
+	// waits for a settlement move (quiet). Nothing else moves it.
+	documentClock *clocktest.Fake
 	// projects is how many rigs the server has built; it numbers the next rig's project.
 	projects int
 }
 
+// newSpecWriterServer is the server of options with its document service on a fake clock of its
+// own (documentClock).
 func newSpecWriterServer(t *testing.T, options testServerOptions) *specWriterServer {
 	t.Helper()
+	documentClock := clocktest.New(time.Now())
+	options.documentClock = documentClock
 	handler, database, _, served := newRegisteredTestServer(t, options)
-	return &specWriterServer{handler: handler, database: database, served: served}
+	return &specWriterServer{handler: handler, database: database, served: served, documentClock: documentClock}
 }
 
 // specWriterRigKey names the rig a run reads: its shape, and a name that puts runs of one shape
@@ -818,13 +827,13 @@ func (rig *specWriterRig) publish(t *testing.T, issue string, holders []issueRol
 	}
 }
 
-// quiet waits until no document owes a settlement and no write the server left running past its
+// quiet waits until no document owes a settlement, moving the server's document clock to each
+// settlement it armed (awaitNoSettlementOwedOn), and no write the server left running past its
 // answer is still running. It is the file's one wait for a settlement: every helper of the file
-// that needs one calls it, so it is the one place the fake settle clock (INFRA-6408) will be
-// moved, to each armed settle deadline until no document owes a settlement.
+// that needs one calls it.
 func (rig *specWriterRig) quiet(t *testing.T) {
 	t.Helper()
-	awaitNoSettlementOwed(t, rig.database)
+	awaitNoSettlementOwedOn(t, rig.database, rig.documentClock)
 	awaitBackgroundWrites(t, rig.served)
 }
 
@@ -1467,11 +1476,12 @@ func TestSpecWriteLeavesAnchoredWritesAlone(t *testing.T) {
 	})
 
 	t.Run("while a person's edit is unsettled", func(t *testing.T) {
-		// Settlement is held past the run (pastTheRun), a state rather than a wait, so the person's
-		// edit is still unsettled when each anchored write takes its version however long a loaded
-		// machine takes between the steps: the rig is the tree and its publication alone, with
-		// nothing that waits for a settlement.
-		held := newSpecWriterServer(t, testServerOptions{settle: pastTheRun})
+		// The server's document service runs on a fake clock no one moves: the rig is the tree and
+		// its publication alone (tree, publishRoles), with nothing that waits for a settlement
+		// (quiet), so no settlement runs, a state rather than a wait, and the person's edit is
+		// still unsettled when each anchored write takes its version however long a loaded machine
+		// takes between the steps.
+		held := newSpecWriterServer(t, testServerOptions{})
 		rig := held.tree(t, specWriterRigShape{})
 		rig.publishRoles(t)
 		spec := rig.c.documents["spec.md"].id
@@ -2551,8 +2561,9 @@ func (at specWriteAt) post(path string, body map[string]any) func(t *testing.T) 
 // the stub broker of the answered broker rig decides (newBrokerTokenRigOn).
 func newSpecWriterBrokerServer(t *testing.T) (*specWriterServer, *brokerTokenRig) {
 	t.Helper()
-	brokered := newBrokerTokenRigOn(t, testServerOptions{})
-	return &specWriterServer{handler: brokered.handler, database: brokered.database, served: brokered.served}, brokered
+	documentClock := clocktest.New(time.Now())
+	brokered := newBrokerTokenRigOn(t, testServerOptions{documentClock: documentClock})
+	return &specWriterServer{handler: brokered.handler, database: brokered.database, served: brokered.served, documentClock: documentClock}, brokered
 }
 
 // specWriterPerson is the writer a rig's write names for a person: alice, signed in at a browser

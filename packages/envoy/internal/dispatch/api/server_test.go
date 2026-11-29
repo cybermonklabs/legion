@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -103,7 +104,7 @@ func withDocumentService(t testing.TB, input DepsInput) DepsInput {
 	origins := text.ServerOrigins(input.ServerURL, input.ServedOrigins, input.FormerOrigins)
 	documents := docs.New(docs.Deps{Store: input.Store, Events: input.Events, Identity: input.Identity, Origins: origins})
 	t.Cleanup(func() {
-		if err := documents.Shutdown(context.Background()); err != nil {
+		if err := docstest.Shutdown(t, testwait.Context(t), documents); err != nil {
 			t.Errorf("shut the document service down: %v", err)
 		}
 	})
@@ -149,11 +150,22 @@ type testServerOptions struct {
 	// state (every check answers ErrNoAppKey).
 	app           *auth.AppConfig
 	githubAPIBase string
-	// settle is the document closer delay. The default keeps settlement-dependent
-	// tests fast; a test that holds an issue row lock across the seeded spec's
-	// settlement passes a delay that cannot fire before it finishes, because that
-	// settlement locks the same row and would otherwise queue behind the test.
+	// settle overrides the document settle delay on the real clock only. The default keeps
+	// settlement-dependent tests fast. A test that holds an issue row lock across the seed's
+	// settlement passes a delay that cannot fire before it finishes, since settlement takes
+	// that same lock.
 	settle time.Duration
+	// documentClock is the document service's docs.Deps.Clock. Nil uses the real clock.
+	// It runs the settle timer, a room query's wait (500 ms), a mark's wait (1 s), a cold read's
+	// fold (60 s), the published-loss check (10 s), the compaction queue's checks (first after
+	// 2 min, backoff from 1 s), an issue close's settlement budget (3 s) and retry pause (20 ms),
+	// a room sync's send (2 s), and Shutdown's drain budget (9 s). Timers owned by ygo, such
+	// as its idle room sweep, stay on the real clock.
+	// When documentClock is set, settle must be zero: the service runs docs.DefaultSettle (2 s).
+	// A test passes its own clocktest.Fake, for example clocktest.New(time.Now()), and moves it
+	// through awaitSettledOn; awaitSettledDocuments and awaitQuietDatabase do not move it. To keep
+	// the settle timer from firing, pass a fake and never move it.
+	documentClock clock.Clock
 	// oidc is the service-account token verifier; nil is the unconfigured
 	// deployment, whose bearer handling is untouched by that feature.
 	oidc ServiceTokenVerifier
@@ -373,8 +385,11 @@ func newTestServer(t testing.TB, options testServerOptions) (http.Handler, *stor
 // delivery hub and open sockets a socket test reads.
 func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Handler, *store.Store, Deps, *server) {
 	t.Helper()
+	if options.documentClock != nil && options.settle != 0 {
+		t.Fatalf("testServerOptions: settle (%v) and documentClock are both set: a document service on documentClock runs production's settle (docs.DefaultSettle), so leave settle zero", options.settle)
+	}
 	settle := options.settle
-	if settle == 0 {
+	if settle == 0 && options.documentClock == nil {
 		settle = 20 * time.Millisecond
 	}
 	lifetime := options.lifetime
@@ -404,10 +419,10 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 	}
 	documentService := docs.New(docs.Deps{
 		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Identity: socketIdentity,
-		Origins: origins,
+		Origins: origins, Clock: options.documentClock,
 	})
 	t.Cleanup(func() {
-		if err := documentService.Shutdown(context.Background()); err != nil {
+		if err := docstest.Shutdown(t, testwait.Context(t), documentService); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
 	})
@@ -963,7 +978,7 @@ func TestDocumentTextReportsUnavailableService(t *testing.T) {
 		Persistence: failingLoadStore{VersionedStore: docs.NewPgVersioned(database)},
 		Events:      broker,
 	})
-	t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+	t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
 	deps, err := NewDeps(DepsInput{
 		Store:    database,
 		Identity: headerIdentity(database),
@@ -2308,7 +2323,7 @@ func newCookieServerOn(t *testing.T, database *store.Store, heartbeat time.Durat
 	documentService := docs.New(docs.Deps{
 		Store: database, Events: broker, Identity: cookieIdentity, Settle: time.Hour,
 	})
-	t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+	t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
 	deps, err := NewDeps(DepsInput{
 		Store: database, Identity: cookieIdentity, AgentTokens: sharedAgentTokens(t, "agent-token"),
 		Docs: documentService, Events: broker, StreamHeartbeat: heartbeat,
@@ -2517,6 +2532,58 @@ func TestUnauthenticatedLargeIssueBodyIsRejectedBeforeDecoding(t *testing.T) {
 	if response.Code != http.StatusUnauthorized {
 		t.Fatalf("unauthenticated large body status = %d body=%s, want %d", response.Code, response.Body.String(), http.StatusUnauthorized)
 	}
+}
+
+// documentSettleReach reaches production's settle delay, including a deadline exactly at it.
+// A move fires earlier deadlines first, including a room query's 500 ms wait, a mark's 1 s wait,
+// an issue close's 20 ms retry pause and a room sync's 2 s send. When first armed, the compaction
+// queue's first check (2 min), the cold read's fold (60 s), the published-loss check (10 s) and
+// Shutdown's drain budget (9 s) are outside the reach.
+const documentSettleReach = docs.DefaultSettle
+
+// settleReading holds the last value read and the distance to every deadline armed on each fake
+// before it moved, in the order the wait was given the clocks.
+type settleReading[T any] struct {
+	Read  T
+	Ahead [][]time.Duration
+}
+
+// awaitSettledOn reads until read holds and no clock has a deadline within documentSettleReach.
+// After each read, it moves each fake to its earliest deadline if that deadline is within reach.
+// A move waits for each AfterFunc it fires to return, so the next read sees what settlement did.
+// The wait returns the last value read. Its only bound is testwait.Until's, which reports the
+// last reading and every armed deadline's distance on each clock.
+func awaitSettledOn[T any](t *testing.T, what string, read func() (T, bool), clocks ...*clocktest.Fake) T {
+	t.Helper()
+	return awaitSettledOnTB(t, what, read, clocks...)
+}
+
+func awaitSettledOnTB[T any](t testing.TB, what string, read func() (T, bool), clocks ...*clocktest.Fake) T {
+	t.Helper()
+	if len(clocks) == 0 {
+		return testwait.Until(t, what, read)
+	}
+	last := testwait.Until(t, what+", with no deadline left within reach on the document services' clocks", func() (settleReading[T], bool) {
+		value, holds := read()
+		reading := settleReading[T]{Read: value, Ahead: make([][]time.Duration, len(clocks))}
+		moved := false
+		for index, fake := range clocks {
+			_, moves := fake.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
+				if len(armed) == 0 {
+					return time.Time{}, false
+				}
+				ahead := make([]time.Duration, len(armed))
+				for i, at := range armed {
+					ahead[i] = at.Sub(now)
+				}
+				reading.Ahead[index] = ahead
+				return armed[0], ahead[0] <= documentSettleReach
+			})
+			moved = moved || moves
+		}
+		return reading, holds && !moved
+	})
+	return last.Read
 }
 
 // The two waits below live here, in a file every build compiles, because tests built with and

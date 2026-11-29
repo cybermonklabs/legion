@@ -45,10 +45,12 @@ const browserSignInRefusal = "Only a person who is signed in at a browser can cl
 	"with it (include_children with done). This request presents a token."
 
 // statusChangeRig is ruleRig with the server Register mounted, whose step hook a test sets
-// (statusChangeAfterStep).
+// (statusChangeAfterStep), and the fake clock its document service runs on (documentClock), which
+// the rig's waits for a settlement move (quiet).
 type statusChangeRig struct {
 	ruleRig
-	served *server
+	served        *server
+	documentClock *clocktest.Fake
 }
 
 func newStatusChangeRig(t *testing.T, on bool) statusChangeRig {
@@ -56,12 +58,15 @@ func newStatusChangeRig(t *testing.T, on bool) statusChangeRig {
 	return newStatusChangeRigWith(t, testServerOptions{parentStatusRule: on})
 }
 
-// newStatusChangeRigWith is newStatusChangeRig on a server built with options, which set the rule.
+// newStatusChangeRigWith is newStatusChangeRig on a server built with options, which set the rule,
+// and with its document service on a fake clock of the rig's own.
 func newStatusChangeRigWith(t *testing.T, options testServerOptions) statusChangeRig {
 	t.Helper()
+	documentClock := clocktest.New(time.Now())
+	options.documentClock = documentClock
 	handler, database, deps, served := newRegisteredTestServer(t, options)
 	createTestProject(t, handler, ruleProject)
-	return statusChangeRig{ruleRig: ruleRig{handler: handler, database: database, deps: deps}, served: served}
+	return statusChangeRig{ruleRig: ruleRig{handler: handler, database: database, deps: deps}, served: served, documentClock: documentClock}
 }
 
 // afterStep sets the server's step hook to hook for the rest of the test.
@@ -70,13 +75,30 @@ func (rig statusChangeRig) afterStep(t *testing.T, hook func(ctx context.Context
 	t.Cleanup(func() { rig.served.statusChangeAfterStep = nil })
 }
 
-// quiet waits until no write the server left running and no document settlement is owed, so the
-// next fingerprint of the database reads only what the next request writes.
+// quiet waits until no document settlement is owed, moving the rig's document clock to each
+// settlement it armed (awaitNoSettlementOwedOn), and no write the server left running is still
+// running, so the next fingerprint of the database reads only what the next request writes.
 func (rig statusChangeRig) quiet(t *testing.T) map[string]string {
 	t.Helper()
-	awaitNoSettlementOwed(t, rig.database)
+	awaitNoSettlementOwedOn(t, rig.database, rig.documentClock)
 	awaitBackgroundWrites(t, rig.served)
 	return databaseFingerprint(t, rig.database)
+}
+
+// awaitNoSettlementOwedOn waits until no document of database owes a settlement
+// (doc_settlements_pending holds no row, as awaitNoSettlementOwed reads it), moving documentClock,
+// the fake clock database's document service runs on, to each settlement it armed
+// (awaitSettledOn). A settlement that never comes fails the test at the shared wait's give-up,
+// which names the settlements still owed and the deadlines armed on the clock.
+func awaitNoSettlementOwedOn(t *testing.T, database *store.Store, documentClock *clocktest.Fake) {
+	t.Helper()
+	awaitSettledOn(t, "every document to settle (the settlements owed)", func() (int, bool) {
+		var owed int
+		if err := database.Pool.QueryRow(context.Background(), `select count(*) from doc_settlements_pending`).Scan(&owed); err != nil {
+			t.Fatalf("read the settlements owed: %v", err)
+		}
+		return owed, owed == 0
+	}, documentClock)
 }
 
 // statusChangeOf is the status change of key with body.
@@ -1955,7 +1977,7 @@ func TestAStatusChangeChecksItsPlanUnderItsLocks(t *testing.T) {
 	rig := newStatusChangeRig(t, true)
 	named := rig.file(t, "Parent whose plan is read under its locks", "in_progress", "")
 	child := rig.file(t, "Child whose lock a writer holds", "todo", named)
-	awaitNoSettlementOwed(t, rig.database)
+	awaitNoSettlementOwedOn(t, rig.database, rig.documentClock)
 	var number int
 	if err := rig.database.Pool.QueryRow(ctx, `
 		update projects set next_number = next_number + 1 where key = $1 returning next_number - 1

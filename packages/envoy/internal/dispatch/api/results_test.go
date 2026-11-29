@@ -4320,7 +4320,7 @@ func TestAReadOnlyResultsReadStoresNothingAndAnswersAsAWriter(t *testing.T) {
 	t.Parallel()
 	t.Run("a before_merge result at the head of a pull request no row holds", func(t *testing.T) {
 		t.Parallel()
-		rig, github, stamps := readOnlyResultsRig(t)
+		rig, github, stamps, documents := readOnlyResultsRig(t)
 		issue := issueInRepository(t, rig.handler, "RORP", "acme/widgets", "Opened after the record")
 		uploadDocument(t, rig.handler, "/api/v1/issues/"+issue.Key, "verification.md", twoChecks)
 		recorded := decodeBody[recordedResult](t, recordResult(t, rig.handler, issue.Key, resultBody("k1", "pass", headCommit, nil)))
@@ -4328,7 +4328,7 @@ func TestAReadOnlyResultsReadStoresNothingAndAnswersAsAWriter(t *testing.T) {
 		// Dispatch: no row heads the commit, and the read asks GitHub.
 		github.answersPulls(openPullAt(91, issue.Key))
 
-		readOnly, writer := readOnlyThenWriter(t, rig, github, stamps, issue.Key, readOnlyDrive{
+		readOnly, writer := readOnlyThenWriter(t, rig, documents, github, stamps, issue.Key, readOnlyDrive{
 			pullAsks: 1,
 			// The writer stores the pull request's head row and records its attribution to the
 			// issue: one event.
@@ -4348,7 +4348,7 @@ func TestAReadOnlyResultsReadStoresNothingAndAnswersAsAWriter(t *testing.T) {
 
 	t.Run("after_merge and default_branch results beside a merge the read learns", func(t *testing.T) {
 		t.Parallel()
-		rig, github, stamps := readOnlyResultsRig(t)
+		rig, github, stamps, documents := readOnlyResultsRig(t)
 		issue := issueInRepository(t, rig.handler, "RORB", "acme/widgets", "Merged into an integration branch")
 		uploadDocument(t, rig.handler, "/api/v1/issues/"+issue.Key, "verification.md",
 			":::check{#k1 surface=\"cli\" run=\"go test ./...\"}\nThe server records a result against a check.\n:::\n\n"+
@@ -4400,7 +4400,7 @@ func TestAReadOnlyResultsReadStoresNothingAndAnswersAsAWriter(t *testing.T) {
 			return "diverged"
 		})
 
-		readOnly, writer := readOnlyThenWriter(t, rig, github, stamps, issue.Key, readOnlyDrive{
+		readOnly, writer := readOnlyThenWriter(t, rig, documents, github, stamps, issue.Key, readOnlyDrive{
 			pullAsks:    1,
 			compareAsks: 2,
 			// The head row and its attribution event, and three branch answers: the merge's own
@@ -4471,11 +4471,12 @@ func (g *readOnlyResultsGitHub) asks() (pulls, compares int) {
 
 // readOnlyResultsRig is the package's test server with the stub broker beside it, whose GitHub is
 // a readOnlyResultsGitHub. Its results reads take each moment from the fake clock it answers
-// (server.resultsClock), which stands still until the test moves it.
-func readOnlyResultsRig(t *testing.T) (*brokerTokenRig, *readOnlyResultsGitHub, *clocktest.Fake) {
+// (server.resultsClock, stamps), which stands still until the test moves it, and its document
+// service runs on another fake (documents), which settleAndQuiesce moves to each settlement.
+func readOnlyResultsRig(t *testing.T) (rig *brokerTokenRig, github *readOnlyResultsGitHub, stamps, documents *clocktest.Fake) {
 	t.Helper()
 	pemText := fixtureAppPEM(t)
-	github := &readOnlyResultsGitHub{}
+	github = &readOnlyResultsGitHub{}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, r *http.Request) {
 		if r.PathValue("owner")+"/"+r.PathValue("repo") != "acme/widgets" {
@@ -4522,13 +4523,15 @@ func readOnlyResultsRig(t *testing.T) (*brokerTokenRig, *readOnlyResultsGitHub, 
 		fmt.Fprintf(w, `{"status":%q}`, answer)
 	})
 	upstream := githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP})
-	rig := newBrokerTokenRigOn(t, testServerOptions{
+	documents = clocktest.New(time.Now())
+	rig = newBrokerTokenRigOn(t, testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
 		githubAPIBase: upstream,
+		documentClock: documents,
 	})
-	stamps := clocktest.New(time.Now().UTC().Truncate(time.Second))
+	stamps = clocktest.New(time.Now().UTC().Truncate(time.Second))
 	rig.served.resultsClock = stamps.Now
-	return rig, github, stamps
+	return rig, github, stamps, documents
 }
 
 // storedRows counts what a read of an issue's results can store: pull request head rows, branch
@@ -4576,8 +4579,9 @@ func readResultsTimed(t *testing.T, what string, at time.Time, serve func() *htt
 }
 
 // readOnlyThenWriter reads issueKey's results three times on one state: with a read-only token,
-// with it again, and as a writer (alice), once every document has settled and the server's own
-// background writes have ended (settleAndQuiesce), so nothing else writes meanwhile. Each
+// with it again, and as a writer (alice), once every document has settled, documents, the fake
+// clock rig's document service runs on, moved to each settlement, and the server's own background
+// writes have ended (settleAndQuiesce), so nothing else writes meanwhile. Each
 // read-only read must make the GitHub reads drive names and store nothing: the first keeps nothing
 // after its request, so the second asks GitHub all over again. The writer's read must still make
 // the GitHub reads drive names and store the rows it names, as at the base. Each read reads the
@@ -4586,14 +4590,14 @@ func readResultsTimed(t *testing.T, what string, at time.Time, serve func() *htt
 // which is each read's own: stamps, the rig's results clock, moves a second before each read
 // (answerButReadTimes). It answers the first read-only read and the writer's.
 func readOnlyThenWriter(
-	t *testing.T, rig *brokerTokenRig, github *readOnlyResultsGitHub, stamps *clocktest.Fake, issueKey string, drive readOnlyDrive,
+	t *testing.T, rig *brokerTokenRig, documents *clocktest.Fake, github *readOnlyResultsGitHub, stamps *clocktest.Fake, issueKey string, drive readOnlyDrive,
 ) (readOnly, writer timedResultsRead) {
 	t.Helper()
 	caller := newBrokerCaller(t)
 	const token = "a-token-that-only-reads"
 	rig.broker.Says(token, readOnlyToken(caller.jkt))
 	path := "/api/v1/issues/" + issueKey + "/results"
-	settleAndQuiesce(t, rig)
+	settleAndQuiesce(t, rig, documents)
 	before := countStoredRows(t, rig.database)
 	drives := []struct {
 		what  string

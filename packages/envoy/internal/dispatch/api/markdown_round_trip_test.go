@@ -16,12 +16,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // markdownCorpus is every markdown document of the parser's corpus, which holds what the two
@@ -57,8 +59,8 @@ func TestMarkdownRoundTripAnswersWhatTheStoreWouldHold(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour})
-		t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
+		documentService = docs.New(docs.Deps{Store: database, Clock: clocktest.New(time.Now())})
+		t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
 		return documentService
 	})
 	const seedText = "The seed.\n"
@@ -66,9 +68,9 @@ func TestMarkdownRoundTripAnswersWhatTheStoreWouldHold(t *testing.T) {
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	seed := seedUploadedDocument(t, handler, issue.Key, "corpus.md", seedText)
 	// The spec and the seed owe the settlement an issue's create and an upload schedule (docs'
-	// SeedText), which the hour-long window would leave to the cleanup's Shutdown. It runs here
-	// instead, so the seed's ids are read settled and, every write over the seed being rolled back,
-	// the cleanup has nothing to settle.
+	// SeedText), which a settle timer on a fake clock no one moves would leave to the cleanup's
+	// Shutdown. It runs here instead, so the seed's ids are read settled and, every write over the
+	// seed being rolled back, the cleanup has nothing to settle.
 	if err := documentService.SettleIssueDocuments(context.Background(), issue.Key); err != nil {
 		t.Fatalf("settle the issue's documents: %v", err)
 	}

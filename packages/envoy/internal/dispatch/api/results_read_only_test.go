@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -787,7 +788,7 @@ func TestACheckCIProvesIsAnsweredFromTheHeadItsFirstReadLearned(t *testing.T) {
 	// request a read beside them would overwrite.
 	for _, stack := range []*parityStack{pair.writer, pair.readOnly} {
 		t.Run(stack.who, func(t *testing.T) {
-			settleAndQuiesce(t, stack.rig)
+			settleAndQuiesce(t, stack.rig, stack.documentClock)
 			before := stack.calls.snapshot()
 			response := stack.rig.serve(pair.caller.presenting(t, http.MethodGet, "/api/v1/issues/"+issue+"/results", stack.token, nil))
 			if response.Code != http.StatusOK {
@@ -1288,6 +1289,9 @@ type parityStack struct {
 	calls  *parityCalls
 	token  string
 	ids    []string
+	// documentClock is the fake clock rig's document service runs on, which settleAndQuiesce
+	// moves to each settlement it armed.
+	documentClock *clocktest.Fake
 }
 
 // parityPair is one row's stacks, on one clock and one GitHub script: the read-only stack, which
@@ -1339,14 +1343,15 @@ func newParityPair(t *testing.T, appKey string) *parityPair {
 }
 
 // stack is a fresh stack of the row: the package's test server with the stub broker, the pair's
-// GitHub App and clock, and a stand-in GitHub of its own, whose stub broker knows both tokens.
-// Its own reads present token.
+// GitHub App and clock, a stand-in GitHub of its own, whose stub broker knows both tokens, and its
+// document service on a fake clock of its own. Its own reads present token.
 func (p *parityPair) stack(t *testing.T, who, token string) *parityStack {
 	t.Helper()
-	stack := &parityStack{who: who, token: token, github: &parityGitHub{}, calls: &parityCalls{counts: map[string]int{}}}
+	stack := &parityStack{who: who, token: token, github: &parityGitHub{}, calls: &parityCalls{counts: map[string]int{}}, documentClock: clocktest.New(time.Now())}
 	stack.rig = newBrokerTokenRigOn(t, testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: p.appKey},
 		githubAPIBase: parityStandIn(t, stack.github, stack.calls),
+		documentClock: stack.documentClock,
 	})
 	stack.rig.served.resultsClock = p.clock.now
 	stack.rig.broker.Says(parityWriterToken, p.writing)
@@ -1474,7 +1479,7 @@ func (p *parityPair) writersRead(t *testing.T, issueKey, what string) parityRead
 	t.Helper()
 	var made parityRead
 	p.each(func(stack *parityStack) {
-		settleAndQuiesce(t, stack.rig)
+		settleAndQuiesce(t, stack.rig, stack.documentClock)
 		raw, calls := stack.serve(t, p.caller, issueKey, parityWriterToken, what)
 		if stack == p.readOnly {
 			made = stack.answered(t, raw, calls, what)
@@ -1497,15 +1502,15 @@ func (p *parityPair) read(t *testing.T, issueKey, what string) parityRead {
 		p.writer = p.replayed(t)
 	}
 	p.spent = true
-	settleAndQuiesce(t, p.writer.rig)
-	settleAndQuiesce(t, p.readOnly.rig)
+	settleAndQuiesce(t, p.writer.rig, p.writer.documentClock)
+	settleAndQuiesce(t, p.readOnly.rig, p.readOnly.documentClock)
 
 	writerRaw, writerCalls := p.writer.serve(t, p.caller, issueKey, p.writer.token, what)
 	found := parityStateOf(t, p.readOnly)
 	readOnlyRaw, readOnlyCalls := p.readOnly.serve(t, p.caller, issueKey, p.readOnly.token, what)
 	left := parityStateOf(t, p.readOnly)
 	p.steps = append(p.steps, parityStep{at: p.clock.now(), run: func(stack *parityStack) {
-		settleAndQuiesce(t, stack.rig)
+		settleAndQuiesce(t, stack.rig, stack.documentClock)
 		stack.serve(t, p.caller, issueKey, parityReadOnlyToken, what+", made again")
 	}})
 
@@ -1531,18 +1536,17 @@ func (p *parityPair) read(t *testing.T, issueKey, what string) parityRead {
 	return read
 }
 
-// settleAndQuiesce waits until rig's database owes no settlement (awaitNoSettlementOwed) and then
-// for the writes rig's server left running past its answers (awaitBackgroundWrites), so a read made
-// next, and a comparison of the stack's rows across it, finds every document settled and no write
-// of the server still landing. It holds no span of its own and asserts nothing of what is owed when
-// it is called: a write before it may have left a settlement owed, and it waits that settlement out.
-// The settlements run on the document service's own settle timer, on the real clock; this is the
-// one place where the tests of results_read_only_test.go and results_test.go wait for them, so it is
-// where each owed settlement will be driven on a fake settle clock once the test server takes one
-// (INFRA-6408).
-func settleAndQuiesce(t *testing.T, rig *brokerTokenRig) {
+// settleAndQuiesce waits until rig's database owes no settlement, moving documentClock, the fake
+// clock rig's document service runs on, to each settlement it armed (awaitNoSettlementOwedOn),
+// and then for the writes rig's server left running past its answers (awaitBackgroundWrites), so a
+// read made next, and a comparison of the stack's rows across it, finds every document settled and
+// no write of the server still landing. It holds no span of its own and asserts nothing of what is
+// owed when it is called: a write before it may have left a settlement owed, and it drives that
+// settlement. It is the one place where the tests of results_read_only_test.go and results_test.go
+// wait for a settlement.
+func settleAndQuiesce(t *testing.T, rig *brokerTokenRig, documentClock *clocktest.Fake) {
 	t.Helper()
-	awaitNoSettlementOwed(t, rig.database)
+	awaitNoSettlementOwedOn(t, rig.database, documentClock)
 	awaitBackgroundWrites(t, rig.served)
 }
 
