@@ -237,11 +237,13 @@ type changedLinkRow struct {
 // the merged arm takes a merged row of an older rule (ListStalePullRequestHeads), and an open row
 // is read again within PullRequestHeadStaleAfter whatever its rule. One is a row with stored
 // inputs whose commit messages no writer read (they are read only when no earlier source names an
-// issue) and no other source of which holds it now: it is nobody's until that read, since the
-// link that gave it is gone. The other is a row whose stored inputs are not the facts its issue
-// was judged from: a row written before the inputs were stored, which holds none, a row written
-// before its trailer keys were (20261129153222), whose mentions alone would outrank a trailer,
-// and a row whose attribution_rule is not this build's. A writer of the release before this one
+// issue) and no other source of which names an issue now: it is nobody's until that read, since
+// the link that gave it is gone. A row some other source of which names an issue is decided
+// without them, held or not, since the walk stops at that source (attribution.go). The other is
+// a row whose stored inputs are not the facts its issue was judged from: a row written before the
+// inputs were stored, which holds none, a row written before its trailer keys were
+// (20261129153222), whose mentions alone would outrank a trailer, and a row whose
+// attribution_rule is not this build's. A writer of the release before this one
 // rewrites a row during a roll, its issue, its title and its rule, and leaves the inputs an
 // earlier write of this release stored, so a merged row judged from them and stamped with this
 // rule would leave the merged arm's reach with an issue no read gave it. A row this build gave
@@ -347,7 +349,11 @@ func (a *Attributor) judgeChangedLinkRow(
 		key := candidates[i].key
 		return &key, string(candidates[i].source), AttributionRuleVersion, nil
 	}
-	if row.commit == nil {
+	// No candidate is held. Where a source named one, the walk stopped there and the row is
+	// nobody's at this rule, as its writer leaves the same text; where none did and the commit
+	// messages are known, they named nothing held either. Only a row whose commit messages no
+	// writer read and whose other sources name no issue waits for the reconcile's read of them.
+	if len(candidates) == 0 && row.commit == nil {
 		return nil, none, 0, nil
 	}
 	return nil, none, AttributionRuleVersion, nil
