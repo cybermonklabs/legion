@@ -662,7 +662,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if s.frontDoor {
 		var checksums map[string]*corev1.Secret
 		if args.TailnetIdentity == nil {
-			authKeyName := s.hostname + dispatchTailnetAuthKeySuffix
+			authKeyName := s.hostname + tailnetAuthKeySuffix
 			authKeySecret, err := corev1.NewSecret(ctx, authKeyName, &corev1.SecretArgs{Metadata: metadata(authKeyName), StringData: pulumi.StringMap{"TS_AUTHKEY": refuseDispatchSeedInSecret(args.TailnetAuthKey, dispatch, "tailnetAuthKey")}}, child...)
 			if err != nil {
 				return dispatchAccountUIDs{}, err

@@ -57,13 +57,12 @@ func clusteredHubTailnetHost(s clusteredHubSettings) tailnetServiceHost {
 	host := tailnetServiceHost{
 		paths:        tailnetServicePaths{mount: clusteredHubTailnetStateMount},
 		name:         s.tailnet.serviceName,
+		identity:     s.tailnet.identity,
 		tags:         s.tailnet.tags,
 		serveConfig:  clusteredHubTailnetServeMount + "/" + clusteredHubTailnetServeFile,
 		graceSeconds: clusteredHubTailnetGraceSeconds,
 	}
-	if s.tailnet.identity != nil {
-		host.identity = s.tailnet.identity
-	} else {
+	if s.tailnet.identity == nil {
 		host.authKeySecret = clusteredHubTailnetName(s.name) + "-authkey"
 		host.authKeyKey = clusteredHubTailnetAuthKeyKey
 	}
@@ -166,7 +165,7 @@ func newClusteredHubTailnetHosts(ctx *pulumi.Context, name string, authKey pulum
 	t := s.tailnet
 	tailnetName := clusteredHubTailnetName(s.name)
 	host := clusteredHubTailnetHost(s)
-	var dependsOn []pulumi.Resource
+	dependsOn := make([]pulumi.Resource, 0, 3+len(classRead))
 	if t.identity == nil {
 		secret, err := corev1.NewSecret(ctx, host.authKeySecret, &corev1.SecretArgs{
 			Metadata:   objectMeta(host.authKeySecret, s.namespace),
@@ -184,12 +183,8 @@ func newClusteredHubTailnetHosts(ctx *pulumi.Context, name string, authKey pulum
 	if err != nil {
 		return err
 	}
-	accountMeta := objectMeta(tailnetName, s.namespace)
-	if t.identity != nil {
-		accountMeta.Annotations = pulumi.StringMap{"iam.gke.io/gcp-service-account": pulumi.String(t.identity.GoogleServiceAccount)}
-	}
 	account, err := corev1.NewServiceAccount(ctx, tailnetName, &corev1.ServiceAccountArgs{
-		Metadata:                     accountMeta,
+		Metadata:                     tailnetIdentityAccountMeta(objectMeta(tailnetName, s.namespace), t.identity),
 		AutomountServiceAccountToken: pulumi.Bool(false),
 	}, opts...)
 	if err != nil {

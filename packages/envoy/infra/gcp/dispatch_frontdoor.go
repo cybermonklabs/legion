@@ -43,9 +43,6 @@ import (
 // app's own pods, which never join the tailnet.
 
 const (
-	// dispatchTailnetAuthKeySuffix names the Secret created only for a front door that joins
-	// with a key. The credential reference and the Secret registration use the same name.
-	dispatchTailnetAuthKeySuffix = "-tailnet-auth-key"
 	// dispatchFrontDoorStateMount is the front-door pod's state volume, an emptyDir mounted here
 	// in every container that touches it: tailscaled's state directory, its socket, the ready
 	// file and the gate's files (tailnetServicePaths).
@@ -537,11 +534,8 @@ func newDispatchFrontDoor(ctx *pulumi.Context, s dispatchSettings, service *tail
 	// The front door's pods run as an account of their own, so the one write they need, to the
 	// TLS Secret, is granted to them and to neither the app nor the listener, and the account the
 	// app's federation trusts (serviceAccountSubject) holds no such grant.
-	accountMeta := metadata(name)
-	if identity != nil {
-		accountMeta.Annotations = pulumi.StringMap{"iam.gke.io/gcp-service-account": pulumi.String(identity.GoogleServiceAccount)}
-	}
-	if _, err := corev1.NewServiceAccount(ctx, name, &corev1.ServiceAccountArgs{Metadata: accountMeta}, child...); err != nil {
+	account, err := corev1.NewServiceAccount(ctx, name, &corev1.ServiceAccountArgs{Metadata: tailnetIdentityAccountMeta(metadata(name), identity)}, child...)
+	if err != nil {
 		return corev1.PodSpecArgs{}, nil, err
 	}
 	// The certificate Secret, keys tls.crt, tls.key and acme-account.key.pem: declared with no data,
@@ -589,16 +583,14 @@ func newDispatchFrontDoor(ctx *pulumi.Context, s dispatchSettings, service *tail
 		socks5Server = "0.0.0.0:" + strconv.Itoa(dispatchSOCKS5Port)
 	}
 	host := tailnetServiceHost{
-		paths: paths.service, name: s.hostname,
+		paths: paths.service, name: s.hostname, identity: identity,
 		tags: s.tags, serveConfig: dispatchServeConfig,
 		socks5Server: socks5Server,
 		graceSeconds: dispatchFrontDoorGraceSeconds,
 		certificate:  fqdn,
 	}
-	if identity != nil {
-		host.identity = identity
-	} else {
-		host.authKeySecret, host.authKeyKey = s.hostname+dispatchTailnetAuthKeySuffix, "TS_AUTHKEY"
+	if identity == nil {
+		host.authKeySecret, host.authKeyKey = s.hostname+tailnetAuthKeySuffix, "TS_AUTHKEY"
 	}
 
 	// The serve config is rendered from the component's own names alone. It still waits for the
@@ -707,7 +699,14 @@ func newDispatchFrontDoor(ctx *pulumi.Context, s dispatchSettings, service *tail
 	// Cloud SQL instance the component makes because an availability-type change updates that
 	// instance in place and restarts it: the name must come back only once the database it fronts
 	// is back. An instance existingDatabaseInstance names is one the component never restarts, and
-	// waitFor holds nothing for it.
-	opts := []pulumi.ResourceOption{pulumi.DependsOn(append([]pulumi.Resource{serve, tlsSecret, service}, waitFor...))}
+	// waitFor holds nothing for it. With identity it waits for the ServiceAccount too: GKE gives a
+	// pod the Google account's token only once the account carries the annotation, so a pod started
+	// before it, on the update that moves a front door from the key to the identity, could not log
+	// in. Without identity it does not wait for the account, so the key mode renders as it did.
+	deps := []pulumi.Resource{serve, tlsSecret, service}
+	if identity != nil {
+		deps = append(deps, account)
+	}
+	opts := []pulumi.ResourceOption{pulumi.DependsOn(append(deps, waitFor...))}
 	return pod, opts, nil
 }

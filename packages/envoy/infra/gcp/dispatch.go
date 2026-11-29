@@ -777,15 +777,9 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 			return value.input, true
 		}
 	}
-	if i := args.TailnetIdentity; i != nil {
-		for _, field := range []struct{ input, value string }{
-			{"tailnetIdentity.clientId", i.ClientID},
-			{"tailnetIdentity.audience", i.Audience},
-			{"tailnetIdentity.googleServiceAccount", i.GoogleServiceAccount},
-		} {
-			if bus.HoldsSeed(field.value) {
-				return field.input, true
-			}
+	for _, f := range tailnetIdentitySeedFields(args.TailnetIdentity) {
+		if bus.HoldsSeed(f.value) {
+			return f.path, true
 		}
 	}
 	for i, tag := range args.Tags {
@@ -1289,19 +1283,23 @@ type dispatchInput struct {
 // from here, so the resolver's mode, the refusals of a half-set group and clusterOnly's can never
 // read an input two ways. The rows are in the order a refusal names them in (dispatchGroupClause).
 func dispatchTailnetInputs(args *DispatchArgs, clusterOnly bool) []dispatchInput {
-	key := dispatchInput{"tailnetAuthKey", args.TailnetAuthKey != nil}
-	identity := dispatchInput{"tailnetIdentity", args.TailnetIdentity != nil}
-	credential := []dispatchInput{{key.input + " or " + identity.input, key.set || identity.set}}
+	inputs := make([]dispatchInput, 0, 6)
+	inputs = append(inputs,
+		dispatchInput{"tailnetDnsName", args.TailnetDnsName != ""},
+		dispatchInput{"tags", len(args.Tags) > 0},
+	)
 	if clusterOnly {
-		credential = []dispatchInput{key, identity}
+		inputs = append(inputs,
+			dispatchInput{"tailnetAuthKey", args.TailnetAuthKey != nil},
+			dispatchInput{"tailnetIdentity", args.TailnetIdentity != nil},
+		)
+	} else {
+		inputs = append(inputs, dispatchInput{"tailnetAuthKey or tailnetIdentity", args.TailnetAuthKey != nil || args.TailnetIdentity != nil})
 	}
-	return slices.Concat([]dispatchInput{
-		{"tailnetDnsName", args.TailnetDnsName != ""},
-		{"tags", len(args.Tags) > 0},
-	}, credential, []dispatchInput{
-		{"tailscaleImage", args.TailscaleImage != ""},
-		{"frontDoorToolsImage", args.FrontDoorToolsImage != ""},
-	})
+	return append(inputs,
+		dispatchInput{"tailscaleImage", args.TailscaleImage != ""},
+		dispatchInput{"frontDoorToolsImage", args.FrontDoorToolsImage != ""},
+	)
 }
 
 // dispatchSignInInputs is the sign-in group: the Google client Dispatch hands a browser to, and
@@ -1471,7 +1469,7 @@ func refuseDispatchInputsWithout(endpoint, reason string, inputs []dispatchInput
 // which sets none of it, reaches none of these checks, and every refusal trails clause, which
 // names every tailnet input still unset (dispatchGroupClause): a group set in part is refused for
 // the first input that is wrong and told the whole shortfall at once. The identity's fields are
-// judged last (resolveTailnetIdentity), once the rest of the group is whole and clause is empty.
+// judged last (checkTailnetIdentity), once the rest of the group is whole and clause is empty.
 func refuseDispatchTailnetGroup(args *DispatchArgs, clause string) error {
 	if !tailnetDNSNameRule.MatchString(args.TailnetDnsName) {
 		return core.InputErrorf("tailnetDnsName", "tailnetDnsName %q must match %s%s", args.TailnetDnsName, tailnetDNSNameRule, clause)
@@ -1498,10 +1496,7 @@ func refuseDispatchTailnetGroup(args *DispatchArgs, clause string) error {
 	case args.TailnetAuthKey != nil && args.TailnetIdentity != nil:
 		return core.InputErrorf("tailnetIdentity", "tailnetAuthKey and tailnetIdentity cannot both be set%s", clause)
 	}
-	if _, err := resolveTailnetIdentity(args.TailnetIdentity); err != nil {
-		return err
-	}
-	return nil
+	return checkTailnetIdentity(args.TailnetIdentity)
 }
 
 const dispatchSandboxSignInRefusal = "%s configures browser sign-in, which needs an https origin, the tailnet inputs' or publicOrigin: without either Dispatch is reached at an in-cluster http:// address, which no OAuth provider takes as a redirect origin, so no browser could sign in; unset %s, or set the tailnet inputs or publicOrigin"

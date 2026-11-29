@@ -63,6 +63,13 @@ func dispatchTailnetIdentity() *gcp.TailnetIdentityArgs {
 	}
 }
 
+// useDispatchTailnetIdentity switches the front door from the key to the identity and returns the
+// identity for editing.
+func useDispatchTailnetIdentity(a *gcp.DispatchArgs) *gcp.TailnetIdentityArgs {
+	a.TailnetAuthKey, a.TailnetIdentity = nil, dispatchTailnetIdentity()
+	return a.TailnetIdentity
+}
+
 // setApp sets the four GitHub App inputs, which come together.
 func setApp(a *gcp.DispatchArgs) {
 	a.AppClientId = "example-app-client-id"
@@ -412,11 +419,7 @@ func TestDispatchResolverRefusesInvalidInputs(t *testing.T) {
 	// Each invalid identity replaces the key, so the test reaches the check for the field
 	// instead of the refusal for sending both credentials.
 	identity := func(edit func(*gcp.TailnetIdentityArgs)) func(*gcp.DispatchArgs) {
-		return func(a *gcp.DispatchArgs) {
-			a.TailnetAuthKey = nil
-			a.TailnetIdentity = dispatchTailnetIdentity()
-			edit(a.TailnetIdentity)
-		}
+		return func(a *gcp.DispatchArgs) { edit(useDispatchTailnetIdentity(a)) }
 	}
 	cases := []struct {
 		name string
@@ -841,20 +844,10 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 		{"a seed as the hostname", "hostname", func(a *gcp.DispatchArgs) { a.Hostname = seed }},
 		{"a hostname split by a hyphen", "hostname", func(a *gcp.DispatchArgs) { a.Hostname = splitSeed(lower, "-") }},
 		{"a seed inside the tailnet DNS name", "tailnetDnsName", func(a *gcp.DispatchArgs) { a.TailnetDnsName = lower + ".ts.net" }},
-		{"a seed as the tailnet client id", "tailnetIdentity.clientId", func(a *gcp.DispatchArgs) {
-			a.TailnetAuthKey = nil
-			a.TailnetIdentity = dispatchTailnetIdentity()
-			a.TailnetIdentity.ClientID = seed
-		}},
-		{"a seed as the tailnet audience", "tailnetIdentity.audience", func(a *gcp.DispatchArgs) {
-			a.TailnetAuthKey = nil
-			a.TailnetIdentity = dispatchTailnetIdentity()
-			a.TailnetIdentity.Audience = seed
-		}},
+		{"a seed as the tailnet client id", "tailnetIdentity.clientId", func(a *gcp.DispatchArgs) { useDispatchTailnetIdentity(a).ClientID = seed }},
+		{"a seed as the tailnet audience", "tailnetIdentity.audience", func(a *gcp.DispatchArgs) { useDispatchTailnetIdentity(a).Audience = seed }},
 		{"a seed in the tailnet Google service account", "tailnetIdentity.googleServiceAccount", func(a *gcp.DispatchArgs) {
-			a.TailnetAuthKey = nil
-			a.TailnetIdentity = dispatchTailnetIdentity()
-			a.TailnetIdentity.GoogleServiceAccount = lower + "@example-project.iam.gserviceaccount.com"
+			useDispatchTailnetIdentity(a).GoogleServiceAccount = lower + "@example-project.iam.gserviceaccount.com"
 		}},
 		{"a seed in a tag", "tags[0]", func(a *gcp.DispatchArgs) { a.Tags = []string{"tag:" + seed} }},
 		{"a lowercase seed in a tag", "tags[0]", func(a *gcp.DispatchArgs) { a.Tags = []string{"tag:" + lower} }},
@@ -1688,11 +1681,12 @@ func TestDispatchFrontDoorPodHostsTheTailscaleService(t *testing.T) {
 
 // The identity replaces the auth-key Secret and its checksum, not the certificate publishing
 // permissions. The golden pins the whole pod, including the federation environment and the
-// projected volume. Only cert-publish, which calls the API server, mounts that volume.
+// projected volume. Only cert-publish, which calls the API server, mounts that volume. The
+// Deployment waits for the annotated ServiceAccount, so no pod starts before GKE maps it to the
+// Google account.
 func TestDispatchFrontDoorJoinsByTailnetIdentity(t *testing.T) {
 	args := dispatchArgs()
-	args.TailnetAuthKey = nil
-	args.TailnetIdentity = dispatchTailnetIdentity()
+	useDispatchTailnetIdentity(args)
 	m, err := runDispatch(t, args, true)
 	require.NoError(t, err)
 
@@ -1702,6 +1696,8 @@ func TestDispatchFrontDoorJoinsByTailnetIdentity(t *testing.T) {
 	account := m.Named(t, "kubernetes:core/v1:ServiceAccount", frontDoor).Inputs.Mappable()
 	require.Equal(t, map[string]any{"iam.gke.io/gcp-service-account": dispatchTailnetGoogleAccount},
 		account["metadata"].(map[string]any)["annotations"])
+	require.Contains(t, m.Named(t, "kubernetes:apps/v1:Deployment", frontDoor).RPC.GetDependencies(),
+		"urn:pulumi:s::p::"+dispatchType+"$kubernetes:core/v1:ServiceAccount::"+frontDoor)
 
 	pod := deploymentPodTemplate(t, m, frontDoor)["spec"].(map[string]any)
 	require.Equal(t, false, pod["automountServiceAccountToken"])

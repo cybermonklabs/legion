@@ -12777,6 +12777,7 @@
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:sql/databaseInstance:DatabaseInstance::example-dispatch",
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:ConfigMap::example-dispatch-serve",
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:Secret::example-dispatch-tailnet-tls",
+              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:ServiceAccount::example-dispatch-tailnet",
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:scheduling.k8s.io/v1:PriorityClass::example-dispatch-priority-class",
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$tailscale:index/service:Service::example-dispatch"
             ],
