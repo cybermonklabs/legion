@@ -986,17 +986,18 @@ FROM ghcr.io/cybermonklabs/legion/ci@sha256:f6b08b09a05725f9431502d3b5714f5c4576
 # /opt are read-only, and apt-get cannot take dpkg's lock.
 # xz-utils, bzip2, pigz and zstd: a repository the workers work reads a tar member through
 # `bzip2 -dc`, `xz --format=xz -dc` or `xz --format=lzma -dc` in its binary-scan tests, and in an
-# issue pod 26 of those tests fail and 76 pass, while its CI passes them all. The same tests read a
-# zstd member with `zstd -dc`, and in an issue pod without it 50 of their subtests fail with
-# `No such file or directory: 'zstd'` (measured 2026-11-29). Its farm-shipping script stops with
-# `no pigz` when `command -v pigz` finds nothing, and compresses and reads its tarball with pigz, so
-# its 12 submit-label tests stop there in a pod. No package runner in the image reaches any of the
-# four commands: pigz's PyPI package is a Python binding with no command, and npm has none; PyPI's
-# `zstandard` is likewise a Python binding with no command. The image carries libzstd1, the library,
-# but not the `zstd` command. A role cannot install them in the pod either: its /usr/local/bin and
-# /opt are read-only, and apt-get cannot take dpkg's lock. busybox, below, installs no applet links,
-# so it puts no `xz` or `bzip2` on PATH. xz-utils ships /usr/bin/xz and unxz; `lzma` and `unlzma`
-# are not files of the package: its postinst installs them through the alternatives system
+# issue pod without them 26 of those tests fail and 76 pass (measured 2026-11-18), while its CI
+# passes them all. The same tests read a zstd member with `zstd -dc`, and in an issue pod without it
+# 50 of their subtests fail with `No such file or directory: 'zstd'` (measured 2026-11-29). Its
+# farm-shipping script stops with `no pigz` when `command -v pigz` finds nothing, and compresses and
+# reads its tarball with pigz, so in a pod without pigz its 12 submit-label tests stop there
+# (measured 2026-11-23). No package runner in the image reaches any of the four commands: pigz's
+# PyPI package is a Python binding with no command, and npm has none; PyPI's `zstandard` is likewise
+# a Python binding with no command. The image carries libzstd1, the library, but not the `zstd`
+# command. A role cannot install them in the pod either: its /usr/local/bin and /opt are read-only,
+# and apt-get cannot take dpkg's lock. busybox, below, installs no applet links, so it puts no `xz`
+# or `bzip2` on PATH. xz-utils ships /usr/bin/xz and unxz; `lzma` and `unlzma` are not files of the
+# package: its postinst installs them through the alternatives system
 # (`update-alternatives --install /usr/bin/lzma lzma /usr/bin/xz 20 …`), which runs as root during
 # this build, as nc's does. pigz ships pigz and unpigz. zstd ships /usr/bin/zstd with its unzstd and
 # zstdcat links. trixie's versions, read 2026-11-29 on sources.debian.org: xz-utils 5.8.1-1+deb13u2,
