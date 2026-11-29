@@ -476,13 +476,10 @@ func reloadByHandOuts(t *testing.T, server *accountServer, reloads int, before f
 const reloadReaders = 4
 
 // A server out of accounts declares more by a reload while another test's account on it reads a
-// bucket by direct get, and under the race detector that reload is no data race. nats-server reads
-// the options a reload replaces without the lock as it serves a direct get (Server.Reload), and the
-// package's shared server, doubling its accounts while another test read a bucket that way, failed
-// every test then running in cmd/listener under -race. The holder reads its bucket on
-// reloadReaders goroutines throughout three reloads, as nats.go's KeyValue Get does on a bucket that
-// allows direct gets. Under -race main's Reload, which took no client's lock after the relay's
-// barrier (awaitServed), drew the race report of setOpts against getDirectRequest on every run.
+// bucket by direct get, and under the race detector that reload is no data race: nats-server reads
+// the options a reload replaces without the lock as it serves a direct get (Server.Reload). The
+// holder reads its bucket on reloadReaders goroutines throughout three reloads, as nats.go's
+// KeyValue Get does on a bucket that allows direct gets.
 func TestAServerOutOfAccountsReloadsUnderAnotherAccountsDirectGetsWithNoDataRace(t *testing.T) {
 	t.Parallel()
 	server := ownAccountServer(t, 1)

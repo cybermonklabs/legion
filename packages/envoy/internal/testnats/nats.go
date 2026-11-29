@@ -501,17 +501,16 @@ func (s *Server) StoredOn(t testing.TB, ctx context.Context, stream, subject str
 // nats-server (2.15.1 and 2.15.3) also reads the options a reload replaces (setOpts, server.go:1224
 // in 2.15.1) without the lock in two places: a direct get reads MaxPending (getDirectRequest and
 // getDirectMulti, stream.go:6365 and :6236), on the read loop of the client that sent it, and a
-// stream create reads the stream's buffer limits (addStream, stream.go:1013-1014), on a goroutine
-// of the JetStream API's pool; nats-io/nats-server#8927 reads each through getOpts, first in
-// v2.15.4-RC.1. The barrier orders a direct get before the reload, but the race detector does not
-// see that order: the server writes its PONG with writev (net.Buffers.WriteTo, client.go:1890), a
-// system call the race detector does not count as a write that the relay's read follows, as it
-// counts syscall.Write. A stream create the barrier does not order at all: the read loop queues it
-// for the pool (apiDispatch, jetstream_api.go:1029), which can still be serving it when the PONG
-// comes. So a reload of the package's shared server (URL) while another test's client read a bucket
-// by direct get was charged as a data race to every test then running. Before it reloads, the
-// Reload therefore waits, within the same end, until everything the server was sent before the
-// barrier has been served and ordered before the reload as the race detector sees it (awaitServed).
+// stream create reads the stream's buffer limits (addStreamWithAssignmentAndMode,
+// stream.go:1013-1014), on a goroutine of the JetStream API's pool; v2.15.4-RC.1 is the first
+// release that reads each through getOpts. The barrier orders a direct get before the reload, but
+// the race detector does not see that order: the server writes its PONG with writev
+// (net.Buffers.WriteTo, client.go:1890), a system call the race detector does not count as a write
+// that the relay's read follows, as it counts syscall.Write. A stream create the barrier does not
+// order at all: the read loop queues it for the pool (apiDispatch, jetstream_api.go:1029), which
+// can still be serving it when the PONG comes. Before it reloads, the Reload therefore waits,
+// within the same end, until everything the server was sent before the barrier has been served and
+// ordered before the reload as the race detector sees it (awaitServed).
 func (s *Server) Reload(t testing.TB, config string) error {
 	t.Helper()
 	s.mu.Lock()

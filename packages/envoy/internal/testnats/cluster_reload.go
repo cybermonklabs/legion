@@ -18,10 +18,10 @@ import (
 // them (awaitServed), so under -race the member's reload can still race nats-server's unlocked
 // reads of its options in two kinds of work it does for the cluster: a direct get another member
 // routes to it, which the stream's own goroutine serves (getDirectRequest, stream.go:6365 in
-// v2.15.1), and a stream create the meta group applies on the member (addStream, stream.go:1013).
-// Neither the routes nor the other members' clients can be held for one member's reload. Moving
-// this module's nats-server to v2.15.4, once that release is final, closes both:
-// nats-io/nats-server#8927 reads those options through getOpts.
+// v2.15.1), and a stream create the meta group applies on the member
+// (addStreamWithAssignmentAndMode, stream.go:1013). Neither the routes nor the other members'
+// clients can be held for one member's reload. Moving this module's nats-server to v2.15.4, once
+// that release is final, closes both.
 func (c *Cluster) ReloadMember(t testing.TB, i int, config string) error {
 	t.Helper()
 	routes := make([]string, len(c.routes))
