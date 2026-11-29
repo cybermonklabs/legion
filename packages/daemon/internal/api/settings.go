@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/url"
 	"slices"
@@ -54,7 +55,10 @@ type Settings struct {
 	OmpInvocation   string   `json:"omp_invocation,omitempty"`
 	OmpLaunchPrefix []string `json:"omp_launch_prefix"`
 	// ProviderKeys are the variable names of `provider_keys`, in file order, and never the store
-	// key each names: the one key whose shape differs from the file's mapping.
+	// key each names: the one key whose shape differs from the file's mapping. A variable that
+	// holds a token's run in any case (redact.TokenShaped) is `provider_keys entry <n>` instead,
+	// counted from 1 as boot's refusals count it: providerVarName takes capitals, so an upper-case
+	// token pasted where the variable goes, such as an access key's id, passes the loader.
 	ProviderKeys []string `json:"provider_keys"`
 	// Instructions is the deployment instructions' path, absent while the file sets none.
 	Instructions string `json:"instructions,omitempty"`
@@ -617,6 +621,9 @@ func SettingsOf(cfg config.Config) Settings {
 	}
 	for i, key := range cfg.ProviderKeys {
 		settings.ProviderKeys[i] = key.Env
+		if redact.TokenShaped(key.Env) {
+			settings.ProviderKeys[i] = fmt.Sprintf("provider_keys entry %d", i+1)
+		}
 	}
 	for i, raw := range cfg.NatsURLs {
 		settings.NatsURLs[i] = endpointOf(raw)

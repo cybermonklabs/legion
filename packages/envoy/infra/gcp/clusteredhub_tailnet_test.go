@@ -19,6 +19,25 @@ import (
 // ServiceAccount's, Deployment's and budget's.
 const clusteredTailnetName = "envoy-nats-tailnet"
 
+const (
+	clusteredTailnetClientID      = "example-client"
+	clusteredTailnetAudience      = "example-audience"
+	clusteredTailnetGoogleAccount = "example-hub@example-project.iam.gserviceaccount.com"
+)
+
+// clusteredTailnetIdentity is the identity used in place of the key for the same hub.
+func clusteredTailnetIdentity() *gcp.TailnetIdentityArgs {
+	return &gcp.TailnetIdentityArgs{
+		ClientID: clusteredTailnetClientID, Audience: clusteredTailnetAudience, GoogleServiceAccount: clusteredTailnetGoogleAccount,
+	}
+}
+
+// useClusteredTailnetIdentity switches the hub to identity mode and returns the identity for editing.
+func useClusteredTailnetIdentity(args *gcp.ClusteredNatsHubArgs) *gcp.TailnetIdentityArgs {
+	args.TailnetAuthKey, args.TailnetIdentity = nil, clusteredTailnetIdentity()
+	return args.TailnetIdentity
+}
+
 // clusteredChildURN is the URN of the hub's child of type typ named name.
 func clusteredChildURN(typ, name string) string {
 	return "urn:pulumi:s::p::" + clusteredHubType + "$" + typ + "::" + name
@@ -50,6 +69,14 @@ func TestClusteredNatsHubTailnetPodMatchesGolden(t *testing.T) {
 	pod := clusteredTailnetPodSpec(t, m)
 	t.Logf("%d objects rendered, %d container(s) and %d init container(s) in the tailnet pod",
 		len(m.Registrations()), len(pod["containers"].([]any)), len(pod["initContainers"].([]any)))
+}
+
+// The identity changes only the login environment. The rest of the pod template stays as it
+// was with the auth key, including the probes, advertiser, state volume and logout hook.
+func TestClusteredNatsHubTailnetIdentityPodMatchesGolden(t *testing.T) {
+	args := clusteredArgs()
+	useClusteredTailnetIdentity(args)
+	requirePodGolden(t, runClusteredHub(t, args), clusteredTailnetName, "clustered-hub-tailnet-identity-pod.golden")
 }
 
 // The serve config forwards the Service's NATS port to the hub's client Service and its listener
@@ -193,6 +220,33 @@ func TestClusteredNatsHubTailnetAuthKeyAndServiceAccount(t *testing.T) {
 		clusteredChildURN(kubeSecretType, "envoy-nats-tailnet-authkey"),
 		clusteredChildURN(configMapType, clusteredTailnetName),
 		clusteredChildURN(serviceAccountType, clusteredTailnetName),
+	})
+}
+
+// In the identity mode GKE supplies the token for the annotated account, so no auth-key Secret
+// or mounted account token is needed. The Deployment still waits on the account, the serve
+// config and any priority class read.
+func TestClusteredNatsHubTailnetIdentityServiceAccountAndNoSecret(t *testing.T) {
+	args := clusteredArgs()
+	useClusteredTailnetIdentity(args)
+	args.PriorityClassName = pulumi.StringRef("envoy-critical")
+	m := runClusteredHub(t, args)
+	require.NotContains(t, m.Types(), kubeSecretType)
+
+	account := m.Named(t, serviceAccountType, clusteredTailnetName)
+	requireClusteredKubernetesChild(t, account)
+	require.Equal(t, map[string]any{
+		"apiVersion": "v1", "kind": "ServiceAccount",
+		"metadata": map[string]any{
+			"name": clusteredTailnetName, "namespace": "envoy",
+			"annotations": map[string]any{"iam.gke.io/gcp-service-account": clusteredTailnetGoogleAccount},
+		},
+		"automountServiceAccountToken": false,
+	}, account.Inputs.Mappable())
+	require.Subset(t, m.Named(t, deploymentType, clusteredTailnetName).RPC.GetDependencies(), []string{
+		clusteredChildURN(configMapType, clusteredTailnetName),
+		clusteredChildURN(serviceAccountType, clusteredTailnetName),
+		clusteredChildURN(priorityClassType, "envoy-nats-priority-class"),
 	})
 }
 

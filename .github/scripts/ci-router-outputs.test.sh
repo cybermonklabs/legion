@@ -24,7 +24,10 @@
 # group against its base, and is handed that base only because the base step runs before it (the
 # runner evaluates a step's env when the step starts), `every-job` selects every job on a branch,
 # and a newer dispatch of a branch cancels that branch's older one while a dispatch of main is
-# never cancelled. Copies of ci.yaml with one of those terms broken, or the two steps swapped, show
+# never cancelled. A dispatch that names two-builds-previous selects the two-build job and its Go
+# step alone, at a tag or a branch, and is refused on main and beside every-job
+# (.github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone).
+# Copies of ci.yaml with one of those terms broken, or the two steps swapped, show
 # that each case fails without it.
 #
 # The filter names the outputs read verdicts of are the changes job's filters, which no file of the
@@ -556,6 +559,49 @@ check "every-job skips the step" \
 check "a dispatch of a tag skips the step" "$(contains "$(filter_step --event workflow_dispatch --ref refs/tags/main)" '^runs=false ')"
 check "a merge group: neither input, so its own base_sha..head_sha" "$(is "$(filter_step --event merge_group)" "runs=true base= ref= ")"
 check "a pull request: neither input, so the API's file list" "$(is "$(filter_step --event pull_request)" "runs=true base= ref= ")"
+
+# A dispatch that names two-builds-previous runs the two-build job alone
+# (.github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone):
+# release-envoy-listener.yaml's at a release's tag, which selects every job without the input, and
+# one of a branch, whichever way the filters would say. The scope step refuses it beside a dispatch
+# of main or every-job.
+echo "case: a dispatch that names two-builds-previous selects the two-build job and its Go step alone"
+for ref in refs/tags/legion-envoy-v1.2.3 refs/heads/feature; do
+  for verdicts in true false; do
+    got=$(outputs --event workflow_dispatch --ref "$ref" --input two-builds-previous="$old" --verdicts "$verdicts")
+    check "$ref, filters $verdicts: exactly the two" "$(is "$(on_of "$got")" "dispatch_two_builds dispatch_two_builds_go ")"
+    check "$ref, filters $verdicts: all $n_selecting read" "$(is "$(selecting "$got" | wc -l)" "$n_selecting")"
+  done
+done
+check "the filter step is skipped" \
+  "$(contains "$(filter_step --event workflow_dispatch --ref refs/tags/legion-envoy-v1.2.3 --input two-builds-previous="$old")" '^runs=false ')"
+got=$(outputs --event workflow_dispatch --ref refs/heads/feature --input two-builds-previous= --verdicts false)
+check "an empty two-builds-previous selects by the diff" "$(is "$(on_of "$got")" "")"
+got=$(outputs --event workflow_dispatch --ref refs/tags/v1 --input two-builds-previous= --verdicts false)
+check "  and a tag then still selects every job" "$(is "$(off_of "$got")" "")"
+for refused in "--ref refs/heads/main" "--ref refs/heads/feature --input every-job=true"; do
+  status=0
+  # shellcheck disable=SC2086 # $refused is the argument list, split on purpose
+  said=$("$script_dir/ci_router_outputs.py" "$ci" --filters "$filters" --event workflow_dispatch $refused \
+    --input two-builds-previous="$old" 2>&1) || status=$?
+  check "$refused: refused" "$(is "$status" 2)"
+  check "$refused: naming why" "$(contains "$said" 'step scope exited 1: ::error::two-builds-previous runs the two-build job alone')"
+done
+
+echo "case: a two-build output without its term, a scope step that selects every job beside it, or a filter step that runs, fails the two-build case"
+broken=$(copy_with "$work/two-builds-no-go-term" ci.yaml \
+  "steps.scope.outputs.two_builds_alone && 'true' || steps.filter.outputs.dispatch_two_builds_go" \
+  "steps.filter.outputs.dispatch_two_builds_go")
+got=$(outputs_of "$broken" --event workflow_dispatch --ref refs/tags/legion-envoy-v1.2.3 --input two-builds-previous="$old" --verdicts false)
+check "no term on the Go output: the Go step's output is off" "$(is "$(on_of "$got")" "dispatch_two_builds ")"
+broken=$(copy_with "$work/two-builds-every-job" ci.yaml '[ -z "$t" ] && [ "$GITHUB_EVENT_NAME"' '[ "$GITHUB_EVENT_NAME"')
+got=$(outputs_of "$broken" --event workflow_dispatch --ref refs/tags/legion-envoy-v1.2.3 --input two-builds-previous="$old" --verdicts false)
+check "a scope step that selects every job beside it: a release's tag then selects every job" "$(is "$(off_of "$got")" "")"
+broken=$(copy_with "$work/two-builds-filter-runs" ci.yaml \
+  "if: \${{ !steps.scope.outputs.every_job && !steps.scope.outputs.two_builds_alone }}" "if: \${{ !steps.scope.outputs.every_job }}")
+got=$(outputs_of "$broken" --event workflow_dispatch --ref refs/heads/feature --input two-builds-previous="$old" --verdicts true)
+check "a filter step that runs: a branch whose filters all say yes then selects all $n_selecting" \
+  "$(is "$(on_of "$got" | wc -w)" "$n_selecting")"
 
 # generate_step_of <workflow> <argument>...: the CI_FILTERS_BASE the filter generation is handed,
 # its env as the runner evaluates it when that step starts.

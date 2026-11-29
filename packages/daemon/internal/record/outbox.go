@@ -2,6 +2,7 @@ package record
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/steprecord"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -242,14 +244,14 @@ type pauseHold struct {
 // while the project is paused: the stops (a supervise row of any other op, issue_suspend,
 // issue_release, and the bound of a retro after a close, retro_bound, which ends a retro nobody
 // reported and starts no turn), a supervise row that takes back a stopped phase's task
-// (`retire_task`), the reads and writes of Dispatch (the gate, pending-basis and re-parent seeds
-// among them), the reconcile of a tree's news of its approved design (design_changes), which
-// reads Dispatch and writes the news record and tells a role only by a news-only start, which is
-// a start this list holds, the controller's notices (controller_notice), since the pause never
-// holds the controller (spec Design item 8), and the state events (LaneState), since a pause's
-// own claim moves are changes Dispatch observes. A state row carries the bare project key, which
-// the pause's project scope matches, so it runs through the pause only because its kind is none
-// of these.
+// (`retire_task`) or an ended look's task (`retire_look`), the reads and writes of Dispatch (the
+// gate, pending-basis and re-parent seeds among them), the reconcile of a tree's news of its
+// approved design (design_changes), which reads Dispatch and writes the news record and tells a
+// role only by a news-only start, which is a start this list holds, the controller's notices
+// (controller_notice), since the pause never holds the controller (spec Design item 8), and the
+// state events (LaneState), since a pause's own claim moves are changes Dispatch observes. A state
+// row carries the bare project key, which the pause's project scope matches, so it runs through
+// the pause only because its kind is none of these.
 //
 // The outbox's claim reads the list as SQL literals (store.go's outboxPauseFree, built from it),
 // so DueRows, ClaimRow, HeldRows and PauseHeldRows hold exactly these rows, and the resume marks
@@ -1022,9 +1024,11 @@ type CatchUpGate struct {
 }
 
 // CatchUpBasis is the ancestor's approval a step stands open on, or the ancestor's open approval
-// request it waits on, as a catch-up names it (GateBasis): the ancestor, its document and
-// the version a person approved or is asked to approve; for an approval, who gave it and
-// Dispatch's time of it; for a request, its ask id.
+// request it waits on, as a catch-up names it (GateBasis): the ancestor, its document and a
+// version of it, which for an approval is the ancestor's latest version whose approval by a
+// person Dispatch reported standing when the root registered, and so names no version a person
+// approved (GateBasis.Version), and for a request the version it asks a person to approve; for an
+// approval, who gave it and Dispatch's time of it; for a request, its ask id.
 type CatchUpBasis struct {
 	Issue      string    `json:"issue"`
 	Artifact   string    `json:"artifact"`
@@ -1127,12 +1131,13 @@ func (ControllerNotice) OutboxKind() OutboxKind { return OutboxKindControllerNot
 // answered, where it answered one, in words built from structured fields alone (supervise's
 // tellOfProviderErrors). It is told once for each run of such turns (supervise.Claim's
 // ProviderErrorRun says what ends a run); nothing is held and nothing is bounded, because a
-// chain's bottom refusing deterministically costs one request every ten minutes. It is the one
-// kind of these that an architect is told as well, in a notice row of its own (validNoticeKinds;
-// the daemon's providerErrorRunReached says which architect, and for which run none). A
-// tree-stalled notice names a root of the daemon's own whose tree has stopped: nothing of the tree
-// has moved for longer than `stalled_tree_notice_hours`, no claim of it is at work, and it does
-// not wait by design (admit's tellStalledTrees says which trees are told). Its issue is that root,
+// chain's bottom refusing deterministically costs one request every ten minutes. It is one of the
+// two kinds of these that an architect is told as well, in a notice row of its own, with
+// claim-write-refused below (validNoticeKinds; the daemon's providerErrorRunReached says which
+// architect, and for which run none). A tree-stalled notice names a root of the daemon's own
+// whose tree has stopped: nothing of the tree has moved for longer than
+// `stalled_tree_notice_hours`, no claim of it is at work, and it does not wait by design (admit's
+// tellStalledTrees says which trees are told). Its issue is that root,
 // and its Reason names the tree's quiet hours, each issue the workflow still runs with its phase,
 // the role whose turn it is and the state of its pull request, and what the controller is to
 // decide. It is told once for each stall: the daemon marks the root with the movement the notice
@@ -1188,20 +1193,32 @@ func (ControllerNotice) OutboxKind() OutboxKind { return OutboxKindControllerNot
 // while no publish has taken it, and one that finds it leased or given back to retry opens the
 // next. Nobody inside a tree is told: the message is the intake's, of no issue an architect runs,
 // and the controller replays or discards it (dispatch://INFRA-1575).
+//
+// A claim-write-refused notice names a claim whose write the store refused for good (supervise's
+// SortClaimWriteFailure): the store, the server or the driver judged the row the daemon's memory
+// held, so the daemon put the claim back to the row the store holds and asks the agent for its
+// state. Its Role is the claim's role, and its Reason names the claim, the store call, the stored
+// and the refused state, the SQLSTATE and the constraint, and says what the architect and the
+// controller do (workflow's claimWriteRefused). The controller's copy is queued in the fact that
+// tells the refusal, beside the architect's notice, and never through
+// admit.Admission.wakeController: the daemon applies that fact once for each claim, generation,
+// SQLSTATE and constraint, also across a restart (the daemon's claimWriteRefused). validNoticeKinds
+// says which architect is told, and for which claim none.
 const (
-	TriageNotice           NoticeKind = "triage"
-	SlotFreeNotice         NoticeKind = "slot-free"
-	TodoNotice             NoticeKind = "todo"
-	TickNotice             NoticeKind = "tick"
-	ParkedDecisionNotice   NoticeKind = "parked-decision"
-	UpdateStalledNotice    NoticeKind = "update-stalled"
-	ProviderErrorsNotice   NoticeKind = "provider-errors"
-	TreeStalledNotice      NoticeKind = "tree-stalled"
-	ArchitectStalledNotice NoticeKind = "architect-stalled"
-	MemoryGuardKillNotice  NoticeKind = "memory-guard-kill"
-	ProjectPausedNotice    NoticeKind = "project-paused"
-	ProjectResumedNotice   NoticeKind = "project-resumed"
-	IntakeGaveUpNotice     NoticeKind = "intake-gave-up"
+	TriageNotice            NoticeKind = "triage"
+	SlotFreeNotice          NoticeKind = "slot-free"
+	TodoNotice              NoticeKind = "todo"
+	TickNotice              NoticeKind = "tick"
+	ParkedDecisionNotice    NoticeKind = "parked-decision"
+	UpdateStalledNotice     NoticeKind = "update-stalled"
+	ProviderErrorsNotice    NoticeKind = "provider-errors"
+	TreeStalledNotice       NoticeKind = "tree-stalled"
+	ArchitectStalledNotice  NoticeKind = "architect-stalled"
+	MemoryGuardKillNotice   NoticeKind = "memory-guard-kill"
+	ProjectPausedNotice     NoticeKind = "project-paused"
+	ProjectResumedNotice    NoticeKind = "project-resumed"
+	IntakeGaveUpNotice      NoticeKind = "intake-gave-up"
+	ClaimWriteRefusedNotice NoticeKind = "claim-write-refused"
 )
 
 // ArchitectStallArm names which reading raised an architect-stalled notice. It is part of the
@@ -1295,7 +1312,8 @@ type ArchitectStall struct {
 // Every other kind that wakeController queues says something about the project — a free slot, a
 // todo issue, the day's tick — which one wake carries however many facts find it pending. A
 // memory-guard-kill notice never passes through that rule: the workflow writes one row for each
-// kill.
+// kill. Nor does a claim-write-refused notice: the workflow queues its row in the fact that tells
+// the refusal, which the daemon applies once for each claim, generation, SQLSTATE and constraint.
 func NoticePerClaim(kind NoticeKind) bool {
 	return kind == ProviderErrorsNotice || kind == TreeStalledNotice
 }
@@ -1316,7 +1334,10 @@ func NoticePerClaim(kind NoticeKind) bool {
 // than starting fresh (supervise's RequestIssueClose); "retire_task" takes back the task the
 // role's claim holds for a phase the workflow stopped under its worker (Phase, at the generation
 // and no later than Entry), and stops nothing: the worker keeps its process, its turn and its
-// session (workflow's StopForChildren, supervise.Machine.RetireStoppedTask); "pause_stop" is a
+// session (workflow's StopForChildren, supervise.Machine.RetireStoppedTask); "retire_look" takes
+// back the task of one look of the issue's production check (CheckLook, CheckOpenedAt) once that
+// look has ended, and stops nothing either: the checking role keeps its process, its turn and its
+// session, and Reported says the look ended with the role's report; "pause_stop" is a
 // project pause's stop of one live role (store's Pause), which stops its process and keeps its
 // session, phase and task as an idle release's stop does, and is its own op because it is bound to
 // its pause (Pause below) and does nothing once that pause has ended.
@@ -1332,8 +1353,10 @@ type SuperviseRequest struct {
 	// Kept is what an architect start's Task named of the decisions its root keeps
 	// (workflow.Engine.ParkedDecisionTask). The start settles them once it has run (the outbox's
 	// settleKept): a task the root architect's claim queued forgets them
-	// (Store.ForgetKeptDecisions), and a start that reached no claim hands them over to a fresh
-	// catch-up (workflow.HandOverKept). Every other request carries none.
+	// (Store.ForgetKeptDecisions), but for a kept approval that the told standing alone withholds
+	// from the task at its send, which stays KEPT (workflow.KeptApprovalWithheld), and a start that
+	// reached no claim hands them over to a fresh catch-up (workflow.HandOverKept). Every other
+	// request carries none.
 	Kept *KeptDecisions `json:"kept,omitempty"`
 	// Awaiting is the wait an architect start answers when it is the resume task of a root a
 	// person answered (workflow.Engine.ResumeAwaitedRoot), and nil for every other start, which
@@ -1535,6 +1558,25 @@ type SuperviseRequest struct {
 	// finishes a start without acting when the issue's check is not the one it names; zero names
 	// no instance (a row queued before the field) and is not fenced.
 	CheckOpenedAt time.Time `json:"checkOpenedAt,omitzero"`
+	// LookID is the secret look id of the look a start of a look starts (CheckLook): the id the
+	// check recorded for that look (ProductionCheck.LookID), which the start's Task gives the
+	// checking role and which travels to the claim's delivery (supervise.RequestDeliver.LookID).
+	// Only a start of a look carries one, and a start of a look that an older daemon queued
+	// carries none. A release before this key refuses a row that carries it
+	// (DisallowUnknownFields), so the way back (docs/kubernetes.md, "Rolling back the release
+	// whose look report gives its look id") takes it off every supervise row of the project that
+	// rolls back.
+	LookID string `json:"lookId,omitempty"`
+	// LookReissue marks the start of a look that is open already: the start the boot queues as
+	// the look's new task with a new look id (workflow.Engine.RepairOpenChecks). It comes only with
+	// a LookID. A release before this key refuses a row that carries it, and the same way back
+	// takes it off.
+	LookReissue bool `json:"lookReissue,omitempty"`
+	// Reported marks a `retire_look` of a look that ended with the checking role's report, which
+	// retires the look's task as one its turn served. Every other request carries none. A release
+	// before this key knows no `retire_look`, and the same way back deletes each such row of the
+	// project that rolls back.
+	Reported bool `json:"reported,omitempty"`
 	// RetroRun is the run (the issue's generation) of the retro Legion runs after the issue's
 	// close that a start delivers, 0 for every other start. Like a look's start it runs after the
 	// close, where the issue stands in no phase and its tree may linger, so the outbox fences it
@@ -1608,6 +1650,62 @@ type GateSeed struct {
 
 func (GateSeed) OutboxKind() OutboxKind { return OutboxKindGateSeed }
 
+// EnqueueGateSeed queues seed, the gate seed of a step of issue, due at at, unless the outbox
+// holds a gate_seed row of issue with the same payload that no live lease holds: that row reads
+// Dispatch when it runs, the read this one would make, so it queues nothing. A row a lane holds
+// may have read Dispatch already, so a row is queued beside it. It answers whether it queued one.
+// Three queues of a seed go through it, each of which can repeat before the row runs: the
+// workflow's seed of a review of an older version in hash mode (dispatch://INFRA-6065 R3), the
+// read of Dispatch before a start the design gate holds, which a held start makes again at each
+// try (R4), and the boot's seeds of many steps (EnqueueGateSeeds: each closed step, and every
+// registered step after an earlier release's boot), which a restart loop makes again (R2). It
+// adds no kind and no field: the row is the gate seed every queue writes.
+func EnqueueGateSeed(ctx context.Context, tx pgx.Tx, store Store, issue string, seed GateSeed, at time.Time) (bool, error) {
+	row, err := NewOutboxRow(issue, seed, at)
+	if err != nil {
+		return false, err
+	}
+	var pending bool
+	if err := tx.QueryRow(ctx, `select exists(select 1 from outbox where kind = $1 and issue = $2 and payload = $3::jsonb
+		and (lease_until is null or lease_until <= $4))`, string(OutboxKindGateSeed), issue, string(row.Payload), at).Scan(&pending); err != nil {
+		return false, fmt.Errorf("read whether %s has the gate seed of %s pending: %w", issue, seed.Step, err)
+	}
+	if pending {
+		return false, nil
+	}
+	return true, store.Enqueue(ctx, tx, row)
+}
+
+// EnqueueGateSeeds queues, due at now, the gate seed (GateSeed) of each of gates whose step the
+// deployment takes (TakesStep, asked once for each gate) and whose issue is recorded in a tree
+// whose root is in the workflow (InWorkflow), each through EnqueueGateSeed, which queues none
+// beside a seed still pending, and answers how many it queued. issues is the records of the gates'
+// issues and of their trees' roots, by key, as ReadIssuesAndTreeRoots reads them: a gate whose
+// issue or root it lacks is one of an issue the record does not hold, and gets none. It is the one
+// rule of which steps a pass over many rows seeds: the boot's seed of each closed step (the
+// daemon's queueRecordedGatesPublish), and the seed of every registered step by the boot's reset
+// after an earlier release's boot (ResetGatesAfterEarlierRelease).
+func EnqueueGateSeeds(ctx context.Context, tx pgx.Tx, store Store, steps []DesignStep, gates []DesignGate, issues map[string]Issue,
+	now time.Time) (int, error) {
+	seeded := 0
+	for _, gate := range gates {
+		step := gate.Step.OrSpec()
+		issue, recorded := issues[gate.Issue]
+		if root, ok := issues[issue.Tree]; !TakesStep(steps, step) || !recorded || !ok || !InWorkflow(root) {
+			continue
+		}
+		added, err := EnqueueGateSeed(ctx, tx, store, gate.Issue,
+			GateSeed{ArtifactID: gate.ArtifactID, Step: step, Version: gate.LatestVersion, Generation: issue.Generation}, now)
+		if err != nil {
+			return 0, err
+		}
+		if added {
+			seeded++
+		}
+	}
+	return seeded, nil
+}
+
 // PendingBasisSeed reads, from Dispatch, the ancestor's document and issue a root's step waits on
 // through the ancestor's approval request (DesignGate.Basis.Pending) and applies what it finds, as
 // a fact of its own rather than the gate seed's: a person's approval of the version opens the
@@ -1657,9 +1755,10 @@ func PendingBasisSeedOf(gate DesignGate, generation uint64) PendingBasisSeed {
 // person has made a child of a live tree (workflow's tellReparented), and applies what it finds
 // as a fact that posts the message on the row's issue, the re-parented root, and queues the
 // child-status notice to the architect of the parent's tree. The engine does no I/O, so the read
-// of whether the parent carries the legion label, holds a person's approval of its primary
-// document's latest version and marks requirement blocks in it, which decides whether the words
-// name the path of a view on that parent, waits on this row.
+// of whether the parent carries the legion label, whether a person's approval of its primary
+// document stands for that document's latest version (dispatch.Approval.Stands, whatever version
+// the person approved), and whether that latest version marks requirement blocks, which decides
+// whether the words name the path of a view on that parent, waits on this row.
 type ReparentSeed struct {
 	// Parent is the root's new Dispatch parent, whose labels and primary document the row reads.
 	Parent string `json:"parent"`
@@ -3384,8 +3483,20 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.Relaunch && (value.Op != "start" || value.Task != "" || value.Phase == "" || value.NeedsSlot) {
 			return fmt.Errorf("the relaunch half of a start carries a phase and no task, and waits for no slot")
 		}
-		if value.CheckLook != 0 && (value.CheckLook < 0 || value.Op != "start" || !worksCheck(value.Role) || value.Phase != "") {
-			return fmt.Errorf("a supervise check look names a start of the implementer or the tester with no phase, and only a start carries one")
+		if value.Op == "retire_look" && (!worksCheck(value.Role) || value.CheckLook <= 0 || value.CheckOpenedAt.IsZero() || value.Phase != "" || value.Task != "") {
+			return fmt.Errorf("a supervise retire_look names the implementer or the tester, the look and the time its check opened, and carries no phase and no task")
+		}
+		if value.CheckLook != 0 && (value.CheckLook < 0 || (value.Op != "start" && value.Op != "retire_look") || !worksCheck(value.Role) || value.Phase != "") {
+			return fmt.Errorf("a supervise check look names a start of the implementer or the tester with no phase, or the retire_look of such a look; no other request carries one")
+		}
+		if value.LookID != "" && (value.Op != "start" || value.CheckLook == 0) {
+			return fmt.Errorf("a supervise %s names a look id; only the start of a look names one", value.Op)
+		}
+		if value.LookReissue && value.LookID == "" {
+			return fmt.Errorf("a supervise %s marks the new task of an open look and names no look id; only a start that names the look id is marked so", value.Op)
+		}
+		if value.Reported && value.Op != "retire_look" {
+			return fmt.Errorf("a supervise %s says the look was reported; only a retire_look says it", value.Op)
 		}
 		if value.RetroRun != 0 && (value.Op != "start" || !claim.IsRole(value.Role) || value.Phase != "" || value.Entry != 0 ||
 			value.CheckLook != 0 || value.News || value.NeedsSlot || value.RetroWake) {
@@ -3760,6 +3871,21 @@ func designReview(decision DecisionKind) bool {
 // controller, the controller's copy in a row of its own (ProviderErrorsNotice); internal/daemon's
 // providerErrorRunReached says which architect, and for which run none (NoticeStartsAtParent).
 //
+// `claim-write-refused` is a claim write the store refused for good (supervise's refusedWrite and
+// SortClaimWriteFailure): the store, the server or the driver judged the row the daemon's memory
+// held, so the daemon put the claim back to the row the store holds and asks the agent for its
+// state. Workflow's claimWriteRefused writes it, in the fact that internal/daemon's
+// claimWriteRefused applies once for each claim, generation, SQLSTATE and constraint, so a second
+// refusal of the same claim with the same key tells nobody, also after a restart. It reaches the
+// architects a provider-errors notice reaches, and the controller in a row of its own
+// (ClaimWriteRefusedNotice): a phase worker's claim tells the architect that owns the issue, the
+// tree root's architect's own claim tells no architect, and a child's own architect's claim tells
+// the architect above that child (NoticeStartsAtParent). Its reason names the claim, the store
+// call, the stored and the refused state, the SQLSTATE and the constraint, or the store's rule word
+// where the store refused the write itself — before it sent a statement, or as a retirement over
+// another delivery in the claim's row — and says what the architect and the controller do. No
+// earlier release decodes it, so a rollback deletes its unsent rows first.
+//
 // The three basis notices (basisNoticeKinds) are of a root's design-gate step on an ancestor's
 // approval (dispatch://INFRA-3320): `basis-ended` tells a root's architect that its step's wait on
 // the ancestor's approval request has ended, and what ended it; `basis-changes-requested` tells a
@@ -3833,6 +3959,7 @@ var validNoticeKinds = []NoticeKind{
 	"child-closed", "child-status", "children-first", "awaiting-children", "child-release-stalled", "child-not-recorded",
 	"catch-up", "checks-red", "review-stuck", "status-reasserted", VolumeNearFullNotice,
 	"session-lost", "session-forgotten", "session-store-fault", "merge-holds-changed", ProviderErrorsNotice,
+	ClaimWriteRefusedNotice,
 	"task-stopped", "plan-not-taken", "retro-held",
 	WorkspaceKeptNotice, WorkspaceTakenNotice,
 	HookPromptUndeliveredNotice,
@@ -3997,7 +4124,7 @@ func controllerOnlyNoticeKind(kind NoticeKind) bool {
 
 func validSuperviseOp(op SuperviseOp) bool {
 	switch op {
-	case "start", "suspend", "release", "step_stop", "tree_close", "issue_close", "retire_task", "pause_stop":
+	case "start", "suspend", "release", "step_stop", "tree_close", "issue_close", "retire_task", "retire_look", "pause_stop":
 		return true
 	default:
 		return false
