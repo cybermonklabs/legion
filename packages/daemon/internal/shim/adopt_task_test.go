@@ -2,6 +2,8 @@ package shim_test
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -60,6 +62,40 @@ func TestTheAdoptionOfATasksBranchMakesItsWorkingCopy(t *testing.T) {
 	}
 }
 
+// A task's working copy whose checkout did not run — registered with no file, as
+// workspace.ProvisionTask leaves it when the adoption's budget or a stop of the shim cuts its
+// checkout short, since it registers the workspace with no sparse pattern and checks it out after
+// — is checked out by the next adoption, which then runs in it: its files are there, and its
+// working copy carries the frame's identity.
+func TestTheAdoptionChecksOutATasksWorkingCopyWhoseCheckoutDidNotRun(t *testing.T) {
+	testbin.RequireJJFilters(t)
+	pod := newTaskPod(t)
+	const branch = "legion/INFRA-1.d"
+	dir, err := workspace.TaskDir(pod.issue, branch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pod.jj(t, pod.clone, "git", "fetch", "--branch", branch)
+	pod.jj(t, pod.clone, "bookmark", "track", branch+"@origin")
+	pod.jj(t, pod.clone, "workspace", "add", dir, "--name", filepath.Base(dir), "--revision", pod.heads[branch], "--sparse-patterns", "empty")
+	if _, err := os.Stat(filepath.Join(dir, "d.txt")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the registered working copy of %s holds d.txt before any adoption (%v), want no file: the row's own premise", branch, err)
+	}
+
+	p := pod.shim(t, nil)
+	if got := pod.adopt(t, p, branch); !got.OK {
+		t.Fatalf("the adoption of %s answered %#v", branch, got)
+	}
+	for _, file := range []string{"f.txt", "d.txt"} {
+		if _, err := os.Stat(filepath.Join(dir, file)); err != nil {
+			t.Fatalf("the working copy of %s holds no %s after the adoption (%v), want its checkout finished", branch, file, err)
+		}
+	}
+	if author := pod.jj(t, dir, "log", "-R", dir, "--ignore-working-copy", "-r", "@", "--no-graph", "-T", "author.email()"); author != adoptEmail {
+		t.Fatalf("the working copy of %s is authored by %q, want the frame's %s", branch, author, adoptEmail)
+	}
+}
+
 // The adoption of a step of the task that holds the issue's own branch — a frame with no branch,
 // as every daemon before the branch sent, or one naming legion/<KEY> — runs in LEGION_WORKSPACE as
 // it always has, and makes no working copy.
@@ -100,9 +136,9 @@ const (
 // remote and the issue's working copy, a workspace of it, with the task branches the daemon made
 // on the remote when each task started.
 type taskPod struct {
-	home, issue string
-	user, email string
-	heads       map[string]string
+	home, clone, issue string
+	user, email        string
+	heads              map[string]string
 }
 
 func newTaskPod(t *testing.T) *taskPod {
@@ -155,7 +191,7 @@ func newTaskPod(t *testing.T) *taskPod {
 	pod.jj(t, located.Clone, fixturegit.JJInit(located.Clone, true)[1:]...)
 	pod.jj(t, located.Clone, "bookmark", "track", "main@origin", "legion/INFRA-1@origin")
 	pod.jj(t, located.Clone, "workspace", "add", "--name", filepath.Base(located.Dir), located.Dir)
-	pod.issue = located.Dir
+	pod.clone, pod.issue = located.Clone, located.Dir
 	// Each task's branch is made on the remote at its start, after the pod cloned it, with a
 	// commit of its own.
 	for _, task := range []string{"d", "b.2"} {

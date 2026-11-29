@@ -20,13 +20,17 @@ const JoinBranchSuffix = ".join"
 // workspace, the branch the daemon creates for it, and the head branch of its pull request.
 func IssueBranch(issue string) string { return issueBranchPrefix + issue }
 
-// BranchIssue is the issue whose branch branch is, and whether it is one: the issue's own branch
-// (IssueBranch) and the branch of each task of its plan (TaskBranch) are the issue's. A branch of
-// any other shape (BranchTask) is no issue's, and no pull request Legion records is on it, so a
-// GitHub event about it changes nothing the daemon keeps.
+// BranchIssue is the issue whose branch (IssueBranch) branch is, and whether it is one: a branch
+// that is not legion/ followed by an issue key is no issue's, and no pull request Legion records is
+// on it, so a GitHub event about it changes nothing the daemon keeps. The branch of a task of its
+// plan (TaskBranch) other than the issue's own is no issue's here: the daemon records one pull
+// request for each issue, on its own branch, and a pull request on a task's branch would replace it.
 func BranchIssue(branch string) (string, bool) {
-	issue, _, ok := BranchTask(branch)
-	return issue, ok
+	issue, ok := strings.CutPrefix(branch, issueBranchPrefix)
+	if !ok || !IsIssueKey(issue) {
+		return "", false
+	}
+	return issue, true
 }
 
 // taskSlug is the shape of a task's slug in its branch and its directory: a lower-case letter or

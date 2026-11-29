@@ -728,6 +728,38 @@ func TestDecodeADequeuedPullRequest(t *testing.T) {
 	}
 }
 
+// The daemon records one pull request for each issue, on the issue's own branch, legion/<KEY>
+// (claim.BranchIssue), and keeps one row for each issue (record.Store.PutPullRequest). The branch
+// of a task of the issue's plan, legion/<KEY>.<slug>, is no issue's: a pull request opened from
+// it, or pushed to, is no fact (decodePullRequest), which is acknowledged with no transaction, so
+// the pull request the issue records stays as it was rather than being replaced by the task's.
+// The same events on the issue's own branch are the issue's facts.
+func TestAPullRequestEventFromATasksBranchIsNoFact(t *testing.T) {
+	t.Parallel()
+	const subject = "notifications.github.sjawhar.legion.pr.42"
+	issueBranch := []byte(`\"head_ref\":\"legion/LEGION-208\"`)
+	for _, file := range []string{"pr-opened.json", "pr-synchronized.json"} {
+		captured := capturedGitHubEnvelope(t, file)
+		if !bytes.Contains(captured, issueBranch) {
+			t.Fatalf("%s names no head_ref legion/LEGION-208 to replace", file)
+		}
+		onIssue, err := decodeMessage(subject, "CAPTURE", capturedRepositories, captured)
+		if err != nil || onIssue.Fact == nil {
+			t.Fatalf("%s on the issue's own branch decoded %#v, %v; want its fact, the row's own premise", file, onIssue.Fact, err)
+		}
+		for _, branch := range []string{"legion/LEGION-208.b", "legion/LEGION-208.b.2"} {
+			onTask := bytes.ReplaceAll(captured, issueBranch, []byte(`\"head_ref\":\"`+branch+`\"`))
+			got, err := decodeMessage(subject, "CAPTURE", capturedRepositories, onTask)
+			if err != nil {
+				t.Fatalf("decode %s from %s: %v", file, branch, err)
+			}
+			if got.Fact != nil {
+				t.Fatalf("%s from the task's branch %s decoded %#v, want no fact: applied, it would replace the pull request LEGION-208 records", file, branch, got.Fact)
+			}
+		}
+	}
+}
+
 // Dispatch sends an issue's blocked_by keys on every issue event, already ordered: the decoder
 // carries that order onto the fact, and an event retained from a Dispatch that sent no such field
 // decodes as an issue waiting on nothing does.

@@ -17,7 +17,7 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   `Receive`, in both modules, waits for one receive from a channel, such as the answer of a call the test started, and sets no span of its own: it gives up 30 s before the binary's deadline (the daemon module's, a quarter of a `-timeout` under 2 minutes, so its waits still wait under a short `-timeout`), writes why to stderr at once and then fails the test, so a call that waits for ever fails by name, even without `-v`, and a call that is merely slow passes; the launcher rig's waits for a role's connection and for its next frame are such waits.
   A row whose verdict is what a call answers, a refusal or a replaced file, waits for it with `Receive`.
   `StandInDeadline` is the daemon module's context for a test clock that stands in for a production limit, budget or deadline (a `context.WithTimeout` or `WithTimeoutCause`) and passes at a fact of the run under test, such as the moment a probe's stand-in writes that it hangs, rather than at a time a loaded machine can reach before that run has started. A clock whose code under test reads its end by `context.Cause`, its parent's end or `Deadline` uses it, because it ends as the real one does by each of those and by `Err`, and only its `Deadline` differs, on purpose; its doc comment (`internal/testwait/deadline.go`) says how, and why a clock built on `context.WithCancelCause`, whose `Err` is `context.Canceled`, passes a test it should fail. `PassedDeadline` (`internal/testwait/passed_deadline.go`) is the smaller form a test uses to stop a child process where nothing reads more than `Done` and `Err`: its `Err` is `context.DeadlineExceeded` from `Pass` on, and it carries no cause, parent or deadline of its own.
-  In both modules, `Until` waits until a reading holds and returns it, at `Poll`, and `Context` is a context for a call that takes one, or for a socket's deadline; `packages/envoy`'s `UntilPolling` is `Until` at a pace of the caller's. Like `Receive`, they end at the binary's own deadline less 30 s, the time the failing test's cleanups run in, and take no bound of their own, so a step that is only slow on a loaded machine fails nothing. Under a `-timeout` of 30 s or less that moment has passed before the test starts, so each of them, and the daemon module's `Eventually`, fails at once.
+  In both modules, `Until` waits until a reading holds and returns it, at `Poll`, and `Context` is a context for a call that takes one, or for a socket's deadline; `packages/envoy`'s `UntilPolling` is `Until` at a pace of the caller's. `packages/envoy`'s `UntilChanged` is `Until` for a reading whose source signals each change of what it reads: it reads again at each change rather than at `Poll`, so `clocktest.Fake`'s `AwaitArmed`, `AwaitArmedAt` and `AwaitArmedCountAt`, which wait through it, return at the arm itself. Like `Receive`, they end at the binary's own deadline less 30 s, the time the failing test's cleanups run in, and take no bound of their own, so a step that is only slow on a loaded machine fails nothing. Under a `-timeout` of 30 s or less that moment has passed before the test starts, so each of them, and the daemon module's `Eventually`, fails at once.
   The daemon module's `Eventually` and `Until` have no cap, and that has a cost: a wait whose fact never comes holds its test binary until 30 s before the deadline (in `daemon-go-race`, `-timeout 30m`, about 29.5 minutes), and every later `Eventually` or `Until` in that binary then begins past that moment, asks once and fails. Such a give-up line adds ", a moment that had passed before this wait began: the first give-up line in time order is the cause", so read a red package run from its first give-up line in time order: that one names the wait that never held, and the lines of tests that failed after it in 0.00 s are its side effects.
   A loop that is not a wait-for keeps its body: one that runs its check for a whole span rather than stopping at the first success, one that sends or serves on a tick, one that drives a stand-in process's own main loop, and one that retries a compare-and-set.
 
@@ -272,13 +272,15 @@ itself, whose tests import its sources by relative path.
   with nothing proved, since CI runs it without `-v`.
 
 - A Go test of `packages/daemon` that reads the kernel's list of locks, `/proc/locks`, to see a
-  process wait on a flock calls `testkernel.RequireFlockList(t)` first, before it provisions
-  anything or starts a child (`TestTwoProvisionsOfOneCloneTakeTurns` in
-  `packages/daemon/internal/workspace`, `TestTheStoreLockOfACloneWaitsForTheClonesLockAcrossProcesses`
-  in `packages/daemon/internal/daemon`), and reads the list with `testwait.WaitsOnAFlock`. gVisor,
+  process wait on a flock calls `testkernel.RequireFlockList(t)` right after its `t.Parallel()`,
+  before it provisions anything or starts a child
+  (`TestTheStoreLockOfACloneWaitsForTheClonesLockAcrossProcesses` in
+  `packages/daemon/internal/daemon`), and reads the list with `testwait.WaitsOnAFlock`. gVisor,
   the pod's kernel and the build cluster's `build` class, has no such file, so the probe skips the
   test there and fails it under `GITHUB_ACTIONS`, whose runners have it; a build Job runs it on a
-  class with no gVisor.
+  class with no gVisor. A wait that tries a lock at each tick (`workspace.CloneLocker.LockContext`)
+  never waits in the kernel, so `/proc/locks` never lists it: a test reads that wait from what the
+  waiter tells (`TestTwoProvisionsOfOneCloneTakeTurns` in `packages/daemon/internal/workspace`).
 
 - Start a container with `docker run --rm` and register its removal the moment `docker run` returns,
   not once the whole start has succeeded: a start that throws half-way has already made the

@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -33,7 +34,8 @@ var (
 //     GitHub, and this is the unmoved merged bookmark in intent. Once the default branch resolves,
 //     the local bookmark is deleted, the commits' ids are logged oldest first (they stay visible,
 //     the clone never abandoning unreachable commits), and the workspace starts at the default
-//     branch. A move backwards, which added nothing, keeps the conflict's refusal.
+//     branch. A move backwards, which added nothing, keeps the conflict's refusal, and so does a
+//     task's working copy, which has no default branch to start at.
 //   - A conflicted local bookmark is refused by name, with its sides. That includes a conflict with
 //     a deleted side, which `bookmarks(exact:)` resolves to the other side alone: a local deletion
 //     never pushed and then origin's branch moving, or a local move never pushed and then the
@@ -41,7 +43,8 @@ var (
 //     (`jj bookmark set`, which jj refuses for the removed side or the default branch), or start
 //     from the default branch with `jj bookmark delete`, after deleting the branch on GitHub when
 //     origin has it: the GitHub deletion alone leaves the local side in conflict with a deletion
-//     when both sides moved.
+//     when both sides moved. A task's working copy has no default branch, and its branch holds the
+//     task's commits, so its refusal names the first way out alone (conflictRefusal).
 //   - A local bookmark on one commit is where the workspace starts, whether or not origin has the
 //     branch yet.
 //   - With no local bookmark, a conflicted origin row is refused: only concurrent fetches leave
@@ -66,7 +69,9 @@ var (
 //     offered: the clone authenticates through `legion git-credential`, which reads a role's gh
 //     files under a LEGION_GH_OWNERS_DIR and GH_CONFIG_DIR no operator shell carries, and `jj git
 //     push --deleted` would push every pending deletion in the shared clone, other issues'
-//     branches with it.
+//     branches with it. A task's working copy is offered the first two alone: it has no default
+//     branch to start at, and a deletion on GitHub would delete the task's commits, after which
+//     its next provisioning is refused as a branch neither the clone nor origin has.
 //   - No row at all is an issue whose branch GitHub does not have, such as a merged branch GitHub
 //     deleted. The workspace starts at the repository's default branch (workspace.DefaultBranch),
 //     resolved to one commit first (baseCommit), with the bookmark created on it. A task's working
@@ -84,7 +89,7 @@ func createWorkspace(ctx context.Context, run Runner, workspace Workspace, log f
 	var setAside []string
 	switch {
 	case local.conflict:
-		if local.hasDeletedSide() && origin.tracked && !origin.present {
+		if local.hasDeletedSide() && origin.tracked && !origin.present && workspace.DefaultBranch != "" {
 			if setAside, err = undescribedMove(ctx, run, workspace, local); err != nil {
 				return err
 			}
@@ -99,14 +104,17 @@ func createWorkspace(ctx context.Context, run Runner, workspace Workspace, log f
 		return fmt.Errorf("Remote bookmark %s is conflicted %s, which concurrent fetches leave; workspace %s was not created. Provision again: the next provisioning's fetch sets the row to origin's branch as it is then",
 			remote, origin.sides(), workspace.Dir)
 	case origin.present && origin.tracked:
-		return fmt.Errorf("Bookmark %s was deleted in the shared clone %s and the deletion never pushed, while %s is tracked at %s; workspace %s was not created. "+
+		refusal := fmt.Sprintf("Bookmark %s was deleted in the shared clone %s and the deletion never pushed, while %s is tracked at %s; workspace %s was not created. "+
 			"Restore it: %s. "+
-			"Cancel the deletion, and the next provisioning adopts origin's branch: %s. "+
-			"Start from %s instead: delete the branch on GitHub (the pull request's Delete branch button, or %s), and the next provisioning starts at %s",
+			"Cancel the deletion, and the next provisioning adopts origin's branch: %s",
 			workspace.Bookmark, cloneDir, remote, origin.added[0], workspace.Dir,
 			wayOut(cloneDir, "bookmark", "set", jjString(workspace.Bookmark), "-r", originRow(workspace.Bookmark)),
-			wayOut(cloneDir, "bookmark", "forget", exactName(workspace.Bookmark)),
-			workspace.DefaultBranch, deleteOnGitHub(workspace), workspace.DefaultBranch)
+			wayOut(cloneDir, "bookmark", "forget", exactName(workspace.Bookmark)))
+		if workspace.DefaultBranch != "" {
+			refusal += fmt.Sprintf(". Start from %s instead: delete the branch on GitHub (the pull request's Delete branch button, or %s), and the next provisioning starts at %s",
+				workspace.DefaultBranch, deleteOnGitHub(workspace), workspace.DefaultBranch)
+		}
+		return errors.New(refusal)
 	case origin.present:
 		if _, err := runCheckedOnClone(ctx, run, cloneDir, "bookmark", "track", originRow(workspace.Bookmark)); err != nil {
 			return err
@@ -227,19 +235,24 @@ func undescribedMove(ctx context.Context, run Runner, workspace Workspace, local
 
 // conflictRefusal refuses a conflicted local bookmark by name, with its sides and two ways out:
 // keep an added commit, or start from the default branch, after deleting the branch on GitHub
-// when origin has it.
+// when origin has it. A task's working copy, which names no default branch (ProvisionTask), is
+// given the first alone: it has no default branch to start at, and its branch holds the task's
+// commits.
 func conflictRefusal(workspace Workspace, local, origin bookmarkRow) error {
 	keep, commit := "its added commit", local.added[0]
 	if len(local.added) > 1 {
 		keep, commit = "one of its added commits", "<commit>"
 	}
+	refusal := fmt.Sprintf("Bookmark %s is conflicted %s; workspace %s was not created. Keep %s: %s",
+		workspace.Bookmark, local.sides(), workspace.Dir, keep, wayOut(workspace.Clone, "bookmark", "set", jjString(workspace.Bookmark), "-r", commit))
+	if workspace.DefaultBranch == "" {
+		return errors.New(refusal)
+	}
 	startAtBase := wayOut(workspace.Clone, "bookmark", "delete", exactName(workspace.Bookmark))
 	if origin.present {
 		startAtBase = "delete the branch on GitHub (the pull request's Delete branch button, or " + deleteOnGitHub(workspace) + ") and run " + startAtBase
 	}
-	return fmt.Errorf("Bookmark %s is conflicted %s; workspace %s was not created. Keep %s: %s. Start from %s instead: %s, and the next provisioning starts at %s",
-		workspace.Bookmark, local.sides(), workspace.Dir, keep, wayOut(workspace.Clone, "bookmark", "set", jjString(workspace.Bookmark), "-r", commit),
-		workspace.DefaultBranch, startAtBase, workspace.DefaultBranch)
+	return fmt.Errorf("%s. Start from %s instead: %s, and the next provisioning starts at %s", refusal, workspace.DefaultBranch, startAtBase, workspace.DefaultBranch)
 }
 
 // baseCommit is the commit a workspace with no issue branch starts at: the repository's default

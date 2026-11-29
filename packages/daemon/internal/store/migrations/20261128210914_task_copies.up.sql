@@ -29,14 +29,15 @@
 -- pull request, and a later version of one task gives it to that task, as every release before
 -- this one did.
 --
--- The check is one list, so this migration names every kind, as 20261126163320_state_events did:
--- its thirty-six kinds, in its order, and then task_branch, thirty-seven in all. Its version stands
--- above 20261126163320, the newest migration before it that writes the list, so on any database
--- this list is the last word: Migrate applies every unrecorded migration in version order, and at a
--- lower version that list, which does not name task_branch, would be applied after this one and
--- refuse the kind. A list here that left out one of 20261126163320's kinds would refuse every row of
--- that kind the daemon queues, and fail the upgrade of a database that holds one pending. No start
--- of a role waits for a task_branch row (record's outboxInOrder waits for issue_branch alone).
+-- The check is one list, so this migration names every kind, as 20261126164240_run_retros did:
+-- its thirty-seven kinds, in its order, and then task_branch, thirty-eight in all. Its version
+-- stands above 20261126164240, the newest migration before it that writes the list, so on any
+-- database this list is the last word: Migrate applies every unrecorded migration in version order,
+-- and at a lower version that list, which does not name task_branch, would be applied after this
+-- one and refuse the kind. A list here that left out one of 20261126164240's kinds would refuse
+-- every row of that kind the daemon queues, and fail the upgrade of a database that holds one
+-- pending. No start of a role waits for a task_branch row (record's outboxInOrder waits for
+-- issue_branch alone).
 --
 -- There is no down file. This directory keeps none — migrations here are forward-only — so the way
 -- back is the one transaction that closes this header, its last paragraph (migrations.WayBack), run
@@ -44,7 +45,7 @@
 -- '<postgres_dsn>' -X -v ON_ERROR_STOP=1: outbox, plan_tasks and plan_branches hold the rows of
 -- every project that shares the database. It deletes each task_branch row first, since the earlier
 -- release decodes no such row and the check written again without the kind refuses it. It then
--- writes the check again as 20261126163320 wrote it, which keeps every other kind admitted, drops
+-- writes the check again as 20261126164240 wrote it, which keeps every other kind admitted, drops
 -- the two columns where plan_tasks still stands and the table, and deletes this migration's row.
 --
 -- The release before this one names each column of plan_tasks in every statement it runs (its
@@ -69,7 +70,7 @@
 --   'gated_steps_publish', 'claim_release', 'hook_prompt', 'design_gates_publish', 'update_ask',
 --   'merge_queue_read', 'merge_queue_removal', 'role_holders_publish', 'step_record', 'plan_record',
 --   'conflict_confirm', 'merge_forward', 'design_changes', 'pending_basis_seed', 'reparent_seed',
---   'merge_holds_changed', 'state_change', 'state_admission', 'state_boot'));
+--   'merge_holds_changed', 'state_change', 'state_admission', 'state_boot', 'retro_bound'));
 -- alter table if exists plan_tasks drop column if exists branch, drop column if exists join_conflicts;
 -- drop table if exists plan_branches;
 -- delete from schema_version where version = 20261128210914;
@@ -96,4 +97,4 @@ alter table outbox add constraint outbox_kind_check check (kind in (
   'gated_steps_publish', 'claim_release', 'hook_prompt', 'design_gates_publish', 'update_ask',
   'merge_queue_read', 'merge_queue_removal', 'role_holders_publish', 'step_record', 'plan_record',
   'conflict_confirm', 'merge_forward', 'design_changes', 'pending_basis_seed', 'reparent_seed',
-  'merge_holds_changed', 'state_change', 'state_admission', 'state_boot', 'task_branch'));
+  'merge_holds_changed', 'state_change', 'state_admission', 'state_boot', 'retro_bound', 'task_branch'));

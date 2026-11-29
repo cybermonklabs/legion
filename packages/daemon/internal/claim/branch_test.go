@@ -38,10 +38,10 @@ func TestIssueBranchAndBranchIssueAreOneRule(t *testing.T) {
 
 // A task of an issue's plan has a branch of its own: the issue's branch for no slug, the issue's
 // branch, a dot and the slug otherwise, and for a later give of the same slug in one generation
-// that branch, a dot and the give's number, 2 or more. Every form names its issue, so each GitHub
-// event on a task's branch reaches its issue, and a branch whose part after the key is none of the
-// forms is no task's and no issue's: a capital letter, a second word, a number below 2 or with a
-// leading zero, and the words no slug may be (notSlugs), `lock`, `removing` and `join`.
+// that branch, a dot and the give's number, 2 or more. Every form names its issue, and a branch
+// whose part after the key is none of the forms is no task's: a capital letter, a second word, a
+// number below 2 or with a leading zero, and the words no slug may be (notSlugs), `lock`,
+// `removing` and `join`.
 func TestATaskBranchNamesItsIssueAndSlug(t *testing.T) {
 	if got := TaskBranch("ACME-1", ""); got != "legion/ACME-1" {
 		t.Fatalf("TaskBranch(no slug) = %q", got)
@@ -73,10 +73,6 @@ func TestATaskBranchNamesItsIssueAndSlug(t *testing.T) {
 		issue, slug, ok := BranchTask(branch)
 		if issue != want[0] || slug != want[1] || fmt.Sprint(ok) != want[2] {
 			t.Errorf("BranchTask(%q) = %q, %q, %v; want %v", branch, issue, slug, ok, want)
-		}
-		key, isIssue := BranchIssue(branch)
-		if isIssue != (want[2] == "true") || key != want[0] {
-			t.Errorf("BranchIssue(%q) = %q, %v", branch, key, isIssue)
 		}
 	}
 }

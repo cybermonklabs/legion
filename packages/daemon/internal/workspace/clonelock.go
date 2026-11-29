@@ -1,12 +1,20 @@
 package workspace
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"sync"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
+
+// cloneLockPoll is how often LockContext tries the clone's lock while another holder has it. A
+// holder keeps it for a fetch and the registration of a workspace, or for a removal, so a try every
+// tenth of a second adds at most that to the wait, and costs one open and one flock.
+const cloneLockPoll = 100 * time.Millisecond
 
 // CloneLock is the lock of the shared clone at clone across processes: an exclusive flock of the
 // clone's own git directory (<clone>/.git). Each process that adds a working copy to the clone or
@@ -43,6 +51,24 @@ type CloneLocker struct {
 func (l *CloneLocker) Lock() {
 	l.mu.Lock()
 	l.fd, _ = l.flock(unix.LOCK_EX)
+}
+
+// LockContext waits for the clone's lock and takes it, as Lock does, but only until ctx ends: then
+// it takes nothing and refuses, naming the clone's git directory and ctx's reason. It tries the
+// lock (TryLock) every cloneLockPoll. A flock(2) that waits has no deadline of its own, and only a
+// signal ends it, which this process cannot aim at the one thread that waits, so the wait is a try
+// at each tick rather than one flock that blocks.
+func (l *CloneLocker) LockContext(ctx context.Context) error {
+	tick := time.NewTicker(cloneLockPoll)
+	defer tick.Stop()
+	for !l.TryLock() {
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("wait for the lock of the shared clone, a flock of %s: %w", l.gitDir, context.Cause(ctx))
+		case <-tick.C:
+		}
+	}
+	return nil
 }
 
 // TryLock takes the clone's lock when no one holds it, and reports whether it did, waiting for
