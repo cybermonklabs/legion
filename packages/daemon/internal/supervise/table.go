@@ -599,13 +599,36 @@ type RequestReady struct {
 // decision once that pause has ended (dropEndedPauseHold), the resume's event (ResumePause) among
 // them. A request of the operator or the controller that takes a pause's hold over clears its
 // Pause (holdSuspension).
+//
+// sessionNotHeld is a suspension whose sender read that the claim records a session name it does
+// not hold. Only SuspendSessionNotHeld sets it, and only the boot's suspension of such a claim
+// sends one (internal/daemon's suspendSessionConflicts); no package outside this one can set it,
+// so every other sender leaves it false. A suspension with it sends no clean stop of the claim's
+// Envoy session and asks the store nothing for one (RequestSuspend.owes, which suspendedFor reads
+// for every suspension of a request, and suspendOverADeadProcess): the hold check of that stop (sessionGone) would refuse the stop of
+// such a claim anyway, and it asks the store on Machine.write's own bounds, which neither the
+// boot call's bound nor a stop of the daemon ends. A held suspension keeps it (holdSuspension,
+// holdSuspendUntilReady), and a request that takes a held one over sets it to its own. Keeping it
+// is its one cost: an operator's settle statement that makes the claim the holder of its name
+// before the held suspension runs leaves that suspension sending no clean stop, and the session's
+// registration lapses when its record expires, the outcome sessionGone gives a store that does
+// not answer.
 type RequestSuspend struct {
-	Claim     claim.Token
-	Reason    string
-	By        SuspendSource
-	Deadline  time.Time
-	NeverHold bool
-	Pause     int64
+	Claim          claim.Token
+	Reason         string
+	By             SuspendSource
+	Deadline       time.Time
+	NeverHold      bool
+	Pause          int64
+	sessionNotHeld bool
+}
+
+// SuspendSessionNotHeld is the operator's suspension of claim token for reason, sent by one that
+// read that the claim records a session name it does not hold (RequestSuspend.sessionNotHeld):
+// the boot's suspension of such a claim (internal/daemon's suspendSessionConflicts), its one
+// caller.
+func SuspendSessionNotHeld(token claim.Token, reason string) RequestSuspend {
+	return RequestSuspend{Claim: token, Reason: reason, By: SuspendedByOperator, sessionNotHeld: true}
 }
 
 // RequestResume starts a suspended agent again in the session its claim records. By is who asks,
@@ -3232,20 +3255,43 @@ func ready(m *Machine, ctx context.Context, _ Event) error {
 // readyWorkerTask). A claim that holds a delivery is sent it with the sentence in front, and one
 // whose held task that send drops instead is given the daemon's own delivery there
 // (sendPending's relaunchAfterDrop).
+//
+// Each ready whose write the store took is logged, readyLine, and counted on the claim's
+// published view (Machine.readies, ClaimView.Readies), the agent's retry of a ready included
+// (reready), since that retry writes the claim again. The count is what tells the daemon of the
+// ready at the decision's end (claimChanged, Deps.ClaimChanged), which makes due at once the
+// outbox rows that wait for the claim's ready, once for each ready
+// (dispatch://INFRA-4131/spec#b-r-wait-ready). A ready whose write the store refused is not
+// counted: the ready route answers it with a 500, which the agent's plugin asks again
+// (packages/pi-shared's callReadyWithRetry), and that retry, a reready, is the ready counted.
 func finishReady(m *Machine, ctx context.Context) error {
 	if err := m.durableWrite(ctx, StateReady, m.persist); err != nil {
 		return err
 	}
+	m.readies++
+	m.log.Info(readyLine, "generation", m.claim.Generation)
 	if err := m.queueRelaunch(ctx); err != nil {
 		return err
 	}
 	return m.sendPending(ctx)
 }
 
+// readyLine is the message a ready is logged under, at Info, once the store has taken its write
+// (finishReady), with the claim, which the machine's own logger names, and the launch it is the
+// ready of (generation). It is pinned, as the turn lines are, because a reader of the daemon's log
+// counts a claim's readies by it against its launches (`supervise: launched`), and reads by the
+// two how often the daemon published to a role that was ready
+// (dispatch://INFRA-4131/spec#b-r-production).
+const readyLine = "supervise: ready"
+
 // reready persists the in-memory ready state before answering an agent retry: a prior ready's
-// claim write may have failed after the machine made the transition. A retained launch-time
-// suspension still wins: the retry completes that suspension instead of publishing ready and
-// releasing notices to a claim the operator or workflow is stopping.
+// claim write may have failed after the machine made the transition. The agent also sends its
+// ready again each time its session takes its Envoy role back (the plugin's onRoleRegained), and
+// either retry is a ready of its own to the outbox: finishReady counts it, so the rows that wait
+// for the claim's ready, a publish refused while the session had lost its role among them, are
+// due at once, as at the first ready (dispatch://INFRA-4131/spec#b-r-wait-ready). A retained
+// launch-time suspension still wins: the retry completes that suspension instead of publishing
+// ready and releasing notices to a claim the operator or workflow is stopping.
 func reready(m *Machine, ctx context.Context, _ Event) error {
 	if m.held != nil {
 		return m.suspendHeld(ctx)

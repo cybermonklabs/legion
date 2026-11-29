@@ -407,7 +407,7 @@ func TestTheBootOfAPausedProjectAsksItsWaitingStopsAgainAtOnce(t *testing.T) {
 		t.Fatalf("pause_stop rows waiting = %d, want the implementer's, held for its turn", got)
 	}
 
-	if err := r.pauses.askBootStops(r.ctx, held); err != nil {
+	if err := r.pauses.askBootStops(r.ctx, held, plan{}.claimCall); err != nil {
 		t.Fatalf("the boot's pass: %v", err)
 	}
 
@@ -445,7 +445,7 @@ func TestTheBootOfAPausedProjectStopsALiveClaimOfAnotherProjectsIssue(t *testing
 		t.Fatalf("the catch-up would ask no stop of %s, a live claim the daemon runs", foreign)
 	}
 
-	if err := r.pauses.askBootStops(r.ctx, held); err != nil {
+	if err := r.pauses.askBootStops(r.ctx, held, plan{}.claimCall); err != nil {
 		t.Fatalf("the boot's pass with a live claim of another project's issue: %v", err)
 	}
 	asked := r.lines("pause: the boot asked the stop of the live roles the project's pause has not stopped")

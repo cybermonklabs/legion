@@ -126,16 +126,17 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 // machine sends that tells the same record (supervise's confirm, Delivery.message), which the
 // outbox's publish of this notice does not see.
 //
-// A catch-up an earlier launch never had delivered is dropped first (DropCatchUps), so the agent is
-// given one catch-up, computed now. A root's names again the decisions the dropped one named — the
-// drop releases them in this transaction — with any kept since. A catch-up that carries kept
-// decisions is not dropped while any row of its telling — itself, the row it copies, or a re-held
-// copy of either — holds a claim (a lease token), whatever its lease_until says: that row may still
-// be running or publishing past its lease, and the decisions the catch-up claims are that telling's
-// to settle, so this one names only what nobody claims. A child's names no decision: what
-// a person decided while nobody could hear it is kept for the tree (ParkedDecisionTask keys it by
-// tree) and stays the root architect's, so a child's catch-up carries no Decided and no Kept. The
-// notice goes through the outbox like any other, so it is held and re-held as they are.
+// A catch-up an earlier launch never had delivered is dropped first (DropCatchUps, at now, the
+// moment a dropped row's wait ends), so the agent is given one catch-up, computed now. A root's
+// names again the decisions the dropped one named — the drop releases them in this transaction —
+// with any kept since. A catch-up that carries kept decisions is not dropped while any row of its
+// telling — itself, the row it copies, or a re-held copy of either — holds a claim (a lease token),
+// whatever its lease_until says: that row may still be running or publishing past its lease, and
+// the decisions the catch-up claims are that telling's to settle, so this one names only what
+// nobody claims. A child's names no decision: what a person decided while nobody could hear it is
+// kept for the tree (ParkedDecisionTask keys it by tree) and stays the root architect's, so a
+// child's catch-up carries no Decided and no Kept. The notice goes through the outbox like any
+// other, so it is held and re-held as they are.
 //
 // The catch-up is due now. The one the wake pacing holds is the paced ready's alone (claimReady,
 // queueCatchUp): every other caller writes one no pacing holds (CatchUpTheTreesOwed for
@@ -150,7 +151,7 @@ func QueueCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, steps []re
 // called with the row's id once the transaction commits, which is where the daemon joins the row
 // to its wake pacing's queue (Config.HoldCatchUp). The row keeps the moment of its own because a
 // failed attempt rewrites next_at to its backoff: the moment is what keeps a ready from pulling
-// the row forward before its turn (the daemon's releaseWaiting), and with the moment the hold
+// the row forward before its turn (record.Store.ExpediteWaits), and with the moment the hold
 // began it is the wait in the line that wake writes when it runs (the daemon's wakeRan). Neither
 // is written on a catch-up no pacing holds, which reports no wait, having had none.
 func queueCatchUp(ctx context.Context, tx pgx.Tx, records record.Store, steps []record.DesignStep, issue record.Issue, launch uint64,
@@ -160,7 +161,7 @@ func queueCatchUp(ctx context.Context, tx pgx.Tx, records record.Store, steps []
 		return err
 	}
 	catchUp := record.CatchUp{Generation: issue.Generation, Launch: launch, Relaunch: relaunch, CatchUpTree: tree}
-	if _, err := records.DropCatchUps(ctx, tx, issue.Key); err != nil {
+	if _, err := records.DropCatchUps(ctx, tx, issue.Key, now); err != nil {
 		return err
 	}
 	var kept *record.KeptDecisions

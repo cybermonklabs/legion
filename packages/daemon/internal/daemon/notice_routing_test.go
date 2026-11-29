@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 // holderPublisher is the listener as a role publish meets it: a role topic in absent has no live
@@ -141,12 +142,18 @@ func noticeTree(t *testing.T, pool *store.Pool, records record.Store, lingers bo
 	putOutboxIssue(t, pool, records, record.Issue{Key: "LEGION-3", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: root, Parent: &child, Title: "Grandchild", Phase: phase.Testing, Generation: 1, Status: "testing"})
 }
 
+// architectClaim creates issue's architect claim in state. A claim registered or suspended has
+// been launched, so it is at its first launch's generation, as supervise's writeTry gives each
+// launch try one: the role-wait gate publishes nothing to a claim in either state with no launch
+// (roleWaitGate).
 func architectClaim(t *testing.T, sup *supervisor, issue string, state supervise.ClaimState) claim.Token {
 	t.Helper()
 	token := mustClaimToken(t, issue, claim.RoleArchitect)
-	if _, _, err := sup.Create(context.Background(), supervise.Claim{
-		Token: token, Project: "legion", Tree: "LEGION-1", Issue: issue, Role: claim.RoleArchitect, State: state,
-	}, ""); err != nil {
+	c := supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-1", Issue: issue, Role: claim.RoleArchitect, State: state}
+	if state == supervise.StateRegistered || state == supervise.StateSuspended {
+		c.Generation = 1
+	}
+	if _, _, err := sup.Create(context.Background(), c, ""); err != nil {
 		t.Fatalf("create the architect claim of %s: %v", issue, err)
 	}
 	return token
@@ -297,11 +304,11 @@ func TestANoticeGoesToTheOwningArchitectsRoleTopicAlone(t *testing.T) {
 // The outbox routes a notice without waiting on its architect's launch: the runner executes one
 // row at a time, and a machine holds its lock through the runtime call its decision makes, so a
 // read of the architect's claim that waited would hold every row behind it for as long as a
-// Sandbox relaunch waits on the cluster (LEGION-650). The architect is launching, so the notice
-// goes to its role topic, as it would once the launch returned. The publish goes through the
-// outbox's hold gate (outbox.publish, supervise.Machine.HoldsItsSession), which must not wait on
-// the launch either (review round 13 of #4220); its control, the gate reading the hold under the
-// machine's lock, fails here with "the notice waited on its architect's launch in the runtime".
+// Sandbox relaunch waits on the cluster (LEGION-650). The architect is launching, its launch not
+// registered, so the notice's run reads the claim's published view (roleWaitGate), which waits on
+// no decision, and comes back at once as a wait for that launch, publishing nothing; a run that
+// read the claim under the machine's lock fails here with "the notice waited on its architect's
+// launch in the runtime".
 func TestANoticeIsRoutedWhileItsArchitectLaunches(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -327,14 +334,16 @@ func TestANoticeIsRoutedWhileItsArchitectLaunches(t *testing.T) {
 	go func() { executed <- runner.execute(context.Background(), row) }()
 	select {
 	case err := <-executed:
-		if err != nil {
-			t.Fatalf("execute the notice: %v", err)
+		// The architect's launch is still unregistered (launching), so roleWaitGate waits without
+		// blocking on the launch in the runtime and publishes nothing before registration.
+		if !errors.Is(err, wait.ErrWaiting) {
+			t.Fatalf("execute the notice = %v, want a role wait for the launching architect", err)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the notice waited on its architect's launch in the runtime")
 	}
-	if _, delivered := publisher.snapshot(); len(delivered) != 1 || delivered[0].topic != architectTopic(t, "LEGION-1") {
-		t.Fatalf("notice publishes = %+v, want one to the launching architect's role topic", delivered)
+	if attempts, _ := publisher.snapshot(); attempts != 0 {
+		t.Fatalf("notice publishes = %d, want 0 while the architect's launch has not registered", attempts)
 	}
 }
 
@@ -401,7 +410,7 @@ func TestANoticeHeldForAnAbsentArchitectArrivesInOrderOnceItReturns(t *testing.T
 	records := record.NewStore()
 	noticeTree(t, pool, records, false)
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	architectClaim(t, sup, "LEGION-1", supervise.StateLaunching)
+	architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
 	first := mustOutboxRow(t, "LEGION-2", record.Notice{Kind: "phase-finished", Role: claim.RolePlanner, Phase: phase.Planning}, time.Now())
 	second := mustOutboxRow(t, "LEGION-3", record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "review_round_cap"}, time.Now())
 	third := mustOutboxRow(t, "LEGION-1", record.Notice{Kind: "design-approved", Version: 2}, time.Now())
@@ -635,7 +644,8 @@ func TestANoticeForAnOperatorSuspendedRootIsHeldUntilItHoldsItsRoleAgain(t *test
 	records := record.NewStore()
 	noticeTree(t, pool, records, false)
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	architectClaim(t, sup, "LEGION-1", supervise.StateSuspended)
+	architect := architectClaim(t, sup, "LEGION-1", supervise.StateSuspended)
+	machine, _ := sup.Machine(architect)
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "review_round_cap"}, time.Now()))
 	var logged bytes.Buffer
 	clock := time.Now()
@@ -653,6 +663,13 @@ func TestANoticeForAnOperatorSuspendedRootIsHeldUntilItHoldsItsRoleAgain(t *test
 	if _, delivered := publisher.snapshot(); len(delivered) != 0 || outboxRows(t, pool) != 1 || strings.Count(logged.String(), "msg=\"outbox row waits\" row=1 kind=notice ") != 1 {
 		t.Fatalf("while the suspended root holds no role: delivered %+v, %d rows, log %q; want the row held, logged once", delivered, outboxRows(t, pool), logged.String())
 	}
+	// The operator resumes the root architect and its new launch comes up ready.
+	sup.deps.Conns.(*fake.Conns).Register(architect, fake.NewConn())
+	if err := machine.Handle(context.Background(), supervise.RequestResume{Claim: architect, By: supervise.SuspendedByOperator}); err != nil {
+		t.Fatalf("resume the suspended root architect: %v", err)
+	}
+	machine.Wait()
+	comesUp(t, machine, true)
 	publisher.setAbsent()
 	if err := runner.RunOnce(context.Background()); err != nil {
 		t.Fatalf("run after the root holds its role again: %v", err)
@@ -672,7 +689,7 @@ func TestAHeldChildCloseHoldsTheArchitectsLaterNotices(t *testing.T) {
 	records := record.NewStore()
 	noticeTree(t, pool, records, false)
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	architectClaim(t, sup, "LEGION-1", supervise.StateLaunching)
+	architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
 	architectClaim(t, sup, "LEGION-2", supervise.StateWorking)
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.Notice{Kind: "child-closed", Role: claim.RoleArchitect, Reason: "LEGION-2 is done"}, time.Now()))
 	clock := time.Now()
@@ -896,7 +913,7 @@ func TestACatchUpDroppedUnderItsLeaseIsNotPublished(t *testing.T) {
 		t.Fatalf("lease the first catch-up: %v", err)
 	}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := records.DropCatchUps(ctx, tx, "LEGION-1"); err != nil {
+		if _, err := records.DropCatchUps(ctx, tx, "LEGION-1", clock); err != nil {
 			return err
 		}
 		return records.Enqueue(ctx, tx, mustOutboxRow(t, "LEGION-1", catchUp(2), clock))
@@ -1147,15 +1164,14 @@ func TestAKeptDecisionIsToldOnceWhenACatchUpOutlivesItsLease(t *testing.T) {
 }
 
 // A catch-up whose run outlives its lease and whose publish the architect's session never confirmed
-// (a listener's receipt timeout) is queued again as a copy that takes over the row's claims
-// (reholdNotice, MoveKeptClaims). A drop of the root's catch-ups inside that publish, past the
-// lapse, keeps the row while its claim stands, so the re-hold has the claims to move, the fresh
-// catch-up the drop's transaction writes names nothing of them, and the copy tells the decision
-// once. The fresh catch-up is of the launch the architect stands at, as CatchUpTheTreesOwed writes
-// one, so nothing supersedes the row and the re-hold queues its copy rather than hand the
-// decisions over (catchUpSuperseded). A drop that deleted the row would release its claims to the
-// fresh catch-up and leave the copy the text without them, and both would tell the decision.
-func TestAKeptDecisionIsToldOnceWhenAReHeldCatchUpOutlivesItsLease(t *testing.T) {
+// (a listener's receipt timeout) keeps its own row and its claims and waits on the capped backoff
+// (noticeAnswered, roleWait), drawing no copy. A drop of the root's catch-ups inside that publish,
+// past the lapse, keeps the row while its claim stands, so the fresh catch-up the drop's
+// transaction writes names nothing of its kept decisions, and the row's next attempt tells the
+// decision once. The fresh catch-up is of the launch the architect stands at, as
+// CatchUpTheTreesOwed writes one, so nothing supersedes the row. A drop that deleted the row would
+// release its claims to the fresh catch-up while the kept row still carried the text naming them.
+func TestAKeptDecisionIsToldOnceWhenAnUnconfirmedCatchUpOutlivesItsLease(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	l := newLapsingCatchUp(t)
@@ -1166,19 +1182,29 @@ func TestAKeptDecisionIsToldOnceWhenAReHeldCatchUpOutlivesItsLease(t *testing.T)
 		t.Fatalf("run the catch-up on its lane: %v", err)
 	}
 	l.publisher.ranHook(t)
-	// The copy and the fresh catch-up are delivered; the clock moves past the copy's re-hold delay.
+	var copies int
+	if err := l.pool.QueryRow(ctx, "select count(*) from outbox where (payload->>'resend_of')::bigint = $1", l.row.ID).Scan(&copies); err != nil {
+		t.Fatalf("count copies of row %d: %v", l.row.ID, err)
+	}
+	if copies != 0 {
+		t.Fatalf("copies of row %d after receipt timeout = %d, want 0: receipt timeout keeps the row itself", l.row.ID, copies)
+	}
+	// The kept row and the fresh catch-up are delivered; the clock moves past the role-wait backoff.
+	// DueRows visits the fresh catch-up first by next_at, which waits behind the kept row (older by
+	// id); the kept row's finish makes the fresh catch-up due at once for the next pass.
 	l.publisher.mu.Lock()
 	l.publisher.answer = nil
 	l.publisher.mu.Unlock()
-	l.clock.advance(noticeReholdDelays[0] + time.Second)
+	l.clock.advance(record.RoleWaitBackoff(0) + time.Second)
+	l.runDue(t)
 	l.runDue(t)
 	l.toldOnce(t)
-	copied := false
+	delivered := false
 	for _, published := range l.publisher.published() {
-		copied = copied || published.key == record.OutboxKey(l.row.ID)
+		delivered = delivered || published.key == record.OutboxKey(l.row.ID)
 	}
-	if !copied {
-		t.Fatalf("no catch-up was published under the key of row %d: the re-hold queued no copy of it", l.row.ID)
+	if !delivered {
+		t.Fatalf("no catch-up was published under the key of row %d: the kept row did not deliver it", l.row.ID)
 	}
 	l.loggedTheRunPastItsLease(t)
 }

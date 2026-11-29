@@ -101,7 +101,6 @@
   - TestAKubernetesDaemonRefusesAConfigurationTheClusterWouldRefuseLater  # 0.2 s
   - TestAKubernetesDaemonServesItsWorkerStreamOnTCPAndRunsNoHostPaneMachinery  # 1.0 s
   - TestALaneRenewsItsRowsLeaseWhileTheRowIsInsideATransaction  # 0.2 s
-  - TestALateReportOfASpentCatchUpNamesWhatItsRowReleased  # 0.3 s
   - TestALateTurnOfAFirstPromptLeavesTheOpeningABusyResendRenderedOwed  # 0.2 s
   - TestALaunchAddsItsRepositoryToTheCacheSetAndTheHeardSet  # 0.1 s
   - TestALaunchBeforeTheBootsFirstReadingKeepsTheRoundsPod  # 0.3 s
@@ -143,7 +142,6 @@
   - TestANoticeGoesToTheOwningArchitectsRoleTopicAlone  # 0.1 s
   - TestANoticeHeldForAnAbsentArchitectArrivesInOrderOnceItReturns  # 0.2 s
   - TestANoticeIsNotRoutedToASubArchitectBeingSuspended  # 0.1 s
-  - TestANoticeIsQueuedAgainAtMostThreeTimes  # 0.1 s
   - TestANoticeOfAChildReparentedOutsideTheRecordReachesItsTreesRoot  # 0.1 s
   - TestANoticeOfAChildReparentedUnderAnotherTreeStaysWithItsOwnTree  # 0.2 s
   - TestANoticeQueuedAfterTheResumeWakesAnArchitectThePauseStoppedWithThatPause  # 2.2 s
@@ -151,6 +149,7 @@
   - TestANoticeReleaseWhoseCommitReplyComesAfterTheCancelWakesItsLanes  # 0.4 s
   - TestANoticeThatMeetsThePausesHeldWakeAtTheResumeWarnsOfNoStuckResume  # 0.2 s
   - TestANoticeToAnArchitectStoppedWithItsFinishedTreeIsNotSentAgain  # 0.3 s
+  - TestAPacedCatchUpItsArchitectsSessionDidNotConfirmWritesItsOneWakeLineWhenItPublishes
   - TestAPairOfADocumentDispatchNoLongerHoldsIsRecordedUnavailableWithNoRetry  # 0.2 s
   - TestAParkedDecisionIsPublishedOnTheControllersRoleTopic  # 0.2 s
   - TestAPauseStopEndsItsStopRowByWhatTheClaimAnswers  # 0.1 s
@@ -185,7 +184,6 @@
   - TestARateLimitedDefaultBranchReadDeliversTheEventAgainAfterGitHubsWait  # 0.3 s
   - TestARateLimitedStartReadHandsEveryHeadLeftToItsBase  # 0.2 s
   - TestARatingOnARecordOfAnotherKindEndsWithAWarning  # 0.2 s
-  - TestAReHeldPacedCatchUpWritesItsOneWakeLineWhenItsCopyPublishes  # 0.1 s
   - TestAReadAfterARateLimitThatGetsNoAnswerLeavesTheRepositoryServed  # 1.2 s
   - TestAReadGivenUpOnRecordsDispatchsErrorWithItsNULAsAFarSidesErrorAndLogsItWhole  # 0.4 s
   - TestAReadmittedRootsCatchUpReadsFromItsReadmission  # 0.2 s
@@ -333,6 +331,7 @@
   - TestApprovedVersionNewsReadsThePluginsRefusalOfADaemonAnswer  # 0.3 s
   - TestBasisGateOpensOnAnAncestorApproval  # 47.4 s
   - TestBasisGateRefusals  # 10.7 s
+  - TestBootBudgetAFailingReadOfHeldCatchUpsStillFailsTheBoot
   - TestBootQueuesEveryRecordedGatePublication  # 0.1 s
   - TestBootReconcileFailsTheListingOnARefusedEventLogRead  # 1.5 s
   - TestBootReconcileHoldsATodoUnderAnUnreleasedChildOfALiveTree  # 0.2 s
@@ -351,6 +350,8 @@
   - TestEachDoorShortensAClaimsSessionWithAHandoffAndSendsTheOwedTaskOnce  # 1.9 s
   - TestEachReadingKindWritesItsBlockers  # 1.2 s
   - TestEachTaskNamesTheDirectoryItsRuntimeStartsTheAgentIn  # 0.1 s
+  - TestEventWaitDesignGateRunsAHeldMessageWhenItOpens
+  - TestEventWaitLoggedOnceAtWarn
   - TestEveryArchitectIsToldTheProjectsProductionCheck  # 1.1 s
   - TestEveryClaimShapeIsInBothRoundSetsOrNeither  # 4.2 s
   - TestEveryDoorStartsTheChildsArchitect  # 2.6 s
@@ -382,7 +383,9 @@
   - TestNoCredentialMaterialReachesAPod  # 0.1 s
   - TestNoMinuteOfAFleetsRefreshWaveHoldsMoreThanTheRateAndTheBurst  # 3.1 s
   - TestNoPassCorrectsARecordWithNoRepositoryAndTheBackfillFillsIt  # 1.4 s
-  - TestOneNoticePublishIsQueuedAgainOnceFromAnswersAndExceptions  # 0.7 s
+  - TestNoticeReceiptTimeoutCatchUpKeepsItsClaimsAndTellsThemOnce
+  - TestNoticeReceiptTimeoutExceptionCopyEndsWhenTheArchitectRetires
+  - TestNoticeReceiptTimeoutKeepsItsRowOnTheCappedWaits
   - TestOnePlanHoldsTheOwnersTextAndThePlannersBlocks  # 30.2 s
   - TestOnlyADeliveredCatchUpForgetsTheDecisionsItNamed  # 0.4 s
   - TestOnlyAReasonThatOpensOnTheMarkMakesARoundBreakItsPod  # 0.4 s
@@ -481,6 +484,17 @@
   - TestReviewBodyA401IsRetriedWithAFreshToken  # 0.1 s
   - TestReviewBodyLeavesAnotherAuthorsReviewUnchanged  # 0.1 s
   - TestReviewBodyRestoresATruncatedReviewAppReview  # 0.1 s
+  - TestRoleWaitCapDoublesToFiveMinutesForEveryRefusal
+  - TestRoleWaitCapKeepsAFailedSessionHoldReadAFailure
+  - TestRoleWaitFirstTurnRunsARowStoredForAnotherSessionOnce
+  - TestRoleWaitLaunchPublishesAtMostOncePerLaunch
+  - TestRoleWaitLoggedEndOfARowAnotherTransactionDeletes
+  - TestRoleWaitLoggedOnceAtErrorForAReadyRoleThatTakesNothing
+  - TestRoleWaitNoClaimPublishesNothing
+  - TestRoleWaitReadyLeavesAPacedCatchUpAtItsMoment
+  - TestRoleWaitReadyRestartsTheBackoff
+  - TestRoleWaitReadySentAgainMakesTheWaitingRowDueOnce
+  - TestRoleWaitTakenEndsTheRowAtThePublishThatWasTaken
   - TestRunLaunchesAgainALaunchThePreviousDaemonDidNotFinish  # 4.3 s
   - TestRunLaunchesTheComposedGoRolePromptWhenSpawnHasNoPromptFile  # 0.7 s
   - TestRunLeavesAClaimAtTheDaemonsContractAloneAtBoot  # 1.1 s
@@ -561,6 +575,7 @@
   - TestTheObservedViewIsOneSnapshot  # 0.3 s
   - TestTheOperatorsPodReachesTheSandboxRuntime  # 0.1 s
   - TestTheOrphanSweepKeepsASuspendedControllersSandboxAndDeletesARetiredOnes  # 0.3 s
+  - TestTheOrphanSweepPassesOverTheRepositoryCachesBesideTheClaims
   - TestThePendingBasisSeedOpensOrEndsTheWaitAsDispatchShowsIt  # 2.2 s
   - TestThePerIssueReadFindsThePullRequestOfTheIssuesBranch  # 0.1 s
   - TestThePerIssueReadFollowsAStaleRecordedHead  # 0.1 s
@@ -649,7 +664,6 @@
   - TestACatchUpDroppedUnderItsLeaseIsNotPublished  # 0.2 s
   - TestACatchUpKeepsTheRelaunchSentenceItWasQueuedWithWhenItIsDelivered  # 0.2 s
   - TestACatchUpStatesTheHandOverItsRootRecordsWhenItIsDelivered  # 0.5 s
-  - TestACatchUpWhoseReholdsAreSpentHandsOverWhatItNamed  # 0.2 s
   - TestACatchUpWhoseRootAdvancedAGenerationBeforeItsDeliveryIsStillSuperseded  # 0.1 s
   - TestAChangesRequestRelayedToTheControllerIsNotToldOnceApproved  # 2.2 s
   - TestACheckRoleProviderErrorIsRetriedWithAFreshRunAtTheNextLook  # 0.2 s
@@ -714,7 +728,7 @@
   - TestAKeptAndARelayedChangesRequestStandAlikeOnceTheGateLeavesTheirDocument  # 0.4 s
   - TestAKeptApprovalAndANewsItemAgreeOnThePersonsWord  # 0.7 s
   - TestAKeptDecisionIsToldOnceWhenACatchUpOutlivesItsLease  # 2.1 s
-  - TestAKeptDecisionIsToldOnceWhenAReHeldCatchUpOutlivesItsLease  # 1.7 s
+  - TestAKeptDecisionIsToldOnceWhenAnUnconfirmedCatchUpOutlivesItsLease  # 1.7 s
   - TestAKeptPodGetsARoundOverADriftThatBreaksIt  # 0.3 s
   - TestAKeptPodsMomentFallsBeforeATurnThatStartedAsItsRoundRead  # 0.3 s
   - TestAKeptPodsNoticeGoesToTheControllerWhenNoArchitectWillHearIt  # 0.6 s
@@ -750,7 +764,7 @@
   - TestAMintGitHubRefusesIsRefusedWithTheMintSentence  # 0.7 s
   - TestAMoveDecidedOnAnOlderReadKeepsTheNewerHeadHandedOver  # 0.0 s
   - TestANeverOpenedTreesLingerClosesFinishWithoutRetrying  # 0.4 s
-  - TestANewerNoticeOnAnotherLaneWaitsBehindTheOlderAndFollowsItAfterOneBackoff  # 0.2 s
+  - TestANewerNoticeOnAnotherLaneWaitsBehindTheOlderAndFollowsItsEnd  # 0.2 s
   - TestANewsOnlyStartForAMemberWhosePhaseMovedFinishesWithoutActing  # 0.1 s
   - TestANewsOnlyStartForAnAcceptingMemberReachesItsOwningArchitectInTheHolderForm  # 0.1 s
   - TestANewsOnlyStartIsQueuedForALiveReviewer  # 0.1 s
@@ -789,6 +803,7 @@
   - TestAPromptSentBeforeAChildsReentryConfirmsNothingForItsNextRun  # 0.3 s
   - TestAPullRequestThatFailedAloneIsAskedForAloneUntilGitHubAnswersIt  # 0.4 s
   - TestAReadmittedTreeKeepsItsOpenPullRequest  # 0.7 s
+  - TestAReadyArchitectsNoticesAreReleasedOffItsDecision
   - TestAReadyLeavesAPacedCatchUpAtItsOwnMoment  # 0.1 s
   - TestAReadyLeavesTheCatchUpThatIsPublishingWhatItNamed  # 0.1 s
   - TestAReadyReleasesAPacedCatchUpWhoseMomentHasPassed  # 0.2 s
@@ -926,7 +941,6 @@
   - TestAnIssueOnARepositoryNoRecordNamesIsRecordedWithGitHubsSpellingAndAdmitted  # 0.3 s
   - TestAnIssueResolvingToAPairsOldNameIsRecordedOnItsNewName  # 0.0 s
   - TestAnIssueSilentForAnUnreadRepositoryIsRecoveredWhereverItResolvesThen  # 0.3 s
-  - TestAnIssuesNoticePublishesWhileItsLifecycleRowBlocksOnTheRuntime  # 0.1 s
   - TestAnItemWhoseReviewHistoryIsRecordedUnreadIsSentSoAndOneNotYetReadIsDropped  # 0.2 s
   - TestAnOpenedMessageAndACloseSettleTheOpeningSoADecisionOnlyVersionSendsNothing  # 0.3 s
   - TestAnOpeningOwedAfterAHoldersTaskWasComposedIsToldByThatTaskOnce  # 0.3 s
@@ -948,6 +962,7 @@
   - TestApprovedVersionNewsCountsOnlyTheArchitectsPublishToTheHoldersRoleTopic  # 0.8 s
   - TestApprovedVersionNewsCountsOnlyTheParentsApprovalOfVersion2  # 0.5 s
   - TestBlockedIssuesAreNotStartedAgainstScratchDispatch  # 18.6 s
+  - TestBootBudgetBoundsTheBootOrphanReconcile
   - TestCatchUpAwaitingFailsWhileDispatchIsDown  # 0.1 s
   - TestCatchUpAwaitingLeavesARootNoPersonAnswered  # 2.6 s
   - TestCatchUpAwaitingStopsTheStartOnATLSFailureOfDispatch  # 1.3 s
@@ -960,6 +975,8 @@
   - TestEachIssuesActionsActOnTheRepositoryItsRecordNames  # 0.1 s
   - TestEachKeptFaultSeedReachesTheStateOfItsFault  # 7.4 s
   - TestEachRefresherJobRunsOnItsOwnCause  # 3.9 s
+  - TestEventWaitDesignGateRunsTheMergerStartWhenItOpens
+  - TestEventWaitPendingDeliveryRunsWhenItIsRetiredOrDropped
   - TestEveryClaimShapeOfARoleThePauseOwesALaunchIsReadByOneRule  # 10.2 s
   - TestEveryComeBackToReadyGivesAPhaseHolderItsTaskWithinTwoMinutes  # 1.0 s
   - TestEveryDurationKeyReachesTheRuntimeOptionThatTakesIt  # 0.0 s
@@ -983,6 +1000,8 @@
   - TestNoNewsOnlyStartGoesWhereTheRecordSaysNoNewsMay  # 1.4 s
   - TestNoOutboxFinishWritesTheRecordsDispatchStatus  # 0.1 s
   - TestNoPhaseButTheMergeWaitsForDispatch  # 11.5 s
+  - TestNoticeReceiptTimeoutEndsWhenTheArchitectRetires
+  - TestNoticeReceiptTimeoutExceptionCopyIsDueAtTheArchitectsReady
   - TestOnlyADeliveredStartHoldsTheDecisionsItNamed  # 0.2 s
   - TestOpenWorkflowRefusesAReviewLoginItCannotTellFromTheImplementers  # 0.1 s
   - TestOutboxGateSeedAppliesAChangesRequestWithItsMark  # 0.1 s
@@ -1081,6 +1100,18 @@
   - TestRigLaunch  # 0.4 s
   - TestRoleConfigFilesReachEitherRuntime  # 0.0 s
   - TestRoleHoldersLandInScratchDispatch  # 6.8 s
+  - TestRoleWaitCapAndLoggedOnceForAControllerNoticeWhoseHolderReadFails
+  - TestRoleWaitCapEndsAMessageTheListenerRefusesForItself
+  - TestRoleWaitFirstTurnBoundRunsTheRowAt30Seconds
+  - TestRoleWaitFirstTurnRunsTheRowAtTheTurnStart
+  - TestRoleWaitLaunchPublishesNothingBeforeItRegisters
+  - TestRoleWaitLoggedInFullAtInfoOnlyBesideItsWaitsOwnLines
+  - TestRoleWaitLoggedOnceAtWarnForAClaimThatIsNotReady
+  - TestRoleWaitReadyCapHoldsAcrossARestoreOfTheClaim
+  - TestRoleWaitReadyMakesDueARowThatWokeItsRole
+  - TestRoleWaitReadyRoleMessageEndsAtNoHolder
+  - TestRoleWaitReleasedRoleIsWokenOrKeepsTheCappedWaits
+  - TestRoleWaitUnheldControllerTopicKeepsTheCappedWaits
   - TestRunBootRepairRevokesAStaleSecretBeforeItMintsAGrant  # 1.8 s
   - TestRunEndsAnOperatorSpawnInFlightWithTheDrainAndNamesIt  # 3.1 s
   - TestRunGatesThePluginUnderThePaneEnvironmentBeforeItBoots  # 2.5 s
@@ -1383,12 +1414,10 @@
   - TestANewsOnlyStartWakesAClaimAnIdleReleaseSuspended  # 0.2 s
   - TestANotInstalledRepositoryIsReadAgainAtTheNextPreparation  # 0.3 s
   - TestANoticeIsKeptWhileItsArchitectsSessionIsUnresponsive  # 0.0 s
-  - TestANoticeItsArchitectsSessionDidNotConfirmIsQueuedAgainOnTheReholdSchedule  # 0.2 s
   - TestANoticeOfAChildMovedUnderAnotherTreesSubArchitectStaysWithItsOwnTree  # 0.1 s
   - TestANoticeOfATreeWhoseRootIsNotRecordedFinishesUndelivered  # 0.1 s
   - TestANoticeTheListenerCouldNotForwardIsQueuedAgain  # 1.7 s
   - TestANoticeThePauseHeldWakesItsArchitectWithThatPause  # 2.4 s
-  - TestANoticeToALiveClaimThatHearsNothingKeepsItsSchedule  # 0.2 s
   - TestANoticeWrittenAfterTheRelaunchIsNotHeldBehindAWaitingCopy  # 0.6 s
   - TestAP0IssueStartsAtAFullCapAndTheBoundChangesLive  # 4.5 s
   - TestAPairADispatchWithoutTheChangesRouteRefusesIsRetriedWithinTheRowsAttempts  # 0.3 s
@@ -1422,7 +1451,6 @@
   - TestAReadmittedArchitectIsNotSentTheUnconfirmedTaskOfTheRunBefore  # 0.4 s
   - TestAReadyAndALaterNoticeLeaveThePacedCatchUpWhereTheQueueHoldsIt  # 0.6 s
   - TestAReadyArchitectReleasesOnlyItsOwnNotices  # 0.1 s
-  - TestAReadyArchitectsNoticesAreReleasedOffTheReadyRoute  # 0.1 s
   - TestAReadyThatComesWhileAnAsksRowEndsAtAFailedClaimSendsTheAsk  # 0.2 s
   - TestARealWriteTheDatabaseIsSlowToTakeIsNotCutShortByTheRowsBound  # 1.2 s
   - TestAReconcileCutBeforeItsCommitTakesNoSlotUntilItsRetry  # 0.3 s
@@ -1581,6 +1609,7 @@
   - TestAnIssueThatComesBackIsNotStrandedByTheStartFence  # 2.2 s
   - TestAnIssueWithALivePodKeepsItsNamesUntilItsPodEnds  # 0.3 s
   - TestAnIssuesCloseWaitsForTheWorkersTurnToEnd  # 0.2 s
+  - TestAnIssuesNoticeRunsWhileItsLifecycleRowBlocksOnTheRuntime
   - TestAnOldPluginsRetroCompletesWithNoRatingAcrossTheDeploy  # 14.6 s
   - TestAnOldPodWithDrainingDriftOpensNoRoundAfterARestart  # 0.1 s
   - TestAnOldTreesCleanupBeforeTheNewTreesStartDeletesTheCarriedChildsSandbox  # 0.8 s
@@ -1608,6 +1637,7 @@
   - TestApprovedVersionNewsRunWhoseCleanupFails  # 0.0 s
   - TestApprovedVersionNewsThePlanNamesEachStepItsArmsAndTheCountOfRuns  # 0.1 s
   - TestBasisGateStaysOnTheRootDocument  # 39.3 s
+  - TestBootBudgetRestoresHeldCatchUpsAfterAnOrphanReconcileSpendsItsWholeBound
   - TestBootLeavesALaunchingClaimToItsRegistration  # 0.0 s
   - TestBootQueuesEveryRecentIssue  # 0.1 s
   - TestBootReconcileReadsWhoSetTheLabelOfAnUnrecordedTriageRoot  # 0.2 s
@@ -1649,6 +1679,8 @@
   - TestDeploymentWithoutASupervisorRendersNoSession  # 0.0 s
   - TestEachGitHubClientOfATreeRecordedBeforeItsTransferAddressesTheRepositoryGitHubServes  # 1.1 s
   - TestEachRecordNamesItsOwnAgentsSessionAndModel  # 10.6 s
+  - TestEventWaitListed
+  - TestEventWaitPendingDeliveryRunsWhenTheTurnTakesIt
   - TestEventsDuringAnOutageEndWhereTheyWouldHaveServed  # 0.5 s
   - TestEveryBuilderRecordsExactlyTheNewsItsTextNames  # 0.7 s
   - TestEveryLaunchSecretsPointerIsRefusedAsAPaneVariable  # 0.0 s
@@ -1685,6 +1717,8 @@
   - TestNoLaunchCarriesTheDaemonSeed  # 3.5 s
   - TestNoNewsOnlyStartIsQueuedBehindATaskTheHolderHasNotTaken  # 0.7 s
   - TestNoNoticeWaitsOnASuspendedSubArchitect  # 0.1 s
+  - TestNoticeReceiptTimeoutExceptionCopiesHaveNoLimit
+  - TestNoticeReceiptTimeoutExceptionForAKeptRowQueuesNoCopy
   - TestOneStartRowDoesTheWholeStart  # 0.6 s
   - TestOnlyAPhaseWorkerHoldsAMembersPhase  # 0.0 s
   - TestOnlyARefusedRowThatDropsAFenceWaitsOnTheFactLock  # 0.1 s
@@ -1801,6 +1835,17 @@
   - TestResolveToolsRefusesAScriptAsTheRealGh  # 0.0 s
   - TestReviewBodyWithRateLimitHeldMakesNoRequest  # 0.1 s
   - TestRoleHoldersExecutorRetriesARefusal  # 0.2 s
+  - TestRoleWaitCapAndLoggedOnceForAPublishThatDoesNotReachTheListener
+  - TestRoleWaitCapEveryPublishCarriesTheRowsKey
+  - TestRoleWaitFirstTurnOneReadyPublishesOnce
+  - TestRoleWaitLaunchMarkSurvivesARestart
+  - TestRoleWaitLaunchThatFailsOrRetiresEndsTheRow
+  - TestRoleWaitLoggedOnceAcrossARestart
+  - TestRoleWaitNoClaimIsPublishedAtTheFirstReady
+  - TestRoleWaitReadyDuringARunMakesTheRowDueAtOnce
+  - TestRoleWaitReadyMakesEveryWaitingRowDue
+  - TestRoleWaitReadySentAgainMakesDueAControllerNoticeItsHolderHeld
+  - TestRoleWaitSuspendedPublishesAtMostOnceUntilTheNextReady
   - TestRunBuildsTheRuntimeOverTheWorkerStream  # 0.6 s
   - TestRunClosesTheWorkflowsNATSConnectionWhenItsStopBudgetRunsOut  # 1.7 s
   - TestRunExitsAtOnceWhenPostgresRefusesThePassword  # 0.1 s
@@ -1859,6 +1904,7 @@
   - TestTheControllersLaunchIsItsHeadlessPromptAndNoCheckout  # 0.0 s
   - TestTheControllersLaunchNamesTheProjectsSlackChannels  # 0.0 s
   - TestTheCopyHoldsLabelsAndRank  # 0.8 s
+  - TestTheDaemonClientNamesItselfToScratchDispatch
   - TestTheDaemonLaunchesItsControllerAndHandsItTheStartMessage  # 0.7 s
   - TestTheDaemonLeavesTheExchangeNamesToTheOperatorWhileTheExchangeIsOff  # 0.3 s
   - TestTheDaemonNeverSendsTheTransitionToken  # 0.1 s

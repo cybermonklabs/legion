@@ -315,7 +315,10 @@ func (s *supervision) stopLaunchedController(ctx context.Context) error {
 	if state := m.Claim().State; state != supervise.StateRetired {
 		s.log.Warn("controller: stopping the controller an earlier boot under controller: daemon launched; this daemon leaves the controller to its operator",
 			"claim", token, "state", state)
-		if err := m.Handle(ctx, supervise.RequestStop{Claim: token, By: supervise.SuspendedByOperator}); err != nil {
+		stopping, endStopping := s.plan.claimCall(ctx, stopControllerCall(token))
+		err := m.Handle(stopping, supervise.RequestStop{Claim: token, By: supervise.SuspendedByOperator})
+		endStopping()
+		if err != nil {
 			return fmt.Errorf("stop %s, the controller an earlier boot under controller: daemon launched, since this daemon leaves the controller to its operator (controller: operator): %w", token, err)
 		}
 	}
@@ -336,7 +339,9 @@ func (s *supervision) stopLaunchedController(ctx context.Context) error {
 // alone the comparison would let the two empty sessions through, which the guard refuses. It runs
 // at boot, before the API serves, so no registration can come between the read and the mint.
 func (s *supervision) endLaunchedRegistration(ctx context.Context, c supervise.Claim) error {
-	record, found, err := s.supervisor.store.Controller(ctx, s.plan.project)
+	reading, endReading := s.plan.claimCall(ctx, readControllerRecordCall)
+	record, found, err := s.supervisor.store.Controller(reading, s.plan.project)
+	endReading()
 	if err != nil {
 		return fmt.Errorf("read the controller record to end the registration of %s, the controller an earlier boot under controller: daemon launched: %w", c.Token, err)
 	}
@@ -345,7 +350,10 @@ func (s *supervision) endLaunchedRegistration(ctx context.Context, c supervise.C
 	}
 	s.log.Warn("controller: ending the registration of the controller an earlier boot under controller: daemon launched; this daemon leaves the controller to its operator",
 		"claim", c.Token, "session", c.Session)
-	if _, err := s.supervisor.store.MintController(ctx, s.plan.project, controller.UnheldCapability()); err != nil {
+	minting, endMinting := s.plan.claimCall(ctx, mintControllerCall)
+	_, err = s.supervisor.store.MintController(minting, s.plan.project, controller.UnheldCapability())
+	endMinting()
+	if err != nil {
 		return fmt.Errorf("end the registration of %s, the controller an earlier boot under controller: daemon launched, since this daemon leaves the controller to its operator (controller: operator): %w", c.Token, err)
 	}
 	return nil
@@ -446,19 +454,29 @@ func launchedController(ctx context.Context, st *store.Store, project string) (s
 	return supervise.Claim{}, nil
 }
 
-// claimReadyHook is the ready route's hook: the daemon's controller's ready goes to its keeper, and
-// every other claim's to the workflow's (nil for a daemon with no workflow).
-func claimReadyHook(keeper *controllerKeeper, workflow func(supervise.Claim)) func(supervise.Claim) {
+// claimReadyHook is the ready route's hook (api.Options.ClaimReady): the daemon's controller's
+// ready goes to its keeper, which hands the controller its start message (controllerKeeper.ready);
+// every other ready goes nowhere, and a daemon with no keeper (`controller: operator`) has no hook.
+// It releases no outbox row. The rows that wait for a ready, the controller's notices among them,
+// are released by the ready's own decision, whose end tells the claims' change hook before the
+// route calls this one (workflow's claimChanged, outbox.releaseChanged), once for each ready the
+// store took, a ready the agent sends again when its session takes its Envoy role back among them
+// (supervise's reready); a second release here would make the same rows due a second time
+// (dispatch://INFRA-4131/spec#b-r-wait-ready).
+//
+// So the controller notices waiting for the controller can be made due before its keeper hands it
+// the start message, and nothing in this order holds them behind it. What holds each notice is
+// its read of the role's holder before it publishes (the outbox's controllerHolds): it is
+// published only once the controller's registered session holds the controller's role live at the
+// Envoy listener, and a launched session takes its role's name at its first turn, or at the
+// pane's first-turn bound (roleNameBound), not at its ready.
+func claimReadyHook(keeper *controllerKeeper) func(supervise.Claim) {
 	if keeper == nil {
-		return workflow
+		return nil
 	}
 	return func(c supervise.Claim) {
 		if c.Role == claim.RoleController {
 			keeper.ready(c)
-			return
-		}
-		if workflow != nil {
-			workflow(c)
 		}
 	}
 }

@@ -49,6 +49,11 @@ type supervisor struct {
 	// beforeDecision is overrides.beforeDecision, run on a claim's feed before its machine decides
 	// each event (add); nil runs nothing. It is set before the first machine is added.
 	beforeDecision func(claim.Token, supervise.Event)
+	// claimCall makes the context of one dependency call of the boot's claim steps that the
+	// supervisor makes, named call, and its cancel: each write restore makes. newSupervisor gives it
+	// the production bound, bootCallBound, reported to no one (a zero plan's claimCall), and
+	// openSupervision sets the plan's (plan.claimCall).
+	claimCall func(ctx context.Context, call string) (context.Context, context.CancelFunc)
 
 	mu       sync.RWMutex
 	machines map[claim.Token]*member
@@ -70,8 +75,9 @@ type member struct {
 func newSupervisor(ctx context.Context, st *store.Store, project, stateDir string, log *slog.Logger) *supervisor {
 	return &supervisor{
 		ctx: ctx, store: st, project: project, stateDir: stateDir, log: log,
-		restored: make(chan struct{}),
-		machines: map[claim.Token]*member{},
+		restored:  make(chan struct{}),
+		machines:  map[claim.Token]*member{},
+		claimCall: plan{}.claimCall,
 	}
 }
 
@@ -158,6 +164,12 @@ func (s *supervisor) OnDurableState(callback func(supervise.Claim, supervise.Cla
 // under the state directory as a test override; ordinary claims have no override and the specs
 // composer supplies their role prompt parts. A claim the daemon already supervises is returned as
 // it is.
+//
+// The machine it adds is a claim the daemon's record now holds a machine for, so the daemon's
+// claim-change hook is told of it (supervise.Deps.ClaimChanged, from the zero view to the
+// machine's first): a row that waited for the claim's machine runs at once — a stop that found the
+// claim stored and its machine not yet published (outbox.stopWithoutMachine), or a row to a role
+// whose claim the daemon did not record yet (roleWaitGate).
 func (s *supervisor) Create(ctx context.Context, c supervise.Claim, rolePrompt string) (*supervise.Machine, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -186,6 +198,9 @@ func (s *supervisor) Create(ctx context.Context, c supervise.Claim, rolePrompt s
 		return nil, false, err
 	}
 	s.add(c.Token, m)
+	if s.deps.ClaimChanged != nil {
+		s.deps.ClaimChanged(supervise.ClaimView{}, m.View())
+	}
 	return m, true, nil
 }
 
@@ -216,9 +231,27 @@ func (s *supervisor) Step(ctx context.Context, token claim.Token) (supervise.Ste
 // with the state it was stored in, and written back into claims, so the boot's later passes over
 // them (refreshStalePlugins, replayTerminal) read it as restored rather than as a live claim with
 // no process.
+//
+// A machine restored is no change of its claim, so the daemon's claim-change hook is told nothing
+// of it (supervise.Deps.ClaimChanged, which Create tells): the claim the store held is the one an
+// outbox row's wait was read against, and a restart is no ready of it. Told the zero view, the
+// hook would read a change in every claim and make due at once, its step back at 0, every row that
+// waits for that claim or its tree, which then publishes again from the backoff's first step at
+// each restart (dispatch://INFRA-4131/spec#b-r-capped). It would read no ready: a restored
+// machine's count of its claim's readies starts at 0, as the zero view's is
+// (supervise.ClaimView.Readies), and moves only at its agent's next ready. A row's wait reads back
+// across the restart (its wait_step and next_at), and the claim's next change or ready makes it
+// due as it would have.
+//
+// Each write of a repaired claim runs on a bound of its own (claimCall), made just before it and
+// cancelled as soon as it returns, so no one budget covers the loop; ctx, which a stop of the
+// daemon ends, is read at the head of each claim, so a stop ends the loop between two claims.
 func (s *supervisor) restore(ctx context.Context, claims []supervise.Claim) ([]claim.Token, error) {
 	var unfinished []claim.Token
 	for i, c := range claims {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		// Before the repair below moves a ready, working or idle claim to launch_uncertain: the
 		// start failure goes by the state the claim's agent last reached.
 		dropped := supervise.DropStaleStartFailure(&c)
@@ -231,7 +264,10 @@ func (s *supervisor) restore(ctx context.Context, claims []supervise.Claim) ([]c
 		enrollment, normalized := supervise.NormalizeClaim(&c)
 		normalized = normalized || repaired || dropped
 		if normalized {
-			if err := s.deps.Store.PutClaim(ctx, supervise.StoredClaim(c)); err != nil {
+			writing, endWriting := s.claimCall(ctx, restoreWriteCall(c.Token))
+			err := s.deps.Store.PutClaim(writing, supervise.StoredClaim(c))
+			endWriting()
+			if err != nil {
 				return nil, err
 			}
 			claims[i] = c

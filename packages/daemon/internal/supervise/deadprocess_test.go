@@ -383,6 +383,36 @@ func TestASuspendOverAProcessTheReadFoundGoneStopsTheDeadSessionAndKeepsTheEndsN
 	}
 }
 
+// The row of TestBootBudgetASuspensionSentWithSessionNotHeldAsksNoHoldAndSendsNoStop
+// (sessiongone_test.go) over a process a read found gone: the boot's suspension
+// of a claim stored working whose process the last report found gone takes the dead turn's task
+// back and lets the process go (suspendOverADeadProcess), and sends that process's session no
+// clean stop of its own, asking the store no hold for one, since its sender read that the claim
+// holds no name it records (SuspendSessionNotHeld). A restart forgets the gone report, so the row
+// restarts first and reads the process after the restart.
+//
+// The control: the field set but read nowhere asks the store once and sends one clean stop.
+func TestBootBudgetASuspensionSentWithSessionNotHeldOverAProcessTheReadFoundGoneAsksNoHoldAndSendsNoStop(t *testing.T) {
+	t.Parallel()
+	h, stopped := sessionStops(t)
+	h.reach(StateWorking)
+	asks := restartCountingHolds(h, stopped)
+	h.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
+	if got := h.m.ReadProcess(h.ctx); got != ProcessGone {
+		t.Fatalf("the read of the restored claim's process answered %q, want %q", got, ProcessGone)
+	}
+
+	if err := h.handle(SuspendSessionNotHeld(h.token, notHeldReason)); err != nil {
+		t.Fatalf("the boot's suspension over the process the read found gone returned %v, want it landed", err)
+	}
+
+	h.wantState(StateSuspended)
+	if p := h.pending(); !p.ConfirmedAt.IsZero() || !p.Interrupted {
+		t.Errorf("the claim holds %+v, want the dead turn's task back unconfirmed and interrupted, as a suspension over a dead process leaves it", p)
+	}
+	wantNoHoldAskedNorStop(t, h, asks(), *stopped)
+}
+
 // The take-back is written before the stop is sent (suspendOverADeadProcess), and the stop waits
 // for the suspension's record after it: a take-back the store will not write ends the suspension
 // with nothing stopped, so the clean stop of the dead process's Envoy session is not sent either,

@@ -1,0 +1,22 @@
+kind: Fixed
+body: |-
+  A daemon boot no longer fails with `context deadline exceeded` only because its steps over the
+  project's claims took more than 30 seconds together. The boot's steps after admission (the read
+  of the project's pause, the start of its stopped resume clocks, the hold of the recorded session
+  names, the restore of every claim, the stops a paused project asks, the controller's stop and
+  the suspension of each claim that records a session name it does not hold) ran on one budget of
+  30 seconds, and their time grows with the number of claims, so a project with enough claims
+  failed every boot. Now no fixed budget covers two of these steps or a loop over the claims: each
+  dependency call of them, each Postgres transaction or statement, each claim write, each
+  suspension and each runtime call, has a bound of its own of 28 seconds, so the call and the
+  store's 2-second commit grace stay inside 30. A call that does not answer still fails the boot at
+  its own bound, with its own error, as its step failed it before, and a stop of the daemon still
+  ends the boot at once. The restore of the held catch-ups keeps its own 30 seconds, and the orphan
+  reconciliation its 15.
+
+  The boot's suspension of a claim that records a session name it does not hold no longer asks the
+  store whether the claim holds that name before the clean stop of its session: the boot has just
+  read that it does not, and that ask could only refuse the stop.
+time: 2026-11-29T13:19:21Z
+custom:
+    Issue: infra-6261

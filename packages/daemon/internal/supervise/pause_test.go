@@ -521,6 +521,73 @@ func TestALaunchTheGateMeetsWhilePausedRunsNothingAndStopsTheClaimWithALaunchOwe
 	})
 }
 
+// The pause's rows beside sessiongone_test.go's
+// TestBootBudgetASuspensionSentWithSessionNotHeldAsksNoHoldAndSendsNoStop: a project pause's
+// stop is no request SuspendSessionNotHeld builds, so it asks the store the hold and sends the
+// clean stop as it always did, both where its request takes a held idle release over (the
+// second takeover of holdSuspension, which sets the hold's word to the taker's) and where the
+// pause's gate builds the stop itself (pauseStopDue). Each row restarts the machine before any
+// suspension is sent or held, as that test's rows do (restartCountingHolds), so the clean stop asks the
+// store first.
+func TestBootBudgetASuspensionSentWithSessionNotHeldLeavesAPausesStopAskingTheHoldAndStopping(t *testing.T) {
+	t.Parallel()
+	// sessionStopsPaused is pauseHarness whose Envoy clean stops are recorded, as sessionStops
+	// records them.
+	sessionStopsPaused := func(t *testing.T) (*harness, *pauseFlag, *stopTransaction, *[]string) {
+		t.Helper()
+		stopped := &[]string{}
+		h, flag, stops := pauseHarness(t, queuedClaim(), func(d *Deps) {
+			d.SessionGone = func(session string) { *stopped = append(*stopped, session) }
+		})
+		return h, flag, stops, stopped
+	}
+
+	t.Run("the pause's request takes a held idle release over", func(t *testing.T) {
+		h, flag, stops, stopped := sessionStopsPaused(t)
+		h.reach(StateWorking)
+		asks := restartCountingHolds(h, stopped)
+		if err := h.handle(RequestSuspend{Claim: h.token, Reason: "the idle pod was released", By: SuspendedByReleased}); !errors.Is(err, ErrSuspendHeld) {
+			t.Fatalf("the idle release of a claim in a turn = %v, want it held", err)
+		}
+		flag.set(7)
+		if err := h.handle(pauseStop(h.token, 7)); !errors.Is(err, ErrSuspendHeld) {
+			t.Fatalf("the pause's stop of a claim in a turn = %v, want it held", err)
+		}
+		if pause, held := h.heldPause(); !held || pause != 7 {
+			t.Fatalf("the held suspension names pause %d (held %v), want pause 7 to have taken the release over", pause, held)
+		}
+
+		h.must(StreamTurnEnd{Claim: h.token})
+
+		h.wantState(StateSuspended)
+		wantHoldAskedAndStop(t, asks(), *stopped)
+		stops.wantStops(t, stopCall{stop: PauseStop{Pause: 7}, landed: true})
+	})
+
+	t.Run("the pause's gate stops the claim whose stalled turn's replacement it held", func(t *testing.T) {
+		h, flag, stops, stopped := sessionStopsPaused(t)
+		last, swept := stalledSweep(h)
+		asks := restartCountingHolds(h, stopped)
+		flag.set(7)
+
+		h.must(h.backstopOf(last, swept))
+
+		h.wantState(StateWorking)
+		if !h.armed(TimerPause) {
+			t.Fatal("the gate posted no stop of the claim for its next decision")
+		}
+		if n := asks(); n != 0 || len(*stopped) != 0 {
+			t.Fatalf("the held replacement asked the store a hold %d times and sent clean stops %v, want neither before the gate's stop", n, *stopped)
+		}
+
+		h.advance(0)
+
+		h.wantState(StateSuspended)
+		wantHoldAskedAndStop(t, asks(), *stopped)
+		stops.wantStops(t, stopCall{stop: PauseStop{Pause: 7, LaunchOwed: true}, landed: true})
+	})
+}
+
 // A pause's stop of a restored claim whose record says its process died owes the role the
 // relaunch that death raised. The boot's stop can run before the boot replays the death, so the
 // stop reads the durable charge with the locator rather than only the wake the restart forgot.
