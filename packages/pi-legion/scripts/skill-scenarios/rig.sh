@@ -289,9 +289,10 @@
 #                                 packages/envoy/natsversion holds: v2.11.12, v2.12.4, or v2.14.0
 #                                 and later (the container runs the image
 #                                 scripts/e2e/lib/nats-image.sh reads). It must be a scratch server
-#                                 of the batch's own: the listener and every tester-proof run's
-#                                 agent (as ENVOY_NATS_URL) get this URL, so never give a pod's own
-#                                 ENVOY_NATS_URL or a shared hub here
+#                                 of the batch's own: the listener, every tester-proof run's agent
+#                                 (as ENVOY_NATS_URL) and a forward run's Dispatch for a world with
+#                                 comments get this URL, so never give a pod's own ENVOY_NATS_URL
+#                                 or a shared hub here
 # Set both and the batch starts no container, so it needs neither docker nor a docker daemon. It
 # needs psql and python3 instead: it reads the Postgres URL with python3 and libpq, and reaches the
 # server with psql. Set one without the other and the batch ignores it and starts both
@@ -2674,11 +2675,11 @@ forward_end() {
 # The pane gets the run's HOME, gh and pod stand-ins, and the model stand-in if the label names it.
 # There is no daemon stand-in, and the rig starts no Oh My Pi: `label-texts.sh daemon` runs the
 # label's TestRigDaemonLive, whose daemon launches the pane. The rig waits for ready.json and checks
-# that each before_merge check has a pass at the head. For a world with comments, it gives the
-# pane's session the issue's Dispatch claim and posts the person's comments through Dispatch.
-# It writes the scripted model's calls (standin-report), reads status.json every rpc_poll seconds
-# until the run ends or its bound (SKILL_SCENARIOS_TIMEOUT), and ends it (forward_end).
-# out.txt's last line is `exit=0`, or
+# that each before_merge check has a pass at the head. For a world with comments, once Envoy has
+# registered the pane's session (forward_registered), it gives that session the issue's Dispatch
+# claim and posts the person's comments through Dispatch. It writes the scripted model's calls
+# (standin-report), reads status.json every rpc_poll seconds until the run ends or its bound
+# (SKILL_SCENARIOS_TIMEOUT), and ends it (forward_end). out.txt's last line is `exit=0`, or
 # `exit=bound` with held.txt. seed.ts capture-forward reads back the issue's spec and approvals.
 run_forward() {
   local scenario=$2 dir why head session_id bound=${SKILL_SCENARIOS_TIMEOUT:-1500}

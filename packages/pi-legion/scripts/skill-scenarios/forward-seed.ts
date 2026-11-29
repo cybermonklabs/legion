@@ -1,6 +1,6 @@
 // A forward world on a run's scratch Dispatch, and what its run left there: the four modes of
 // seed.ts that forward-only and forward-owner runs take.
-// world is a directory of worlds/<scenario>/ (forward-world.ts names each file).
+// The world is a directory of worlds/<scenario>/ (forward-world.ts names each file).
 //
 //   seed.ts forward <file> <world dir>            (forwardIssues)
 //     The world's project, with world.json's repository as its default repository, then its
