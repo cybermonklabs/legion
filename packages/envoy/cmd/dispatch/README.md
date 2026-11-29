@@ -34,7 +34,7 @@ Each item below names a variable, then its purpose.
   The first is the current value; the API accepts every value, comparing a bearer with each in constant time.
   The document websocket takes no bearer at all: it is a person's cookie connection only.
   Whitespace at either end is ignored; startup refuses an empty entry (two whitespace characters in a row, a CR LF among them) or a repeated one, naming its position, never its value.
-  A request that authenticates with a value after the first logs one WARN line, `dispatch: request authenticated with a previous shared agent token`, with `entry` (the value's position), `address` (the rightmost `X-Forwarded-For` entry, which is the load balancer's view of the caller, or the connection's own address without one), `user_agent` and `path`, at most once per address and User-Agent every 10 minutes, and never a token.
+  A request that authenticates with a value after the first logs one WARN line, `dispatch: request authenticated with a previous shared agent token`, with `entry` (the value's position), `address` (the caller's address, `auth.ForwardedAddress`: the rightmost `X-Forwarded-For` entry, or the connection's own address without one, and from a proxy that `DISPATCH_TRUSTED_PROXY_RANGES` lists the client entry that proxy appended, below), `user_agent` and `path`, at most once per address and User-Agent every 10 minutes, and never a token.
   Each field keeps its first 256 bytes, and the server remembers up to 10,000 callers; one past that is logged on each request.
   Callers that share an address and User-Agent share a line, so the log says whether a value on its way out is still in use, not who uses it.
 
@@ -167,9 +167,113 @@ A boot that still sets one of the two settings that did is refused, naming what 
 
 Every project has an owner, and a boot over a project with none refuses to serve until `DISPATCH_PROJECT_OWNER_FALLBACK` names a full member to own it, or an operator gives it one (Giving a project to another owner, below).
 
-Where browser sign-in is configured, `DISPATCH_SERVER_URL` IS the sign-in callback origin:
-it must equal the URL humans type into their browser, and the sign-in pool's app client must list `<DISPATCH_SERVER_URL>/auth/callback` as a callback URL.
+`DISPATCH_SERVER_URL` is Dispatch's canonical address, the first of the addresses it serves.
+`DISPATCH_SERVED_ORIGINS` lists the others (below).
+Where browser sign-in is configured, `DISPATCH_SERVER_URL` is a sign-in callback origin:
+it must be a URL people type into their browser, and the sign-in pool's app client must list `<DISPATCH_SERVER_URL>/auth/callback` as a callback URL, beside the callback of each served address.
 With no `DISPATCH_SIGNIN_*` setting nobody signs in through a browser, and the variable is the origin Dispatch builds its own links from and nothing more.
+
+`DISPATCH_SERVED_ORIGINS` lists, comma-separated, the other addresses Dispatch serves beside `DISPATCH_SERVER_URL`, which stays the canonical address.
+Dispatch picks the address of a request by the request's `Host` alone, in one table of its addresses (`hostOrigins`, `internal/dispatch/routes/host_origins.go`).
+A `Host` names a served address when its host name is the address's, without regard to case or a trailing dot, and its port is the address's port as a number (`weborigin.SameHost`).
+A `Host` that names the scheme's default port, 443 for `https` and 80 for `http`, is equal to one that names no port.
+So `B.EXAMPLE.TEST`, `b.example.test.` and `b.example.test:443` name `https://b.example.test`, and `b.example.test:8443` does not.
+A forwarded header, such as `X-Forwarded-Host`, picks no address.
+A request to a served address is answered as that address:
+
+- A browser write that carries a session cookie or an Identity-Aware Proxy assertion passes the origin check only with that address's `Origin`, or with no `Origin` and `Sec-Fetch-Site: same-origin` (`enforceCookieOrigin`).
+  So a page at one address cannot write as a person signed in at another.
+
+- `GET /auth/start` sends the issuer the callback `<address>/auth/callback`, and `/auth/callback` names that URL in its code exchange.
+  So the sign-in client lists the callback of each served address beside `<DISPATCH_SERVER_URL>/auth/callback`.
+
+- The session cookie that the sign-in issues is `dsession`, the cookie the canonical address issues, host-only on the served address's host.
+  So a person signed in at one address is not signed in at another.
+
+- A broker token's DPoP proof may name the address in its `htu`, at any `Host` (below).
+
+A request to any other `Host`, the same host name at another port included, is answered as `DISPATCH_SERVER_URL`, as before.
+
+`DISPATCH_FORMER_ORIGINS` lists, comma-separated, the addresses Dispatch served before and serves no more.
+A request whose `Host` names a former address's host name, at any port (`weborigin.SameHostName`), is not served, because a sign-in or a write that started there would end at another host:
+
+- `GET /auth/start` and `GET /auth/callback` answer the `404` that a path no route serves answers.
+
+- Every unsafe request that carries a session cookie or an Identity-Aware Proxy assertion and no `Authorization` header answers `403` "invalid request origin", whatever its `Origin` and `Sec-Fetch-Site` say.
+
+- A document socket (`GET /ws/doc/{room}`) opened with a session cookie or an Identity-Aware Proxy assertion answers the same `403`, whatever `Authorization` header it carries, because the socket carries the person's edits on that credential alone (`opensDocumentSocket`).
+
+- A broker token's proof that names a former address is refused at every `Host`.
+
+So a former address passes no cookie origin check, no sign-in and no proof check.
+A read at a former address, and a write whose `Authorization` header makes it an agent's, are answered as at the canonical address.
+
+A dashboard URL at the canonical address, at a served address or at a former address is a reference to what its path names, wherever the server reads a Dispatch link:
+the reference index (Reference graph, below), `rebuild-refs`, the document service's reconciliations, the form of The Spec (`api.NewSpecForm`) with the two backfill commands that build it, and the API's URL parameters (`to=` and `from=` of `GET /api/v1/references`, `ref=` of `GET /api/v1/reference-targets`, `from=` and `to=` of `GET /api/v1/block-links`).
+Each of them reads one list of the server's origins, which `text.ServerOrigins` builds.
+The link's scheme and host are compared without regard to case, with the scheme's default port dropped, as the web page compares them.
+So a link written at an address keeps its target after the address moves to the former list.
+The web page reads the list from `GET /auth/whoami` when it starts (`web/src/api/origins.ts`), and opens such a link at the page's own origin.
+The `dispatch` command reads the same list from `GET /api/v1/whoami` (Routes, below).
+
+Each entry of the two lists is an absolute `http` or `https` URL with no path, user, query or fragment, written as a browser writes an origin: a lowercase scheme and host, and no default port (`parseOriginList`, `weborigin.Parse`).
+One trailing slash is trimmed.
+The origin check compares a browser's `Origin` with the entry as a string, so any other spelling refuses the start.
+Dispatch picks an address by its `Host`, so no two addresses may share a host name.
+The start refuses each of these, naming the setting, with host names compared at any port:
+
+- An entry that is empty or spelt otherwise, named by its position (`parseOriginList`).
+
+- A served or a former address on the host name of `DISPATCH_SERVER_URL`, or of an address listed before it in either list, named by its position (`checkServedOrigins`).
+
+- A former address on the host name of a `DISPATCH_PROOF_ORIGINS` entry, because a former address passes no proof check, named by its position (`checkServedOrigins`).
+
+- Either list with no `DISPATCH_SERVER_URL` (or `dispatch.serverUrl` in `envoy.json`).
+
+- Either list with `DISPATCH_DEV_SIGNIN=1`, whose fence answers every other `Host` `421 HOST_MISMATCH`.
+
+`rebuild-refs`, `backfill-block-ids` and `backfill-anchor-blocks` read both lists and run the same checks before they open the database.
+A server with both lists empty answers as before, and its `GET /auth/whoami` and `GET /api/v1/whoami` name no `origins`.
+
+A deployment that moves from its tailnet address to a load balancer's address serves both addresses for a while, and then the load balancer's address alone:
+
+1. Serve both addresses.
+   Set `DISPATCH_SERVER_URL` to the load balancer's address, which makes it the canonical address.
+   Set `DISPATCH_SERVED_ORIGINS` to the tailnet address, which keeps that address served.
+   List the callback of each address in the sign-in client before the deploy.
+   Behind an internal Application Load Balancer, set `DISPATCH_TRUSTED_PROXY_RANGES` to its proxy-only subnet (below).
+
+2. Read the access log's `host` field (Access log, below) until no caller that matters uses the tailnet address.
+
+3. Serve the load balancer's address alone.
+   Move the tailnet address from `DISPATCH_SERVED_ORIGINS` to `DISPATCH_FORMER_ORIGINS`.
+   A link written at the tailnet address keeps its target, and the tailnet address passes no cookie origin check, no sign-in and no proof check.
+
+Under `envoy-infra`'s `gcp:Dispatch`, step 1 sets `publicOrigin` to the load balancer's address and keeps the tailnet inputs, and the component renders the tailnet name as the first entry of `DISPATCH_SERVED_ORIGINS`.
+Step 3 unsets the tailnet inputs and lists the tailnet name in `formerOrigins` (`packages/envoy/infra/README.md`, "Moving from the tailnet address to a load balancer's address").
+Where the load balancer needs more than 5 seconds to stop sending requests to a stopping pod, raise `preStopSeconds` and `terminationGracePeriodSeconds` (Running more than one process, below).
+
+`DISPATCH_TRUSTED_PROXY_RANGES` lists the proxies whose `X-Forwarded-For` Dispatch trusts: comma-separated CIDRs, IPv4 or IPv6, each written as the network it names (`10.129.0.0/23`, not `10.129.0.5/23`).
+It is empty by default, so Dispatch trusts no proxy.
+An entry that is empty, no CIDR, an IPv4-mapped IPv6 prefix, not written as its network, or of length 0 refuses the start, named by its position (`parseTrustedProxyRanges`, through `netaddr.TrustedRange`, which `gcp:Dispatch` judges its `trustedProxyRanges` with too).
+A range of length 0 (`0.0.0.0/0`, `::/0`) would trust every peer, so that any caller could pick the address it is logged and rate limited by.
+An IPv4-mapped IPv6 prefix (`::ffff:10.129.0.0/119`) would trust no peer, since Dispatch reads each peer's address as the IPv4 address it holds: write it as an IPv4 prefix.
+One function reads the setting, `auth.ForwardedAddress`, and its answer is the caller address of a request:
+the key of the broker token check's per-address introspection bucket, the access log's `address` (Access log, below) and the previous-shared-token line's `address` (`DISPATCH_AGENT_TOKEN`, above).
+One middleware around the router reads that address once for each request, before any check reads it (`resolveClientAddress`):
+
+- A connection from a peer inside a listed range is read as a proxy such as Google's internal Application Load Balancer writes the header: the client it saw, then the address of its forwarding rule.
+  The caller address is the second entry from the right of the one `X-Forwarded-For` line, and for an IPv6 client the /64 that holds it (`netaddr.ForwardedClient`, which the listener's edge reads Google's balancer with too).
+  Dispatch never reads an entry to its left, because the caller wrote it.
+
+- Such a request whose header that proxy could not have written is answered `400 FORWARDED_FOR_INVALID` before any credential is read: a request with other than one `X-Forwarded-For` line, a line of fewer than two entries, or a second entry from the right that is no IP address.
+  The broker is asked nothing for it, and its access-log line names the connection's own address (`refused`, Access log, below).
+  So a proxy that appends the client alone cannot be listed.
+
+- A peer outside every range, and every peer while the list is empty, keeps the rule Dispatch always had: the rightmost `X-Forwarded-For` entry, or the connection's own address when the header names none.
+  So a forged line of two entries never makes its second entry from the right the key.
+
+`/healthz`, `/livez` and `/metrics` are served above the router (`dispatchHandler`, `cmd/dispatch/main.go`), so they read no caller address and never answer `400 FORWARDED_FOR_INVALID`.
 
 `DISPATCH_ALLOWED_LOGINS`, `DISPATCH_APP_CLIENT_SECRET` and `DISPATCH_ASSET_STORE_BUCKET` are removed:
 a boot that still sets any of them is refused, naming what replaced it.
@@ -195,10 +299,11 @@ The server asks the broker what the token is (RFC 7662 introspection on `/v1/oau
 A revoked token therefore stops resolving within five seconds of the introspection that last called it live, not of the revocation:
 an introspection already in flight when the token is revoked is remembered from the moment it completes, and it may take up to five seconds to complete.
 The proof's `htu` must name one of the origins Dispatch is reached at, plus the request's path:
-`DISPATCH_SERVER_URL`'s origin, or one `DISPATCH_PROOF_ORIGINS` adds, a comma-separated list of origins such as the in-cluster address pods and daemons call, since a client signs the URL it calls.
-Unset, `DISPATCH_SERVER_URL`'s origin is the only one.
-An entry that is not an absolute http(s) URL with no path, query, fragment or user refuses the start, naming it, and an entry equal to `DISPATCH_SERVER_URL`'s origin or to another entry is taken once.
-A proof naming an origin neither setting names is refused as any wrong target is, and a proof is spent once whichever origin it names.
+`DISPATCH_SERVER_URL`'s origin, a served address (`DISPATCH_SERVED_ORIGINS`, above), or one `DISPATCH_PROOF_ORIGINS` adds, a comma-separated list of origins such as the in-cluster address pods and daemons call, since a client signs the URL it calls.
+A proof may name any of them at any `Host`, so an agent whose Dispatch URL is a served address signs for that address.
+With neither `DISPATCH_PROOF_ORIGINS` nor `DISPATCH_SERVED_ORIGINS` set, `DISPATCH_SERVER_URL`'s origin is the only one.
+An entry that is not an absolute http(s) URL with no path, query, fragment or user refuses the start, naming it, and an entry equal to `DISPATCH_SERVER_URL`'s origin, to a served address or to another entry is taken once.
+A proof naming an origin that none of these settings names, a former address included, is refused as any wrong target is, and a proof is spent once whichever origin it names.
 That list is the one setting of its own this credential takes.
 A verified caller acts as the session the token names, for the person it names, or, where the broker names none, for the service it names (the fleet of the machine holding it, the service a read entry names, or the identity a job entry lists), and `actor` in the body does not decide that session:
 absent is accepted, one naming the same session is accepted and its `origin` kept, and one naming any other writer is `403 ACTOR_SESSION_MISMATCH` naming the session the token carries.
@@ -212,7 +317,7 @@ Each refusal is its own code and none repeats the token:
 `401 BROKER_TOKEN_NOT_ACTIVE` (the broker does not hold the token live), `401 BROKER_TOKEN_PROOF_INVALID` (the proof did not meet RFC 9449 Section 4.3, a proof presented twice included
 — a proof is single use by its `jti` and target URI), `401 BROKER_TOKEN_KEY_MISMATCH` (a sound proof signed by a key that is not the token's), `401 BROKER_TOKEN_NOT_A_SESSION` (the token is live but is no session's credential:
 it names no session, it names neither a person nor a service, it was issued to a client other than the exchange a session's token comes from, which a machine login's own access token is, or its project scope and its OAuth scope are a shape no broker mints (the scope `read` or a cut beside the project scope `named` or `person`, the project scope `public` beside a person, without a service or beside any OAuth scope or a cut, the project scope `named` beside no person and any OAuth scope, the project scope `none` or a narrowed one in any shape but a read-only token's, or the scope `approve` in any shape but an approve-only token's; `ciphertoken.ErrNotASession` holds the whole list)
-— Dispatch records a write under the session its credential proved, so it acts on none of these rather than letting a body name a session for a credential that names none), `429 BROKER_TOKEN_RATE_LIMITED` (this source address's introspection bucket is empty;
+— Dispatch records a write under the session its credential proved, so it acts on none of these rather than letting a body name a session for a credential that names none), `429 BROKER_TOKEN_RATE_LIMITED` (the introspection bucket of this caller address, `auth.ForwardedAddress` under `DISPATCH_TRUSTED_PROXY_RANGES` (above), is empty;
 nothing was asked of the broker) and `503 BROKER_UNAVAILABLE` (the broker answered nothing, so the token was never judged
 — a 503 for the reason `OIDC_ISSUER_UNAVAILABLE` is one).
 The live socket (`GET /ws/live`) re-resolves its caller every heartbeat from the request that opened it, and for this credential that re-resolution is the broker's introspection answer alone:
@@ -781,15 +886,15 @@ The Go tests start one (`internal/tests3`, SeaweedFS in a container, since MinIO
   A callback whose code exchange the issuer's token endpoint answers `5xx`, `408` or `429`, whatever OAuth error its body names, answers with a body cut off before it arrives whole, or does not answer, is `503 SIGNIN_UNAVAILABLE` too: that closed set is the issuer down.
   Every other answer is the endpoint answering, and the sign-in fails `502`: a `4xx` with or without an OAuth error, a `2xx` that names an error or holds no token, and a `3xx`.
   A sign-in in flight (its state, its nonce, the page it returns to and when it lapses, ten minutes after it started) travels in the browser's `dispatch_oauth_state` cookie, signed under a key derived from the current signing key for that purpose alone, and no process keeps it:
-  a sign-in one process started completes on whichever process the issuer's redirect reaches, given one `DISPATCH_SERVER_URL` on every process:
-  the exchange must send the callback URL the sign-in started with, and each process builds it from that setting, or without one from the request's `Host`.
+  a sign-in one process started completes on whichever process the issuer's redirect reaches, given the same `DISPATCH_SERVER_URL` and `DISPATCH_SERVED_ORIGINS` on every process:
+  the exchange must send the callback URL the sign-in started with, and each process builds it from the address the request's `Host` names among those settings (Required configuration, above), or without `DISPATCH_SERVER_URL` from the request's `Host`.
   The callback clears the cookie first, and answers `400` "invalid or expired state" to a cookie that does not verify under a key of the set, has lapsed, or names a state other than the one the issuer returned.
   Each sign-in completes at most once: the issuer's code is single-use, and the exchange accepts only an ID token carrying the cookie's nonce.
 
 - Through a shared Cognito sign-in pool (`DISPATCH_SIGNIN_GROUP`), the callback names the person by the email in their pool username (`<provider>_<email>`, for a provider the ID token's `identities` names), never by the `email` claim, which a person can write, and signs in only a member of `DISPATCH_SIGNIN_GROUP`;
   anyone else gets a 403 page naming them.
 
-  With Google directly (`DISPATCH_SIGNIN_DOMAIN`, under Google's issuer and a Google web client whose redirect URI is `<DISPATCH_SERVER_URL>/auth/callback`), the authorization request asks for offline access with `prompt=consent`, so every exchange returns a refresh token, and names the domain as `hd`, a hint only.
+  With Google directly (`DISPATCH_SIGNIN_DOMAIN`, under Google's issuer and a Google web client whose redirect URIs are `<DISPATCH_SERVER_URL>/auth/callback` and `<address>/auth/callback` for each served address), the authorization request asks for offline access with `prompt=consent`, so every exchange returns a refresh token, and names the domain as `hd`, a hint only.
   The callback signs in a person whose ID token's `hd` is the domain and whose `email_verified` is true (the JSON `true` or the string `"true"`;
   any other value is false), named by that `email`, lowercased; the token's `hd` decides, never the email's own domain.
   Anyone else gets a 403 page with the reason: not in the domain, email not verified, or no email.
@@ -870,7 +975,7 @@ The Go tests start one (`internal/tests3`, SeaweedFS in a container, since MinIO
   Only an assertion IAP signed counts as expired: one past its `exp` whose ES256 signature IAP's key set verifies, for this audience, with an `exp` and an `iat` that hold, and whose person the rule admits (`oidc.IAPExpiredError`, `identity.ErrCredentialExpired`).
   An expired assertion that is wrong in any other way (a signature IAP's keys do not verify, another key id, RS256, an account the rule refuses, no `iat`) is refused for that, with its WARN line, as a fresh one is: the verifier checks the algorithm, signature, issuer and audience first, with go-oidc's own expiry check off, and reads `exp`, `iat` and `nbf` itself only from a payload that passed them.
   A key set that cannot be read reaches no verdict, and the request is `503 SIGNIN_UNAVAILABLE`.
-  An unsafe request that carries an assertion is held to Dispatch's origin as one with a session cookie is (`enforceCookieOrigin`), since a browser sends IAP's cookie with another site's request and IAP adds an assertion to it.
+  An unsafe request that carries an assertion is held to the origin of the address its `Host` names as one with a session cookie is (`enforceCookieOrigin`), since a browser sends IAP's cookie with another site's request and IAP adds an assertion to it.
   Dispatch runs no sign-in of its own, so `/auth/start` answers `503 SIGNIN_UNCONFIGURED`, and `POST /auth/logout` signs nobody out of IAP: the next request carries IAP's next assertion.
 
 - Under `iap`, a websocket is the one request whose assertion ages: the live socket and the document socket re-check the assertion their upgrade carried on every heartbeat (15 seconds, `api.whileCallerResolves`), and Google gives an assertion at most ten minutes and the skew.
@@ -1355,7 +1460,7 @@ What the two processes share, and what each keeps to itself:
   Operator subcommands never register.
 
 - A sign-in started on one process completes on the other:
-  its state travels in the browser's signed `dispatch_oauth_state` cookie, not in a process (Identity, above), given one `DISPATCH_SERVER_URL` on every process.
+  its state travels in the browser's signed `dispatch_oauth_state` cookie, not in a process (Identity, above), given the same `DISPATCH_SERVER_URL` and `DISPATCH_SERVED_ORIGINS` on every process.
 
 - `server.started` names the build every live process serves, once each time that build changes.
   A process that finds every live process serving one stamped, non-empty commit that is its own and that the latest row of `server_build_announcements` does not name inserts a row, with `tuple_kinds` the relation kinds its build writes as tuples of the node and tuple store (`refs.TupleKinds`, the kinds `graph_edges`' tuple arm renders);
@@ -1534,6 +1639,24 @@ Shutdown needs none of this: once `Server.Shutdown` begins, Go's server already 
 One race remains: a client can write a request onto an idle pooled connection at the instant the server closes it.
 Clients retry an idempotent request on a new connection, but a proxied `POST` can come back as a `502`.
 
+**The server keeps an idle client connection open for 650 seconds** (`idleTimeout`, `cmd/dispatch/main.go`, which `newHTTPServer` in `cmd/dispatch/conn_age.go` sets as the server's `IdleTimeout`).
+An internal Application Load Balancer keeps an idle connection to a backend for 600 seconds, a value Google fixes, and Google asks for a backend idle timeout above it ("Backend HTTP keepalive timeout" on Google's internal Application Load Balancer page).
+A server that closes an idle connection first can close it at the instant the balancer sends a request on it, and that request fails with a `502`.
+`TestTheServerKeepsAnIdleConnectionOpenPastTheLoadBalancersBackendKeepalive` fails when the timeout is 600 seconds or less.
+`maxConnAge` does not change: it closes a connection that is 60 seconds old after its next response, and it never closes an idle one.
+
+**A stopping process has 30 seconds from its SIGTERM** (`stopGrace`, `cmd/dispatch/shutdown.go`).
+It closes its listener when the signal arrives, so it accepts no new connection after the signal, and it then answers the requests in flight and stops.
+Under `envoy-infra`'s `gcp:Dispatch` the app pod also waits before the signal, and two inputs set that drain:
+
+- `preStopSeconds`, 5 by default and at least 1, is the sleep of the `envoy-dispatch` container's `preStop` hook.
+  The kubelet sends the signal only once the hook returns, so the process still answers while the pod's removal from its Service's endpoints reaches every node's proxy, the front door and any load balancer that sends to it.
+
+- `terminationGracePeriodSeconds`, 35 by default, is the pod's grace period.
+  The kubelet spends the wait and then the process's 30 seconds inside it, so the component refuses one under `preStopSeconds` plus 30, set or defaulted, naming `terminationGracePeriodSeconds`.
+
+A load balancer that takes longer than 5 seconds to stop sending requests to a stopping pod needs a longer wait, and a grace period raised with it (`packages/envoy/infra/README.md`, "gcp:Dispatch").
+
 ### Two builds at once
 
 A release rolls: while build N serves, build N+1 starts beside it on the same Postgres and NATS, and a page or a `dispatch` command of either build can reach a process of either build.
@@ -1581,7 +1704,8 @@ So for each surface the two builds share, this is what build N+1 may change whil
   A server-side write (an agent's edit, a settlement, an import) is bound by this build's manifest alone, so one can still add such an element during a roll; a build of this manifest at an earlier version then answers `409 DOC_NEWER_CONTENT` for that document (the release before the manifest: Generations and holds, below).
   Every write path refuses an element this build reads but may not create yet (`pmdoc`, `refuseUncreatable`), unless the document already holds it, and the editor offers only the elements it may create.
   This build reads and creates `check`'s `subject` and `program`, which manifest version 6 reads and version 7 creates.
-  It reads `plan_task`'s `parent` from version 7 and creates it from version 8, so it refuses a write that adds `parent` to a document not already holding it.
+  It reads and creates `plan_task`'s `parent`, which version 7 reads and version 8 creates.
+  It reads `plan_task`'s `owner` from version 8 and creates it from version 9, so it refuses a write that adds `owner` to a document not already holding it.
   An element stays readable while stored documents may hold it: no release removes a readable element from the manifest.
   A build that still meets an element it does not know answers `409 DOC_NEWER_CONTENT` for that document, and its document socket closes with `4425` (Document errors, below).
   No route repairs, replaces or rebuilds such a document, since each of those would delete the element;
@@ -1816,6 +1940,7 @@ The four that run passes (`duty.RunWoken`) start two passes no closer together t
   Like `20261123080000`, it uses bounded writes alone.
   Migration `20261127114415` adds `plan_task`'s `parent` attribute node, read from version 7 and created from version 8, and moves every block type to version 7, the version `pmdoc/schema/blocks.json` declares, in the same shape.
   It sorts above `20261125125703_btree_gin`, so it needs a store where `btree_gin` is applied already: its release follows the release that first holds `btree_gin`, as that migration's release note requires of every later migration, and `TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema` takes the census of each type migration with the migrations through `btree_gin` applied first.
+  Migration `20261128205540` adds `plan_task`'s `owner` attribute node, read from version 8 and created from version 9, and moves every block type to version 8, the version `pmdoc/schema/blocks.json` declares, in the same shape; it sorts above `btree_gin` too, and needs it applied as `20261127114415` does.
   Each read runs in one read-only transaction at repeatable read, so a migration that commits while it reads is read whole by the next read, never half.
   A store schema above the version this binary was built for is a store the next release migrated: the process installs it at its own version, with the elements whose `since` is at or below that version and nothing else, and keeps serving, its boot and `/healthz` unaffected, so a release that ships a type migration takes no process of the previous build out of service.
   A read that moved the schema the process serves first writes the numbers it serves now into its registry row (`processes.Registration.RefreshSchema`), then closes every document socket it holds (`docs.Service.CloseDocumentSockets`); the browser connects again presenting the schema its own build compiled, and that admission decides against the schema installed now.
@@ -2075,7 +2200,8 @@ That wait can outlive the usual shutdown reserve only while `Client.Close` waits
 ### The Legion state intake
 
 The Legion state intake (`legion.Intake`, `internal/dispatch/legion/intake.go`) takes every Legion daemon's state events from the durable `legion-state-events` on `notifications.legion.*.state`, under a hold as the GitHub intake's is (`delivery.NewHeldDurable`), and runs whenever the process has NATS, with or without the GitHub App.
-A daemon publishes one message for each transaction it committed that moved what Dispatch observes: an issue's phase, tree, slot or wait, a role's claim, the admission block, or its boot.
+A daemon publishes one message for each transaction it committed that moved what Dispatch observes: an issue's phase, tree, slot, wait or step role, a role's claim, the admission block, or its boot.
+An issue's step role (`stepRole`) is the role of the deployment whose step the issue runs or is held from, so a move from one step of the deployment to another, which moves no phase, publishes a message that names the step role.
 Each message names the store its sequence is counted in (`stateId`, which the state route serves as `daemon.stateId`), and the intake applies no message of another store than the one its starting point read, and no message at all while no good whole read has given the project's cursor a store.
 A write of the project's Legion setting that names another daemon, and a delete of the setting, record the store the cursor held as the store of the daemon the setting named before, with the URL the cursor followed (`legion_event_cursors.previous_state_id`, `previous_state_url`).
 The intake finishes each message of that store unapplied while the cursor holds no store or another store, and logs `legion intake: a state message of the daemon the project's Legion setting named before is dropped` at INFO, at most once an hour for each project.
@@ -3276,7 +3402,7 @@ A plan review's state is `approved`, so `0120`'s trigger gives its row a sequenc
 The constant default rewrites no row, so the statement holds `artifact_reviews` `ACCESS EXCLUSIVE` for the catalog change alone; its census answers `0`.
 
 Migration `20261102122200_check_results` creates `check_results`, one row per result recorded against a `check` block of an issue's Verification document (`dispatch result`).
-A row names the issue the result was recorded on, the check's own issue, document, block id, that block's `changed_version` and `text_sha256` when the result was recorded, the `role` that ran it, the `surface`, `run`, `observed`, `commit_sha`, `negative_control`, the `failed`, `skipped` and `excluded` counts, the `verdict`, the `screenshots`, the session and actor, and the `event_seq` of the `result.recorded` event on the check's issue.
+A row names the issue the result was recorded on, the check's own issue, document, block id, that block's `changed_version` and `text_sha256` when the result was recorded, the `role` (the role its session held on the recording issue, and `""` for none, as `POST /api/v1/issues/{key}/results` below stores it since migration `20261128161114_check_results_no_role`; a row recorded before that keeps the role its request named), the `surface`, `run`, `observed`, `commit_sha`, `negative_control`, the `failed`, `skipped` and `excluded` counts, the `verdict`, the `screenshots`, the session and actor, and the `event_seq` of the `result.recorded` event on the check's issue.
 The stored digest and changed version are what say the check's words moved after a result was recorded: a read compares them with the block's digest and changed version now, and the words moved where both differ.
 Nothing updates a row — another run is another row — and a table check refuses a `pass` that counts a failed, skipped or excluded case.
 `check_results_check` serves the Verification tab's read of one check's results newest first, and `check_results_issue` an issue's own reads.
@@ -3292,6 +3418,12 @@ Migration `20261117093000_check_results_commit_repo` adds the nullable column `c
 Such a repository is one with an open or merged linked pull request that GitHub said holds the commit, and no other: where a linked read did not answer and no repository is shown to hold the commit, no result is stored at all (`502 GITHUB_UNREADABLE`).
 The results read compares an `after_merge` or `default_branch` result with that repository's branches where the column names one, and reads a `before_merge` result's pull requests through it.
 A nullable column with no default rewrites no row; the ALTER holds ACCESS EXCLUSIVE on `check_results` for the catalog write alone, the previous release neither reads nor writes the column, and its census answers `0`.
+
+Migration `20261128161114_check_results_no_role` widens the role check of `check_results` to take the empty string beside every role of a-z and - it took: the role of a result stored with no role, which is a session's that holds no role of its recording issue, a session's whose credential does not prove it on a project that records proven sessions, and a person's (dispatch://INFRA-3994).
+It drops `check_results_role_check` without `cascade` and adds it back `not valid`, so it reads no stored row: none can fail a check wider than the one it was written under.
+Both are the census's catalog-only `alter table` forms, so the migration is exempt from the table size limit at any size, it holds `check_results` `ACCESS EXCLUSIVE` for the catalog write alone, and its census answers `0`.
+The release before it writes only roles of a-z and -, which the wider check takes, so the two run against it at once.
+Rolling back past it is an image rollback alone; once a row holds the empty role, the narrower check cannot be put back without refusing that row.
 
 Migration `20261125125702_after_merge_states` stores merge metadata, commit ancestry answers and deploys for result comparison.
 `pull_request_heads.merge_commit_sha` defaults to `''`, and `merged_at` is nullable.
@@ -3346,7 +3478,7 @@ It deletes the migration's version row, so the next boot of this release applies
 Migration `20261116163813_issue_role_holders` creates `issue_role_holders`, the session that holds each Legion role of an issue, which the Legion daemon publishes (`PUT /api/v1/issues/{key}/role-holders`, Routes below).
 The key is `(issue_key, role)`, and a unique index on `(issue_key, session)` keeps a session to one role of an issue.
 The `role` check names the six Legion roles, and a row goes with its issue.
-A later release reads the table in the write transaction of a result, so that the stored role of a result is the role that its session holds.
+The results route reads the table in the write transaction of a result (`POST /api/v1/issues/{key}/results`, Routes below), so that the stored role of a result is the role that its session holds on the recording issue, and no role where it holds none; the release that added the table stored the role the request named.
 A new table: the foreign key holds `issues` in `SHARE ROW EXCLUSIVE` for the migration's transaction, so an issue write waits behind it while a read does not; otherwise nothing existing is read or rewritten, the previous release neither reads nor writes it, and its census answers `0`.
 
 Migration `20261125002856_issue_role_holders_daemon_proven` adds `issue_role_holders.daemon_proven`, `boolean not null default false`: whether the credential that wrote a pair held `legion-status` and proved a daemon's session, which only a daemon's own broker token does.
@@ -3380,6 +3512,11 @@ A row of a step of an option also holds, in `moved`, what that step changed, whi
 The head of the call's recovery point stays in `request_keys.recovery`, and a row goes with its key through the foreign key's cascade.
 Each step adds one row, where the step would otherwise rewrite a growing value in the key's row.
 A new table: the foreign key holds `request_keys` in `SHARE ROW EXCLUSIVE` for the migration's transaction, so a keyed request's claim waits behind it while a read does not; otherwise nothing existing is read or rewritten, the previous release neither reads nor writes it, and its census answers `0`.
+
+Migration `20261124122030_issue_role_holders_any_role` widens the `role` check of `issue_role_holders` from the six Legion roles to the role grammar, `^[a-z][a-z0-9-]{0,31}$` other than `controller`, the names `legionrole.IsRole` takes: a role a Legion deployment defines in its settings holds a role of an issue as the six do, and the route takes it (`PUT /api/v1/issues/{key}/role-holders`, Routes below).
+The check is dropped without `cascade` and added back `not valid`, so no stored row is read: each was written under the narrower check.
+It narrows nothing, so it rolls: the release before it writes only the six, which the wider check takes, and reads a role as text.
+Both statements are catalog-only, so the census exempts it from the table size limit at any size, and its census answers `0`.
 
 Migration `20261117190118_events_owed_keys` adds `events.owed_keys`, nullable `text[]` with no default: what an event still owes once the outbox's last record of it was written (`recordBatch`, `owedKeys`).
 It holds the key of each destination of the event's list that no batch has reached, the owner's topic family spelled `topic-family`, a session's own subject and a role's topic by their subjects, and `any-session` beside them when the event's recipient read failed;
@@ -4411,7 +4548,7 @@ A paragraph whose text holds a `-protect` value (repeatable) is never edited, so
 
 ## Reference graph
 
-Mentions (`dispatch://` references and same-origin dashboard URLs) in document versions, ask questions, comment bodies, and issue messages are indexed into `refs` on every write;
+Mentions (`dispatch://` references, and dashboard URLs at an address of the server's: `DISPATCH_SERVER_URL`, a served address or a former address) in document versions, ask questions, comment bodies, and issue messages are indexed into `refs` on every write;
 migration `0032_refs_provenance` gives each edge a `kind`, `created_at`, and `source_seq` (the `events.id` that introduced it), and creates the `graph_edges` view, which unions those mentions with the structural relations already stored on the node tables (`child_of`, `attached_to`, `anchored_to`, `owned_by`, `replies_to`, `followed_by`).
 A tab of an issue that is a view of the issue, as the dashboard's pages file (`packages/contracts/src/dashboard-pages.json`, which the server embeds as the copy `internal/dispatch/text/dashboard-pages.json`) names them, is a mention of the issue: its page (`/issues/<KEY>/activity`) and its reference (`dispatch://<KEY>/activity`, and `dispatch://<KEY>/log` for the Conversation tab) are each an edge to the issue, and a document's page by the singular `/issues/<KEY>/artifact/<slug>` names the document as the plural does.
 The name of a typed block's `block[]` attribute is an edge kind too:
@@ -4486,7 +4623,8 @@ DATABASE_URL=postgres://... envoy-dispatch rebuild-refs
 
 reparses every source and reconciles the index with the text (surviving edges keep their provenance, edges of deleted sources are removed), marks every document owed a block index and every comment, message and ask owed a block index of its own blocks, an ask's parts included, which the server's block-index reconciliation then indexes, and prints `rebuild-refs: documents=N asks=N comments=N messages=N orphans=N edges=N blocks_owed=N items_owed=N`, `blocks_owed` being the documents it marked and `items_owed` the comments, messages and asks.
 It reads `dispatch.server_url` from the envoy config the same way the server does and refuses an empty value:
-dashboard-URL mentions are recognised only against it, so an empty URL would drop them all.
+dashboard-URL mentions are recognised only against it and the addresses beside it, so an empty URL would drop them all.
+It reads `DISPATCH_SERVED_ORIGINS` and `DISPATCH_FORMER_ORIGINS` too, and refuses before it opens the database what the server refuses at its start (`rebuildRefsOrigins`), so a link at a served or a former address keeps its edge.
 
 A picture in a message, comment, reply, ask question, answer or resolution reason is CommonMark's image syntax whose address is the picture's own Dispatch reference, versioned:
 `![<file name>](dispatch://<owner>/artifact/<slug>@v<N>)`, where the owner is an issue key, a project key, or `agent/<session id>` for an agent's conversation.
@@ -4960,7 +5098,7 @@ Dispatch writes one line per served request, always, with no setting to turn it 
 It is written at INFO when the request ends, through the process's own logger:
 
 ```
-time=2026-10-25T05:55:15.446Z level=INFO msg="dispatch: request" method=POST route=/api/v1/issues path=/api/v1/issues caller_kind=session caller=session-0123456789abcdef address=203.0.113.9 user_agent=dispatch-cli/1.0 status=201 elapsed_ms=10 bytes=412 credential=shared-token
+time=2026-10-25T05:55:15.446Z level=INFO msg="dispatch: request" method=POST route=/api/v1/issues path=/api/v1/issues caller_kind=session caller=session-0123456789abcdef host=a.example.test address=203.0.113.9 peer=192.0.2.1 user_agent=dispatch-cli/1.0 status=201 elapsed_ms=10 bytes=412 db_ms=6 db_calls=4 db_wait_ms=0 roster_wait_ms=0 credential=shared-token
 ```
 
 Each item below names a field of the line, then what it holds.
@@ -4973,6 +5111,9 @@ Each item below names a field of the line, then what it holds.
 
   The route's own pattern (`/api/v1/issues/{key}`), so one route's requests group together whatever ids their paths carry;
   `unmatched` for a path under `/api`, `/v1`, `/auth`, `/ws` or `/healthz` that no route answers.
+  `/auth/start` and `/auth/callback` answer a former address's host with the `404` of a path no route serves, and log that request under their own pattern, once.
+  `refused` is the route of a request that the router refuses before any route reads it: the `400 FORWARDED_FOR_INVALID` of a request from a peer in `DISPATCH_TRUSTED_PROXY_RANGES` whose `X-Forwarded-For` that proxy could not have written (`accesslog.Refused`).
+  Its line holds the same fields as every other line, its `caller_kind` is `anonymous`, and its `address` is the connection's own address.
 
 - `path`
 
@@ -4980,16 +5121,28 @@ Each item below names a field of the line, then what it holds.
 
 - `caller_kind`
 
-  How the caller authenticated: `user` (a signed-in person), `session` (the session a bearer named in its `actor`, or the one a broker-issued token proved), `token` (a personal agent token with no session named), `service` (a verified service-account token), `broker-token` (an access token the secrets broker issued, on a line no session was named on), `shared-token` (`DISPATCH_AGENT_TOKEN` with no session named), or `anonymous` (a public route, a request whose credential was refused, or an `unmatched` path).
+  How the caller authenticated: `user` (a signed-in person), `session` (the session a bearer named in its `actor`, or the one a broker-issued token proved), `token` (a personal agent token with no session named), `service` (a verified service-account token), `broker-token` (an access token the secrets broker issued, on a line no session was named on), `shared-token` (`DISPATCH_AGENT_TOKEN` with no session named), or `anonymous` (a public route, a request whose credential was refused, an `unmatched` path, or a `refused` request).
 
 - `caller`
 
   Who that is: the person's lowercase email, the session id, the personal token's owner, the service-account subject, or the person a broker-issued token acts for.
   `shared-token` and `anonymous` name nobody.
 
+- `host`
+
+  The `Host` the request was sent to, as the client wrote it, with its case and its port.
+  It says which of the server's addresses the caller uses: `DISPATCH_SERVER_URL`, a served address or a former address.
+  So an operator moves an address to `DISPATCH_FORMER_ORIGINS`, and later removes it, only when no caller that matters still uses it.
+  A forwarded header changes nothing here.
+  The line of a Google sign-in callback names the person (`caller`) and the address the sign-in came back to (`host`).
+
 - `address`
 
-  The rightmost `X-Forwarded-For` entry, the address the load balancer in front of Dispatch saw, or the connection's own address when there is none.
+  The caller's address, `auth.ForwardedAddress`, which one middleware around the router reads once for each request under `DISPATCH_TRUSTED_PROXY_RANGES`.
+  On a connection from a peer in a listed range, it is the second entry from the right of the one `X-Forwarded-For` line, the client address that a proxy such as Google's internal Application Load Balancer appends before the address of its forwarding rule, and for an IPv6 client the /64 that holds it.
+  An entry to the left of that one is text the caller wrote, and the line never names it.
+  A request from such a peer whose header that proxy could not have written is answered `400 FORWARDED_FOR_INVALID`, and its line names the connection's own address, under the route `refused`.
+  On any other connection it is the rightmost `X-Forwarded-For` entry, the address the load balancer in front of Dispatch saw, or the connection's own address when there is none.
 
 - `peer`
 
@@ -5020,6 +5173,29 @@ Each item below names a field of the line, then what it holds.
   The response body the handler wrote.
   A websocket upgrade is `101` with `0` bytes: its frames are written on the connection it took.
 
+- `db_ms`
+
+  The milliseconds the request spent in database statements made on its own context: each statement from its send to its end, as the store's pgx tracer sees it (`store.requestTimer`).
+  A query ends when its rows close, so the time the handler spends reading and scanning its rows is inside its time; a batch runs from its send to the close of its results.
+  Statements the request runs side by side each add their own time, so `db_ms` can pass `elapsed_ms`.
+  Work Dispatch runs on a context of its own adds nothing: the listener fetch behind `roster_wait_ms` and its write of the stored copy, the work a request hands to the background (a broadcast's delivery, a question's answering run and the store of display trees, each on a context that masks the request's line, `api.detachedFrom`), and a websocket's heartbeat checks of its caller.
+
+- `db_calls`
+
+  How many statements those were: each statement sent on its own (a transaction's `begin` and `commit` among them), each query of a batch, and each copy.
+  When pgx prepares a statement before it runs it, the prepare is inside that statement's time and is not counted on its own.
+
+- `db_wait_ms`
+
+  The milliseconds the request waited for a pooled connection: from the start of each acquire to the connection the pool handed over, which takes in the time to open a connection when the pool opens one for it.
+  It is not part of `db_ms`.
+
+- `roster_wait_ms`
+
+  The milliseconds the request spent reading the listener's session list for a `route_status` or an agents list (`readRouteRoster`): its read of the stored copy every process shares, and any wait for a fetch from the listener when that copy is older than 5 s.
+  `0` when the request read no roster, as a list with no routed issue does.
+  The read of the stored copy is a statement, so its time is in `db_ms` and `db_calls` too.
+
 - `credential`
 
   Only on a `session` line: the credential behind the session.
@@ -5045,8 +5221,9 @@ Each item below names a field of the line, then what it holds.
   Only when the handler panicked (an artifact download whose store fails mid-stream aborts this way): `true`.
   The line is still written, and the panic still reaches the server.
 
+The four fields after `bytes` are on every line, `0` when the request spent nothing there, and they come right after it: a production look (`packages/dispatch/e2e/acceptance/priorities-production.sh`) reads `status`, `elapsed_ms` and `bytes` as fields next to each other, so no field goes between them.
 The line never carries a token, a cookie, a query string, a request body or a response body; a search's line carries `search_key` in place of its query.
-The text in it a caller wrote, `method`, `path`, a session's `caller`, `address` and `user_agent`, is each cut to 256 bytes.
+The text in it a caller wrote, `method`, `path`, a session's `caller`, `host`, `address` and `user_agent`, is each cut to 256 bytes.
 
 A websocket resolves its caller again on every heartbeat, and that resolution does not change the line: it names the caller the connection was admitted as.
 
@@ -5055,7 +5232,8 @@ every `/api/v1` route, the document websocket and the live socket (`/ws/live`), 
 The dashboard's own pages and assets write none, so a browser's page loads do not bury the callers.
 `/healthz`, which a load balancer calls every few seconds, `/livez`, which a liveness or startup probe calls, and `/metrics`, which a scraper calls, write none either.
 Three answers are given before any route runs and write none:
-the `403` a cookie request from another origin gets, the `421` a request for another host gets on a server with local sign-in, and the `307` redirect Go's router gives an unclean path (`/api/v1//issues`) or a prefix route called without its trailing slash (`/api/github/rest`).
+the `403` a cookie request from another origin gets (a cookie write at a former address included), the `421` a request for another host gets on a server with local sign-in, and the `307` redirect Go's router gives an unclean path (`/api/v1//issues`) or a prefix route called without its trailing slash (`/api/github/rest`).
+A fourth answer, the `400 FORWARDED_FOR_INVALID` of a request from a peer in `DISPATCH_TRUSTED_PROXY_RANGES` whose `X-Forwarded-For` that proxy could not have written, is given before any route runs and writes one line, with the route `refused`.
 Match the line as `msg="dispatch: request"`: the previous-shared-token warning's message starts with the same words.
 The line is one synchronous write to stderr per request, so a log pipe that blocks stalls requests.
 
@@ -5132,7 +5310,7 @@ Where the answer's status already went out, the server sends no more of the body
 `TestTheGuideNamesTheMembersEachAnswersRouteCanLeaveOut` holds this list to that table.
 An answer names a member only when it leaves that member out.
 
-- `GET /api/v1/issues/{key}`: `/route_status`, `/route_holder`, `/route_status_reason`, `/holder_state`, `/last_seen`, `/takeable_at`, `/design_gates`, `/referenced_by_count`, `/open_asks/*/referenced_by_count`, `/components/ids`, `/components/unknown`, `/open_asks/*/revision`, `/open_asks/*/options/*/id`, `/open_asks/*/answer/id`, `/open_asks/*/waiting_on_person`, `/open_asks/*/approval/documents`, `/artifacts/*/approval/documents`, `/open_asks/*/question`, `/open_asks/*/options`, `/open_asks/*/multiple`, `/open_asks/*/urgency`, `/open_asks/*/question_tree`, `/artifacts/*/approval/content_sha256`, `/artifacts/*/approval/content_sha256_source`, `/open_asks/*/anchor/block_id`.
+- `GET /api/v1/issues/{key}`: `/route_status`, `/route_holder`, `/route_status_reason`, `/holder_state`, `/last_seen`, `/takeable_at`, `/design_gates`, `/pull_request`, `/referenced_by_count`, `/open_asks/*/referenced_by_count`, `/components/ids`, `/components/unknown`, `/open_asks/*/revision`, `/open_asks/*/options/*/id`, `/open_asks/*/answer/id`, `/open_asks/*/waiting_on_person`, `/open_asks/*/approval/documents`, `/artifacts/*/approval/documents`, `/open_asks/*/question`, `/open_asks/*/options`, `/open_asks/*/multiple`, `/open_asks/*/urgency`, `/open_asks/*/question_tree`, `/artifacts/*/approval/content_sha256`, `/artifacts/*/approval/content_sha256_source`, `/open_asks/*/anchor/block_id`.
 
 - `GET /api/v1/issues`, whose answer without a page is an array and whose page holds the issues under `issues`: `/*/route_status`, `/*/route_holder`, `/*/route_status_reason`, `/*/components/ids`, `/*/components/unknown`, `/issues/*/route_status`, `/issues/*/route_holder`, `/issues/*/route_status_reason`, `/issues/*/components/ids`, `/issues/*/components/unknown`.
 
@@ -5181,6 +5359,8 @@ The reasons, which `asof.AbsentFields` gives for each member:
 - The component model keeps no history, so the members of an explicit component attachment are left out.
 
 - No event records the field: the design gates, the snoozes, a block's token, embedding and place, the id of an untyped block of a version that `document_indexed_versions` does not hold, the ids of a table's rows and cells, a document version's token where Dispatch stored none (all before 2026-11-03), and the state of a delivery attempt that no receipt or reply event dates.
+
+- `pull_request_heads` keeps only the present state of each pull request, so an issue read at a cut leaves out its pull request.
 
 - No event dates the orphaning of a comment's anchor that an accept or a reject of a suggestion recorded before its `409 ANCHOR_ORPHANED` appended a `comment.anchor_refreshed` of its own, or that a delete of the suggestion recorded: only an anchor refresh event dates an orphaning (`asof.CommentAnchorsOrphanedNotGivenStatement`).
   So whether the anchor's mark was gone is left out at a cut where the comment's newest event gives the anchor as not orphaned and the record shows it orphaned before the comment's next event, with no refresh that dates it.
@@ -5366,8 +5546,10 @@ Each item below names a path with its method and identity, then its purpose.
 
   Start Google sign-in at the sign-in issuer:
   the Cognito sign-in pool, or Google itself for `DISPATCH_SIGNIN_DOMAIN`, asking for offline access with `prompt=consent` and the domain as `hd`, with the sign-in's state in the signed `dispatch_oauth_state` cookie.
+  The issuer sends the browser back to the callback of the address the sign-in started at: `DISPATCH_SERVER_URL`'s, or a served address's when the request's `Host` names that address (`DISPATCH_SERVED_ORIGINS`).
   `503 SIGNIN_UNCONFIGURED` on a server with no `DISPATCH_SIGNIN_*`;
   `503 SIGNIN_UNAVAILABLE`, and no cookie, while the issuer's discovery document has not been read.
+  At a former address's host, at any port, it answers the `404` a path no route serves answers, since a sign-in that started there would end at another host.
 
 - `/auth/callback` (GET; sign-in state)
 
@@ -5376,6 +5558,8 @@ Each item below names a path with its method and identity, then its purpose.
   under a domain, named by the verified `email` of a Google account whose `hd` is the domain, anyone else refused with a 403 page giving the reason.
   Record the person and the refresh token (and, under a domain, the account's `sub`, ending the address's sessions when another account held it), issue the cookie.
   Any process holding a key of the set completes a sign-in another process started.
+  The code exchange names the callback URL of the address the request came to, the one `/auth/start` sent the issuer from that address.
+  At a former address's host, at any port, it answers the `404` a path no route serves answers.
   `400` "invalid or expired state" when the state cookie is missing, does not verify, has lapsed or names another state;
   `400` "missing code or state in callback", or "the callback's code is longer than 2048 bytes", before any request to the issuer, when the callback carries no code or state or a code longer than 2048 bytes;
   `503 SIGNIN_UNAVAILABLE` while this process has not read the issuer's discovery document, or when the issuer's token endpoint answers the exchange `5xx`, `408` or `429`, answers with a body cut off before it arrives whole, or does not answer;
@@ -5390,6 +5574,10 @@ Each item below names a path with its method and identity, then its purpose.
 
   Return the resolved person, `{kind: "user", login, event_head}` with `login` their lowercase email and `event_head` an event id at or below which every event is final, read when the sign-in check answered.
   The page starts its events subscription from that id.
+  `origins`, only where the server is configured with a served or a former address, names the server's origins: `DISPATCH_SERVER_URL`'s origin, then each served address, then each former address.
+  A server with neither list answers the three keys above alone, as before.
+  The page reads this list when it starts (`web/src/api/origins.ts`): a link at any address in it is a reference, and the page opens it at the page's own origin.
+  Where the answer has no `origins`, the page reads links at its own origin alone.
   The sign-in check comes first: a caller who is not signed in is `401 NO_IDENTITY` and the head is never read.
   A signed-in caller is `503 EVENT_HEAD_UNAVAILABLE` while no event id is proven final yet, which ends on its own and which the page asks again for, and `503 EVENT_HEAD_READ_FAILED` when the head cannot be read, which the page retries twice and then shows as an error.
 
@@ -5541,8 +5729,8 @@ Each item below names a path with its method and identity, then its purpose.
 - `/api/v1/artifacts/{id}/_test/room-counters` (GET; cookie, trusted header, or bearer; `DISPATCH_TEST_HOOKS=1`)
 
   What this process did with the document since the process started, and what its room holds now:
-  `{"room_failures": n, "lock_waiting_compactions": n, "room_closes": n, "settlement_resumptions": [RFC 3339 time, ...], "awareness_clients": n}` - its room failures, lock-waiting compactions, closes of a room of the document by the service (a replaced history, an issue's close or reopen, a failed room's eviction, shutdown;
-  not ygo's idle retirement), the time of each settlement-resumption pass that armed the document's owed settlement, and the awareness client entries its room of the document holds now (0 with no room here), which `maxAwarenessClientsPerRoom` bounds.
+  `{"room_failures": n, "lock_waiting_compactions": n, "room_closes": n, "notified_head": n, "swept_head": n, "listen_stands": n, "notified_issue_closes": n, "rechecked_issue_closes": n, "relayed_awareness": {"<client>": {"states": n, "removals": n, "expired": n}, ...}, "settlement_resumptions": [RFC 3339 time, ...], "awareness_clients": n}` - its room failures, lock-waiting compactions, closes of a room of the document by the service (a replaced history, an issue's close or reopen, a failed room's eviction, shutdown;
+  not ygo's idle retirement), the highest version its room of the document held every update through after a catch-up another process's notification asked for, or its retry (not a room's start, the retry of a catch-up nothing notified, or a catch-up asked again after a replaced history), and after the sweep each `LISTEN` that stands runs, the `LISTEN`s its listener has stood up (one at start, one more for each redial; the same for every document), the notifications that the document's issue closed or reopened that its issue-open lane applied (not the recheck after a `LISTEN`, nor the append gate's close of a room whose append it refused) and, apart from them, the closes of its room the recheck after a `LISTEN` made (not a recheck that found the room's record matching the issue), per awareness client the states and removals of that client its room took from other processes' notifications (not an entry it dropped as stale, nor a change the room made itself) and, apart from them, the room's removals, with no notification, of a client it took from another process (its expiry of that client, or a local peer's frame that removes it), the time of each settlement-resumption pass that armed the document's owed settlement, and the awareness client entries its room of the document holds now (0 with no room here), which `maxAwarenessClientsPerRoom` bounds.
   Not mounted otherwise.
 
 - `/api/v1/artifacts/{id}/_test/hold-persistence` (POST; cookie, trusted header, or bearer; `DISPATCH_TEST_HOOKS=1`)
@@ -5739,6 +5927,7 @@ Each item below names a path with its method and identity, then its purpose.
   Turn the project's proven-sessions setting (`projects.proven_sessions`) on with `PUT` or off with `DELETE`; a new project has it off.
   While it is on, an architect's write of an issue's spec or Verification document, and the Legion daemon's close, reopen or write that takes an issue out of Legion, pass only on a credential that proves the writer's session, a broker token of that session (`403 DOCUMENT_WRITER_NOT_ARCHITECT`, Document errors below).
   A role-holder publication then passes only on a credential that proves `legion-daemon:<project>`, or `legion-daemon:<P>` of another project's daemon on a broker token that names `P`, and any other is `403 ROLE_HOLDER_NOT_PROVEN` (`/api/v1/issues/{key}/role-holders`, below).
+  A result recorded on an issue of the project then stores the role its session holds only on a credential that proves that session, and no role on any other (`/api/v1/issues/{key}/results`, below).
   Turning it on makes a check stronger, so any credential that may write the project's issues may send the `PUT`, which declares no OAuth scope, and the project's daemon can send it with its own project-scoped token; a bearer names its session in `actor`.
   Turning it off makes a check weaker, so the `DELETE` needs the `person` scope and records the person: a credential the deployment configured, the shared token or a pod's, holds none and is `403 OAUTH_SCOPE_REQUIRED`, so no machine turns the setting off.
   A token scoped to another project turns the setting on with the `PUT`, as the shared token does, and its `DELETE` needs the `person` scope, as every caller's does.
@@ -5779,7 +5968,8 @@ Each item below names a path with its method and identity, then its purpose.
 - `/api/v1/projects/{key}/legion/board` (GET; cookie, trusted header, or bearer)
 
   The Legion board of the project its path names, from what Dispatch recorded of that project's daemon (the Legion state intake, Background loops above); the `/ws/live` `legion` view carries the same body and pushes each change, and no page draws it.
-  Twelve columns (`queue`, `design`, `planning`, `implementing`, `testing`, `reviewing`, `accepting`, `retro`, `merging`, `awaiting_children`, `awaiting_person`, `held`), each card naming its issue's key, title, own priority, the priority it resolves to and the issue that priority comes from (`priority`, `resolved_priority`, `priority_from`), phase and when that phase began, the slot it holds, the roles in a turn now, the issues a blocker link holds it on (for a parent in `awaiting_children`, the open children the daemon lists it as blocked on, not blocker links), what it waits on from a person, its tree root and the children of its tree that have not started; and a header with the slots in use, the slot cap, the queue's length and the last read of the daemon with its failure.
+  Thirteen columns (`queue`, `design`, `planning`, `implementing`, `testing`, `reviewing`, `step`, `accepting`, `retro`, `merging`, `awaiting_children`, `awaiting_person`, `held`), each card naming its issue's key, title, own priority, the priority it resolves to and the issue that priority comes from (`priority`, `resolved_priority`, `priority_from`), phase and when that phase began, the slot it holds, the roles in a turn now, the issues a blocker link holds it on (for a parent in `awaiting_children`, the open children the daemon lists it as blocked on, not blocker links), what it waits on from a person, its tree root and the children of its tree that have not started; and a header with the slots in use, the slot cap, the queue's length and the last read of the daemon with its failure.
+  The `step` column holds an issue at a step of a role the Legion deployment defines.
   `404 LEGION_NOT_CONFIGURED` when the project names no daemon, `400 INVALID_PROJECT` for a key that is not a project key, `404 PROJECT_NOT_FOUND` for a project that does not exist.
 
 - `/api/v1/issues/{key}/legion` (GET; cookie, trusted header, or bearer)
@@ -5888,6 +6078,9 @@ Each item below names a path with its method and identity, then its purpose.
   A read-only token that carries a cut is answered here.
   A route that answers `as_of` answers such a token as of its cut, and every other read refuses it `403 AS_OF_TOKEN_NOT_SERVED` (Reads at a past time, above).
   A Legion daemon's own broker token answers `["legion-status"]`: with `DISPATCH_LEGION_STATUS_SCOPE` on, that scope or `person` lets a credential make the three writes of a Legion issue that `/api/v1/issues/{key}` (PATCH) and `/api/v1/issues/{key}/status-change` (POST) refuse to any other, but for the owning architect's status write (`/api/v1/issues/{key}` (PATCH), below).
+  Either shape carries `origins` too, the list `GET /auth/whoami` names (`hostOrigins`), absent where the server has neither list.
+  The `dispatch` command reads it: a link at any of those addresses is the reference its path names, whatever address the command is configured with.
+  A failed call, or an answer with no `origins`, leaves the command reading its own configured address alone.
 
 - `/api/v1/dashboard/builds` (GET; cookie, trusted header, or bearer)
 
@@ -5936,7 +6129,7 @@ Each item below names a path with its method and identity, then its purpose.
     `resolved_priority` is the priority the issue works at: its own, else that of the nearest issue above it on its parent chain that has one, in any project and within `refs.IssueDepthCap` links (32), else null.
     `priority_from` is the key of the issue that `resolved_priority` comes from, and null where the priority is the issue's own or there is none.
     Both are always present, and null where there is none, because the Legion daemon reads an absent `resolved_priority` as a Dispatch that resolves none (`packages/daemon/internal/dispatch/wire.go`).
-    One walk resolves them for every read, `refs.IssuePriorityTerms` in `internal/dispatch/refs/issues.go`.
+    One rule resolves them for every read, the walk `refs.IssuePriorityTerms` in `internal/dispatch/refs/issues.go`; this list reads that walk's rows from its one walk up its rows' parent chains (`refs.IssueChainTerm`), which takes the same step.
     A chain that reaches the cap with no priority resolves none, and the read refuses nothing.
     Every reader that shows, filters, orders or counts issues by priority reads `resolved_priority`: the `priority` filter above, the Inbox's rows and its Mark all read, the open asks' order, the Legion board, the architecture tree and the delivery views ([Database migrations](#database-migrations), `20261127112234_issues_done_p0`).
 
@@ -6253,7 +6446,7 @@ Each item below names a path with its method and identity, then its purpose.
   A keyed call keeps its progress in its request key's recovery point, so a repeat finishes what its first attempt left (Keyed writes, above).
   A refused write stops the call, and no later write runs.
   Each refusal that the route answers carries `changed` beside its `code` and `error`: the entries of the writes that committed before it, `[]` when none did.
-  Two refusals of the router come before the route and carry no `changed`: the `421 HOST_MISMATCH` of a server with the dev sign-in on, and the `403` of an unsafe request that carries a session cookie or an IAP assertion and no `Authorization`, from another origin (`enforceCookieOrigin`).
+  Three refusals of the router come before the route and carry no `changed`: the `400 FORWARDED_FOR_INVALID` of a request from a trusted proxy whose `X-Forwarded-For` that proxy could not have written, the `421 HOST_MISMATCH` of a server with the dev sign-in on, and the `403` of an unsafe request that carries a session cookie or an IAP assertion and no `Authorization`, from another origin or at a former address (`enforceCookieOrigin`).
   With the setting off, the options, `dry_run` and the `403`s below work as they do with it on.
   The refusals are these:
 
@@ -6696,6 +6889,7 @@ Each item below names a path with its method and identity, then its purpose.
     It is a second fact and a second field: a result at a compared commit whose check has been reworded since is both, and one word for both would hide which.
 
   - `pass_stands` names the deciding answer, roles, result IDs, commit and reason.
+    A pass recorded by a session that held no role of its recording issue (role `""`) names no role: `no_role: true` says that such a pass stands, on the answer and on each head, and `roles` never holds `""`.
     A retracted or reworded result does not decide it.
     A `before_merge` check needs a standing pass at every required head, with no fail at any of those heads.
     A pass on one head cannot erase a fail on another.
@@ -6772,7 +6966,7 @@ Each item below names a path with its method and identity, then its purpose.
 
 - `/api/v1/issues/{key}/results` (POST; cookie, trusted header, or bearer)
 
-  POST records one result: `{check, role, verdict, commit, surface?, run?, observed?, negative_control?, failed?, skipped?, excluded?, screenshots?, actor?}`.
+  POST records one result: `{check, role?, verdict, commit, surface?, run?, observed?, negative_control?, failed?, skipped?, excluded?, screenshots?, actor?}`.
   What it takes, and what it refuses:
 
   - `{key}` is the issue the result is recorded on;
@@ -6781,8 +6975,15 @@ Each item below names a path with its method and identity, then its purpose.
   - A check CI proves (GET above) is `409 CHECK_PROVED_BY_CI` for every role, naming the block and the check run, since its result is read from that run;
     the test runs right after the check is resolved, before GitHub is asked about the commit, and again inside the recording transaction, where whether a result is recorded against the block is read again.
 
-  - `role` is at most 32 characters of `[a-z-]`, `verdict` is `pass` or `fail`, `commit` is 40 lowercase hex, and absent counts are 0;
+  - `verdict` is `pass` or `fail`, `commit` is 40 lowercase hex, absent counts are 0, and a `role` the request names is at most 32 characters of `[a-z-]`;
     a `pass` counting any failed, skipped or excluded case is `400 RESULT_CONTRADICTS`, and any other malformed field `400 RESULT_INPUT`.
+
+  - The stored `role` is the role that the recording session holds on `{key}`, as the Legion daemon last published it (`issue_role_holders`, `PUT /api/v1/issues/{key}/role-holders` below), read in the transaction that writes the result; it is `""` for a session that holds no role of `{key}` and for a person, whose actor names no session (dispatch://INFRA-3994).
+    While the project of `{key}` records proven sessions (`PUT /api/v1/projects/<project>/proven-sessions`), a session's role is taken only from a credential that proves that session (`model.Actor.Proven`), as the spec-writer check and the P0 check of a new child take an architect's: a credential that proves no session, such as the shared token, records with no role whatever session it names.
+    It is the recording issue's role, not the check's issue's: a child's session that records its parent's check records it on the child, under its role there.
+    A `role` the request names is never stored and refuses nothing: the answer says what Dispatch recorded instead (`role_notice` below), and each such write is counted in `envoy_dispatch_result_roles_named_total`, labelled `held="yes"` where the named role is the role Dispatch stored and `held="no"` where it is not (the session holds another role or none, or its credential does not prove it on a project that records proven sessions), and logged as `dispatch: a result write named its role` with the issue, the session and `held`.
+    A later release refuses a body that names a role, once that counter rises nowhere and the logs, which span the restarts that set the counter back to 0, hold no such line for 72 hours.
+    A result recorded before this release keeps the role its request named.
 
   - A stored open or merged head fixes its commit's repository without a GitHub read.
     Otherwise Dispatch asks the issue's repository, then its other attributed-head repositories in name order, stopping at the first proved hold.
@@ -6814,9 +7015,13 @@ Each item below names a path with its method and identity, then its purpose.
   The result is appended as `result.recorded` on the check's own issue, naming the recording issue.
   A closed issue, the recording one or the check's, takes a result only for a check whose `when` is `after_merge` or `default_branch` — the production check after the merge
   — and refuses every other with `409 ISSUE_CLOSED`; every other write on a closed issue stays refused.
-  The answer is `{result, line}`, `line` the pull-request body line the result implies:
+  The answer is `{result, line, role_notice?, role_not_taken?}`.
+  `role_notice` is set where the request named a role: `This call named the role <r>. Dispatch records the role that the session holds, and that is <r>.` where the session holds it, and `Dispatch did not take the role <named> that this call named. It recorded the role that the session holds on <key>: <role, or no role>.` where it does not, each followed by `A later release refuses a result that names a role.`;
+  it is set too, named role or not, where a session's result is stored with no role, and says why: `Project <P> records proven sessions, and the credential of this call does not prove session <s>, so Dispatch took no role of <key> for this call. A credential that proves the session, such as its broker token, records the role that the session holds.` (which takes the place of the `It recorded…` sentence), else `Session <s> is not among the role holders of <key> that the Legion daemon last published. If the daemon started this session for a claim that is still live, the publication may not have reached Dispatch yet: record the result again in one minute. A session whose claim ended, and a session the daemon did not start, record with no role.`;
+  `role_not_taken` is the named role where it is not the role stored.
+  `line` is the pull-request body line the result implies:
 
-  - The line is `- Check <id> (<when>): <verdict> at <commit>, recorded by <role>.` and the reading.
+  - The line is `- Check <id> (<when>): <verdict> at <commit>, recorded by <role>.` and the reading, and `recorded with no role of the issue.` where the stored role is `""`, which is true for a session that holds no role, for a session whose credential does not prove it on a project that records proven sessions, and for a person: the line names neither the session nor the issue's key, which is a word the reading leaves out.
     It goes into a pull request, which can be public, so the reading keeps only plain words: a word every rune of which is a visible letter, a digit or one of `. , ; : ! ? ' " - ( ) /`.
     Every other rune drops its word whole: many of them, such as emphasis and strikethrough (`*`, `_`, `~`), code, HTML, links, escapes, character references, math, mentions and every Unicode dash, quotation mark or invisible character, can split, join, hide or forge a key or a host once the pull request renders it, and the rule allows these few runes rather than list which; `Vec<u8>`, `$PATH`, `ENVOY_TOKEN`, `a->b` and `it’s` leave the line too, while the record keeps the whole reading.
     Of the plain words it also leaves out every one that holds `://`, a host below `.internal.` or ending in `.internal`, a Tailscale MagicDNS host, this Dispatch's own host, or an issue key of a project this Dispatch holds, judged as written and under NFKC; a public host written as `www.` and a domain, which GitHub renders as a link, stays.
@@ -6830,7 +7035,7 @@ Each item below names a path with its method and identity, then its purpose.
 - `/api/v1/issues/{key}/results/dry-run` (POST; cookie, trusted header, or bearer)
 
   The dry run of a result's record, which `dispatch result --dry-run` sends: it takes the record's body and refuses it as the record does before it writes anything (`400 RESULT_INPUT`, `400 RESULT_CONTRADICTS`, `400 UNKNOWN_CHECK`, `409 CHECK_AMBIGUOUS`, `409 CHECK_PROVED_BY_CI`, `400 RESULT_COMMIT_UNKNOWN`, `502 GITHUB_UNREADABLE`).
-  Otherwise it answers `200 {line}`, the line the record would answer, and records nothing: no row and no event.
+  Otherwise it answers `200 {line}`, the line the record would answer, with the role that the session holds now, and records nothing: no row and no event.
   A closed issue, a screenshot and a check reworded while the record writes are refused by the record alone, since the record judges them under its locks.
   The dry run is a path of its own, not a flag on the record: a release that does not serve it answers `404`, where it would drop a flag it did not know and record the result.
 
@@ -6867,8 +7072,8 @@ Each item below names a path with its method and identity, then its purpose.
 
 - `/api/v1/issues/{key}/role-holders` (PUT; cookie, trusted header, or bearer; with `DISPATCH_LEGION_STATUS_SCOPE` on, only a Legion daemon's own broker token; with it off, the actor must be a Legion daemon's session)
 
-  Publish the session that holds each Legion role of the issue: `{holders: [{role, session}], actor}`, each pair naming both its role and its session.
-  The role is one of `architect`, `planner`, `implementer`, `tester`, `reviewer` and `merger`.
+  Publish the session that holds each role of the issue: `{holders: [{role, session}], actor}`, each pair naming both its role and its session.
+  The role is one of `architect`, `planner`, `implementer`, `tester`, `reviewer` and `merger`, or a role the Legion deployment defines in its settings: a name of `^[a-z][a-z0-9-]{0,31}$` other than `controller` (`legionrole.IsRole`).
   The session is a session id (`text.IsSessionID`) of at most 256 bytes: it holds no whitespace, no control character, no backtick and none of `/?#<>"'[]|`.
   The body is the whole set of the issue, and `[]` is an issue where no session holds a role.
   The write replaces the stored set, so a session that the body does not name holds no role of the issue.
@@ -6878,24 +7083,27 @@ Each item below names a path with its method and identity, then its purpose.
   The daemon of another project can publish too: its broker token holds `legion-status`, names its project `P` and proves its session `legion-daemon:<P>`.
   Every other credential is `403 ROLE_HOLDER_FORBIDDEN`, including a shared token whose `actor` names the daemon and a broker token whose session is no daemon's.
   With the setting off, any actor other than the daemon's session is `403 ROLE_HOLDER_FORBIDDEN`, but for the daemon of another project.
-  That daemon writes the set too when its broker token names its project `P` and proves its session `legion-daemon:<P>`.
+  That daemon writes the set too when its broker token holds `legion-status`, names its project `P` and proves its session `legion-daemon:<P>`.
   A daemon that runs a claim on another project's issue publishes that issue's set this way.
-  A bearer with no proven session can name the session of the issue's project's daemon in its body, but the project's `proven_sessions` setting can refuse it.
+  Only a bearer that proves no session and acts for no person, such as the shared token, can name the daemon's session in its body; one that acts for a person is `403 ROLE_HOLDER_FORBIDDEN`, and so is a broker token that proves the daemon's session and holds no `legion-status`.
   With `proven_sessions` on (`/api/v1/projects/{key}/proven-sessions`, above), an actor whose credential does not prove its session, the session of the issue's project's daemon or of another project's daemon, is `403 ROLE_HOLDER_NOT_PROVEN`, after the `400` and `404` refusals.
   Each stored pair carries a mark that says whether a daemon's own token wrote it, the issue's project's daemon's or another project's daemon's (`issue_role_holders.daemon_proven`, Database migrations above).
   Each publication sets the mark on every pair it stores or keeps, regardless of either setting.
   Only a marked pair identifies an architect who can write a Legion issue's status under the status guard.
   The answer does not carry the mark.
-  A body without `holders`, a role that is not one of the six, a session that is not a session id or is longer than 256 bytes, a role or a session named twice and an empty session are each `400 INVALID_ROLE_HOLDER`, and nothing is stored.
+
+- `/api/v1/issues/{key}/role-holders` (PUT: its refusals, the project's mark and its answer)
+
+  A body without `holders`, a role that is no name of that grammar or is `controller`, a session that is not a session id or is longer than 256 bytes, a role or a session named twice and an empty session are each `400 INVALID_ROLE_HOLDER`, and nothing is stored.
   An issue that Dispatch does not know is `404 ISSUE_NOT_FOUND`.
   The write takes a closed issue and notifies nobody.
   Each publication the route takes marks the issue's project (`project_role_holder_marks`) in the transaction that writes the set, an empty set included, and a refused one marks nothing.
   The mark puts the issues of the project that Legion runs under the check of who writes their spec and Verification document (`403 DOCUMENT_WRITER_NOT_ARCHITECT`, Document errors below).
-  The answer is `200 {issue, holders}`, the set that this write stored, each holder `{role, session, recorded_at}`, in workflow order.
+  The answer is `200 {issue, holders}`, the set that this write stored, each holder `{role, session, recorded_at}`, Legion's six in the order of the default steps, then every role the deployment defines by name.
 
   - **The change event.**
     A write that changes the set appends one issue event, `issue.role_holders_changed`, in the transaction that stores it.
-    Its payload is `{key, holders, previous_holders}`: the set the write stored and the set it replaced, each in workflow order and each pair `{role, session, recorded_at}`.
+    Its payload is `{key, holders, previous_holders}`: the set the write stored and the set it replaced, each in the order the answer names them (Legion's six in workflow order, then each role the deployment defines by name) and each pair `{role, session, recorded_at}`.
     The event's actor and `created_at` are the write's actor, the daemon's session, and the time of the write.
     `GET /api/v1/issues/{key}/events` serves it, so the issue's log says which session held each role at a past time; the log holds no change made before the release that writes the event.
     A write that stores the set already stored, as the daemon's publication at each boot does, appends nothing.
@@ -6923,7 +7131,7 @@ Each item below names a path with its method and identity, then its purpose.
 
 - `/api/v1/issues/{key}/role-holders` (GET; cookie, trusted header, or bearer)
 
-  The set that the daemon last published: `{issue, holders}` in workflow order, and `[]` when no session holds a role.
+  The set that the daemon last published: `{issue, holders}`, Legion's six in the order of the default steps, then every role the deployment defines by name, and `[]` when no session holds a role.
   A closed issue reads too, and an issue that Dispatch does not know is `404 ISSUE_NOT_FOUND`.
 
 - `/api/v1/handoffs/{id}` (GET; cookie, trusted header, or bearer)
@@ -7087,7 +7295,9 @@ Each item below names a path with its method and identity, then its purpose.
       A component is a heading of a component or an interface with the paragraph under it.
       It is also a row of the components table, by its Name and Purpose cells.
       A term is a term line under a heading `Terms`.
-      Dispatch judges no other prose of a document, such as a paragraph outside a block, another heading, another table or the title of a callout.
+      Dispatch also judges three texts that a reader can take for a part of a list of terms (How the rules read a term line, below).
+      These are each other paragraph, list item or table row under a heading `Terms`, a heading whose text reads as `Terms` in another form, and a line of the term-line form outside `Terms`.
+      Dispatch judges no other prose of a document, such as another paragraph outside a block, another heading, another table or the title of a callout.
       R49 leaves that prose to the reviewer of R25.
 
     - How Dispatch reads a document: it reads the blocks as each other reader does, also in a block quote, a list item or a callout.
@@ -7143,7 +7353,7 @@ Each item below names a path with its method and identity, then its purpose.
       And `Check the file.[^1]` with the footnote `Then verify it.` gives one finding, of that text.
       A definition can stand wholly in its footnote, as in `- **lease**: [^1]`.
 
-    - How the rules count sentences: a sentence holds a word with a letter, so a statement such as `42`, `...` or `12:30.` has no sentence.
+    - How the rules count sentences: a sentence holds a word with a letter, so a statement or a definition such as `42`, `...` or `12:30.` has no sentence.
       A sentence ends at a `.`, `!` or `?` that white space or the end of the text follows, after any closing quotes or brackets.
       So `"Start." Then` holds two sentences, and so does `(a year.) Then`.
       A letter or a digit right after a stop ends no sentence, so `1.5` and `terms.md` are one word each.
@@ -7251,13 +7461,49 @@ Each item below names a path with its method and identity, then its purpose.
       Each name that either reading finds is a finding, and the finding quotes the name with its format characters.
       So `Ada Lovelace` with a soft hyphen inside `Lovelace`, `Ada` and `Lovelace` joined by a word joiner, and `ACME-12` after a letter and a zero-width space each give a finding.
 
-    - How the rules read a term line: a term line is `- **<term>**: <definition>` under a heading `Terms`.
+    - How the rules read a definition: a definition of a term has one sentence, and a term has one definition.
+      A footnote of a definition is part of it, so the sentences of the footnote count.
+      The finding of such a definition names the footnote.
+      It tells the writer to put what the footnote says in the one sentence, or to remove the footnote.
+      When Dispatch stops the count of the footnotes of a definition, the finding says `at least`.
+      An abbreviation with a stop before a space, such as `vs.`, `approx.` or `etc.`, ends a sentence.
+      So a definition that holds one has two sentences and breaks the form: write the word out, such as `against` for `vs.`.
+
+    - How the rules read a term line: a term line is `- **<term>**: <definition>` under a heading `Terms`, at any level.
+      The list of terms holds these definitions, and no approval adds a second definition of a listed term.
       Each other paragraph, list item or table row under that heading breaks the form (rule `term-line`).
       So a decision block under that heading breaks the form at its question line.
       A decision block stands above the heading `Terms`, and after the person's answer, the chosen definition goes under the heading as a term line.
       The finding names the line by its text, and its detail says where the other lines go.
       A line that defines no term, such as an example or a note, moves out from under the heading `Terms`.
       A decision block goes above the heading.
+      A heading whose text reads as `Terms` in another form breaks the form too (rule `terms-heading`), and its lines are no part of the terms.
+      Such a heading reads as `terms` in another case or with a last colon, such as `## TERMS` or `## Terms:`.
+      Emphasis and code font are no part of the text that a person reads, so ``## **Terms**`` and ``## `Terms` `` are the heading `Terms`.
+      A line of the term-line form in another place is no definition, and it adds no term to the list.
+      That is a list item under another heading or under none, also in a block quote, a list item, a callout or a decision block.
+      A list item in a footnote is one too, because a footnote stands in no part of `Terms`.
+      A line in a code block or in a table cell is no such line.
+      A reader takes such a line for a second definition when it names a defined term.
+      So it breaks the form (rule `term-second-definition`, kind `term_line`) when a definition defines its name.
+      That definition is a term of the list, or a term line under `Terms` of any document of the request, its own document included.
+      The order of the documents in a request changes no answer.
+      Its finding names the definition.
+      It tells the writer to change the form of the line.
+      If the line is a definition, it tells the writer to use the definition there or to change it.
+      Two such lines of one name that no definition defines are prose, and they break nothing.
+      This refusal helps an honest writer, and it has a limit.
+      Dispatch refuses no such line while no definition defines its name, and it cannot see a later request.
+      So a later definition of that name under `Terms` is approved, and the document with the line is refused at its next request.
+      No program refuses a definition in prose, so the reviewer reads each statement for a term that it uses with another meaning.
+
+    - How the rules read the name of a term: the name of a term is its bold text as the page shows it, so code font makes no second name: `` `lease` `` and `lease` are one term.
+      After NFKC_Casefold, the name of a term holds only the letters a to z, the digits 0 to 9, spaces and hyphens.
+      It holds at least one letter or digit.
+      A name with another character, or with no letter and no digit, breaks the form (rule `term-name`).
+      The finding names each such character with its code point.
+      So Dispatch refuses `İnbox`, a name with a Cyrillic `а`, `<statement>`, `limit's wait` and an empty name.
+      A full-width letter or a ligature folds to its plain letters.
 
     - When Dispatch cannot read a version: a browser edit through the socket of a document can store a version that today's parser refuses.
       An earlier release can store one too.
@@ -7265,12 +7511,64 @@ Each item below names a path with its method and identity, then its purpose.
       An example is a footnote that the editor moves into a callout in a list item.
       A judgment that names such a version refuses it with one finding of kind `document` and rule `unreadable`, which names the document and its version.
       So the agent's request, the person's Approve on the page and `dispatch spec-form` each show that finding.
-      Another approved document under the root whose approved version Dispatch cannot read refuses nothing, and each answer names it in `unread`, one line for each.
+      Another approved document under the root whose latest approved version Dispatch cannot read refuses nothing.
+      Each answer names it in `unread`, one line for each, also an answer about that document itself.
+      A document that holds a definition is the exception, because no rule can compare the definition with the terms of that version.
+      Dispatch refuses its request with one finding of kind `document` and rule `unreadable` that names that approved document and its version.
+      No rule compares the texts of that version, so its component names are no nouns of the system.
+      Its terms are no part of the list either, and its line in `unread` says that the list can lack them.
+      The way out of both is a new version of that document, and for the approved document its approval.
       Under a root, Dispatch refuses the approval of such a version.
       So such an approved version comes from an approval outside a root or from an earlier release.
       The page shows the `unread` lines only in a refusal, because the header and the cards of a request do not read the form.
-      No rule compares the texts of that version, so its component names are no nouns of the system.
-      The way out of both is a new version of that document, and for the approved document its approval.
+      When two such approved documents hold definitions, each one refuses the new version of the other that holds a definition.
+      So write the new version of one of them first with no definition, and the finding says so.
+      When the list orders the definitions of a term, an older approved version that Dispatch cannot read holds no term.
+      So the definition of another document can govern the term then, and no person approved that change.
+      Then Dispatch refuses a new version of that document with its definition, until the person approves a version of the other document without the term.
+      The list reads no older version, so such a version refuses no request, and a new version changes nothing of it.
+      Each answer names that version in `unread`, with a line that says that it changes the order alone.
+
+    - The list of terms of a root: it holds the term lines of each covered document under the root, the root's `terms.md` among them.
+      Dispatch reads the latest version of each that a person approved.
+      Each answer gives the whole list.
+      Dispatch compares the names of terms in the caseless form that Unicode defines for identifiers (NFKC_Casefold), with each run of spaces as one space.
+      That form removes the characters that show nothing, such as a zero-width space or a soft hyphen.
+      The list holds one definition of each term.
+      The root's `terms.md` comes first.
+      Of the definitions of one term in other documents, the list holds the one that joined it first, and each definition has its own time.
+      A definition joins the list at the later of two events.
+      The first is the move that last brought its issue under the root.
+      The second is the first approval of the earliest approved version of its document from which each later approved version holds the term.
+      So a term that a later version adds joins at the approval of that version.
+      A definition that a later version changes keeps its time.
+      Dispatch reads that move from the events of the issues, which each release of Dispatch writes for each move.
+      So the release that made a move changes no order, and a rollback to an earlier release changes none.
+      The setting decides which issues are roots at each move, also at a move from before the setting named that root.
+      Dispatch orders these by its events.
+      Two definitions that joined at one move come in the order of their approvals.
+      So a move into the root or inside it changes no definition that the list holds.
+      An approval from before the setting named the root changes none either.
+      The read of the other document names the definition that the list holds as a finding.
+      When the document that the list keeps a term from leaves the root, the list holds the definition that joined next.
+      A move changes no text.
+      A person's approval takes the lock of the root's list before it reads the list.
+      A move into the root takes that lock before it writes its event.
+      So two approvals under one root take turns, and the second one that defines a term of the first gets `409 SPEC_FORM`.
+      While an earlier release serves beside this one, its move takes no lock.
+      So its move and an approval at one time can join the list in either order.
+      An earlier release also judges no approval, so an approval that it takes during a roll can put a second definition under the root.
+
+    - What a judgment compares a definition with: a definition of a term of the list also breaks the form, unless its own document holds the definition that the judgment compares it with.
+      It is the first approved definition of the term in join order whose document the request does not name, or names at a version that still defines the term.
+      Where the request names that document, the judgment reads the definition of the version that the request names.
+      Join order is the order of the approved definitions of one term in the list of terms of a root, above: the root's `terms.md` first, then the time at which each joined.
+      So a request that drops a listed definition in one document and adds the term in another is compared with the definition that joined next.
+      A request of the root's `terms.md` that adds a term that another approved document defines is compared with the definition of that document, so it breaks the form too.
+      The judgment compares with approved definitions only, so the place of `terms.md` at the start of join order makes no exception for a term that it adds.
+      A term that no such definition holds is compared with the first definition in the request, so a second definition of a term in the documents of one request breaks the form too.
+      The finding names the term and the document that defines it.
+      To change a definition, change the document that defines it, and request approval of that document.
 
     - What a refusal holds: a request that holds a text that breaks the form is `409 SPEC_FORM` with nothing written, `{code, error, refusal, next_step, findings, findings_total}`, each finding `{document, artifact_id, version, node, kind, where, rule, detail, excerpt}`.
       A finding is its rule and its `detail`, the rule's words at its place.
@@ -7282,9 +7580,9 @@ Each item below names a path with its method and identity, then its purpose.
       These are `POST /api/v1/artifacts/{id}/reviews`, `POST /api/v1/artifacts/{id}/versions/{number}/reviews` and `POST /api/v1/asks/{id}/answer`.
       That refusal also carries `changes_reason`, the text that a request for changes sends to the author.
       A request for changes is never refused.
-      When the document that a request names is covered, the answer carries `spec_form`, `{root, texts, unread}`.
+      When the document that a request names is covered, the answer carries `spec_form`, `{root, texts, terms, unread}`.
       `texts` counts each kind of text that Dispatch read in the documents it judged, and `unread` is `{document, artifact_id, issue, version, line}`.
-      It counts no terms: Dispatch reads no list of terms until form slice 2 reads it.
+      `terms` counts the terms of the root's list.
       A refusal writes each `unread` line in `refusal`, after the findings.
 
     A reopen and the repair pass judge a withdrawn request at the versions that it names when they end (`PATCH /api/v1/issues/{key}`, above).
@@ -7294,9 +7592,10 @@ Each item below names a path with its method and identity, then its purpose.
     So Dispatch carries no approval to a version whose text breaks the form.
     It answers no request that names a document whose text breaks the form either.
     The person's own Approve then gets the refusal.
-    `backfill-block-ids` and `backfill-anchor-blocks` read `DISPATCH_SPEC_ROOTS` and the server's address as the server does (`api.NewSpecForm`).
+    `backfill-block-ids` and `backfill-anchor-blocks` read `DISPATCH_SPEC_ROOTS` and the server's origins (`DISPATCH_SERVER_URL`, `DISPATCH_SERVED_ORIGINS` and `DISPATCH_FORMER_ORIGINS`) as the server does (`api.NewSpecForm`).
     So a carry in a settlement that they run passes the same gate.
     An approval given outside a root was never judged, and it stays when its issue moves under the root.
+    `GET /api/v1/artifacts/{id}/spec-form` shows the findings and the list of terms with no side effect.
 
 - `/api/v1/artifacts/{id}/spec-form?version=` (GET; cookie, trusted header, or bearer)
 
@@ -7314,7 +7613,9 @@ Each item below names a path with its method and identity, then its purpose.
   When `refuses_approval` is true, the first line counts the texts that break the form, as the head of a refusal counts them.
   Each finding then has the line that a refusal writes for it, and when `findings` holds fewer than `findings_total`, a last line says how many it lists.
   The route judges a document whatever the setting names, and it stops when the caller hangs up.
-  `terms` is empty: Dispatch does not read the list of terms yet.
+  `terms` is the list of terms of the root, sorted by term, each `{term, definition, document, version, issue}`.
+  It is empty when no root holds the document.
+  `unread` is each approved version under the root that Dispatch could not read as it made the list, also a version of this document (When Dispatch cannot read a version, above).
   A version that the document does not have is `404 VERSION_NOT_FOUND`.
   A `version` that is not a whole number of 1 or more is `400 INVALID_QUERY`.
   Without `version`, a document with no settled version is `409 NO_VERSION`.

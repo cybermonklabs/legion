@@ -125,13 +125,14 @@ func (st *settlement) savedNothing(versioning bool) bool {
 // builds serve one database - in the tree, or in the version a human approved, without which the
 // version write cannot tell whether his approval carries (carryApproval). The settlement writes no
 // version and records no failure, and the document stays unsettled for a later settlement - a
-// repair's, or one on a build that reads the element, which the log names.
-func skipUnreadableSettlement(room string, err error) bool {
+// repair's, or one on a build that reads the element, which the log names. The line goes to
+// logger, the settling service's (logTo).
+func skipUnreadableSettlement(logger *slog.Logger, room string, err error) bool {
 	switch {
 	case errors.Is(err, ErrDocNewerContent):
-		slog.Warn("dispatch: settle document holding an element this build cannot read; no version written; a build that reads the element writes it", "room", room, "error", err)
+		logTo(logger).Warn("dispatch: settle document holding an element this build cannot read; no version written; a build that reads the element writes it", "room", room, "error", err)
 	case errors.Is(err, ErrDocSchema):
-		slog.Error("dispatch: settle document outside Proof schema", "room", room, "error", err)
+		logTo(logger).Error("dispatch: settle document outside Proof schema", "room", room, "error", err)
 	default:
 		return false
 	}
@@ -244,7 +245,22 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 	if err != nil {
 		return settle.stoppedShort(fmt.Errorf("begin document transaction: %w", err))
 	}
+	// Registered ahead of the rollback, so it runs once the transaction has ended: committed below
+	// or rolled back by the deferred call that follows.
+	if s.afterSettleTransaction != nil {
+		defer s.afterSettleTransaction(room)
+	}
 	defer tx.Rollback(ctx)
+	// Where the test hooks are on, the transaction names itself in pg_stat_activity for as long as
+	// it runs (set_config's is_local: the pooled connection's own name, none, comes back when it
+	// ends), so a test reading the database's sessions can tell a settlement from the other
+	// document writes that wait on the same owner lock with the same statement: the block-index
+	// pass, an edit, a rebuild. Production sends no such statement.
+	if s.hooks != nil {
+		if _, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, SettlementApplicationName); err != nil {
+			return settle.stoppedShort(fmt.Errorf("name the settlement transaction: %w", err))
+		}
+	}
 	// Settlement decides everything before it writes anything: every write of the stages below
 	// goes through write and queues on this ledger, and the queue runs back to back right before
 	// the commit, so the transaction holds a transaction id only for those statements, not while
@@ -437,7 +453,7 @@ func (st *settlement) endOnRefusedUpdate() settleOutcome {
 	s := st.service
 	s.discardSuppressedPersistence(st.room, st.slots...)
 	s.refuseClosedIssueAppend(st.room, s.instanceOf(st.doc))
-	slog.Info("dispatch: document settlement ended on a room update its closed issue refused; the room closes and the document settles from the store",
+	s.log().Info("dispatch: document settlement ended on a room update its closed issue refused; the room closes and the document settles from the store",
 		"room", st.room)
 	return settleOutcome{}
 }
@@ -492,7 +508,7 @@ func (st *settlement) applyStamp(ctx context.Context) (settleStep, settleOutcome
 		})
 		st.keep(slot, update)
 		if err != nil {
-			if len(st.slots) == 0 && skipUnreadableSettlement(room, err) {
+			if len(st.slots) == 0 && skipUnreadableSettlement(s.logger, room, err) {
 				return settleDone, settleOutcome{}
 			}
 			return settleDone, st.abandon(err)
@@ -756,7 +772,7 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 		markdown, offsets, err = renderTreeWithOffsets(st.versioned)
 	}
 	if err != nil {
-		if len(st.slots) == 0 && skipUnreadableSettlement(room, err) {
+		if len(st.slots) == 0 && skipUnreadableSettlement(s.logger, room, err) {
 			return settleDone, settleOutcome{}
 		}
 		return settleDone, st.abandon(err)
@@ -831,8 +847,11 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 	// editor, so the reopen still finds the editor of the text the closed issue's versions hold.
 	// So does one on a closed issue that saved nothing (savedNothing): it credits SettlementActor
 	// only because it found nothing to credit, and its commit deletes the pending row alone,
-	// whatever arming ran it after the settlement that kept the editor. The delete and the keep
-	// are queued, as every write of this settlement is, for its write phase.
+	// whatever arming ran it after the settlement that kept the editor. Each of these acts on the
+	// kept editor only with the row it deletes: a settlement that finds the row already gone, a
+	// second one of the same updates the resumption armed while the first was committing, leaves
+	// the kept editor as the first left it (clearSettlementPending). The delete and the keep are
+	// queued, as every write of this settlement is, for its write phase.
 	var kept *model.Actor
 	if st.issueClosed && !st.credit.actor.SameAs(SettlementActor) {
 		kept = &st.credit.actor
@@ -863,7 +882,7 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 		if writeErr != nil {
 			// The version a human approved holds an element this build does not know: the version
 			// is left, unwritten, to a build that reads it, as a tree holding one is.
-			if len(st.slots) == 0 && errors.Is(writeErr, ErrDocNewerContent) && skipUnreadableSettlement(room, writeErr) {
+			if len(st.slots) == 0 && errors.Is(writeErr, ErrDocNewerContent) && skipUnreadableSettlement(s.logger, room, writeErr) {
 				return settleDone, settleOutcome{}
 			}
 			return settleDone, st.abandon(writeErr)
@@ -945,7 +964,7 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 	for _, event := range st.published {
 		s.events.Publish(event)
 	}
-	st.reconciliation.logCopiedBlocks(room)
+	st.reconciliation.logCopiedBlocks(s.logger, room)
 	// A copy of an ask this settlement retracted opens its own ask at its next settlement, which
 	// its pending row (reconcileAskBlocks, owedCopiesOf) also leaves to the resumption should this
 	// process stop first.

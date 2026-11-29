@@ -29,10 +29,11 @@ type BlockRef struct {
 // while the issue is closed keeps it resolved and opens no ask for it, and once the issue
 // reopens, which marks its document owed (MarkReopenOwedAskDocuments), a settlement indexes it
 // as a new open ask. WriteIssueAskStates and RebuildDocument each log the blocks they mark
-// themselves, so every caller sees them logged once, whatever it does with them.
-func logUnindexedAskBlocks(issueKey string, blocks []BlockRef) {
+// themselves, to logger, their service's (logTo), so every caller sees them logged once, whatever
+// it does with them.
+func logUnindexedAskBlocks(logger *slog.Logger, issueKey string, blocks []BlockRef) {
 	for _, block := range blocks {
-		slog.Warn("dispatch: mark resolved an ask block no settlement indexed before its issue closed",
+		logTo(logger).Warn("dispatch: mark resolved an ask block no settlement indexed before its issue closed",
 			"issue", issueKey, "artifact", block.ArtifactID, "block", block.BlockID)
 	}
 }
@@ -151,7 +152,7 @@ func (s *Service) WriteIssueAskStates(ctx context.Context, issueKey string, asks
 		}
 		unindexed = append(unindexed, marked...)
 	}
-	logUnindexedAskBlocks(issueKey, unindexed)
+	logUnindexedAskBlocks(s.logger, issueKey, unindexed)
 	return unindexed, nil
 }
 
@@ -174,7 +175,7 @@ func (s *Service) writeDocumentAskStates(
 	err := s.applyLive(ctx, artifactID, actor, func(doc *crdt.Doc, current pmdoc.ValidDocument, _ func(func(*crdt.Transaction))) error {
 		if current.Node() == nil {
 			// Settlement reads none of its ask blocks either (settleRoomWithin).
-			slog.Warn("dispatch: leave the ask blocks of a document outside Proof schema as they are", "artifact", artifactID)
+			s.log().Warn("dispatch: leave the ask blocks of a document outside Proof schema as they are", "artifact", artifactID)
 			return nil
 		}
 		var err error
@@ -195,7 +196,7 @@ func (s *Service) writeDocumentAskStates(
 		// Nothing can load the document, so no reader sees its blocks open, and a retry meets the
 		// same history: the close, reopen or repair writing it goes on without it. The rebuild
 		// that makes it load again writes its closed issue's states itself (RebuildDocument).
-		slog.Warn("dispatch: leave the ask blocks of a document whose history cannot load as they are",
+		s.log().Warn("dispatch: leave the ask blocks of a document whose history cannot load as they are",
 			"issue", *owner.IssueKey, "artifact", artifactID, "error", err)
 		return nil, nil
 	default:
@@ -498,7 +499,7 @@ func (s *Service) followVersion(ctx context.Context, tx pgx.Tx, latest ClosedIss
 	// a closed issue's version. No stored version says which wrote it, so the move reads it as a
 	// settlement's and keeps the person's turn where that settlement's own version write would
 	// have kept it.
-	if err := MoveApprovalAsk(ctx, tx, s.events, latest.artifactID, latest.version, latest.markdown, latest.mover, true, s.serverURL); err != nil {
+	if err := MoveApprovalAsk(ctx, tx, s.events, latest.artifactID, latest.version, latest.markdown, latest.mover, true, s.origins); err != nil {
 		return err
 	}
 	if err := refuseSecondCarry(ctx, tx, latest.artifactID); err != nil {
@@ -512,7 +513,7 @@ func (s *Service) followVersion(ctx context.Context, tx pgx.Tx, latest ClosedIss
 	// the live tree it rendered: the stored text's read-back is that tree.
 	tree, err := pmdoc.ParseRendering(latest.markdown)
 	if err != nil {
-		return skipUnreadableVersion(latest.artifactID, latest.version.Number, err)
+		return skipUnreadableVersion(s.logger, latest.artifactID, latest.version.Number, err)
 	}
 	return s.carryStandingApproval(ctx, tx, latest.artifactID, latest.version.Number, renderedTree{tree: tree, markdown: latest.markdown}, *newest, eventSink(ctx))
 }
@@ -772,7 +773,8 @@ const (
 // settlement still short after its last attempt, or once ctx ends or the service stops, which no
 // further attempt would get past, is logged and returned, joined with the others: the document's
 // pending-settlement row keeps the debt, for the room's next load or the resumption
-// (RunSettlementResumption).
+// (RunSettlementResumption). The budget, the pause and each wait for the appends run on the
+// service's clock (Deps.Clock).
 //
 // It opens a transaction of its own for each settlement, which takes the issue's owner lock, so it
 // is refused inside a transaction: a joined context's, or, for a context the pool tracks, any
@@ -785,26 +787,26 @@ func (s *Service) SettleIssueDocuments(ctx context.Context, issueKey string) err
 	if err != nil {
 		return err
 	}
-	deadline := time.Now().Add(issueSettleBudget)
+	deadline := s.clock.Now().Add(issueSettleBudget)
 	var failures []error
 	for _, room := range rooms {
 		var err error
-		for attempt := 1; attempt <= issueSettleAttempts && (attempt == 1 || time.Now().Before(deadline)); attempt++ {
+		for attempt := 1; attempt <= issueSettleAttempts && (attempt == 1 || s.clock.Now().Before(deadline)); attempt++ {
 			if attempt > 1 && (ctx.Err() != nil || s.stopping.Load()) {
 				break
 			}
 			if err = s.settleOwedNow(ctx, room, deadline); err == nil || attempt == issueSettleAttempts {
 				break
 			}
-			pause := time.NewTimer(min(issueSettleRetryPause, time.Until(deadline)))
+			pause := s.clock.NewTimer(min(issueSettleRetryPause, deadline.Sub(s.clock.Now())))
 			select {
 			case <-ctx.Done():
 				pause.Stop()
-			case <-pause.C:
+			case <-pause.C():
 			}
 		}
 		if err != nil {
-			slog.Warn("dispatch: settle a document of an issue", "issue", issueKey, "room", room, "error", err)
+			s.log().Warn("dispatch: settle a document of an issue", "issue", issueKey, "room", room, "error", err)
 			failures = append(failures, fmt.Errorf("settle document %s: %w", room, err))
 		}
 	}
@@ -823,7 +825,7 @@ func (s *Service) SettleIssueDocuments(ctx context.Context, issueKey string) err
 // of its own, so Shutdown joins it as it would the timer's settlement, and holds the room's state
 // across it, so the state the settlement looks up is the one whose generation it runs at.
 func (s *Service) settleOwedNow(ctx context.Context, room string, deadline time.Time) error {
-	waitCtx, cancel := context.WithDeadline(ctx, deadline)
+	waitCtx, cancel := s.clock.WithDeadline(ctx, deadline)
 	err := s.waitForDurableAppends(waitCtx, room)
 	cancel()
 	if err != nil {

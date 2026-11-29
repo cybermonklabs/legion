@@ -64,6 +64,10 @@ legs=$4
 # step's `env:`, for the reason
 # .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget gives.
 export TMPDIR="$RUNNER_TEMP"
+# The stacks' logs stay after a green run as well as a red one (e2e/global-teardown.ts), so the
+# record step after this one keeps each stack's postgres.log, which holds every reset's own lines
+# (e2e/seed.ts) and the plan of any slow statement of one, whatever the leg did.
+export DISPATCH_E2E_KEEP_LOGS=1
 # The two directories this step's output is sorted into, each of them one artifact
 # below: the leg's report, which the merge job reads, and the record of what the run
 # left behind. One directory per artifact because only the first line of a multi-line
@@ -83,10 +87,11 @@ trap 'kill "$sampler" 2>/dev/null || true' EXIT
 export DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin
 # Read in the binaries job, since this container has no Go (e2e/harness-postgres.ts).
 export DISPATCH_E2E_PG_CONNECTIONS=$connections
-# What the binaries job built, which run-server.sh and run-broker.sh
-# execute instead of building: the server by its path, the broker's three by the
-# directory that holds them.
+# What the binaries job built, which run-server.sh, run-signin-issuer.sh and run-broker.sh
+# execute instead of building: the server and the sign-in issuer by their paths, the broker's
+# three by the directory that holds them.
 export DISPATCH_E2E_SERVER_BIN="$GITHUB_WORKSPACE/packages/envoy/out/dispatch-e2e-broker/dispatch"
+export DISPATCH_E2E_ISSUER_BIN="$GITHUB_WORKSPACE/packages/envoy/out/dispatch-e2e-broker/dev-oidc-issuer"
 export DISPATCH_E2E_BROKER_BIN_DIR="$GITHUB_WORKSPACE/packages/envoy/out/dispatch-e2e-broker"
 # The blob report this leg hands the merge job. Its name carries the leg, so the legs'
 # reports keep their own names when the merge job downloads them into one directory.

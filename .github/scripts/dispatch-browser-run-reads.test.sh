@@ -4,7 +4,8 @@
 # and the line that says a blob download could not be completed.
 #
 # Each case writes the one slurped page a stand-in `gh` answers with - the array of page objects
-# `gh api --paginate --slurp` prints - and how many calls that stand-in refuses first, then runs
+# `gh api --paginate --slurp` prints - or the whole job list of an attempt, which the stand-in
+# pages as GitHub does, and how many calls that stand-in refuses first, then runs
 # the real script with the stand-in first on PATH and reads the file it wrote, the arguments the
 # stand-in recorded and the lines the script printed. The ladder's waits are the case's own,
 # `retry_seconds` seconds for the first and twice that for the second, which `fixture` resets to
@@ -46,7 +47,8 @@ source "$script_dir/test-lib.sh"
 # The run attempt every case drives with: the route carries it, and so does every refusal line.
 run_attempt=4
 # The id of the job that calls dispatch-browser.yaml, which every `jobs` drive passes: only the
-# jobs named `<caller> / <job>` are that lane's.
+# jobs named `<caller> / <job>`, or `<outer> / <caller> / <job>` under one outer job's name, are
+# that lane's.
 caller=dispatch-browser
 
 mkdir -p "$work/bin" "$work/calls"
@@ -88,6 +90,13 @@ cat > "$work/bin/gh" <<GH
 # apart: it prints \`reset\` (what gh's \`--jq\` would print, the reset of a budget at 0, or 0) and
 # is recorded under \`rate-calls\`, not \`calls\`, so it neither counts as an attempt nor moves the
 # per-call files above.
+#
+# A case that writes \`run-jobs.json\`, the whole job list of an attempt, is answered as GitHub
+# answers this endpoint, a page at a time: \`per_page\` jobs to a page (30 where the route names
+# none), every page under \`--paginate\` and the first alone without it, and the pages in one array
+# under \`--slurp\`. A page that would hold more than 50 of those jobs is refused with
+# \`gh: Server Error (HTTP 502)\` on every call, as GitHub refused each page of 100 of the 122 jobs
+# of run 46179591750 in the merge jobs of its attempts 2, 3 and 4.
 set -euo pipefail
 if [ "\${1:-}" = api ] && [ "\${2:-}" = rate_limit ]; then
   n=\$(find "$work/rate-calls" -maxdepth 1 -type f | wc -l)
@@ -114,6 +123,25 @@ if [ "\$((calls + 1))" -le "\$(cat "$work/refuse")" ]; then
     cat "$work/stderr" >&2
   fi
   exit 1
+fi
+if [ -f "$work/run-jobs.json" ]; then
+  per_page=\$(sed -n 's/.*[?&]per_page=\([0-9][0-9]*\).*/\1/p' <<<"\${@: -1}")
+  per_page=\${per_page:-30}
+  if [ "\$per_page" -gt 50 ] && [ "\$(jq length "$work/run-jobs.json")" -gt 50 ]; then
+    echo "gh: Server Error (HTTP 502)" >&2
+    exit 1
+  fi
+  paginate=false
+  slurp=false
+  for arg in "\$@"; do
+    case \$arg in --paginate) paginate=true ;; --slurp) slurp=true ;; esac
+  done
+  jq -c --argjson per "\$per_page" --argjson all "\$paginate" --argjson slurp "\$slurp" '
+    length as \$total
+    | [range(0; [\$total, 1] | max; \$per) as \$at | {total_count: \$total, jobs: .[\$at:\$at + \$per]}]
+    | if \$all then . else .[:1] end
+    | if \$slurp then . else .[] end' "$work/run-jobs.json"
+  exit 0
 fi
 cat "$work/page.json"
 GH
@@ -355,16 +383,46 @@ happy_page() {
     "20|dispatch-browser-pr / merge|null"
 }
 
+# outer_page: one attempt of a run in which ci.yaml is itself a called workflow, as the jobs API
+# named run 46163941895's, read 2026-11-28: `.github/workflows/large-pr-lanes.yaml#approval`
+# calls ci.yaml, so
+# every job of the run is named under `approval / `, ci.yaml's own as `approval / <job>` or
+# `approval / <job> / <its job>` and this workflow's as `approval / <caller> / <job>`. Beside this
+# lane's jobs it holds the legs of ci.yaml's two other callers of this workflow under the same
+# outer name, which that run did not have - ci.yaml runs those two only on a pull_request event,
+# and an approval's is pull_request_review - and which hold the filter to the caller's segment
+# whole under an outer name as happy_page does without one; and one leg under two outer names,
+# which is deeper than the filter reads.
+outer_page() {
+  page "30|approval / dispatch-browser / binaries|success" \
+    "31|approval / dispatch-browser / shard (1)|success" \
+    "32|approval / dispatch-browser / shard (2)|failure" \
+    "33|approval / dispatch-browser / alone (webkit-alone)|success" \
+    "34|approval / dispatch-browser / multiprocess|success" \
+    "35|approval / dispatch-browser / embedder|success" \
+    "36|approval / dispatch-browser / visual|failure" \
+    "37|approval / dispatch-browser / merge|null" \
+    "38|approval / changes|success" \
+    "39|approval / dispatch-multiprocess / dispatch-multiprocess|success" \
+    "40|approval / dispatch-browser-pr / shard (1)|failure" \
+    "41|approval / dispatch-browser-pr / merge|null" \
+    "42|approval / dispatch-references / shard (1)|failure" \
+    "43|approval / dispatch-references / merge|null" \
+    "44|approval / ci-ok|null" \
+    "45|approval / nightly / dispatch-browser / shard (3)|failure"
+}
+
 # fixture <refused calls> [<stderr of a refused call>]: a fresh call log and no out-file, a
 # stand-in that refuses that many calls and then answers, and the happy page for the answer. It
 # also puts the ladder's wait back to 0, so a case that does not ask for one waits not at all
 # and the three that do set `retry_seconds` themselves after calling it. Any per-call `stderr.<n>`
 # an earlier case wrote goes with it, so one case's faults never answer another's call, and so
 # do the stand-in `timeout`'s per-call `stub-timeout.<n>` files and its own call log, and the
-# stand-in gh's per-call `kill-wrapper.<n>` files, and the stand-in `sleep`'s call log.
+# stand-in gh's per-call `kill-wrapper.<n>` files, and the stand-in `sleep`'s call log, and the
+# job list a case wrote for the stand-in to page, so a later case is answered from its own page.
 fixture() {
   rm -rf "$work/calls" "$work/out.json" "$work/timeout-calls" "$work/sleep-calls" "$work/rate-calls"
-  rm -f "$work"/stderr.* "$work"/stub-timeout.* "$work"/kill-wrapper.*
+  rm -f "$work"/stderr.* "$work"/stub-timeout.* "$work"/kill-wrapper.* "$work/run-jobs.json"
   mkdir -p "$work/calls" "$work/timeout-calls" "$work/sleep-calls" "$work/rate-calls"
   printf '%s\n' "${1:-0}" > "$work/refuse"
   printf '%s\n' "${2:-HTTP 502}" > "$work/stderr"
@@ -461,10 +519,36 @@ echo "case: the route is this run's attempt endpoint"
 # The same drive: what the stand-in recorded is what the script asked GitHub for.
 check "names this run's attempt" "$(contains "$(args)" "/attempts/$run_attempt/jobs")"
 check "under this repository and run" "$(contains "$(args)" 'repos/o/r/actions/runs/41/')"
-check "a hundred to a page" "$(contains "$(args)" 'jobs?per_page=100')"
+check "thirty to a page" "$(contains "$(args)" 'jobs?per_page=30')"
 check "and holds no filter=all" "$(is "$(contains "$(args)" 'filter=all')" false)"
 check "slurps the pages, since gh refuses --slurp beside --jq" \
   "$(contains "$(args)" '--paginate --slurp')"
+
+echo "case: an attempt of more jobs than a page: thirty to a page, and every page read"
+# Run 46179591750, a pull request labelled full-ci, had 122 jobs to an attempt, and GitHub
+# answered each read of them at 100 to a page with HTTP 502 in the merge jobs of attempts 2, 3
+# and 4, so the merge job failed with every browser row passed. The stand-in pages this
+# attempt's 122 jobs as GitHub does and refuses a page of more than 50 of them, so a read at 100
+# to a page fails here as it failed there, and a read of the first page alone misses the lane's
+# jobs on the pages after it: the lane's five are on pages 1 to 5 of 30.
+fixture 0
+jq -n '[range(1; 123) as $n | {id: $n, name: "ci job \($n)", conclusion: "success", run_attempt: 2}]
+  | .[0].name = "dispatch-browser / binaries"
+  | .[44].name = "dispatch-browser / shard (1)"
+  | .[74] += {name: "dispatch-browser / shard (2)", conclusion: "failure"}
+  | .[104].name = "dispatch-browser / alone (webkit-alone)"
+  | .[121] += {name: "dispatch-browser / merge", conclusion: null}' > "$work/run-jobs.json"
+drive jobs "$work/out.json" "$caller"
+check "exits 0" "$(is "$status" 0)"
+check "reads the list in one attempt" "$(is "$(calls)" 1)"
+check "at thirty to a page" "$(contains "$(args)" 'jobs?per_page=30')"
+check "writes the lane's five jobs, from the first page to the fifth, and no other" \
+  "$(is "$(jq -r '[.[].id] | join(" ")' "$work/out.json")" '1 45 75 105 122')"
+check "the shard leg on page 3 keeps its leg and its conclusion" \
+  "$(is "$(field 75 '"\(.leg) \(.conclusion)"')" 'shard-2 failure')"
+check "the alone leg on page 4 keeps its leg" "$(is "$(field 105 .leg)" alone-webkit-alone)"
+check "and the merge job on page 5 is in it" "$(is "$(field 122 .name)" 'dispatch-browser / merge')"
+check "prints no ::error:: line" "$(is "$(errors)" 0)"
 
 echo "case: the other caller's merge job reads its own jobs alone"
 # ci.yaml's dispatch-browser-pr job calls the same workflow, and on a pull request labelled
@@ -477,6 +561,49 @@ check "writes that caller's two jobs and no other" "$(is "$(entries)" 2)"
 check "its shard leg reads shard-1" "$(is "$(field 19 .leg)" shard-1)"
 check "with its own conclusion" "$(is "$(field 19 .conclusion)" failure)"
 check "and the full lane's shard (1) is not in it" "$(is "$(jq -r '[.[] | select(.id == 11)] | length' "$work/out.json")" 0)"
+
+echo "case: under an outer job's name, the caller's legs are found, each with its leg"
+# Run 46163941895's merge job, job 141044122226, failed on 2026-11-28 and took ci-ok with it,
+# because the filter held each name to start with `<caller> / ` and every leg of that run started
+# `approval / `: reading one found no shard or alone leg. The leg is read after the caller's
+# segment, so it is the one the same job gets without the outer name.
+fixture 0
+outer_page
+drive jobs "$work/out.json" "$caller"
+check "exits 0" "$(is "$status" 0)"
+check "writes every job of this workflow under the outer name and no other" "$(is "$(entries)" 8)"
+check "a shard job's id, name and conclusion travel unchanged" \
+  "$(is "$(field 32 '"\(.id) \(.name) \(.conclusion)"')" \
+    '32 approval / dispatch-browser / shard (2) failure')"
+check "the first shard leg reads shard-1" "$(is "$(field 31 .leg)" shard-1)"
+check "the second reads shard-2" "$(is "$(field 32 .leg)" shard-2)"
+check "the alone leg reads alone-webkit-alone" "$(is "$(field 33 .leg)" alone-webkit-alone)"
+check "the binaries job is kept, with a null leg" "$(is "$(field 30 .leg)" null)"
+check "the multiprocess job is kept, with a null leg" "$(is "$(field 34 .leg)" null)"
+check "the embedder job is kept, with a null leg" "$(is "$(field 35 .leg)" null)"
+check "the visual job is kept, with a null leg and its conclusion" \
+  "$(is "$(field 36 '"\(.leg) \(.conclusion)"')" 'null failure')"
+check "the merge job is kept, with a null leg" "$(is "$(field 37 .leg)" null)"
+check "ci.yaml's own jobs under the outer name are dropped" \
+  "$(is "$(jq -r '[.[] | select(.id == 38 or .id == 39 or .id == 44)] | length' "$work/out.json")" 0)"
+check "and so are the other two callers' legs under the same outer name" \
+  "$(is "$(jq -r '[.[] | select(.id >= 40 and .id <= 43)] | length' "$work/out.json")" 0)"
+check "and a leg named under two outer names" \
+  "$(is "$(jq -r '[.[] | select(.id == 45)] | length' "$work/out.json")" 0)"
+check "prints no ::error:: line" "$(is "$(errors)" 0)"
+
+echo "case: under the same outer name, the other caller's merge job reads its own jobs alone"
+# The other side of the same page: dispatch-browser-pr's legs are found under `approval / ` too,
+# and none of the full lane's, whose segment `dispatch-browser` only starts that caller's id.
+fixture 0
+outer_page
+drive jobs "$work/out.json" dispatch-browser-pr
+check "exits 0" "$(is "$status" 0)"
+check "writes that caller's two jobs and no other" "$(is "$(entries)" 2)"
+check "its shard leg reads shard-1" "$(is "$(field 40 .leg)" shard-1)"
+check "its merge job carries a null leg" "$(is "$(field 41 .leg)" null)"
+check "and the full lane's shard (1) is not in it" \
+  "$(is "$(jq -r '[.[] | select(.id == 31)] | length' "$work/out.json")" 0)"
 
 echo "case: a project name holding a digit, a capital and a space is one leg"
 # The capture takes any project that holds no `)`. It read `[a-z-]*` once, which silently
@@ -498,7 +625,7 @@ check "writes no out-file" "$(is "$(wrote_out_file)" no)"
 check "tried three times" "$(is "$(calls)" 3)"
 check "prints exactly one ::error:: line" "$(is "$(errors)" 1)"
 check "naming the endpoint it read" \
-  "$(contains "$(error_line)" 'GET repos/o/r/actions/runs/41/attempts/4/jobs?per_page=100')"
+  "$(contains "$(error_line)" 'GET repos/o/r/actions/runs/41/attempts/4/jobs?per_page=30')"
 check "the status gh last printed" "$(contains "$(error_line)" 'HTTP 502')"
 check "the ladder's attempts and this run attempt" \
   "$(contains "$(error_line)" '3 attempts, all on run attempt 4')"
