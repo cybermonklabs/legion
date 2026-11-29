@@ -893,10 +893,12 @@ function withoutStaleCopies(server: TreeAnswer, ids: ReadonlySet<string>): TreeA
 
 /** Whether `fresh`, the server's read without stale copies (`withoutStaleCopies`), shows the place
  *  of `entry`: it holds the parent the answer names, or the body where there is no answer, and the
- *  node - or, for a new row's placing, the node as the prose read gave it (`Placed.held`) - and
- *  shows the place among that parent's children (`placement.ts`' `siblingPlace`), with no node of
- *  `unshown` as the child the place stands after or as the memo, and the child an `after` names
- *  looked up on `drawn`, `fresh` with the earlier entries written over it. */
+ *  node - or, for a new row's node that read does not hold, the node as the prose read gave it:
+ *  its placing's own (`Placed.held`), or, for a move of it after that placing, the node where the
+ *  earlier entries put it on `drawn` - and shows the place among that parent's children
+ *  (`placement.ts`' `siblingPlace`), with no node of `unshown` as the child the place stands after
+ *  or as the memo, and the child an `after` names looked up on `drawn`, `fresh` with the earlier
+ *  entries written over it. */
 function placeShown(
   fresh: TreeAnswer,
   drawn: TreeAnswer,
@@ -904,7 +906,10 @@ function placeShown(
   unshown: ReadonlySet<string>
 ): boolean {
   const nodes = fresh.nodes ?? [];
-  const own = nodes.find((each) => each.id === entry.node) ?? entry.held;
+  const own =
+    nodes.find((each) => each.id === entry.node) ??
+    entry.held ??
+    drawn.nodes?.find((each) => each.id === entry.node);
   const under = nodes.find((each) => names(each, (entry.answer ?? entry.body).parent));
   if (own === undefined || under === undefined) return false;
   return siblingPlace(fresh, under.id, own, entry, unshown, drawn).shown;
@@ -1620,28 +1625,45 @@ function drawPress(
 }
 
 /**
+ * Whether the pending change `id` of `issue` is a move whose place the page reads the next pages
+ * of Graph's read for (this issue's R1 and R3): while the change is provisional, made from the
+ * pages held as if they held every sibling, or the server's read does not show its place
+ * (`placeShown`), and that read names a next page. Such a move is drawn after the last row the
+ * page draws, and the rows of the pages read for it are drawn before it. A new row's placing
+ * reads no page for its place, and a move of a new row's node that the server's read does not
+ * hold - the prose read gave it - reads none from its press: no page is read for a new row's node.
+ * The outline holds such a move's row in place on the screen meanwhile (`moved-row-anchor.ts`).
+ */
+export function readsForPlace(client: QueryClient, issue: string, id: number): boolean {
+  const changes = changesOf(client, issue);
+  const change = changes.pending.find((each) => each.id === id);
+  const server = serverRead(client, issue);
+  if (
+    change?.kind !== "place" ||
+    change.entry === "new_below" ||
+    change.entry === "new_under" ||
+    server === undefined ||
+    nextTreeCursor(server) === undefined
+  ) {
+    return false;
+  }
+  if (!(server.nodes ?? []).some((each) => each.id === change.node)) return false;
+  const at = changes.taken.length + changes.pending.indexOf(change);
+  return change.provisional || drawingOf(server, changes).shown[at] !== true;
+}
+
+/**
  * Reads the next pages of Graph's read of `issue` from the press of a move of the node of read id
- * `node` until that read shows the place of its pending change `id` (this issue's R1 and R3):
- * while the change is provisional, made from the pages held as if they held every sibling, or the
- * server's read does not show its place (`placeShown`), and that read names a next page. Each page
+ * `node` until that read shows the place of its pending change `id` (`readsForPlace`). Each page
  * read draws the change again among the rows it brings, makes each provisional change's body again
  * (`replanProvisional`), and reads on; nothing more is read once the change is answered or
  * dropped. The chain's own reads of a page join these (`readNextTreePage`), so each page is read
  * once. A refused page ends these reads and the chain's reads for the move's place once it is
  * taken (`MoveAct.pageRefused`); a move that reads that page first at its turn meets the refusal
- * and draws R8's line. A move of a new row's node that the server's read does not hold - the
- * prose read gave it - reads no page from its press: no page is read for a new row's node.
+ * and draws R8's line.
  */
 function readForPending(client: QueryClient, issue: string, node: string, id: number): void {
-  const changes = changesOf(client, issue);
-  const change = changes.pending.find((each) => each.id === id);
-  const server = serverRead(client, issue);
-  if (change?.kind !== "place" || server === undefined || nextTreeCursor(server) === undefined) {
-    return;
-  }
-  if (!(server.nodes ?? []).some((each) => each.id === node)) return;
-  const at = changes.taken.length + changes.pending.indexOf(change);
-  if (!change.provisional && drawingOf(server, changes).shown[at] === true) return;
+  if (!readsForPlace(client, issue, id)) return;
   void readNextTreePage(client, issue, "graph").then(
     () => {
       replanProvisional(client, issue);
@@ -1858,4 +1880,27 @@ export function useDrawnTree(
   const changes = useIssueChanges(issue);
   if (answer === undefined || answer !== serverRead(client, issue)) return answer;
   return drawnOver(answer, changes);
+}
+
+/**
+ * Whether the page's own delete took the node of read id `node` out of the read Graph draws of
+ * `issue` (this issue's R1 and R3): the node of a delete pressed and not answered yet, or of one
+ * the server took or refused as gone that no read since holds (`PendingCut`, `TakenCut`), or a
+ * node of its subtree on Graph's read as the cache holds it that the drawn read leaves out - each
+ * but those Dispatch keeps (`cutForDelete`). No page past the loaded ones holds such a node for
+ * the page, so an address that names one reads none for it (`slots/body.tsx`). False where `node`
+ * is undefined. The caller is drawn again at each change of the issue's changes.
+ */
+export function useCutByPage(issue: string, node: string | undefined): boolean {
+  const client = useQueryClient();
+  const changes = useIssueChanges(issue);
+  if (node === undefined) return false;
+  const cuts = [...changes.taken, ...changes.pending].flatMap((change) =>
+    change.kind === "cut" ? [change.node] : []
+  );
+  if (cuts.includes(node)) return true;
+  const server = serverRead(client, issue);
+  if (cuts.length === 0 || server === undefined) return false;
+  if ((drawnRead(client, issue)?.nodes ?? []).some((each) => each.id === node)) return false;
+  return cuts.some((cut) => heldSubtree(server, cut)?.some((each) => each.id === node) === true);
 }

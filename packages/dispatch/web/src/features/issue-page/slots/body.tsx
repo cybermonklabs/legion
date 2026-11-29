@@ -29,7 +29,7 @@ import {
 } from "../address-target";
 import { useCurrentPoint } from "../current-point";
 import { useLastHeldAddress, useUnqualifiedLastHeld } from "../graph-edit/last-held-address";
-import { useTakenTree } from "../graph-edit/node-writes";
+import { useCutByPage, useTakenTree } from "../graph-edit/node-writes";
 import { useOutlineEditing } from "../IssuePresetPanels";
 import { IssueTree } from "../IssueTree";
 import { type IssueAddress, issueAddress, presetPath } from "../issue-address";
@@ -91,6 +91,14 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
   // so, in the outline's place.
   const addressed = useAddressTarget(root, address);
   const zoomed = address.zoom === undefined ? undefined : pathTo(root, address.zoom);
+  // A node the page's own delete took out of the drawing - the deleted node or one of its subtree,
+  // the delete pressed or taken (`useCutByPage`) - is on no page: an address whose `?node=` names
+  // one reads no next page for it, and is the same address less its `?node=` from then on (below),
+  // so a read that drops the node later reads none for it either.
+  const cutNode = useCutByPage(
+    key,
+    address.target?.kind === "node" ? address.target.id : undefined
+  );
   // An address that names a node no page of the outline read yet holds - its own node, or the
   // node Graph's address zooms to - reads the read's next pages until one brings it, or none is
   // left (R15), and lands on it then as on a node the first page held: until the reading ends,
@@ -99,6 +107,7 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
   // outline's last row reads it again - the landing waits on it still, so the address keeps its
   // node and its zoom, while the outline takes its first focus as the reads settle.
   const unloaded =
+    !cutNode &&
     address.document === undefined &&
     ((address.target !== undefined && addressed.reveal === undefined) ||
       (address.zoom !== undefined && zoomed === undefined));
@@ -235,6 +244,14 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
   return (
     <NoTooltips>
       {opened === undefined ? null : <Navigate replace to={opened} />}
+      {/* Beside the outline, which stays drawn: the address less the `?node=` of a node the page's
+          own delete took out (`cutNode`), as Graph's address leaves a node no read holds. */}
+      {cutNode ? (
+        <Navigate
+          replace
+          to={viewPath(key, { keepsNode: false, preset: address.preset }, keptZoom, search, hash)}
+        />
+      ) : null}
       {given === undefined && <ReaderActsWatch into={own} key={following} />}
       {/* The outline's measure, the prototype's `#pane`: at most 1000 px, in the middle of the
           column. On a phone 4 px from the left edge and 10 px from the right, as the

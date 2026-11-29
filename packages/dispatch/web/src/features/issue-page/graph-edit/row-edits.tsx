@@ -1,6 +1,6 @@
 import type { QueryClient } from "@tanstack/react-query";
-import { type ReactNode, useCallback, useMemo, useRef, useState } from "react";
-import { createPortal, flushSync } from "react-dom";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 
 import { ConfirmDialog } from "../../project/ConfirmDialog";
 import type { TreeNode } from "../issue-tree";
@@ -41,8 +41,9 @@ import {
 export interface RowDelete {
   /** The confirm closed on a cancel: drop the hold and move no focus. */
   readonly cancel: () => void;
-  /** The confirm's Delete was pressed, and the confirm has closed: move the focus to the nearest
-   *  surviving row now where the row is out of the drawing already, or as soon as it leaves. */
+  /** The confirm's Delete was pressed, and the render that closed the confirm has committed, its
+   *  dialog's focus given back: move the focus to the nearest surviving row now where the row is
+   *  out of the drawing already, or as soon as it leaves. */
   readonly gone: () => void;
 }
 
@@ -327,9 +328,20 @@ export function useRowEdits({
     },
     [reveal]
   );
-  const done = useCallback((ask: DeleteAsk) => {
+  // The hold of the confirm whose Delete was pressed (`RowDelete.gone`), told in the effect of the
+  // commit that closes the confirm: the dialog gives the focus back as that commit unmounts it, so
+  // the hold reads the focus and the rows as that commit left them.
+  const going = useRef<RowDelete | undefined>(undefined);
+  const done = useCallback((ask: DeleteAsk, confirmed: boolean) => {
+    if (confirmed) going.current = ask.hold;
     setAsked((held) => (held === ask ? undefined : held));
   }, []);
+  useEffect(() => {
+    if (asked !== undefined) return;
+    const hold = going.current;
+    going.current = undefined;
+    hold?.gone();
+  }, [asked]);
   // The rows' read ids (`readIdsOf`), read in Graph alone.
   const readIds = useMemo(() => (key === undefined ? NO_READ_IDS : readIdsOf(rows)), [key, rows]);
   const zoomRead = zoomReadOf(readIds, zoomRoot);
@@ -363,14 +375,16 @@ export function useRowEdits({
 }
 
 /**
- * A counted delete's confirm, which closes at its Delete's press (this issue's R1): the dialog
- * gives the focus back to the row as it closes, and the delete takes the row out of the drawing
- * at that same press (`node-writes.ts`' `remove`), so the outline's hold on where the row stood
- * (`RowDelete.gone`) hands the focus to the nearest row as the row leaves. The outcome comes once
- * the confirm is gone, so the confirm reads none of it but one: a `409 DELETE_COUNT_MOVED` draws
- * the rows again and opens a confirm again with the server's count (`onCountMoved`), which the
- * reader confirms or cancels. A refusal draws the rows again with their line, and leaves the
- * focus where it is.
+ * A counted delete's confirm, which closes at its Delete's press (this issue's R1): the press is
+ * one render, which draws the confirm closed and the row out of the drawing together. The press's
+ * own handler sends the `DELETE` and draws the cut (`node-writes.ts`' `remove`) before it closes
+ * the confirm, in the same batch of the page's state, so the request leaves before any render;
+ * once that render has committed, its dialog having given the focus back, the outline's hold on
+ * where the row stood (`RowDelete.gone`, told by `useRowEdits`) hands the focus to the nearest
+ * row. The outcome comes once the confirm is gone, so the confirm reads none of it but one: a
+ * `409 DELETE_COUNT_MOVED` draws the rows again and opens a confirm again with the server's count
+ * (`onCountMoved`), which the reader confirms or cancels. A refusal draws the rows again with
+ * their line, and leaves the focus where it is.
  */
 function DeleteConfirm({
   ask,
@@ -381,24 +395,24 @@ function DeleteConfirm({
   ask: DeleteAsk;
   issue: NodeWritesIssue;
   onCountMoved: (node: string, count: number) => void;
-  onDone: (ask: DeleteAsk) => void;
+  onDone: (ask: DeleteAsk, confirmed: boolean) => void;
 }): ReactNode {
   const writes = useNodeActs(issue);
   const closed = useRef(false);
-  const close = () => {
+  const close = (confirmed: boolean) => {
     closed.current = true;
-    onDone(ask);
+    onDone(ask, confirmed);
   };
   const cancel = () => {
     ask.hold?.cancel();
-    close();
+    close(false);
   };
   const confirm = () => {
     if (closed.current) return;
-    flushSync(close);
-    ask.hold?.gone();
-    void writes.remove(ask.node, ask.count).then((outcome) => {
-      if (outcome.status === "count_moved") onCountMoved(ask.node, outcome.count);
+    const outcome = writes.remove(ask.node, ask.count);
+    close(true);
+    void outcome.then((answer) => {
+      if (answer.status === "count_moved") onCountMoved(ask.node, answer.count);
     });
   };
   const unit = rowsUnit(ask.count);

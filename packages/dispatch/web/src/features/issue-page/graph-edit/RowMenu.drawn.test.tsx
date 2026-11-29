@@ -1412,6 +1412,121 @@ test("a delete waits for the node's moves", async () => {
   expect(real()[0]?.ifMatch).toBe(`"${moved.indent.body.placement_seq}"`);
 });
 
+// R1 and the Design's "Delete": the press of the confirm's Delete is one commit of the outline,
+// which draws the confirm closed and the row out of the drawing together, and the DELETE leaves
+// the page in the press's own handler, before that commit. The focus then goes to the nearest
+// row, as the confirm's hold on the row has it (`RowReveal.deleting`).
+test("the confirm's press draws the delete in one commit, after its DELETE has gone", async () => {
+  const user = userEvent.setup();
+  holdTreeReads();
+  const out = Promise.withResolvers<void>();
+  answerNodeRoutes({ deletes: [deleted.dry_run, { ...deleted.taken, gate: out.promise }] });
+  const send = spyOn(api, "send");
+  stubs.push(send);
+  const commits: string[] = [];
+  let heard: (() => void) | undefined;
+  const live = drawLive(undefined, undefined, converted, () => heard?.());
+  const dialog = await confirmDialog(live.view, user);
+  const at = rowIds(live.view).indexOf(rowId(STATEMENT_3));
+  expect(at, "the third statement's row is not drawn").toBeGreaterThanOrEqual(0);
+  // At each commit: whether the counted DELETE has gone (the dry run goes with `api.send` too, with
+  // no count), whether the row is drawn, and whether the confirm is open.
+  heard = () =>
+    commits.push(
+      [
+        send.mock.calls.some(
+          ([request]) => request.method === "DELETE" && request.path.includes("expected_count")
+        )
+          ? "DELETE sent"
+          : "no DELETE",
+        rowOf(live.view, STATEMENT_3) === null ? "row out" : "row drawn",
+        document.querySelector('[role="dialog"]') === null ? "confirm closed" : "confirm open",
+      ].join(", ")
+    );
+  await user.click(confirmButton(dialog));
+  await waitFor(() => expect(rowOf(live.view, STATEMENT_3)).toBeNull());
+  const drawn = commits.findIndex((each) => each.includes("row out"));
+  expect(
+    commits.slice(0, drawn + 1),
+    "the press drew the delete in more than one commit, or before its DELETE"
+  ).toEqual(["DELETE sent, row out, confirm closed"]);
+  const left = rowIds(live.view);
+  await waitFor(() =>
+    expect(focusedRow(), "the focus is not on the nearest row").toBe(
+      left[Math.min(at, left.length - 1)]
+    )
+  );
+  await act(async () => out.resolve());
+});
+
+/** Keeps the address the router holds in `into`, its path and its search, at each draw. */
+function AddressOf({ into }: { readonly into: { current: string } }): ReactNode {
+  const { pathname, search } = useLocation();
+  into.current = `${pathname}${search}`;
+  return null;
+}
+
+/** The page at `path` under `client`, as `draw` draws it, with the address the router holds. */
+function drawWithAddress(
+  path: string,
+  client: QueryClient
+): { readonly address: () => string; readonly view: RenderResult } {
+  const held = { current: path };
+  const view = render(
+    <MemoryRouter initialEntries={[path]}>
+      <AppProviders client={client}>
+        <Stage issue={issueDetails()} />
+        <AddressOf into={held} />
+      </AppProviders>
+    </MemoryRouter>
+  );
+  return { address: () => held.current, view };
+}
+
+// R3 and the Design's "Delete": an address whose `?node=` names the node the reader deletes reads
+// no next page for it. The press takes the node out of the drawing, and no page holds a node the
+// page's own delete took: the address loses its `?node=` at once, as Graph's address does for a
+// node no read holds, so the read the taken delete sends - its subtree holds a comment - which
+// lacks the node and still names a next page, reads no next page either. The live feed is up, as
+// on the page.
+test("a delete of the node the address names reads no next page for it and leaves the address", async () => {
+  const user = userEvent.setup();
+  const after = renamed(deleted.tree_after.body) as unknown as TreeAnswer;
+  const taken = Promise.withResolvers<void>();
+  const queries: TreeReads["queries"][number][] = [];
+  spyOn(api, "getIssueTree").mockImplementation(async (_key, query = {}) => {
+    queries.push(query);
+    if (query.cursor !== undefined) return NEVER;
+    if (query.view !== undefined) return viewOf(converted, query.view);
+    const read =
+      queries.filter(isOutline).length > 1 ? await taken.promise.then(() => after) : converted;
+    return { ...read, cursor: "<cursor:next>", remaining: 1 };
+  });
+  const sent = answerNodeRoutes({
+    deletes: [deleted.dry_run, { ...deleted.taken, returned: () => taken.resolve() }],
+  });
+  const client = signedIn();
+  liveFeedOn(client);
+  const { address, view } = drawWithAddress(
+    `/issues/${KEY}/graph?node=${encodeURIComponent(STATEMENT_3.id)}`,
+    client
+  );
+  const dialog = await confirmDialog(view, user);
+  await user.click(confirmButton(dialog));
+  await waitFor(() => expect(rowOf(view, STATEMENT_3)).toBeNull());
+  await waitFor(() => expect(sent.deletes).toHaveLength(2));
+  await waitFor(() =>
+    expect(queries.filter(isOutline), "the taken delete read no loaded page").toHaveLength(2)
+  );
+  await waitInAct(50);
+  expect(
+    queries.flatMap((query) => (query.cursor === undefined ? [] : [query.cursor])),
+    "a next page was read for the deleted node"
+  ).toEqual([]);
+  expect(address(), "the address still names the deleted node").toBe(`/issues/${KEY}/graph`);
+  expect(rowOf(view, STATEMENT_3), "the deleted row is drawn again").toBeNull();
+});
+
 // ---------------------------------------------------------------------------------------------
 // The keys of the moves in a row's editor (R4, R10): the outline with a live room, as
 // `IssueTree.test.tsx`'s `editLive` draws it.
@@ -2012,6 +2127,126 @@ test("a move from the menu that puts the node past a parent's drawn children dra
     expect(under, "the moved row is not drawn under its new parent").not.toBeNull();
     expect(document.activeElement, "the moved row did not take the focus").toBe(under);
   });
+});
+
+// R1: a row moved past the loaded pages is drawn after the last row the page draws, and the rows
+// of the pages the page then reads for its place are drawn before it while the row keeps its place
+// in the viewport: the render that draws them scrolls the window by as much as they moved the row's
+// top, found by its node wherever the move draws it, until the reader acts. The harness lays
+// nothing out, so each row's top is made here from its place among the rows the page draws, and
+// the window's scroll is only recorded: that the row's top then stands still on the screen is the
+// browser's to show. The fixture's second page is answered as two pages here, so the reader acts
+// between them.
+test("a row moved past the loaded pages keeps its place in the viewport as the pages read for it are drawn, until the reader acts", async () => {
+  const user = userEvent.setup();
+  const LAST_OWN = "<tree/code_block>";
+  const firstPage = renamed(fixture.paged.pages[0]?.body) as unknown as TreeAnswer;
+  const secondPage = renamed(fixture.paged.pages[1]?.body) as unknown as TreeAnswer;
+  const paragraph = nodeOf(secondPage, "<tree/paragraph>");
+  const firstNodes = firstPage.nodes ?? [];
+  const contextAt = firstNodes.findIndex((node) => node.role === "context");
+  // The first page as the page holds it: the paragraph under the question, at the end of the
+  // issue's subtree on that page, so its Outdent puts it last among the issue's own blocks.
+  const underQuestion: TreeAnswer = {
+    ...firstPage,
+    nodes: [
+      ...firstNodes.slice(0, contextAt),
+      { ...paragraph, parent: nodeOf(firstPage, CRITERION.id).parent },
+      ...firstNodes.slice(contextAt),
+    ],
+  };
+  // The server's second page once it took the Outdent - the paragraph right after the code block -
+  // as two pages, the first up to the heading.
+  const rest = (secondPage.nodes ?? [])
+    .filter((node) => node.id !== paragraph.id)
+    .flatMap((node) => (node.id === LAST_OWN ? [node, paragraph] : [node]));
+  const split = rest.findIndex((node) => node.id === HEADING.id);
+  const SPLIT_CURSOR = "<cursor:block:<tree/heading>>";
+  const pages = { first: Promise.withResolvers<void>(), second: Promise.withResolvers<void>() };
+  spyOn(api, "getIssueTree").mockImplementation(async (_key, query = {}) => {
+    if (query.cursor === firstPage.cursor) {
+      await pages.first.promise;
+      return {
+        ...secondPage,
+        cursor: SPLIT_CURSOR,
+        nodes: rest.slice(0, split),
+        remaining: rest.length - split,
+      };
+    }
+    if (query.cursor === SPLIT_CURSOR) {
+      await pages.second.promise;
+      return { ...secondPage, nodes: rest.slice(split) };
+    }
+    return NEVER;
+  });
+  const out = Promise.withResolvers<void>();
+  answerNodeRoutes({
+    deletes: [deleted.dry_run],
+    patches: [
+      {
+        body: { after: LAST_OWN, parent: `issue/${KEY}`, placement_seq: "<seq:tree/paragraph>@2" },
+        gate: out.promise,
+        status: 200,
+      },
+    ],
+  });
+  // Each row's top: 4 px for each row drawn before it, which keeps every row on the screen.
+  const tops = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ): DOMRect {
+    const top = this.matches("[data-node-row]")
+      ? 4 * [...document.querySelectorAll("[data-node-row]")].indexOf(this)
+      : 0;
+    return {
+      bottom: top + 2,
+      height: 2,
+      left: 0,
+      right: 0,
+      top,
+      width: 0,
+      x: 0,
+      y: top,
+    } as DOMRect;
+  });
+  const scrolls: number[] = [];
+  const scroll = spyOn(window, "scrollBy").mockImplementation((...args: unknown[]) => {
+    const [first, second] = args;
+    scrolls.push(
+      typeof first === "object" ? Number((first as ScrollToOptions).top) : Number(second)
+    );
+  });
+  stubs.push(tops, scroll);
+  const live = drawLive(undefined, undefined, underQuestion);
+  const at = () => rowIds(live.view).indexOf(rowId(paragraph));
+  await pickOn(live, user, paragraph, CONTROL_LABELS.edit_outdent);
+  await waitFor(() =>
+    expect(rowIds(live.view).at(-1), "the Outdent was not drawn after the last row").toBe(
+      rowId(paragraph)
+    )
+  );
+  const pressed = at();
+  await waitInAct(50);
+  expect(scrolls, "the window scrolled before a page was drawn").toEqual([]);
+  // The first page read for its place draws its rows before the row: the window scrolls by as much.
+  await act(async () => pages.first.resolve());
+  await waitFor(() =>
+    expect(at(), "the first page drew no row before the row").toBeGreaterThan(pressed)
+  );
+  const drawn = at();
+  await waitFor(() =>
+    expect(scrolls, "the window did not keep the row in place").toEqual([4 * (drawn - pressed)])
+  );
+  // The reader presses a key: the next page draws its rows before the row, and the window stays.
+  act(() => {
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Shift" }));
+  });
+  await act(async () => pages.second.resolve());
+  await waitFor(() =>
+    expect(at(), "the second page drew no row before the row").toBeGreaterThan(drawn)
+  );
+  await waitInAct(50);
+  expect(scrolls, "the window scrolled after the reader acted").toEqual([4 * (drawn - pressed)]);
+  await act(async () => out.resolve());
 });
 
 // R4: Move up and Move down keep the node's parent, so the server answers the `placement_seq` the

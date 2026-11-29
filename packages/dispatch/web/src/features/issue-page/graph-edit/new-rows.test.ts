@@ -157,14 +157,20 @@ afterEach(() => {
   for (const spy of spies.splice(0)) spy.mockRestore();
 });
 
-/** The page over a client signed in as alice that holds Graph's read: its new rows and its node
- *  writes, and Graph's read observed as Graph observes it; with the page's own event feed
- *  (`useEventFeed`) up over a socket it opens, where `feed` says so. Answers how the page hears an
- *  event of the live feed: from that feed's socket, or, with no feed drawn, as the feed hands each
- *  event it reads to the readers that listen (`tellFeedEvent`). */
-function drawPage({ feed = false }: { readonly feed?: boolean } = {}) {
+/** The page over a client signed in as alice that holds Graph's read `held` (the fixture's where
+ *  none is given): its new rows and its node writes, and Graph's read observed as Graph observes
+ *  it; with the page's own event feed (`useEventFeed`) up over a socket it opens, where `feed` says
+ *  so. Answers how the page hears an event of the live feed: from that feed's socket, or, with no
+ *  feed drawn, as the feed hands each event it reads to the readers that listen (`tellFeedEvent`). */
+function drawPage({
+  feed = false,
+  held = converted,
+}: {
+  readonly feed?: boolean;
+  readonly held?: TreeAnswer;
+} = {}) {
   const client = signedIn();
-  client.setQueryData(outlineQuery(KEY, "graph").queryKey, converted);
+  client.setQueryData(outlineQuery(KEY, "graph").queryKey, held);
   const usePage = () => {
     useQuery(outlineQuery(KEY, "graph"));
     return { rows: useNewRows(KEY), writes: useNodeWrites({ closed: false, key: KEY }) };
@@ -423,6 +429,71 @@ test("a refused placing draws the new row where the server keeps it and takes ou
   await waitInAct(100);
   expect(patches, "a PATCH went after the refusal").toHaveLength(1);
   expect(reads.outline(), "the refusal read the outline").toBe(0);
+});
+
+// R1 and R3: Tab pressed on a new row before its placing goes after the placing, on the node's
+// chain, and reads no page of Graph's read. That read names a next page and holds no node of the
+// row, which the prose read gives: the row stands right after the heading under the issue, and Tab
+// puts it first under the heading, a place that read shows. The Tab's place is read on the node
+// as the taken placing holds it, so once its answer is taken no next page is read for it.
+test("a Tab pressed on a new row before its placing reads no next page once taken", async () => {
+  const HEADING = "<tree/heading>";
+  const paged: TreeAnswer = { ...converted, cursor: "<cursor:next>", remaining: 1 };
+  const cursors: string[] = [];
+  const never = Promise.withResolvers<TreeAnswer>().promise;
+  spies.push(
+    spyOn(api, "getIssueTree").mockImplementation((_key, query = {}) => {
+      if (query.kind?.includes("prose") === true) return Promise.resolve(indexed);
+      if (query.cursor !== undefined) cursors.push(query.cursor);
+      return never;
+    })
+  );
+  const below = placementOf({
+    closed: false,
+    held: paged,
+    node: HEADING,
+    open: openOf(paged),
+    placeUnread: false,
+    unplaced: false,
+    unshown: new Set(),
+  }).new_below;
+  if (below.kind !== "new") throw new Error("New row below is not offered on the heading");
+  const ask: NewRowAsk = {
+    blockId: TYPED,
+    entry: "new_below",
+    from: HEADING,
+    parent: KEY,
+    place: below.place,
+    under: KEY,
+  };
+  const indented = { after: null, parent: HEADING };
+  const patches = answerPatches(
+    { body: { ...ask.place.body, placement_seq: "<seq:typed-prose>@2" }, status: 200 },
+    { body: { ...indented, placement_seq: "<seq:typed-prose>@3" }, status: 200 }
+  ).calls;
+  const { client, hear } = drawPage({ held: paged });
+  typeNewRowIn(client, ask);
+  let tab: Promise<MoveOutcome> | undefined;
+  act(() => {
+    tab = queueNewRowMove(client, KEY, TYPED, {
+      closed: false,
+      entry: "indent",
+      row: "own",
+      zoomRoot: undefined,
+    });
+  });
+  expect(tab, "Tab was not kept with the new row").toBeDefined();
+  hear(versionOf(TREE));
+  await waitFor(() => expect(patches).toHaveLength(2));
+  expect(patches.map((each) => each.body)).toEqual([ask.place.body, indented]);
+  let outcome: MoveOutcome | undefined;
+  await act(async () => {
+    outcome = await tab;
+  });
+  expect(outcome).toEqual({ status: "taken" });
+  expect(childIdsIn(heldRead(client, KEY), HEADING), "the node stands elsewhere").toEqual([TYPED]);
+  await waitInAct(100);
+  expect(cursors, "a next page was read for the new row's node").toEqual([]);
 });
 
 // R3 and the Design's "Versions of the room": while a new row waits, a version of the tree artifact

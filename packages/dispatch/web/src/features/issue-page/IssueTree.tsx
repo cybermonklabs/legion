@@ -22,6 +22,7 @@ import { pointMarks } from "./current-point";
 import { ChangeDraftsProvider } from "./DecisionActions";
 import { type FocusedNode, useSetFocusedNode } from "./focused-node";
 import { useMoveKeyBridge, useMoveKeys } from "./graph-edit/move-keys";
+import { useMovedRowAnchor } from "./graph-edit/moved-row-anchor";
 import { useNewRowEditing } from "./graph-edit/new-row-editing";
 import { useNewRows, useNewRowWords, withNewRows } from "./graph-edit/new-rows";
 import { useRowReveal } from "./graph-edit/row-reveal";
@@ -636,6 +637,9 @@ export function IssueTree({
     unfoldPath,
     zoomRoot,
   });
+  // In Graph, a row moved past the loaded pages keeps its place in the viewport while the rows of
+  // the pages read for its place are drawn before it (`graph-edit/moved-row-anchor.ts`).
+  useMovedRowAnchor(graphKey, body);
 
   useEffect(() => {
     if (wanted === undefined) return;
