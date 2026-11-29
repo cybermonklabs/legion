@@ -20,7 +20,7 @@ import type {
   ThinkingLevelChangeEntry,
 } from "@legion/pi-shared/pi-types";
 import { classifyProviderError, classifyTurnEnd } from "@legion/pi-shared/provider-refusal";
-import { turnGoesOn } from "./turn-end";
+import { createRunEnds, turnGoesOn } from "./turn-end";
 
 /**
  * The session's model across a provider's refusal (INFRA-956 R1): a content filter that refuses a
@@ -104,16 +104,15 @@ export interface ModelFallback {
   /** The host's `retry_fallback_applied`: the host walked the chain itself, and its own reason
    * says whether a content filter is what it walked for. */
   readonly armFromEvent: (event: RetryFallbackAppliedEvent, ctx: ModelFallbackContext) => void;
-  /** The host's `agent_start` of one of this pane's own runs: the next `agent_end` is that run's
-   * first, the one `turnSettled` reads. */
+  /** The host's `agent_start` of one of this pane's own runs, counted even if the previous run's
+   * end has not reached the pane yet. */
   readonly runStarted: () => void;
   /** The host's `agent_end`: a turn that has settled, which the provider ended cleanly, with a
    * content filter, or with some other failure. That is every end but one the host goes on from
-   * itself; an end that waits only on a background job's result has settled. Only a run's first
-   * end is read: the pinned host can publish a second, terminal end for the same run after one
-   * that went on or waited on a job, and reading it would step the session down a second time for
-   * the same refusal. It makes no return: a return the timer found the pane too busy for is made
-   * at the timer's first firing on an idle pane (`maybeRestore`). */
+   * itself; an end that waits only on a background job's result has settled. An end the pinned
+   * host publishes again (`createRunEnds` in `./turn-end`) is not read: reading it would step the
+   * session down a second time for the same refusal. It makes no return: a return the timer found
+   * the pane too busy for is made at the timer's first firing on an idle pane (`maybeRestore`). */
   readonly turnSettled: (event: AgentEndEvent, ctx: ModelFallbackContext) => Promise<void>;
   /**
    * The return to the model the session fell back from, at the thinking level the session ran at
@@ -334,8 +333,8 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
    * wrote, and whether the event said what it walked for. An event that named a reason has
    * already answered the refusal it walked, so a filter that settles after it is another one. */
   let appliedThisTurn: { readonly entryId: string; readonly reasoned: boolean } | undefined;
-  /** An `agent_end` of the run going now has been read (`ModelFallback.turnSettled`). */
-  let runEndSeen = false;
+  /** The pane's runs, matched start to end, which tells a republished end (`./turn-end`). */
+  const runEnds = createRunEnds();
 
   /** Keeps the state and persists it, and only when the step changed it: every unchanged step of
    * the machine answers the state it was given. */
@@ -847,12 +846,9 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
         contained("arm the cooldown of a fallback the host applied", error);
       }
     },
-    runStarted: () => {
-      runEndSeen = false;
-    },
+    runStarted: runEnds.started,
     turnSettled: async (event, ctx) => {
-      if (runEndSeen) return;
-      runEndSeen = true;
+      if (runEnds.ended(event).republished) return;
       try {
         await settled(event, ctx);
       } catch (error) {

@@ -289,11 +289,10 @@ test("a republished refusal posts only once the host stops continuing it", async
   const { report, inputArrived, runStarted, posted } = rig();
   inputArrived(SESSION, { text: "Continue the task.", source: "rpc" });
   runStarted(SESSION);
-  await report(SESSION, step);
+  const terminal = refusedWith(503);
+  await report(SESSION, { ...terminal, willContinue: true });
   expect(posted).toEqual([]);
 
-  const terminal = refusedWith(503);
-  await report(SESSION, terminal);
   await report(SESSION, terminal);
   expect(
     posted.map((body) => [body.sequence, body.outcome, body.httpStatus, body.unprompted])
@@ -302,19 +301,40 @@ test("a republished refusal posts only once the host stops continuing it", async
 
 // A job's result that wakes the session starts a run of its own, which reports as any run does.
 test("a new run reports after an async wait, but its republished end does not", async () => {
-  const { report, runStarted, posted } = rig();
+  const { report, inputArrived, runStarted, posted } = rig();
+  inputArrived(SESSION, { text: "Continue the task.", source: "rpc" });
   runStarted(SESSION);
   await report(SESSION, { ...clean, willContinue: true, awaitingAsyncWork: true });
 
   runStarted(SESSION);
-  await report(SESSION, clean);
-  expect(posted.map((body) => [body.sequence, body.outcome])).toEqual([
-    [1, "clean"],
-    [2, "clean"],
+  const resumed: AgentEndEvent = { messages: [{ role: "assistant", stopReason: "stop" }] };
+  await report(SESSION, { ...resumed, willContinue: true });
+  expect(posted.map((body) => [body.sequence, body.outcome, body.unprompted])).toEqual([
+    [1, "clean", undefined],
+    [2, "clean", true],
   ]);
 
-  await report(SESSION, clean);
+  await report(SESSION, resumed);
   expect(posted).toHaveLength(2);
+});
+
+// A start can also reach the plugin after its run's end; that end is still the run's own, told
+// from a republish by its new last message object (`createRunEnds`).
+test("a run whose start reaches the plugin after its own end still reports that end", async () => {
+  const { report, runStarted, posted } = rig();
+  runStarted(SESSION);
+  await report(SESSION, {
+    willContinue: true,
+    messages: [{ role: "assistant", stopReason: "stop" }],
+  });
+
+  // The retry's last message has the same fields but is a new object.
+  await report(SESSION, { messages: [{ role: "assistant", stopReason: "stop" }] });
+  runStarted(SESSION);
+  expect(posted.map((body) => [body.sequence, body.outcome, body.unprompted])).toEqual([
+    [1, "clean", true],
+    [2, "clean", true],
+  ]);
 });
 
 // The host can start a continuation's run before it publishes the end that run continues: its retry

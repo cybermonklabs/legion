@@ -388,10 +388,11 @@ export interface AgentEndEvent {
   /** Set with `willContinue` when the turn ends while a background job runs or its result waits to
    * be delivered: the pane is idle until the job's result starts the next run. The pinned host
    * publishes this end before the turn's `session_stop` pass, which it defers until the wait ends
-   * (`session/agent-session.ts:7241-7268` at v18.18.6-sami.20261128-225428); a wait that ends with
-   * no wake gets the pass then, and the same run a second, terminal end (`:7296-7324`), and a
-   * job's result that wakes the session starts a run of its own, whose `agent_start` drops the
-   * deferred end (`:5756-5761`). */
+   * (`session/agent-session.ts:7241-7268` at v18.18.6-sami.20261128-225428). If the wait ends
+   * with no wake, the host runs that pass and can publish the same end again (`:7296-7324`).
+   * Each publication has a new array with the same message objects (`:7218,7282,7321`).
+   * If a job's result starts a new run, its `agent_start` clears the deferred end (`:5756-5761`).
+   */
   readonly awaitingAsyncWork?: boolean;
   /** The run's messages; the last assistant entry says how the run ended. */
   readonly messages?: readonly AgentEndMessage[];

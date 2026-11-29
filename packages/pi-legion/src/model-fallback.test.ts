@@ -568,6 +568,7 @@ describe("a refusal the host did not walk", () => {
     const pane = fixture();
     pane.chain.set(OPUS, SONNET);
     pane.chain.set(SONNET, GPT);
+    pane.runner.runStarted();
 
     await pane.runner.turnSettled(
       { ...REFUSED, willContinue: true, awaitingAsyncWork: true },
@@ -584,6 +585,7 @@ describe("a refusal the host did not walk", () => {
     const pane = fixture();
     pane.chain.set(OPUS, SONNET);
     pane.chain.set(SONNET, GPT);
+    pane.runner.runStarted();
 
     await pane.runner.turnSettled(
       { ...REFUSED, willContinue: true, awaitingAsyncWork: true },
@@ -592,7 +594,10 @@ describe("a refusal the host did not walk", () => {
     expect(pane.setModelCalls).toEqual([SONNET]);
 
     pane.runner.runStarted();
-    await pane.runner.turnSettled(REFUSED, pane.ctx);
+    await pane.runner.turnSettled(
+      { messages: REFUSED.messages.map((message) => ({ ...message })) },
+      pane.ctx
+    );
     expect(pane.setModelCalls).toEqual([SONNET, GPT]);
   });
 

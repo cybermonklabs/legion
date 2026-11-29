@@ -874,12 +874,6 @@ export default function legionExtension(pi: PiApi): void {
     // Whether this run is a prompt of the daemon's is the turn-outcome report's to read
     // (`src/turn-outcome.ts`, and its `input` handler below).
     turnOutcomes.runStarted(context.sessionManager.getSessionId());
-    // A run of this pane's own: the model fallback reads its first end alone, and the cyber_policy
-    // ladder forgets that the run before it ended yielded on a background job.
-    if (!subagentEvent(context)) {
-      modelFallback.runStarted();
-      cyberPolicyLadder.runStarted();
-    }
     // The operator moved on: a session change's re-claim outcome left in its widget comes down.
     controllerSession.handleAgentStart(context);
     // INFRA-1573: a turn of this session has started, whatever started it, so the claim boot
@@ -890,6 +884,11 @@ export default function legionExtension(pi: PiApi): void {
     // it sends its first turn and claims its role after it (`src/controller-session.ts`), and
     // this signal reaches a claim session that booted nothing there.
     if (!subagentEvent(context)) claimSession.firstTurnStarted();
+    // Count starts for the same claimed sessions whose ends the model fallback and ladder read.
+    if (await modelFallbackSession(context)) {
+      modelFallback.runStarted();
+      cyberPolicyLadder.runStarted();
+    }
   });
   pi.on("session_shutdown", async (_event, context) => {
     // The session's stop has begun: its claim boot claims nothing from here on, and a claim that

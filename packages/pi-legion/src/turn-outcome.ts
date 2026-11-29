@@ -3,7 +3,7 @@ import { type LegionDaemonClient, retryWhileDaemonRestarts } from "@legion/pi-sh
 import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops";
 import { assistantRefusal } from "@legion/pi-shared/phase-stall";
 import type { AgentEndEvent, InputEvent } from "@legion/pi-shared/pi-types";
-import { turnGoesOn } from "./turn-end";
+import { createRunEnds, turnGoesOn } from "./turn-end";
 
 /**
  * The Oh My Pi half of the turn-outcome report (INFRA-714). Every turn this pane ends — one the
@@ -14,14 +14,10 @@ import { turnGoesOn } from "./turn-end";
  * whatever the run, unless the retry asks for a new one (`freshSession`,
  * `packages/daemon/internal/supervise/turnoutcome.go`).
  *
- * A run sends one report at most. The pinned host can publish a second, terminal `agent_end` for
- * a run whose end it published already, when the background wait that end paused on ends without
- * a wake or a continuation it scheduled is dropped (`docs/rpc.md` "agent_end", and
- * `#maybeFinishDeferredAgentEnd`, `session/agent-session.ts:7296-7324`, at
- * v18.18.6-sami.20261128-225428). No `agent_start` comes between the two, so once a run has sent
- * its report, a later end of it sends none and takes no number. A refusal the host goes on from
- * sends none (below), so the terminal end the host publishes for that run when the retry is
- * dropped is the one that sends the run's report.
+ * A run sends one report at most. When a background wait ends without a wake or a scheduled
+ * continuation is dropped, the pinned host can publish the same run's end again (`createRunEnds`).
+ * The republished end takes a sequence number and sends a report only if the first end sent none:
+ * a refusal the host went on from.
  *
  * A refused turn's report carries the HTTP status the provider answered, where the host recorded
  * one (`errorStatus` on the assistant message that ended the turn, the field the host's own
@@ -115,8 +111,11 @@ export function createTurnOutcomeReporter(deps: TurnOutcomeReporterDeps): TurnOu
   let promptOwed = false;
   /** The run going now is a prompt's, up to the end that prompt's result reports. */
   let prompted = false;
-  /** Whether an end of this run already took the run's one report. */
-  let reported = false;
+  /** The claim's runs, matched start to end, which tells a republished end (`./turn-end`). */
+  const runEnds = createRunEnds();
+  /** Whether the last end this reporter read sent a report (one the host goes on from, refused,
+   * sends none). */
+  let previousEndReported = false;
   /** Whether the host classes `message`, the last of a refused turn, as OpenAI's cyber-policy
    * refusal. A host that cannot answer — its module unread, a pin without the classifier — classes
    * it as none: the turn is still reported, with no code, and the pane says why. */
@@ -141,7 +140,7 @@ export function createTurnOutcomeReporter(deps: TurnOutcomeReporterDeps): TurnOu
     },
     runStarted: (sessionID) => {
       if (deps.claim(sessionID) === undefined) return;
-      reported = false;
+      runEnds.started();
       if (promptOwed) {
         prompted = true;
         promptOwed = false;
@@ -150,12 +149,13 @@ export function createTurnOutcomeReporter(deps: TurnOutcomeReporterDeps): TurnOu
     report: async (sessionID, event) => {
       const claim = deps.claim(sessionID);
       if (claim === undefined) return;
+      const { republished } = runEnds.ended(event);
       const goesOn = turnGoesOn(event);
       const unprompted = !prompted;
       // Even a skipped terminal end closes the prompt. The next run belongs to no prompt
       // unless another one arrived.
       if (!goesOn) prompted = false;
-      if (reported) {
+      if (republished && previousEndReported) {
         deps.log.debug("legion: skipped a republished turn end", { issue: claim.issue });
         return;
       }
@@ -167,8 +167,8 @@ export function createTurnOutcomeReporter(deps: TurnOutcomeReporterDeps): TurnOu
       // (dispatch://INFRA-4508). An end that waits only on a background job's result has settled,
       // so it is reported; so is an answered end the host goes on from, which ends the run of
       // refusals before it.
-      if (refusal !== undefined && goesOn) return;
-      reported = true;
+      previousEndReported = refusal === undefined || !goesOn;
+      if (!previousEndReported) return;
       // Taken before the first await, so two turns can never take the same number nor take them
       // out of the order they ended in. A generation this producer has not counted within starts
       // the count again, as a fresh launch's does.

@@ -12,6 +12,7 @@ import type {
   SessionStopEventResult,
 } from "@legion/pi-shared/pi-types";
 import { integerSetting, type StallLimitsLog } from "@legion/pi-shared/stall-limits";
+import { createRunEnds } from "./turn-end";
 
 /**
  * What a Legion role does when OpenAI refuses its turn under `cyber_policy`, before anything
@@ -78,7 +79,8 @@ import { integerSetting, type StallLimitsLog } from "@legion/pi-shared/stall-lim
  * the wait ends with no wake (`#maybeFinishDeferredAgentEnd`, `session/agent-session.ts:7296-7324`
  * at the pinned tag). It gets no rung: the host already published its end as `yielded`
  * (`#settleAgentEnd`, `:7205-7228`), and the prompt's result and the turn's outcome already
- * carry the refusal. A job's result that wakes the session starts a run of its own instead.
+ * carry the refusal. A job's result that wakes the session starts a run of its own. Its stop pass
+ * can climb even if its start reached the plugin before the previous run's yielded end.
  */
 
 /** The four rungs, in the order the ladder climbs them. */
@@ -230,13 +232,13 @@ export interface CyberPolicyLadder<Context extends CyberPolicyLadderContext> {
    * and so does an abort. The ladder's own compaction aborts its turn with the agent disconnected
    * (`session/session-maintenance.ts:1443-1444`), so that abort sends no `turn_end`. */
   readonly turnEnded: (message: AgentEndMessage | undefined) => void;
-  /** `agent_start`: clear the yielded-end mark for the pane's new run, without ending a pass. */
+  /** `agent_start`: count the new run and clear the previous run's yielded mark. */
   readonly runStarted: () => void;
-  /** `agent_end`: remember when the host publishes this run as yielded to wait for background
-   * work, before it runs the deferred `session_stop` pass. */
+  /** `agent_end`: mark a run that yielded for background work before its deferred `session_stop`,
+   * but only if no newer run is already under way. */
   readonly runEnded: (event: AgentEndEvent) => void;
   /** The pane moved to another session: whatever pass ran was the old session's, and a compaction
-   * it started answers nothing of the new one's. */
+   * it started answers nothing of the new one's, nor do the runs it counted. */
   readonly reset: () => void;
 }
 
@@ -263,7 +265,10 @@ export function createCyberPolicyLadder<Context extends CyberPolicyLadderContext
   /** A pass ran out of rungs and the provider has not answered since: no refusal starts another
    * pass until it does, so one refusal gets one pass and no more. */
   let spent = false;
-  /** The host already published this run's end as yielded while it waits for background work. */
+  /** The pane's runs, matched start to end (`createRunEnds` in `./turn-end`). */
+  let runEnds = createRunEnds();
+  /** The host published the end of the run before this pass as `yielded`, waiting on a background
+   * job, and no run started after it: the next pass is that run's deferred one. */
   let yieldedForAsyncWork = false;
   /** The compacted rung's continuation is due: its first request starts the compaction. */
   let compactDue = false;
@@ -498,15 +503,18 @@ export function createCyberPolicyLadder<Context extends CyberPolicyLadderContext
       }
     },
     runStarted: () => {
+      runEnds.started();
       yieldedForAsyncWork = false;
     },
     runEnded: (event) => {
-      if (event.awaitingAsyncWork === true) yieldedForAsyncWork = true;
+      const { runUnderWay } = runEnds.ended(event);
+      if (event.awaitingAsyncWork === true && !runUnderWay) yieldedForAsyncWork = true;
     },
     reset: () => {
       spent = false;
       compacting = false;
       yieldedForAsyncWork = false;
+      runEnds = createRunEnds();
       closePass();
     },
   };

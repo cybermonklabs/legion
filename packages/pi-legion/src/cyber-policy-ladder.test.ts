@@ -294,6 +294,21 @@ describe("one pass of the ladder", () => {
     expect(pane.calls).toEqual(["outside false"]);
   });
 
+  // A job's result can start the next run before the yielded end of the run before it reaches the
+  // plugin; the next pass is that new run's own, not the deferred one, so it climbs.
+  test("a run that starts before the previous run's yielded end can climb", async () => {
+    const pane = rig();
+    pane.ladder.runStarted();
+    pane.ladder.runStarted();
+    pane.ladder.runEnded({ willContinue: true, awaitingAsyncWork: true });
+
+    expect(await pane.stop(refused())).toEqual({
+      continue: true,
+      additionalContext: CYBER_POLICY_CONTINUE,
+    });
+    expect(pane.waits).toEqual([15_000]);
+  });
+
   test("a call the hold held keeps the pass climbing, but never starts one", async () => {
     const pane = rig();
     expect(await pane.stop(held())).toBeUndefined();
