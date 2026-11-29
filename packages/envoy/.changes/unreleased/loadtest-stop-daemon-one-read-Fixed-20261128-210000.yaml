@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  `loadtest/cluster/cluster.sh down` no longer fails when the lock's heartbeat or the cgroup sampler ends while `down` stops it. `down` read the process's pidfile twice: once to see that the process ran, and once to get the pid it stops. A heartbeat or sampler removes its own pidfile when it ends, so one that ended between the two reads made the second read fail, and `down` exited 1 with "heartbeat.pid: No such file or directory". It now reads the pidfile once and stops the process that read names. `status` reads each pidfile once too, so it no longer prints that error with an empty pid.
+time: 2026-11-28T21:00:00.000000000Z
+custom:
+  Issue: loadtest-stop-daemon-one-read
