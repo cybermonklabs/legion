@@ -263,9 +263,18 @@ export function planOf(name: string, text: string): Plan {
   });
   const plan: Plan = { name, tasks, steps, addedFor: [] };
 
-  // The added part of R24 (plan_form.qnt, `added`): a sub-owner task that a step outside it attests,
-  // or that merges by itself, gets one added part for each allowed failure. The model brings it in
-  // when the sub-owner gets a return (workflow.qnt, `resetTarget`).
+  return withAddedParts(plan, next);
+}
+
+/**
+ * The added part of R24 (plan_form.qnt, `added`): a sub-owner task that a step outside it attests,
+ * or that merges by itself, gets one added part for each allowed failure. The model brings it in
+ * when the sub-owner gets a return (workflow.qnt, `resetTarget`).
+ */
+export function withAddedParts(plan: Plan, nextAgent?: number): Plan {
+  const { tasks, steps } = plan;
+  let next =
+    nextAgent ?? Math.max(0, ...tasks.map((d) => d.subAgent), ...steps.map((s) => s.agent)) + 1;
   const needing = tasks.flatMap((d, t) => {
     if (!d.sub) return [];
     const inside = subtree(plan, t);
@@ -398,15 +407,35 @@ const alias = (name: string) => name.replaceAll("-", "_");
 
 const set = (xs: number[]) => `Set(${[...new Set(xs)].sort((a, b) => a - b).join(", ")})`;
 
-/** The Quint module of one plan: `pure val PLAN` of the type `Plan` of plan_form.qnt. */
-function renderPlan(p: Plan): string {
+/** One `Plan` value of plan_form.qnt, as indented Quint lines starting at `{` and ending at `}`. */
+export function renderPlanValue(p: Plan, indent = "  "): string {
   const task = (d: TaskDef) =>
     `{ parent: ${d.parent}, sub: ${d.sub}, subAgent: ${d.subAgent}, needs: ${set(d.needs)}, ` +
     `merges: ${d.merges}, attests: ${set(d.attests)}, hasAttests: ${d.hasAttests}, added: ${d.added} }`;
   const step = (s: StepDef) =>
     `{ task: ${s.task}, role: ${s.role}, agent: ${s.agent}, pos: ${s.pos} }`;
   const entries = <T>(xs: T[], render: (x: T) => string, note: (x: T) => string) =>
-    xs.map((x, i) => `      ${i} -> ${render(x)}${i < xs.length - 1 ? "," : ""} // ${note(x)}`);
+    xs.map(
+      (x, i) =>
+        `${indent}    ${i} -> ${render(x)}${i < xs.length - 1 ? "," : ""}${note(x) ? ` // ${note(x)}` : ""}`
+    );
+  return [
+    "{",
+    `${indent}  name: "${p.name}", ntasks: ${p.tasks.length}, nsteps: ${p.steps.length},`,
+    `${indent}  tasks: Map(`,
+    ...entries(p.tasks, task, (d) =>
+      d.added ? `added part of #${p.tasks[d.parent].id}` : `#${d.id}`
+    ),
+    `${indent}  ),`,
+    `${indent}  steps: Map(`,
+    ...entries(p.steps, step, (s) => `#${p.tasks[s.task].id} ${s.label}`),
+    `${indent}  )`,
+    `${indent}}`,
+  ].join("\n");
+}
+
+/** The Quint module of one plan: `pure val PLAN` of the type `Plan` of plan_form.qnt. */
+export function renderPlan(p: Plan): string {
   const added = p.addedFor.map(({ task, reason }, k) => {
     const part = p.tasks.length - p.addedFor.length + k;
     return `  // Added part: task ${part} under task ${task} (#${p.tasks[task].id}), because ${reason}.`;
@@ -425,17 +454,7 @@ function renderPlan(p: Plan): string {
           "  // model brings one in when its sub-owner gets a return (workflow.qnt, `resetTarget`).",
           ...added,
         ]),
-    "  pure val PLAN: Plan = {",
-    `    name: "${p.name}", ntasks: ${p.tasks.length}, nsteps: ${p.steps.length},`,
-    "    tasks: Map(",
-    ...entries(p.tasks, task, (d) =>
-      d.added ? `added part of #${p.tasks[d.parent].id}` : `#${d.id}`
-    ),
-    "    ),",
-    "    steps: Map(",
-    ...entries(p.steps, step, (s) => `#${p.tasks[s.task].id} ${s.label}`),
-    "    )",
-    "  }",
+    `  pure val PLAN: Plan = ${renderPlanValue(p)}`,
     "}",
     "",
   ].join("\n");
