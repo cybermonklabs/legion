@@ -25,7 +25,7 @@
       "names": true
     },
     {
-      "name": "a Ghost Wispr key of its delivery id, which no webhook mints any more",
+      "name": "a ghostwispr.<delivery> key, which does not name its event",
       "envelope": {
         "source": "ghostwispr",
         "source_event_id": "delivery-8",

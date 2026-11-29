@@ -32,6 +32,8 @@ func TestLoadWebhookConfig(t *testing.T) {
 		wantSlack         bool
 		wantReviewerAppID string
 		wantErr           bool
+		// wantErrText, when set, is text the error must hold.
+		wantErrText string
 	}{
 		{name: "empty ENVOY_WEBHOOKS", env: map[string]string{"ENVOY_WEBHOOKS": ""}},
 		{name: "unset ENVOY_WEBHOOKS", env: map[string]string{}},
@@ -72,14 +74,16 @@ func TestLoadWebhookConfig(t *testing.T) {
 			wantErr: true,
 		},
 		{
-			name: "ghostwispr, which the listener no longer serves → error",
+			name: "ghostwispr, which ENVOY_WEBHOOKS does not take, beside a secret for it → error naming it",
 			env: map[string]string{
-				"ENVOY_WEBHOOKS":              "github,slack,ghostwispr",
-				"ENVOY_GITHUB_WEBHOOK_SECRET": "s",
-				"ENVOY_SLACK_SIGNING_SECRET":  "s",
-				"ENVOY_REVIEWER_APP_ID":       "app123",
+				"ENVOY_WEBHOOKS":                  "github,slack,ghostwispr",
+				"ENVOY_GITHUB_WEBHOOK_SECRET":     "s",
+				"ENVOY_SLACK_SIGNING_SECRET":      "s",
+				"ENVOY_REVIEWER_APP_ID":           "app123",
+				"ENVOY_GHOSTWISPR_SIGNING_SECRET": "s",
 			},
-			wantErr: true,
+			wantErr:     true,
+			wantErrText: `unknown webhook provider "ghostwispr" in ENVOY_WEBHOOKS`,
 		},
 		{
 			name: "whitespace trimming",
@@ -123,6 +127,9 @@ func TestLoadWebhookConfig(t *testing.T) {
 			if tc.wantErr {
 				if err == nil {
 					t.Fatal("expected error, got nil")
+				}
+				if !strings.Contains(err.Error(), tc.wantErrText) {
+					t.Fatalf("error %q, want one holding %q", err, tc.wantErrText)
 				}
 				return
 			}

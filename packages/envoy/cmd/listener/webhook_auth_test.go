@@ -32,22 +32,24 @@ import (
 const webhookTestSecret = "webhook-test-secret"
 
 // serveWebhookRoutes serves every webhook route the listener takes as main does: the
-// configuration read from the environment (webhook.LoadWebhookConfig) with every route enabled
-// and env added, the routes built from it (webhookRoutes) behind an open webhook gate
-// (openWebhooks), on the listener's own HTTP server (newHTTPServer). It returns the server's
-// address and the publisher the routes publish through.
+// configuration read from the environment (webhook.LoadWebhookConfig) with every provider of
+// webhook.Providers enabled, each variable a provider requires set to webhookTestSecret, and env
+// added; the routes built from it (webhookRoutes) behind an open webhook gate (openWebhooks), on
+// the listener's own HTTP server (newHTTPServer). The providers come from the table the
+// configuration reads, so a provider added there is served here with no edit of this helper. It
+// returns the server's address and the publisher the routes publish through.
 func serveWebhookRoutes(t *testing.T, env map[string]string) (string, *slowBodyPublisher, *metrics.Registry) {
 	t.Helper()
-	for name, value := range map[string]string{
-		"ENVOY_WEBHOOKS":                  "github,slack",
-		"ENVOY_GITHUB_WEBHOOK_SECRET":     webhookTestSecret,
-		"ENVOY_REVIEWER_APP_ID":           "1",
-		"ENVOY_SLACK_SIGNING_SECRET":      webhookTestSecret,
-		"ENVOY_GITHUB_REPOSITORY_RENAMES": "",
-		"ENVOY_WEBHOOK_BODY_BUDGET":       "",
-	} {
-		t.Setenv(name, value)
+	var enabled []string
+	for _, provider := range webhook.Providers() {
+		enabled = append(enabled, provider.Name)
+		for _, name := range provider.Required {
+			t.Setenv(name, webhookTestSecret)
+		}
 	}
+	t.Setenv("ENVOY_WEBHOOKS", strings.Join(enabled, ","))
+	t.Setenv("ENVOY_GITHUB_REPOSITORY_RENAMES", "")
+	t.Setenv(webhook.BodyBudgetEnvVar, "")
 	for name, value := range env {
 		t.Setenv(name, value)
 	}
@@ -127,16 +129,6 @@ func githubHeaders(secret, delivery string, body []byte) map[string]string {
 		"X-GitHub-Delivery":   delivery,
 		"X-GitHub-Event":      "push",
 		"X-Hub-Signature-256": "sha256=" + hmacHex(secret, string(body)),
-	}
-}
-
-// ghostWisprHeaders are the headers the recorder's webhook sent with a summary_ready event whose
-// body secret signed, which the tests below send to a listener that no longer serves that webhook.
-func ghostWisprHeaders(secret, delivery string, body []byte) map[string]string {
-	return map[string]string{
-		"X-GhostWispr-Delivery":  delivery,
-		"X-GhostWispr-Event":     "summary_ready",
-		"X-GhostWispr-Signature": "sha256=" + hmacHex(secret, string(body)),
 	}
 }
 
@@ -340,32 +332,30 @@ func TestTheListenerStatesItsWebhookBodyBudgetAtItsStart(t *testing.T) {
 	})
 }
 
-// The listener has no Ghost Wispr webhook route: the recorder publishes its events through
-// POST /v1/messages/publish (INFRA-5935). With every webhook route the listener takes enabled, a
-// delivery the recorder's webhook used to send to its provider's path, signed as it signed one, is
-// answered 404 and publishes nothing. The GitHub and Slack routes beside it are the control: they
-// are served and open, and answer an unsigned body 401, so the 404 is the path's own answer.
-func TestTheListenerServesNoGhostWisprWebhookRoute(t *testing.T) {
+// With every webhook provider the listener takes enabled (webhook.Providers, the table
+// ENVOY_WEBHOOKS reads), /webhook/ghostwispr answers 404 and publishes nothing. A ghostwispr
+// provider listed in that table, with its route, answers that path itself and fails this test.
+// The GitHub and Slack routes are the control: they are served and open, and answer an unsigned
+// body 401, so the 404 is the path's own answer.
+func TestWithEveryWebhookProviderEnabledGhostWisprAnswers404(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv in
 	// serveWebhookRoutes).
 	addr, publisher, _ := serveWebhookRoutes(t, nil)
 	summary := []byte(`{"event_type":"summary_ready","payload":{"session_id":"20261128090000","type":"summary_ready"}}`)
 	for _, tc := range []struct {
-		name     string
-		provider string
-		headers  map[string]string
-		want     int
+		name    string
+		path    string
+		headers map[string]string
+		want    int
 	}{
-		{name: "a signed Ghost Wispr summary_ready", provider: "ghostwispr", want: http.StatusNotFound,
-			headers: ghostWisprHeaders(webhookTestSecret, "d-no-route", summary)},
-		{name: "control: github, unsigned", provider: "github", want: http.StatusUnauthorized, headers: map[string]string{
+		{name: "ghostwispr", path: "/webhook/ghostwispr", want: http.StatusNotFound},
+		{name: "control: github, unsigned", path: "/webhook/github", want: http.StatusUnauthorized, headers: map[string]string{
 			"X-GitHub-Delivery": "d-unsigned", "X-GitHub-Event": "push"}},
-		{name: "control: slack, unsigned", provider: "slack", want: http.StatusUnauthorized},
+		{name: "control: slack, unsigned", path: "/webhook/slack", want: http.StatusUnauthorized},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			path := "/webhook/" + tc.provider
-			answer := postWebhook(t, addr, path, tc.headers, summary)
-			t.Logf("%s answered %d %q", path, answer.status, strings.TrimSpace(answer.body))
+			answer := postWebhook(t, addr, tc.path, tc.headers, summary)
+			t.Logf("%s answered %d %q", tc.path, answer.status, strings.TrimSpace(answer.body))
 			if answer.status != tc.want {
 				t.Errorf("status = %d %q, want %d", answer.status, strings.TrimSpace(answer.body), tc.want)
 			}
@@ -374,7 +364,7 @@ func TestTheListenerServesNoGhostWisprWebhookRoute(t *testing.T) {
 	publisher.mu.Lock()
 	defer publisher.mu.Unlock()
 	if len(publisher.published) != 0 {
-		t.Fatalf("published %d envelopes, want none: no route served the Ghost Wispr delivery", len(publisher.published))
+		t.Fatalf("published %d envelopes, want none", len(publisher.published))
 	}
 }
 
@@ -412,53 +402,44 @@ func TestTheListenerRefusesAGhostWisprWebhookAtItsStart(t *testing.T) {
 }
 
 // The recorder publishes each event through the listener's publish route, as source ghostwispr on
-// notifications.ghostwispr.<session>.<kind>, under an idempotency key named by the event, and that
-// is the one way a Ghost Wispr event reaches the stream. The built listener, with every webhook
-// route it takes enabled, answers 404 at the path of the webhook the recorder used to send to,
-// answers the recorder's publish 200 and stores it on the event's own subject as source
-// ghostwispr, under the dedupe key it mints from the idempotency key, and stores the recorder's
-// resend of the event once. The Slack route, which answers an unsigned body 401, is the control
-// that the webhook routes are served and open.
-func TestTheRecordersGhostWisprPublishIsStoredAndNoGhostWisprWebhookIsServed(t *testing.T) {
+// notifications.ghostwispr.<session>.<kind>, under an idempotency key named by the event. The
+// built listener answers the publish 200, and the resend under the same key 200 with duplicate
+// true; the stream holds one copy, on the event's own subject, as source ghostwispr, under the
+// dedupe key the listener mints from the idempotency key.
+func TestTheRecordersGhostWisprPublishIsStoredOnce(t *testing.T) {
 	t.Parallel()
-	const source = "ghostwispr"
-	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), testnats.URL(t), "ghostwispr-publish",
-		"ENVOY_WEBHOOKS=github,slack",
-		"ENVOY_GITHUB_WEBHOOK_SECRET="+webhookTestSecret,
-		"ENVOY_REVIEWER_APP_ID=1",
-		"ENVOY_SLACK_SIGNING_SECRET="+webhookTestSecret,
-	)
+	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), testnats.URL(t), "ghostwispr-publish")
 	listener.waitHealthy(t)
 	testwait.Until(t, "the listener's /readyz to answer 200", func() (string, bool) {
 		status, body := callListener(t, listener.port, http.MethodGet, "/readyz", "")
 		return fmt.Sprintf("%d %s", status, strings.TrimSpace(body)), status == http.StatusOK
 	})
-	addr := "127.0.0.1:" + strconv.Itoa(listener.port)
-
-	summary := []byte(`{"event_type":"summary_ready","payload":{"session_id":"20261128090000","type":"summary_ready"}}`)
-	webhookPath := "/webhook/" + source
-	webhookAnswer := postWebhook(t, addr, webhookPath, ghostWisprHeaders(webhookTestSecret, "d-no-route", summary), summary)
-	t.Logf("%s answered %d %q", webhookPath, webhookAnswer.status, strings.TrimSpace(webhookAnswer.body))
-	if webhookAnswer.status != http.StatusNotFound {
-		t.Fatalf("%s answered %d %q, want 404", webhookPath, webhookAnswer.status, strings.TrimSpace(webhookAnswer.body))
-	}
-	if control := postWebhook(t, addr, "/webhook/slack", nil, summary); control.status != http.StatusUnauthorized {
-		t.Fatalf("control: /webhook/slack answered an unsigned body %d %q, want 401", control.status, strings.TrimSpace(control.body))
-	}
 
 	const (
 		topic          = "notifications.ghostwispr.20261128090000.summary.ready"
 		idempotencyKey = "3f2a9c1e-5b7d-4e8f-9a0b-1c2d3e4f5a6b"
 	)
-	publish := `{"source":"` + source + `","topic":"` + topic + `",` +
+	publish := `{"source":"ghostwispr","topic":"` + topic + `",` +
 		`"message":"ghostwispr summary_ready for session 20261128090000",` +
 		`"payload":"{\"event_type\":\"summary_ready\",\"session_id\":\"20261128090000\",\"version\":\"1\"}",` +
 		`"idempotency_key":"` + idempotencyKey + `"}`
-	for _, attempt := range []string{"the publish", "the resend"} {
+	for _, attempt := range []struct {
+		name      string
+		duplicate bool
+	}{
+		{name: "the publish", duplicate: false},
+		{name: "the resend", duplicate: true},
+	} {
 		status, body := callListener(t, listener.port, http.MethodPost, "/v1/messages/publish", publish)
-		t.Logf("%s answered %d %s", attempt, status, strings.TrimSpace(body))
-		if status != http.StatusOK {
-			t.Fatalf("%s of a Ghost Wispr event answered %d %s, want 200", attempt, status, strings.TrimSpace(body))
+		t.Logf("%s answered %d %s", attempt.name, status, strings.TrimSpace(body))
+		var answer struct {
+			Duplicate bool `json:"duplicate"`
+		}
+		if err := json.Unmarshal([]byte(body), &answer); err != nil {
+			t.Fatalf("%s answered %d %s, which is no publish answer: %v", attempt.name, status, strings.TrimSpace(body), err)
+		}
+		if status != http.StatusOK || answer.Duplicate != attempt.duplicate {
+			t.Fatalf("%s answered %d with duplicate %v, want 200 with duplicate %v", attempt.name, status, answer.Duplicate, attempt.duplicate)
 		}
 	}
 
@@ -478,7 +459,7 @@ func TestTheRecordersGhostWisprPublishIsStoredAndNoGhostWisprWebhookIsServed(t *
 	if err := json.Unmarshal(last.Data, &stored); err != nil {
 		t.Fatalf("decode the stored envelope %s: %v", last.Data, err)
 	}
-	if stored.Source != source || stored.Topic != topic || stored.DedupeKey != "publish."+idempotencyKey {
-		t.Fatalf("stored source %q topic %q dedupe key %q, want %s, %s and publish.%s", stored.Source, stored.Topic, stored.DedupeKey, source, topic, idempotencyKey)
+	if stored.Source != "ghostwispr" || stored.Topic != topic || stored.DedupeKey != "publish."+idempotencyKey {
+		t.Fatalf("stored source %q topic %q dedupe key %q, want ghostwispr, %s and publish.%s", stored.Source, stored.Topic, stored.DedupeKey, topic, idempotencyKey)
 	}
 }

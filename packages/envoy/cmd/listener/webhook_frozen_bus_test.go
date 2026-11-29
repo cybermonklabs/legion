@@ -153,10 +153,9 @@ func TestAGitHubCIDeliveryAnswersAFrozenBusInsideTheRecordWait(t *testing.T) {
 }
 
 // A webhook's publish waits for the bus within the request: Slack's within the 3 s Slack waits for
-// an answer, a GitHub event's until its caller drops the request. Each used the bus's own 5 s
-// bound alone, so a bus that went silent was answered after Slack had given up, and after the
-// GitHub caller had gone. Each must still get the answer a failed publish always got, 503. The
-// negative control is each route served on the same bus before the freeze.
+// an answer, a GitHub event's until its caller drops the request. On a bus that went silent each
+// answers 503 inside its caller's wait, before the bus's own 5 s bound. The negative control is
+// each route served on the same bus before the freeze.
 func TestTheWebhookPublishesAnswerAFrozenBusInsideTheirCallersWait(t *testing.T) {
 	// Not parallel: it requires each 503 within slackWithin (3 s) of a 2.5 s Slack budget, and
 	// within callerGoneWithin (2 s) of a caller that gives up at 1 s (wantDeliveryFailed).

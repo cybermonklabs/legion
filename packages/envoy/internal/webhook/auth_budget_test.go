@@ -166,36 +166,26 @@ func TestSlackBodiesDrawFromTheBudgetGitHubBodiesDo(t *testing.T) {
 	const trickling = 3 * 2 * sent
 	awaitBudget(t, bodies, trickling, false)
 
+	// The Slack event, padded so that it pauses with more of it still to come. The copy keeps the
+	// route's own event as it is.
+	slack := routeNamed(t, "slack")
 	resume := make(chan struct{})
-	var answered sync.WaitGroup
-	held := int64(trickling)
-	var recorders []*httptest.ResponseRecorder
-	for _, r := range routes {
-		if r.name == "github" {
-			continue
-		}
-		// The event, padded so that it pauses with more of it still to come. The copy keeps the
-		// route's own event as it is.
-		body := append(bytes.Clone(bytes.TrimSuffix(r.event, []byte("}"))), []byte(`,"pad":"`+strings.Repeat("p", 3*sent)+`"}`)...)
-		req := r.request(secret, bytes.NewReader(body), len(body))
-		req.Body = io.NopCloser(&pausedBody{data: body, pauseAt: sent, resume: resume})
-		rr := httptest.NewRecorder()
-		recorders = append(recorders, rr)
-		answered.Add(1)
-		go func() {
-			defer answered.Done()
-			r.handler(secret, pub, bodies).ServeHTTP(rr, req)
-		}()
-		held += 2 * sent
-		awaitBudget(t, bodies, held, false)
-		t.Logf("a %s body paused after %d bytes: the budget holds %d bytes", r.name, sent, held)
-	}
+	body := append(bytes.Clone(bytes.TrimSuffix(slack.event, []byte("}"))), []byte(`,"pad":"`+strings.Repeat("p", 3*sent)+`"}`)...)
+	req := slack.request(secret, bytes.NewReader(body), len(body))
+	req.Body = io.NopCloser(&pausedBody{data: body, pauseAt: sent, resume: resume})
+	rr := httptest.NewRecorder()
+	answered := make(chan struct{})
+	go func() {
+		defer close(answered)
+		slack.handler(secret, pub, bodies).ServeHTTP(rr, req)
+	}()
+	held := int64(trickling + 2*sent)
+	awaitBudget(t, bodies, held, false)
+	t.Logf("a slack body paused after %d bytes: the budget holds %d bytes", sent, held)
 	close(resume)
-	answered.Wait()
-	for i, rr := range recorders {
-		if rr.Code != http.StatusOK {
-			t.Fatalf("event %d: status %d %q, want 200", i, rr.Code, strings.TrimSpace(rr.Body.String()))
-		}
+	<-answered
+	if rr.Code != http.StatusOK {
+		t.Fatalf("the Slack event: status %d %q, want 200", rr.Code, strings.TrimSpace(rr.Body.String()))
 	}
 	awaitBudget(t, bodies, trickling, false)
 	pub.mu.Lock()
