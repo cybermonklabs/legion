@@ -6,7 +6,6 @@ import {
   type SetStateAction,
   useCallback,
   useEffect,
-  useId,
   useRef,
   useState,
 } from "react";
@@ -144,7 +143,6 @@ interface ClarificationPress extends AskPress {
  *  form after its record, or its record after its form - draws what the one before it drew. */
 export interface AskAnswerForm {
   readonly answerFailure: AskAnswerFailure | null;
-  readonly answerFieldId: string;
   readonly answerPlaceholder: string;
   /** Every real answer, oldest first, from the thread read. */
   readonly answers: AskAnswerWithTrees[];
@@ -291,9 +289,6 @@ export function useAskAnswerForm({
 }: UseAskAnswerFormOptions): AskAnswerForm {
   const queryClient = useQueryClient();
   const viewer = useQuery(whoAmIQuery()).data?.login;
-  // Each AskCard instance owns its answer field label so cards with the same
-  // ask id never collide when a responsive transition briefly renders both.
-  const answerFieldId = `${useId()}-answer`;
   const [selected, setSelected] = useState<string[]>([]);
   const [otherSelected, setOtherSelected] = useState(false);
   const [questionChoice, setQuestionChoice] = useState(false);
@@ -725,7 +720,6 @@ export function useAskAnswerForm({
     answerFailure:
       pressFailure ??
       (formRefusal === undefined ? null : answerFailure({ error: formRefusal, method: undefined })),
-    answerFieldId,
     answerPlaceholder,
     answerRefusal: shown.answerRefusal,
     answers,

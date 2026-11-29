@@ -14,7 +14,7 @@ import {
 } from "./ask-header-rows";
 import { documentEditor, marginCard } from "./editor";
 import { askCard, inboxPane } from "./inbox-pane";
-import { replyRowId } from "./inbox-threads";
+import { asSession, replyRowId } from "./inbox-threads";
 import { sessionIds } from "./session-ids";
 import { asUser } from "./users";
 
@@ -263,7 +263,7 @@ async function seedTurns() {
       anchor: { artifact: "spec", quote: "cold start" },
       question: "Which mirror keeps the budget?",
     },
-    { actor: { id: ledger.session_id, kind: "session" }, as: "agent" }
+    asSession(ledger)
   );
   await createComment(issue.key, { ask_id: theirs.id, body: "Which mirror do you mean?" });
   await expect

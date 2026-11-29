@@ -29,12 +29,13 @@ import {
 import type { AgentNames } from "../conversation/CachedAuthor";
 import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
 import { type AskAnswerActions, AskAnswerArea } from "../inbox/AskAnswerArea";
-import { askUploadOwner, UnsentBox } from "../inbox/AskThread";
+import { askDocumentProject, askUploadOwner, UnsentBox } from "../inbox/AskThread";
 import type { OwnedAsk } from "../inbox/ask-name";
 import { askTurnHolder } from "../inbox/ask-turn";
 import { askUrgency } from "../inbox/ask-urgency";
 import { handOffFocus, useAnswerFormFocus } from "../inbox/useAnswerFormFocus";
 import type { AskAnswerForm } from "../inbox/useAskAnswerForm";
+import type { DocumentOwner } from "../refs/routes";
 import { textSourceOf } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
@@ -89,16 +90,6 @@ const ON_PAGE = {
  *  (`inbox/AskAnswerArea.tsx`). */
 type AnswerRefusalName = "answer" | "anyway" | "askBack";
 
-/** The project of the document an ask was asked on: the Inbox row's `document`, else the
- *  caller's `owner`, else the document the ask is anchored to. */
-function askDocumentProject(
-  ask: OwnedAsk,
-  displayedAsk: Ask,
-  owner: { project: string; slug: string } | undefined
-): string | undefined {
-  return (ask.document ?? owner ?? displayedAsk.anchor_artifact)?.project;
-}
-
 export interface AskBodyProps {
   /** How the body names agents (`ask-agent.tsx`): `live` on today's surfaces and in the Inbox. */
   agentNames: AgentNames;
@@ -140,7 +131,7 @@ export interface AskBodyProps {
   onAnswered?: (id: string) => void;
   /** The project document that owns an ask whose read lacks `document`
    *  (`AskCardProps.owner`), where a file pasted into the answer goes. */
-  owner?: { project: string; slug: string };
+  owner?: DocumentOwner;
   /** The palette the body's children and its settled record draw in (`AskPalette`): the
    *  options, the earlier approval, the anchor's link and quote, Decline to answer and its
    *  dialog, and the record. The body's own elements take the page's colours inside
@@ -249,7 +240,9 @@ export function AskBody({
   // Where a `#id` in the ask's own text resolves: the document the server scopes this ask to -
   // the one its block is on, the one it is anchored to, else its issue's spec (`refs.ScopeOf`).
   const source = textSourceOf("ask", displayedAsk.id, displayedAsk.issue_key);
-  const uploadOwner = askUploadOwner(displayedAsk, ask.document ?? owner);
+  // The document the ask was asked on: the Inbox row's `document`, else the caller's `owner`.
+  const askOwner = ask.document ?? owner;
+  const uploadOwner = askUploadOwner(displayedAsk, askOwner);
   const uploading = upload.pending > 0;
   const answerFieldRef = useRef<MentionFieldHandle | null>(null);
   // Picking Request changes moves the person straight to the field the server insists on. The
@@ -457,7 +450,7 @@ export function AskBody({
           }
           labelHidden={!reasonRequired}
           placeholder={answerPlaceholder}
-          project={askDocumentProject(ask, displayedAsk, owner)}
+          project={askDocumentProject(displayedAsk, askOwner)}
           writing={dispatchWritingBox("ask-answer", "ask-answer")}
         />
       )}
@@ -501,7 +494,7 @@ export function AskBody({
           frame={frame}
           markRef={markRecord}
           onChangeAnswer={canChangeAnswer ? startChanging : undefined}
-          owner={ask.document ?? owner}
+          owner={askOwner}
           palette={palette}
           renderText={renderText}
         />
@@ -578,7 +571,7 @@ export function AskBody({
         inBlock={inBlock}
         leading={lead}
         marks={marks}
-        owner={ask.document ?? owner}
+        owner={askOwner}
         place="card"
       >
         {inBlock ? null : (

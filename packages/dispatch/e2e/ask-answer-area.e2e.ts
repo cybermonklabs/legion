@@ -1,10 +1,13 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
 
-import { type FakeSession, getSentMessages, setLiveSessions } from "./agents";
+import { type FakeSession, getSentMessages, plannerMention, setLiveSessions } from "./agents";
 import { answerAsk, createAsk, createComment, createIssue, createProject, resolveAsk } from "./api";
+import { expectHosted } from "./ask-blocks-rows";
 import { recordClipboard } from "./clipboard";
 import { documentEditor, indexedBlockAsk } from "./editor";
+import { drawer } from "./inbox-drawer";
 import { askCard, inboxRow, readingView } from "./inbox-pane";
+import { asSession } from "./inbox-threads";
 import { type KeyedWrite, keptWrites, watchWrites } from "./keyed-writes";
 import { hasReadingPane } from "./reading-pane";
 import { openRefPicker, pickReference } from "./ref-picker";
@@ -33,10 +36,9 @@ const planner = {
 } satisfies FakeSession;
 
 const PLANNER_TARGET = `session:${sessionIds.planner}`;
-const PLANNER_MENTION = `[@Planner](dispatch://agent/${planner.session_id})`;
 
 /** The asker of every ask these rows seed. */
-const asker = { actor: { id: sessionIds.planner, kind: "session" as const }, as: "agent" as const };
+const asker = asSession(planner);
 
 const EMPTY_ANSWER_REFUSAL = "Pick an option or write an answer.";
 const EMPTY_DRAFT_REFUSAL = "Write something first.";
@@ -57,7 +59,7 @@ async function seedOpenAsk(question = "Which release path?") {
 /** Picks Planner's session at the end of `prefix` and checks the draft's reference. */
 async function pickPlanner(field: Locator, prefix: string): Promise<void> {
   await pickReference(field, `${prefix}@`, /^Planner\b/);
-  await expect(field).toHaveValue(`${prefix}${PLANNER_MENTION}`);
+  await expect(field).toHaveValue(`${prefix}${plannerMention}`);
 }
 
 /** The comments the page posts on `issueKey` from here on, as the bodies it sent. */
@@ -176,10 +178,10 @@ test("one ask header says the same of an open, an answered and a resolved ask wh
       .getByRole("button", { name: /^(Open inbox|Peek at the inbox)/ })
       .first()
       .click();
-    const drawer = page.getByRole("dialog", { name: "Inbox" });
-    await expect(drawer.getByTestId(`ask-${open.id}`)).toBeVisible();
+    const inbox = drawer(page);
+    await expect(inbox.getByTestId(`ask-${open.id}`)).toBeVisible();
     expect(
-      await headerFacts(drawer.getByTestId(`ask-${open.id}`)),
+      await headerFacts(inbox.getByTestId(`ask-${open.id}`)),
       "the Inbox drawer card's header"
     ).toMatchObject(inboxFacts);
     await page.keyboard.press("Escape");
@@ -249,13 +251,13 @@ test("a decision block draws the same header fields as the ask's other places, w
     // so a run where both draw a second label says so of both.
     await page.goto(`/issues/${issue.key}`);
     const block = documentEditor(page).locator('[data-dispatch-ask-block="decide"]');
-    await expect(block.locator("article[data-testid^=ask-]")).toBeVisible();
+    await expectHosted(block);
     expect.soft(await headerFacts(block), "the open decision block's headers").toEqual({
       ...inboxFacts,
       anchor: undefined,
     });
     const settledBlock = documentEditor(page).locator('[data-dispatch-ask-block="settle"]');
-    await expect(settledBlock.locator("article[data-testid^=ask-]")).toBeVisible();
+    await expectHosted(settledBlock);
     expect.soft(await headerFacts(settledBlock), "the resolved decision block's headers").toEqual({
       anchor: undefined,
       asker: "alice",
@@ -288,7 +290,7 @@ test("a session picked in an Inbox ask's answer area goes out on Ask back, and a
     await card.getByRole("button", { exact: true, name: "Ask back" }).click();
     await expect
       .poll(() => comments.map((write) => write.input))
-      .toEqual([{ ask_id: ask.id, body: `Ask ${PLANNER_MENTION}` }]);
+      .toEqual([{ ask_id: ask.id, body: `Ask ${plannerMention}` }]);
     await expect
       .poll(() => getSentMessages())
       .toMatchObject([{ target_session: planner.session_id }]);
@@ -299,7 +301,7 @@ test("a session picked in an Inbox ask's answer area goes out on Ask back, and a
     await card.getByRole("button", { exact: true, name: "Answer" }).click();
     await expect
       .poll(() => answers.map((write) => write.input))
-      .toEqual([{ expected_edited_at: null, selected: [], text: `Over to ${PLANNER_MENTION}` }]);
+      .toEqual([{ expected_edited_at: null, selected: [], text: `Over to ${plannerMention}` }]);
 
     // The recorded answer reads the session as a link to it.
     await gotoOnceWritesLand(page, `/issues/${issue.key}/conversation`);
@@ -328,8 +330,7 @@ test("a decision block's answer area picks a session the same way and asks back 
     const comments = postedComments(page, issue.key);
     await page.goto(`/issues/${issue.key}`);
     const block = documentEditor(page).locator('[data-dispatch-ask-block="decide"]');
-    const card = block.locator("article[data-testid^=ask-]");
-    await expect(card).toBeVisible();
+    const card = await expectHosted(block);
     // The answer box stands in place under the options (dispatch://INFRA-5702 R15).
     const field = card.getByLabel("Your answer");
     await pickPlanner(field, "Ask ");
@@ -337,7 +338,7 @@ test("a decision block's answer area picks a session the same way and asks back 
     await card.getByRole("button", { exact: true, name: "Ask back" }).click();
     await expect
       .poll(() => comments.map((write) => write.input))
-      .toEqual([{ ask_id: blockAsk.id, body: `Ask ${PLANNER_MENTION}` }]);
+      .toEqual([{ ask_id: blockAsk.id, body: `Ask ${plannerMention}` }]);
     await expect
       .poll(() => getSentMessages())
       .toMatchObject([{ target_session: planner.session_id }]);
@@ -366,7 +367,7 @@ test("the Conversation tab's copy of an ask, and the reply box under an answered
     await openCard.getByRole("button", { exact: true, name: "Ask back" }).click();
     await expect
       .poll(() => comments.map((write) => write.input))
-      .toEqual([{ ask_id: ask.id, body: `Ask ${PLANNER_MENTION}` }]);
+      .toEqual([{ ask_id: ask.id, body: `Ask ${plannerMention}` }]);
 
     // The reply box under the answered ask, behind its own Write a reply control. An answered
     // ask's card is its record, and the thread with that control is the turn's, beside it.
@@ -377,7 +378,7 @@ test("the Conversation tab's copy of an ask, and the reply box under an answered
     await expect.poll(() => comments.map((write) => write.input)).toHaveLength(2);
     expect(comments[1]?.input).toEqual({
       ask_id: decided.id,
-      body: `Over to ${PLANNER_MENTION}`,
+      body: `Over to ${plannerMention}`,
     });
     await expect
       .poll(() => getSentMessages())
@@ -411,12 +412,12 @@ test("an ask draft keeps its picked mention when its box closes and opens again 
     await open.click();
     await expect(turn.getByLabel("Reply")).toHaveCount(0);
     await open.click();
-    await expect(turn.getByLabel("Reply")).toHaveValue(`Over to ${PLANNER_MENTION}`);
+    await expect(turn.getByLabel("Reply")).toHaveValue(`Over to ${plannerMention}`);
     await expect(turn.getByRole("list", { name: "Mention targets" })).toContainText(PLANNER_TARGET);
     await turn.getByRole("button", { exact: true, name: "Reply" }).click();
     await expect
       .poll(() => comments.map((write) => write.input))
-      .toEqual([{ ask_id: decided.id, body: `Over to ${PLANNER_MENTION}` }]);
+      .toEqual([{ ask_id: decided.id, body: `Over to ${plannerMention}` }]);
     await expect
       .poll(() => getSentMessages())
       .toMatchObject([{ target_session: planner.session_id }]);
@@ -612,7 +613,7 @@ test("the open picker owns the arrows and Enter inside an Inbox ask card @phone"
     await expect(option).toHaveAttribute("aria-selected", "true");
     await expect(field).toBeFocused();
     await field.press("Enter");
-    await expect(field).toHaveValue(PLANNER_MENTION);
+    await expect(field).toHaveValue(plannerMention);
     await expect(list).toHaveCount(0);
     await expect(field).toBeFocused();
     // Nor did the arrows or the Enter move the Inbox: beside the reading column the question's

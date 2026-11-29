@@ -1,17 +1,8 @@
 /**
- * The boxes of `CopyButton`, in one place. Both of its forms, the icon-only one and the one that
- * shows its value as a label, stand in one base box, written once here, so a change to the tap
- * height or the radius reaches both.
- *
- * The icon-only box is here too because two surfaces draw it: the button itself, and the space
- * the issue page keeps beside the issue's key while the header is still to come
- * (`features/issue/issue-page-skeleton.tsx`, dispatch://INFRA-341). The space stands at the
- * header's own height only while it keeps this box at the button's own size: it is the key row's
- * height below `md`, and with the key badge it is where the title starts from `sm` up. A copy of
- * these classes in the space would part from the button the first time one of them changed.
- *
- * Data only, as `tab-classes.ts` is, so the shell's own chunk, which draws that space, takes
- * nothing of the button with it.
+ * The boxes of `CopyButton`, in one place: the base box both of its forms stand in, the
+ * icon-only one and the one that shows its value as a label, and the icon-only button's box
+ * built on it. Written once here, so a change to the tap height or the radius reaches both;
+ * `CopyButton.tsx` draws each form in its own.
  */
 
 /** The box both forms stand in: a 44 px tap target, 32 px from `md`, its content in one row

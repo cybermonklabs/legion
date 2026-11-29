@@ -341,7 +341,7 @@ function readHeader(
         }
       }
       const at = width ?? sizedBox.getBoundingClientRect().width;
-      const band = drawn.lines?.find(([least]) => at >= least);
+      const band = drawn.lines?.find(([from]) => at >= from);
       if (band !== undefined && (lines.length < band[1] || lines.length > band[2])) {
         fail(
           `the row draws ${lines.length} line${lines.length === 1 ? "" : "s"}, where its place draws ${band[1] === band[2] ? band[1] : `${band[1]} to ${band[2]}`}`
@@ -455,8 +455,8 @@ function byWidth(failures: readonly Failure[]): string[] {
 /** The count a row's "no failure at any width" is read over: `readings` holds a reading at each
  *  of the `least` widths, at the fewest, the row reads the header named `what` at. A header read
  *  at no width draws no failure, so a row whose widths came to nothing would go green holding
- *  its header to nothing; a row that asks for no width is refused, as `expectNoneOf` refuses
- *  one (`e2e/none-of.ts`). */
+ *  its header to nothing; a row that asks for no width (`least` under 1) is refused with an
+ *  error, and a row read at fewer widths than it asks for fails softly. */
 function readAtEach(readings: readonly Reading[], least: number, what: string): void {
   if (least < 1) {
     throw new Error(

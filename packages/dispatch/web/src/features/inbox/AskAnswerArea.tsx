@@ -133,10 +133,11 @@ export function AskAnswerArea<Name extends string, UploadDraft>({
   const shown = new Set([...held, ...shownAtOnce.filter((name) => refusals[name] !== null)]);
   const answer = (name: Name) => {
     if (refusals[name] === null) return;
-    setAnswered((current) => ({
-      draft,
-      names: new Set([...(current.draft === draft ? current.names : []), name]),
-    }));
+    setAnswered((current) =>
+      current.draft === draft && current.names.has(name)
+        ? current
+        : { draft, names: new Set([...(current.draft === draft ? current.names : []), name]) }
+    );
   };
   const reasonId = {} as Record<Name, string | undefined>;
   const refusedPress = {} as Record<Name, () => void>;

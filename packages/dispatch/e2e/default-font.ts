@@ -6,10 +6,12 @@ import { expect, type Page } from "@playwright/test";
  *  layout switches at moves with it. */
 export const LARGE_FONT = 20;
 
-/** Tailwind's `xl` in rem (`--breakpoint-xl` in its `theme.css`, `XL_BREAKPOINT` in
- *  `web/src/features/shell/useDialog.ts`): from it the shell draws its sidebar beside `<main>`,
- *  and under it the compact bar with its Menu, where every button takes the 44 px touch floor
- *  (`web/src/styles.css`). */
+/** Tailwind's `xl` in rem (`--breakpoint-xl` in its `theme.css`, the `80rem` of
+ *  `READING_PANE_QUERY` in `web/src/features/shell/useDialog.ts`): from it the Inbox draws its
+ *  reading column beside the list, at a width that moves with the default font. The shell's
+ *  compact bar with its Menu (`COMPACT_VIEWPORT_QUERY`) and the 44 px touch floor every button
+ *  takes under it (`web/src/styles.css`) do not move: they switch at `max-width: 1279px` at any
+ *  default font size. */
 export const XL = 80;
 
 /**
@@ -27,11 +29,11 @@ export async function setDefaultFont(page: Page, px: number): Promise<void> {
 /** Holds the page `page` shows to a default font size of `px`: its root's computed font size,
  *  which is the px of every `rem`, since nothing in `styles.css` sizes the root. A row that reads
  *  at a size other than the browser's own calls it after each load, so a page drawn at 16 px
- *  cannot pass for one drawn at `px`. `at` names the case in the failure. */
-export async function expectRootFont(page: Page, px: number, at?: string): Promise<void> {
+ *  cannot pass for one drawn at `px`. */
+export async function expectRootFont(page: Page, px: number): Promise<void> {
   await expect
     .poll(() => page.evaluate(() => getComputedStyle(document.documentElement).fontSize), {
-      message: at === undefined ? "the root's font size" : `${at}: the root's font size`,
+      message: "the root's font size",
     })
     .toBe(`${px}px`);
 }

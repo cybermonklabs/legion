@@ -8,6 +8,7 @@ import type { AskApproval, InboxRow } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { borderDefault } from "../../theme/classes";
 import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
+import { getAskThread } from "../ask-body/ask-writes";
 import { CHANGED_BLOCK_CLASS } from "../doc/change-marks";
 import { scrollElementToTop } from "../doc/scroll-block";
 import { VersionView } from "../doc/VersionView";
@@ -163,7 +164,7 @@ function useMarkedBlocks(content: RefObject<HTMLDivElement | null>): boolean {
 export function ApprovalExchange({ ask }: { ask: InboxRow }): ReactNode {
   const thread = useAskThreadRead({
     ask,
-    getAskThread: (id) => api.getAsk(id),
+    getAskThread,
     initialThread: { ask, ...ask.thread },
   });
   const [order] = useThreadOrder();

@@ -283,7 +283,7 @@ export function draftStore<D>(
   const set = (key: string, next: SetStateAction<D>): void => {
     if (ended) return;
     const current = read(key);
-    // A draft is text or a `Draft`, never a function, so a function is the updater.
+    // A draft is the store's `D`, never a function, so a function is the updater.
     const update = next as (previous: D) => D;
     const draft = typeof next === "function" ? update(current) : next;
     if (kind.same(current, draft)) return;

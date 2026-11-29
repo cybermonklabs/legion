@@ -68,7 +68,7 @@ import {
  * Each colour the chip, its two actions and its two dialogs draw inside `NoTooltips`, the new
  * issue page's, by the role `main`'s colour has: a dialog is the page's paper inside its hairline
  * rule over the icon rail's dark, the one page colour dark in both schemes; its heading and a
- * review are the ink, the reviewer's reason and a label the muted grey, Close, a pending read and
+ * review are the ink, the reviewer's reason the muted grey, Close, a pending read and
  * the reason the dialog's Request changes refuses the quiet grey, a refusal the failed red;
  * Approve is filled with the ink, as the header's one filled control is (the dialog's Request
  * changes is `RefusableButton`'s primary, filled the same), and
@@ -89,7 +89,6 @@ const ON_PAGE = {
   failure: pageFailedText,
   filled: `${pageInkFill} refused:cursor-not-allowed refused:bg-page-hair refused:text-page-muted`,
   heading: pageInkText,
-  label: pageMutedText,
   pending: pageQuietText,
   reason: pageMutedText,
   reasonBox: `${pageHairBorder} ${pagePaperBg} ${pageInkText} ${focusBorder}`,
@@ -314,14 +313,11 @@ function RequestChangesDialog({
             }}
             issueKey={issueKey}
             label="Reason"
-            labelClassName={
-              page === null ? undefined : `block text-sm font-medium ${ON_PAGE.label}`
-            }
             onChange={(change) => setReason(change.body)}
             onKeyDown={(event) =>
               submitOnModifiedEnter(event, {
                 onFormlessSubmit: () => {
-                  if (trimmed !== "" && !saving) {
+                  if (refusal === null && !saving) {
                     onSubmit(trimmed);
                   }
                 },
@@ -373,7 +369,6 @@ function RequestChangesDialog({
               onPress={() => onSubmit(trimmed)}
               refusal={refusal}
               refusalShownBy={refusalId}
-              refusedWhileOut={page !== null && saving}
             >
               Request changes
             </RefusableButton>

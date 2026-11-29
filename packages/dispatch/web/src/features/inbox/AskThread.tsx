@@ -117,6 +117,15 @@ interface ReplyUploadDraft {
  *  available; every card renders the shared thread without a duplicate read. */
 export type AskThreadQuery = UseQueryResult<AskRead, Error>;
 
+/** The project of the document an ask was asked on: `documentOwner`, the host's, else the
+ *  document the ask is anchored to. */
+export function askDocumentProject(
+  ask: Pick<Ask, "anchor_artifact">,
+  documentOwner: DocumentOwner | undefined
+): string | undefined {
+  return (documentOwner ?? ask.anchor_artifact)?.project;
+}
+
 /** Where a file pasted or dropped into an ask's answer, or into a reply under it, goes: the ask's
  *  issue, else the project of the document it was asked on (`documentOwner`, the host's, where
  *  the ask read carries none), else nowhere, and the box takes a paste as text. */
@@ -125,7 +134,7 @@ export function askUploadOwner(
   documentOwner: DocumentOwner | undefined
 ): ArtifactOwner | undefined {
   if (ask.issue_key !== null) return { issue: ask.issue_key };
-  const project = (documentOwner ?? ask.anchor_artifact)?.project;
+  const project = askDocumentProject(ask, documentOwner);
   return project === undefined ? undefined : { project };
 }
 

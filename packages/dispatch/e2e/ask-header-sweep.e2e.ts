@@ -11,6 +11,7 @@ import {
   patchIssue,
   resolveAsk,
 } from "./api";
+import { expectHosted } from "./ask-blocks-rows";
 import { type Drawn, holds, holdsAt } from "./ask-header-reader";
 import {
   ANSWERED_BLOCK,
@@ -53,10 +54,12 @@ import { asUser } from "./users";
  *
  * The sweeps read at that 16 px default. Two rows read again at a reader's own 20 px one, set
  * through Chromium's `Page.setFontSizes` and so run under `chromium` alone, where every `rem` is
- * 20 px and every width a layout switches at moves with it: the three container sizes
- * (`e2e/ask-header-rows.ts`), and `xl`. They read each header just under and at each container
- * size alone rather than every width, on both sides of the touch floor - under the shell's
- * compact width, and at `xl` (`XL_SIDES`) - and hold the same five assertions there.
+ * 20 px and both widths a header's layout switches at move with it: the ask body's 32rem
+ * (`ASK_BODY_BESIDE`) and the one container size `styles.css`'s `@theme` names
+ * (`--container-ask-block-line`), both read from `e2e/ask-header-rows.ts`. They read each header
+ * just under and at each of those widths alone rather than every width, on both sides of the
+ * touch floor, which is written in px and does not move with the font - one pixel under the
+ * shell's compact width, and at `xl` (`XL_SIDES`) - and hold the same five assertions there.
  *
  * The rows that read headers at the one width a reader meets each at are
  * `e2e/ask-header-at-width.e2e.ts`'s, and hold the same five assertions there. What the rows of
@@ -330,7 +333,7 @@ test("a decision block's headers hold their layout from 216 px to their widest, 
       ["declined", "declined", "record"],
     ] as const) {
       const block = documentEditor(page).locator(`[data-dispatch-ask-block="${id}"]`);
-      await expect(block.locator("article[data-testid^=ask-]")).toBeVisible();
+      await expectHosted(block);
       await holds(
         block.locator("header[data-ask-header]"),
         CARDED_BLOCK,

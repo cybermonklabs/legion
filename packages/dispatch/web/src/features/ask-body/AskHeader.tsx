@@ -267,8 +267,9 @@ export function askStateLabel(state: string, resolution: AskResolution | undefin
 /**
  * The facts every place draws from the same ask, computed once: the attributes one browser row
  * reads, the copy control, the urgency mark, the state label and the time it was asked. Pure,
- * and the only place that reads `carded`, `inBlock` and the block's own fields - so a change to
- * one place below edits one branch and nothing else.
+ * and the only place that derives the attributes, the copy control, the notch and the state
+ * label from `carded`, `inBlock` and the block's own fields - so a change to one place below
+ * edits one branch and nothing else.
  */
 interface AskHeaderFacts {
   readonly askedAt: ReactNode;
@@ -418,9 +419,7 @@ function BlockAskHeader({ ask, asker, facts, leading, tooltips, trailing }: Plac
                   {`${ASK_LINE_WORDS.asked_by} `}
                   <AgentName actor={author} inline />
                 </TruncatedText>
-                <span className="shrink-0" aria-hidden="true">
-                  ·
-                </span>
+                <Dot />
               </>
             )}
             <span className="shrink-0">{facts.askedAt}</span>

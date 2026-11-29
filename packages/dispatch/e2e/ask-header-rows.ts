@@ -9,6 +9,7 @@ import { type FakeSession, setLiveSessions } from "./agents";
 import { answerAsk, createIssue, createProject } from "./api";
 import type { Drawn, Lines } from "./ask-header-reader";
 import { indexedBlockAsk } from "./editor";
+import { asSession } from "./inbox-threads";
 import { resetDatabase } from "./seed";
 import { sessionIds } from "./session-ids";
 
@@ -24,10 +25,7 @@ export const planner: FakeSession = {
   title: "Release planner for the ledger mirror",
 };
 
-export const asker = {
-  actor: { id: sessionIds.planner, kind: "session" as const },
-  as: "agent" as const,
-};
+export const asker = asSession(planner);
 
 /** What every row of both files starts from, before it seeds anything: an emptied database, and
  *  `planner` the one session the fake Envoy holds live. */
@@ -36,7 +34,8 @@ export async function resetToPlanner(): Promise<void> {
   await setLiveSessions([planner]);
 }
 
-/** The sheet the three layout widths are named in, as container sizes of its `@theme`. */
+/** The sheet whose `@theme` names the decision block header's layout width as a container size
+ *  (`--container-ask-block-line`). */
 const STYLESHEET = readFileSync(new URL("../web/src/styles.css", import.meta.url), "utf8");
 
 /** The browser's own default font size, which every row reads at unless it says otherwise: the

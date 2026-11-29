@@ -10,6 +10,7 @@ import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { api } from "../../api/client";
 import type { Ask, AskRead, Comment } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import type { DocumentOwner } from "../refs/routes";
 import { AskBlockCard } from "./AskBlockCard";
 import type { AskBlockHost } from "./typed-block-drawing";
 
@@ -189,7 +190,7 @@ function renderCard({
   indexed?: boolean;
   node: ProseMirrorNode;
   onAnswered?: (id: string) => void;
-  owner?: { project: string; slug: string };
+  owner?: DocumentOwner;
   readOnly?: boolean;
   /** Render as a closed issue's current document does. */
   rowResolution?: boolean;
