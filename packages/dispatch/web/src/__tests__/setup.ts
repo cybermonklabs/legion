@@ -74,10 +74,7 @@ expect.extend(reportableJestDomMatchers());
 // larger or smaller, and the waits below, which read the flag, would then end by a deadline the
 // row does not have. That is why no row or hook under `web/src` sets one, nor calls
 // `setDefaultTimeout`, but the eight rows of `useIssueDrafts.exploration.test.ts`: they share one
-// exploration that takes minutes, and wait on nothing else (that file and the note say why); and a
-// row that needs more than its command's guard by design, which declares the same bound to these
-// waits with `@legion/test-fixtures/deadline`'s `useRowGuard` (`docs/testing.md`), as the
-// narrowing-box row of `issue-page/IssueHeader.test.tsx` does. In
+// exploration that takes minutes, and wait on nothing else (that file and the note say why). In
 // `e2e/__tests__` a row's or a hook's own limit is a call of `rowLimit` of
 // `e2e/__tests__/bounded-subprocess.ts`, read from the bounds of the children and the polls it
 // waits for, or a number with its reason on the line directly above it: `e2e/row-limits.ts`
