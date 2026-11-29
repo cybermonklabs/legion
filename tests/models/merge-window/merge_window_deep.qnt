@@ -156,6 +156,41 @@ module merge_window_deep {
   }
   pure def strengthened(s: W::State, t: int): bool = and { typedState(s, t), postsOfOnePass(s.posted) }
   val inductiveInvariant = strengthened(W::state, transitions)
+  // A second inductive invariant, for the four holder properties and windowNeverDequeues, that never recomputes a
+  // verdict: each present post's verdict meets those properties against the facts it was computed from. A current
+  // post's facts are the current facts, so the properties follow; an evaluator pass posts verdicts that meet them
+  // for any typed facts; and no other step writes a post. It leaves badEntry free.
+  pure def verdictSound(f: W::Facts, h: int, v: W::HeadVerdict): bool = and {
+    v.members.keys() == W::subjectsAt(f, h),
+    v.members.keys().forall(n => and {
+      v.members.get(n).number == n, KINDS.contains(v.members.get(n).kind),
+      v.members.get(n).holders.subseteq(W::PRS), v.members.get(n).unread.subseteq(REASONS),
+    }),
+    v.members.keys().forall(n => v.members.get(n).holders.forall(q => W::ready(f.prs.get(q)))),
+    v.members.keys().forall(n => {
+      val tops = W::topsAt(f, h)
+      val judged = if (tops.size() > 0) tops else Set(n)
+      v.members.get(n).holders.forall(q => judged.exists(m => W::compareRank(f.prs.get(q).rank, f.prs.get(m).rank) == -1))
+    }),
+    v.members.keys().forall(n => v.members.get(n).holders.forall(q => f.conflicts.contains((f.prs.get(n).head, f.prs.get(q).head)))),
+    W::PRS.forall(n => {
+      val p = f.prs.get(n)
+      and { p.head == h, W::ready(p),
+        W::PRS.forall(q => not(W::ready(f.prs.get(q))) or W::compareRank(f.prs.get(q).rank, p.rank) != -1) }
+        implies v.members.get(n).kind != "held"
+    }),
+  }
+  pure def postsSound(posted: int -> W::Posted): bool = and {
+    posted.keys() == W::HEADS,
+    W::HEADS.forall(h => if (posted.get(h).present) and {
+      posted.get(h).head == h, factsTyped(posted.get(h).facts), verdictSound(posted.get(h).facts, h, posted.get(h).verdict),
+    } else posted.get(h) == absentPost(h)),
+  }
+  pure def holdersSound(s: W::State, t: int): bool = and {
+    factsTyped(s.facts), factsTyped(s.recorded), queueConsistent(s), bookkeepingTyped(s, t), not(s.badWindowExit),
+    postsSound(s.posted),
+  }
+  val holdersInvariant = holdersSound(W::state, transitions)
 
   // Apalache's start for the step check: any state of these types that satisfies the inductive invariant. Each
   // field is chosen from a set that Apalache picks from without listing it (maps, subsets, integers), keyed by
@@ -231,5 +266,71 @@ module merge_window_deep {
     // postAll of typed facts satisfies postsOfOnePass, and every posts map that satisfies it is postAll of some
     // typed facts, so this start is exactly the states of the inductive invariant.
     all { typedState(s, t), factsTyped(f2), W::state' = s, transitions' = t }
+  }
+
+  // Apalache's start for the holders invariant: any typed state with posts whose verdicts are chosen freely and
+  // kept only when sound against their own facts (copy h + 1 of the facts for head h).
+  pure val KINDS = Set("free", "held", "not-judged", "queued")
+  pure val REASONS = Set("", "rank", "issue", "state", "conflict")
+  pure val ALL_COPIES = 0.to(7)
+  pure val ALL_KEYS = tuples(ALL_COPIES, W::PRS)
+  pure val MEMBER_KEYS = tuples(W::HEADS, W::PRS)
+  action holdersInit = {
+    nondet heads = ALL_KEYS.setOfMaps(W::HEADS).oneOf()
+    nondet factsHead = ALL_KEYS.setOfMaps(W::HEADS).oneOf()
+    nondet queued = ALL_KEYS.setOfMaps(Set(true, false)).oneOf()
+    nondet status = ALL_KEYS.setOfMaps(STATUSES).oneOf()
+    nondet approvals = ALL_KEYS.setOfMaps(W::HEADS.powerset()).oneOf()
+    nondet carried = ALL_KEYS.setOfMaps(W::HEADS.powerset()).oneOf()
+    nondet failed = ALL_KEYS.setOfMaps(W::REQUIRED.powerset()).oneOf()
+    nondet checksHead = ALL_KEYS.setOfMaps(W::HEADS.union(Set(0))).oneOf()
+    nondet known = ALL_KEYS.setOfMaps(Set(true, false)).oneOf()
+    nondet rankUnread = ALL_KEYS.setOfMaps(RANK_UNREAD).oneOf()
+    nondet hasIssue = ALL_KEYS.setOfMaps(Set(true, false)).oneOf()
+    nondet issueKey = ALL_KEYS.setOfMaps(ISSUE_KEYS).oneOf()
+    nondet project = ALL_KEYS.setOfMaps(PROJECTS).oneOf()
+    nondet priority = ALL_KEYS.setOfMaps(PRIORITIES).oneOf()
+    nondet board = ALL_KEYS.setOfMaps(W::BOARD.keys()).oneOf()
+    nondet unread = ALL_KEYS.setOfMaps(UNREAD.powerset()).oneOf()
+    nondet conflicts = ALL_COPIES.setOfMaps(PAIRS.powerset()).oneOf()
+    nondet unreadConflicts = ALL_COPIES.setOfMaps(PAIRS.powerset()).oneOf()
+    nondet base = ALL_COPIES.setOfMaps(Int).oneOf()
+    nondet present = W::HEADS.setOfMaps(Set(true, false)).oneOf()
+    nondet passes = W::HEADS.setOfMaps(Set(true, false)).oneOf()
+    nondet kind = MEMBER_KEYS.setOfMaps(KINDS).oneOf()
+    nondet holders = MEMBER_KEYS.setOfMaps(W::PRS.powerset()).oneOf()
+    nondet reasons = MEMBER_KEYS.setOfMaps(REASONS.powerset()).oneOf()
+    nondet queue = QUEUES.oneOf()
+    nondet counts = W::EVENTS.setOfMaps(Set(0, 1)).oneOf()
+    nondet pending = Set(W::PRS, Set()).oneOf()
+    nondet ownPush = W::PRS.powerset().oneOf()
+    nondet wasHeld = W::PRS.powerset().oneOf()
+    nondet landed = W::PRS.powerset().oneOf()
+    nondet exitMembers = W::PRS.powerset().oneOf()
+    nondet cause = CAUSES.oneOf()
+    nondet actor = ACTORS.oneOf()
+    nondet flags = Set(true, false).setOfMaps(Set(true, false)).oneOf()
+    nondet entryFlags = Set(true, false).setOfMaps(Set(true, false)).oneOf()
+    nondet t = 0.to(3).oneOf()
+    val facts = W::HEADS.union(Set(0, -1)).mapBy(k => mkFacts(if (k == -1) 1 else if (k == 0) 0 else k + 1, heads,
+      factsHead, queued, status, approvals, carried, failed, checksHead, known, rankUnread, hasIssue, issueKey,
+      project, priority, board, unread, conflicts, unreadConflicts, base))
+    val posted = W::HEADS.mapBy(h => if (present.get(h)) {
+      present: true, head: h, facts: facts.get(h),
+      verdict: {
+        members: W::subjectsAt(facts.get(h), h).mapBy(n => {
+          number: n, kind: kind.get((h, n)), holders: holders.get((h, n)), unread: reasons.get((h, n)),
+        }),
+        passes: passes.get(h),
+      },
+    } else absentPost(h))
+    val s: W::State = {
+      facts: facts.get(0), recorded: facts.get(-1), posted: posted, queue: queue, groups: List(),
+      pending: pending, ownPush: ownPush, counts: counts,
+      entered: flags.get(true), wasHeld: wasHeld, freed: flags.get(false), landed: landed,
+      badEntry: entryFlags.get(true), raceEntry: entryFlags.get(false), badWindowExit: false,
+      lastExit: { members: exitMembers, cause: cause, actor: actor },
+    }
+    all { holdersSound(s, t), W::state' = s, transitions' = t }
   }
 }
