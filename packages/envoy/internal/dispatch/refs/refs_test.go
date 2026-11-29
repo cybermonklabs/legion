@@ -465,6 +465,56 @@ func TestReplaceReconcilesAndStampPreservesSurvivingProvenance(t *testing.T) {
 	}
 }
 
+// Given no moment (nil), as a request's write passes, replaceRefs creates each new edge at the
+// now() of the transaction that writes it, and an edge that survives a later write keeps the
+// moment it was first created at. now() is one value through a transaction and is read inside
+// the writing transaction, so each edge is held to it exactly and no verdict waits on the
+// database's clock moving between the two writes.
+func TestReplaceCreatesANewEdgeAtItsWritesNowWhenGivenNoMoment(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	write := func(body string, eventID int64) time.Time {
+		t.Helper()
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin: %v", err)
+		}
+		defer tx.Rollback(ctx)
+		var now time.Time
+		if err := tx.QueryRow(ctx, `select now()`).Scan(&now); err != nil {
+			t.Fatalf("read the write's now(): %v", err)
+		}
+		if _, err := replaceRefs(ctx, tx, "comment", "c1", text.Extract(body, text.NewOrigins("https://dispatch.example")), nil, true); err != nil {
+			t.Fatalf("replace references: %v", err)
+		}
+		if err := Stamp(ctx, tx, "comment", "c1", eventID); err != nil {
+			t.Fatalf("stamp references: %v", err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatalf("commit: %v", err)
+		}
+		return now
+	}
+	firstNow := write("see dispatch://CORE-1/ask/keep", 7)
+	first := readProvenance(t, database, "comment", "c1")
+	if len(first) != 1 || first[0].ToKind != "ask" || first[0].ToID != "keep" || !first[0].CreatedAt.Equal(firstNow) {
+		t.Fatalf("first write stored %#v; want ask/keep created at the write's now() %v", first, firstNow)
+	}
+	secondNow := write("now dispatch://CORE-1/ask/keep and dispatch://OPS-2/spec", 9)
+	second := readProvenance(t, database, "comment", "c1")
+	if len(second) != 2 {
+		t.Fatalf("second write stored %#v; want the survivor and the new edge", second)
+	}
+	kept, added := second[1], second[0]
+	if kept.ToKind != "ask" || kept.ToID != "keep" || !kept.CreatedAt.Equal(firstNow) {
+		t.Fatalf("surviving edge = %#v; want ask/keep still created at the first write's now() %v", kept, firstNow)
+	}
+	if added.ToKind != "artifact" || added.ToID != "OPS-2/spec" || !added.CreatedAt.Equal(secondNow) {
+		t.Fatalf("new edge = %#v; want artifact OPS-2/spec created at the second write's now() %v", added, secondNow)
+	}
+}
+
 // A newer build can mention a node kind this build does not know, and both builds rewrite the
 // same sources during a release. A rewrite here reconciles the targets of the kinds this build
 // knows and keeps the newer build's edge, which this build cannot read back out of the body.
