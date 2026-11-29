@@ -228,8 +228,10 @@ function PhoneReadingView({
   const previous = step(steps.previous);
   const next = step(steps.next);
   return (
+    // One column of `minmax(0, 1fr)`: an implicit column is as wide as its widest item's
+    // narrowest form, and More's controls would widen it past the screen.
     <div
-      className="grid min-h-0 min-w-0 flex-1 grid-rows-[auto_auto_minmax(0,1fr)]"
+      className="grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[auto_auto_minmax(0,1fr)]"
       data-inbox-reading-row={id}
       data-testid="inbox-reading-view"
       ref={viewRef}

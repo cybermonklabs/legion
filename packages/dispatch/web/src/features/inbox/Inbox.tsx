@@ -429,7 +429,8 @@ function AskShortRow({
  *  thread itself, when it was last written in, whose it is, and - in the Actions group - its
  *  Copy reference and the **Dismiss** that takes it out of the list, drawn while the reader's
  *  hand is on the row, always on the selected one, and always where no pointer hovers. On a
- *  phone the line under them names who replied: the thread's words are its subject, line one. */
+ *  phone a Reply row names who replied under them: the thread's words are its subject, line
+ *  one. An Agent row's owner already names the session that answered. */
 function ThreadShortRow({
   group: groupKey,
   marked,
@@ -472,7 +473,7 @@ function ThreadShortRow({
       section={section}
       selected={selected}
       text={
-        phone ? (
+        phone && thread.kind !== "agent" ? (
           <p className="truncate">
             <AgentName actor={thread.reply.author} className="font-semibold" kind="static" />{" "}
             replied

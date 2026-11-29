@@ -2001,7 +2001,7 @@ function edges(locator: Locator): Promise<{ bottom: number; top: number }> {
   });
 }
 
-// The phone's own Inbox (dispatch://INFRA-5200): a row says who wrote, about what, and what they
+// The phone's own Inbox: a row says who wrote, about what, and what they
 // wrote; an opened item keeps one line above its own words, with no Dispatch bar, no Inbox
 // heading and no Select; its arrows step to the next and the previous item; and with the keyboard
 // up the line, the question and the box stay on screen and the box takes what is typed. The
