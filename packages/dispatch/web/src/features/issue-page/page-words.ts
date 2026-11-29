@@ -747,7 +747,7 @@ export const CHECK_WHEN_WORDS = joinWords("CHECK_WHEN_WORDS", {
  *  added there is a compile error here rather than a result that silently draws no word.
  *
  *  A result whose check's words moved since it was recorded is older work too, whatever its
- *  commit (`check-facts.ts`). That word is the one its check's `older` state reads: a check's
+ *  commit (`check-node-facts.ts`). That word is the one its check's `older` state reads: a check's
  *  row and its result's fact read one standing, the server's for that check, so one fact has
  *  one word, on the result and on its check. */
 export const RESULT_STANDS_WORDS = joinWords("RESULT_STANDS_WORDS", {
@@ -1290,7 +1290,7 @@ export function blockAttributeLabel(name: string): string {
 
 /**
  * A plain label for every fact a node's body draws that is no attribute of a block: what a
- * recorded result says of itself (`check-facts.ts`). A check's own attributes
+ * recorded result says of itself (`check-node-facts.ts`). A check's own attributes
  * keep the labels their document's header draws them under, so a check reads the same in the
  * tree and in the document it lives in, and only what the schema has no name for is here.
  *
