@@ -3345,8 +3345,8 @@ envoy-go because -race runs these packages several times slower, and each job ca
 package deadline of its own, since go test's ten-minute default is a whole package's.
 envoy-go runs none of these packages plain any more (INFRA-1408) but the NATS auth service,
 whose skips its unit legs count, and the test NATS servers, whose untagged run envoy-go-natslive's
-natslive step takes its -run from (`.github/go-legs.yaml#twice`, and `ENVOY_RACE_AND_PLAIN` in
-`.github/scripts/ci_job_reads.py`): its unit legs leave out every other
+natslive step takes its -run from (`.github/go-legs.yaml#twice` and
+`.github/scripts/ci_job_reads.py#ENVOY_RACE_AND_PLAIN`): its unit legs leave out every other
 package the lane runs, each package under a tree's directory among them, since
 `.github/scripts/ci_job_reads.py#hold_envoy_legs` refuses a package added under a tree that no
 race leg lists (`unlisted` would otherwise run it plain); and the one other plain run it keeps
