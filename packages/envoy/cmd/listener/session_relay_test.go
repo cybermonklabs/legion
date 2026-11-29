@@ -1097,6 +1097,126 @@ func TestARelayWhosePullTheCloseEndedBeforeItLostTheSessionStillSaysItsHandOverF
 	}
 }
 
+// A relay whose pull failed before it lost its session still says its hand-over failed. A close
+// fails the pull, rather than ending it with its connection event (bus.ErrSessionPullReconnected),
+// when it comes while the pull request in flight has delivered every message it asked for: the
+// relay's next call of the pull then publishes the next request before it waits for a message
+// (bus.SessionPull.Next), and that publish fails on the closed connection. A pull request asks for
+// the consumer's MaxAckPending, bus.SessionConsumerMaxAckPending, so the row stores that many
+// messages, the last a role message, before the relay starts, and holds the relay in its claim
+// read of that last one (takeoverFaultSet.relayClaimRead) while it closes the listener's
+// session-consumer connection. Let go, the relay gives the role message back and pulls again, the
+// pull ends with relayRetry, and the relay logs that before it waits out its retry; the row takes
+// the session away only once that line names it. The run keeps the failed pull and the frames it
+// holds (relayRun.lost), so losing the session hands them over, and the hand-over writes the
+// failed line with returned 0 and both halves of the error, as in the rows above. A run that
+// forgot the frames when the pull failed held nothing once the session went: it wrote no
+// hand-over line, and nothing said that the messages waited out bus.SessionConsumerAckWait (60 s).
+func TestARelayWhosePullFailedBeforeItLostTheSessionStillSaysItsHandOverFailed(t *testing.T) {
+	t.Parallel()
+	// The relay starts only once every message is stored (setOwned below), so its first pull
+	// request is delivered every one of them at once, before the request's expiry could end it.
+	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+	// The receipt wait is longer than the row, so the relay cannot pause, and so forget the
+	// frames it holds, before the row takes the session away. It is set before the relay starts.
+	rig.relays.receiptWait = 10 * time.Minute
+	sessionID := "ses_relay_failed_pull_handover_" + id.New()
+	// No stand-in reads the session's relay subject, so every frame stays outstanding and its
+	// message stays delivered and unacked.
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	agent := contracts.LegacyAgentSubject(sessionID)
+	// The consumer delivers at most bus.SessionConsumerMaxAckPending messages unacked, the count
+	// the relay's pull request asks for, so that request delivers each of these and nothing else.
+	// The relay sends every one but the last as a frame.
+	for range bus.SessionConsumerMaxAckPending - 1 {
+		rig.storeEvent(t, agent)
+	}
+	// The role mark makes the last message a role message, whose role's claim the relay reads
+	// before it sends it (takeOverFrame); the row holds the relay in that read.
+	last := listenerTestEnvelope(agent, "relay-test-"+id.New())
+	last.Role = "relay-failed-pull"
+	if _, err := rig.harness.client.JS().Publish(agent, marshalListenerEnvelope(t, last)); err != nil {
+		t.Fatalf("store the role message on %s: %v", agent, err)
+	}
+	reached := make(chan struct{}, 1)
+	release := make(chan struct{})
+	var released sync.Once
+	letGo := func() { released.Do(func() { close(release) }) }
+	// A row that fails while it holds the relay lets it go, so the relay's stop at cleanup does
+	// not wait on the row.
+	t.Cleanup(letGo)
+	refused := errors.New("the row held the relay in its claim read and refused the read")
+	setTakeoverFaults(t, rig.harness.config, takeoverFaultSet{
+		relayClaimRead: func(string) error {
+			select {
+			case reached <- struct{}{}:
+			default:
+			}
+			<-release
+			return refused
+		},
+	})
+	rig.relays.setOwned(true)
+	select {
+	case <-reached:
+	case <-time.After(time.Minute):
+		t.Fatalf("the relay of session %s did not reach the role message, the last of the %d messages its pull request asks for, within 1m", sessionID, bus.SessionConsumerMaxAckPending)
+	}
+
+	// The relay has taken the last message its pull request may deliver, so its next call of the
+	// pull publishes a request first. Closing the listener's own session-consumer connection now
+	// fails that publish, and leaves the hand-over nothing to reach the server with, as in the
+	// rows above. The refused claim read has the relay give the role message back, which fails on
+	// the closed connection too, and pull again.
+	rig.deps.consumers.close()
+	letGo()
+	const pullFailed = "session relay pull ended; restarting at the ack floor"
+	var ended []map[string]any
+	testwait.Eventually(t, "the relay of session "+sessionID+" to log "+pullFailed, func() bool {
+		ended = linesIn(rig.harness.logs.String(), pullFailed, map[string]any{"session_id": sessionID})
+		return len(ended) > 0
+	})
+	if failure, _ := ended[0]["error"].(string); !strings.Contains(failure, natsgo.ErrConnectionClosed.Error()) {
+		t.Fatalf("the pull of session %s ended with error %q, want the publish of its next pull request failing on the closed connection (%q):\n%v", sessionID, failure, natsgo.ErrConnectionClosed, ended[0])
+	}
+	rig.relays.setOwned(false)
+
+	const failed = "session relay stopped; it could not give the server back every message it held, and each one it did not is delivered again only after the consumer's ack wait"
+	const whole = "session relay stopped; it gave the server back the messages it held, so they are delivered again at once rather than after the consumer's ack wait"
+	awaitLogLine(t, rig, failed, 15*time.Second)
+	// The log is read once the hand-over line is in it: before that the run has written neither
+	// line, and a missing line of a whole hand-over would say nothing.
+	logs := rig.harness.logs.String()
+	// warnLinesNaming answers every WARN record naming the session, and a relay whose connection
+	// is closed writes others, so the hand-over's own line is picked out by its message.
+	var reports []map[string]any
+	for _, record := range warnLinesNaming(logs, sessionID) {
+		if record["msg"] == failed {
+			reports = append(reports, record)
+		}
+	}
+	if len(reports) != 1 {
+		t.Fatalf("%d WARN records report a failed hand-over of session %s, want exactly 1:\n%s", len(reports), sessionID, logs)
+	}
+	report := reports[0]
+	// A number of a log record decodes from JSON as a float64, so the count reads as one here.
+	if returned, ok := report["returned"].(float64); !ok || returned != 0 {
+		t.Fatalf("the hand-over line of session %s counts returned %#v, want the number 0: it reached the server with nothing at all:\n%v", sessionID, report["returned"], report)
+	}
+	// The two halves of the hand-over are held apart, so that a failure says which of them the
+	// line left out: the relay's own naks of the failed pull's frames, and the drain of that pull.
+	failure, _ := report["error"].(string)
+	if !strings.Contains(failure, "the relay of session") {
+		t.Fatalf("the hand-over line of session %s names error %q, want it naming the relay's own naks, which failed:\n%v", sessionID, failure, report)
+	}
+	if !strings.Contains(failure, "could not be drained") {
+		t.Fatalf("the hand-over line of session %s names error %q, want it naming the drain of its pull, which failed:\n%v", sessionID, failure, report)
+	}
+	if strings.Contains(logs, whole) {
+		t.Fatalf("the run reported a whole hand-over as well, having reached the server with nothing at all:\n%s", logs)
+	}
+}
+
 // A relay that loses its session while it holds many messages gives every one of them back: the
 // listener the session moves to is delivered all 200, each exactly once, each as a second
 // delivery, and in stream order, rather than waiting out bus.SessionConsumerAckWait (60 s) for
