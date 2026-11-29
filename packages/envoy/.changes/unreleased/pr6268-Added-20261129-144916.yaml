@@ -1,0 +1,19 @@
+kind: Added
+body: |-
+  A closing or private Dispatch project's messages now travel only in a private form,
+  `private.<project>.<subject>`, where `<subject>` is the subject the message has while the project
+  is public; a project is closing or private while its `visibility` is `private` or its
+  `closing_since` is set. Dispatch's outbox sends such a project's events only in that form, under
+  the message id of the subject it sends on, and `POST /v1/messages/send` takes an optional
+  `project`, which Dispatch sets for such a project. The listener stores such a message, and every
+  copy of it, in that form: the forward to a role's holder, the copy kept for a role's next holder
+  with its cursor and expiry notice, a takeover or handover record, a Legion hand-off, a wake and an
+  exception report. The envelope's `topic` stays `<subject>`, and the frame a session gets names
+  `<subject>` in `Envoy-Subject`, so a session reads such a message as it reads every other. The
+  `ENVOY_NOTIFICATIONS` stream carries the private form of each subject it carries (stream
+  generation 6), the role lanes cross core NATS in both forms, and every reader of a kept lane, a
+  cursor or a takeover record reads both. A subscription to a topic in the private form follows
+  nothing, and its answer's warning names it.
+time: 2026-11-29T14:49:16Z
+custom:
+    Issue: pr6268

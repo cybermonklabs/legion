@@ -2244,6 +2244,11 @@ That wait can outlive the usual shutdown reserve only while `Client.Close` waits
 ### The Legion state intake
 
 The Legion state intake (`legion.Intake`, `internal/dispatch/legion/intake.go`) takes every Legion daemon's state events from the durable `legion-state-events` on `notifications.legion.*.state`, under a hold as the GitHub intake's is (`delivery.NewHeldDurable`), and runs whenever the process has NATS, with or without the GitHub App.
+It also takes them from a second durable, `legion-state-private-events`, on `private.*.notifications.legion.*.state`, the private form a closing or private project's state message is stored in (dispatch://INFRA-6179), under a hold and on a NATS connection of its own (`dispatch-legion-private-intake`).
+A message of either form is recorded for the project its payload names, as the other form's would be, and a project's starting point runs on the durable of the project's form as the database holds it: the private one for a private or closing project, the public one for every other.
+The private durable is a durable of its own because a second filter on `legion-state-events` would change that durable's create subject, which the NATS grant of an earlier Dispatch does not hold.
+A grant that refuses it is logged `dispatch delivery: the NATS user may not use this durable; its next attempt waits a minute` at WARN, at once and then at most once a minute, and the durable tries again a minute later, while `legion-state-events` delivers as before and the start goes on.
+A whole read whose snapshot is older than what the project's cursor already holds, which a project whose messages ran on both durables for a moment around a switch of its form can make, records nothing but its start and leaves every reason the cursor owes owed, logged `legion intake: a whole read's snapshot is older than what the project's cursor already holds, so it is not recorded` at INFO.
 A daemon publishes one message for each transaction it committed that moved what Dispatch observes: an issue's phase, tree, slot, wait or step role, a role's claim, the admission block, or its boot.
 An issue's step role (`stepRole`) is the role of the deployment whose step the issue runs or is held from, so a move from one step of the deployment to another, which moves no phase, publishes a message that names the step role.
 Each message names the store its sequence is counted in (`stateId`, which the state route serves as `daemon.stateId`), and the intake applies no message of another store than the one its starting point read, and no message at all while no good whole read has given the project's cursor a store.
@@ -3959,9 +3964,12 @@ envoy-dispatch project-owner <KEY> <email>
 
 It reads `DATABASE_URL`, as every other subcommand does, and makes the change in one transaction that appends `project.access_changed` with change `owner`, written by the actor `{"kind": "system", "id": "envoy-dispatch project-owner"}` (`access.SetOwner`).
 Who owned the project before, and whether that person is still a member, makes no difference.
-It exits 0 once the change commits;
+It exits 0 once the change commits, or when there is nothing to change;
 2 for a key no project holds, for an email that is not a signed-in full member's, and for arguments that are not exactly a key and an email, writing nothing;
-and 1 when the database cannot be opened or written.
+and 1 when the database or the bucket of closing and private projects cannot be opened or written.
+A change of a closing or private project, or one whose former or new owner is a limited member, also writes that bucket before it commits ("The bucket of closing and private projects", below).
+For it the command reads the server's own bus settings (`NATS_URLS` or `envoy.natsUrls`, the nkey seed, the reach settings and `ENVOY_NATS_REPLICAS`) and connects only once a write needs the bucket.
+With no NATS server configured such a write is refused, naming the bus, and with `DISPATCH_NATS_DISABLED=1` the command writes no bucket, as the server does.
 No write clears an owner: an update that would is refused with `check_violation` (`23514`, the trigger `projects_owner_kept`), and so is an owner that is empty or not lowercase (the column's check).
 Giving a project to the person who owns it already writes nothing, and the command says so.
 
@@ -3979,6 +3987,8 @@ where not exists (select 1 from people where email = p.default_assignee);
 Should a project still have no owner at boot, the boot refuses to serve while any project has none, naming each one by its key, and both repairs, and no person's email, since it writes the refusal to its log (`store.EnsureProjectOwners`, run at boot, before the server serves):
 set `DISPATCH_PROJECT_OWNER_FALLBACK` to the lowercase email of a full member who has signed in, and the next boot makes that person the owner of every such project, each grant recorded as the command's is (`project.access_changed`, written by the actor `{"kind": "system", "id": "DISPATCH_PROJECT_OWNER_FALLBACK"}`);
 or give each one an owner with the command above.
+The boot runs before its bus connects, so it cannot write the bucket a closing or private project's grant writes: it leaves such a project with no owner, logs `dispatch: project <KEY> is closing or private and the bucket envoy_private_projects did not take its owner, so it is left with none for the next boot` at ERROR, and refuses to serve, naming it, as above.
+Give such a project an owner with the command, which connects to the bus itself.
 
 ### Registering a member or changing their kind
 
@@ -3989,7 +3999,8 @@ envoy-dispatch member-kind <email> <full|limited>
 ```
 
 The command uses `DATABASE_URL` and the same transaction as `PUT /api/v1/members/{email}`.
-It exits 0 after a successful change or if the member already has that kind, 2 for invalid arguments or a refused owner downgrade, and 1 on a database or write failure.
+It exits 0 after a successful change or if the member already has that kind, 2 for invalid arguments or a refused owner downgrade, and 1 on a database, bucket or write failure.
+A change of a member's kind, and an email registered limited, also writes the limited members to the bucket of closing and private projects before it commits, so the command reads and needs the server's bus settings as `project-owner` does, and with `DISPATCH_NATS_DISABLED=1` writes no bucket.
 To make an owner limited, first give each project and group the command names to another full member.
 An email that has never signed in can be pre-registered as either kind.
 Migration `20261128210545_people_pre_registration` lets that `people` row keep `signed_in_at` null until the first sign-in records the time without replacing the member kind.
@@ -3999,6 +4010,25 @@ The admin member list includes pre-registered rows and answers `signed_in: false
 A full member can see public projects.
 A limited member can see only projects they own or whose access list names them directly or through a group.
 For either kind, a personal or broker token also needs each private project on its own list.
+
+### The bucket of closing and private projects
+
+Every Envoy listener reads which projects are closing or private, who sees each, and who is a limited member from the NATS key-value bucket `envoy_private_projects`, and holds a closing or private project's messages to the people who see it (`packages/envoy/deploy/README.md`, "Closing and private projects").
+Dispatch is its only writer (`internal/dispatch/access`).
+A project is closing or private while its `visibility` is `private` or its `closing_since` is set.
+The bucket holds one key for each such project, which names its Slack channels and the people who see it, and the key `limited-members`, which names each limited member with every project the person sees.
+
+An access write that changes what the bucket holds writes it before its transaction commits, and fails when that write fails: the start of a switch to private, its end, a switch back to public, an owner change, an access list change, a group write, and a change of a member's kind.
+A write that changes nothing the bucket holds reads and writes nothing of it and needs no bus, so a deployment with no closing or private project and no limited member writes no bucket and has none.
+Dispatch creates the bucket, at `ENVOY_NATS_REPLICAS` copies, before its first key write.
+A write that needs the bucket while the hub refuses it, does not answer within 5 seconds, or the server's bus is not connected is answered `503 PRIVATE_BUCKET_UNAVAILABLE`, and one whose value is larger than the hub's max payload `422 PRIVATE_BUCKET_VALUE_TOO_LARGE`, naming both sizes.
+A switch to private's closing state refuses a Slack channel that another closing or private project lists, `409 SLACK_CHANNEL_SHARED`.
+A switch to public deletes the project's key only after its commit, and a write that did not commit after it wrote the bucket writes back what the committed tables hold, retrying in the background until it succeeds or the process stops.
+Every write takes one Postgres advisory lock and computes each value from the tables under it, so two processes, two builds of a rolling update among them, never leave a value that misses either's commit.
+
+At its start, once its bus connects, the server makes the bucket equal to its tables while the rest of the start goes on.
+A reconcile the bucket does not take is logged at ERROR, naming each project and limited member it did not write, and the next write of a key or the next start repairs it.
+With `DISPATCH_NATS_DISABLED=1` no listener reads a bus of the process, so no write writes the bucket (`access.NoBucket`), and the start logs `dispatch: NATS disabled, so no access write writes the bucket envoy_private_projects` once.
 
 ### Pre-deploy census
 
@@ -6116,6 +6146,7 @@ Each item below names a path with its method and identity, then its purpose.
   `visibility: "private"` is `409 PRIVATE_PROJECTS_OFF` until the private-project switch ships.
   A hidden or missing project is `404 PROJECT_NOT_FOUND` in the handler.
   A visible project the caller does not own is `403 PROJECT_OWNER_REQUIRED` on PATCH and PUT.
+  A change the bucket of closing and private projects does not take is `503 PRIVATE_BUCKET_UNAVAILABLE` or `422 PRIVATE_BUCKET_VALUE_TOO_LARGE`, and nothing is changed ("The bucket of closing and private projects").
 
 - `/api/v1/projects/{key}/access/people/{email}` and `/api/v2/projects/{key}/access/persons/{email}` (PUT, DELETE; cookie, trusted header, or bearer; needs `person` and `approve`)
 
@@ -6124,6 +6155,7 @@ Each item below names a path with its method and identity, then its purpose.
   An invalid email is `400 PROJECT_ACCESS_INPUT`, and adding a new entry past 500 people and groups combined is `409 ACCESS_LIST_FULL`.
   A direct removal that needs to record machine-login revocation can be refused with `409 MACHINE_LOGIN_APPROVAL_IN_FLIGHT`.
   A hidden or missing project is `404 PROJECT_NOT_FOUND` in the handler, and a visible project the caller does not own is `403 PROJECT_OWNER_REQUIRED`.
+  A change the bucket of closing and private projects does not take is `503 PRIVATE_BUCKET_UNAVAILABLE` or `422 PRIVATE_BUCKET_VALUE_TOO_LARGE`, and nothing is changed.
 
 - `/api/v1/projects/{key}/access/groups/{name}` and `/api/v2/projects/{key}/access/groups/{name}` (PUT, DELETE; cookie, trusted header, or bearer; needs `person` and `approve`)
 
@@ -6131,6 +6163,7 @@ Each item below names a path with its method and identity, then its purpose.
   A member of a listed group can see the project, including a limited member.
   An invalid name is `400 PROJECT_ACCESS_INPUT`, a group that does not exist on PUT is `404 GROUP_NOT_FOUND`, and adding a new entry past 500 people and groups combined is `409 ACCESS_LIST_FULL`.
   A hidden or missing project is `404 PROJECT_NOT_FOUND` in the handler, and a visible project the caller does not own is `403 PROJECT_OWNER_REQUIRED`.
+  A change the bucket of closing and private projects does not take is `503 PRIVATE_BUCKET_UNAVAILABLE` or `422 PRIVATE_BUCKET_VALUE_TOO_LARGE`, and nothing is changed.
 
 - `/api/v1/projects/{key}/access/tokens` and `/api/v2/projects/{key}/access/tokens` (GET; cookie, trusted header, or bearer; needs `person`)
 
@@ -6166,6 +6199,7 @@ Each item below names a path with its method and identity, then its purpose.
   An invalid name or member email, omitted or null `members`, or an attempt to create a group for another owner is `400 PROJECT_ACCESS_INPUT`.
   An ineligible owner is `400 OWNER_NOT_ALLOWED`, more than 1,000 distinct member emails is `409 GROUP_FULL`, and more than 100 groups for one owner is `400 CAP_EXCEEDED`.
   A group owned by someone else is `403 GROUP_OWNER_REQUIRED`, and DELETE of a missing group is `404 GROUP_NOT_FOUND`.
+  A change the bucket of closing and private projects does not take is `503 PRIVATE_BUCKET_UNAVAILABLE` or `422 PRIVATE_BUCKET_VALUE_TOO_LARGE`, and nothing is changed.
 
 - `/api/v1/access/projects/{key}` and its successor `/api/v2/access-answers/{key}` (GET; verified bearer service account listed in `DISPATCH_ACCESS_ACCOUNTS`; no OAuth scopes)
 
@@ -6362,6 +6396,7 @@ Each item below names a path with its method and identity, then its purpose.
   It names groups for callers who can list them and counts the groups for other callers.
   Give each project and group to another full member before changing the member to limited.
   A caller whose person is not listed in `DISPATCH_ADMINS` receives `403 ADMIN_REQUIRED`.
+  A change of kind the bucket of closing and private projects does not take is `503 PRIVATE_BUCKET_UNAVAILABLE` or `422 PRIVATE_BUCKET_VALUE_TOO_LARGE`, and nothing is changed.
 
 - `/api/v1/users` (GET; cookie, trusted header, or bearer; needs the `person` scope)
 
@@ -8264,6 +8299,13 @@ Each item below names a status and code, then its meaning.
 
   The member cannot become limited while they own projects or groups.
   The `projects` and `groups` fields list only the names the caller may see.
+
+- `503 PRIVATE_BUCKET_UNAVAILABLE`, `422 PRIVATE_BUCKET_VALUE_TOO_LARGE`, `409 SLACK_CHANNEL_SHARED`
+
+  An access write needed the bucket of closing and private projects ("The bucket of closing and private projects") and the hub refused it, did not answer within 5 seconds, or the server's bus is not connected;
+  the value it would write is larger than the hub's max payload, and the message names both sizes;
+  or a switch to private names a Slack channel that another closing or private project lists, which the message names only to a caller who sees that project, respectively.
+  The write is not made.
 
 - `400 QUERY_KEY_UNKNOWN`
 
