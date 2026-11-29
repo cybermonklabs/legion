@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // rebuildUpdateItems is the number of paragraphs each update of oversizedHistory adds; eleven of
@@ -643,10 +645,17 @@ func TestARebuildIsRefusedWhileAnotherProcessHoldsTheRoom(t *testing.T) {
 	artifactID := createDocument(t, database, "# First")
 	taskA, _ := newTestServiceInstance(t, database)
 	taskB, _ := newTestServiceInstance(t, storetest.SecondProcess(t, database))
-	// Task A's holds query waits for task B's answer for what is left of the shared test wait
-	// at each query, not production's roomQueryWait. The process pair does the same
-	// (newSeededProcessPairTo). This test reads the refusal, not the query's latency.
-	taskA.roomQueries.waitEach = func() time.Duration { return roomQueryTestWait(t) }
+	// Task A's holds query waits for task B's answer until the test would give up on it
+	// (testwait.GiveUpAt), read at each ask, not production's roomQueryWait: the refusal is what
+	// this test reads, and an answer a loaded machine is slow to carry across Postgres must still
+	// reach it.
+	giveUpAt, bounded := testwait.GiveUpAt(t)
+	taskA.roomQueries.waitEach = func() time.Duration {
+		if bounded {
+			return time.Until(giveUpAt)
+		}
+		return math.MaxInt64
+	}
 	seedServiceText(t, taskA, artifactID, "before\n")
 	runRoomSync(t, newRoomSync(taskA))
 	runRoomSync(t, newRoomSync(taskB))
