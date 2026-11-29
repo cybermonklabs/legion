@@ -465,6 +465,10 @@ Then:
   The grant reaches that one setting: it makes no superuser, reads no file and runs no program.
   The image build's toolchain step sets it as the DSN's login, so a script without the grant fails the build.
 
+- The server runs with `max_prepared_transactions=10`, as CI's Postgres service does (`.github/scripts/postgres-service-settings.sh`).
+  `TestAnObservationFindsAnEventWriterThatPreparesDuringItsRead` in `packages/envoy/internal/dispatch/events` prepares a transaction and skips on a server that allows none, which is Postgres's default, so with the setting it runs in the pod as it does in CI rather than skipping in the pod alone.
+  One test prepares one transaction at a time, so 10 is room enough.
+
 - `ensure` is idempotent and cheap when the server is up:
   it returns after one connection through the DSN itself (`psql … select 1`, with a connect timeout), and otherwise initialises and starts under `flock -o`.
   The `-o` closes the lock's descriptor in the child, without which the server inherits it and every later `ensure` waits on a lock the server holds for the pod's life.
