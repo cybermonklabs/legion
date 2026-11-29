@@ -2,6 +2,7 @@ package agenthistory
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/url"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -276,4 +278,77 @@ func TestBackfillRecordsTitledOMPSessionsOfTheTableAndSkipsTheRest(t *testing.T)
 		t.Fatal(err)
 	}
 	checkOMPBackfill(t, st, log, cases, pathOf, registered)
+}
+
+// Under session files, a session whose header names a seanceSource is a subagent's even where it
+// lies beside the session it consults, in no session's directory, and carries that session's title
+// and role claim: Oh My Pi sets seanceSource only on a seance fork, the only fork a subagent gets.
+// The backfill skips it with one log line naming its path and the session it consults, and still
+// records the consulted tester's session.
+func TestBackfillSkipsASessionWhoseHeaderNamesASeanceSource(t *testing.T) {
+	tester := string(token(t, "LEGION-7", claim.RoleTester))
+	const title = "Legion tester · LEGION-7"
+	st, _ := migratedStore(t)
+	ctx := context.Background()
+	root := filepath.Join(t.TempDir(), "sessions")
+	work := filepath.Join(root, "--work--")
+	sourcePath := filepath.Join(work, "ses-tester.jsonl")
+	seancePath := filepath.Join(work, "ses-seance.jsonl")
+	if err := os.MkdirAll(work, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for path, content := range map[string]string{
+		sourcePath: ompSession("ses-tester", title, "", tester),
+		filepath.Join(work, "ses-architect.jsonl"): ompSession("ses-architect", "Legion architect · LEGION-1", "",
+			string(token(t, "LEGION-1", claim.RoleArchitect))),
+		seancePath: seanceSession("ses-seance", "ses-tester", sourcePath, title, tester),
+	} {
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	log := &logs{}
+	b := Backfill{Project: legionProject, Store: st, Now: func() time.Time { return backfillNow }, Log: log.logger()}
+	if err := b.Files(ctx, root); err != nil {
+		t.Fatal(err)
+	}
+	if got, found, err := st.AgentConversation(ctx, "ses-seance"); err != nil {
+		t.Fatal(err)
+	} else if found {
+		t.Errorf("the session whose header names the seance source %s was recorded as the tester's conversation, %+v; want it skipped as a subagent's", sourcePath, got)
+	}
+	if lines := log.lines("path="+seancePath, "skipped a session: it is a subagent's session", sourcePath); len(lines) != 1 {
+		t.Errorf("log lines skipping %s as a subagent's session = %d, want one:\n%s", seancePath, len(lines), strings.Join(log.lines(), "\n"))
+	}
+	got, found, err := st.AgentConversation(ctx, "ses-tester")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !found || got.Source != store.ConversationScanned || got.Location != sourcePath || string(got.Token) != tester {
+		t.Errorf("the consulted tester session: %+v (found %t), want it recorded as the tester's scanned conversation at %s", got, found, sourcePath)
+	}
+}
+
+// seanceSource answers the seanceSource a session's header names, past a title slot, a blank line
+// and a line that is not JSON before it; "" for a header that names none, for a first record that
+// is no header, and for a header the bound cuts off; and the reader's error.
+func TestBackfillReadsTheSeanceSourceOfASessionsHeader(t *testing.T) {
+	const slot = `{"type":"title","v":1,"title":"Legion tester · LEGION-7","source":"auto","updatedAt":"2026-11-20T00:00:00.000Z","pad":"   "}`
+	const title, source = "Legion tester · LEGION-7", "/sessions/--work--/ses-tester.jsonl"
+	seance := seanceSession("ses-seance", "ses-tester", source, title, "")
+	for _, c := range []struct{ name, content, want string }{
+		{name: "after a title slot", content: slot + "\n" + seance, want: source},
+		{name: "after a blank line and a torn one", content: "\n" + `{"type":` + "\n" + seance, want: source},
+		{name: "a header naming none", content: ompSession("ses-tester", title, "", ""), want: ""},
+		{name: "a first record that is no header", content: `{"type":"message","id":"m1"}` + "\n" + seance, want: ""},
+		{name: "a header past the bound", content: strings.Repeat(" ", headerBytes) + "\n" + seance, want: ""},
+	} {
+		if got, err := seanceSource(strings.NewReader(c.content)); err != nil || got != c.want {
+			t.Errorf("%s: seanceSource = %q, %v; want %q", c.name, got, err, c.want)
+		}
+	}
+	failed := errors.New("the disk failed")
+	if got, err := seanceSource(iotest.ErrReader(failed)); !errors.Is(err, failed) {
+		t.Errorf("seanceSource of a reader that fails = %q, %v; want %v", got, err, failed)
+	}
 }
