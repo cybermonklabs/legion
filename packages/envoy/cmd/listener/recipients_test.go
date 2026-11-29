@@ -40,6 +40,13 @@ func newRecipientRig(t *testing.T) *recipientRig {
 	return &recipientRig{knownSessionRig: newKnownSessionRig(t)}
 }
 
+// newRecipientRigOn is newRecipientRig over a listener connected to a server the test chose, one
+// with a small max payload among them (recordSizeBus).
+func newRecipientRigOn(t *testing.T, client *bus.Client, url string) *recipientRig {
+	t.Helper()
+	return &recipientRig{knownSessionRig: newKnownSessionRigOn(t, client, url)}
+}
+
 // register runs one registration of sessionID on topics through the real route, as a plugin in
 // consumer mode sends it: that writes the interest row, the session entry, the session's consumer
 // and the known-session record.

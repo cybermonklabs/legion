@@ -305,7 +305,7 @@ func requireStoppedSessionKnown(t *testing.T, sessionID string, tokenBytes int, 
 	t.Helper()
 	const topic = "notifications.team.counted"
 	client, url := recordSizeBus(t, 0)
-	rig := &recipientRig{knownSessionRig: newKnownSessionRigOn(t, client, url)}
+	rig := newRecipientRigOn(t, client, url)
 	rig.stillClock()
 	topics := wideTopics(recordTestTopicCount, tokenBytes, "legion-controller")
 	topics = append(topics[:len(topics)-1], topic) // no role lane: the session holds no role
