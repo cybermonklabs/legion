@@ -1389,6 +1389,89 @@ func TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed(t *testing.T) {
 		asTheViewer("after AsOwner over a rule that failed")
 	})
 
+	// AsOwner decides whether to switch the role by the settings its transaction began with:
+	// dispatch.viewer_open true and dispatch.viewer_private false, which every policy's first two
+	// arms read (dispatch_viewer_open() and not dispatch_viewer_private()), pass every row to
+	// dispatch_app, so the owner would read the same and no statement is sent. Each viewer state
+	// is held to the database's own answer to that question (the policies' fast path), read in the
+	// transaction AsOwner runs on, so the two cannot disagree; an all-public deployment's open
+	// viewer sends only fn's statements, and a private project, or a viewer that is not open,
+	// switches to the owner and back, so a write the request role is refused (PRIV-1's, which no
+	// viewer here sees) succeeds inside AsOwner and is refused outside it.
+	t.Run("as_owner_switches_the_role_only_where_the_policies_do_not_pass_every_row", func(t *testing.T) {
+		trips := &tracedRoundTrips{}
+		config := f.system.Pool.Config()
+		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
+		config.ConnConfig.Tracer = trips
+		opened, err := pgxpool.NewWithConfig(ctx, config)
+		if err != nil {
+			t.Fatalf("open a traced system pool: %v", err)
+		}
+		system := NewPool(opened)
+		t.Cleanup(system.Close)
+		request, err := OpenRequestPoolForTest(ctx, system)
+		if err != nil {
+			t.Fatalf("open a request pool beside the traced system pool: %v", err)
+		}
+		t.Cleanup(request.Close)
+
+		const hiddenWrite = `update issues set title = title where key = 'PRIV-1'`
+		for _, state := range []struct {
+			name     string
+			viewer   model.Viewer
+			switches bool
+		}{
+			{"an open viewer, no private project", model.Viewer{Person: "carol@example.com", Open: true, Sees: []string{"PUB"}}, false},
+			{"an open viewer, one private project", seesPublic, true},
+			{"a limited viewer, no private project", model.Viewer{Person: "dave@example.com", Sees: []string{"PUB"}}, true},
+			{"a limited viewer, one private project", model.Viewer{Person: "dave@example.com", Sees: []string{"PUB"}, AnyPrivate: true}, true},
+		} {
+			t.Run(strings.ReplaceAll(state.name, " ", "_"), func(t *testing.T) {
+				viewed := WithViewer(ctx, state.viewer)
+				tx, err := request.Begin(viewed)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer tx.Rollback(viewed)
+				var passesEveryRow bool
+				if err := tx.QueryRow(viewed, `select dispatch_viewer_open() and not dispatch_viewer_private()`).Scan(&passesEveryRow); err != nil {
+					t.Fatalf("read the policies' fast path in the transaction: %v", err)
+				}
+				if passesEveryRow == state.switches {
+					t.Fatalf("the database says the policies' fast path is %t for %s, and AsOwner is to switch the role: %t; the two must be opposites", passesEveryRow, state.name, state.switches)
+				}
+				if switched := !trackedOf(tx).settings.readsEveryRow(); switched != state.switches {
+					t.Errorf("AsOwner switches the role for %s: %t, but the policies' fast path in the same transaction is %t", state.name, switched, passesEveryRow)
+				}
+				trips.take()
+				var inside string
+				var written int64
+				if err := AsOwner(viewed, tx, func(tx pgx.Tx) error {
+					if err := tx.QueryRow(viewed, `select current_user::text`).Scan(&inside); err != nil {
+						return err
+					}
+					tag, err := tx.Exec(viewed, hiddenWrite)
+					written = tag.RowsAffected()
+					return err
+				}); err != nil {
+					t.Fatalf("AsOwner: %v", err)
+				}
+				sent := trips.take()
+				if state.switches {
+					if inside != f.login || written != 1 || len(sent) != 4 {
+						t.Errorf("inside AsOwner the write ran as %q and wrote %d rows over %d statements (%q), want the owner %q, 1 row, and 4 statements (switch, the role read, the write, switch back)", inside, written, len(sent), sent, f.login)
+					}
+					tag, err := tx.Exec(viewed, hiddenWrite)
+					if err != nil || tag.RowsAffected() != 0 {
+						t.Errorf("after AsOwner the same write wrote %d rows (%v), want none: the role is dispatch_app again and PRIV-1 is hidden", tag.RowsAffected(), err)
+					}
+				} else if inside != requestRole || written != 1 || len(sent) != 2 {
+					t.Errorf("AsOwner on a transaction whose policies pass every row ran as %q, wrote %d rows over %d statements (%q), want %s, 1 row and only fn's 2 statements", inside, written, len(sent), sent, requestRole)
+				}
+			})
+		}
+	})
+
 	t.Run("as_owner_on_a_system_transaction_leaves_the_owner_role", func(t *testing.T) {
 		tx, err := f.system.Pool.Begin(ctx)
 		if err != nil {
