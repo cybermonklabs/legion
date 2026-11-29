@@ -310,8 +310,7 @@ func openAsksUnder(t *testing.T, service *Service, blockID string) []string {
 }
 
 // requireOneOpenAskOn waits for the settlement a retraction arms on document: exactly one open ask
-// under blockID on the issue, on document. Its one bound is the shared wait's, and it fails naming
-// the asks it read last.
+// under blockID on the issue, on document. It fails naming the asks it read last.
 func requireOneOpenAskOn(t *testing.T, service *Service, blockID, document string) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("one open ask under %s, on the copy %s", blockID, document), func() ([]string, bool) {
@@ -1085,10 +1084,7 @@ func (b *settlementBarrier) hook(string) {
 func (b *settlementBarrier) open(t *testing.T) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("%d settlements to reach the barrier or wait on the copy lock", b.n), func() (string, bool) {
-		waiting, err := storetest.CountLockWaits(context.Background(), b.service.store, copyLockWait)
-		if err != nil {
-			t.Fatalf("count the settlements waiting on the copy lock: %v", err)
-		}
+		waiting := lockWaits(t, context.Background(), b.service.store, copyLockWait)
 		reached := int(b.arrived.Load())
 		return fmt.Sprintf("%d at the barrier, %d waiting on the copy lock", reached, waiting), reached+waiting >= b.n
 	})
@@ -1277,18 +1273,14 @@ func closeSource(ctx context.Context, service *Service, original, blockID string
 	if err != nil {
 		return fmt.Errorf("begin closing the source: %w", err)
 	}
-	// The transaction is this function's to end until it hands it to the goroutine that commits it
-	// beside between (handedOver).
+	closing, ledger := service.Join(ctx, tx)
+	// The transaction and its ledger are this function's to end, by discarding the ledger and then
+	// rolling back, until it hands them to the goroutine that commits them beside between (handedOver).
 	handedOver := false
 	defer func() {
 		if !handedOver {
-			_ = tx.Rollback(context.Background())
-		}
-	}()
-	closing, ledger := service.Join(ctx, tx)
-	defer func() {
-		if !handedOver {
 			ledger.Discard()
+			_ = tx.Rollback(context.Background())
 		}
 	}()
 	owner, _, err := lockArtifactOwner(ctx, tx, original)
@@ -1397,7 +1389,8 @@ func closeSource(ctx context.Context, service *Service, original, blockID string
 		}
 		return failure
 	}
-	// Whatever happens here, the gate opens and the commit's result is taken before this returns.
+	// Whatever happens here, the gate opens before this returns, and the commit's result is taken
+	// before it too, except at the shared wait's give-up (testwait.ReceiveInHelper).
 	reachErr := reached()
 	var betweenErr error
 	if reachErr == nil {
@@ -1423,13 +1416,12 @@ func closeSource(ctx context.Context, service *Service, original, blockID string
 // closeSourceGate is the advisory lock closeSource's write phase waits on while between runs.
 const closeSourceGate int64 = 0x434C4F5345474154
 
-// queuedOnLock waits until a statement matching like waits on a lock, as waitForLockWait does, for
-// closeSource's between, which may not end the test: the close's commit is running beside it, and
-// closeSource opens its gate and takes the commit's result only once between has returned, so
-// between hands its failure back for closeSource to return then. The failure is the waiting
-// operation's result, when returned yields it before any such statement waits; a failed read of
-// the lock waits; or the shared wait's give-up (testwait.InHelper, whose one bound is every shared
-// wait's).
+// queuedOnLock waits until a statement matching like waits on a lock, for closeSource's between,
+// which may not end the test: the close's commit is running beside it, and closeSource opens its
+// gate and takes the commit's result only once between has returned, so between hands its failure
+// back for closeSource to return then. The failure is the waiting operation's result, when
+// returned yields it before any such statement waits; a failed read of the lock waits; or the
+// shared wait's give-up (testwait.InHelper).
 func queuedOnLock(database *store.Store, like string, returned <-chan error) error {
 	var failure error
 	if err := testwait.InHelper("closeSource's between", "a statement matching "+like+" to wait on a lock", func() bool {
@@ -1511,10 +1503,27 @@ func TestACopyAndItsSourcesAnswerTakingTheCopyLockInEitherOrderBothFinish(t *tes
 					}
 				}
 				go settle()
-				testwait.Receive(t, "the copy's settlement to reconcile", reconciled)
+				testwait.Until(t, "the copy's settlement to reconcile", func() (bool, bool) {
+					select {
+					case <-reconciled:
+						return true, true
+					case <-settled:
+						t.Fatal("the copy's settlement returned without reconciling")
+					default:
+					}
+					return false, false
+				})
 				answered := make(chan error, 1)
 				go func() { answered <- answerSource(ctx, service, original, source, nil) }()
-				waitForLockWait(t, ctx, service.store, copyLockWait, answered)
+				testwait.Until(t, "the answer to wait on the copy lock the settlement holds", func() (int, bool) {
+					select {
+					case err := <-answered:
+						t.Fatalf("the answer returned (%v) before it waited on the copy lock the settlement holds", err)
+					default:
+					}
+					waiting := lockWaits(t, ctx, service.store, copyLockWait)
+					return waiting, waiting > 0
+				})
 				letSettlementGo()
 				awaitDone(t, "the copy's settlement", settled)
 				service.afterSettleReconcile = nil
@@ -1550,8 +1559,7 @@ func TestACopyAndItsSourcesAnswerTakingTheCopyLockInEitherOrderBothFinish(t *tes
 	}
 }
 
-// awaitDone waits for what, which sends its result on done, failing the test on an error. Its one
-// bound is the shared wait's (testwait.Receive).
+// awaitDone waits for what, which sends its result on done, failing the test on an error.
 func awaitDone(t *testing.T, what string, done <-chan error) {
 	t.Helper()
 	if err := testwait.Receive(t, what+" to finish", done); err != nil {
