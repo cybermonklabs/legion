@@ -77,8 +77,8 @@ func seedArchitectClaimIn(t *testing.T, pool *pgxpool.Pool, tree, issue string, 
 // gate (a child registers none) and no decision (a decision kept while nobody could hear it is the
 // tree's, and stays its root architect's), and its reason names the child. Its parent and its
 // sibling are not its own. A relaunch drops the catch-up its earlier launch never had delivered,
-// so the agent is given one, the current one. A child that is out of the workflow or done, and a
-// child of a lingering tree, is told nothing.
+// so the agent is given one, the current one. A child that is out of the workflow or done is told
+// nothing.
 func TestASubArchitectsReadyIsToldItsOwnSubtree(t *testing.T) {
 	t.Parallel()
 	const told = "gen=2 launch=%d gates= issues=LEGION-2,LEGION-3 reason=the issues under LEGION-2, which you own, at generation 2 as the daemon records them now; start or resume your issue as your role says"

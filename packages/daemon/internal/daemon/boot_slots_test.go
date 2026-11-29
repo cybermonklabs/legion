@@ -308,16 +308,16 @@ func applyMigrationsByHand(t *testing.T, st *store.Store, set []migrations.Migra
 // keeps working: the migration grants each of them the slot the new cap will ask it to hold,
 // even where that puts the project above its cap, so no turn is stopped by a deploy.
 //
-// What it must not grant is as much of the rule as what it must: an issue of a tree that
-// lingers has left the workflow and is started by nothing but its re-admission. The root that
-// waits in accepting while its children work, and the two in merging, are each granted a row,
-// because that is the rule the migration was written for — a merger merges the pull request
-// itself, so its phase is work — and the boot's own first pass takes those three rows back: an
-// issue holds a row while it stands in a phase that keeps one, except while it waits on another
-// issue (blockers.waitsOf), and accepting, retro and merging keep none (record.KeepsSlot). The
-// cap then does the draining: the surplus is above it, so the root that never ran takes nothing
-// while the count stands at or above the cap, and takes a row at the first pass where the count
-// is under it.
+// What it must not grant is as much of the rule as what it must: under the release the migration
+// was written for, an issue of a tree that lingers has left the workflow and is started by nothing
+// but its re-admission, so the migration grants it nothing. The root that waits in accepting while
+// its children work, and the two in merging, are each granted a row, because that is the rule the
+// migration was written for — a merger merges the pull request itself, so its phase is work — and
+// the boot's own first pass takes those three rows back: an issue holds a row while it stands in a
+// phase that keeps one, except while it waits on another issue (blockers.waitsOf), and accepting,
+// retro and merging keep none (record.KeepsSlot). The cap then does the draining: the surplus is
+// above it, so the root that never ran takes nothing while the count stands at or above the cap,
+// and takes a row at the first pass where the count is under it.
 func TestTheFirstBootOnTheReleaseKeepsEveryWorkingIssueAtItsTurn(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -334,8 +334,9 @@ func TestTheFirstBootOnTheReleaseKeepsEveryWorkingIssueAtItsTurn(t *testing.T) {
 	lingers := time.Now().UTC().Add(time.Hour)
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		// A root whose architect is writing its spec, a running tree whose own root waits in
-		// accepting while its children work, and a tree that lingers after its close. Each
-		// root holds the one slot its tree held before the release, and no child holds any.
+		// accepting while its children work, and a tree the release before left lingering after
+		// its close. Each root holds the one slot its tree held before the release, and no child
+		// holds any.
 		seeded := []record.Issue{
 			bootIssue(spec, spec, "in_progress", phase.Admitted),
 			bootIssue(running, running, "needs_review", phase.Accepting),

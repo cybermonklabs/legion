@@ -138,7 +138,7 @@ func (r *adoptionRig) put(issues ...record.Issue) {
 }
 
 // openTree opens root's tree lifecycle and the root's own issue lifecycle as admission opened them
-// when the tree first ran, which a tree keeps through its linger.
+// when the tree first ran. A closed issue keeps its own while its production check is open.
 func (r *adoptionRig) openTree(root string) {
 	r.t.Helper()
 	if _, err := r.st.OpenTreeLifecycle(r.ctx, "legion", root, treelifecycle.AuthorityWorkflow); err != nil {
@@ -164,8 +164,9 @@ func (r *adoptionRig) live(tree, issue string, role claim.Role) supervise.Claim 
 		PluginContract: r.sup.deps.PluginContract, Locator: workingPane(token)}
 }
 
-// suspended is the claim of issue's role as a close or a linger leaves it: suspended by the daemon
-// with its session kept, so the start that brings it back resumes that session.
+// suspended is the claim of issue's role as the daemon's own stop leaves it, a park's or a check's
+// look that ended pending: suspended by the daemon with its session kept, so the start that brings
+// it back resumes that session.
 func (r *adoptionRig) suspended(tree, issue string, role claim.Role) supervise.Claim {
 	r.t.Helper()
 	c := r.live(tree, issue, role)
@@ -391,8 +392,8 @@ func TestOnlyThePhaseOwnersTaskAdoptsTheWorkingCopy(t *testing.T) {
 // The checking role reads production with the working copy as the issue's last phase left it; it
 // commits nothing for a phase, so nothing adopts. The look here is the wake a pending report named,
 // coming due as the fact its check_wake row applies (the outbox's checkWake), under a closed root
-// whose linger suspended the implementer the check records: the look's start resumes it and its
-// ready sends the look.
+// whose implementer, the role the check records, the daemon suspended when the earlier look ended
+// pending: the look's start resumes it and its ready sends the look.
 func aLookAdoptsNothing(r *adoptionRig) {
 	root := checkRoot()
 	check := openCheck(root, "a1b2c3d4")

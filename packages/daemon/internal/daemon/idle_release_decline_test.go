@@ -209,6 +209,80 @@ func TestADeclinedIdleReleaseAsksThePodOnceUntilATurn(t *testing.T) {
 	})
 }
 
+// A role whose pod's release the check declined is told of the work once, however often a later
+// read finds the working copy at another commit. Every jj snapshot of a working copy that a role or
+// a subagent edits moves its commit, the daemon's own read among them, so after the role's turn
+// the next read finds a new Head while the other unpushed commits and the change stay the same:
+// that read keeps the decline and tells nobody. A read after the next turn that finds one more
+// unpushed commit finds other work, and tells the role again, naming that commit.
+//
+// The negative control is store's recordDecline reading the same work by the working-copy commit
+// again (head = $3 with decline.Head in place of work_key): the second read then tells the role a
+// second time.
+func TestADeclinedPodReadAgainWithAMovedWorkingCopyTellsItsRoleOnce(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const (
+		head1     = "1111111111111111111111111111111111111111"
+		head2     = "2222222222222222222222222222222222222222"
+		head3     = "3333333333333333333333333333333333333333"
+		unpushed  = "9b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c"
+		newCommit = "4444444444444444444444444444444444444444"
+	)
+	rig := newIdleRig(t)
+	publisher := &outboxPublisher{}
+	rig.runner.notices = publisher
+	// readAfterTurn has the workspace hold work, has the role start a turn a moment after the
+	// decline's last check, and runs the idle passes once the idle period has passed from that
+	// turn, with the listener still reporting: the turn ends the decline, so a pass marks the
+	// release again and its check reads the workspace once.
+	readAfterTurn := func(work runtime.WorkspaceWork) {
+		t.Helper()
+		var checked time.Time
+		if err := rig.pool.QueryRow(ctx, `select checked_at from idle_release_declines where issue = $1`, rig.issue.Key).Scan(&checked); err != nil {
+			t.Fatalf("read the decline's last check: %v", err)
+		}
+		rig.rt.ScriptWorkspaceWork(rig.issue.Key, work)
+		turn := checked.Add(time.Microsecond)
+		if _, err := rig.pool.Exec(ctx, `update claims set last_turn_start = $2, updated_at = $2 where token = $1`,
+			string(rig.token), turn); err != nil {
+			t.Fatalf("start the role's turn: %v", err)
+		}
+		later := turn.Add(rig.w.idlePeriod + 5*time.Minute)
+		rig.w.now = func() time.Time { return later }
+		if _, err := rig.pool.Exec(ctx, `update listener_reports set ready_at = $2 where project = $1`, "legion", later); err != nil {
+			t.Fatalf("move the listener's report on: %v", err)
+		}
+		rig.passes(t, idleRigPasses)
+	}
+
+	rig.rt.ScriptWorkspaceWork(rig.issue.Key, runtime.WorkspaceWork{Head: head1, Changed: true, Commits: []string{head1, unpushed}, Count: 2})
+	rig.passes(t, idleRigPasses)
+	if read, _ := rig.rt.reads(); len(read) != 1 {
+		t.Fatalf("the workspace was read %d times before any turn, want once", len(read))
+	}
+	if messages := roleMessages(publisher, string(rig.token)); len(messages) != 1 || !strings.Contains(messages[0], unpushed) {
+		t.Fatalf("messages to %s after the first decline = %q, want one naming the commit %s", rig.token, messages, unpushed)
+	}
+
+	readAfterTurn(runtime.WorkspaceWork{Head: head2, Changed: true, Commits: []string{head2, unpushed}, Count: 2})
+	if read, _ := rig.rt.reads(); len(read) != 2 {
+		t.Fatalf("the workspace was read %d times after the first turn, want twice", len(read))
+	}
+	if messages := roleMessages(publisher, string(rig.token)); len(messages) != 1 {
+		t.Fatalf("messages to %s after a read that found the working copy at another commit and the same other work = %d, want the first decline's one",
+			rig.token, len(messages))
+	}
+
+	readAfterTurn(runtime.WorkspaceWork{Head: head3, Changed: true, Commits: []string{head3, newCommit, unpushed}, Count: 3})
+	if read, _ := rig.rt.reads(); len(read) != 3 {
+		t.Fatalf("the workspace was read %d times after the second turn, want three times", len(read))
+	}
+	if messages := roleMessages(publisher, string(rig.token)); len(messages) != 2 || !strings.Contains(messages[1], newCommit) {
+		t.Fatalf("messages to %s after a read that found a new unpushed commit = %q, want a second one naming %s", rig.token, messages, newCommit)
+	}
+}
+
 // R5 of the release that keeps no saved workspace, its first test: a workspace with one commit
 // that origin does not hold keeps its pod. The release's check reads the commit and declines
 // before any role stops, so the pod, its disk and the workspace on it stay as they were: the

@@ -22,9 +22,9 @@ import (
 // rule cannot judge its retry: that rule drops a row whose issue has left the workflow, which is
 // every close. One refusal is enough to meet it, and refusals are ordinary here: Dispatch moves an
 // issue's sequence on every event, the agent's next comment and the done reason the row itself
-// posts included. The row would then be dropped, the tree would linger and free its slot, and
-// Dispatch would show the issue open for good — nothing writes that status again, since the linger
-// writes none and a later event only keeps the status the record holds.
+// posts included. The row would then be dropped, the issue would stand out of Legion's work with
+// its slot freed, and Dispatch would show it open for good: nothing writes that status again,
+// since a later event only keeps the status the record holds.
 //
 // Both closes are driven here against the real Dispatch server, each with one unrelated event
 // between the row's read and its write, and each must end with Dispatch showing done.

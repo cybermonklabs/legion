@@ -89,11 +89,11 @@ func checkWakeDispatch(t *testing.T) string {
 	return server.URL
 }
 
-// checkWakeRig is a daemon over a closed root of its project whose tree lingers for another hour,
-// the root's implementer suspended by the daemon as the close left it, and the root's production
-// check on sjawhar/legion#1300 at checkWakeMerge, its first look (the merge's) ended as pending.
-// It is the state a wake would reach: a check with no look open, its implementer's session kept.
-// The daemon's log is kept.
+// checkWakeRig is a daemon over a closed root of its project, the root's implementer, which works
+// its check, suspended by the daemon as the first look's pending end left it, and the root's
+// production check on sjawhar/legion#1300 at checkWakeMerge, its first look (the merge's) ended as
+// pending. It is the state a wake would reach: a check with no look open, its implementer's session
+// kept. The daemon's log is kept.
 type checkWakeRig struct {
 	cfg         config.Config
 	root        string

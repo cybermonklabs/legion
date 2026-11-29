@@ -1819,7 +1819,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 	// open Dispatch child it waits in awaiting_children holding that start, and no worker of it
 	// starts (workflow.Engine.StartCarriedRun). Once the child is done, the pass's return starts the
 	// phase it carries.
-	t.Run("a root handed over in implementing waits on its open child and starts the phase it carries once the child is done", func(t *testing.T) {
+	t.Run("a carried root in implementing waits on its open child and starts the phase it carries once the child is done", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := pwAdmission(t, 2)
 		carriedRoot(t, pool, spParent, phase.Implementing, "A")
@@ -1856,7 +1856,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 	// itself where one does. No case gives the root a slot first: its promotion takes its row, and
 	// a root that holds one is no queued root (record.AwaitsPromotion).
 	for _, carries := range []phase.Phase{phase.Testing, phase.Planning, phase.Reviewing, phase.Implementing} {
-		t.Run("a root handed over in "+string(carries)+" starts with no open child", func(t *testing.T) {
+		t.Run("a carried root in "+string(carries)+" starts with no open child", func(t *testing.T) {
 			pool := migratedPool(t)
 			admission := pwAdmission(t, 2)
 			carriedRoot(t, pool, spParent, carries, "A")
@@ -1874,7 +1874,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		if carries == phase.Implementing {
 			continue // The row above holds implementing's start and follows it back once the child is done.
 		}
-		t.Run("a root handed over in "+string(carries)+" waits at promotion for its open child", func(t *testing.T) {
+		t.Run("a carried root in "+string(carries)+" waits at promotion for its open child", func(t *testing.T) {
 			pool := migratedPool(t)
 			admission := pwAdmission(t, 2)
 			carriedRoot(t, pool, spParent, carries, "A")

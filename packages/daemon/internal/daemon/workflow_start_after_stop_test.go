@@ -67,10 +67,10 @@ func startedAgainDispatch(t *testing.T, project string) string {
 // repositoriesGitHub's answer for any repository, at main, and the two calls an issue branch's
 // create makes — the base branch's ref, and the create itself, answered as GitHub answers a
 // branch that is there already, which an issue that has been implementing has. A start of a
-// role waits while its issue's branch row is unfinished (record's outboxInOrder), and a
-// re-admitted tree's promotion writes one for every member it brings back (admit's
-// promotion), so without these answers the starts this test reads would wait for
-// ever. Every other call is answered 404, as repositoriesGitHub answers one.
+// role waits while its issue's branch row is unfinished (record's outboxInOrder), and a root's
+// promotion writes one for the root it starts (admit's promotion), so without these answers the
+// starts this test reads would wait for ever. Every other call is answered 404, as
+// repositoriesGitHub answers one.
 func startedAgainGitHub(t *testing.T) string {
 	t.Helper()
 	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {

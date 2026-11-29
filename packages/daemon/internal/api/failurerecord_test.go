@@ -29,8 +29,8 @@ import (
 
 const (
 	// failureHeldIssue is the held root whose implementer failed and whose tree still runs, and
-	// failureLingeringIssue the held root of a tree that lingers, whose implementer an operator
-	// retired after it failed. The two part on `holdReason` and agree on `heldFrom`.
+	// failureLingeringIssue a held root whose implementer an operator retired after it failed,
+	// served with no hold reason. The two part on `holdReason` and agree on `heldFrom`.
 	failureHeldIssue      = "LEGION-220"
 	failureLingeringIssue = "LEGION-221"
 	// failureRetryRoot is the running root whose architect answers the holds of its two held
@@ -103,10 +103,10 @@ func failureRecordSettings(t *testing.T, limits supervise.Limits) Settings {
 	return SettingsOf(cfg)
 }
 
-// failureRecordState is the state internal/projection builds from those two claims and their two
-// held issues: the running tree's root carries both the reason and the phase it is held from, and
-// the lingering tree's root carries the phase alone, which is R4's deliberate difference
-// (internal/projection's own row holds the producer to it).
+// failureRecordState is a state of those two claims and their two held issues: the running tree's
+// root carries both the reason and the phase it is held from, and the other root the phase alone,
+// so the route's proof reads the two keys apart. What the producer serves for each held issue is
+// internal/projection's own row's (TestProjectShowsTheFailureRecordAndTheHeldPhase).
 func failureRecordState(t *testing.T, failed, retired supervise.Claim, limits supervise.Limits) State {
 	t.Helper()
 	return State{
@@ -269,8 +269,8 @@ func TestTheFailureRecordOverTheRoutes(t *testing.T) {
 				served.Settings, limits)
 		}
 
-		// The lingering tree's root: the phase it is held from is served, the reason is not, and
-		// its implementer carries the record still although an operator retired it.
+		// The other root: the phase it is held from is served, the reason its state carries none
+		// of is not, and its implementer carries the record still although an operator retired it.
 		lingering := served.Issues[failureLingeringIssue]
 		if lingering.HeldFrom != string(phase.Implementing) || lingering.HoldReason != "" {
 			t.Errorf("the root of the lingering tree is held from %q for %q, want held from %s for no reason served",

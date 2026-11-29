@@ -784,8 +784,8 @@ func TestOnlyADeliveredCatchUpForgetsTheDecisionsItNamed(t *testing.T) {
 	}
 }
 
-// A re-admission's start that finds the root's architect still running (its claim was mid-launch
-// when the linger's suspend ran) both delivers its task, which names the decisions kept for the
+// An architect start that finds the root's architect still running (its claim was mid-launch when
+// a suspend of it ran) both delivers its task, which names the decisions kept for the
 // root, and tells the running architect its tree as a ready would (the start-running catch-up).
 // The architect is told each kept decision once: the catch-up does not name again what the task it
 // rides beside already names, or the architect reads one person's decision as two and may act on

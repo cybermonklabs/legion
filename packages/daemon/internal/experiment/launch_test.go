@@ -112,7 +112,7 @@ func TestAnUnrecordedUnitAndAnArmTheFileDroppedRunInNoArm(t *testing.T) {
 		recorded map[string][]record.Assignment
 	}{
 		{"no row at all", nil},
-		{"a row at no arm, which a mode-off draw and a hand-over leave",
+		{"a row at no arm, which a mode-off draw and a hand-over of the release before leave",
 			map[string][]record.Assignment{issue: {{Experiment: "alpha"}}}},
 		{"an arm the file no longer names",
 			map[string][]record.Assignment{issue: {{Experiment: "alpha", Variant: "gone"}}}},

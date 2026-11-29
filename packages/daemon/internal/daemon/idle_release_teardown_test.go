@@ -953,7 +953,7 @@ func TestACommittedTeardownHoldsAnOlderStartUntilItFinishes(t *testing.T) {
 	rig := newIdleRig(t)
 	ctx := context.Background()
 	rig.rt.failsAfterAuthorize = 1
-	// The implementer's start as a re-admission writes it for an issue that holds no slot: it
+	// The implementer's start as a return to work writes it for an issue that holds no slot: it
 	// waits for the slot, and it keeps the phase's task the claim holds (outbox_suspended_start_test.go).
 	owed := record.SuperviseRequest{Op: "start", Tree: rig.issue.Tree, Role: claim.RoleImplementer,
 		Generation: rig.issue.Generation, Phase: rig.issue.Phase, Task: "Continue. Reason: the tree came back.",

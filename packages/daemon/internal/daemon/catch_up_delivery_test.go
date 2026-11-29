@@ -202,10 +202,10 @@ func TestACatchUpStatesTheHandOverItsRootRecordsWhenItIsDelivered(t *testing.T) 
 		before, after     *carry
 		queued, delivered record.CatchUpTree
 	}{
-		{name: "the root is handed over after the queueing",
+		{name: "the conversion carries the root in after the queueing",
 			after:  &carry{},
 			queued: record.CatchUpTree{}, delivered: record.CatchUpTree{HandedOver: true}},
-		{name: "the handed-over root's gate is carried after the queueing",
+		{name: "the carried root's old gate comes with it after the queueing",
 			before: &carry{},
 			after:  &carry{gate: true},
 			queued: record.CatchUpTree{HandedOver: true}, delivered: record.CatchUpTree{HandedOver: true, Carried: true}},

@@ -17,14 +17,14 @@ import (
 // is neither running nor failed and still holds its phase's task: nothing happens until the
 // issue's slot comes, and then that row does the whole start.
 //
-// A member's start is delivered while its Sandbox launches, and the task is still unconfirmed
-// when the tree stops: a person parks it, and the claim is suspended holding that generation and
-// phase's task, or the linger closes the tree and retires the claim, which keeps what it held
-// (supervise's retire). The person reopens the root — inside the linger, or after the close — and
-// re-admission starts the member again (admit's promotion). Bringing such a claim
-// back sends the task it kept as soon as its agent is ready (supervise's sendPending), so the
-// one thing that may do it is the row the cap holds: the member works its phase exactly when the
-// cap says it may, and there is no second row behind this one to prompt the same phase again.
+// A worker's start is delivered while its Sandbox launches, and the task is still unconfirmed
+// when the issue stops: a person parks it, and the claim is suspended holding that generation and
+// phase's task, or a person closes it, and the close retires the claim, which keeps what it held
+// (supervise's retire). The person sets the issue back to todo, and its return to work starts the
+// worker again once a slot comes (workflow's ReturnToWork). Bringing such a claim back sends the
+// task it kept as soon as its agent is ready (supervise's sendPending), so the one thing that may
+// do it is the row the cap holds: the worker works its phase exactly when the cap says it may, and
+// there is no second row behind this one to prompt the same phase again.
 //
 // Which of the two tasks the worker then gets is the machine's own rule, and either way it is one
 // task and it arrives with the slot: a daemon suspension ends the claim's phase, so the task
@@ -40,8 +40,8 @@ func TestTheStartRowBringsBackAClaimThatHoldsItsTaskWhenTheSlotComes(t *testing.
 		// works is the one task the worker is left with once the slot has come.
 		works string
 	}{
-		{"suspended by the linger", supervise.StateSuspended, owedTask},
-		{"retired by the tree's close", supervise.StateRetired, kept},
+		{"suspended by a park", supervise.StateSuspended, owedTask},
+		{"retired by a person's close", supervise.StateRetired, kept},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -56,7 +56,7 @@ func TestTheStartRowBringsBackAClaimThatHoldsItsTaskWhenTheSlotComes(t *testing.
 			if err != nil {
 				t.Fatalf("claim token: %v", err)
 			}
-			// The claim as the daemon holds it when the tree stopped and the re-admission comes:
+			// The claim as the daemon holds it when the issue stopped and its return comes:
 			// stopped where it stood, keeping its session and the unconfirmed task of the phase it
 			// was working.
 			machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
@@ -77,7 +77,7 @@ func TestTheStartRowBringsBackAClaimThatHoldsItsTaskWhenTheSlotComes(t *testing.
 				remove: func(context.Context, workspace.Workspace, sync.Locker) error { return nil },
 			}
 
-			// The start as the re-admission writes it, with no slot for the issue: one row, which
+			// The start as the return to work writes it, with no slot for the issue: one row, which
 			// carries the phase's task and which the outbox holds unclaimable until the slot comes
 			// (record.Store's outboxInOrder).
 			owed := record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer,

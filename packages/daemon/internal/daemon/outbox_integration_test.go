@@ -741,8 +741,8 @@ func TestTheDaemonsReassertIsWrittenAfterDispatchRefusesItsFirstWrite(t *testing
 		t.Run(tc.name, func(t *testing.T) {
 			// The issue as the daemon is running it: recorded, in the workflow, at the status the
 			// record kept (workflow's keepStatus), which is the status this row restores. Without
-			// it the linger assertion below would hold whatever the code did, since an unrecorded
-			// issue has no tree to linger.
+			// it the assertion below would hold whatever the code did, since the engine takes no
+			// unrecorded issue out of the workflow.
 			putOutboxIssue(t, pool, records, record.Issue{
 				Key: tc.key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 				Project: "LEGION", Tree: tc.key, Title: tc.key, Phase: phase.Implementing,

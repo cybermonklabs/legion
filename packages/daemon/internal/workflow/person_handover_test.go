@@ -270,9 +270,9 @@ func TestAHandoverApprovalTheGateWouldNotTakeLeavesItAsItWas(t *testing.T) {
 // A root whose tree is live takes a person's approval on its gate as today, whatever Dispatch shows
 // of its status: a slotted root whose person approved and then parked it, the approval prepared
 // after the park and applied before the park's event, opens its gate and is told design-approved,
-// and the park's event, not the approval, takes the tree out. A lingering root that is not parked
-// — closed as done — is not one the approval queues either, and keeps today's behaviour: its gate
-// takes the approval, so a reopen inside the linger sees it.
+// and the park's event, not the approval, takes the tree out. A root closed as done, which is not
+// parked, is not one the approval queues either, and keeps today's behaviour: its gate takes the
+// approval.
 func TestAnApprovalOfALiveOrClosedRootsSpecIsAppliedToItsGateAsToday(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

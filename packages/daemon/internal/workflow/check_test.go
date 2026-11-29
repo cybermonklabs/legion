@@ -834,10 +834,11 @@ func ranAgainLeaves() []ranAgainLeave {
 // OpenedGeneration) and leaves the workflow with no merge of its new run closes that check as not
 // run, at the leave, through each path a leave takes (ranAgainLeaves): the same check, its look
 // ended, one retire_look row of its look, and a close line with no replacedBy. The controls close
-// nothing: a done child a person parks and sets done again, also under a root set back to todo,
-// with the child's merged pull request deleted and its generation left as it was, and also with a
-// check an older binary opened, parked after the boot gave that check the child's generation
-// (olderBinarysChildCheckRig); and a first merge, which opens the check at the issue's generation.
+// nothing: a done child a person parks and sets done again, also under a root whose new run raised
+// the root's generation and left the child's generation and merged pull request as they were, and
+// also with a check an older binary opened, parked after the boot gave that check the child's
+// generation (olderBinarysChildCheckRig); and a first merge, which opens the check at the issue's
+// generation.
 func TestAnIssueThatRanAgainAndLeftWithNoMergeClosesItsCheck(t *testing.T) {
 	t.Parallel()
 	for _, tc := range ranAgainLeaves() {
@@ -890,14 +891,12 @@ func TestAnIssueThatRanAgainAndLeftWithNoMergeClosesItsCheck(t *testing.T) {
 			setup: func(t *testing.T) checkRig {
 				rig := childCheckRig(t)
 				rig.apply("root-closed", intake.DispatchIssue{Key: "LEGION-208", Seq: 2, Type: "issue.closed", Status: "done", Title: "root", Rank: "U"})
-				// The root at its next generation in admitted, and the pull requests of every issue
-				// whose record stores its tree deleted, so the leave cannot read the child's run from
-				// its pull request; the done child keeps its own generation.
+				// The root at its next generation in admitted, as its new run leaves it
+				// (Engine.NewRun, which reopenedRootRig models the same way): the new run clears the
+				// root's own facts alone, and the root holds no pull request here, so the done child
+				// keeps its generation and its merged pull request.
 				if _, err := rig.pool.Exec(context.Background(), `update issues set generation = 8, phase = 'admitted', status = 'todo',
 					dispatch_status = 'todo', linger_until = null, last_dispatch_seq = 3 where key = 'LEGION-208'`); err != nil {
-					t.Fatal(err)
-				}
-				if _, err := rig.pool.Exec(context.Background(), "delete from pull_requests where issue in (select key from issues where tree = 'LEGION-208')"); err != nil {
 					t.Fatal(err)
 				}
 				return rig

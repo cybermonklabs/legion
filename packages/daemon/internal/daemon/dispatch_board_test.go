@@ -47,8 +47,11 @@ type liveDispatch struct {
 	// url is the board's own server, which a caller's DispatchURL names.
 	url string
 	// lists is whether GET /api/v1/issues answers the issues the board holds or an empty list.
-	// The idle rig sets it, because its daemon's boot lingers closed every recorded issue the
-	// listing does not hold; a live proof leaves it false, seeding its own admission instead, so
+	// The idle rig sets it: its records carry no row of the daemon's copy of Dispatch's issues,
+	// which the boot's listing writes, and the boot decides nothing of a recorded issue the
+	// listing does not hold (admission's Reconcile applies only the issues the listing names), so
+	// such an issue would stand on a chain the copy cannot show, where nothing starts (R16 of
+	// dispatch://INFRA-3320). A live proof leaves it false, seeding its own admission instead, so
 	// the boot's reconcile admits nothing of its own behind the driver's back.
 	lists bool
 	mu    sync.Mutex

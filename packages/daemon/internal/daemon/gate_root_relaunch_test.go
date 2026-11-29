@@ -50,6 +50,9 @@ func TestAnUnlinkedArchitectIsRelaunchedHoldingItsGate(t *testing.T) {
 		t.Fatalf("the architect of %s is launched under %q holding the gate %t, a root %t; want %s's gate root, no gate of its own and no root",
 			child, c.LaunchedTree(), c.HoldsGate, c.LaunchedRoot(), parent)
 	}
+	if spawned := r.spawnsOf(architect); spawned != 1 {
+		t.Fatalf("the architect of %s was spawned %d times, want once", child, spawned)
+	}
 	for _, call := range r.rt.CallsOf("Spawn") {
 		if call.Spec.Claim == architect && (strings.Contains(call.Spec.Prompt.Addressing, line) || rootPrompt(call.Spec)) {
 			t.Fatalf("the architect of %s under %s was told %q with the prompt %v, want no design gate steps and a member's prompt",

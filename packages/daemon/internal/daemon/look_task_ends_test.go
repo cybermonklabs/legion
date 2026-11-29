@@ -125,11 +125,20 @@ func newLookEndsRig(t *testing.T, base time.Time) *lookEndsRig {
 	return r
 }
 
+// openTree opens tree's lifecycle and its root's own issue lifecycle, as admission's promotion of
+// the root opens them (the package's openTree): each claim of the root binds the root's own
+// (store.Store.AdmitClaim).
 func (r *lookEndsRig) openTree(tree string) {
 	r.t.Helper()
-	if _, err := r.st.OpenTreeLifecycle(r.ctx, "legion", tree, treelifecycle.AuthorityWorkflow); err != nil {
-		r.t.Fatalf("open tree lifecycle %s: %v", tree, err)
-	}
+	openTree(r.t, r.pool, "LEGION", tree)
+}
+
+// openIssue opens issue's own lifecycle, as admission opens it at the issue's first start. A done
+// issue whose production check is open keeps it (outbox.cleanupClosedIssue), and the claim of the
+// check's role binds it (store.Store.AdmitClaim).
+func (r *lookEndsRig) openIssue(issue string) {
+	r.t.Helper()
+	openIssue(r.t, r.st, "legion", issue, treelifecycle.AuthorityWorkflow)
 }
 
 func (r *lookEndsRig) apply(id string, fact intake.Fact) {
@@ -168,9 +177,9 @@ func (r *lookEndsRig) boot() {
 	}
 }
 
-// seedChildCheck creates a running root (with slot and open lifecycle), a done child LEGION-209
-// with an open look 1 production check carrying lookEndsFirstLookID, and a ready tester claim on
-// LEGION-209.
+// seedChildCheck creates a running root (with slot and open lifecycles), a done child LEGION-209
+// with its own lifecycle open and an open look 1 production check carrying lookEndsFirstLookID, and
+// a ready tester claim on LEGION-209.
 func (r *lookEndsRig) seedChildCheck(opened time.Time) (claim.Token, *supervise.Machine, *fake.Conn, record.ProductionCheck) {
 	r.t.Helper()
 	r.openTree(lookEndsRoot)
@@ -186,6 +195,7 @@ func (r *lookEndsRig) seedChildCheck(opened time.Time) (claim.Token, *supervise.
 		Project: "LEGION", Tree: lookEndsRoot, Parent: &parent, Title: "child", Phase: phase.Done,
 		Generation: 1, Status: "done", DispatchStatus: "done", Rank: "V", LastDispatchSeq: 1,
 	})
+	r.openIssue(lookEndsChild)
 	check := record.ProductionCheck{
 		Issue: lookEndsChild, Project: "LEGION", Tree: lookEndsRoot, Repo: "acme/widgets",
 		Number: 42, MergeSHA: "merge-42", Role: claim.RoleTester,
@@ -579,6 +589,7 @@ func TestALooksTaskEndsAtEveryPlace(t *testing.T) {
 		done := merging
 		done.Phase, done.Generation, done.Status, done.DispatchStatus, done.LastDispatchSeq = phase.Done, 1, "done", "done", 1
 		putOutboxIssue(r.t, r.pool, r.records, done)
+		r.openIssue(lookEndsChild)
 		putProductionCheck(r.t, r.pool, r.records, record.ProductionCheck{
 			Issue: lookEndsChild, Project: "LEGION", Tree: lookEndsRoot, Repo: "acme/widgets",
 			Number: 42, MergeSHA: "merge-42", Role: claim.RoleTester,

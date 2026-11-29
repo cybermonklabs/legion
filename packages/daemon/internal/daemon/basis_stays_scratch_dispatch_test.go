@@ -1304,8 +1304,8 @@ func (r *personHandoverRig) basisChangesTold(run basisRun, reason string, told b
 //   - register_gate on P's v4 as a pending basis while v4 holds a changes request, and while no
 //     request is open: refused by name, recording nothing.
 //
-// What the rig does not build runs where it can: treeRuns of a lingering root, of one re-admitted
-// and waiting in the line, and of an answered root in the line, in
+// What the rig does not build runs where it can: treeRuns of a finished root, of a parked one, of
+// one returned to work and waiting in the line, and of an answered root in the line, in
 // TestTreeRunsIsServedForEveryRootState (internal/api); R waiting on a person, in
 // TestAPendingBasisMeetsARootWaitingOnAPerson (internal/admit).
 func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {

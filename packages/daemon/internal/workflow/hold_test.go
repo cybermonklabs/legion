@@ -88,12 +88,12 @@ func TestAFailedArchitectOfARootOutOfLegionsWorkIsToldToTheArchitectAlone(t *tes
 // another role works the phase, or while the phase is held for another role's failure. The
 // architect is told in a worker-died naming the role and saying the phase is not its, and the
 // issue's phase stands: nothing is held for a role that holds no phase, and the controller is not
-// told of a phase that is not stalled. A lingering tree and a child that left the workflow tell
-// nobody, since their claims were suspended or closed. A child's own architect's failure holds
-// nothing either, even at accepting, its own phase, since claimFailed answers an architect before
-// it reads the phase: it is told in a worker-died of the architect on the child, which reaches the
-// architect above it, and that architect takes the child's notices until the daemon starts the
-// child's architect again (TestASubArchitectsFailedClaimTellsTheArchitectAboveIt).
+// told of a phase that is not stalled. A child that left the workflow tells nobody, since its
+// claims were suspended or closed. A child's own architect's failure holds nothing either, even at
+// accepting, its own phase, since claimFailed answers an architect before it reads the phase: it is
+// told in a worker-died of the architect on the child, which reaches the architect above it, and
+// that architect takes the child's notices until the daemon starts the child's architect again
+// (TestASubArchitectsFailedClaimTellsTheArchitectAboveIt).
 func TestAFinishedRolesFailedClaimIsNoticedAndHoldsNothing(t *testing.T) {
 	t.Parallel()
 	root := "LEGION-208"
@@ -540,9 +540,9 @@ func TestARetrysTaskNamesThePullRequest(t *testing.T) {
 	}
 }
 
-// A todo written on a held root whose tree does not linger releases the hold, which is the
-// effect of its architect's retry_or_escalate with retry (R7): the issue returns to the phase
-// the hold came from, the hold is cleared, and that phase's role is started with its task,
+// A todo written on a held root in Legion's work releases the hold, which is the effect of its
+// architect's retry_or_escalate with retry (R7): the issue returns to the phase the hold came
+// from, the hold is cleared, and that phase's role is started with its task,
 // carrying the daemon's own reason, which names the status write that made the release — no
 // caller of the status route names one. The release writes the Dispatch status of the phase the
 // issue ends in, as a phase transition writes it, so the board shows the phase the issue works

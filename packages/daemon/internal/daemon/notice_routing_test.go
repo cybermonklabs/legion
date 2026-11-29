@@ -800,7 +800,7 @@ func TestATaskStoppedNoticeReachesNoArchitectThatStoppedTheTask(t *testing.T) {
 	}
 }
 
-// A root architect the operator suspended outside a linger comes back when the operator resumes it
+// A root architect the operator suspended comes back when the operator resumes it
 // (`legion claims resume` or `deliver`), so its notices are held for it, not finished: the row waits,
 // logged once, and is delivered once the architect holds its role again. The fence is per
 // architect, so the held rows hold no other architect's notices.

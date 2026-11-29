@@ -609,7 +609,7 @@ func (w planWorld) handedOver(t *testing.T, run bool) {
 // that walks it (its control: versionRefusal taking no give as the version in force, sameVersion
 // false).
 func TestTheNewOwnersGiveOfAHandedOverVersion(t *testing.T) {
-	t.Run("a hand-over that carries its run", func(t *testing.T) {
+	t.Run("a hand-over of the release before that carries its run", func(t *testing.T) {
 		w := newPlanWorld(t, true)
 		w.taken(t, w.root, 1, "premise: the root's architect's version 1")
 		w.firstStep(t)
@@ -628,7 +628,7 @@ func TestTheNewOwnersGiveOfAHandedOverVersion(t *testing.T) {
 		}
 	})
 
-	t.Run("a hand-over that carries no run", func(t *testing.T) {
+	t.Run("a hand-over of the release before that carries no run", func(t *testing.T) {
 		w := newPlanWorld(t, true)
 		w.taken(t, w.root, 1, "premise: the root's architect's version 1")
 		w.handedOver(t, false)

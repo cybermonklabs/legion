@@ -1251,8 +1251,9 @@ func TestProjectShowsTheFailureRecordAndTheHeldPhase(t *testing.T) {
 		},
 	}
 	// The implementer of the running tree failed and nothing has launched it since; the
-	// implementer of the lingering tree failed and an operator retired it after, which clears
-	// nothing (supervise's launchNow is the only site that does); the tester never failed.
+	// implementer of LEGION-221, whose record names a linger deadline the release before wrote,
+	// failed and an operator retired it after, which clears nothing (supervise's launchNow is the
+	// only site that does); the tester never failed.
 	failed := supervise.Claim{
 		Token: running, Issue: "LEGION-220", Role: claim.RoleImplementer, State: supervise.StateFailed,
 		Session: "ses_implementer_220", Failure: "launch failures ran out", FailureCause: supervise.CauseDied,

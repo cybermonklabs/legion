@@ -530,16 +530,27 @@ func (r *treeDaemon) reparent(key, parent string) {
 	})
 }
 
-// closed sets key done as the person and waits for every claim of it to retire, its sessions kept.
+// closed sets key done as the person and waits for every claim of it to retire, its sessions kept,
+// but the claim of the agent of the retro after key's close where the release it runs on records
+// that retro open (run_retros): such a release keeps that claim for the retro the close opens on an
+// issue that ran a phase. A release with no run_retros table runs no retro after a close.
 func (r *treeDaemon) closed(key string) {
 	r.t.Helper()
 	setDispatchStatus(r.t, r.world.DispatchURL, key, "done")
-	testwait.Eventually(r.t, "every claim of "+key+" to retire", func() bool {
-		var live int
-		if err := r.pool.QueryRow(r.t.Context(), `select count(*) from claims where issue = $1 and state <> 'retired'`, key).Scan(&live); err != nil {
+	var retros bool
+	if err := r.pool.QueryRow(r.t.Context(), `select to_regclass('public.run_retros') is not null`).Scan(&retros); err != nil {
+		r.t.Fatalf("read whether the daemon's database records retros: %v", err)
+	}
+	live := `select count(*) from claims where issue = $1 and state <> 'retired'`
+	if retros {
+		live += ` and token not in (select agent from run_retros where issue = $1 and opened_at is not null and ended_at is null)`
+	}
+	testwait.Eventually(r.t, "every claim of "+key+" but its open retro's agent's to retire", func() bool {
+		var n int
+		if err := r.pool.QueryRow(r.t.Context(), live, key).Scan(&n); err != nil {
 			return false
 		}
-		return live == 0
+		return n == 0
 	})
 }
 
@@ -812,7 +823,8 @@ func refusedRows(t *testing.T, pool *pgxpool.Pool, kinds []string) []string {
 //   - A, a root at work whose architect registered and whose gate is open; A1, a child of it in
 //     planning whose planner the oldest contract's plugin registered, on which a person's decision
 //     is kept for A's architect; A2, a child of it in planning whose parent the person took off; A3,
-//     a child of it the person closed, whose claims retired with their sessions kept, and whose
+//     a child of it the person closed, whose claims retired with their sessions kept but for the
+//     agent of the retro after its close where the release before opens one (closed), and whose
 //     production check is open;
 //   - B, a root at work the person set under A after it started;
 //   - C, a root waiting on X, an issue nobody hands to Legion;

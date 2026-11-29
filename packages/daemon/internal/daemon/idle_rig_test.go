@@ -204,8 +204,8 @@ func newIdleWakeRigWith(t *testing.T, opts idleRigOptions, plans map[string]idle
 	cfg := workflowConfig(t, natsURL)
 	cfg.PostgresDSN = pool.Config().ConnString()
 	cfg.EnvoyURL = listener.url
-	// One admission slot per issue of the rig, and a cap with room for them all: an issue the
-	// daemon has not admitted is one its boot lingers closed.
+	// One admission slot per root of the rig, and a cap with room for them all, so the cap counts
+	// every slot the rig's roots hold.
 	cfg.AdmissionCap = len(issues) + 4
 	cfg.WorkerStopTimeout = idleRigStopGrace
 	// Every launcher of the rig reaches that database through its generation's proxy, which
@@ -224,8 +224,8 @@ func newIdleWakeRigWith(t *testing.T, opts idleRigOptions, plans map[string]idle
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The rig's board lists the issues it holds: the daemon's boot lingers closed every recorded
-	// issue Dispatch's listing does not name.
+	// The rig's board lists the issues it holds: the boot's listing writes each one's row of the
+	// copy of Dispatch's issues, which the rig's records lack (liveDispatch's lists).
 	board := newLiveDispatch(t, cfg.Project)
 	board.lists = true
 	cfg.DispatchURL = board.url

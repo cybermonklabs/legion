@@ -117,15 +117,14 @@ func (e *Engine) checksMerge(check record.ProductionCheck, pr record.PullRequest
 }
 
 // ranAgain says whether issue ran again since check opened: its generation is above the one the
-// check opened at (record.ProductionCheck.OpenedGeneration). A child's re-entry raises it
-// (ReenterChild), and so does a root's re-admission (admit's readmit), while neither close_root
-// nor a transition changes it, and a root's re-admission leaves the generation of every member of
-// its tree as it was, a done one included. So it is read from the generations rather than from the
-// phase a leave sees (close_root and transition move the issue out of the workflow before they
-// call leave) or from the pull request (a root's re-admission deletes the merged pull request of
-// every member of its tree, record.Store.ClearTreeGeneration). A check with no generation, one an
-// older binary opened, reads as not run again; the boot gives each open check its generation
-// before any leave reads it.
+// check opened at (record.ProductionCheck.OpenedGeneration). Only a new run of the issue raises it
+// (NewRun); a return to work (ReturnToWork) goes on in the same run, and neither close_root nor a
+// transition changes it. A new run and a return both end the task of the check's open look
+// (RetireOpenLook) and leave the check open. So it is read from the generations rather than from
+// the phase a leave sees (close_root and transition move the issue out of the workflow before they
+// call leave) or from the pull request (a new run deletes the issue's own merged pull request,
+// ClearGeneration). A check with no generation, one an older binary opened, reads as not run
+// again; the boot gives each open check its generation before any leave reads it.
 func ranAgain(issue record.Issue, check record.ProductionCheck) bool {
 	return check.OpenedGeneration != 0 && issue.Generation > check.OpenedGeneration
 }

@@ -70,6 +70,7 @@
   - TestADaemonWithNoDispatchURLWritesAndPublishesNoStateEvent  # 0.7 s
   - TestADaemonWriteWithoutTheStatusScopeIsKeptAgainstScratchDispatch
   - TestADeclineIsStampedWithTheMomentItsReadBegan  # 0.2 s
+  - TestADeclinedPodReadAgainWithAMovedWorkingCopyTellsItsRoleOnce
   - TestADefaultBranchRead404Or500IsKeptAsTheRepositorysReadError  # 0.5 s
   - TestADeliveryWakeAfterACancelWaitsForTheCancelsStartAndRecordsNoResume  # 0.3 s
   - TestAFactOfTheResumedSpawnOfAnotherProjectsIssueTouchesNoRowOfThatProject  # 6.7 s
@@ -94,7 +95,6 @@
   - TestAHostLaunchProvisionsItsWorkspaceFirst  # 0.0 s
   - TestAKeptAndARelayedChangesRequestAgreeOnAnApprovalOfALaterVersionMarkedBeforeIt  # 0.7 s
   - TestAKeptDecisionToldInALateTurnIsToldOnce  # 0.3 s
-  - TestAKeptPodReadTwiceWithAChangedWorkingCopyHeadTellsItsRoleOnce
   - TestAKeptPodsMomentFallsBeforeATurnThatStartedAsItsRoundRead  # 0.3 s
   - TestAKubernetesDaemonRefusesAClusterWithoutAgentSandboxBeforeItsBoot  # 0.9 s
   - TestAKubernetesDaemonRefusesAConfigurationTheClusterWouldRefuseLater  # 0.2 s

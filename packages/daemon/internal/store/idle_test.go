@@ -538,15 +538,16 @@ func TestIdlePodsListsOnlyIssuesWithALiveClaim(t *testing.T) {
 // would be one, and each candidate costs a transaction that takes the daemon's global fact
 // serializer — so the workflow filter is read here beside them, over each issue's own standing
 // (R20 of dispatch://INFRA-3320): the issue whose own phase is done and the one closed long ago
-// hold claims that have stopped and are no candidates, the member of a lingering tree is one by its
-// own standing whatever its stored tree's root says, and the pod with a live claim is the idle
-// rule's. The one exception to the filter is a pod a retro after a close holds: a closed child
-// whose retro after its close is open, and the closed parent that is its gate root on the
-// Dispatch chain, whose architect that retro's finding wakes, are candidates; so is a closed issue
-// whose own retro after its close ended a minute ago, since the wake of a finding that retro
-// published stands for the hour Envoy keeps the message (pods.RetroWakeWindow); and a closed issue
-// whose retro after its close ended over that hour ago is not. The gate root is the chain's: the
-// child's stored tree and its run's tree column name the child itself.
+// hold claims that have stopped and are no candidates, an issue at work whose stored tree's root
+// is closed, with a linger deadline the release before wrote, is one by its own standing whatever
+// that root says, and the pod with a live claim is the idle rule's. The one exception to the
+// filter is a pod a retro after a close holds: a closed child whose retro after its close is open,
+// and the closed parent that is its gate root on the Dispatch chain, whose architect that retro's
+// finding wakes, are candidates; so is a closed issue whose own retro after its close ended a
+// minute ago, since the wake of a finding that retro published stands for the hour Envoy keeps the
+// message (pods.RetroWakeWindow); and a closed issue whose retro after its close ended over that
+// hour ago is not. The gate root is the chain's: the child's stored tree and its run's tree column
+// name the child itself.
 func TestTheCandidateAnswerForIssuesWithNoLiveClaim(t *testing.T) {
 	t.Parallel()
 	const (

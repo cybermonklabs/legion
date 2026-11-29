@@ -627,8 +627,8 @@ type fenceRig struct {
 	root record.Issue
 	// rootSandbox is the root's own Sandbox, the one no child's departure may touch.
 	rootSandbox string
-	// architect is the root's working role, which keeps the tree live: a lingering tree has a
-	// start fence of its own, and the fence a rig reads must be the issue's own standing.
+	// architect is the root's working role, which keeps the root in Legion's work, so the fence
+	// a rig reads is each issue's own standing and never its root's.
 	architect    supervise.Claim
 	children     []fenceIssue
 	base         time.Time
@@ -715,7 +715,7 @@ func newFenceRig(t *testing.T, setup fenceSetup) *fenceRig {
 		RefreshGate:    supervise.NewRefreshGate(0),
 	}
 	t.Cleanup(sup.stop)
-	// The root's architect works on, with its session, so the tree runs and never lingers. Each
+	// The root's architect works on, with its session, so the root stays in Legion's work. Each
 	// child's role stands stopped with its session kept, as a phase's end or a park leaves it.
 	architect := supervise.Claim{Token: "legion-legion-legion-208-architect", Project: "legion", Tree: root.Key, TreeEpoch: 1, Issue: root.Key, Role: claim.RoleArchitect,
 		State: supervise.StateWorking, Generation: 1, Session: "saved-architect", SessionFile: "/legion/sessions/architect.jsonl"}

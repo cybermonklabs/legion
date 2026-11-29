@@ -215,8 +215,8 @@ func TestAHeldIssuesReturnLeavesTheStoppedEntrysSuspendUnrunAndStartsItsWorker(t
 	}
 }
 
-// A suspend of a claim that already runs nothing (failed or retired) is done: the linger's suspend
-// of a held tree's failed worker finishes, instead of being refused and retried for as long as the
+// A suspend of a claim that already runs nothing (failed or retired) is done: a park's suspend of
+// an issue whose worker failed finishes, instead of being refused and retried for as long as the
 // daemon runs.
 func TestSuspendingAClaimThatRunsNothingIsDone(t *testing.T) {
 	t.Parallel()

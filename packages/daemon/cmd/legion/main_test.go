@@ -2222,9 +2222,10 @@ func TestPlainStateSummarizesThePendingStatusWrites(t *testing.T) {
 // The daemon lists held rows by next_at and then id (record.Store.HeldRows) and measures each
 // one's wait from its next_at (projection's Project), so no row has waited longer than the one
 // before it. LEGION-208's start waits behind a lifecycle row of its own that is running.
-// LEGION-209's rows are its tree's close (workflow's lingerExpired), which writes each role's
-// tree_close before the issue's workspace_remove, at one moment. The state carries both records
-// and no admission block: the line reads none, and LEGION-208, at implementing, holds a slot.
+// LEGION-209's rows are its tree's close that the release before's linger expiry queued
+// (lingerExpired on main), each role's tree_close before the issue's workspace_remove, at one
+// moment. The state carries both records and no admission block: the line reads none, and
+// LEGION-208, at implementing, holds a slot.
 func TestPlainStateSummarizesTheHeldLifecycleRows(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory.
 	daemon := `"daemon":{"project":"LEGION","schemaVersion":6,"boots":1,"firstBootAt":"2026-09-23T00:00:00Z","startedAt":"2026-09-23T00:00:00Z"},` +
@@ -2721,9 +2722,10 @@ func TestTheShippedWordsNameTheWaitingLineBlock(t *testing.T) {
 // holds. It counts issues rather than trees because the state shows every draw on the issues it
 // applies to: each issue's `assignments` holds its tree's tree-unit rows and its own issue-unit
 // rows (internal/projection's assignmentViews), so one count serves an experiment of either unit.
-// A count of trees would fit a tree experiment alone, and even there it would not count draws: a
-// child handed over as a tree of its own becomes the root of its own tree and carries its old
-// tree's tree-unit rows verbatim (record.Postgres.CarryAssignments), so two trees hold one draw.
+// A count of trees would fit a tree experiment alone, and even there it would not count draws: an
+// issue carries the tree-unit rows of the issues above it verbatim at its first start
+// (record.Postgres.CarryAssignments) and keeps them as a root of its own once a person unlinks it,
+// so two trees hold one draw.
 // The lines name no issue: the keys stay in `--json`, where a line per issue would print hundreds
 // on a live deployment.
 func TestPlainStateCountsTheIssuesInEachDeclaredExperimentsArms(t *testing.T) {
@@ -2757,9 +2759,10 @@ func TestPlainStateCountsTheIssuesInEachDeclaredExperimentsArms(t *testing.T) {
 	// the issue experiment drawn for itself.
 	root := issue("LEGION-208", "implementing", drawn("memory", "memory"), drawn("plan-length", "short"))
 	child := issue("LEGION-209", "admitted", drawn("memory", "memory"), drawn("plan-length", "long"))
-	// A tree of its own, handed over from that one: its memory draw is the old tree's verbatim,
-	// so it counts as one more issue under the same arm, and its hand-over settled it at no arm
-	// of the issue experiment, a row that records no draw and is counted in nothing.
+	// A tree of its own, which a hand-over of the release before made out of that one: its memory
+	// draw is the old tree's verbatim, so it counts as one more issue under the same arm, and that
+	// hand-over settled it at no arm of the issue experiment, a row that records no draw and is
+	// counted in nothing.
 	handedOver := issue("LEGION-210", "planning", drawn("memory", "memory"),
 		`{"experiment":"plan-length","variant":"","mode":""}`)
 	// A second tree the same mode drew the other way, and a tree first opened before any

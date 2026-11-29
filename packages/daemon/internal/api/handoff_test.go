@@ -1146,8 +1146,8 @@ func TestHandoffCompleteAnswersTheEnginesRefusalOfACheckReport(t *testing.T) {
 	}
 }
 
-// A second production check of the same issue — a rerun's, after the first closed (a child set
-// back to todo, a root reopened inside its linger) and its merge opened another — counts its looks
+// A second production check of the same issue — a rerun's, after the first closed (a done child or
+// root set back to todo opens a new run) and its merge opened another — counts its looks
 // from one again, so its implementer's report on look 1 is a new fact, not the first check's
 // report of the same look and verdict: the event a report is recorded under must tell the two
 // checks apart (workflow.openCheck replaces the record; nothing clears processed_events). The

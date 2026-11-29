@@ -799,8 +799,8 @@ func TestAWakeDoesNothingOnceAnOperatorTookTheClaimOver(t *testing.T) {
 	}
 }
 
-// R8: a daemon suspension — a linger, a park, a close or a hand-over — takes a released claim
-// over the same way, and a wake then does nothing either.
+// R8: a daemon suspension, a park's among them, takes a released claim over the same way, and a
+// wake then does nothing either.
 func TestAWakeDoesNothingOnceTheDaemonTookTheClaimOver(t *testing.T) {
 	t.Parallel()
 	rig := newWakeRig(t)

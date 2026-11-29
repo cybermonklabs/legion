@@ -1015,10 +1015,10 @@ func TestTheOperatorsSuspendOfAnAgentInATurnWaitsForTheTurnToEnd(t *testing.T) {
 	}
 }
 
-// A tree no workflow issue backs — one the operator spawned — has no linger to close it, so the
-// operator closes it: close ends the tree's root claim, here its only claim, whatever its state, as
-// the workflow's tree_close does. Its Sandbox and tree volume would otherwise outlive every use
-// under a sandbox.
+// A tree no workflow issue backs — one the operator spawned — has no workflow close to end it, so
+// the operator closes it: close ends the tree's root claim, here its only claim, whatever its
+// state, as the workflow's close of an issue ends that issue's claims (issue_close). Its Sandbox
+// and tree volume would otherwise outlive every use under a sandbox.
 func TestTheOperatorClosesATreeNoWorkflowIssueBacks(t *testing.T) {
 	for _, tc := range []struct {
 		name  string

@@ -1238,10 +1238,10 @@ func TestOutboxStartRelaunchesAFailedClaim(t *testing.T) {
 	}
 }
 
-// A claim that holds its phase's task when a re-admitted tree's promotion starts it (its launches
-// failed, the tree's close retired it, or it never got past queued) is given that task once it is
-// ready. The promotion's start carries the phase's resume task, which is not delivered as well,
-// whichever of the start and the close's queued suspend runs first: one prompt, not two.
+// A claim that holds its phase's task when a return to work's start brings it back (its launches
+// failed, its issue's close retired it, or it never got past queued) is given that task once it is
+// ready. That start carries the phase's resume task, which is not delivered as well, whichever of
+// the start and the stop's queued suspend runs first: one prompt, not two.
 func TestAResumeStartGivesAClaimHoldingThePhasesTaskThatTaskOnce(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1365,8 +1365,8 @@ func TestAResumeStartDeliversItsTaskUnlessTheClaimHoldsTheOneItResumes(t *testin
 
 // A death in a turn takes the task back unconfirmed and marked interrupted, for the relaunch to
 // send behind the sentence saying so; one that keeps dying is held (failed) with that task. When a
-// re-admitted tree's promotion then starts the claim, its resume task is the same work, so the
-// start delivers nothing more: the claim, relaunched, holds the interrupted task alone.
+// return to work then starts the claim, its resume task is the same work, so the start delivers
+// nothing more: the claim, relaunched, holds the interrupted task alone.
 func TestAResumeStartMeetingATaskADeathTookBackDeliversNothingMore(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1974,8 +1974,8 @@ func TestPhaseHoldsAnswersFromTheIssuesCurrentPhase(t *testing.T) {
 		// check records each of its looks — and a task written for one of them is not the work of
 		// another, which the role alone cannot tell.
 		{name: "another phase of the same role", issue: "LEGION-208", queuedFor: phase.Retro, generation: 2, want: false},
-		// A re-admission restarts the issue in the phase it stood in: the run that is over's task
-		// of that phase is not the new run's work.
+		// A later run can stand the issue in a phase an earlier run stood in (its new run reaching
+		// it again): the run that is over's task of that phase is not the new run's work.
 		{name: "the issue's phase of a run that is over", issue: "LEGION-208", queuedFor: phase.Implementing, generation: 1, want: false},
 		{name: "a task of no run in the issue's phase", issue: "LEGION-208", queuedFor: phase.Implementing, generation: 0, want: true},
 		// The workflow never deletes an issue, so no record means the claim is not the workflow's:

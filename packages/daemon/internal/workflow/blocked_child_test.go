@@ -307,11 +307,11 @@ func TestAnUnblockedChildWaitsForItsTreesGate(t *testing.T) {
 // release for a wait takes the row its architect wrote the design in back (admit's
 // releaseSlotsForWaits, judged by blockers.waitsOf), marks it (record.Issue.ReleasedForWaitAt),
 // and the root stands in the line as an issue whose work came back, which nothing starts while
-// its blocker is open (record.LineWaitingOnIssue). A tree Legion took back after it finished and
-// lingered is no exception: blockers.Exempt, which names it, is the promotion's rule about what
-// a candidate may start in spite of its links, and the release does not read it. Only three
-// roots keep their slot through such a wait, and neither case here is one of them
-// (blockers.waitsOf). This replaces an older test that said the root's first phase starts
+// its blocker is open (record.LineWaitingOnIssue). A root whose run has stood in a phase of its
+// own (record.Issue.TakenBack) is no exception: blockers.Exempt, which names it, is the
+// promotion's rule about what a candidate may start in spite of its links, and the release does
+// not read it. Only three roots keep their slot through such a wait, and neither case here is one
+// of them (blockers.waitsOf). This replaces an older test that said the root's first phase starts
 // whatever its links say, which held only because its stand-in pass never ran the release.
 func TestTheGateOpeningLeavesARootWaitingOnItsBlockerWithItsSlotGivenBack(t *testing.T) {
 	t.Parallel()
@@ -320,7 +320,7 @@ func TestTheGateOpeningLeavesARootWaitingOnItsBlockerWithItsSlotGivenBack(t *tes
 		takenBack bool
 	}{
 		{name: "a root that took its slot before a blocker was added"},
-		{name: "a tree taken back after it finished and lingered", takenBack: true},
+		{name: "a root whose run has stood in a phase of its own", takenBack: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)

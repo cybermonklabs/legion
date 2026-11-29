@@ -1047,10 +1047,9 @@ func TestTheCatchUpReadsNoRootWhoseArchitectDoesNotHoldTheWork(t *testing.T) {
 
 // A root a person parked, iceboxed or closed has left the workflow, so ReconcileAwaiting moves
 // it nowhere however long its slot row outlives that act — admission releases the row in its
-// next pass, and the workflow records the linger. The catch-up reads the roots that pass can
-// move (record.CanWaitOnPerson), so it opens no Dispatch window for such a root either: the
-// window could decide nothing, and the hold would keep the root out of the admission pass that
-// is there to take its slot back.
+// next pass. The catch-up reads the roots that pass can move (record.CanWaitOnPerson), so it opens
+// no Dispatch window for such a root either: the window could decide nothing, and the hold would
+// keep the root out of the admission pass that is there to take its slot back.
 func TestTheCatchUpReadsNoRootThatLeftTheWorkflow(t *testing.T) {
 	t.Parallel()
 	cursor := catchUpHandout
