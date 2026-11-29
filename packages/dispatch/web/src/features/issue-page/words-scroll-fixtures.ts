@@ -17,10 +17,11 @@ export interface StyleRule {
 
 /**
  * The rules of `styles.css` that give a block in a node's words a sideways scroll of its own
- * (decision 282): each names `[data-node-words]` and declares `overflow-x: auto`. A unit test's
- * DOM applies the rules a test gives it, and `getComputedStyle` reads them back, but it never
- * loads `styles.css`: a case that reads what these rules do appends them itself
- * (`wordsScrollSheet`). Throws where `styles.css` holds none, so no case passes on no rules.
+ * (decision 282): each declares `overflow-x: auto` and names `[data-node-words]`, or names every
+ * Markdown body (`.dispatch-markdown table`), of which a node's words are one. A unit test's DOM
+ * applies the rules a test gives it, and `getComputedStyle` reads them back, but it never loads
+ * `styles.css`: a case that reads what these rules do appends them itself (`wordsScrollSheet`).
+ * Throws where `styles.css` holds none, so no case passes on no rules.
  */
 export function wordsScrollRules(): StyleRule[] {
   const css = withoutComments(
@@ -35,7 +36,9 @@ export function wordsScrollRules(): StyleRule[] {
     const declared = new Set(
       ruleDeclarations(body).map(({ property, value }) => `${property}: ${value}`)
     );
-    return prelude.includes("[data-node-words]") && declared.has("overflow-x: auto")
+    const reachesWords =
+      prelude.includes("[data-node-words]") || prelude.startsWith(".dispatch-markdown ");
+    return reachesWords && declared.has("overflow-x: auto")
       ? [{ declared, selectors: prelude }]
       : [];
   });

@@ -133,23 +133,36 @@ const renderings = (
     accessorFn: (item) => item.issue.key,
     sortingFn: (a, b) =>
       Number(a.original.issue.key.split("-")[1]) - Number(b.original.issue.key.split("-")[1]),
-    cell: ({ row }) => (
-      <span className="flex items-center gap-1 font-semibold whitespace-nowrap">
-        <Link
-          className={`${linkText} ${linkHoverText}`}
-          to={buildIssuePath({ key: row.original.issue.key, kind: "issue" })}
-          {...referenceTriggerProps({ key: row.original.issue.key, kind: "issue" })}
-        >
-          {row.original.issue.key}
-        </Link>
-        {issueIsUnread(
-          row.original.issue,
-          userState?.[row.original.issue.key]?.last_read_seq ?? 0
-        ) ? (
-          <UnreadDot />
-        ) : null}
-      </span>
-    ),
+    // The key whole: a column too narrow for it on one line - production's INFRA-2626 in the
+    // phone's 88 px - wraps it after its hyphen, so the project stands over the number that tells
+    // the rows apart, and a project key too long for the column breaks inside it. Nothing cuts
+    // it, and a key no column could hold (ten letters, a number of any length) still reads whole
+    // on a touch screen, where no title would. The link is named the key itself, so the break
+    // opportunity changes no name: the unit tests' DOM reads a `<wbr>` as a block and named the
+    // link "CORE- 1". The unread dot moves under the key where the two do not fit on one line.
+    cell: ({ row }) => {
+      const key = row.original.issue.key;
+      const project = issueProject(key);
+      return (
+        <span className="flex flex-wrap items-center gap-1 font-semibold">
+          <Link
+            aria-label={key}
+            className={`[overflow-wrap:anywhere] ${linkText} ${linkHoverText}`}
+            to={buildIssuePath({ key, kind: "issue" })}
+            {...referenceTriggerProps({ key, kind: "issue" })}
+          >
+            {project}-<wbr />
+            {key.slice(project.length + 1)}
+          </Link>
+          {issueIsUnread(
+            row.original.issue,
+            userState?.[row.original.issue.key]?.last_read_seq ?? 0
+          ) ? (
+            <UnreadDot />
+          ) : null}
+        </span>
+      );
+    },
   },
   title: {
     header: "Title",

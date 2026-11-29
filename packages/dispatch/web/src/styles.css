@@ -616,6 +616,19 @@ html:has([data-issue-page])
   }
 }
 
+/* A table in a Markdown body - a comment, an ask, a message, a node's words - scrolls sideways
+   inside its own box, as a table does in a document's reading (`.dispatch-doc .milkdown table`
+   below), so neither its row nor the page is ever wider than the screen: at 390 px a note
+   holding a table of sixteen columns made the whole page 794 px wide, and at 360 px the table of
+   pull requests in an ask's question on INFRA-3862 made the Conversation 448 px wide
+   (dispatch://INFRA-5200, check `c-prod`). A table's own box takes no overflow, so the table is
+   drawn as a block. */
+.dispatch-markdown table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+}
+
 /* Tailwind preflight collapses table borders and zeroes cell padding, and the editor library
    ships no table rules of its own, so a Markdown table renders as run-together text without
    these. */
@@ -1147,14 +1160,10 @@ html:has([data-issue-page])
   line-height: inherit;
 }
 
-/* A wide block in a node's words - a table of many columns, a long line of code - scrolls
-   sideways inside itself, as a table does in a document's reading (`.dispatch-doc .milkdown
-   table` above), so neither its row nor the page is ever wider than the screen: at 390 px a
-   note holding a table of sixteen columns made the whole page 794 px wide. A table's own box
-   takes no overflow, so the table is drawn as a block; a code block is one already. A picture
-   is never wider than the words: Tailwind's preflight, and for a Dispatch picture the rules
-   below, hold it to their width. */
-[data-node-words] .dispatch-markdown table,
+/* A long line of code in a node's words scrolls sideways inside itself, as a table in any
+   Markdown body does (`.dispatch-markdown table` above), so neither its row nor the page is ever
+   wider than the screen. A picture is never wider than the words: Tailwind's preflight, and for
+   a Dispatch picture the rules below, hold it to their width. */
 [data-node-words] .dispatch-markdown pre {
   display: block;
   max-width: 100%;

@@ -249,7 +249,7 @@ function PhoneLine({ item }: { item: PriorityItem }) {
         {`${header} ${item[field]}`}
       </span>
     )),
-    <NewestEvent at={item.newest} key="newest" />,
+    <NewestEvent at={item.newest} key="newest" whole />,
   ];
   return (
     <p className={`break-words text-xs ${textSecondaryOnCanvas}`}>
@@ -263,12 +263,19 @@ function PhoneLine({ item }: { item: PriorityItem }) {
   );
 }
 
-/** When anything under the priority last moved, or the words for never. */
-function NewestEvent({ at }: { at: string | null }) {
+/** When anything under the priority last moved, or the words for never. In its column the time
+ *  wraps between its words where it is wider than the column - "13 minutes ago" is 111 px with
+ *  its padding in the column's 104 - so nothing cuts it, and the tooltip keeps the instant it
+ *  already holds. In a phone's line (`whole`) it stays on one line, and the line wraps between
+ *  its parts. */
+function NewestEvent({ at, whole = false }: { at: string | null; whole?: boolean }) {
   return at === null ? (
     <span className={`text-xs ${textMutedOnCanvas}`}>{NEVER_MOVED}</span>
   ) : (
-    <Timestamp at={at} className={`whitespace-nowrap text-xs ${textMutedOnCanvas}`} />
+    <Timestamp
+      at={at}
+      className={`${whole ? "whitespace-nowrap " : ""}text-xs ${textMutedOnCanvas}`}
+    />
   );
 }
 
