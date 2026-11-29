@@ -70,9 +70,8 @@ A reason that ends `This release of Legion does not carry it out yet.` names a p
 
 An issue whose experiment's group is `default` or `owner-alone` takes no plan: give it none.
 Once the daemon records it, `register_plan` and `stop_task` answer `409 PLAN_NOT_TAKEN`: no fault of the plan.
-The one exception is a version that changes only the text of its running task `default`, which Legion takes as for any issue.
-`default` runs the project's default steps.
-`owner-alone` runs the one step `implementer:owner`: you, its owner, do the whole issue in your own session, then its retro.
+The one exception is a version that changes only the text of its running task `default`, which Legion takes.
+Its one task `default` runs the project's default steps, or for `owner-alone` the one step `implementer:owner`: you, its owner, do the whole issue in your own session, then its retro.
 `read_record` shows such an issue: one of its `assignments` has `plan` `default` or `owner-alone`.
 
 ## When to give it
