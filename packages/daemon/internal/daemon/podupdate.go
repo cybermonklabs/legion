@@ -576,6 +576,14 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 		s.endRoundOverAGonePod(ctx, issue, group, open, pod)
 		return nil
 	}
+	if drift.reading == podRead && drift.recordUnread && !drift.reasons.Breaks() && open != "" && s.bootRoundUnread(group, open) {
+		// The first reading since the boot of a round found open then, where nothing the reading
+		// holds breaks and the repository the issue's record holds cannot be read: the issue may
+		// have left the pod's repository, a drift that breaks the pod (runtime.DriftRepository), so
+		// the round is not ended as one over drift that drains. It is read as an unread pod is, and
+		// the next sweep reads it again.
+		drift.reading = podUnread
+	}
 	if drift.reading != podRead {
 		// The unread pod decides nothing, and past the bound of a round open over it the
 		// controller is told of the round once; where holds are over its agents, each hold and its
@@ -2602,19 +2610,30 @@ func (s *supervision) bootReadingAtLaunch(ctx context.Context, issue string, gro
 // runtime.DriftRepository, which breaks), as the by-claim reading adds it (groupDrift). The
 // repository the pod was built from is the one the round recorded at its open (roundRepository),
 // since a reading by the issue has no process in the pod to ask it of (podRepository). A round that
-// recorded none, and a record that names the pod's repository or cannot be read, add no reason, as
-// in the by-claim reading (repositoryDrift).
+// recorded none, and a record that names the pod's repository, add no reason. Where nothing else
+// breaks, a record that cannot be read is an error, as an unread drift is: nobody has read whether
+// the issue left the pod's repository, so the reading decides nothing of the round
+// (errBootRecordUnread).
 func (s *supervision) bootIssuePodDrift(ctx context.Context, reader runtime.IssuePodDriftReader, issue string, group []supervise.Claim, round, pod string) (runtime.DriftReasons, error) {
 	reasons, err := reader.IssuePodDrift(ctx, issue, pod, groupRoles(group))
 	if err != nil {
 		return nil, err
 	}
 	built := roundRepository(group, round)
-	if recorded, _ := s.recordedLeft(ctx, issue, built); !recorded.IsZero() {
+	recorded, read := s.recordedLeft(ctx, issue, built)
+	if !read && !reasons.Breaks() {
+		return nil, errBootRecordUnread
+	}
+	if !recorded.IsZero() {
 		reasons = reasons.Union(runtime.DriftReason{Kind: runtime.DriftRepository, Text: repositoryReason(built, recorded)})
 	}
 	return reasons, nil
 }
+
+// errBootRecordUnread is a boot reading's answer where the repository the issue's record holds
+// cannot be read: a round found open at the boot is ended only over drift read to drain, and a
+// repository the issue may have left would break the pod (runtime.DriftRepository).
+var errBootRecordUnread = errors.New("the repository this issue's record holds cannot be read, so whether the issue has left the pod's repository is unknown")
 
 // sweepEnded is whether round is the round of issue that the sweep has ended and a claim of the
 // issue may still record (podUpdateEnded, keepEndedRound).
@@ -3877,6 +3896,11 @@ type podDrift struct {
 	repository ghrepo.Repository
 	// reading is what could be read of the pod at all (podReading).
 	reading podReading
+	// recordUnread is whether the repository the issue's record holds could not be read
+	// (recordedLeft), so reasons hold no repository reason though the issue may have left the
+	// pod's repository. No round opens on that unknown, and a round found open at the boot is not
+	// ended on it (reconcileIssuePodUpdate).
+	recordUnread bool
 }
 
 // groupDrift is why the group's pod has drifted: the union of the runtime's PodDrift over every
@@ -3940,11 +3964,11 @@ func (s *supervision) groupDrift(ctx context.Context, issue string, group []supe
 		}
 		return podDrift{reading: podUnread}
 	}
-	built, reason := s.repositoryDrift(ctx, issue, repository)
+	built, reason, read := s.repositoryDrift(ctx, issue, repository)
 	if reason != "" {
 		reasons = reasons.Union(runtime.DriftReason{Kind: runtime.DriftRepository, Text: reason})
 	}
-	return podDrift{reasons: reasons, repository: built, reading: podRead}
+	return podDrift{reasons: reasons, repository: built, reading: podRead, recordUnread: !read}
 }
 
 // repositoryDrift is the one reason the runtime cannot state itself: the pod was built from one
@@ -3964,17 +3988,19 @@ func (s *supervision) groupDrift(ctx context.Context, issue string, group []supe
 // none: an unknown is never a statement that something drifted, which is the rule this sweep
 // already reads an error by. It answers the pod's repository, parsed, beside the reason and with
 // no reason too, so every round records its pod's repository as a value rather than as text
-// (supervise.Claim.UpdateRepository), whatever drift opened it (groupDrift).
-func (s *supervision) repositoryDrift(ctx context.Context, issue, pod string) (ghrepo.Repository, string) {
+// (supervise.Claim.UpdateRepository), whatever drift opened it (groupDrift), and whether the
+// record could be read (recordedLeft's read): a round found open at the boot is not ended where it
+// could not (podDrift.recordUnread).
+func (s *supervision) repositoryDrift(ctx context.Context, issue, pod string) (ghrepo.Repository, string, bool) {
 	built := s.parsePodRepository(issue, pod)
 	if built.IsZero() {
-		return ghrepo.Repository{}, ""
+		return ghrepo.Repository{}, "", true
 	}
-	recorded, _ := s.recordedLeft(ctx, issue, built)
+	recorded, read := s.recordedLeft(ctx, issue, built)
 	if recorded.IsZero() {
-		return built, ""
+		return built, "", read
 	}
-	return built, repositoryReason(built, recorded)
+	return built, repositoryReason(built, recorded), true
 }
 
 // parsePodRepository is pod, the repository the issue's pod names as the runtime answers it

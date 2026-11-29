@@ -126,7 +126,7 @@ func (s *supervision) podRepositoryDrifted(ctx context.Context, issue string) bo
 		}
 		return false
 	}
-	_, reason := s.repositoryDrift(ctx, issue, pod)
+	_, reason, _ := s.repositoryDrift(ctx, issue, pod)
 	return reason != ""
 }
 

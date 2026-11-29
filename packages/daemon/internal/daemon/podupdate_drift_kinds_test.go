@@ -221,6 +221,63 @@ func TestARoundOpenAtBootOverDrainingDriftEnds(t *testing.T) {
 	})
 }
 
+// A round open at the boot over drift that drains is not ended while the repository the issue's
+// record holds cannot be read: the issue may have left the pod's repository, a drift that breaks
+// the pod (runtime.DriftRepository), so the reading, by claim or by issue, decides nothing of the
+// round, and nothing replaces the pod. Once the record reads again and names the pod's repository,
+// the next sweep ends the round with no replacement. The control is the same round with the record
+// read: it ends at the first sweep (TestARoundOpenAtBootOverDrainingDriftEnds).
+func TestABootRoundIsNotEndedWhileTheRecordCannotBeRead(t *testing.T) {
+	t.Parallel()
+	const olderReasons = "image ghcr.io/cybermonklabs/legion-worker@sha256:old, now ghcr.io/cybermonklabs/legion-worker@sha256:new"
+	inRound := func(role podUpdateRole) podUpdateRole {
+		role.round, role.reasons, role.repository = podUpdateRound, olderReasons, podUpdateRepo
+		return role
+	}
+	unread := func(rig *podUpdateRig) (restore func()) {
+		read := rig.s.plan.recordedRepository
+		rig.s.plan.recordedRepository = func(context.Context, string) (string, error) {
+			return "", errors.New("the store did not answer")
+		}
+		return func() { rig.s.plan.recordedRepository = read }
+	}
+	for _, tc := range []struct {
+		name  string
+		role  podUpdateRole
+		drift func(rig *podUpdateRig)
+	}{
+		{"by claim", readyWorker(claim.RoleImplementer), func(rig *podUpdateRig) { rig.driftsBy(driftOf(runtime.DriftImage)) }},
+		{"by issue", suspendedRole(claim.RoleImplementer, supervise.SuspendedByDaemon), func(rig *podUpdateRig) {
+			rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
+			rig.rt.ScriptIssuePodDrift(podUpdateIssue, driftOf(runtime.DriftImage))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPodUpdateRig(t, inRound(tc.role))
+			tc.drift(rig)
+			restore := unread(rig)
+			rig.sweepsSettled(3)
+			if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != podUpdateRound {
+				t.Fatalf("the implementer records round %q after sweeps that could not read the issue's record, want the round %s kept open", c.UpdateRound, podUpdateRound)
+			}
+			if ended := loggedMessages(t, rig.logs.String(), roundEndsOverDrainingDriftLine); len(ended) != 0 {
+				t.Fatalf("the sweeps wrote %d lines that end the boot round, want none while the record cannot be read", len(ended))
+			}
+			if replaced := rig.issueReplacements(); len(replaced) != 0 {
+				t.Fatalf("the pod was replaced by issue %+v, want nothing while the record cannot be read", replaced)
+			}
+
+			restore()
+			rig.tick()
+			rig.awaitClaim(claim.RoleImplementer, "the round to end once the record reads", func(c supervise.Claim) bool { return c.UpdateRound == "" })
+			if replaced := rig.issueReplacements(); len(replaced) != 0 {
+				t.Errorf("the pod was replaced by issue %+v, want never: its drift only drains", replaced)
+			}
+		})
+	}
+}
+
 // An Oh My Pi claim on another plugin contract, in a pod whose only drift is its image and with no
 // round over it, is relaunched onto the daemon's plugins by the stale-plugin lane at the end of its
 // turn (it is ready), and no round opens over the pod through the sweeps of the case.

@@ -17,7 +17,8 @@ body: |-
     gets the task the round held; one over drift that breaks goes on, and its reasons are written
     again with the marker. A round the project's controller asked for, and a round whose recorded
     reasons already open on the marker, go on after a restart under their own reasons, whatever the
-    drift. The sweep no longer reads the workspace of a pod a round kept for its
+    drift. A boot reading that cannot read the repository the issue's record holds ends no round.
+    The sweep no longer reads the workspace of a pod a round kept for its
     work: the idle release reads that keep's record as its own decline. The idle release now
     releases a pod on another image and a pod with a claim on another plugin contract, Oh My Pi or
     Claude Code; it holds only a pod whose image it cannot read (`image`), and the hold
