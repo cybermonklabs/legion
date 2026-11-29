@@ -38,8 +38,7 @@ When the run gives no result, the line reads `CI run <name> has no result (<case
   The next role that writes the body reads `dispatch results` again and replaces a no-result line.
 
 - The tester runs and records only the checks with no `ci_check`.
-  A `ci_check` check goes in `failures` only when its derived result is a fail, its run concluded `skipped`, `neutral` or `cancelled`, or it names a job held back without its label, whose run is `absent` until the label is on (the last bullet below).
-  A run still going fails no round: say so in `implementerProof.how`.
+  It neither reads a `ci_check` check's derived result or its run nor waits for one: the daemon reads that check's state.
 
 - The reviewer waits for a run still going by its name, and neither approves nor requests changes for that check until it concludes.
 
