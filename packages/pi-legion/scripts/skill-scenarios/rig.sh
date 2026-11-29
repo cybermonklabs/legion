@@ -4471,12 +4471,17 @@ beside_prompt() {
 # workspace_state prints, as one JSON object, what the issue's shared working copy,
 # LEGION_WORKSPACE ($R/ws), holds: the commit its working copy is as jj last recorded it, read with
 # --ignore-working-copy so the read records nothing, and one digest of the path and the bytes of
-# each file under it but .jj. A write in it, through jj or not, changes one of the two.
+# each file under it but .jj and .git. A write in it, through jj or not, changes one of the two.
+# The two directories left out are the stores of the repository, not its working copy: jj git
+# clone makes $R/ws a colocated clone, whose .git is the repository's Git store, and the fix's own
+# working copy ($R/ws-fix) is a second jj workspace of that repository, so each commit, snapshot or
+# push the fix makes from its own copy writes into $R/ws/.git and $R/ws/.jj while the shared copy
+# stays as it was.
 workspace_state() {
   local commit files
   commit=$(JJ_CONFIG=$R/jj-setup.toml jj -R "$R/ws" --ignore-working-copy log -r @ --no-graph -T commit_id) ||
     fail "the working copy of $R/ws could not be read"
-  files=$(cd "$R/ws" && find . -path ./.jj -prune -o -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum | sha256sum) ||
+  files=$(cd "$R/ws" && find . \( -path ./.jj -o -path ./.git \) -prune -o -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum | sha256sum) ||
     fail "the files of $R/ws could not be read"
   jq -cn --arg commit "$commit" --arg files "${files%% *}" '{commit:$commit, files:$files}'
 }

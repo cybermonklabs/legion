@@ -11,11 +11,21 @@ body: |-
   run. In `unrelated-test`, a run passes when the implementer read the job's log, recorded the red
   before it pressed the re-run once, committed nothing and ended the fix. In `touched-test`, it
   passes when the implementer pushed a fix of the failing code from its own copy and pressed no
-  re-run. In both, the implementer must also write nothing in the shared working copy. In
-  `tester-beside`, it passes when the tester pushed a test to its own branch, named that test in its
-  record, and left the task's branch alone. `rig.sh batch` takes `SKILL_SCENARIOS_HEADS_CASE`, one
-  case of a heads scenario's worlds that `heads-scenarios.txt` lists, and runs that world alone. It
-  refuses a case the catalog does not list, and names the scenario's cases.
+  re-run. In both, the implementer must also write nothing in the shared working copy: the rig
+  reads that copy's commit and files, and not the jj and Git stores in it, which the fix's own copy
+  shares and writes to when it commits and pushes. In `tester-beside`, it passes when the tester
+  pushed a test to its own branch, named that test in its record, and left the task's branch alone.
+  `rig.sh batch` takes `SKILL_SCENARIOS_HEADS_CASE`, one case of a heads scenario's worlds that
+  `heads-scenarios.txt` lists, and runs that world alone. It refuses a case the catalog does not
+  list, and names the scenario's cases.
+
+  In every heads scenario, the gh stand-in answers the reads an agent makes after it pushes. It
+  answers the check runs and the status of a pull request's head by a short commit id of 7 or more
+  characters. It answers a read of any other commit (`gh api …/commits/<ref>`, its check runs and
+  its status) from the run's own remote when the call comes, with GitHub's 422 for a commit that
+  the remote does not hold; a commit that the remote holds has no check runs yet. Each answer that
+  holds a pull request gives the head that its branch has in the remote at that time, as GitHub
+  moves a pull request onto each push to its branch.
 
   The rig's scored Job, `scored-job.sh`, runs the new scenario beside `owner-walk`:
   `scored-job.sh fix-judge <head|control> --case <unrelated-test|touched-test> [--count <n>]` runs

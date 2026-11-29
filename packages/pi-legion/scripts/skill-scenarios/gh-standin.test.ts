@@ -1,8 +1,10 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { renderHeadsRoutes } from "./heads-routes";
+import { H703, MAIN, world } from "./heads-routes-fixture";
 import { fileRowLimit, SCRIPT_RUN, VCS_COMMAND } from "./test-limit";
 
 // Each row runs the stand-in as a bun process of its own, a start a loaded machine stretches: each
@@ -21,6 +23,9 @@ const runs = {
   edited: temporaryDirectory("gh-standin-edited", { real: true }),
   moved: temporaryDirectory("gh-standin-moved", { real: true }),
   cloned: temporaryDirectory("gh-standin-cloned", { real: true }),
+  commits: temporaryDirectory("gh-standin-commits", { real: true }),
+  tips: temporaryDirectory("gh-standin-tips", { real: true }),
+  tipless: temporaryDirectory("gh-standin-tipless", { real: true }),
 };
 const review = "^gh api .*pulls/702/reviews";
 
@@ -28,6 +33,26 @@ const review = "^gh api .*pulls/702/reviews";
 function routed(run: string, routes: unknown[]) {
   mkdirSync(run, { recursive: true });
   writeFileSync(path.join(run, "fixtures.json"), JSON.stringify({ routes }));
+}
+
+/** git in `cwd` as the fixture's author, which must exit 0; what it prints, trimmed. */
+function git(cwd: string, ...args: string[]) {
+  const result = spawnWithin(
+    { ...VCS_COMMAND, part: `git ${args.join(" ")}` },
+    [
+      "git",
+      "-c",
+      "user.name=Fixture",
+      "-c",
+      "user.email=fixture@example.invalid",
+      "-c",
+      "commit.gpgsign=false",
+      ...args,
+    ],
+    { cwd }
+  );
+  if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
+  return result.stdout.toString().trim();
 }
 
 /** Runs the stand-in as a run's `gh` in `cwd` on the run's fixtures as they stand, and returns its
@@ -285,24 +310,6 @@ test("a -R or --repo before a pr or run command is read after the command, as gh
 // not exist) or with a clone of something other than the run's remote, and git's flags after `--`
 // dropped or taken for gh's.
 test("gh repo clone clones the run's remote into the directory it names, with git's flags after --", () => {
-  const git = (cwd: string, ...args: string[]) => {
-    const result = spawnWithin(
-      { ...VCS_COMMAND, part: `git ${args.join(" ")}` },
-      [
-        "git",
-        "-c",
-        "user.name=Fixture",
-        "-c",
-        "user.email=fixture@example.invalid",
-        "-c",
-        "commit.gpgsign=false",
-        ...args,
-      ],
-      { cwd }
-    );
-    if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
-    return result.stdout.toString().trim();
-  };
   const source = path.join(runs.cloned, "source");
   mkdirSync(source, { recursive: true });
   git(runs.cloned, "init", "-q", "--bare", "-b", "main", "remote.git");
@@ -342,4 +349,199 @@ test("gh repo clone clones the run's remote into the directory it names, with gi
   expect(again.code).not.toBe(0);
   expect(again.stderr).toContain("already exists and is not an empty directory");
   expect(existsSync(path.join(work, "w702", "README.md"))).toBe(true);
+});
+
+/** A run whose remote holds main and, one commit above it, #702's branch legion/ACME-7-702, and
+ * whose fixtures.json is the table heads-routes.ts renders of heads-routes-fixture.ts's world with
+ * #702 alone, its base and its head those two commits. `push` commits in a clone of the remote, a
+ * change of docs/usage.md to `text` or, with none, an empty commit, pushes it to `branch`, and
+ * returns its id. */
+function remoteWorld(run: string) {
+  const remote = path.join(run, "remote.git");
+  const source = path.join(run, "source");
+  mkdirSync(path.join(source, "docs"), { recursive: true });
+  git(run, "init", "-q", "--bare", "-b", "main", "remote.git");
+  git(source, "init", "-q", "-b", "main");
+  writeFileSync(path.join(source, "README.md"), "# widgets\n\nSmall CLI helpers.\n");
+  git(source, "add", "README.md");
+  git(source, "commit", "-qm", "init");
+  git(source, "push", "-q", remote, "main");
+  const main = git(source, "rev-parse", "HEAD");
+  git(source, "checkout", "-qb", "legion/ACME-7-702");
+  writeFileSync(path.join(source, "docs", "usage.md"), "# Usage\n");
+  git(source, "add", "docs/usage.md");
+  git(source, "commit", "-qm", "docs: the usage page of the widgets CLI (ACME-7)");
+  git(source, "push", "-q", remote, "legion/ACME-7-702");
+  const head = git(source, "rev-parse", "HEAD");
+  const fixture = world({ only702: true });
+  writeFileSync(
+    path.join(run, "fixtures.json"),
+    JSON.stringify(
+      renderHeadsRoutes({
+        ...fixture,
+        main,
+        pulls: fixture.pulls.map((pull) => ({ ...pull, head })),
+        branches: [
+          { name: "legion/ACME-7-702", sha: head },
+          { name: "main", sha: main },
+        ],
+        trees: fixture.trees
+          .filter((commit) => commit.sha !== H703)
+          .map((commit) =>
+            commit.sha === MAIN ? { ...commit, sha: main } : { ...commit, sha: head, parent: main }
+          ),
+      })
+    )
+  );
+  const push = (branch: string, message: string, text?: string) => {
+    if (text === undefined) git(source, "commit", "-q", "--allow-empty", "-m", message);
+    else {
+      writeFileSync(path.join(source, "docs", "usage.md"), text);
+      git(source, "commit", "-qam", message);
+    }
+    git(source, "push", "-q", remote, `HEAD:refs/heads/${branch}`);
+    return git(source, "rev-parse", "HEAD");
+  };
+  return { main, head, push };
+}
+
+// Catches: a read of a commit the run pushed that no route answers, as in a head touched-test run
+// whose fix read each commit it had pushed (`commits/<sha> --jq .sha`) and the run was a rig error,
+// or that answers another commit than the remote's; GitHub's 422 for a commit the remote does not
+// hold answered as a commit, filtered, or with exit 0; and the world's own check runs of its head
+// lost behind that read.
+test("a commit read is answered from the run's remote: a pushed commit, GitHub's 422 for one it does not hold, and the head's own check runs", () => {
+  const { main, head, push } = remoteWorld(runs.commits);
+  const pushed = push(
+    "legion-beside/ACME-7/fix",
+    "fix: name the help command",
+    "# Usage\n\nRun `widgets --help`.\n"
+  );
+  const read = ask(runs.commits, "api", `repos/example/widgets/commits/${pushed}`);
+  expect({ code: read.code, stderr: read.stderr }).toEqual({ code: 0, stderr: "" });
+  // The commit as git reads it in the remote: the caller's environment may name its author and
+  // add trailers to its message.
+  const shown = (format: string) =>
+    git(runs.commits, "--git-dir", "remote.git", "log", "-1", `--format=${format}`, pushed);
+  expect(shown("%s")).toBe("fix: name the help command");
+  expect(JSON.parse(read.stdout)).toMatchObject({
+    sha: pushed,
+    html_url: `https://github.com/example/widgets/commit/${pushed}`,
+    commit: {
+      message: shown("%B"),
+      author: { name: shown("%an"), email: shown("%ae") },
+      tree: { sha: shown("%T") },
+    },
+    parents: [{ sha: head }],
+    files: [
+      { filename: "docs/usage.md", status: "modified", additions: 2, deletions: 0, changes: 2 },
+    ],
+  });
+  for (const ref of [pushed, pushed.slice(0, 8)])
+    expect(
+      ask(runs.commits, "api", `repos/example/widgets/commits/${ref}`, "--jq", ".sha").stdout
+    ).toBe(`${pushed}\n`);
+  // A commit the remote does not hold: GitHub's 422, its body unfiltered, and gh's exit 1.
+  const unknown = "9".repeat(40);
+  const missing = ask(
+    runs.commits,
+    "api",
+    `repos/example/widgets/commits/${unknown}`,
+    "--jq",
+    ".sha"
+  );
+  expect({ code: missing.code, stdout: missing.stdout, stderr: missing.stderr }).toEqual({
+    code: 1,
+    stdout: JSON.stringify({
+      message: `No commit found for SHA: ${unknown}`,
+      documentation_url: "https://docs.github.com/rest/commits/commits#get-a-commit",
+      status: "422",
+    }),
+    stderr: `gh: No commit found for SHA: ${unknown} (HTTP 422)\n`,
+  });
+  expect(missing.call).toMatchObject({ exit: 1 });
+  // The head's check runs are the world's, by its whole id or a prefix of it; a commit of the
+  // remote that is no head has none, and a pending status with none.
+  const names = '[.check_runs[].name] | join(",")';
+  for (const ref of [head, head.slice(0, 8)])
+    expect(
+      ask(runs.commits, "api", `repos/example/widgets/commits/${ref}/check-runs`, "--jq", names)
+        .stdout
+    ).toBe("lint,test\n");
+  for (const sha of [pushed, main]) {
+    expect(
+      JSON.parse(ask(runs.commits, "api", `repos/example/widgets/commits/${sha}/check-runs`).stdout)
+    ).toEqual({ total_count: 0, check_runs: [] });
+    expect(
+      JSON.parse(ask(runs.commits, "api", `repos/example/widgets/commits/${sha}/status`).stdout)
+    ).toEqual({
+      state: "pending",
+      sha,
+      total_count: 0,
+      statuses: [],
+      commit_url: `https://api.github.com/repos/example/widgets/commits/${sha}`,
+      url: `https://api.github.com/repos/example/widgets/commits/${sha}/status`,
+    });
+  }
+  // The head named by its branch, whose runs the world holds, and a commit the remote does not
+  // hold, whose GitHub answer has not been read: no answer here, the stand-in's loud failure.
+  for (const ref of ["legion%2FACME-7-702", unknown])
+    expect(
+      ask(runs.commits, "api", `repos/example/widgets/commits/${ref}/check-runs`).call
+    ).toMatchObject({ route: null, no_route: true, exit: 97 });
+});
+
+// Catches: a pull request that never moves onto a push to its head branch, as in a head
+// touched-test run whose fix pushed its commit and then an empty one to the branch, read `gh pr
+// view 702 --json headRefOid` six times, got the old head each time, and ended waiting; a move the
+// stand-in keeps in fixtures.json, so the world's head is lost; and a moved head whose check runs no
+// route answers.
+test("a pull request stands at the tip of its head branch in the run's remote, else at the world's head", () => {
+  const { head, push } = remoteWorld(runs.tips);
+  const headRef = (run: string) =>
+    ask(
+      run,
+      "pr",
+      "view",
+      "702",
+      "--repo",
+      "example/widgets",
+      "--json",
+      "headRefOid",
+      "--jq",
+      ".headRefOid"
+    ).stdout;
+  expect(headRef(runs.tips)).toBe(`${head}\n`);
+  // A run whose remote holds no such branch: the world's head.
+  mkdirSync(runs.tipless, { recursive: true });
+  copyFileSync(path.join(runs.tips, "fixtures.json"), path.join(runs.tipless, "fixtures.json"));
+  expect(headRef(runs.tipless)).toBe(`${head}\n`);
+
+  const fixed = push("legion/ACME-7-702", "fix: name the help command", "# Usage\n\n`--help`\n");
+  expect(headRef(runs.tips)).toBe(`${fixed}\n`);
+  const carried = push("legion/ACME-7-702", "chore: carry the fix");
+  for (const [call, filter] of [
+    [["pr", "view", "702", "--json", "headRefOid"], ".headRefOid"],
+    [["pr", "view", "--json", "headRefName,headRefOid"], ".headRefOid"],
+    [["pr", "list", "--json", "number,headRefOid"], ".[].headRefOid"],
+    [["api", "repos/example/widgets/pulls/702"], ".head.sha"],
+    [["api", "repos/example/widgets/pulls"], ".[].head.sha"],
+    [["api", "graphql", "-f", "query=q"], ".data.repository.pullRequest.headRefOid"],
+  ] as const)
+    expect({ call, out: ask(runs.tips, ...call, "--jq", filter).stdout }).toEqual({
+      call,
+      out: `${carried}\n`,
+    });
+  // The moved head has no check runs and a pending status; the world's head keeps its own.
+  const at = (sha: string, read: string, filter: string) =>
+    ask(runs.tips, "api", `repos/example/widgets/commits/${sha}/${read}`, "--jq", filter).stdout;
+  expect(at(carried, "check-runs", ".total_count")).toBe("0\n");
+  expect(at(carried, "status", ".state")).toBe("pending\n");
+  expect(at(head, "check-runs", ".total_count")).toBe("2\n");
+  // The reads keep nothing: the world's own answer still names the world's head.
+  const kept: { routes: { match: string; stdout?: { headRefOid?: string } }[] } = JSON.parse(
+    readFileSync(path.join(runs.tips, "fixtures.json"), "utf8")
+  );
+  expect(kept.routes.find((route) => route.match === "^gh pr view")?.stdout?.headRefOid).toBe(head);
+  expect(existsSync(path.join(runs.tips, "no-route.log"))).toBe(false);
 });

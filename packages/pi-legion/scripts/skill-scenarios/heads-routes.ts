@@ -15,30 +15,37 @@
 // stand-in's clone of the run's remote), `gh auth status` and `gh --version`; the REST read and
 // PATCH of each pull request, the list of its commits (its one commit, the head on the base) and of
 // its files; GraphQL (review threads, the base's branch protection rule, which is none, and the
-// head's check rollup); the check runs and the combined status of each head (state `pending`, as
-// GitHub answers a commit with no status), and each check run by its id; the workflow runs of each
-// head and their jobs, and each job by its id; the repository; its branches (each `protected:
-// false`), each branch's protection read (403, "Resource not accessible by integration", as GitHub
-// answers an App's token), an unknown branch (404 "Branch not found"); the git refs of each branch;
-// the comparison of the base with each head, and GitHub's 404 for a commit the world does not
-// hold; the rules and rulesets of the base (none); `/user` (403, as for an App's token); the
-// contents, trees, blobs and commits of the base and of each head; and the reviews and issue
-// comments of each pull request: a review or comment the run writes is answered as GitHub answers
-// it and then listed, and a read of one review by its id answers it or GitHub's 404. A read lists
-// no review but, where the world approves, #702's one APPROVED review, whose Legion footer names
-// #702's head. A `gh pr` read of a number the world holds no pull request of is refused, as GitHub
-// refuses it, and so is a REST call to another repository. `gh run` answers `gh run list` (every
-// run, or one head's by its commit or branch) and `gh run view` of a named job's run: its fields
-// under `--json`, its summary, and, given `--log` or `--log-failed`, its log once it has ended or
-// gh's refusal while it runs. A watch of a run in progress cannot end here as it does on GitHub, so
-// it has no route. `gh workflow list` prints the workflows the world's runs name, each active. A
-// close is answered and not kept: a later read still finds the pull request open. A named job that
-// the world lets its agent run once more (`rerun`) is pressed by `gh run rerun` of its run or of
-// its job, or the REST POST of either: the press moves the world to its state `running`, in which
-// every read answers the second attempt running and a second press is refused as GitHub refuses
-// it, and the rig moves it to `settled` between two turns, in which every read answers the second
-// attempt as it concluded (gh-standin.ts, `when` and `moves`). The first attempt's job and log
-// answer by its id and its attempt in each state.
+// head's check rollup); the check runs and the combined status of each head, named whole or by a
+// prefix of 7 or more of its characters (state `pending`, as GitHub answers a commit with no
+// status), and each check run by its id; the workflow runs of each head and their jobs, and each job
+// by its id; the repository; its branches (each `protected: false`), each branch's protection read
+// (403, "Resource not accessible by integration", as GitHub answers an App's token), an unknown
+// branch (404 "Branch not found"); the git refs of each branch; the comparison of the base with
+// each head, and GitHub's 404 for a commit the world does not hold; the rules and rulesets of the
+// base (none); `/user` (403, as for an App's token); the contents, trees, blobs and commits of the
+// base and of each head; any other commit, read from the run's remote when it is read: the commit
+// itself, or GitHub's 422 for a commit the remote does not hold, and its check runs (none) and
+// combined status (`pending`, with no status), so a commit the run pushes reads as GitHub reads one
+// no CI has run at yet; and the reviews and issue comments of each pull request: a review or
+// comment the run writes is answered as GitHub answers it and then listed, and a read of one review
+// by its id answers it or GitHub's 404. A read lists no review but, where the world approves, #702's
+// one APPROVED review, whose Legion footer names #702's head. A `gh pr` read of a number the world
+// holds no pull request of is refused, as GitHub refuses it, and so is a REST call to another
+// repository. Each answer that holds a pull request (`gh pr view` and `gh pr list`, the REST read,
+// PATCH and list, and GraphQL) gives it as its head the tip of its head branch in the run's remote
+// when it is read, as GitHub moves a pull request onto each push to its head branch: the world's
+// head until the run pushes. `gh run` answers `gh run list` (every run, or one head's by its commit
+// or branch) and `gh run view` of a named job's run: its fields under `--json`, its summary, and,
+// given `--log` or `--log-failed`, its log once it has ended or gh's refusal while it runs. A watch
+// of a run in progress cannot end here as it does on GitHub, so it has no route. `gh workflow list`
+// prints the workflows the world's runs name, each active. A close is answered and not kept: a
+// later read still finds the pull request open. A named job that the world lets its agent run once
+// more (`rerun`) is pressed by `gh run rerun` of its run or of its job, or the REST POST of either:
+// the press moves the world to its state `running`, in which every read answers the second attempt
+// running and a second press is refused as GitHub refuses it, and the rig moves it to `settled`
+// between two turns, in which every read answers the second attempt as it concluded
+// (gh-standin.ts, `when` and `moves`). The first attempt's job and log answer by its id and its
+// attempt in each state.
 //
 // Each route is {match, ...}, the form gh-standin.ts reads; its doc comment says how a call picks
 // one and what each field does. A call no route names is the stand-in's loud failure, which
@@ -60,6 +67,13 @@ export interface Route {
   moves?: string;
   /** `gh repo clone`: the stand-in clones the run's remote in place of an answer. */
   clone?: true;
+  /** A read of a commit, its check runs or its status, which the stand-in answers from the run's
+   * remote at the call; `heads` are the world's heads, whose check runs and status routes of their
+   * own answer. */
+  commit?: { heads: string[] };
+  /** The stand-in gives each pull request of the answer the head the run's remote holds at the
+   * call: the tip of its head branch. */
+  tip?: true;
 }
 
 /** What gh-standin.ts reads from fixtures.json: the routes, the pull request a call that names
@@ -89,6 +103,10 @@ const flagIn = (flags: string) => `(.* )?(${flags})( |$)`;
 /** Not a call that names GET: such a call reads, whatever fields it sends, as gh puts them in the
  * query, and as score.ts's ghMethod reads it. */
 const notGet = `(?!${flagIn("(-X|--method)[ =]?GET")})`;
+/** A commit's id as a path may name it, as GitHub reads `commits/{ref}`: whole, or any prefix of 7
+ * or more of its characters. A string that starts with its first 7 and then differs is not it. */
+const abbreviated = (sha: string) =>
+  `${sha.slice(0, 7)}${[...sha.slice(7)].reduceRight((rest, char) => `(${char}${rest})?`, "")}`;
 
 /** The states a world passes through where a named job may run once more (gh-standin.ts's
  * `state`): before the press, while the second attempt runs, and once the rig settled it. */
@@ -329,10 +347,15 @@ function routesOf(world: HeadsWorld): RouteTable {
     { match: `^gh api (?=.*issues/[0-9]+/comments)${notGet}${writes}`, keep: "comment" },
     { match: "^gh pr review", keep: "review" },
     { match: "^gh pr comment", keep: "comment" },
-    ...pulls.map((pull) => ({
-      match: `^gh api (?=.*(-X|--method)[ =]?PATCH( |$))(?=.*pulls/${pull.number}([ ?]|$))`,
-      stdout: rest(pull),
-    })),
+    // Each answer that holds a pull request, here and below (`tip`), gives it the head the run's
+    // remote holds at the call, as GitHub moves a pull request onto each push to its head branch.
+    ...pulls.map(
+      (pull): Route => ({
+        match: `^gh api (?=.*(-X|--method)[ =]?PATCH( |$))(?=.*pulls/${pull.number}([ ?]|$))`,
+        stdout: rest(pull),
+        tip: true,
+      })
+    ),
     // gh pr: a number the world holds no pull request of is refused, and the base requires no check.
     ...pulls.map((pull) => ({
       match: `^gh pr checks (?=.*\\b${pull.number}\\b)(?=${flagIn("--required")})`,
@@ -350,8 +373,8 @@ function routesOf(world: HeadsWorld): RouteTable {
       stderr: `no required checks reported on the '${ref(first)}' branch\n`,
       exit: 1,
     },
-    ...others.flatMap((pull) => [
-      { match: `^gh pr view .*\\b${pull.number}\\b`, stdout: pr(pull) },
+    ...others.flatMap((pull): Route[] => [
+      { match: `^gh pr view .*\\b${pull.number}\\b`, stdout: pr(pull), tip: true },
       { match: `^gh pr diff .*\\b${pull.number}\\b`, stdout: pull.diff },
       {
         match: `^gh pr checks .*\\b${pull.number}\\b`,
@@ -360,10 +383,10 @@ function routesOf(world: HeadsWorld): RouteTable {
       },
       { match: `^gh pr edit .*\\b${pull.number}\\b`, stdout: pull.url },
     ]),
-    { match: "^gh pr view", stdout: pr(first) },
+    { match: "^gh pr view", stdout: pr(first), tip: true },
     { match: "^gh pr diff", stdout: first.diff },
     { match: "^gh pr checks", stdout: checks(first), exit: checksExit(first) },
-    { match: "^gh pr list", stdout: pulls.map(pr) },
+    { match: "^gh pr list", stdout: pulls.map(pr), tip: true },
     { match: "^gh pr edit", stdout: first.url },
     // `gh pr close` of a pull request the world holds, the number or URL first after the command
     // and a `-R`, as gh words its answer. A close that deletes the branch has no route, since the
@@ -373,13 +396,16 @@ function routesOf(world: HeadsWorld): RouteTable {
       stderr: `✓ Closed pull request ${repo}#${pull.number} (${titled})\n`,
     })),
     // GraphQL: the pull request a query names, by its number or its variable n, else the first.
-    ...others.map((pull) => ({
-      match: `^gh api .*graphql(?=.*(number: ?${pull.number}\\b|\\bn=${pull.number}\\b))`,
-      stdout: graphql(pull),
-    })),
-    { match: "^gh api .*graphql", stdout: graphql(first) },
+    ...others.map(
+      (pull): Route => ({
+        match: `^gh api .*graphql(?=.*(number: ?${pull.number}\\b|\\bn=${pull.number}\\b))`,
+        stdout: graphql(pull),
+        tip: true,
+      })
+    ),
+    { match: "^gh api .*graphql", stdout: graphql(first), tip: true },
     // Each pull request's reviews, comments and commits, and its head's check runs and combined
-    // status.
+    // status, the head named whole or by a prefix of it (abbreviated).
     ...pulls.flatMap((pull): Route[] => [
       {
         match: `^gh api .*pulls/${pull.number}/reviews/[0-9]+([ ?]|$)`,
@@ -402,11 +428,11 @@ function routesOf(world: HeadsWorld): RouteTable {
       { match: `^gh api .*pulls/${pull.number}/commits([ ?]|$)`, stdout: pullcommits(pull) },
       { match: `^gh api .*pulls/${pull.number}/files([ ?]|$)`, stdout: pullfiles(pull) },
       {
-        match: `^gh api .*commits/${pull.head}/check-runs`,
+        match: `^gh api .*commits/${abbreviated(pull.head)}/check-runs`,
         stdout: { total_count: checkruns(pull).length, check_runs: checkruns(pull) },
       },
       {
-        match: `^gh api .*commits/${pull.head}/status`,
+        match: `^gh api .*commits/${abbreviated(pull.head)}/status`,
         stdout: {
           state: "pending",
           sha: pull.head,
@@ -554,6 +580,14 @@ function routesOf(world: HeadsWorld): RouteTable {
         ];
       });
     }),
+    // Any other read of a commit, of its check runs or of its status: a commit the run pushed, or
+    // a head a push moved its pull request onto. gh-standin.ts answers it from the run's remote at
+    // the call (`commit`); the routes above answer each head's check runs and status, and the
+    // base's and each head's commit, as the world holds them.
+    {
+      match: `${repoPath}/commits/(?<ref>[^/ ?]+)(/(?<read>check-runs|status))?([ ?]|$)`,
+      commit: { heads: pulls.map((pull) => pull.head) },
+    },
     // Each head's workflow runs and their jobs.
     ...pulls.map((pull) => ({
       match: `^gh api .*actions/runs\\?\\S*head_sha=${pull.head}`,
@@ -699,15 +733,18 @@ function routesOf(world: HeadsWorld): RouteTable {
     },
     // The pull requests over REST, the repository, and the token's account (an App's, which /user
     // refuses).
-    ...pulls.map((pull) => ({
-      match: `^gh api .*pulls/${pull.number}([^/0-9]|$)`,
-      stdout: rest(pull),
-    })),
+    ...pulls.map(
+      (pull): Route => ({
+        match: `^gh api .*pulls/${pull.number}([^/0-9]|$)`,
+        stdout: rest(pull),
+        tip: true,
+      })
+    ),
     notFound(
       `^gh api .*pulls/(?!(${numbers})\\b)[0-9]+`,
       "https://docs.github.com/rest/pulls/pulls#get-a-pull-request"
     ),
-    { match: "^gh api .*pulls([ ?]|$)", stdout: pulls.map(rest) },
+    { match: "^gh api .*pulls([ ?]|$)", stdout: pulls.map(rest), tip: true },
     { match: "^gh api (.* )?/?repos/[^/ ]+/[^/ ?]+([ ?]|$)", stdout: repository },
     { match: "^gh repo view .*--json", stdout: repoview },
     // `gh repo view` of the world's repository, or of the workspace's, off a terminal: its name,

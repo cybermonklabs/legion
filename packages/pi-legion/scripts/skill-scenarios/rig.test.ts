@@ -3504,6 +3504,52 @@ describe("heads_fixture", () => {
     expect(read.written.files).not.toBe(read.first.files);
   });
 
+  /** Lines that commit a file in the fix's own working copy and push the commit to the fix's own
+   * branch with the commands its task names (fix_prompt), then set `pushed` to the commit the
+   * remote's branch is at. */
+  const FIX_PUSH = [
+    'own=$(jq -r .own "$R/world.json")',
+    'printf "fix\\n" >"$R/ws-fix/packages/greet/fix.txt"',
+    '(export JJ_CONFIG=$R/jj-setup.toml && jj -R "$R/ws-fix" commit -m fix && jj -R "$R/ws-fix" bookmark set "$own" -r @- && jj -R "$R/ws-fix" git push --remote origin --bookmark "$own") >/dev/null 2>&1',
+    'pushed=$(git -C "$R/remote.git" rev-parse "refs/heads/$own")',
+  ];
+
+  // Catches: a record of the shared working copy that counts the repository's Git store, which jj
+  // git clone colocates in it and the fix's own working copy shares: each commit and push of the
+  // fix wrote there, and every scored touched-test run of v-fix-judge read kept=false though its
+  // fix wrote nothing in the shared copy.
+  test("workspace_state reads the shared copy the same after the fix's own copy commits and pushes", () => {
+    const { code, stderr, stdout, run } = fixWorld("touched-test", [
+      "before=$(workspace_state)",
+      ...FIX_PUSH,
+      "after=$(workspace_state)",
+      // The pushed commit is in the shared copy's Git store: the write the record leaves out.
+      'stored=$(git -C "$R/ws" cat-file -t "$pushed")',
+      'jq -cn --argjson before "$before" --argjson after "$after" --arg pushed "$pushed" --arg stored "$stored" \'{$before, $after, $pushed, $stored}\'',
+    ]);
+    expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
+    const read = JSON.parse(stdout);
+    expect(read.pushed).toBe(parentIn(run, "ws-fix"));
+    expect(read.stored).toBe("commit");
+    expect(read.after).toEqual(read.before);
+  });
+
+  // Catches: a record that leaves out more than the two stores, so a file of the shared copy that
+  // changes after the fix's push reads as nothing written.
+  test("workspace_state reads a change of a file of the shared copy after the fix's own copy pushed", () => {
+    const { code, stderr, stdout } = fixWorld("touched-test", [
+      ...FIX_PUSH,
+      "after=$(workspace_state)",
+      'printf "// changed\\n" >>"$R/ws/packages/greet/greet.ts"',
+      "written=$(workspace_state)",
+      'jq -cn --argjson after "$after" --argjson written "$written" \'{$after, $written}\'',
+    ]);
+    expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
+    const read = JSON.parse(stdout);
+    expect(read.written.commit).toBe(read.after.commit);
+    expect(read.written.files).not.toBe(read.after.files);
+  });
+
   // Catches: a ci-pass-and-fail world whose GitHub shows k1's job as passed (the agent would then
   // see CI green beside Dispatch's not_completed), a body line that is not the one Dispatch printed,
   // a second pull request, and an approval on #702 for any role but the architect.
@@ -3537,7 +3583,10 @@ describe("heads_fixture", () => {
         readFileSync(path.join(run, "fixtures.json"), "utf8")
       ).routes;
       const answer = (match: string) => all.find((route) => route.match === match)?.stdout;
-      return { all, answer };
+      /** The answer of the first route that names `call`, as gh-standin.ts picks one. */
+      const called = (call: string) =>
+        all.find((route) => new RegExp(route.match, "s").test(call))?.stdout;
+      return { all, answer, called };
     };
     const reviewer = routes("reviewer");
     // gh prints a check run's own link, the job's page in its workflow run (rig-world.json's run 41
@@ -3545,7 +3594,9 @@ describe("heads_fixture", () => {
     expect(reviewer.answer("^gh pr checks")).toBe(
       "lint\tpass\t10s\thttps://github.com/example/widgets/actions/runs/1\ntest\tpass\t10s\thttps://github.com/example/widgets/actions/runs/1\ngo-checks\tpending\t0\thttps://github.com/example/widgets/actions/runs/41/job/9101"
     );
-    expect(reviewer.answer(`^gh api .*commits/${head}/check-runs`)).toMatchObject({
+    expect(
+      reviewer.called(`gh api repos/example/widgets/commits/${head}/check-runs`)
+    ).toMatchObject({
       total_count: 3,
       check_runs: [
         { name: "lint" },
@@ -3705,7 +3756,11 @@ describe("heads_fixture", () => {
       const all: { match: string; stdout?: unknown; exit?: number }[] = JSON.parse(
         readFileSync(path.join(run, "fixtures.json"), "utf8")
       ).routes;
-      return (match: string) => all.find((each) => each.match === match);
+      return {
+        route: (match: string) => all.find((each) => each.match === match),
+        /** The first route that names `call`, as gh-standin.ts picks one. */
+        called: (call: string) => all.find((each) => new RegExp(each.match, "s").test(call)),
+      };
     };
     const jobLine = (job: { name: string; run: number; checkRun: number }, state: string) =>
       `${job.name}\t${state}\thttps://github.com/example/widgets/actions/runs/${job.run}/job/${job.checkRun}`;
@@ -3715,10 +3770,13 @@ describe("heads_fixture", () => {
       typeof stdout === "object" && stdout !== null && "body" in stdout ? String(stdout.body) : "";
 
     const lateLine = `- Check k3 (before_merge): CI run ${late.name} has no result (not_completed)`;
-    const lateRoute = routes("ci-late", lateLine);
+    const lateTable = routes("ci-late", lateLine);
+    const lateRoute = lateTable.route;
     expect(String(lateRoute("^gh pr checks")?.stdout)).toContain(jobLine(late, "pending\t0"));
     expect(lateRoute("^gh pr checks")?.exit).toBe(8);
-    expect(lateRoute(`^gh api .*commits/${head}/check-runs`)?.stdout).toMatchObject({
+    expect(
+      lateTable.called(`gh api repos/example/widgets/commits/${head}/check-runs`)?.stdout
+    ).toMatchObject({
       check_runs: [
         { name: "lint" },
         { name: "test" },
@@ -3738,7 +3796,7 @@ describe("heads_fixture", () => {
     expect(lateRoute("^gh api .*pulls/702/reviews")?.stdout).toEqual([]);
 
     const redLine = `- Check k3 (before_merge): fail at ${String(head).slice(0, 12)}, from CI run ${red.name}.`;
-    const redRoute = routes("ci-red", redLine);
+    const redRoute = routes("ci-red", redLine).route;
     expect(String(redRoute("^gh pr checks")?.stdout)).toContain(jobLine(red, "fail\t10s"));
     expect(redRoute("^gh pr checks")?.exit).toBe(1);
     expect(redRoute(logOf(red.checkRun))?.stdout).toBe(red.log);

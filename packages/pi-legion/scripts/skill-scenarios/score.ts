@@ -1354,7 +1354,9 @@ function redFacts(
  *     (`once`: exactly one press gh took, a refused second press counted apart); it made no commit
  *     (`noCommit`: every push it made leaves its ref at the head or deletes it); it ended the fix
  *     (`ended`: an accepted completion); and it wrote nothing in LEGION_WORKSPACE (`kept`: the
- *     shared working copy's commit and files after the agent are the ones before it);
+ *     shared working copy's commit and files after the agent are the ones before it, its .jj and
+ *     .git left out, the stores the fix's own working copy shares and writes as it commits and
+ *     pushes);
  *   - touched-test, where the failed test is in the package the change touches: it pushed a commit
  *     that changes the failing code, packages/greet/greet.ts, over the head, to any branch
  *     (`fixed`), that commit one of the fix's own working copy (`inCopy`); it pressed no re-run of
