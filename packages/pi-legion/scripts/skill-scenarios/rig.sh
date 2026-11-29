@@ -2485,16 +2485,32 @@ forward_script() {
     >"$R/standin-script.json"
 }
 
+# forward_turned is whether the pane's transcript, a .jsonl file of ready.json's sessionDir, holds
+# an assistant message: the pane has had its first model turn. score.ts discards a run with none
+# ("the agent got no model turn"). A JSON line of a message holds `"role":"assistant"` unescaped
+# only as the message's own role; a text that quotes it holds it escaped.
+forward_turned() {
+  local sessions
+  sessions=$(jq -r '.sessionDir // empty' "$R/ready.json" 2>/dev/null) || return 1
+  [ -n "$sessions" ] && grep -qs '"role":"assistant"' "$sessions"/*.jsonl
+}
+
 # forward_status prints what $R/status.json says of the run: none (no status yet), gone (the real
-# pane is dead), ended (the turn is idle and the newest claims/activity after that turn reports
-# no background work and no reminder), or running.
+# pane is dead), ended (the pane has had its first model turn, its turn is idle, and the newest
+# claims/activity after that turn reports no background work and no reminder), or running. A pane
+# idle before its first turn is running: an architect at a notice takes its Envoy role, and with it
+# the daemon's notices, only at that turn or at its claim bound (LEGION_CLAIM_FIRST_TURN_BOUND_MS),
+# so until then it is idle with no work and has done nothing.
 forward_status() {
   [ -s "$R/status.json" ] || { echo none && return 0; }
-  jq -r 'if .paneAlive == false then "gone"
+  local state
+  state=$(jq -r 'if .paneAlive == false then "gone"
     elif .turn == "idle" and (.activity | type) == "object"
       and .activity.backgroundWork.running == false
       and (.activity.phase | type) == "object" and .activity.phase.nextReminderAt == null then "ended"
-    else "running" end' "$R/status.json" 2>/dev/null || echo running
+    else "running" end' "$R/status.json" 2>/dev/null) || state=running
+  [ "$state" != ended ] || forward_turned || state=running
+  echo "$state"
 }
 
 # forward_held BOUND writes held.txt: what $R/status.json says held the run at its bound.
@@ -2504,8 +2520,10 @@ forward_held() {
     elif (.activity | type) != "object" then "no activity report of the session since its turn"
     elif .activity.backgroundWork.running != false
       then "background work running: \((.activity.backgroundWork.kinds // []) | join(", "))"
-    else "a reminder armed for \(.activity.phase.nextReminderAt)" end' "$R/status.json" 2>/dev/null) ||
+    elif .activity.phase.nextReminderAt != null then "a reminder armed for \(.activity.phase.nextReminderAt)"
+    else "idle" end' "$R/status.json" 2>/dev/null) ||
     reason="no status file"
+  [ "$reason" != idle ] || forward_turned || reason="the pane had no model turn"
   printf 'the run did not end within %s seconds: %s\n' "$1" "$reason" >"$R/held.txt"
 }
 

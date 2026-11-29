@@ -5612,8 +5612,10 @@ const ended = status("idle", {
  * run_forward on a made label whose entry is STUB_ENTRY, playing PLAN, in a run directory of its
  * own, with own_dispatch, seed.ts and the Dispatch read of the results stood in (each call goes to
  * <R>/rig-calls): RESULTS_MISSING, when set, is the backstop's answer of a check with no pass. The
- * Oh My Pi that rig_omp names records any run but `--version` in <work>/omp-ran. WORLD's files go
- * over madeWorld's. MODEL_LINE, when given, is the built-from's model line, and the label's profile
+ * pane has its first model turn just after ready (assistantAfterMs 350) unless PLAN says when, or
+ * null for never: a run ends only after that turn (rig.sh forward_status). The Oh My Pi that
+ * rig_omp names records any run but `--version` in <work>/omp-ran. WORLD's files go over
+ * madeWorld's. MODEL_LINE, when given, is the built-from's model line, and the label's profile
  * then holds the stand-in route.
  */
 function labelRun(
@@ -5641,7 +5643,7 @@ function labelRun(
   for (const [file, text] of Object.entries({ ...madeWorld(), ...options.world }))
     writeFileSync(path.join(world, file), text);
   for (const dir of ["bin", "sessions", "cwd", "logs"]) mkdirSync(path.join(R, dir));
-  writeFileSync(path.join(R, "stub-plan.json"), JSON.stringify(plan));
+  writeFileSync(path.join(R, "stub-plan.json"), JSON.stringify({ assistantAfterMs: 350, ...plan }));
   writeFileSync(
     path.join(R, "built-from"),
     `checkout ${co}\ncommit ${"b".repeat(40)}\n${options.modelLine === undefined ? "" : `${options.modelLine}\n`}`
@@ -5680,6 +5682,7 @@ function labelRun(
       "daemon_request",
       "forward_ready",
       "forward_script",
+      "forward_turned",
       "forward_status",
       "forward_held",
       "forward_wait",
@@ -5917,6 +5920,18 @@ describe("a world with daemon: label", () => {
     expect(held.read("held.txt")).toBe(
       "the run did not end within 2 seconds: background work running: task\n"
     );
+    // A pane that never had a model turn holds the run at its bound, however idle its status, and
+    // held.txt says so.
+    const unturned = labelRun(
+      "label-status-no-turn",
+      { statuses: [{ afterMs: 400, status: ended }], assistantAfterMs: null },
+      { env: { SKILL_SCENARIOS_TIMEOUT: "2" } }
+    );
+    expect({ code: unturned.code, stderr: unturned.stderr }).toEqual({ code: 0, stderr: "" });
+    expect(unturned.read("out.txt")).toBe("exit=bound\n");
+    expect(unturned.read("held.txt")).toBe(
+      "the run did not end within 2 seconds: the pane had no model turn\n"
+    );
   });
 
   // Catches: a run ended while its pane has had no model turn. An architect at a notice takes its
@@ -5956,7 +5971,9 @@ describe("a world with daemon: label", () => {
     expect({ code: run.code, stderr: run.stderr }).toEqual({ code: 0, stderr: "" });
     expect(run.events.map((each) => each.event)).toContain("term");
     expect(JSON.parse(run.read("record.json"))).toEqual(record);
-    expect(run.read("sessions/ses_pane.jsonl")).toBe('{"type":"session","id":"ses_pane"}\n');
+    expect(run.read("sessions/ses_pane.jsonl")).toBe(
+      '{"type":"session","id":"ses_pane"}\n{"type":"message","message":{"role":"assistant","content":[{"type":"text","text":"the first turn"}]}}\n'
+    );
     expect(run.read("sessions/ses_pane/sub.jsonl")).toBe('{"type":"session","id":"sub"}\n');
     // Control: an entry that exits 1 after SIGTERM fails the run, naming its log.
     const failed = labelRun("label-end-exit", {
