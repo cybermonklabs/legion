@@ -1,0 +1,23 @@
+kind: Added
+body: |-
+  Dispatch keeps a project that a session or a person may not see out of the paths that row
+  security does not cover. The outbox sends no copy of an event to a session that does not see
+  the event's project (every person tied to the session sees it, and the session's listener list
+  covers it): not to its own subject, not as a role forward, a kept copy's handover or a held
+  fallback copy. Each withheld copy is logged at Info as `dispatch outbox: a destination is
+  withheld`. A write that routes an issue to such a session, adds it to an ask's followers, claims
+  in its name, mentions it or a role it holds, or sends it a targeted message is refused
+  `403 SESSION_OUTSIDE_PROJECT` with nothing written or sent, and `503 ENVOY_UNAVAILABLE` where
+  the verdict rests on a listener list the listener does not renew; a later send of a mention or a
+  message to such a session settles failed under `withheld:`. The GitHub proxy reads a repository
+  for a person only when a project the person sees maps it, answers any other repository as one
+  the App is not installed on and asks GitHub nothing for it, and, while a project is private or
+  for a limited member, follows no redirect off the repository. The live-event socket sends a
+  viewer no event, agent frame or delivery view of a project it does not see, and ends each
+  subscription as `behind` when the viewer's sight changes (by an access event, a notification on
+  the shared listener connection, or the heartbeat); the document socket answers a hidden room as
+  one nobody holds and closes a socket that lost its room with 4412. With no private project and
+  no limited member every delivery, write, proxy read and socket frame answers as before.
+time: 2026-11-29T21:10:51Z
+custom:
+    Issue: INFRA-6668
