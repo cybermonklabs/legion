@@ -5,9 +5,9 @@ package supervise
 // landed or failed owed. A decision whose stop is best effort writes before it stops; a suspension
 // of a live process and a stop or a close (suspendNow, end) ask the runtime first, and a refusal of
 // the runtime writes nothing; so does a decision that replaces the process with a relaunch in the
-// same decision (suspendProcess), whose record is the relaunch's launching write. A refused write
-// acts on nothing more; a write the window after a refusal holds back acts once a later write
-// lands.
+// same decision (suspendProcess), which acts once the relaunch's claim write lands or fails owed,
+// whichever write that is (writeTry, waitOnMachine or relaunchRefused). A refused write acts on
+// nothing more; a write the window after a refusal holds back acts once a later write lands.
 
 import (
 	"context"
