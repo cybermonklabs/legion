@@ -149,6 +149,7 @@ export function IssuePresets({
   // time: opening the panel shuts the row's own, and the row's shuts the panel.
   const [versionOpen, setVersionOpen] = useState(false);
   const versionPanelId = `${ids}-version`;
+  const versionToggle = useRef<HTMLButtonElement>(null);
   // The last press React carried up through the version panel (`onPointerDown` below): a press
   // in the panel, or in a list the panel opened.
   const versionPress = useRef<Event | null>(null);
@@ -183,6 +184,10 @@ export function IssuePresets({
       if (event.key !== "Escape" || inDialog(event.target)) return;
       event.preventDefault();
       setVersionOpen(false);
+      // The panel's Escape gives the focus back to its control, as the row's menu to its chooser.
+      if (document.getElementById(versionPanelId)?.contains(document.activeElement) === true) {
+        versionToggle.current?.focus({ preventScroll: true });
+      }
     };
     document.addEventListener("pointerdown", closeOutside);
     document.addEventListener("keydown", closeOnEscape);
@@ -190,7 +195,7 @@ export function IssuePresets({
       document.removeEventListener("pointerdown", closeOutside);
       document.removeEventListener("keydown", closeOnEscape);
     };
-  }, [versionOpen]);
+  }, [versionOpen, versionPanelId]);
 
   useEffect(() => {
     const opened = wasOpen.current === undefined && open === "presets";
@@ -343,6 +348,7 @@ export function IssuePresets({
             aria-expanded={versionOpen}
             className={pageHeaderControl}
             onClick={() => setVersionOpen((shown) => !shown)}
+            ref={versionToggle}
             type="button"
             {...pageChrome}
           >

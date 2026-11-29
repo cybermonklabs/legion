@@ -1009,3 +1009,21 @@ test("a press outside the version panel and its picker's list closes both", asyn
     row.done();
   }
 });
+
+// Part N's R3: Escape with the focus in the version panel closes it, and the focus goes back to
+// the panel's own control, as the row's menu gives it back to its chooser: the picker's trigger
+// it was on is hidden with the shut panel, where the focus would be lost.
+test("Escape in the version panel puts the focus back on its control", async () => {
+  const user = userEvent.setup();
+  const row = drawPageRow(SPEC, { issue: VERSIONED_ISSUE });
+  try {
+    await user.click(await screen.findByRole("button", { name: CONTROL_LABELS.version }));
+    versionPicker().focus();
+    expect(screen.queryByRole("listbox", { name: VERSION_LIST })).toBeNull();
+    await user.keyboard("{Escape}");
+    expectVersionPanel(false, "after Escape");
+    expect(versionControl()).toHaveFocus();
+  } finally {
+    row.done();
+  }
+});
