@@ -629,8 +629,10 @@ forward. That is one publish and at most one read of the lane. If the withdrawal
 be written, the copy or its read fails, or an edge listener cannot use the kept lane, the
 send returns `503` with `code: "maybe_stored"` and `Retry-After: 1`. The listener records
 `forward_unsettled`. The same response applies when a key reused for a second role meets a
-withdrawn frame of the first role. The drain leaves the second role's kept copy on its lane
-instead of confirming delivery or forwarding the first role's frame.
+withdrawn frame of the first role. The drain ends the conflicting copy with a dead letter to
+its sender or a notice to Dispatch, as applicable. If the copy names no sender session and is
+not Dispatch's, the listener logs the drop at ERROR and counts one failed delivery. The drain
+continues with the next copy.
 
 A retry under the same key is the same request, answered as the first send was. So when a frame's
 copy on the kept lane ended its hour with no holder taking it, a later retry that meets the frame

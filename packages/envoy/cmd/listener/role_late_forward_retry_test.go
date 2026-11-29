@@ -10,7 +10,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -512,7 +511,7 @@ func TestAKeptRetryDrainedIntoAWithdrawnFrameReachesTheHolder(t *testing.T) {
 	}
 }
 
-func TestAKeptSendDoesNotForwardAnotherRolesWithdrawnFrame(t *testing.T) {
+func TestAKeptKeyConflictDoesNotBlockTheNextCopy(t *testing.T) {
 	t.Parallel()
 	rig, _ := newLateForwardRig(t)
 	const a, first, second = "ses_lateretry_kept_shared", "lateretry-kept-first", "lateretry-kept-second"
@@ -530,8 +529,14 @@ func TestAKeptSendDoesNotForwardAnotherRolesWithdrawnFrame(t *testing.T) {
 		t.Fatal(err)
 	}
 	kept := rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", string(body))
-	if kept.Code != http.StatusAccepted {
+	var conflicted listenerwire.PublishResponse
+	if err := json.Unmarshal(kept.Body.Bytes(), &conflicted); err != nil || kept.Code != http.StatusAccepted || !conflicted.Kept {
 		t.Fatalf("send with no holder: got %d %s, want 202 kept", kept.Code, kept.Body.String())
+	}
+	next := rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", keyedRoleMessage(t, second, crashSender, "the next kept message"))
+	var queued listenerwire.PublishResponse
+	if err := json.Unmarshal(next.Body.Bytes(), &queued); err != nil || next.Code != http.StatusAccepted || !queued.Kept {
+		t.Fatalf("send behind conflicting copy: got %d %s, want 202 kept", next.Code, next.Body.String())
 	}
 	rig.idle(rig.cfg(), second)
 	cfg := rig.cfg()
@@ -543,16 +548,23 @@ func TestAKeptSendDoesNotForwardAnotherRolesWithdrawnFrame(t *testing.T) {
 	if err != nil || !head.left {
 		t.Fatalf("read the second role's kept copy: head=%+v err=%v", head, err)
 	}
-	result, err := walkKeptRole(ctx, cfg, second, a, liveRoleActEntry, head, rig.clock.Now)
-	if !errors.Is(err, errLateFrameUnsettled) || result.forwarded != 0 {
-		t.Fatalf("the drain forwarded %d copies and returned %v; want no confirmation and an unsettled forward", result.forwarded, err)
+	if _, err := walkKeptRole(ctx, cfg, second, a, liveRoleActEntry, head, rig.clock.Now); err != nil {
+		t.Fatalf("a permanent key conflict stopped the drain: %v", err)
 	}
 	if n := pastForwards(t, rig, contracts.LegacyAgentSubject(a)); n != 0 {
 		t.Fatalf("the second role's drain forwarded %d copies past the first role's withdrawal, want none", n)
 	}
-	head, err = readKeptLaneHead(ctx, cfg.client, second)
-	if err != nil || !head.left {
-		t.Fatalf("the second role's copy did not remain pending: head=%+v err=%v", head, err)
+	if n := copiesOf(rig.stored(contracts.LegacyAgentSubject(a)), queued.EventID); n != 1 {
+		t.Fatalf("the holder's subject has %d copies of the next message, want one", n)
+	}
+	letters := 0
+	for _, stored := range rig.stored(contracts.LegacyAgentSubject(crashSender)) {
+		if stored.item.Source == "envoy" && stored.item.SourceEventID == conflicted.EventID {
+			letters++
+		}
+	}
+	if letters != 1 {
+		t.Fatalf("the sender's subject has %d dead letters for the conflicting copy, want one", letters)
 	}
 }
 

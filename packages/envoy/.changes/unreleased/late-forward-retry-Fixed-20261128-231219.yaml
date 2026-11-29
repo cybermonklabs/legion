@@ -17,8 +17,10 @@ body: |-
   the same way. If the listener cannot confirm delivery of the late forward, it returns `503`
   with `code: "maybe_stored"` and `Retry-After: 1`, recorded as `forward_unsettled`. If a reused
   key meets another role's withdrawn frame, the listener does not forward it or confirm delivery.
-  A kept copy in this case stays on its own lane. The dead letter of a kept role copy names its key
-  and tells the sender to send it again as a new message with a new key: a retry under
+  The drain ends the conflicting copy and continues with the next one. If the copy names no
+  sender session and is not Dispatch's, the listener logs the drop at ERROR and counts one
+  failed delivery.
+  A dead letter names the kept copy's key and asks the sender to use a new key: a retry under
   the same key is the same request, answered as the first send was. So a retry that meets a frame
   whose kept copy ended its hour with no holder is answered `200` while no session receives the
   message, as before. A holder can be handed the message more than once under one event id, which

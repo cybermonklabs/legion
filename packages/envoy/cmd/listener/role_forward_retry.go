@@ -189,6 +189,8 @@ func frameRole(frame contracts.Envelope, fallback string) string {
 // recovery operation was refused.
 var errLateFrameUnsettled = errors.New("whether a frame stands was not settled")
 
+var errLateFrameKeyConflict = fmt.Errorf("%w: the key names another role's withdrawn forward; use a new key for a different message", errLateFrameUnsettled)
+
 // lateFrameWithdrawn reports whether a withdrawal mark (withdrawLateForward) stands for frame, the
 // role forward the stream holds at seq on a holder's agent subject, stored there at storedAt
 // (readStoredFrame), for a forward the stream answered a duplicate of it: the publish route's
@@ -254,7 +256,7 @@ func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 			return false, fmt.Errorf("%w: %v", errLateFrameUnsettled, err)
 		}
 		if withdrawn && role != requestedRole {
-			return false, fmt.Errorf("%w: the key names another role's withdrawn forward; use a new key for a different message", errLateFrameUnsettled)
+			return false, errLateFrameKeyConflict
 		}
 	}
 	if !withdrawn {
