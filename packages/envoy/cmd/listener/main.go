@@ -1007,31 +1007,40 @@ func listenerStreamOptions(cfg config.Service) []bus.ConnectOption {
 	}
 }
 
-// promptReconnectBuild and jetStreamWaitBuild are a test build's switches for the listener's
-// own NATS clients, which a test that runs the listener's binary sets with -ldflags (-X
-// main.promptReconnectBuild=1, -X main.jetStreamWaitBuild=650ms; test_build_test.go builds those
+// promptReconnectBuild, jetStreamWaitBuild and silentCutPingIntervalBuild are a test build's
+// switches for the listener's own NATS clients, which a test that runs the listener's binary
+// sets with -ldflags (-X main.promptReconnectBuild=1, -X main.jetStreamWaitBuild=650ms,
+// -X main.silentCutPingIntervalBuild=250ms; test_build_test.go builds those
 // binaries), as relaySocketCheckBuild is set. They are empty in every other build, whose clients
 // keep the bus's own waits. promptReconnectBuild=1 gives every client the listener dials
 // bus.WithPromptReconnect (listenerDialOptions), so a test that restarts its NATS server finds the
 // listener back within milliseconds rather than on nats.go's next 1 s ReconnectWait;
 // jetStreamWaitBuild is the main client's JetStream MaxWait (bus.WithJetStreamWait), so a request
 // a test holds unanswered ends within it rather than 10 s.
+// silentCutPingIntervalBuild sets the interval between pings for every client that detects
+// silent cuts (bus.WithSilentCutPingInterval).
 var (
-	promptReconnectBuild string
-	jetStreamWaitBuild   string
+	promptReconnectBuild       string
+	jetStreamWaitBuild         string
+	silentCutPingIntervalBuild string
 )
 
 // listenerDialOptions returns bus.WithPromptReconnect where promptReconnectBuild is
 // 1. A build that set it to anything else is a broken build, and stops.
+// It also returns bus.WithSilentCutPingInterval where the build sets that interval.
 func listenerDialOptions() []bus.ConnectOption {
+	var options []bus.ConnectOption
 	switch promptReconnectBuild {
 	case "":
-		return nil
 	case "1":
-		return []bus.ConnectOption{bus.WithPromptReconnect()}
+		options = append(options, bus.WithPromptReconnect())
 	default:
 		panic("main.promptReconnectBuild is " + strconv.Quote(promptReconnectBuild) + ", want 1")
 	}
+	if listenerSilentCutPingInterval > 0 {
+		options = append(options, bus.WithSilentCutPingInterval(listenerSilentCutPingInterval))
+	}
+	return options
 }
 
 // reportsPublishBusCalls is whether this binary logs each topic publish's bus call as it starts
@@ -1044,6 +1053,9 @@ func reportsPublishBusCalls() bool { return promptReconnectBuild == "1" }
 
 // listenerJetStreamWait is the main client's test-build wait, or zero to keep the bus default.
 var listenerJetStreamWait = listenerBuildDuration("jetStreamWaitBuild", jetStreamWaitBuild, 0)
+
+// listenerSilentCutPingInterval is the test-build ping interval, or zero to keep the bus default.
+var listenerSilentCutPingInterval = listenerBuildDuration("silentCutPingIntervalBuild", silentCutPingIntervalBuild, 0)
 
 // listenerBuildDuration is value, a build variable named name, as time.ParseDuration reads it, or
 // fallback when the build left it empty. A value that is no positive duration stops the binary.

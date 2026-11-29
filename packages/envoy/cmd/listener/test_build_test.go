@@ -23,6 +23,14 @@ func promptListenerBinary(t testing.TB) string {
 	return listenerTestBinary(t, "")
 }
 
+// silentCutListenerBinary builds the listener with promptReconnectBuild=1,
+// durableBindIntervalBuild=100ms and silentCutPingIntervalBuild=250ms. Tests must not decide
+// their verdict by these values.
+func silentCutListenerBinary(t testing.TB) string {
+	t.Helper()
+	return listenerTestBinary(t, " -X main.silentCutPingIntervalBuild=250ms")
+}
+
 // jetStreamWaitListenerBinary builds the listener with promptReconnectBuild=1,
 // durableBindIntervalBuild=100ms and jetStreamWaitBuild=650ms. Tests must not decide their
 // verdict by these values.

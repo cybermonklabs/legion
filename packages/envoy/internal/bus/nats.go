@@ -27,10 +27,10 @@ import (
 type ConnectOption interface{ apply(*connectOpts) }
 
 // DialOption is a ConnectOption Dial honours too: WithConnectInBackground, WithSilentCutDetection,
-// WithPromptReconnect, WithWriteDeadline, WithInboxPrefix and WithReconnectErrClock. Dial's name
-// and environment are its parameters, so WithName and WithEnvironment are not DialOptions, and
-// neither are the options of a client's JetStream (WithReplicas, WithPublishAcknowledgementClock,
-// WithJetStreamWait).
+// WithSilentCutPingInterval, WithPromptReconnect, WithWriteDeadline, WithInboxPrefix and
+// WithReconnectErrClock. Dial's name and environment are its parameters, so WithName and
+// WithEnvironment are not DialOptions, and neither are the options of a client's JetStream
+// (WithReplicas, WithPublishAcknowledgementClock, WithJetStreamWait).
 type DialOption func(*connectOpts)
 
 func (o DialOption) apply(opts *connectOpts) { o(opts) }
@@ -59,6 +59,7 @@ type connectOpts struct {
 	requestExpiry               func(deadline time.Time) (expired <-chan time.Time, flushSettled func())
 	background                  bool
 	silentCutDetection          bool
+	silentCutPingInterval       time.Duration
 	promptReconnect             bool
 	jetStreamWait               time.Duration
 	writeDeadline               time.Duration
@@ -88,7 +89,7 @@ type connectOpts struct {
 func (o connectOpts) connectionSettings(credential nats.Option) nats.Option {
 	settings := []nats.Option{credential}
 	if o.silentCutDetection {
-		settings = append(settings, detectSilentCuts)
+		settings = append(settings, detectSilentCuts(o.silentCutPingInterval))
 	}
 	if o.promptReconnect {
 		settings = append(settings, promptRedial)
@@ -286,14 +287,22 @@ func WithConnectInBackground() DialOption {
 	return func(o *connectOpts) { o.background = true }
 }
 
-// WithSilentCutDetection has every connection the client makes declare itself lost two to three
-// seconds after the server stops answering it (detectSilentCuts), where nats.go's defaults take
-// four to six minutes. A server that goes away cleanly closes the socket, which the client sees at
-// once; one whose packets are dropped (a partition, a node that vanished) closes nothing, and only
+// WithSilentCutDetection has every connection the client makes declare itself lost. With its
+// default pings (detectSilentCuts), this happens two to three seconds after the server stops
+// answering it, where nats.go's defaults take four to six minutes. A server that goes away
+// cleanly closes the socket, which the client sees at once; one whose packets are dropped (a
+// partition, a node that vanished) closes nothing, and only
 // the client's own pings notice. envoy-dispatch's server takes it for each of its clients, so its
 // /healthz reports a cut bus within seconds of the cut.
 func WithSilentCutDetection() DialOption {
 	return func(o *connectOpts) { o.silentCutDetection = true }
+}
+
+// WithSilentCutPingInterval sets the interval between the pings of WithSilentCutDetection.
+// If silent-cut detection is off, this option has no effect. A non-positive interval keeps the
+// default. No deployment sets this option. It is for a test build of the listener.
+func WithSilentCutPingInterval(interval time.Duration) DialOption {
+	return func(o *connectOpts) { o.silentCutPingInterval = interval }
 }
 
 // WithPromptReconnect has every connection the client makes redial at once after a cut, within a

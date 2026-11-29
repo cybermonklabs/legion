@@ -26,13 +26,13 @@ var cutRewatchCaches = []string{
 
 // A hub that stops answering runs every KV cache of the listener through kvwatch's replacement
 // path, and a watcher a rewatch replaced is no operator's page. The listener declares such a hub
-// lost about two seconds into the silence (bus.WithSilentCutDetection in listenerStreamOptions),
+// lost when its pings go unanswered (bus.WithSilentCutDetection in listenerStreamOptions),
 // and the reconnect that follows rewatches every cache. The freeze is what reaches this path now:
 // on nats.go's default pings the same silence left the listener reading connected for four to six
 // minutes, so no reconnect and no rewatch ran at all.
 //
-// The test asserts four things over the real binary, each read from the output the freeze and the
-// thaw wrote:
+// The test asserts five things over the real binary, each read from its output:
+//   - the listener's main NATS client does not report a cut while the hub is still answering;
 //   - the listener's main NATS client reports the cut before the hub thaws;
 //   - each of the three caches logs a warm-up line after the thaw, so a rewatch replaced each
 //     watcher;
@@ -48,8 +48,12 @@ var cutRewatchCaches = []string{
 func TestASilentCutRewatchesTheCachesWithNoErrorLine(t *testing.T) {
 	t.Parallel()
 	server, uri := testnats.Start(t)
-	listener := startListenerProcess(t, promptListenerBinary(t), uri, "cut-rewatch")
+	listener := startListenerProcess(t, silentCutListenerBinary(t), uri, "cut-rewatch")
 	listener.waitHealthy(t)
+
+	if line := disconnectLine(listener.Output.String(), "envoy"); line != "" {
+		t.Fatalf("the listener's main NATS client reported a disconnect before the freeze: %s", line)
+	}
 
 	thaw, output, _ := freezeUntilTheClientReportsTheCut(t, server, listener)
 	beforeThaw := len(output())

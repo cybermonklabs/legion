@@ -61,7 +61,7 @@ func newReconnectErrThrottle(now func() time.Time) *reconnectErrThrottle {
 	return &reconnectErrThrottle{now: now}
 }
 
-// silentCutPingInterval and silentCutMaxPingsOut are the pings of WithSilentCutDetection. nats.go
+// silentCutPingInterval and silentCutMaxPingsOut are the defaults of WithSilentCutDetection. nats.go
 // counts a ping out at each interval and declares the connection stale on the interval that would
 // put a third one out, and any PONG clears the count, so a server that stops answering is found two
 // to three seconds later: inside the five seconds envoy-dispatch's /healthz has to report it in,
@@ -72,11 +72,16 @@ const (
 	silentCutMaxPingsOut  = 2
 )
 
-// detectSilentCuts is the nats.Option WithSilentCutDetection adds to every connection of a client.
-func detectSilentCuts(o *nats.Options) error {
-	o.PingInterval = silentCutPingInterval
-	o.MaxPingsOut = silentCutMaxPingsOut
-	return nil
+// detectSilentCuts returns the nats.Option WithSilentCutDetection adds to every connection of a client.
+func detectSilentCuts(interval time.Duration) nats.Option {
+	if interval <= 0 {
+		interval = silentCutPingInterval
+	}
+	return func(o *nats.Options) error {
+		o.PingInterval = interval
+		o.MaxPingsOut = silentCutMaxPingsOut
+		return nil
+	}
 }
 
 // The waits of WithPromptReconnect (promptRedialWait): the first redial of an outage is at once
