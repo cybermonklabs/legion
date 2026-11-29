@@ -597,9 +597,7 @@ function coveredPoints(control: Locator): Promise<string[]> {
       const words = (named?.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 30);
       covered.push(
         `its ${where} (x ${Math.round(x)}) is under ${
-          named === null
-            ? "nothing the page draws"
-            : `${named.tagName.toLowerCase()} "${words}"`
+          named === null ? "nothing the page draws" : `${named.tagName.toLowerCase()} "${words}"`
         }`
       );
     }
@@ -1116,15 +1114,15 @@ async function expectDownloadsDrawnWhole(versions: Locator, where: string): Prom
   ).toBeVisible();
   const drawn = await drawnDownloads(versions);
   expect(drawn.length, `the versions draw no download ${where}`).toBeGreaterThan(0);
-  expect.soft(
-    drawn.filter(
-      ({ innerText, lines, seen }) =>
-        lines !== 1 ||
-        !named.test(seen) ||
-        !named.test(innerText.replace(/\s+/gu, " ").trim())
-    ),
-    `a version's download is not drawn as "${CONTROL_LABELS.download_version} N" on one line ${where}`
-  ).toEqual([]);
+  expect
+    .soft(
+      drawn.filter(
+        ({ innerText, lines, seen }) =>
+          lines !== 1 || !named.test(seen) || !named.test(innerText.replace(/\s+/gu, " ").trim())
+      ),
+      `a version's download is not drawn as "${CONTROL_LABELS.download_version} N" on one line ${where}`
+    )
+    .toEqual([]);
 }
 
 // c-documents (1), R2, R3, R4 and R16: a document is opened from Documents' list, and no menu, no
