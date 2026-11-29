@@ -110,11 +110,13 @@ export type StaleExemption = {
  * the suite no longer holds, or one naming a row that now drives a browser — so this list cannot
  * quietly grow stale.
  *
- * It holds three entries: `artifact-dry-run.e2e.ts`'s table, whose claim needs the real command
- * as its own process and a real Dispatch together, and the two rows of
- * `e2e/reset-unnamed-table.e2e.ts`. What those two read is the database reset this suite runs
- * between its own rows (`e2e/seed.ts`), which no other layer runs: a bun test under
- * `e2e/__tests__/` reaches no stack, and the server knows nothing of the table they write into.
+ * It holds four entries: `artifact-dry-run.e2e.ts`'s table, whose claim needs the real command
+ * as its own process and a real Dispatch together; the two rows of
+ * `e2e/reset-unnamed-table.e2e.ts`, which read the database reset this suite runs between its own
+ * rows (`e2e/seed.ts`), which no other layer runs: a bun test under `e2e/__tests__/` reaches no
+ * stack, and the server knows nothing of the table they write into; and `reset.e2e.ts`'s row,
+ * whose claim is the reset every row starts from, ending the reset an earlier row gave up on (the
+ * comment above `resetDatabaseOnce`, e2e/seed.ts, tells of it).
  */
 export const exemptions: readonly Exemption[] = [
   {
@@ -135,6 +137,12 @@ export const exemptions: readonly Exemption[] = [
     title: '"the scenario after it starts with that table empty, with nobody naming the table"',
     reason:
       "it reads, at its own start, the table the row before it wrote into: what it asserts is the reset between two rows of this suite, not anything a page draws",
+  },
+  {
+    file: "reset.e2e.ts",
+    title: '"a reset ends the backend of a reset its row gave up on, then empties the database"',
+    reason:
+      "the claim is `resetDatabase()` itself, the reset every row of this suite starts from: it asks the harness's real Dispatch to close its documents and empties a database that server migrated, under the harness psql session a worker holds; a bun test has no real Dispatch, no migrated database and no worker session, and a Go test has neither the harness nor its psql",
   },
 ];
 
