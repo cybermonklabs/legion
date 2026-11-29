@@ -5349,20 +5349,22 @@ func (r *outbox) retroHolds(ctx context.Context, row record.OutboxRow, payload r
 }
 
 // retroWakeHolds is whether the wake of a tree root's architect for a finding of a retro after a
-// close (record.SuperviseRequest.RetroWake) still has that finding to be woken for: the row's
-// issue is at the generation the row names, and the wake stands (workflow.RetroWakeStands): the
+// close (record.SuperviseRequest.RetroWake) still has that finding to be woken for: the row names
+// the run the architect's start serves on the issue (record.Issue.GenerationOf), which for a tree
+// root's architect is the tree's run, so a root's next change, which raises the root's own
+// generation alone, leaves the wake standing; and the wake stands (workflow.RetroWakeStands): the
 // issue is its tree's root, the tree has left the workflow or lingers (record.Stopped), and it
 // takes such a wake, a retro after the close of an issue of the tree open or the last one ended
 // within the hour Envoy keeps the finding's message (pods.RetroWakeWindow). That hour is what
 // keeps the wake standing behind the retro's own report, which can end the tree's last open retro
 // the moment after its agent published the finding, in a tree past its linger too, whose close
-// waits that hour out. A tree re-admitted since (its root running again, at a later generation)
-// starts its architect itself, and a tree past that hour has nothing more for it to hear: either
-// leaves the row nothing to start, and it finishes without acting, logged with why.
+// waits that hour out. A tree re-admitted since (its root running again, at a later run of its
+// tree) starts its architect itself, and a tree past that hour has nothing more for it to hear:
+// either leaves the row nothing to start, and it finishes without acting, logged with why.
 func (r *outbox) retroWakeHolds(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue) (bool, error) {
 	why := ""
-	if payload.Generation != issue.Generation {
-		why = fmt.Sprintf("the root is at generation %d", issue.Generation)
+	if current := issue.GenerationOf(payload.Op, payload.Role); payload.Generation != current {
+		why = fmt.Sprintf("the root's architect serves run %d", current)
 	} else if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		why, err = workflow.RetroWakeStands(ctx, r.records, tx, issue, r.now())

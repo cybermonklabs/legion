@@ -44,13 +44,16 @@ import (
 // the row that releases it (record.ClaimRelease).
 //
 // A done is also where the retro of the issue's run is owed (retroAtClose): a run that started and
-// had no retro row gets its retro after the close, as a merged issue gets its check. The close
-// spares the retro's agent beside any checking role, so no IssueSuspend is written while either is
-// spared, and opens the retro once its stops are queued (openRetroAfterClose); the retro's end
-// stops that agent and writes the suspension (finishRetroAfterClose). A retro running at the close
-// keeps its turn, and the agent of a retro after an earlier close that is still open is spared by
-// any later move of the issue too. A root whose park lingered its tree leaves no second time, but
-// its later done is the close that owes its retro.
+// had no retro row gets its retro after the close. The close spares the retro's agent, which holds
+// the pod, so no IssueSuspend is written while it is spared, and it spares the checking role of a
+// merged child, which holds the pod while that child's check of its generation and merge is still
+// to open or open; a check that closed already, as one that closed while the child waited in
+// verifying, leaves the pod to the close, which writes the one IssueSuspend where nothing else is
+// spared (podFree). It opens the retro once its stops are queued (openRetroAfterClose); the
+// retro's end stops that agent and writes the suspension (finishRetroAfterClose). A retro running
+// at the close keeps its turn, and the agent of a retro after an earlier close that is still open
+// is spared by any later move of the issue too. A root whose park lingered its tree leaves no
+// second time, but its later done is the close that owes its retro.
 //
 // A member's leave may be the last one a merged issue above it waited for: an issue whose pull
 // request merged stands in verifying while any issue beneath it is in the workflow (its close's
