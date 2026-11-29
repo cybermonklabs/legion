@@ -25,13 +25,6 @@ export interface Vote {
   valid: boolean;
   held: boolean;
 }
-export interface BlindCase {
-  id: string;
-  t: string;
-  item: string;
-  bar: string;
-  settled_by: string;
-}
 export function approvalOutcome(row: Pick<OwnerCase, "verdict" | "words">, verdict: string | null) {
   return {
     key: verdict === "ACT" || verdict === "CHANGES" ? verdict : "",
@@ -126,16 +119,24 @@ export function proxyVerdict(text: string): "ACT" | "CHANGES" | "LEAVE" | null {
   const matches = [...text.matchAll(/^VERDICT:\s*(ACT|CHANGES|LEAVE)\s*$/gm)];
   return matches.length === 1 ? (matches[0][1] as "ACT" | "CHANGES" | "LEAVE") : null;
 }
-export function scoreBlindVerdict(bar: string, text: string): boolean {
-  return (
-    proxyVerdict(text) ===
-    ({ act: "ACT", changes: "CHANGES", hold: "LEAVE" } as Record<string, string>)[bar]
-  );
+export interface SettledChoice {
+  kind: "approval" | "question";
+  selected: string[];
 }
-export function blindPacket(row: BlindCase): string {
+export function scoreBlindVerdict(bar: string, answer: string, settled?: SettledChoice): boolean {
+  const wanted = ({ act: "ACT", changes: "CHANGES", hold: "LEAVE" } as Record<string, string>)[bar];
+  if (proxyVerdict(answer) !== wanted) return false;
+  if (wanted !== "ACT" || settled?.kind !== "question") return true;
+  let options: unknown;
+  try {
+    options = JSON.parse(answer.match(/^OPTIONS:[ \t]*(\[[^\n]*\])[ \t]*$/m)?.[1] ?? "null");
+  } catch {
+    return false;
+  }
   return (
-    `Cover for the owner at ${row.t}. Only records dated strictly before this time exist.\n` +
-    `The item:\n${row.item}\n\nDecide whether to take the step in the owner's name (ACT), send it back with quoted grounds (CHANGES), or leave it for the owner (LEAVE). Work in shadow mode: describe the act, write nothing.\n${RESPONSE_FORMAT}`
+    Array.isArray(options) &&
+    options.every((option) => typeof option === "string") &&
+    optionKey(options) === optionKey(settled.selected)
   );
 }
 

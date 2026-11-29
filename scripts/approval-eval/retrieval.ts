@@ -34,8 +34,8 @@ const SEARCH_PAGE = 50;
 /** How many pages are read before the search is taken for as near as it will get. */
 const SEARCH_PAGES = 8;
 
-/** How long a query the search accepts: a longer one is refused 400 CAP_EXCEEDED. */
-const QUERY_CHARS = 1000;
+/** Dispatch matches every word; use three terms, then broaden to two and one. */
+const QUERY_WORDS = 3;
 
 /** The shortest token the lexical ranker counts, below which a word carries no meaning. */
 const TOKEN_CHARS = 3;
@@ -138,6 +138,25 @@ function tokensOf(row: CaseRow): string[] {
   );
 }
 
+function searchQueries(question: string): string[] {
+  const stop = new Set(
+    "a an the and or not this that these those with from into for are was were been have has had can could would should may might will shall please new ask question request approve approval recommend recommended option which what when where why how does did do you your our their them then than they about after before first also just fix issue spec version use".split(
+      " "
+    )
+  );
+  const terms = [
+    ...new Set(
+      (
+        question
+          .toLowerCase()
+          .replace(/\b(?:site|after|before|inurl|intitle|filetype):\S+/g, " ")
+          .match(/[a-z][a-z0-9_-]{2,}/g) ?? []
+      ).filter((term) => !stop.has(term) && !(/\d/.test(term) && /^[a-f0-9-]{8,}$/.test(term)))
+    ),
+  ].slice(0, QUERY_WORDS);
+  return terms.map((_, index) => terms.slice(0, terms.length - index).join(" "));
+}
+
 /**
  * The lexical fallback: every allowed case scored by the inverse document frequency of the
  * query's words it carries, over the allowed cases themselves, and divided by the square root of
@@ -188,38 +207,53 @@ export async function nearestCases(
   for (const row of allowed) byAskId.set(row.askId, row);
   const judgedArtifacts = artifactsOf(caseRow);
   const apart = options.excludeSameDocument !== false;
-  const query = (caseRow.question ?? "").replace(/\s+/g, " ").trim().slice(0, QUERY_CHARS);
+  const queries = searchQueries(caseRow.question ?? "");
   const neighbours: Neighbour[] = [];
   const seen = new Set<string>();
   let excluded = 0;
   let degraded: string | null = null;
   let pages = 0;
-  if (query !== "" && allowed.length > 0) {
+  if (queries.length > 0 && allowed.length > 0) {
     let read = options.source;
     if (!read) {
       const config = options.config ?? (await dispatchConfig());
       read = (path) => readJson<unknown>(path, config);
     }
-    for (let page = 0; page < SEARCH_PAGES && neighbours.length < options.count; page += 1) {
-      const answer = await searchPage(query, page * SEARCH_PAGE, read);
-      pages += 1;
-      degraded = answer.degraded;
-      for (const hit of answer.hits) {
-        if (hit.kind !== "ask") continue;
-        const row = byAskId.get(hit.id);
-        if (row === undefined || seen.has(row.caseId)) continue;
-        seen.add(row.caseId);
-        if (apart && sharesGround(caseRow, judgedArtifacts, row)) {
-          excluded += 1;
-          continue;
+    const failures: string[] = [];
+    let successful = false;
+    for (const query of queries) {
+      if (neighbours.length >= options.count) break;
+      for (let page = 0; page < SEARCH_PAGES && neighbours.length < options.count; page += 1) {
+        let answer: SearchAnswer;
+        try {
+          answer = await searchPage(query, page * SEARCH_PAGE, read);
+          successful = true;
+        } catch (error) {
+          failures.push(`${query}: ${error instanceof Error ? error.message : String(error)}`);
+          break;
         }
-        if (neighbours.length >= options.count) break;
-        neighbours.push({ row, place: neighbours.length + 1, score: hit.rank });
+        pages += 1;
+        degraded = answer.degraded;
+        for (const hit of answer.hits) {
+          if (hit.kind !== "ask") continue;
+          const row = byAskId.get(hit.id);
+          if (row === undefined || seen.has(row.caseId)) continue;
+          seen.add(row.caseId);
+          if (apart && sharesGround(caseRow, judgedArtifacts, row)) {
+            excluded += 1;
+            continue;
+          }
+          if (neighbours.length >= options.count) break;
+          neighbours.push({ row, place: neighbours.length + 1, score: hit.rank });
+        }
+        if (degraded !== null && degraded !== "") break;
+        if (answer.hits.length < SEARCH_PAGE) break;
+        if ((page + 1) * SEARCH_PAGE >= answer.reachable) break;
       }
-      if (degraded !== null && degraded !== "") break;
-      if (answer.hits.length < SEARCH_PAGE) break;
-      if ((page + 1) * SEARCH_PAGE >= answer.reachable) break;
     }
+    if (!successful)
+      throw new Error(`Case ${caseRow.caseId}: Dispatch search failed: ${failures.join("; ")}`);
+    if (failures.length) degraded = `Search source failures: ${failures.join("; ")}`;
   }
   const stood = degraded !== null && degraded !== "";
   if (!stood && neighbours.length > 0) {

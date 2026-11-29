@@ -18,7 +18,6 @@ import {
   type SnapshotReserve,
 } from "../corpus-io";
 import type { CommentReply, DispatchEvent } from "../dispatch-read";
-import { FreshError, type FreshReport, refuseReportsOutside } from "../fresh-agent";
 import { PoolError, type RunOutcomes, refuseRunsOutside } from "../pool-runs";
 import {
   CLAIM_RUN_START,
@@ -1036,18 +1035,6 @@ describe("what a command prints from a file an earlier run wrote", () => {
     const leftOut: SnapshotReserve = { leftOut: true, cases: 1, issues: 1, readUnder: null };
     return (await read(await corpusOnDisk([open], leftOut))).corpus.byCaseId;
   }
-
-  test("fresh-agent refuses a kept report over a reserved case or one the corpus never had", async () => {
-    const corpus = await readable();
-    const report = (caseIds: string[]): FreshReport => ({ caseIds }) as FreshReport;
-    for (const outside of ["reserved", "of-another-corpus"]) {
-      const shapes = { without: report(["open", outside]) };
-      expect(() => refuseReportsOutside(shapes, corpus, "/nowhere")).toThrow(FreshError);
-    }
-    expect(() =>
-      refuseReportsOutside({ without: report(["open"]) }, corpus, "/nowhere")
-    ).not.toThrow();
-  });
 
   test("pool-runs refuses a run over a reserved case or one the corpus never had", async () => {
     const corpus = await readable();

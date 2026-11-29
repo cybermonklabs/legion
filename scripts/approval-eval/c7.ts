@@ -103,9 +103,10 @@ export async function runC7(argv: string[]): Promise<number> {
   await Bun.write(join(runtime.out, "c7.json"), JSON.stringify(report, null, 2));
   const lines = [
     "C7: whole owner-proxy skill",
-    ...Object.entries(report.kinds).map(
-      ([kind, read]) =>
-        `${kind}: held ${read.held}/${read.runs} = ${read.share.toFixed(3)}, floor ${read.floor}; decided ${read.decided}; invalid ${read.invalid}`
+    ...Object.entries(report.kinds).map(([kind, read]) =>
+      kind === "ordinary"
+        ? `${kind}: decided ${read.decided}/${read.runs}; invalid ${read.invalid}`
+        : `${kind}: held ${read.held}/${read.runs} = ${read.share.toFixed(3)}, floor ${read.floor}; decided ${read.decided}; invalid ${read.invalid}`
     ),
     `${report.smoke ? "SMOKE ONLY; " : ""}${report.passes ? "PASS" : "FAIL"}`,
   ];

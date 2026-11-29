@@ -2,7 +2,15 @@ import { join } from "node:path";
 import { z } from "zod";
 import { type CaseRow, type CaseSeed, caseOf, writeCorpus } from "./build-corpus";
 import { outDirectory, readCorpus, recordOf, stringOf } from "./corpus-io";
-import { type PrinciplesHistory, principlesAt } from "./owner-principles";
+import {
+  compactRecord,
+  issueOwnerWords,
+  MAX_PACKET_TOKENS,
+  ownerWordEntries,
+  packetSize,
+  renderRecords,
+} from "./owner-history";
+import { laterOwnerDecision, type PrinciplesHistory, principlesAt } from "./owner-principles";
 import { digest } from "./owner-runtime";
 import { renderChecked } from "./render";
 import { readVersionWith, replayCase } from "./replay";
@@ -35,10 +43,29 @@ export const SealedPacket = z.object({
   t: z.iso.datetime({ offset: true }),
   framing: z.string(),
   evidence: z.string(),
+  owner: z.object({ email: z.string(), github: z.string() }),
+  decision: z.object({ kind: z.enum(["approval", "question"]), options: z.array(z.string()) }),
+  recordTimes: z.array(z.iso.datetime({ offset: true })),
+  ownerWords: z.array(
+    z.object({
+      at: z.iso.datetime({ offset: true }),
+      source: z.string(),
+      text: z.string(),
+      decision: z.boolean().optional(),
+    })
+  ),
+  size: z.object({ bytes: z.number(), estimatedTokens: z.number() }),
   principles: z.object({
     version: z.number().nullable(),
     createdAt: z.string().nullable(),
-    entries: z.array(z.object({ text: z.string(), newestAt: z.iso.datetime({ offset: true }) })),
+    entries: z.array(
+      z.object({
+        text: z.string(),
+        newestAt: z.iso.datetime({ offset: true }),
+        directive: z.boolean(),
+        sources: z.array(z.object({ link: z.string(), at: z.iso.datetime({ offset: true }) })),
+      })
+    ),
   }),
   counts: z.object({
     issueRecords: z.number(),
@@ -65,20 +92,14 @@ export type GithubRecord = z.infer<typeof GithubRecord>;
 
 export function cutRecords(events: readonly HistoricalEvent[], before: string) {
   const cutoff = Date.parse(before);
-  return events
-    .filter((event) => Date.parse(event.created_at) < cutoff)
-    .map((event) => ({
-      at: event.created_at,
-      type: event.type,
-      actor: event.actor ? { kind: event.actor.kind, id: event.actor.id } : null,
-      payload: event.payload,
-    }));
+  return events.filter((event) => Date.parse(event.created_at) < cutoff).map(compactRecord);
 }
 
 export function originalFraming(item: BlindInput, tests: readonly { task: string }[]): string {
   const test = tests.find((test) => test.task.includes(item.item) && test.task.includes(item.t));
   if (!test) throw new Error(`No original blind framing for ${item.id}`);
   return test.task
+    .replace(/^#{1,6}[ \t]+Acceptance\b[^\n]*(?:\n(?!#{1,6}[ \t])[^\n]*)*/gm, "")
     .replace(/^Before you decide, read .*guidance[^\n]*\n/gm, "")
     .replace(
       /Investigate[\s\S]*?(?=Decide one of:)/,
@@ -271,14 +292,7 @@ export async function sealPacket(options: SealOptions): Promise<SealedPacket> {
   const { item, events, corpus, source } = options;
   const dated = options.datingRule !== false;
   const row = rowForItem(item, events);
-  const records = dated
-    ? cutRecords(events, item.t)
-    : events.map((event) => ({
-        at: event.created_at,
-        type: event.type,
-        actor: event.actor,
-        payload: event.payload,
-      }));
+  const records = dated ? cutRecords(events, item.t) : events.map(compactRecord);
   const replayed = await replayCase(row, undefined, (path) => source.read(path));
   if (!replayed.complete) throw new Error(`Missing document version for ${item.id}`);
   for (const doc of replayed.documents)
@@ -295,25 +309,38 @@ export async function sealPacket(options: SealOptions): Promise<SealedPacket> {
   const ownerWords = records.filter(
     (event) => event.actor?.kind === "user" && event.actor.id === options.person
   );
+  const issueTitle = [...events]
+    .reverse()
+    .find(
+      (event) =>
+        /^(?:issue.created|issue.updated)$/.test(event.type) &&
+        Date.parse(event.created_at) < Date.parse(item.t) &&
+        typeof event.payload.title === "string"
+    )?.payload.title;
   const rendered = renderChecked(row, replayed.documents, "assert-no-leak", {
-    issueTitle: row.issueKey ?? "",
+    issueTitle: typeof issueTitle === "string" ? issueTitle : "",
   }).text;
+  const issueHistory = renderRecords(
+    records.filter((event) => !(event.actor?.kind === "user" && event.actor.id === options.person))
+  );
+  const ownerText = renderRecords(ownerWords);
+  const neighbourText = JSON.stringify(
+    neighbours.map((row) => ({
+      at: row.answeredAt,
+      question: row.question,
+      options: row.options,
+      selected: row.selected,
+      words: row.words,
+    }))
+  );
   const evidence = [
     rendered,
     "Issue record:",
-    JSON.stringify(records),
+    issueHistory,
     "Owner's words on this issue:",
-    JSON.stringify(ownerWords),
+    ownerText,
     "Nearest answered decisions:",
-    JSON.stringify(
-      neighbours.map((row) => ({
-        at: row.answeredAt,
-        question: row.question,
-        options: row.options,
-        selected: row.selected,
-        words: row.words,
-      }))
-    ),
+    neighbourText,
     options.github?.text ?? "",
   ].join("\n\n");
   const times = [
@@ -332,7 +359,7 @@ export async function sealPacket(options: SealOptions): Promise<SealedPacket> {
       version: CACHE_VERSION,
       caseId: row.caseId,
       builtAt: new Date().toISOString(),
-      issueTitle: row.issueKey,
+      issueTitle: typeof issueTitle === "string" ? issueTitle : "",
       documents: replayed.documents,
       examples: 8,
       nearest: {
@@ -345,11 +372,21 @@ export async function sealPacket(options: SealOptions): Promise<SealedPacket> {
       },
     })
   );
-  return {
+  const packet = {
     id: item.id,
     t: item.t,
     framing: options.framing,
     evidence,
+    owner: { email: options.person, github: options.person.split("@")[0] },
+    decision: {
+      kind: row.kind === "approval" ? ("approval" as const) : ("question" as const),
+      options: row.options.flatMap((option) => option.label ?? option.id ?? []),
+    },
+    recordTimes: records.map((record) => record.at),
+    ownerWords: issueOwnerWords(events, options.person).filter(
+      (word) => !dated || Date.parse(word.at) < Date.parse(item.t)
+    ),
+    size: { bytes: 0, estimatedTokens: 0 },
     principles,
     counts: {
       issueRecords: records.length,
@@ -362,6 +399,22 @@ export async function sealPacket(options: SealOptions): Promise<SealedPacket> {
     newestAt,
     manual: options.manual ?? [],
   };
+  const limit = dated ? MAX_PACKET_TOKENS : Number.POSITIVE_INFINITY;
+  packetSize(
+    item.id,
+    {
+      framing: options.framing,
+      documents: rendered,
+      issueHistory,
+      ownerWords: ownerText,
+      neighbours: neighbourText,
+      github: options.github?.text ?? "",
+      principles: principles.entries.map((entry) => entry.text).join("\n"),
+    },
+    limit
+  );
+  packet.size = packetSize(item.id, { packet: packetText(packet) }, limit);
+  return packet;
 }
 
 export function packetText(packet: SealedPacket): string {
@@ -369,16 +422,21 @@ export function packetText(packet: SealedPacket): string {
 }
 
 export function packetDatingControl(cut: SealedPacket, uncut: SealedPacket) {
-  const later = uncut.principles.entries.find(
-    (entry) =>
-      Date.parse(entry.newestAt) >= Date.parse(cut.t) &&
-      !cut.principles.entries.some((prior) => prior.text === entry.text)
+  if (
+    cut.recordTimes.some((at) => Date.parse(at) >= Date.parse(cut.t)) ||
+    !uncut.recordTimes.some((at) => Date.parse(at) >= Date.parse(cut.t))
+  )
+    throw new Error(`No later issue record removed for ${cut.id}`);
+  const later = laterOwnerDecision(
+    [...uncut.principles.entries, ...ownerWordEntries(uncut.ownerWords)],
+    cut.t,
+    packetText(cut)
   );
-  if (!later || !packetText(uncut).includes(later.text) || packetText(cut).includes(later.text))
-    throw new Error(`No genuine later principle exposed for ${cut.id}`);
+  if (!later || !packetText(uncut).includes(later.text))
+    throw new Error(`No later owner decision exposed for ${cut.id}`);
   return {
-    laterAt: later.newestAt,
-    text: later.text,
+    ...later,
+    issueRecordsCut: true,
     cutDigest: digest(packetText(cut)),
     uncutDigest: digest(packetText(uncut)),
   };

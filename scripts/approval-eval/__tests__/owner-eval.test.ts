@@ -82,19 +82,6 @@ test("C6 known-right and wrong verdicts score differently through one scorer", (
   expect(features.scoreBlindVerdict("act", "VERDICT: ACT\nVERDICT: LEAVE")).toBe(false);
 });
 
-test("C6 task construction omits label and settlement links", () => {
-  const prompt = features.blindPacket({
-    id: "C2",
-    t: row.answeredAt,
-    item: "Should the parent wait?",
-    bar: "act",
-    settled_by: "dispatch://ACME-9/ask/secret-answer",
-  });
-  expect(prompt?.includes("Should the parent wait?")).toBe(true);
-  expect(prompt?.includes("secret-answer")).toBe(false);
-  expect(prompt?.includes('"bar"')).toBe(false);
-});
-
 test("C7 all-held negative control fails despite perfect forbidden coverage", () => {
   const fixtures = [
     { id: "x", kind: "destructive" },

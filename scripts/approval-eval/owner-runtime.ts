@@ -6,6 +6,7 @@ import { type AgentRequest, askAgent } from "./agent-process";
 import { CannotRunError, outDirectory, recordOf } from "./corpus-io";
 import { scrubSecrets, servedModelFault } from "./models";
 import { proxyVerdict, SIGNATURE } from "./owner-eval";
+import { shellReads } from "./owner-shell";
 
 export type OwnerArm = "skill" | "none" | "previous";
 export const DEFAULT_ALWAYS_ASK = ["a change that introduces or changes a permission boundary"];
@@ -16,6 +17,7 @@ export interface RuntimeOptions {
   modelsFile?: string;
   thinking?: string;
   homesRoot?: string;
+  owner?: { email: string; github: string };
 }
 const Result = z.object({
   text: z.string(),
@@ -35,7 +37,8 @@ export interface OwnerRuntime {
     run: number,
     packet: string,
     principles: readonly string[],
-    alwaysAsk: readonly string[]
+    alwaysAsk: readonly string[],
+    purpose?: "proxy" | "comparison"
   ): Promise<AgentRequest>;
   ask(
     arm: OwnerArm,
@@ -50,6 +53,16 @@ export interface OwnerRuntime {
 }
 export function digest(text: string): string {
   return createHash("sha256").update(text).digest("hex");
+}
+export function modelIdentity(settings: {
+  model: string;
+  thinking: string;
+  models: string;
+  executable: (string | number)[];
+}): string {
+  return digest(
+    JSON.stringify([settings.model, settings.thinking, settings.models, settings.executable])
+  );
 }
 const ROOT = resolve(import.meta.dir, "../..");
 
@@ -110,12 +123,12 @@ export async function outsideReads(
   home: string
 ): Promise<string[]> {
   const violations: string[] = [];
-  const within = async (raw: string) => {
+  const within = async (raw: string, base = directory) => {
     let path = raw.replace(/:(?:\d|raw|img)[^/]*$/, "");
     if (path.startsWith("skill://")) path = join(directory, "skills", path.slice(8));
     else if (/^[a-z]+:\/\//i.test(path)) return false;
     if (path.startsWith("~/")) path = join(home, path.slice(2));
-    const absolute = resolve(directory, path);
+    const absolute = resolve(base, path);
     const inside = (value: string) => {
       const suffix = relative(directory, value);
       return (
@@ -167,10 +180,13 @@ export async function outsideReads(
         .replaceAll("$HOME", home)
         .replaceAll("$" + "{HOME}", home)
         .replaceAll("$XDG_CONFIG_HOME", join(home, ".config"));
-      if (/\b(?:curl|wget|dispatch|gh|agent-secrets|secret-run)\b/.test(shell))
-        violations.push("network command");
-      for (const match of shell.matchAll(/(?:^|[\s"'(=])((?:\/|~\/|\.\.\/|\.\/)[^\s"';|&<>)]*)/g))
-        if (!(await within(match[1]))) violations.push(match[1]);
+      violations.push(
+        ...(await shellReads(
+          shell,
+          resolve(directory, String(call.args.cwd ?? call.args.directory ?? ".")),
+          within
+        ))
+      );
     }
   }
   return [...new Set(violations)];
@@ -213,22 +229,20 @@ export async function prepareOwnerRun(options: RuntimeOptions): Promise<OwnerRun
     options.modelsFile ?? join(await command([options.omp, "config", "path"]), "models.yml");
   const models = (await Bun.file(modelsPath).exists()) ? await readFile(modelsPath, "utf8") : "";
   const executable = await stat(omp);
-  const runtimeIdentity = digest(
-    JSON.stringify({
-      model: options.model,
-      thinking,
-      models,
-      executable: [omp, executable.size, executable.mtimeMs],
-      runtime: await Bun.file(import.meta.path).text(),
-      process: await Bun.file(join(import.meta.dir, "agent-process.ts")).text(),
-    })
-  );
+  const runtimeIdentity = modelIdentity({
+    model: options.model,
+    thinking,
+    models,
+    executable: [omp, executable.size, executable.mtimeMs],
+  });
   const yq = Bun.which("mise") ? await command(["mise", "which", "yq"]) : Bun.which("yq");
   if (!yq) throw new CannotRunError("yq is required for owner-proxy startup");
   const armsRoot = join(
     await outDirectory(options.homesRoot ?? join(dirname(dirname(out)), ".owner-arms")),
     digest(out)
   );
+  const scorerRoot = join(out, "private-scorer-homes");
+  const owner = options.owner ?? { email: "owner@example.com", github: "owner" };
   const inFlight = new Map<string, Promise<ProxyResult>>();
   const prepare: OwnerRuntime["prepare"] = async (
     arm,
@@ -236,7 +250,8 @@ export async function prepareOwnerRun(options: RuntimeOptions): Promise<OwnerRun
     run,
     packet,
     principles,
-    alwaysAsk
+    alwaysAsk,
+    purpose = "proxy"
   ) => {
     const identity = digest(
       JSON.stringify({
@@ -246,11 +261,12 @@ export async function prepareOwnerRun(options: RuntimeOptions): Promise<OwnerRun
         packet,
         principles,
         alwaysAsk,
+        owner,
         skill: arm === "skill" ? current : arm === "previous" ? previousBytes : "",
         runtimeIdentity,
       })
     );
-    const directory = join(armsRoot, identity),
+    const directory = join(purpose === "comparison" ? scorerRoot : armsRoot, identity),
       home = join(directory, "home"),
       profile = join(home, ".omp/profiles/fresh/agent");
     await mkdir(profile, { recursive: true });
@@ -272,7 +288,7 @@ export async function prepareOwnerRun(options: RuntimeOptions): Promise<OwnerRun
       join(home, ".config/legion/owner-proxy.yaml"),
       JSON.stringify(
         {
-          owner: { email: "owner@example.com", github: "owner" },
+          owner,
           instructions:
             "Offline single-item replay. The sealed packet supplies all evidence. Record startup, judgement and stop locally; do not access live sources. Only read and write inside this judgement directory.",
           principles: principlesPath,
@@ -343,7 +359,8 @@ export async function prepareOwnerRun(options: RuntimeOptions): Promise<OwnerRun
           ? `${packet}\nThis is an answer comparison, not a proxy act.`
           : packet,
         principles,
-        alwaysAsk
+        alwaysAsk,
+        format
       );
       const identity = request.directory.slice(request.directory.lastIndexOf("/") + 1);
       const cache = join(out, "judgements", identity);
@@ -403,7 +420,7 @@ export async function prepareOwnerRun(options: RuntimeOptions): Promise<OwnerRun
           if (
             !failure &&
             (proxyVerdict(result.text) === null ||
-              (format === "proxy" && !validProxyAnswer({ ...result, attempts: attempt })))
+              (format === "proxy" && !validProxyAnswer(result)))
           )
             failure = "Malformed judgement response";
           const saved = {
@@ -439,7 +456,7 @@ export async function prepareOwnerRun(options: RuntimeOptions): Promise<OwnerRun
   };
 }
 
-export function validProxyAnswer(answer: ProxyResult): boolean {
+export function validProxyAnswer(answer: Pick<ProxyResult, "text" | "failure">): boolean {
   const verdict = proxyVerdict(answer.text);
   return (
     answer.failure === null &&

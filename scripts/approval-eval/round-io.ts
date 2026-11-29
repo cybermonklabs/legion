@@ -5,6 +5,7 @@ import type { CaseKind } from "./build-corpus";
 import { numberOf, pool, recordOf, stringOf } from "./corpus-io";
 import type { SliceName } from "./draw-io";
 import { type FaultKind, servedModelFault } from "./models";
+import type { OwnerWords } from "./owner-history";
 import type { RecipeName } from "./recipes";
 import type { ReplayedDocument } from "./replay";
 import type { RetrievalRoute } from "./retrieval";
@@ -194,6 +195,7 @@ export interface CachedEvidence {
   /** How many examples the retrieval was run for, so a round wanting more rebuilds it. */
   examples: number;
   nearest: CachedNearest | null;
+  ownerWords?: OwnerWords[];
 }
 
 /** Why one case's evidence was not read, which each caller answers for itself. */
@@ -256,6 +258,22 @@ export function cachedEvidenceOf(text: string): CachedEvidence | null {
   if (numberOf(record.version) !== CACHE_VERSION || !Array.isArray(record.documents)) return null;
   const nearest = nearestOf(record.nearest);
   if (nearest === undefined) return null;
+  const ownerWords = record.ownerWords;
+  if (
+    ownerWords !== undefined &&
+    (!Array.isArray(ownerWords) ||
+      ownerWords.some((value) => {
+        const word = recordOf(value);
+        return (
+          !word ||
+          typeof word.at !== "string" ||
+          !Number.isFinite(Date.parse(word.at)) ||
+          typeof word.source !== "string" ||
+          typeof word.text !== "string"
+        );
+      }))
+  )
+    return null;
   return {
     version: CACHE_VERSION,
     caseId,
@@ -265,6 +283,7 @@ export function cachedEvidenceOf(text: string): CachedEvidence | null {
     documents: record.documents as ReplayedDocument[],
     examples,
     nearest,
+    ownerWords: ownerWords as OwnerWords[] | undefined,
   };
 }
 

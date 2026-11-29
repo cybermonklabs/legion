@@ -87,6 +87,7 @@ export async function runSealPackets(argv: string[]): Promise<number> {
       corpus: { type: "string" },
       "principles-path": { type: "string" },
       manual: { type: "string" },
+      "source-cache": { type: "string" },
       "case-ids": { type: "string" },
     },
   });
@@ -98,12 +99,16 @@ export async function runSealPackets(argv: string[]): Promise<number> {
     !values["principles-path"]
   )
     throw new Error("--cases, --framing, --out, --person and --principles-path are required");
+  if (!values.corpus && !values["case-ids"])
+    throw new Error(
+      "Full packet sealing requires --corpus with the owner's full build-corpus output"
+    );
   const out = await outDirectory(values.out);
   const all = z.array(BlindInput).parse(await Bun.file(values.cases).json());
   const tests = z
     .array(z.object({ task: z.string() }))
     .parse(await Bun.file(values.framing).json());
-  const source = await cachedCliSource(join(out, "source-cache"));
+  const source = await cachedCliSource(values["source-cache"] ?? join(out, "source-cache"));
   const issueMap = new Map<string, HistoricalEvent[]>();
   const issues = [
     ...new Set(all.flatMap((item) => /\b[A-Z][A-Z0-9]+-\d+\b/.exec(item.item)?.[0] ?? [])),
@@ -202,7 +207,13 @@ export async function runSealPackets(argv: string[]): Promise<number> {
       cache: join(out, "negative-control-evidence"),
       datingRule: false,
     });
-    const control = packetDatingControl(packet, uncut);
+    let control: ReturnType<typeof packetDatingControl> | null = null;
+    try {
+      control = packetDatingControl(packet, uncut);
+    } catch (error) {
+      if (!(error instanceof Error) || !error.message.startsWith("No later owner decision"))
+        throw error;
+    }
     await Bun.write(
       join(out, `${item.id}-negative-control.json`),
       JSON.stringify(control, null, 2)
@@ -212,17 +223,21 @@ export async function runSealPackets(argv: string[]): Promise<number> {
       at: item.t,
       newestAt: packet.newestAt,
       counts: packet.counts,
+      size: packet.size,
+      fileBytes: Buffer.byteLength(JSON.stringify(packet, null, 2)),
       principlesVersion: packet.principles.version,
       manual,
       control,
     });
     console.log(
-      `${item.id}: ${JSON.stringify(packet.counts)}; principles v${packet.principles.version ?? "none"}; newest ${packet.newestAt} < ${item.t}`
+      `${item.id}: ${packet.size.bytes} model-input bytes; ${packet.size.estimatedTokens} estimated tokens; ${JSON.stringify(packet.counts)}; principles v${packet.principles.version ?? "none"}; newest ${packet.newestAt} < ${item.t}; control ${control ? `${control.source} at ${control.laterAt}: ${control.text}` : "no later owner decision in this issue"}`
     );
   }
   await Bun.write(join(out, "manifest.json"), JSON.stringify(manifest, null, 2));
   if (manifest.every((item) => item.counts.principles === 0))
     console.warn("WARNING: every sealed packet has zero principles entries");
+  if (manifest.every((item) => !item.control))
+    throw new Error("Dating negative control failed: no later owner decision was exposed");
   return 0;
 }
 if (import.meta.main) {

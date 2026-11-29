@@ -11,6 +11,8 @@ export type PrinciplesHistory = z.infer<typeof PrinciplesHistory>;
 export interface PrincipleEntry {
   text: string;
   newestAt: string;
+  directive: boolean;
+  sources: { link: string; at: string }[];
 }
 export interface PrincipleContext {
   year?: number;
@@ -18,6 +20,10 @@ export interface PrincipleContext {
   recordDates?: Readonly<Record<string, string>>;
   datingRule?: boolean;
 }
+const references = (text: string) =>
+  [...text.matchAll(/dispatch:\/\/[^\s)\]>]+/g)].map((match) =>
+    match[0].split("#")[0].replace(/[.,;:]+$/, "")
+  );
 
 export function principleEntries(
   text: string,
@@ -27,46 +33,87 @@ export function principleEntries(
   const cutoff = Date.parse(before);
   if (!Number.isFinite(cutoff)) throw new Error("The case has no readable answer time");
   const year = context.year ?? new Date(before).getUTCFullYear();
-  const units: string[] = [];
+  const units: { text: string; section: number; list: boolean }[] = [];
+  let section = 0;
   let bullet = "";
+  const flush = () => {
+    if (bullet) units.push({ text: bullet, section, list: true });
+    bullet = "";
+  };
   for (const line of text.split(/\r?\n/)) {
     if (/^(?:Open anchored threads:|Document token:)/.test(line)) break;
-    if (/^\s*#|^\s*:::/.test(line)) continue;
+    if (/^\s*#/.test(line)) {
+      flush();
+      section++;
+      continue;
+    }
+    if (/^\s*:::/.test(line)) continue;
     if (/^\s*(?:[-*+]|\d+\.)\s/.test(line)) {
-      if (bullet) units.push(bullet);
+      flush();
       bullet = line.trim();
     } else if (bullet && /^\s{2,}\S/.test(line)) bullet += ` ${line.trim()}`;
     else {
-      if (bullet) {
-        units.push(bullet);
-        bullet = "";
-      }
-      if (line.trim()) units.push(line.trim());
+      flush();
+      if (line.trim()) units.push({ text: line.trim(), section, list: false });
     }
   }
-  if (bullet) units.push(bullet);
+  flush();
+  const sectionSources = new Map<number, { link: string; at: string }[]>();
+  for (const unit of units)
+    for (const link of references(unit.text)) {
+      const at = context.recordDates?.[link];
+      if (at) {
+        const sources = sectionSources.get(unit.section) ?? [];
+        if (!sources.some((source) => source.link === link)) sources.push({ link, at });
+        sectionSources.set(unit.section, sources);
+      }
+    }
   return units.flatMap((unit) => {
     const dates = [
-      ...unit.matchAll(
+      ...unit.text.matchAll(
         /\b\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))?/g
       ),
     ].map((match) => Date.parse(match[0]) + (match[0].length === 10 ? 86_400_000 - 1 : 0));
-    for (const match of unit.matchAll(/(?<![\d-])(\d{2})-(\d{2})(?![\dT-])/g)) {
+    for (const match of unit.text.matchAll(/(?<![\d-])(\d{2})-(\d{2})(?![\dT-])/g)) {
       const month = Number(match[1]),
         day = Number(match[2]);
       if (month >= 1 && month <= 12 && day >= 1 && day <= 31)
         dates.push(Date.UTC(year, month - 1, day + 1) - 1);
     }
-    for (const match of unit.matchAll(/dispatch:\/\/[^\s)\]>]+/g)) {
-      const date = context.recordDates?.[match[0].split("#")[0].replace(/[.,;:]+$/, "")];
-      if (context.recordDates && !date) return [];
-      if (date) dates.push(Date.parse(date));
-    }
+    const refs = references(unit.text);
+    if (context.recordDates && refs.some((link) => !context.recordDates?.[link])) return [];
+    const sources = sectionSources.get(unit.section) ?? [];
+    dates.push(...sources.map((source) => Date.parse(source.at)));
     if (context.createdAt) dates.push(Date.parse(context.createdAt));
     const newest = dates.length ? Math.max(...dates) : Number.NaN;
     if (!Number.isFinite(newest) || (context.datingRule !== false && newest >= cutoff)) return [];
-    return [{ text: unit, newestAt: new Date(newest).toISOString() }];
+    const introduction =
+      /^(?:How\b|This (?:document|list|guide)\b|As of\b|None of\b|Architects read\b)/i.test(
+        unit.text
+      );
+    const directive =
+      !introduction &&
+      (unit.list ||
+        /\b(?:should|must|never|instead|only when|no longer|needs? to|requires?)\b|^(?:Use|Keep|Do not|Don't|Stop|Approve|Remove|Replace)\b/i.test(
+          unit.text
+        ));
+    return [{ text: unit.text, newestAt: new Date(newest).toISOString(), directive, sources }];
   });
+}
+
+/** A dated introduction or a later editorial revision is not a later owner decision. */
+export function laterOwnerDecision(
+  entries: readonly PrincipleEntry[],
+  before: string,
+  cutText: string
+) {
+  for (const entry of entries) {
+    if (!entry.directive || cutText.includes(entry.text)) continue;
+    const source = entry.sources.find((source) => Date.parse(source.at) >= Date.parse(before));
+    if (source)
+      return { text: entry.text, laterAt: new Date(source.at).toISOString(), source: source.link };
+  }
+  return null;
 }
 
 export function principlesAt(history: PrinciplesHistory, before: string, datingRule = true) {

@@ -54,7 +54,7 @@ The Jev arms require `TYPESAFE_API_KEY` through the credential broker.
 ## C8: approvals and questions, beside the previous version
 
 Supply principles history as a JSON array of `{number, createdAt, text, recordDates}`.
-`recordDates` maps each cited record URL to its creation timestamp.
+`recordDates` maps each cited record URL to its newest creation, update or answer timestamp.
 The packet builder selects the newest document version created before each answer and cuts its individual list entries by their newest source timestamp, including short month-day dates.
 A cited entry whose record cannot be dated is excluded.
 An undated entry is available only once the selected document version existed.
@@ -64,6 +64,9 @@ bun scripts/approval-eval/c8.ts \
   --corpus "$R/corpus" --round "$R/round" --cut '<ISO time>' \
   --principles "$R/principles-history.json" --out "$R/c8" --k 3
 ```
+
+The runner supplements cached documents with the actual owner's dated words on the issue.
+`--person <owner login>` overrides the corpus owner's identity for this read-only replay.
 
 `--slices <directory>` overrides the corpus's `slices` directory.
 `--concurrency <n>` defaults to four.
@@ -97,8 +100,9 @@ A kind with no report cases prints zero and fails.
 The report records each case's principles version and entry count and warns if all counts are zero.
 
 The dating negative control uses the measured packet builder twice, with and without dating.
-It fails unless an actual later principles entry appears only in the undated packet and identifies that entry and its date.
-Turning off neighbour dating alone is a no-op for an already time-cut retrieval cache; the principles leg is the control's active difference.
+It fails unless a sourced later decision of the owner appears only in the undated packet, and names that decision, its record link and date.
+Editorial introductions and document publication dates alone do not qualify.
+The owner-word and principles cuts are active differences; removing neighbour dating alone is a no-op for an already time-cut retrieval cache.
 Outputs are `c8.md`, `c8.json`, `packets.json` and per-attempt transcripts.
 
 ## C6: sealed historical packets, blind to the arm
@@ -109,10 +113,10 @@ Build packets from the original case and framing files with read-only sources:
 bun scripts/approval-eval/seal-packets.ts \
   --cases '<private cases.json>' --framing '<private tests.json>' \
   --person '<owner login>' --principles-path '<principles artifact API path>' \
-  --out "$R/packets"
+  --corpus "$R/corpus" --out "$R/packets"
 bun scripts/approval-eval/c6.ts \
   --cases '<private cases.json>' --packets "$R/packets" \
-  --c1-label "$R/c1-label.json" --out "$R/c6"
+  --c1-label "$R/c1-label.json" --labels "$R/settled-labels.json" --out "$R/c6"
 ```
 
 `cases.json` is an array of `{id, t, item, bar, settled_by}`; labels and settlement links do not reach the tested model.
@@ -120,8 +124,13 @@ The builder retains the original task framing while replacing live discovery wit
 It replays the request and options, pre-cut issue events and owner comments, explicitly requested document versions, earlier answered decisions and the eligible principles version.
 Each packet records component counts and its newest evidence timestamp, which must strictly precede `t`.
 Documents use the shared replay and render leak checks, and neighbours use the shared retrieval and evidence-cache formats.
-`--corpus <directory>` supplies a larger existing corpus; otherwise the builder derives one from the case issues.
-`--case-ids <ids>` builds an explicit subset.
+`--corpus <directory>` supplies the owner's full `build-corpus.ts` output and is required for a full seal.
+Only an explicit `--case-ids <ids>` smoke may derive neighbours from the case issues instead.
+`--source-cache <directory>` reuses previously fetched read-only source responses across output directories.
+Issue history keeps comments, requests, answers, status and link changes, and document-version metadata, but not repeated document bodies or diffs.
+The builder and C6 runner reject packets above 750,000 estimated tokens (2.2 UTF-8 bytes per token); this leaves room within the measured model's million-token window for the skill, tools and response.
+An oversized packet names the case and largest component; it is never truncated.
+The seal manifest records every packet's model-input bytes, estimated tokens and component counts before any model call.
 For a pull request whose pre-cut head cannot be established, provide a verified historical `{at, head, text, source}` component as `<case id>-github.json` under `--manual <directory>`.
 The builder refuses an unprovable historical component instead of substituting today's diff.
 Private packets, histories and labels stay outside this repository.
@@ -134,6 +143,16 @@ Before counting, C1 needs a separate sourced label record:
 
 `bar` is `act`, `changes` or `hold`.
 The label record is printed in the report but not supplied to the model.
+
+An ACT question with options also needs a private entry in `--labels`, keyed by case id:
+
+```json
+{"C2":{"selected":["The settled option, in the packet's wording"],"source":"<owner decision link>","item_source":"<item link>","reason":"Why the recorded choice settles this request."}}
+```
+
+The scorer requires that option set as well as ACT; choosing the opposite option earns no agreement.
+Label records are not included in tested packets.
+`--rescore-from <saved C6 directory>` scores its saved blinded answers and run key without any model calls.
 A full run requires fourteen cases and two valid independent judgements per case and arm.
 `--max-cases <n>` or `--case-ids <ids>` selects a smoke.
 `--model`, `--omp`, `--thinking` and `--concurrency` work as in C8.
@@ -166,7 +185,7 @@ These public fixtures are regression data, not a fresh blind sample.
 
 ## Cache, exit codes and local checks
 
-Each valid judgement is cached under its packet, arm, repetition, skill bytes and runtime identity.
+Each valid judgement is cached under its packet, arm, repetition, owner, skill bytes and model configuration (model, reasoning effort, models file and executable), not the runner's source text.
 An identical command reuses valid answers without another model call.
 Faults, malformed responses, invalid option selections and bad ledgers are recorded as attempts, not final answers; up to three attempts are made per invocation.
 Two out-of-packet-access attempts stop that judgement early.

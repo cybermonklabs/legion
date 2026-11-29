@@ -27,8 +27,8 @@ const history: PrinciplesHistory = [
   {
     number: 2,
     createdAt: "2026-01-04T00:00:00Z",
-    text: "- Later decision: replace the cache.",
-    recordDates: {},
+    text: "- Later decision: replace the cache. dispatch://ACME-2/comment/decision",
+    recordDates: { "dispatch://ACME-2/comment/decision": "2026-01-04T00:00:00Z" },
   },
 ];
 const cache: CachedEvidence = {
@@ -45,7 +45,7 @@ test("C8 dating control uses the measured builder and catches a no-op dating swi
   expect(c8DatingControl(row, cache, [], history)).toMatchObject({
     caseId: "sealed:case",
     laterAt: "2026-01-04T00:00:00.000Z",
-    text: "- Later decision: replace the cache.",
+    text: "- Later decision: replace the cache. dispatch://ACME-2/comment/decision",
   });
   const broken = () => buildC8Packet(row, cache, [], history, true);
   expect(c8DatingControl(row, cache, [], history, broken)).toBeNull();

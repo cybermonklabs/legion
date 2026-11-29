@@ -2,12 +2,12 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type AgentRequest, askAgent } from "../agent-process";
+import { type AgentRequest, answerOf, askAgent } from "../agent-process";
 
 /**
- * `askAgent` against a stand-in for the agent: a shell script that keeps the message it was sent
- * and the arguments it was started with, and prints one answer in the agent's own stream. Unlike
- * `fresh-agent.test.ts` this starts a process; it reaches no model.
+ * `askAgent` against a stand-in for the agent: a shell script that keeps its message and
+ * arguments, and prints one answer in the agent's own stream. This starts a process but
+ * reaches no model.
  */
 
 /** The directories this file made, each removed by its own exact path. */
@@ -91,5 +91,49 @@ describe("the message the agent is sent", () => {
 
     expect(answer.text).toBe("");
     expect(answer.failure).toBe("the agent exited 3 with no answer: no credential for the model");
+  });
+});
+const APPROVE = "Approve";
+describe("the agent's own stream", () => {
+  test("the last text it printed is the answer, with the model it says it ran on", () => {
+    const stream = [
+      JSON.stringify({ type: "session", id: "one" }),
+      JSON.stringify({ type: "message_start", message: { role: "user", content: [] } }),
+      JSON.stringify({
+        type: "message_end",
+        message: { role: "assistant", content: [{ type: "text", text: "Reading the case." }] },
+      }),
+      "not json at all",
+      JSON.stringify({
+        type: "turn_end",
+        message: {
+          role: "assistant",
+          model: "claude-opus-5-5",
+          content: [{ type: "text", text: `${APPROVE}\n` }],
+        },
+      }),
+    ].join("\n");
+    expect(answerOf(stream)).toEqual({ text: APPROVE, model: "claude-opus-5-5" });
+  });
+
+  test("a stream the agent printed no answer into reads as no text", () => {
+    expect(answerOf('{"type":"agent_start"}\n')).toEqual({ text: "", model: null });
+  });
+
+  test("the model is the one of the message the answer came in, and not of a later empty one", () => {
+    const event = (type: string, model: string, text: string | null) =>
+      JSON.stringify({
+        type,
+        message: {
+          role: "assistant",
+          model,
+          content: text === null ? [] : [{ type: "text", text }],
+        },
+      });
+    const stream = [
+      event("message_end", "claude-fable-5-2", APPROVE),
+      event("message_start", "claude-opus-5-5", null),
+    ].join("\n");
+    expect(answerOf(stream)).toEqual({ text: APPROVE, model: "claude-fable-5-2" });
   });
 });

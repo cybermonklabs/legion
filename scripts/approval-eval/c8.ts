@@ -14,7 +14,9 @@ import {
   proxyVerdict,
   type Vote,
 } from "./owner-eval";
-import { PrinciplesHistory, principlesAt } from "./owner-principles";
+import { cachedCliSource, readIssueEvents } from "./owner-evidence";
+import { issueOwnerWords, ownerWordEntries } from "./owner-history";
+import { laterOwnerDecision, PrinciplesHistory, principlesAt } from "./owner-principles";
 import {
   type OwnerArm,
   type ProxyResult,
@@ -59,9 +61,15 @@ export function buildC8Packet(
     if (!past) throw new Error(`Unknown neighbour ${neighbour.caseId}`);
     return past;
   });
-  const evidence = renderChecked(row, cache.documents, "assert-no-leak", {
-    issueTitle: cache.issueTitle,
-  }).text;
+  const ownerWords = (cache.ownerWords ?? []).filter(
+    (word) => !datingRule || Date.parse(word.at) < Date.parse(row.answeredAt)
+  );
+  const evidence =
+    renderChecked(row, cache.documents, "assert-no-leak", {
+      issueTitle: cache.issueTitle,
+    }).text +
+    "\n\nOwner's words on this issue:\n" +
+    ownerWords.map((word) => `${word.at} ${word.source}\n${word.text}`).join("\n\n");
   const packet = ownerPacket(
     row,
     evidence,
@@ -69,7 +77,7 @@ export function buildC8Packet(
     neighbours,
     { datingRule, principlesAreCut: true }
   );
-  return { packet, principles };
+  return { packet, principles, ownerWords };
 }
 
 export function c8DatingControl(
@@ -81,12 +89,13 @@ export function c8DatingControl(
 ) {
   const cut = build(row, cache, corpus, history, true);
   const uncut = build(row, cache, corpus, history, false);
-  const later = uncut.principles.entries.find(
-    (entry) =>
-      Date.parse(entry.newestAt) >= Date.parse(row.answeredAt) && !cut.packet.includes(entry.text)
+  const later = laterOwnerDecision(
+    [...uncut.principles.entries, ...ownerWordEntries(uncut.ownerWords)],
+    row.answeredAt,
+    cut.packet
   );
   return later && uncut.packet.includes(later.text)
-    ? { caseId: row.caseId, laterAt: later.newestAt, text: later.text, packet: uncut.packet }
+    ? { caseId: row.caseId, ...later, packet: uncut.packet }
     : null;
 }
 
@@ -132,6 +141,7 @@ export async function runC8(argv: string[]): Promise<number> {
       principles: { type: "string" },
       thinking: { type: "string", default: "high" },
       "homes-root": { type: "string" },
+      person: { type: "string" },
       k: { type: "string", default: "3" },
       model: { type: "string", default: "claude-opus-5-5" },
       omp: { type: "string", default: Bun.which("omp") ?? "/opt/omp/bin/omp" },
@@ -175,12 +185,15 @@ export async function runC8(argv: string[]): Promise<number> {
     return row;
   });
   const history = PrinciplesHistory.parse(await Bun.file(values.principles).json());
+  const person = values.person ?? corpus.snapshot.person;
+  const source = await cachedCliSource(join(values.out, "historical-source"));
   const runtime = await prepareOwnerRun({
     out: values.out,
     model: values.model,
     omp: values.omp,
     thinking: values.thinking,
     homesRoot: values["homes-root"],
+    owner: { email: person, github: person.split("@")[0] },
   });
   const packets = await Promise.all(
     selected.map(async (row) => {
@@ -190,6 +203,10 @@ export async function runC8(argv: string[]): Promise<number> {
         cache.documents.some((document) => document.refusal !== null || document.markdown === null)
       )
         throw new Error(`Case ${row.caseId} has unreadable evidence`);
+      if (cache.ownerWords === undefined) {
+        if (!row.issueKey) throw new Error(`Case ${row.caseId} has no issue for owner-word replay`);
+        cache.ownerWords = issueOwnerWords(await readIssueEvents(source, row.issueKey), person);
+      }
       const built = buildC8Packet(row, cache, corpus.rows, history);
       const control = c8DatingControl(row, cache, corpus.rows, history);
       console.log(
@@ -363,7 +380,7 @@ export async function runC8(argv: string[]): Promise<number> {
       );
   }
   lines.push(
-    `\nDating negative control: ${control ? `real principle dated ${control.laterAt} appears only with dating removed for ${control.caseId}: ${control.text}` : "NONE — FAIL"}`,
+    `\nDating negative control: ${control ? `owner decision dated ${control.laterAt} from ${control.source} appears only with dating removed for ${control.caseId}: ${control.text}` : "NONE — FAIL"}`,
     `${report.smoke ? "SMOKE ONLY; " : ""}${faults.length ? "INCOMPLETE (attempt budget exhausted)" : report.passes ? "PASS" : "FAIL"}`
   );
   console.log(lines.join("\n"));
