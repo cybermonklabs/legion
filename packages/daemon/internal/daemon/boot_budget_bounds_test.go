@@ -795,10 +795,10 @@ func requireLoggedBefore(t *testing.T, log, msg, later string) {
 }
 
 // workflowRowBoot boots a workflow daemon on cfg, with bound on each claim-step call, whose boot
-// waits at overrides.supervising — run has built its supervisor, no claim is restored, the boot is
-// not yet recorded and supervision.start has not begun — until the test holds the lock statement
-// takes on what (lockOnCall), so every statement of the boot from then on that needs it waits on
-// it. st is the test's own store over cfg's database. It answers the boot and the lock.
+// waits at overrides.supervising — run has built its supervisor, no claim is restored and
+// supervision.start has not begun — until the test holds the lock statement takes on what
+// (lockOnCall), so every statement of the boot from then on that needs it waits on it. st is the
+// test's own store over cfg's database. It answers the boot and the lock.
 func workflowRowBoot(t *testing.T, cfg config.Config, st *store.Store, call string, bound time.Duration, what, statement string) (rowBoot, *testLock) {
 	t.Helper()
 	o := fakeRuntime(fake.NewRuntime(), &built{})
@@ -964,7 +964,7 @@ func TestBootBudgetEachClaimStepCallEndsAtItsOwnBound(t *testing.T) {
 		}},
 		{"2", "start stopped resume clocks", func(t *testing.T) {
 			// The lock is taken at overrides.supervising; between it and the clocks' start the boot
-			// writes its record (daemon_boot) and reads the pause (project_pauses).
+			// reads the pause (project_pauses).
 			cfg := workflowConfig(t, workflowNATS(t))
 			st := openTestStore(t, cfg)
 			b, lock := workflowRowBoot(t, cfg, st, startStoppedResumeClocksCall, bound, "the table pod_resumes", "lock table pod_resumes in access exclusive mode")
@@ -994,8 +994,8 @@ func TestBootBudgetEachClaimStepCallEndsAtItsOwnBound(t *testing.T) {
 		}},
 		{"5", "ask live pause stops", func(t *testing.T) {
 			// The lock is taken at overrides.supervising; between it and the stops' ask the boot
-			// writes its record, the resume clocks (pod_resumes) and the names it holds
-			// (claim_sessions), and restores the live claim, which it does not repair.
+			// writes the resume clocks (pod_resumes) and the names it holds (claim_sessions), and
+			// restores the live claim, which it does not repair.
 			cfg := workflowConfig(t, workflowNATS(t))
 			project, issue := claimProjectOf(t, cfg), cfg.Project+"-901"
 			putClaim(t, cfg, earlierBootClaim(project, projectTokens(t, project)(issue, claim.RoleImplementer), issue, "ses_live", supervise.StateIdle, 1))
@@ -1007,8 +1007,8 @@ func TestBootBudgetEachClaimStepCallEndsAtItsOwnBound(t *testing.T) {
 		}},
 		{"6", "expedite pause stops", func(t *testing.T) {
 			// The lock is taken at overrides.supervising; between it and the expedite the boot
-			// writes its record, the resume clocks and the names it holds, and the stops' ask, which
-			// with no live claim writes no outbox row.
+			// writes the resume clocks and the names it holds, and the stops' ask, which with no live
+			// claim writes no outbox row.
 			cfg := workflowConfig(t, workflowNATS(t))
 			st := openTestStore(t, cfg)
 			pause := openPause(t, st, cfg)

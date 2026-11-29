@@ -57,9 +57,9 @@ func heldCatchUpOverrides(t *testing.T, rt runtime.Runtime) overrides {
 
 // timedBootReconcile is bootReconcileStall telling, of its boot orphan reconciliation (grace
 // zero), when the call began and returned, the deadline of the context it was given and why that
-// context ended. The tests read these against each other and against the boot's record of its
-// start, never how long the call took, so the seconds a loaded machine spends on the boot's steps
-// before the call, or in waking the call once its deadline has passed, move nothing they read.
+// context ended. The tests read these against each other, never how long the call took, so the
+// seconds a loaded machine spends on the boot's steps before the call, or in waking the call once
+// its deadline has passed, move nothing they read.
 type timedBootReconcile struct {
 	*bootReconcileStall
 	ended chan bootReconcileEnded
@@ -100,10 +100,9 @@ func (r *timedBootReconcile) ReconcileOrphans(ctx context.Context, known []runti
 // (catchUpPacing.restore): the row the previous daemon held is joined to the pacing again — here,
 // with no pacer, made due at once (join) — and the daemon starts.
 //
-// The reconciliation's bound begins after the boot is recorded (store.RecordBoot), so the test
-// reads that it ran out no earlier than bootTimeout after the boot's recorded start, not off how
-// long the reconciliation took: on a loaded machine the steps between the record and the
-// reconciliation take seconds.
+// The test reads the deadline the call was given against the moment it began, and that the call
+// returned no earlier than that deadline. It never reads how long the call took, so the seconds a
+// loaded machine spends on the boot's steps before the call move nothing it reads.
 func TestBootBudgetRestoresHeldCatchUpsAfterAnOrphanReconcileSpendsItsWholeBound(t *testing.T) {
 	t.Parallel()
 	cfg, st, held := heldCatchUpBoot(t)
@@ -113,18 +112,13 @@ func TestBootBudgetRestoresHeldCatchUpsAfterAnOrphanReconcileSpendsItsWholeBound
 	startDaemon(t, cfg, o)
 
 	ended := testwait.Receive(t, "the boot's orphan reconciliation to end", rt.ended)
-	var recorded time.Time
-	if err := st.Pool().QueryRow(context.Background(), "select started_at from daemon_boot where project = $1 order by id desc limit 1",
-		cfg.Project).Scan(&recorded); err != nil {
-		t.Fatalf("read the start of the boot the daemon recorded: %v", err)
-	}
-	// The bound ran out no earlier than bootTimeout after the boot's recorded start, to within the
-	// moment between the record's clock read and its write: a reconciliation its context cut no
-	// earlier than that spent all of it.
-	spent := recorded.Add(bootTimeout)
-	if !errors.Is(ended.err, context.DeadlineExceeded) || ended.returned.Before(spent.Add(-time.Second)) {
-		t.Fatalf("the boot's orphan reconciliation returned at %s with %v, want it to wait out its whole bound of %s, which ran out no earlier than %s",
-			ended.returned.UTC().Format(time.RFC3339Nano), ended.err, bootTimeout, spent.UTC().Format(time.RFC3339Nano))
+	// The call is given its whole bound, less the moment between the bound's start and the call,
+	// and never more, and its context cut it no earlier than the deadline it was given.
+	given := ended.deadline.Sub(ended.began)
+	if !errors.Is(ended.err, context.DeadlineExceeded) || given > bootTimeout || given < bootTimeout-3*time.Second ||
+		ended.returned.Before(ended.deadline) {
+		t.Fatalf("the boot's orphan reconciliation was given %s and returned at %s with %v, want it to wait out its whole bound of %s, until its deadline %s",
+			given, ended.returned.UTC().Format(time.RFC3339Nano), ended.err, bootTimeout, ended.deadline.UTC().Format(time.RFC3339Nano))
 	}
 	var nextAt time.Time
 	if err := st.Pool().QueryRow(context.Background(), "select next_at from outbox where id = $1", held).Scan(&nextAt); err != nil {
