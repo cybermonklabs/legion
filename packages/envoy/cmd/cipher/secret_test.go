@@ -726,7 +726,7 @@ func storeOpens(t *testing.T) (*testStores, func() int) {
 		return nil, fmt.Errorf("the Secret Manager client must not be dialled")
 	})
 	gcptest.UseLentAccessToken(t, &stores.gcp, "lent-store-opens-token", "ada@example.com")
-	t.Cleanup(memory.SwapHooks(memory.Hooks{Opened: func(*memory.Writer) { opened.Add(1) }}))
+	stores.memory.Opened = func(*memory.Writer) { opened.Add(1) }
 	return stores, func() int { return int(opened.Load()) }
 }
 

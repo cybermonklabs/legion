@@ -30,7 +30,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/aws/awstest"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
-	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -104,7 +103,7 @@ func TestCreateSignalHelper(t *testing.T) {
 			fmt.Println("REREAD", name)
 			return served(name)
 		})
-		t.Cleanup(memory.SwapHooks(memory.Hooks{Applied: func(call string) { fmt.Println("APPLIED", call) }}))
+		stores.memory.Applied = func(call string) { fmt.Println("APPLIED", call) }
 	default:
 		fake := gcptest.NewFakeSecretManager()
 		switch os.Getenv("AGENT_SECRETS_CREATE_ADD") {

@@ -1,8 +1,8 @@
 // packages/envoy/cmd/cipher/memory_rig_test.go
 //
 // The memory store as the secret forms' tests write it: a memory secrets file in the test's own
-// directory, which the fake broker follows (memoryServedBy) and agent-secrets writes, and the
-// hooks of every writer the forms open over it (memory.SwapHooks).
+// directory, which the fake broker follows (memoryServedBy) and agent-secrets writes, and what the
+// rig sees of every writer the forms open over it (memory.Options, in the rig's testStores).
 package main
 
 import (
@@ -61,13 +61,14 @@ func (r *memoryRig) armTagWrite(w *memory.Writer) {
 	}
 }
 
-// newMemoryTypeStore makes an empty memory secrets file in t's directory and hooks every writer
-// opened over it for the rest of t.
+// newMemoryTypeStore makes an empty memory secrets file in t's directory, and testStores whose
+// memory options hand the rig every writer a form opens with them.
 func newMemoryTypeStore(t *testing.T) memoryTypeStore {
 	t.Helper()
 	rig := &memoryRig{path: filepath.Join(t.TempDir(), "secrets.json")}
 	writeMemoryFile(t, rig.path, nil)
-	t.Cleanup(memory.SwapHooks(memory.Hooks{
+	stores := newTestStores(t)
+	stores.memory = memory.Options{
 		Opened: func(w *memory.Writer) {
 			rig.mu.Lock()
 			defer rig.mu.Unlock()
@@ -92,8 +93,8 @@ func newMemoryTypeStore(t *testing.T) memoryTypeStore {
 				after()
 			}
 		},
-	}))
-	return memoryTypeStore{rig: rig, st: newTestStores(t)}
+	}
+	return memoryTypeStore{rig: rig, st: stores}
 }
 
 // memoryFile is the memory secrets file's shape.

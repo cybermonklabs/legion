@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
 // TestACreateWaitingOnTheLockEndsWithItsDeadline: while another process holds the memory file's
@@ -18,7 +19,7 @@ import (
 // makes its secret.
 func TestACreateWaitingOnTheLockEndsWithItsDeadline(t *testing.T) {
 	t.Run("control: the lock free", func(t *testing.T) {
-		w, _ := openCreateWriter(t)
+		w, _ := openCreateWriter(t, memory.Options{})
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
 		if err := w.PrepareCreate("test/control", map[string]string{"tier": "agent"}).Store(ctx, "control-value"); err != nil {
@@ -29,7 +30,7 @@ func TestACreateWaitingOnTheLockEndsWithItsDeadline(t *testing.T) {
 		}
 	})
 	t.Run("the lock held past the deadline", func(t *testing.T) {
-		w, path := openCreateWriter(t)
+		w, path := openCreateWriter(t, memory.Options{})
 		lock, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
 		if err != nil {
 			t.Fatal(err)

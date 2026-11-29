@@ -12,8 +12,9 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
-// openCreateWriter is a memory writer over an empty secrets file of its own, under prefix test/.
-func openCreateWriter(t *testing.T) (*memory.Writer, string) {
+// openCreateWriter is a memory writer over an empty secrets file of its own, under prefix test/,
+// opened with opts.
+func openCreateWriter(t *testing.T, opts memory.Options) (*memory.Writer, string) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "secrets.json")
 	if err := os.WriteFile(path, []byte(`{"secrets": []}`), 0o600); err != nil {
@@ -21,7 +22,7 @@ func openCreateWriter(t *testing.T) (*memory.Writer, string) {
 	}
 	w, err := memory.Backend{}.OpenWriter(context.Background(), secretstore.Settings{
 		Store: memory.Name, Prefix: "test/", Fields: map[string]string{"memory_secrets_file": path},
-	}, secretstore.WriterOptions{})
+	}, secretstore.WriterOptions{Stores: []secretstore.StoreOptions{opts}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,14 +35,12 @@ func openCreateWriter(t *testing.T) (*memory.Writer, string) {
 // command that checks it. Before Store begins and after it answers success it names nothing.
 func TestUnsettledNamesTheSecretWhileTheCreateIsInFlight(t *testing.T) {
 	applied, release := make(chan struct{}), make(chan struct{})
-	restore := memory.SwapHooks(memory.Hooks{Applied: func(call string) {
+	w, path := openCreateWriter(t, memory.Options{Applied: func(call string) {
 		if call == "create" {
 			close(applied)
 			<-release
 		}
 	}})
-	defer restore()
-	w, path := openCreateWriter(t)
 	c := w.PrepareCreate("test/in-flight", nil)
 	if got := c.Unsettled(); got != "" {
 		t.Fatalf("before Store, Unsettled = %q, want nothing", got)
@@ -75,7 +74,7 @@ func TestUnsettledNamesTheSecretWhileTheCreateIsInFlight(t *testing.T) {
 // second signal's handler), so under -race the two share nothing unguarded. A lost answer leaves
 // Unsettled naming the secret.
 func TestUnsettledReadsAsStoreRuns(t *testing.T) {
-	w, _ := openCreateWriter(t)
+	w, _ := openCreateWriter(t, memory.Options{})
 	w.LoseNext("create")
 	c := w.PrepareCreate("test/race", nil)
 	start, done := make(chan struct{}), make(chan struct{})

@@ -47,37 +47,8 @@ type Writer struct {
 	mu   sync.Mutex
 	lose map[string]*atomic.Bool
 	hang map[string]bool
-	// applied is Hooks.Applied as the writer was opened with it.
+	// applied is Options.Applied as the writer was opened with it.
 	applied func(call string)
-}
-
-// Hooks are what a test sees of the writers OpenWriter opens.
-type Hooks struct {
-	// Opened is handed each writer OpenWriter opens.
-	Opened func(w *Writer)
-	// Applied, when set, runs once a write of kind call ("create", "set", "tags", "delete" or
-	// "restore") has changed the file, before the call answers, so a test can be the writer that
-	// changes the secret between this one's write and its read-back.
-	Applied func(call string)
-}
-
-var (
-	hooksMu sync.Mutex
-	hooks   Hooks
-)
-
-// SwapHooks makes h the hooks of every writer opened from now on and answers the function that
-// puts the previous ones back.
-func SwapHooks(h Hooks) (restore func()) {
-	hooksMu.Lock()
-	defer hooksMu.Unlock()
-	previous := hooks
-	hooks = h
-	return func() {
-		hooksMu.Lock()
-		defer hooksMu.Unlock()
-		hooks = previous
-	}
 }
 
 // Kind is the memory store as a line names its kind: its name, "memory", as the CLI's lines
@@ -106,8 +77,13 @@ const settingsFile = "memory_secrets_file"
 // OpenWriter opens the writer over the file the broker's settings name (memory_secrets_file). On a
 // system without a file lock between processes it refuses before any write (fileLockMissing). The
 // writer reads and writes the file at its path, and every line and error it makes names the file
-// as secretstore.Settings.Print prints it.
-func (Backend) OpenWriter(_ context.Context, s secretstore.Settings, _ secretstore.WriterOptions) (secretstore.Writer, error) {
+// as secretstore.Settings.Print prints it. A test sees it through its own options (Options, from
+// opts); it refuses options for it that are not an Options.
+func (Backend) OpenWriter(_ context.Context, s secretstore.Settings, opts secretstore.WriterOptions) (secretstore.Writer, error) {
+	own, err := secretstore.OptionsFor[Options](opts)
+	if err != nil {
+		return nil, err
+	}
 	if err := fileLockMissing(); err != nil {
 		return nil, err
 	}
@@ -119,13 +95,9 @@ func (Backend) OpenWriter(_ context.Context, s secretstore.Settings, _ secretsto
 	if err != nil {
 		return nil, err
 	}
-	w := &Writer{Store: store, prefix: s.Prefix, lose: map[string]*atomic.Bool{}, hang: map[string]bool{}}
-	hooksMu.Lock()
-	opened := hooks.Opened
-	w.applied = hooks.Applied
-	hooksMu.Unlock()
-	if opened != nil {
-		opened(w)
+	w := &Writer{Store: store, prefix: s.Prefix, lose: map[string]*atomic.Bool{}, hang: map[string]bool{}, applied: own.Applied}
+	if own.Opened != nil {
+		own.Opened(w)
 	}
 	return w, nil
 }
@@ -185,7 +157,7 @@ func (w *Writer) start(ctx context.Context, call string) (lost *atomic.Bool, err
 	return lost, nil
 }
 
-// didApply runs the Applied hook, where one is set, for a write of kind call that changed the file.
+// didApply runs Options.Applied, where it is set, for a write of kind call that changed the file.
 func (w *Writer) didApply(call string) {
 	if w.applied != nil {
 		w.applied(call)
@@ -473,7 +445,7 @@ func (c *create) MadeBeforeValue() bool { return false }
 // write runs one write of kind call under secretstore.CallDeadline, as every store's write call
 // is: it counts the call and answers what a test set for it (start), changes the file under its
 // lock (edit), whose wait for another writer's lock ends with the deadline having written
-// nothing, runs the Applied hook once the file changed, and answers lostAnswer where a test lost
+// nothing, runs Options.Applied once the file changed, and answers lostAnswer where a test lost
 // its answer.
 func (w *Writer) write(ctx context.Context, call string, change func(secrets []Secret) ([]Secret, error)) error {
 	ctx, cancel := secretstore.WithCallDeadline(ctx)

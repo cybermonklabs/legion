@@ -104,7 +104,12 @@ func TestSecretCreateEndsAStoreCallThatNeverAnswersAtItsDeadline(t *testing.T) {
 			case "memory":
 				rig := storeRigs["memory"](t)
 				held = rig.store
-				t.Cleanup(memory.SwapHooks(memory.Hooks{Opened: func(w *memory.Writer) { w.HangNext("create") }}))
+				stores = rig.store.stores()
+				rigOpened := stores.memory.Opened
+				stores.memory.Opened = func(w *memory.Writer) {
+					rigOpened(w)
+					w.HangNext("create")
+				}
 				broker = startSecretBrokerWith(t, rig.settings, rig.answer)
 				want = append(want, "context deadline exceeded", "did not answer within 300ms", "the store may hold NEW_TEST, made with its value, or no NEW_TEST at all", "`agent-secrets secret show NEW_TEST` says which")
 			default:

@@ -8,15 +8,19 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/aws/awstest"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
 // testStores are the writer options a test arms its fakes in, one field for each store's own
-// options, which the forms it runs open their store with (runSecretOn). Each starts as the store's
-// failing options (awstest.Failing, gcptest.Failing), so a store the test armed no fake for fails the test on first
-// use instead of reaching its production default, a real cloud.
+// options, which the forms it runs open their store with (runSecretOn). Each cloud store's starts
+// as its failing options (awstest.Failing, gcptest.Failing), so a store the test armed no fake for
+// fails the test on first use instead of reaching its production default, a real cloud.
 type testStores struct {
 	aws awsstore.Options
 	gcp gcp.Options
+	// memory is what the memory store's writers show a test; it reaches no network, so its zero
+	// value, none, is its default.
+	memory memory.Options
 }
 
 // newTestStores are testStores whose every collaborator fails t until the test arms it.
@@ -32,5 +36,5 @@ func unarmedStores() *testStores {
 
 // env is the secretEnv a form opens its store with: every store's options.
 func (s *testStores) env() secretEnv {
-	return secretEnv{writers: secretstore.WriterOptions{Stores: []secretstore.StoreOptions{s.aws, s.gcp}}}
+	return secretEnv{writers: secretstore.WriterOptions{Stores: []secretstore.StoreOptions{s.aws, s.gcp, s.memory}}}
 }

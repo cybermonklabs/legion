@@ -17,14 +17,14 @@ import (
 )
 
 // openWriter writes an empty memory secrets file of t's own and opens the memory store's writer
-// over it, as the CLI opens it from the broker's settings.
-func openWriter(t *testing.T) (*memory.Writer, string) {
+// over it with opts, as the CLI opens it from the broker's settings.
+func openWriter(t *testing.T, opts memory.Options) (*memory.Writer, string) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "memory-secrets.json")
 	writeFile(t, path, `{"secrets": []}`)
 	w, err := memory.Backend{}.OpenWriter(context.Background(), secretstore.Settings{
 		Store: memory.Name, Prefix: prefix, Fields: map[string]string{"memory_secrets_file": path},
-	}, secretstore.WriterOptions{})
+	}, secretstore.WriterOptions{Stores: []secretstore.StoreOptions{opts}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -32,20 +32,20 @@ func openWriter(t *testing.T) (*memory.Writer, string) {
 	return w.(*memory.Writer), path
 }
 
-// TestTheAppliedHookRunsOnceEachWriteChangedTheFile: a writer opened under Hooks.Applied runs it
+// TestTheAppliedHookRunsOnceEachWriteChangedTheFile: a writer opened under Options.Applied runs it
 // once for each write that changed the file, naming its kind, with the file already holding the
 // write; a write the store refuses runs it not at all.
 func TestTheAppliedHookRunsOnceEachWriteChangedTheFile(t *testing.T) {
 	var applied []string
 	var path string
-	t.Cleanup(memory.SwapHooks(memory.Hooks{Applied: func(call string) {
+	record := func(call string) {
 		applied = append(applied, call)
 		data, err := os.ReadFile(path)
 		if err != nil || len(data) == 0 {
 			t.Errorf("Applied(%s) ran with the file unread: %v", call, err)
 		}
-	}}))
-	w, opened := openWriter(t)
+	}
+	w, opened := openWriter(t, memory.Options{Applied: record})
 	path = opened
 	ctx := context.Background()
 	id := prefix + "deel-api-key"
@@ -83,7 +83,7 @@ func TestTheAppliedHookRunsOnceEachWriteChangedTheFile(t *testing.T) {
 // TestAWriteNeverExposesAPartialFile: a reader of the file beside 50 writes sees only whole files:
 // every read parses, and holds every secret written before it began.
 func TestAWriteNeverExposesAPartialFile(t *testing.T) {
-	w, path := openWriter(t)
+	w, path := openWriter(t, memory.Options{})
 	ctx := context.Background()
 	var written sync.Map
 	done := make(chan struct{})
@@ -153,7 +153,7 @@ func TestAWriteNeverExposesAPartialFile(t *testing.T) {
 // its context ends, then the context's error, and the file holds no write of it; the call after it
 // runs as any other.
 func TestAHungCallAnswersItsContextsEndAndWritesNothing(t *testing.T) {
-	w, _ := openWriter(t)
+	w, _ := openWriter(t, memory.Options{})
 	id := prefix + "deel-api-key"
 	c := w.PrepareCreate(id, map[string]string{"owner": "ada@example.com", "tier": "agent"})
 	if _, err := c.Begin(context.Background()); err != nil {
