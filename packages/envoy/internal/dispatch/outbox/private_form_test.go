@@ -348,7 +348,7 @@ func TestTheOutboxPublishesAPrivateProjectsEventsInThePrivateForm(t *testing.T) 
 			t.Fatalf("the stream holds %d copies on %s before the fallback pass, want the row's copy held", len(held), inPrivate(subject))
 		}
 
-		publishFallbackCopies(ctx, deps, unfenced{}, outbox.instance)
+		outbox.publishFallbackCopies(ctx, unfenced{})
 
 		if row := readHeldCopy(t, rig.database, commentID, subject); !row.settled || !row.published {
 			t.Fatalf("the fallback row is settled %v and published %v, want its copy published", row.settled, row.published)

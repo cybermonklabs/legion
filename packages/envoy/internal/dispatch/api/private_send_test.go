@@ -7,7 +7,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -27,13 +26,24 @@ type privateSendRig struct {
 
 // newPrivateSendRig files an issue in PRIV and one in PUB, both as alice, and then makes PRIV
 // private with alice its owner, writing no bucket (access.NoBucket), as an owner's switch leaves it.
+// It marks the session projects' fill done (session_projects_filled) and records s2 and ghost as
+// sessions of PRIV (session_projects), as a deployment that holds a private project has them:
+// a viewer who sees a private project sees only a session whose projects it sees, and a
+// delivery's record of a session it cannot see is refused. The server runs on the real clock, so
+// a send the listener takes over is tried again on time.
 func newPrivateSendRig(t *testing.T) *privateSendRig {
 	t.Helper()
 	listener := stoppedAndLive(t)
-	handler, database, deps := newTestServer(t, testServerOptions{envoyURL: listener.url, clock: clocktest.Held()})
+	handler, database, deps := newTestServer(t, testServerOptions{envoyURL: listener.url})
 	rig := &privateSendRig{handler: handler, database: database, deps: deps, listener: listener}
 	rig.private = createInteractionIssue(t, handler, "PRIV", "A private project's issue", "before").Key
 	rig.public = createInteractionIssue(t, handler, "PUB", "A public project's issue", "before").Key
+	if _, err := database.Pool.Exec(context.Background(), `
+		insert into session_projects_filled default values;
+		insert into session_projects (session_id, project_key) values ('s2', 'PRIV'), ('ghost', 'PRIV');
+	`); err != nil {
+		t.Fatalf("record the sessions of PRIV: %v", err)
+	}
 	ctx := context.Background()
 	by := model.Actor{Kind: "user", ID: "alice"}
 	if err := access.WriteWithBucket(ctx, database.Pool.Begin, access.NoBucket(), func(tx pgx.Tx, bucket *access.BucketWrite) error {

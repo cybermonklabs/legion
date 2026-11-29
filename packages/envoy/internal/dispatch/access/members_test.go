@@ -95,14 +95,14 @@ func TestOwnerGrantAndMemberDowngradeSerialize(t *testing.T) {
 			}
 			grant := func(tx pgx.Tx) error {
 				if name == "group grant first" {
-					_, _, err := PutGroup(ctx, tx, broker, "new-crew", alice, nil, cookie(alice))
+					_, _, err := PutGroup(ctx, tx, noBucket(), broker, "new-crew", alice, nil, cookie(alice))
 					return err
 				}
-				_, _, err := SetOwner(ctx, tx, broker, "PRIV", alice, cookie(olga))
+				_, _, err := SetOwner(ctx, tx, noBucket(), broker, "PRIV", alice, cookie(olga))
 				return err
 			}
 			downgrade := func(tx pgx.Tx) error {
-				_, _, err := SetMemberKind(ctx, tx, alice, model.MemberRestricted)
+				_, _, err := SetMemberKind(ctx, tx, noBucket(), alice, model.MemberRestricted)
 				return err
 			}
 			first, second := grant, downgrade
