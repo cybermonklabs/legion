@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
-// TokenTimeout bounds each token grant and revocation. It is exported so a caller that bounds
+// TokenTimeout bounds each token request and revocation. It is exported so a caller that bounds
 // a grant with a deadline of its own can check that deadline against it, as Dispatch's membership
 // test does.
 const TokenTimeout = 10 * time.Second
@@ -30,17 +30,52 @@ const TokenTimeout = 10 * time.Second
 // a code or the client's secret, to wherever the redirect points. Its Timeout, TokenTimeout on the
 // wall clock, bounds each of those calls.
 func tokenClient() *http.Client {
-	client := unboundedClient()
+	client := unboundedTokenClient()
 	client.Timeout = TokenTimeout
 	return client
 }
 
-// unboundedClient refuses redirects and has no bound of its own. Refresh and Revoke use it
-// and arm TokenTimeout on the code flow's clock.
-func unboundedClient() *http.Client {
+// unboundedTokenClient returns a client with no timeout of its own. All token clients share its
+// redirect policy. Revoke uses it directly and sets its own request bound.
+func unboundedTokenClient() *http.Client {
 	return &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}}
+}
+
+// clockedTokenClient bounds each refresh request by TokenTimeout on c, including a retry with
+// a different authentication style.
+func clockedTokenClient(c clock.Clock) *http.Client {
+	client := unboundedTokenClient()
+	client.Transport = tokenTimeoutTransport{base: http.DefaultTransport, clock: c}
+	return client
+}
+
+type tokenTimeoutTransport struct {
+	base  http.RoundTripper
+	clock clock.Clock
+}
+
+func (t tokenTimeoutTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	ctx, cancel := t.clock.WithTimeout(req.Context(), TokenTimeout)
+	response, err := t.base.RoundTrip(req.WithContext(ctx))
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	// Keep the timeout active while oauth2 reads the response body.
+	response.Body = &tokenResponseBody{ReadCloser: response.Body, cancel: cancel}
+	return response, nil
+}
+
+type tokenResponseBody struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (b *tokenResponseBody) Close() error {
+	defer b.cancel()
+	return b.ReadCloser.Close()
 }
 
 // signInScopes are the scopes a sign-in asks for: an ID token (openid) naming the person.
@@ -79,12 +114,14 @@ type CodeFlow struct {
 	// hostedDomain is the Google Workspace domain a domain-mode flow signs people in for; empty in
 	// group mode, a Cognito sign-in pool's.
 	hostedDomain string
-	// http sends code exchanges with a wall-clock timeout (tokenClient).
+	// http sends code exchange requests with a wall-clock timeout (tokenClient).
 	http *http.Client
-	// unbounded sends refreshes and revocations without its own timeout (unboundedClient).
-	// Their bounds run on clock: clock.Real in production, or a test's clocktest.Fake (NewCodeFlowOn).
-	unbounded *http.Client
-	clock     clock.Clock
+	// refreshClient bounds each refresh request on clock (clockedTokenClient).
+	refreshClient *http.Client
+	// revokeClient has no timeout of its own. Revoke bounds its request on clock.
+	revokeClient *http.Client
+	// clock is clock.Real in production or a test's clocktest.Fake (NewCodeFlowOn).
+	clock clock.Clock
 }
 
 // codeFlowIssuer is what a code flow reads from its issuer's discovery document: the verifier of
@@ -105,18 +142,19 @@ func NewCodeFlow(issuer, clientID, clientSecret, hostedDomain string) *CodeFlow 
 	return NewCodeFlowOn(issuer, clientID, clientSecret, hostedDomain, clock.Real())
 }
 
-// NewCodeFlowOn is NewCodeFlow with TokenTimeout for refreshes and revocations armed on c.
-// A test that passes a clocktest.Fake must move it to end a request the issuer holds. Code
-// exchanges and discovery keep their wall-clock bounds.
+// NewCodeFlowOn is NewCodeFlow with TokenTimeout for each refresh request and revocation on c.
+// A test that passes a clocktest.Fake must move it to time out a request the issuer holds.
+// Code exchanges and discovery keep their wall-clock bounds.
 func NewCodeFlowOn(issuer, clientID, clientSecret, hostedDomain string, c clock.Clock) *CodeFlow {
 	return &CodeFlow{
 		discovery: newDiscovery(issuer, func(ctx context.Context) (*codeFlowIssuer, error) {
 			return discoverCodeFlow(ctx, issuer, clientID, clientSecret)
 		}),
-		hostedDomain: hostedDomain,
-		http:         tokenClient(),
-		unbounded:    unboundedClient(),
-		clock:        c,
+		hostedDomain:  hostedDomain,
+		http:          tokenClient(),
+		refreshClient: clockedTokenClient(c),
+		revokeClient:  unboundedTokenClient(),
+		clock:         c,
 	}
 }
 
@@ -230,8 +268,8 @@ func (m *authMethods) UnmarshalJSON(data []byte) error {
 // With no list, or a list naming neither, the style stays x/oauth2's AuthStyleAutoDetect: the
 // issuer behind such a document may take the form alone. AutoDetect asks by HTTP Basic and, on
 // any failure, a refusal included, again in the form, and keeps the style of
-// the first grant that succeeds; so until one has, a refused grant is two requests, and a
-// caller's bound must fit both.
+// the first grant that succeeds. Until one has succeeded, a refused grant takes two requests.
+// Each has its own TokenTimeout, but a deadline on the caller's context still bounds both.
 func tokenAuthStyle(methods []string) oauth2.AuthStyle {
 	switch {
 	case slices.Contains(methods, "client_secret_basic"):
@@ -428,8 +466,8 @@ func (f *CodeFlow) OnlineExchange(ctx context.Context, redirectURL, code string,
 }
 
 // Refresh renews a sign-in with its refresh token, returning the person's claims as the issuer
-// holds them now. The token request and the read of its answer are bounded by TokenTimeout on the
-// code flow's clock (NewCodeFlowOn). Its error matches ErrGrantRefused when the token endpoint
+// holds them now. TokenTimeout on the code flow's clock (NewCodeFlowOn) bounds each token request
+// and the read of its answer. Its error matches ErrGrantRefused when the token endpoint
 // answered 400 or 401 with the OAuth error invalid_grant (oauthrefusal.EndsGrant): the refresh
 // token has expired, been revoked, or is not this client's, so the sign-in is over. Every other
 // failure matches ErrIssuerUnavailable and says nothing about the sign-in: the issuer not
@@ -441,9 +479,7 @@ func (f *CodeFlow) Refresh(ctx context.Context, refreshToken string) (Session, e
 	if err != nil {
 		return Session{}, err
 	}
-	requestCtx, cancel := f.clock.WithTimeout(ctx, TokenTimeout)
-	defer cancel()
-	requestCtx = context.WithValue(requestCtx, oauth2.HTTPClient, f.unbounded)
+	requestCtx := context.WithValue(ctx, oauth2.HTTPClient, f.refreshClient)
 	token, err := issuer.config.TokenSource(requestCtx, &oauth2.Token{RefreshToken: refreshToken}).Token()
 	if err != nil {
 		if oauthrefusal.EndsGrant(err) {
@@ -482,7 +518,7 @@ func (f *CodeFlow) Revoke(ctx context.Context, refreshToken string) error {
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	// The token endpoint's encoding (oauth2's AuthStyleInHeader): RFC 6749 section 2.3.1.
 	request.SetBasicAuth(url.QueryEscape(issuer.config.ClientID), url.QueryEscape(issuer.config.ClientSecret))
-	response, err := f.unbounded.Do(request)
+	response, err := f.revokeClient.Do(request)
 	if err != nil {
 		return fmt.Errorf("oidc: revoke: %w", err)
 	}
