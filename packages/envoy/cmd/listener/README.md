@@ -188,8 +188,9 @@ it fails with messages missing on v2.10.29.
   No standby takes the lease while its own receive connection is down - not an absent record, not a released one, not an expired one - so the cut pod does not take back what it just released;
   it stands by again, and may take the lease, once the connection is up.
   A holder whose renewals have lapsed still renews while its connection has been down less than those 3 s, and so resumes its own record; at 3 s it releases the record instead.
-  A release the bucket does not take keeps the hold:
-  nothing was handed over, so the pod goes on as a holder whose bucket calls fail, its renewals lapse, a standby takes its record once it expires, and it tries the release again at its next turn.
+  The holder stops holding before it writes the release, so a release that lands while its reply is slow or lost leaves no moment in which this pod and the standby that took the record both count themselves the holder.
+  A release the bucket does not take ends the hold all the same, with no renewal after it:
+  the record stays unreleased, and a standby takes it as an expired one once the TTL has passed, and settles.
   That holds whatever the lost route does to the pod's reconnects.
   A route that drops its packets rather than refusing them leaves every reconnect dial hanging for the connect timeout, with nats.go's connection lock held throughout, so the lease would read the signal only between dials:
   it reads atomics instead ("The delivery lease" above), and the release lands on its own bound.

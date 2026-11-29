@@ -40,14 +40,17 @@ const (
 // messages or a push binding, so that a binding it finds is not a pre-lease build's and its term
 // must settle (leaseAcquisition). stale_binding is set by a holder that subscribed while the
 // durable was push-bound by a binding it did not wait out (an expired holder's lingering
-// connection, or a stopping holder's linger it has no clean-hand-back mark for yet), cleared by
-// one that finds the durable not push-bound before it subscribes, and cleared by a term whose
-// settle hold read the mark of the release it replaced (HandBackMarked): the binding beside it was
-// that release's linger, drained since. Every other write carries it on. unsettled is set
-// from the acquiring write of a term that must settle until that term's settle hold ends, and a
-// release keeps it as it stands, so a holder stopped mid-hold hands the duty on; a graceful stop
-// that hands messages back sets it before its release (Unsettle), so a release after one always
-// carries it, and the release of a term whose validity had run out sets it too (Release).
+// connection, or a stopping holder's linger it has no clean-hand-back mark for yet), and by the
+// release of a holder whose receive connection is down, whose subscription can still be bound at
+// the server (lease.releaseReceiveLost); it is cleared by one that finds the durable not
+// push-bound before it subscribes, and by a term whose settle hold read the mark of the release
+// it replaced (HandBackMarked): the binding beside it was that release's linger, drained since.
+// Every other write carries it on. unsettled is set from the acquiring write of a term that must
+// settle until that term's settle hold ends, and a release keeps it as it stands, so a holder
+// stopped mid-hold hands the duty on; a graceful stop that hands messages back sets it before its
+// release (Unsettle), so a release after one always carries it, and the release of a term whose
+// validity had run out sets it too (Release), as does the release for a receive connection that
+// is down.
 //
 // ack_wait_owed tells the next holder that its settle hold must wait as long as an ack wait: the
 // term that released the record still owed one, so a message it, a dead holder before it, or a
