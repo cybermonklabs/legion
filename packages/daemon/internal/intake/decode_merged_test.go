@@ -10,6 +10,7 @@ import (
 // GitHub's webhook, so a later merge of the issue can be told from an earlier one. An observation
 // that carries none, or one that does not parse, leaves it zero: no reader invents a time.
 func TestAMergeCarriesWhenGitHubMergedIt(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		extra map[string]any
