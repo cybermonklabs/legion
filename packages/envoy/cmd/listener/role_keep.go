@@ -1769,13 +1769,13 @@ func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, e
 		return keptCopyVerdict{step: keptCopyExpiryNotice, item: item, at: at, report: report, drop: drop}
 	}
 	if claim.kind == keptCopyModeClaimed {
-		switch kind {
-		case bus.KeptCopySession:
+		switch {
+		case kind == bus.KeptCopySession:
 			// The walk that made the claim knew the holder that did not take the copy, and the
 			// cursor does not keep it; the mode is the copy's own, read as that walk read it.
 			mode, err := payloadDeliveryMode(item.Payload)
 			return deadLetter(nil, keptRoleDrop{reason: deadLetterDeliveryMode, mode: mode, unreadable: err != nil})
-		case bus.KeptCopyDispatchDelivery, bus.KeptCopyOutbox:
+		case kind.IsDispatch():
 			// A delivery mode refusal whose notice was not confirmed: it ended inside its hour, so
 			// it is reported as no expired copy, whatever its age now.
 			return notice(nil, deadLetterDeliveryMode)
@@ -1801,17 +1801,13 @@ func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, e
 	case forwardAllowed:
 		return keptCopyVerdict{step: keptCopyForward, item: item}
 	case forwardModeUnadvertised, forwardModeUnreadable:
-		switch kind {
-		case bus.KeptCopySession:
+		switch {
+		case kind == bus.KeptCopySession:
 			return deadLetter(report, keptRoleDrop{reason: deadLetterDeliveryMode, holder: holder, mode: verdict.mode, unreadable: verdict.kind == forwardModeUnreadable})
-		case bus.KeptCopyDispatchDelivery, bus.KeptCopyOutbox:
+		case kind.IsDispatch():
 			// The notice's claim names the delivery mode (keptRoleDrop.claimReason), so a walk that
 			// takes it over ends the copy with the same notice, as a refusal and no expired copy.
 			return notice(report, deadLetterDeliveryMode)
-		case bus.KeptCopyUnanswered:
-			// Owed no dead letter and no notice: its report is the ERROR line and the count of an
-			// end that tells no one (keptRoleForwardAllowed, untold).
-			return keptCopyVerdict{step: keptCopyEnd, item: item, report: report}
 		}
 	}
 	return keptCopyVerdict{step: keptCopyEnd, item: item, report: report}
@@ -1828,21 +1824,21 @@ func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, e
 // each kept role message that ended untold.
 func keptRoleDroppedReport(cfg listenerDeliveryHandlerConfig, role, holder string, stored bus.StoredMessage, item contracts.Envelope, age time.Duration, stale bool, untold keptCopyUntold) func() {
 	keptBy := keptCopyKeptBy(item)
-	attrs := append([]slog.Attr{
-		slog.String("role", role),
-		slog.String("source_session", item.SourceSession),
-		slog.String("kept_by", keptBy),
-		slog.Bool("stale", stale),
-		slog.String("age", age.String()),
-		slog.String("dedupe_key", item.DedupeKey),
-		slog.Uint64("sequence", stored.Sequence),
-	}, untold.attrs()...)
 	return func() {
 		// No role label: a role token names a tree role of one issue, so a deployment sees
 		// unboundedly many of them and each would be a series of its own, kept for the
 		// process's life. The role is on the log line below.
 		cfg.roleKeptExpired.Inc([2]string{"kept_by", keptBy}, [2]string{"stale", strconv.FormatBool(stale)})
 		untold.count(cfg)
+		attrs := append([]slog.Attr{
+			slog.String("role", role),
+			slog.String("source_session", item.SourceSession),
+			slog.String("kept_by", keptBy),
+			slog.Bool("stale", stale),
+			slog.String("age", age.String()),
+			slog.String("dedupe_key", item.DedupeKey),
+			slog.Uint64("sequence", stored.Sequence),
+		}, untold.attrs()...)
 		cfg.logger.DeliveryLog(untold.level(slog.LevelWarn), roleKeptDroppedLine,
 			holder, item.Topic, item.EventID, "expired", attrs...)
 	}

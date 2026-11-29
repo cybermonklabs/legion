@@ -144,20 +144,20 @@ func dispatchFieldRefusal(r *http.Request, dispatchPrincipal, field string) stri
 // its hour with no dead letter and no expiry notice to anyone, so it keeps nothing and is answered
 // the 404 a role publish that names no source session gets from a role with no live holder
 // (roleSend.noHolder), recorded role_no_source_session (requestRecord.refuseRoleSendNoSourceSession),
-// with the resolution's reason and holder fields, and nothing published beside it: Dispatch, its
-// sender, records the answer on the delivery's attempt. A message for a role that a session holds
-// live is kept for that holder whether or not it names a source session, as above, and so is one
-// that names one, which the walk sends a dead letter when its hour ends.
+// with the resolution's reason and holder fields: Dispatch, its sender, records the answer on the
+// delivery's attempt. A message for a role that a session holds live is kept for that holder
+// whether or not it names a source session, as above, and so is one that names one, which the
+// walk sends a dead letter when its hour ends.
 //
 // Every message that is kept raises the role's wake report first: a role released with its pod is
 // brought back only by the wake, and the daemons decide what a wake of a role whose holder is live
 // means, acting on it only for a released claim of their own. The wake costs the sender one
-// (senderCharge). A send refused for naming no source session raises it too, as the publish
-// route's refusal does, since only the wake brings back the released pod the sender's next attempt
-// reaches. Before the wake the route asks whether the bus would refuse the keep before it
+// (senderCharge). Before the wake the route asks whether the bus would refuse the keep before it
 // sent anything, because the deployed stream, as the listener's client last read its subjects,
 // does not capture the role's kept lane (keptLaneRefusal), and answers such a refusal the not-sent
-// 503 recorded subject_not_deployed, with no wake reported and nothing kept or charged.
+// 503 recorded subject_not_deployed, with no wake reported and nothing kept or charged. A send
+// refused for naming no source session raises the wake too, as the publish route's refusal does,
+// since only the wake brings back the released pod the sender's next attempt reaches.
 func handOffOrKeepRoleSend(ctx context.Context, w http.ResponseWriter, d *listenerDeps, record *requestRecord, charge *senderCharge, item *contracts.Envelope, sender requestSender, request listenerwire.SendRequest, target, holder string) {
 	result := roles.Resolution{State: roles.Unclaimed}
 	if holder != "" {
