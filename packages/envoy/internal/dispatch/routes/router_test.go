@@ -1724,6 +1724,7 @@ func TestTheRepositoryMappingWritesAreNoRoute(t *testing.T) {
 // serves. The read of the stored rows, GET /api/v2/repositories, stays mounted, so an anonymous
 // GET of it is refused 401, not 404.
 func TestTheV2RepositoryMappingWritesAreNoRoute(t *testing.T) {
+	t.Parallel()
 	handler, _ := newTestRouter(t)
 	const path = "/api/v2/repositories/acme/widgets"
 	for _, method := range []string{http.MethodPut, http.MethodDelete} {
