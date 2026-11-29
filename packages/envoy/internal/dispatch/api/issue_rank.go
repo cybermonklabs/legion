@@ -99,13 +99,16 @@ func lastProjectRank(ctx context.Context, q queryer, project, issueKey string) (
 	return rank, err
 }
 
-// newIssueRank is the rank a create gives its new issue in project: directly below parent and
-// above the issue that followed it, since the board order is the delivery order and a child's
-// work goes with its parent's; or after the project's last issue when parent is empty. parent is
-// an issue of project, and no write moves an issue to another project (project_scope.go). One
-// statement reads both neighbours, because it runs in the create's xid window, whose statements
-// TestXidWindowsUnderTheParentStatusRule counts. The create holds the project's rank allocation
-// lock, which every rank write of the project takes, so neither neighbour moves before it commits.
+// newIssueRank is the rank a create gives its new issue in project: right after the lowest-ranked
+// issue already under parent in project (anywhere in its subtree), or right below parent when
+// none is, and above the issue that followed, since the board order is the delivery order and a
+// child's work goes with its parent's, after the children made before it; or after the project's
+// last issue when parent is empty. parent is an issue of project, and no write moves an issue to
+// another project (project_scope.go). One statement reads both neighbours, because it runs in the
+// create's xid window, whose statements TestXidWindowsUnderTheParentStatusRule counts; its walk
+// takes `union`, so a parent chain that loops still ends. The create holds the project's rank
+// allocation lock, which every rank write of the project takes, so neither neighbour moves before
+// it commits.
 func newIssueRank(ctx context.Context, q queryer, project, parent string) (string, error) {
 	if parent == "" {
 		last, err := lastProjectRank(ctx, q, project, "")
@@ -114,20 +117,33 @@ func newIssueRank(ctx context.Context, q queryer, project, parent string) (strin
 		}
 		return rank.Between(last, ""), nil
 	}
-	var parentRank, next string
+	var after, next string
 	if err := q.QueryRow(ctx, `
-		select p.rank, coalesce((
+		with recursive under (key) as (
+			select key from issues where parent_key = $1
+			union
+			select i.key from issues i join under u on i.parent_key = u.key
+		), anchor (rank) as (
+			select coalesce((
+				select i.rank from issues i join under u on u.key = i.key
+				where i.project_key = $2
+				order by i.rank desc
+				limit 1
+			), p.rank)
+			from issues p
+			where p.key = $1 and p.project_key = $2
+		)
+		select a.rank, coalesce((
 			select n.rank from issues n
-			where n.project_key = p.project_key and n.key != p.key and n.rank > p.rank
+			where n.project_key = $2 and n.rank > a.rank
 			order by n.rank
 			limit 1
 		), '')
-		from issues p
-		where p.key = $1 and p.project_key = $2
-	`, parent, project).Scan(&parentRank, &next); err != nil {
-		return "", fmt.Errorf("read the rank of parent %s and of the issue after it: %w", parent, err)
+		from anchor a
+	`, parent, project).Scan(&after, &next); err != nil {
+		return "", fmt.Errorf("read the rank under parent %s and of the issue after it: %w", parent, err)
 	}
-	return rank.Between(parentRank, next), nil
+	return rank.Between(after, next), nil
 }
 
 // rankBoundary reads a rank neighbour the PATCH already locked under this same trimmed key

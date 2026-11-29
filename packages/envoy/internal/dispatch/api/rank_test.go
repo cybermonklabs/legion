@@ -246,10 +246,12 @@ func TestCreateIssueWaitsForProjectRankAllocationLock(t *testing.T) {
 }
 
 // TestNewChildRanksBelowItsParent: a new issue under a parent of its own project takes the rank
-// directly below that parent and above the issue that followed it, so the board, which is the
-// delivery order, keeps a tree's work together. A parent at the end of the board takes its child
-// at the end, and a child under another project's parent goes after its own project's last issue,
-// as an issue with no parent does.
+// right after the lowest-ranked issue already under that parent in the project (its whole
+// subtree), or right below the parent when none is, and above the issue that followed, so the
+// board, which is the delivery order, keeps a tree's work together and its children in the order
+// they were made. A parent at the end of the board takes its child at the end, and a child under
+// another project's parent goes after its own project's last issue, as an issue with no parent
+// does.
 func TestNewChildRanksBelowItsParent(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -280,13 +282,13 @@ func TestNewChildRanksBelowItsParent(t *testing.T) {
 	if !(parent.Rank < child.Rank && child.Rank < follower.Rank) {
 		t.Fatalf("child rank %q, want between its parent %q and the follower %q", child.Rank, parent.Rank, follower.Rank)
 	}
-	second := create("TEST", "Second child", parent.Key)
-	if !(parent.Rank < second.Rank && second.Rank < child.Rank) {
-		t.Fatalf("second child rank %q, want between its parent %q and the first child %q", second.Rank, parent.Rank, child.Rank)
-	}
 	grandchild := create("TEST", "Grandchild", child.Key)
 	if !(child.Rank < grandchild.Rank && grandchild.Rank < follower.Rank) {
 		t.Fatalf("grandchild rank %q, want between its parent %q and the follower %q", grandchild.Rank, child.Rank, follower.Rank)
+	}
+	second := create("TEST", "Second child", parent.Key)
+	if !(grandchild.Rank < second.Rank && second.Rank < follower.Rank) {
+		t.Fatalf("second child rank %q, want between the first child's subtree, last %q, and the follower %q", second.Rank, grandchild.Rank, follower.Rank)
 	}
 	underLast := create("TEST", "Under the last", last.Key)
 	if !(last.Rank < underLast.Rank) {
@@ -298,7 +300,7 @@ func TestNewChildRanksBelowItsParent(t *testing.T) {
 		t.Fatalf("list issues: status=%d body=%s", listed.Code, listed.Body.String())
 	}
 	issues := decodeBody[[]rankedIssue](t, listed)
-	want := []string{parent.Key, second.Key, child.Key, grandchild.Key, follower.Key, last.Key, underLast.Key}
+	want := []string{parent.Key, child.Key, grandchild.Key, second.Key, follower.Key, last.Key, underLast.Key}
 	if len(issues) != len(want) {
 		t.Fatalf("listed issues = %#v, want %d rows", issues, len(want))
 	}
