@@ -826,19 +826,46 @@ func wakeNamed(report wakeReport, kind, name string) bool {
 	return false
 }
 
+// newRigWakeReporter is the wake reporter a rig's routes raise their reports through
+// (listenerDeps.wakes), over a client of its own: a second connection, as the rig listener's user,
+// to the server url names. It is a plain client (bus.Connect), which reads the deployed stream's
+// subjects and leaves the stream to the rig's own client, so no keeper of its own puts back what a
+// row changed on the stream. Each report's budget, its attempts' bounds and the waits between them
+// (publishWakeReport), and that client's bound on the stream's acknowledgement of each attempt
+// (bus.WithPublishAcknowledgementClock), run on one clock nothing moves (unmovedClock), so a report
+// is one attempt that ends when the stream answers it, however late: the stream stores it once, and
+// a row that reads it and then forbids another of the same name (awaitWake, then requireNoWake)
+// reads no second copy of it. The rig's own client keeps the bus's bound, which the rows that
+// freeze, cut or restart its server read. requireNoWake publishes its marker over the reporter's
+// client, so the reports and the marker go out on one connection. The reporter's lifetime, and
+// with it every report still in flight, ends with t.
+func newRigWakeReporter(t *testing.T, url string) *wakeReporter {
+	t.Helper()
+	unmoved := unmovedClock()
+	client, err := bus.Connect([]string{url}, bus.WithPublishAcknowledgementClock(unmoved))
+	if err != nil {
+		t.Fatalf("connect the wake reporter's client: %v", err)
+	}
+	t.Cleanup(client.Close)
+	lifetime, stop := context.WithCancel(context.Background())
+	t.Cleanup(stop)
+	reporter := newWakeReporter(lifetime, client)
+	reporter.clock = unmoved
+	return reporter
+}
+
 // A send to a session with no entry within the gone horizon raises the wake report, on the 200
 // stopped answer as on a 404, since a released Legion pod's sessions leave the session bucket with
 // the pod and this send is the only sight of the message meant for them. Both ways of having no
 // such entry are covered - a clean stop, and an entry past the gone horizon - and both answer
 // state stopped, recipient_state gone and the record's last_seen. A session whose entry stands
 // and whose probe met no responders raises none, as no lingering entry does, and answers stopped
-// with its entry's age and last_seen.
+// with its entry's age and last_seen. The routes raise their reports through the rigs' reporter
+// (newRigWakeReporter).
 func TestASendRaisesTheWakeWhereTheEntryIsGoneAndNotForAProbeStoppedEntry(t *testing.T) {
 	t.Parallel()
 	rig := newKnownSessionRig(t)
-	wakesCtx, stopWakes := context.WithCancel(context.Background())
-	t.Cleanup(stopWakes)
-	rig.deps.wakes = newWakeReporter(wakesCtx, rig.harness.client)
+	rig.deps.wakes = newRigWakeReporter(t, rig.url)
 	conn := testnats.Connect(t, rig.url)
 	t.Cleanup(conn.Close)
 	wakes, err := conn.SubscribeSync(bus.LegionWakeTopic)

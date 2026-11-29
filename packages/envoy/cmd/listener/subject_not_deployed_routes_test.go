@@ -135,30 +135,45 @@ func (rig *notDeployedRig) lastSeq(t *testing.T) uint64 {
 	return info.State.LastSeq
 }
 
-// requireNothingSent fails unless the core subscriber is handed nothing before a marker, and the
-// stream's last sequence is still baseline. The marker is a core publish of a notification topic
-// no stream captures, made over the listener's own connection once the rig's wake reporter holds
-// no report in flight (awaitNoWakeInFlight): every send the routes make goes out on that
-// connection, the wake reports the reporter publishes off the route's path among them, and the
+// requireNothingSent fails unless the core subscriber is handed nothing before a marker on each
+// connection the rig sends on, and the stream's last sequence is still baseline. Each marker is a
+// core publish of a notification topic no stream captures, made once the rig's wake reporter holds
+// no report in flight (awaitNoWakeInFlight): one over the listener's own connection, which every
+// send the routes make goes out on, and one over the wake reporter's connection
+// (newRigWakeReporter), which every report it publishes off the route's path goes out on. The
 // server hands the subscriber one connection's messages in the order that connection sent them, so
-// a refused message that went out reaches the subscriber before the marker. The marker itself
-// stores nothing, so a last sequence past baseline is the refused message's.
+// a refused message, or a wake it raised, that went out reaches the subscriber before its
+// connection's marker. The markers store nothing, so a last sequence past baseline is the refused
+// message's or its wake's.
 func (rig *notDeployedRig) requireNothingSent(t *testing.T, baseline uint64) {
 	t.Helper()
 	awaitNoWakeInFlight(t, rig.deps.wakes)
-	marker := bus.NotificationTopicPrefix + "not-deployed-marker." + id.New()
-	if bus.StreamCaptures(marker) || rig.harness.client.DeployedStreamCaptures(marker) {
-		t.Fatalf("a stream captures the marker %s, so its publish would move the stream's last sequence", marker)
+	markers := map[string]string{}
+	for _, sender := range []struct {
+		name string
+		conn *natsgo.Conn
+	}{
+		{"the listener's connection", rig.harness.client.Connection()},
+		{"the wake reporter's connection", rig.deps.wakes.client.Connection()},
+	} {
+		marker := bus.NotificationTopicPrefix + "not-deployed-marker." + id.New()
+		if bus.StreamCaptures(marker) || rig.harness.client.DeployedStreamCaptures(marker) {
+			t.Fatalf("a stream captures the marker %s, so its publish would move the stream's last sequence", marker)
+		}
+		if err := sender.conn.Publish(marker, nil); err != nil {
+			t.Fatalf("publish the marker %s over %s: %v", marker, sender.name, err)
+		}
+		markers[marker] = sender.name
 	}
-	if err := rig.harness.client.Connection().Publish(marker, nil); err != nil {
-		t.Fatalf("publish the marker %s over the listener's connection: %v", marker, err)
-	}
-	msg, err := rig.received.NextMsgWithContext(testwait.Context(t))
-	if err != nil {
-		t.Fatalf("read the subscriber up to the marker %s: %v", marker, err)
-	}
-	if msg.Subject != marker {
-		t.Fatalf("the subscriber was handed %s (reply %q) before the marker; a refused message sends nothing", msg.Subject, msg.Reply)
+	for len(markers) > 0 {
+		msg, err := rig.received.NextMsgWithContext(testwait.Context(t))
+		if err != nil {
+			t.Fatalf("read the subscriber up to the markers %v: %v", markers, err)
+		}
+		if _, isMarker := markers[msg.Subject]; !isMarker {
+			t.Fatalf("the subscriber was handed %s (reply %q) before the markers %v; a refused message sends nothing", msg.Subject, msg.Reply, markers)
+		}
+		delete(markers, msg.Subject)
 	}
 	if after := rig.lastSeq(t); after != baseline {
 		t.Fatalf("the stream's last sequence moved from %d to %d; a refused message stores nothing", baseline, after)

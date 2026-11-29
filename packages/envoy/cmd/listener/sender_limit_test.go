@@ -232,7 +232,7 @@ func senderLimitSentence(perMinute, burst, seconds int) string {
 }
 
 // senderLimitRig is a listener's /v1 routes over one bus with every store open
-// (knownSessionRig), the wake reports its routes raise (newWakeReporter) read where they arrive,
+// (knownSessionRig), the wake reports its routes raise (newRigWakeReporter) read where they arrive,
 // as send_state_test.go reads them, and a sender limit read at the rig's own clock, now.
 type senderLimitRig struct {
 	*knownSessionRig
@@ -266,9 +266,7 @@ func newSenderLimitRigOnServer(t *testing.T, options ...bus.ConnectOption) (*sen
 func newSenderLimitRigOn(t *testing.T, client *bus.Client, url string) *senderLimitRig {
 	t.Helper()
 	rig := &senderLimitRig{knownSessionRig: newKnownSessionRigOn(t, client, url), now: senderLimitStart}
-	wakesCtx, stopWakes := context.WithCancel(context.Background())
-	t.Cleanup(stopWakes)
-	rig.deps.wakes = newWakeReporter(wakesCtx, client)
+	rig.deps.wakes = newRigWakeReporter(t, url)
 	conn := testnats.Connect(t, url)
 	t.Cleanup(conn.Close)
 	wakes, err := conn.SubscribeSync(bus.LegionWakeTopic)
