@@ -243,7 +243,7 @@ func TestWorkspaceInitCacheServesTheRepositoryUntilStopped(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		response, err := http.DefaultClient.Do(request)
+		response, err := cmdTestClient.Do(request)
 		if err != nil {
 			t.Fatalf("GET /healthz: %v (each read's bound ends %s before the test binary's deadline); stdout %q, stderr %q", err, 30*time.Second, stdout.String(), stderr.String())
 		}
@@ -299,7 +299,7 @@ func cacheGet(t *testing.T, ctx context.Context, url, bearer string) (int, http.
 	if bearer != "" {
 		request.Header.Set("Authorization", "Bearer "+bearer)
 	}
-	response, err := http.DefaultClient.Do(request)
+	response, err := cmdTestClient.Do(request)
 	if err != nil {
 		t.Fatalf("GET %s: %v", request.URL.Path, err)
 	}

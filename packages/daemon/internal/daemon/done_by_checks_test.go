@@ -805,10 +805,12 @@ func TestAChildFiledAfterTheBootHoldsItsRootsClose(t *testing.T) {
 
 // fileChild is c's session filing a child of the walk's issue in Dispatch, as a role's `dispatch
 // create` files one, and moving it to backlog, where Dispatch files it elsewhere. It answers the
-// child's key.
+// child's key. Dispatch takes the create only from an architect it names on the walk's issue or
+// above it, so the create waits for Dispatch to name c's session (awaitHolds).
 func (r *doneByChecksRig) fileChild(c *stepClaimant, title string) string {
 	t := r.t
 	t.Helper()
+	r.awaitHolds(c)
 	code, body := r.agent(http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": r.cfg.Project, "title": title, "parent": r.key, "actor": map[string]string{"kind": "session", "id": c.session},
 	})

@@ -191,6 +191,15 @@ type operator struct {
 	bearer string
 }
 
+// daemonClient sends every request this command makes to a daemon's API (operator.do, get). Its
+// transport is a clone of http.DefaultTransport, not that transport itself: anything else in the
+// process that closes the default transport's idle connections breaks a request that is reusing
+// one (http: CloseIdleConnections called). A run of the command is its own short process, where
+// the clone behaves as the default does; this package's tests run the command in their own
+// process, in parallel beside many httptest servers, and httptest.Server.Close closes the default
+// transport's idle connections.
+var daemonClient = &http.Client{Transport: http.DefaultTransport.(*http.Transport).Clone()}
+
 // do is one request to the daemon: body as JSON when it is not nil, the bearer as its
 // Authorization when op carries one. It answers the status and the body the daemon served; only a
 // request that got no answer is an error, which names the route and its error through
@@ -216,7 +225,7 @@ func (op operator) do(ctx context.Context, method, path string, body any) (int, 
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}
-	response, err := http.DefaultClient.Do(request)
+	response, err := daemonClient.Do(request)
 	if err != nil {
 		return 0, nil, fmt.Errorf("%s %w", method, redact.RequestError(daemonServer, route, err))
 	}
