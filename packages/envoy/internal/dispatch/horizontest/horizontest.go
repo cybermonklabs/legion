@@ -1,11 +1,11 @@
-// Package horizontest holds the wait a test makes on work that waits on the event horizon. Two
-// packages make it: internal/dispatch/api, whose servers run in the test's own process, and
-// cmd/dispatch, whose server is a process the test starts. It is an ordinary package rather than
-// a _test.go file because Go cannot share test-only code across packages (internal/logtest says
-// the same).
+// Package horizontest holds a shared wait for work that waits on the event horizon. The tests in
+// internal/dispatch/api use it with servers in their own process, and those in cmd/dispatch use
+// it with servers they start as separate processes. It is an ordinary package rather than a
+// _test.go file because Go cannot share test-only code across packages.
 //
-// internal/dispatch/routes reads events_start and the replay with ReadFirstFrame through
-// testwait.Receive, without a horizon wait.
+// Tests in internal/dispatch/routes instead wait for events_start and the replay with
+// testwait.Receive over ReadFirstFrame, and for a persisted horizon with testwait.Until over
+// events.Horizon's Safe and Persisted methods. These waits use only the test binary's deadline.
 //
 // Every event write of Dispatch's database holds the event horizon back until it ends
 // (internal/dispatch/events/horizon.go, "Costs"): a test's own fixture, the server's own request

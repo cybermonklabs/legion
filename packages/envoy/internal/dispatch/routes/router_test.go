@@ -929,14 +929,14 @@ func TestAuthStartWithoutSignInIsUnavailable(t *testing.T) {
 }
 
 // newTestRouter injects header identity without configuring sign-in.
-func newTestRouter(t *testing.T) (http.Handler, *AppContext) {
+func newTestRouter(t testing.TB) (http.Handler, *AppContext) {
 	t.Helper()
 	return newTestRouterWith(t, func(*AppContextOptions) {})
 }
 
 // newTestRouterWith is newTestRouter with configure applied to its options before the router is
 // built.
-func newTestRouterWith(t *testing.T, configure func(*AppContextOptions)) (http.Handler, *AppContext) {
+func newTestRouterWith(t testing.TB, configure func(*AppContextOptions)) (http.Handler, *AppContext) {
 	t.Helper()
 	people := newMemoryPeople()
 	options := AppContextOptions{

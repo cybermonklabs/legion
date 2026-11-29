@@ -21,41 +21,20 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
-	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// bubbleTestRouter owns its document service and has no database. Defer stop inside the bubble:
-// it lets detached asset reads reach their fetch deadline and shuts down the document workers
-// before the bubble returns.
-func bubbleTestRouter(t testing.TB) (http.Handler, *AppContext, func()) {
+// bubbleTestRouter adds a cleanup that lets detached asset reads reach their fetch deadline on
+// the bubble's clock. It runs before the cleanups that wait for router work and shut down docs.
+func bubbleTestRouter(t testing.TB) (http.Handler, *AppContext) {
 	t.Helper()
-	people := newMemoryPeople()
-	documents := docs.New(docs.Deps{})
-	stop := func() {
+	handler, ctx := newTestRouter(t)
+	t.Cleanup(func() {
 		synctest.Wait() // Let any detached read arm its deadline before advancing the clock.
 		time.Sleep(retainedAssetFetchTimeout)
-		if err := docstest.Shutdown(t, context.Background(), documents); err != nil {
-			t.Errorf("shut the document service down: %v", err)
-		}
-	}
-	ctx, err := BuildAppContext(AppContextOptions{
-		SigningKey: testSigningKey,
-		People:     people,
-		Identity:   identity.HeaderIdentity{People: people},
-		Lifetime:   t.Context(),
-		Docs:       documents,
 	})
-	if err != nil {
-		stop()
-		t.Fatalf("build context: %v", err)
-	}
-	standInEventLog(ctx, 0)
-	handler, _ := New(ctx)
-	return handler, ctx, stop
+	return handler, ctx
 }
 
 // fakeAssetStore answers from assets, or with err, and records every key it is asked for.
@@ -312,8 +291,7 @@ func TestStaticHandlerDeliversAWholeRetainedAssetToASlowClient(t *testing.T) {
 	t.Parallel()
 	testwait.Bubble(t, func(t testing.TB) {
 		body := bytes.Repeat([]byte("/"), 1<<20)
-		handler, context, stop := bubbleTestRouter(t)
-		defer stop()
+		handler, context := bubbleTestRouter(t)
 		context.WebDistDir = t.TempDir()
 		context.AssetStore = &countingStore{object: body}
 
@@ -334,8 +312,7 @@ func TestStaticHandlerDeliversAWholeRetainedAssetToASlowClient(t *testing.T) {
 func TestStaticHandlerAnswers503ForARetainedAssetThatStallsPastTheFetchBound(t *testing.T) {
 	t.Parallel()
 	testwait.Bubble(t, func(t testing.TB) {
-		handler, context, stop := bubbleTestRouter(t)
-		defer stop()
+		handler, context := bubbleTestRouter(t)
 		context.WebDistDir = t.TempDir()
 		context.AssetStore = stalledStore{}
 
@@ -461,8 +438,7 @@ func TestStaticHandlerCapsRetainedBytesHeldAtOnce(t *testing.T) {
 		var logs bytes.Buffer
 		logtest.SetDefault(t, slog.NewJSONHandler(&logs, nil))
 
-		handler, context, stop := bubbleTestRouter(t)
-		defer stop()
+		handler, context := bubbleTestRouter(t)
 		context.WebDistDir = t.TempDir()
 		store := &countingStore{object: bytes.Repeat([]byte("/"), int(MaxRetainedAssetSize))}
 		context.AssetStore = store
@@ -508,8 +484,7 @@ func TestStaticHandlerCapsRetainedBytesHeldAtOnce(t *testing.T) {
 func TestStaticHandlerReleasesRetainedBytesWhenAClientGoesAway(t *testing.T) {
 	t.Parallel()
 	testwait.Bubble(t, func(t testing.TB) {
-		handler, context, stop := bubbleTestRouter(t)
-		defer stop()
+		handler, context := bubbleTestRouter(t)
 		context.WebDistDir = t.TempDir()
 		store := &countingStore{object: bytes.Repeat([]byte("/"), int(MaxRetainedAssetSize))}
 		context.AssetStore = store
@@ -588,8 +563,7 @@ func (s latentStore) GetAsset(ctx context.Context, _ string) ([]byte, error) {
 func TestStaticHandlerServesABurstOfSmallRetainedAssets(t *testing.T) {
 	t.Parallel()
 	testwait.Bubble(t, func(t testing.TB) {
-		handler, context, stop := bubbleTestRouter(t)
-		defer stop()
+		handler, context := bubbleTestRouter(t)
 		context.WebDistDir = t.TempDir()
 		context.AssetStore = latentStore{delay: 50 * time.Millisecond, object: []byte("console.log('previous build')")}
 
@@ -625,8 +599,7 @@ func TestStaticHandlerServesABurstOfSmallRetainedAssets(t *testing.T) {
 func TestStaticHandlerHoldsOnlyEachRetainedObjectsSize(t *testing.T) {
 	t.Parallel()
 	testwait.Bubble(t, func(t testing.TB) {
-		handler, context, stop := bubbleTestRouter(t)
-		defer stop()
+		handler, context := bubbleTestRouter(t)
 		context.WebDistDir = t.TempDir()
 		const size, readers = 1747955, 32
 		if size*readers > maxRetainedBytesHeld {
@@ -651,8 +624,7 @@ func TestStaticHandlerAnswers503WhenTheFetchRunsOutOfTheSharedBound(t *testing.T
 		var logs bytes.Buffer
 		logtest.SetDefault(t, slog.NewJSONHandler(&logs, nil))
 
-		handler, appContext, stop := bubbleTestRouter(t)
-		defer stop()
+		handler, appContext := bubbleTestRouter(t)
 		appContext.WebDistDir = t.TempDir()
 		appContext.AssetStore = stalledStore{}
 
@@ -761,8 +733,7 @@ func TestStaticHandlerWritesNoResponseWhenTheClientCancelsWhileTheStoreReads(t *
 		var logs bytes.Buffer
 		logtest.SetDefault(t, slog.NewJSONHandler(&logs, nil))
 
-		handler, appContext, stop := bubbleTestRouter(t)
-		defer stop()
+		handler, appContext := bubbleTestRouter(t)
 		appContext.WebDistDir = t.TempDir()
 		const object = "console.log('lib')"
 		store := &gatedStore{object: []byte(object), reading: make(chan struct{}), release: make(chan struct{})}
@@ -866,8 +837,7 @@ func (s *blockingStore) GetAsset(_ context.Context, key string) ([]byte, error) 
 func TestStaticHandlerHoldsTheReservationOfAnAbandonedRequestUntilItsReadEnds(t *testing.T) {
 	t.Parallel()
 	testwait.Bubble(t, func(t testing.TB) {
-		handler, appContext, stop := bubbleTestRouter(t)
-		defer stop()
+		handler, appContext := bubbleTestRouter(t)
 		appContext.WebDistDir = t.TempDir()
 		const requests = 20
 		store := &blockingStore{
@@ -936,8 +906,7 @@ func TestStaticHandlerHoldsTheReservationOfAnAbandonedRequestUntilItsReadEnds(t 
 func TestStaticHandlerServesACachedAssetWithoutTheStore(t *testing.T) {
 	t.Parallel()
 	testwait.Bubble(t, func(t testing.TB) {
-		handler, context, stop := bubbleTestRouter(t)
-		defer stop()
+		handler, context := bubbleTestRouter(t)
 		context.WebDistDir = t.TempDir()
 		store := &countingStore{object: bytes.Repeat([]byte("/"), int(MaxRetainedAssetSize))}
 		context.AssetStore = store
@@ -967,8 +936,7 @@ func TestStaticHandlerServesACachedAssetWithoutTheStore(t *testing.T) {
 func TestStaticHandlerReadsTheStoreOnceForConcurrentMisses(t *testing.T) {
 	t.Parallel()
 	testwait.Bubble(t, func(t testing.TB) {
-		handler, context, stop := bubbleTestRouter(t)
-		defer stop()
+		handler, context := bubbleTestRouter(t)
 		context.WebDistDir = t.TempDir()
 		const object = "console.log('another build')"
 		requests := int(maxRetainedBytesHeld / MaxRetainedAssetSize)

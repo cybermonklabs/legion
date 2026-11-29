@@ -240,7 +240,8 @@ func rawWhoamiAt(t *testing.T, handler http.Handler, host, login string) (int, s
 // canonical one, a served one, a former one and one the server names no origin at. With neither
 // list, its answer is byte for byte the one it was before either existed, with no origins key.
 func TestWhoamiNamesTheServedAndFormerAddresses(t *testing.T) {
-	// Not parallel: the first storetest.Open caller of the binary migrates its template (storetest.OpenFrom) until dispatch://INFRA-6363; serial, one test pays it.
+	// Not parallel: as the full suite's first storetest.Open caller, this test migrates the
+	// template (storetest.OpenFrom) before parallel tests resume.
 	const answer = `{"event_head":"0","kind":"user","login":"alice@example.com"`
 	lists := whoamiRouter(t, func(options *AppContextOptions) {
 		options.ServerURL, options.ServedOrigins, options.FormerOrigins = tableCanonical, []string{tableServed}, []string{tableFormer}
@@ -272,7 +273,7 @@ func TestWhoamiNamesTheServedAndFormerAddresses(t *testing.T) {
 //   - with both lists set, canonical, served, former at the canonical, a served and a former Host;
 //   - with neither list, no "origins" key on either form.
 func TestTheAPIWhoamiMatchesAuthWhoamiThroughTheRouter(t *testing.T) {
-	// Not parallel: the first storetest.Open caller of the binary migrates its template (storetest.OpenFrom) until dispatch://INFRA-6363; serial, one test pays it.
+	t.Parallel()
 	const agentKey = "dispatch-router-whoami-origins-fixture"
 	tokens, err := auth.ParseSharedAgentTokens(agentKey)
 	if err != nil {

@@ -952,11 +952,8 @@ func TestARateLimitStopsTheSweepUntilGitHubsRetryTime(t *testing.T) {
 					t.Fatalf("the %s limit was recorded for %s, want GitHub's %s", scope, got, tc.wait)
 				}
 			}
-			// An hour outlasts the test run. The headerless limit needs staging after the
-			// read above so a slow run cannot outlast GitHub's default minute.
-			if tc.wait == time.Minute {
-				githubapptest.HoldLimits(t, h.database, stagedAhead, "redelivery", githubapp.AppScope)
-			}
+			// Stage both limits past the test run so the next sweep cannot outlast them.
+			githubapptest.HoldLimits(t, h.database, stagedAhead, "redelivery", githubapp.AppScope)
 			h.webhook.Limit(tc.method, 0, nil)
 			listings := h.webhook.Listings()
 			h.sweep(redeliver.Options{})
