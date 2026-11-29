@@ -2104,12 +2104,21 @@ type supervision struct {
 	// one goroutine all the same.
 	podUpdateEndedMu sync.Mutex
 	podUpdateEnded   map[string]string
-	// podWaitHeldTold is, by issue, the decline whose hold of the round that claims waiting on
-	// the issue's pod would open the walk last told the controller of, with the roles it named
-	// (tellWaitHeld). Only the walk reads and writes it, under its turn (podUpdateWalkTurn), so it
-	// takes no mutex of its own; nil is nothing told. A restart forgets it, and each such claim's
-	// wait begins again with it (supervise.Claim.AwaitsPodSince).
+	// podWaitHeldTold is, by issue, what the walk last told the controller holds back the round
+	// that the starts and claims waiting on the issue's pod would open (a decline, a pause's hold,
+	// or the project's round limits), with the waits it named, by claim (tellWaitOnce). Only the
+	// walk reads and writes it, under its turn (podUpdateWalkTurn), so it takes no mutex of its
+	// own; nil is nothing told. A restart forgets it, and each such wait begins again with it
+	// (supervise.Claim.AwaitsPodSince, startWaitDates).
 	podWaitHeldTold map[string]podWaitHeld
+	// startWaitDates is, by issue and by start — the role of its step and the claim it reaches
+	// (record.WaitingStart) — when the walk first read that start waiting on the issue's pod
+	// (dateStartWaits), by the walk's clock: the moment that start's wait began as the walk reads
+	// it against a decline of the pod (waitBegan, podKeepStands). Only the walk reads and writes
+	// it, under its turn, as podWaitHeldTold; a start that no longer waits leaves it, so a later
+	// wait of that role and claim is dated again. It is memory only, as a claim's wait is
+	// (supervise.Claim.AwaitsPodSince): a restart begins each wait again.
+	startWaitDates map[string]map[record.WaitingStart]time.Time
 	// podUpdateBootMu guards podUpdateBootSwept, podUpdateBootRounds and podUpdateRestated: whether
 	// the daemon's first sweep has run, and the rounds that sweep found open, an older daemon's,
 	// whose pod's drift no sweep has read since (noteBootRounds). Such a round ends with no

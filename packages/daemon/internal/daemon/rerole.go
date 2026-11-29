@@ -217,9 +217,10 @@ const launchersWaitedForCredential = "its launchers waited for a new role's cred
 // backoff. The wait is what opens the pod's update round: the image of that launcher
 // drains, so the pod is no drift that opens a round until such a start waits here, and the sweep
 // then opens the round over the pod at once (waitingStartDrift, runtime.DriftCredentialWait), whose
-// replacement, or the pod's release, brings launchers that wait. Where nothing ends the wait, the
-// deployment's idle release off and no process recorded in the pod, so the sweep reads no drift of
-// it, the controller is told once, as roleWaitsForItsPod tells it (podWaitPrefix). A runtime
+// replacement, or the pod's release, brings launchers that wait. Where a claim of the issue records
+// a pod, the walk alone tells what holds that round back (tellWaitHeld, tellPauseHeldWait,
+// tellLimitHeldWait); where none does, no round can open, and the controller is told once, as
+// roleWaitsForItsPod tells it (podWaitPrefix, podlessWaitNotice). A runtime
 // with no pods answers nothing, and a start that re-roles nothing never asks. A slot with no
 // launcher connected answers that it waits, which is what a daemon that has just restarted reads of
 // every slot: the launch then judges the launcher it reaches, and refuses a start of another App

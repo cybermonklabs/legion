@@ -231,13 +231,11 @@ type HeldRow struct {
 // launcher was built before the credential wait, or the pod refused the launch of the start's claim.
 // Role is the role of its step. Claim is the claim the start reaches when it runs: the claim the
 // row names, else the claim of the worker on Role's step (WorkerClaim), as the outbox's start
-// reaches it, "" only where Role yields no token. QueuedAt is the moment the oldest such row of
-// that role and claim was queued: the wait began no earlier, so the daemon's update round reads it
-// against a decline of the pod (internal/daemon's podKeepStands, waitBegan).
+// reaches it, "" only where Role yields no token. When the wait began is the daemon's to date, by
+// its own clock and for each role and claim (internal/daemon's dateStartWaits), not the row's.
 type WaitingStart struct {
-	Role     claim.Role
-	Claim    claim.Token
-	QueuedAt time.Time
+	Role  claim.Role
+	Claim claim.Token
 }
 
 // pauseHold is one shape of outbox row a project's pause holds: every row of kind, or, where op
@@ -1191,19 +1189,22 @@ func (ControllerNotice) OutboxKind() OutboxKind { return OutboxKindControllerNot
 // architect is the role that would be, and each arm is a reading that it did not take, cannot be
 // reached, or has not moved (dispatch://INFRA-2614).
 //
-// A pod-wait-held notice names an issue whose pod a start waits for: one built without the slot
-// of the start's claim or before the deployment defined the role of its step (the
-// outbox's roleWaitsForItsPod), or one whose launcher of a re-roled claim's slot starts a child
-// before its gh files hold the new role's credential (reroleWaitsForCredential). The workflow
-// also tells it of a claim whose launch that pod refused, at the first refusal and hourly while
-// the pod stands (podRefusedLaunch), which the pod's replacement ends. Otherwise nothing ends
-// that wait until
-// an operator acts: the idle rule keeps the pod because an operator's suspension holds a claim of
-// it (the daemon's releaseUnownedPod, told once per streak of that hold), or the deployment's idle
-// release is off and no claim records a process in the pod, so no update round opens over it
-// (told once per wait that finds no process there). Its Role is the waiting role, and its Reason
-// what the controller is told, in words built from structured fields alone. It tells nobody to
-// delete the pod: the pod's disk can hold work a role did not push.
+// A pod-wait-held notice names an issue whose pod a start or a claim waits for: one built without
+// the slot of the claim or before the deployment defined the role of its step — a start (the
+// outbox's roleWaitsForItsPod) or a claim whose launch the runtime refused for the pod's update
+// round — or one whose launcher of a re-roled claim's slot starts a child before its gh files hold
+// the new role's credential (reroleWaitsForCredential). The workflow also tells it of a claim whose
+// launch that pod refused, at the first refusal and hourly while the pod stands
+// (podRefusedLaunch), which the pod's replacement ends. Otherwise it is told where something holds
+// back what would end that wait: the idle rule keeps the pod because an operator's suspension holds
+// a claim of it (the daemon's releaseUnownedPod, told once per streak of that hold); no claim
+// records the pod, so no update round opens over it, and the deployment's idle release is off or a
+// decline of the pod stands (told once per wait by the start's fence); the hold of a pause that has
+// ended keeps the pod; or a claim records the pod and a decline of it or a limit of the project on
+// its update rounds holds that round back (the last two told by the daemon's walk, once per
+// holder). Its Role is the first waiting role, and its Reason what the controller is told, in words
+// built from structured fields alone. It tells nobody to delete the pod: the pod's disk can hold
+// work a role did not push.
 //
 // A memory-guard-kill notice names one of the controller's own programs that the memory guard of
 // the controller's pod ended with SIGKILL because the pod was near its memory limit. Its issue is

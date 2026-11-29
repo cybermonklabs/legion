@@ -3845,7 +3845,13 @@ const pendingPhaseStart = `issue = $1 and kind = 'supervise'
 //
 // Everything else of the replaced row rides over unchanged — its attempts, when it is next due
 // and the error it last recorded — so a row backing off keeps its backoff and carries the later
-// task into it.
+// task into it. The one exception is a replaced row of another role, or one that names another
+// claim (SuperviseRequest.Claim), whose last error says its start waits for its issue's pod
+// (pods.StartWaitsForPodPrefix, which the outbox's roleWaitsForItsPod writes): that wait and its
+// mark that the controller was told (internal/daemon's startWaitToldPrefix) are the other start's
+// (StartsWaitingForPod reads a wait by its role and its claim), so row is written with its own
+// last error, and its own first try decides whether it waits and tells it. The wait's date is
+// never read from the row (StartsWaitingForPod), so the created_at it keeps dates no wait.
 //
 // A partial unique index on the pending start would be the other way to keep one row, and is not
 // available: Enqueue allows one `on conflict` target per statement and already spends it on
@@ -3865,12 +3871,15 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 					and (lease_until is null or lease_until <= $3)
 				order by created_at, id limit 1)
 				and (lease_until is null or lease_until <= $3)
-			returning attempts, next_at, last_error, created_at)
+			returning attempts, next_at, last_error, created_at, payload->>'role' as role, coalesce(payload->>'claim', '') as claim)
 		insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until)
-		select 'supervise', $1, $2, coalesce(owed.attempts, $4), coalesce(owed.next_at, $3), coalesce(owed.last_error, $5),
+		select 'supervise', $1, $2, coalesce(owed.attempts, $4), coalesce(owed.next_at, $3),
+			case when starts_with(coalesce(owed.last_error, ''), $6)
+					and (owed.role, owed.claim) is distinct from (($2::jsonb)->>'role', coalesce(($2::jsonb)->>'claim', ''))
+				then $5 else coalesce(owed.last_error, $5) end,
 			coalesce(owed.created_at, now()), '', null
 		from (values (1)) as caller(one) left join owed on true`,
-		row.Issue, string(row.Payload), row.NextAt, row.Attempts, row.LastError); err != nil {
+		row.Issue, string(row.Payload), row.NextAt, row.Attempts, row.LastError, pods.StartWaitsForPodPrefix); err != nil {
 		return fmt.Errorf("enqueue the start of %s: %w", row.Issue, err)
 	}
 	return nil
@@ -4331,19 +4340,21 @@ func (s *Postgres) HeldRows(ctx context.Context, tx pgx.Tx, project, issue strin
 // roleWaitsForItsPod), where the start gives its claim another role in a slot whose launcher was
 // built before the credential wait (its reroleWaitsForCredential), and where the pod refused the
 // launch of the start's claim. Each is the row's role and the claim it reaches
-// (WaitingStart.Claim), each pair once, in the order of its rows, with the moment its oldest such
-// row was queued (created_at). A row that names no claim reaches the claim of the worker on its
-// role's step over its issue's phases rows as tx reads them (WorkerClaimOf, with the project token
-// of project), as the outbox's start reaches it: a keyed agent's step names its claim there, whose
-// slot can be another than the role's. The phases rows of every issue with such a row are read in
-// one statement after the rows (PhaseEntries), and none where no row needs them. A role that
-// yields no token leaves its start naming none.
+// (WaitingStart.Claim), each pair once, in the order of its rows. It says nothing of when a wait
+// began: a row's created_at is Postgres's clock, and a row EnqueueStart writes keeps the created_at
+// of the row it replaced, so the daemon dates each wait by its own clock as it first reads it
+// (internal/daemon's dateStartWaits). A row that names no claim reaches the claim of the worker on
+// its role's step over its issue's phases rows as tx reads them (WorkerClaimOf, with the project
+// token of project), as the outbox's start reaches it: a keyed agent's step names its claim there,
+// whose slot can be another than the role's. The phases rows of every issue with such a row are
+// read in one statement after the rows (PhaseEntries), and none where no row needs them. A role
+// that yields no token leaves its start naming none.
 func (s *Postgres) StartsWaitingForPod(ctx context.Context, tx pgx.Tx, project, issue string) (map[string][]WaitingStart, error) {
 	token, err := claim.ProjectToken(project)
 	if err != nil {
 		return nil, fmt.Errorf("list the starts of %s that wait for their pod: %w", project, err)
 	}
-	rows, err := tx.Query(ctx, `select issue, payload->>'role', coalesce(payload->>'claim', ''), created_at from outbox
+	rows, err := tx.Query(ctx, `select issue, payload->>'role', coalesce(payload->>'claim', '') from outbox
 		where split_part(issue, '-', 1) = $1 and ($3::text = '' or issue = $3::text) and kind = 'supervise' and payload->>'op' = 'start'
 		and starts_with(coalesce(last_error, ''), $2) order by id`, project, pods.StartWaitsForPodPrefix, issue)
 	if err != nil {
@@ -4355,7 +4366,7 @@ func (s *Postgres) StartsWaitingForPod(ctx context.Context, tx pgx.Tx, project, 
 	}
 	read, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (waitingRow, error) {
 		var waiting waitingRow
-		err := row.Scan(&waiting.issue, &waiting.start.Role, &waiting.start.Claim, &waiting.start.QueuedAt)
+		err := row.Scan(&waiting.issue, &waiting.start.Role, &waiting.start.Claim)
 		return waiting, err
 	})
 	if err != nil {
@@ -4379,12 +4390,8 @@ func (s *Postgres) StartsWaitingForPod(ctx context.Context, tx pgx.Tx, project, 
 				start.Claim = reached
 			}
 		}
-		i := slices.IndexFunc(waiting[row.issue], func(w WaitingStart) bool { return w.Role == start.Role && w.Claim == start.Claim })
-		switch {
-		case i < 0:
+		if !slices.Contains(waiting[row.issue], start) {
 			waiting[row.issue] = append(waiting[row.issue], start)
-		case start.QueuedAt.Before(waiting[row.issue][i].QueuedAt):
-			waiting[row.issue][i].QueuedAt = start.QueuedAt
 		}
 	}
 	return waiting, nil

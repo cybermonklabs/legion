@@ -3458,8 +3458,8 @@ type Store interface {
 	// writes where the pod lacks the slot of the start's claim or the role of its step, where the
 	// start re-roles its claim in a slot whose launcher was built before the credential wait, and
 	// where the pod refused the launch of the start's claim): each one's role and the claim it
-	// reaches (WaitingStart.Claim), distinct and in the order of their rows, each with the moment
-	// its oldest such row was queued. Issue "" is every issue of project.
+	// reaches (WaitingStart.Claim), distinct and in the order of their rows, and nothing of when a
+	// wait began, which the daemon dates by its own clock. Issue "" is every issue of project.
 	StartsWaitingForPod(ctx context.Context, tx pgx.Tx, project, issue string) (map[string][]WaitingStart, error)
 	// OpenIntakeGiveUps is what the state shows of project's open give-ups: each consumer's count
 	// and newest stream sequence, and the newest records, at most newest, without their headers

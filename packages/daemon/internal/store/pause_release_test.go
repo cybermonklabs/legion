@@ -727,14 +727,14 @@ func TestAPodHoldEndsAtAReadyOnlyWhereARoleIsLive(t *testing.T) {
 	if _, err := holdPod(st, pause, rootIssue, pausedAt); err != nil {
 		t.Fatalf("hold the pod: %v", err)
 	}
-	if ended, err := st.EndLivePausePodHold(ctx, "legion", rootIssue, PausePodHoldReady, pausedAt.Add(time.Minute)); err != nil || ended {
+	if ended, err := st.EndLivePausePodHold(ctx, "legion", rootIssue, PausePodHoldReady, pausedAt.Add(time.Minute), nil); err != nil || ended {
 		t.Fatalf("the end with no live role = %t, %v; want nothing ended", ended, err)
 	}
 	if err := st.PutClaim(ctx, supervise.Claim{Token: "legion-legion-legion-208-implementer", Project: "legion", Tree: rootIssue,
 		Issue: rootIssue, Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, ServingGeneration: 1, State: supervise.StateReady}); err != nil {
 		t.Fatalf("make the implementer ready: %v", err)
 	}
-	if ended, err := st.EndLivePausePodHold(ctx, "legion", rootIssue, PausePodHoldReady, pausedAt.Add(2*time.Minute)); err != nil || !ended {
+	if ended, err := st.EndLivePausePodHold(ctx, "legion", rootIssue, PausePodHoldReady, pausedAt.Add(2*time.Minute), nil); err != nil || !ended {
 		t.Fatalf("the end at the implementer's ready = %t, %v; want the hold ended", ended, err)
 	}
 	if n := pauseCount(t, st, `select count(*) from project_pause_pod_holds where issue = $1 and ended_why = 'ready'`, rootIssue); n != 1 {
@@ -748,7 +748,7 @@ func TestAPodHoldEndsAtAReadyOnlyWhereARoleIsLive(t *testing.T) {
 		Issue: "OTHER-5", Role: claim.RoleArchitect, Generation: 1, State: supervise.StateReady}); err != nil {
 		t.Fatalf("make the architect of OTHER-5 ready: %v", err)
 	}
-	if ended, err := st.EndLivePausePodHold(ctx, "legion", "OTHER-5", PausePodHoldReady, pausedAt.Add(3*time.Minute)); err != nil || !ended {
+	if ended, err := st.EndLivePausePodHold(ctx, "legion", "OTHER-5", PausePodHoldReady, pausedAt.Add(3*time.Minute), nil); err != nil || !ended {
 		t.Fatalf("the end at the ready of OTHER-5's architect = %t, %v; want the hold LEGION's pause put on its pod ended", ended, err)
 	}
 }
@@ -774,7 +774,7 @@ func TestTheResumeEndsNoPodHoldForAClaimWithNoProcessYet(t *testing.T) {
 		Role: claim.RoleTester, TreeEpoch: 1, Generation: 1, State: supervise.StateQueued}); err != nil {
 		t.Fatalf("queue the tester: %v", err)
 	}
-	if ended, err := st.EndLivePausePodHold(ctx, "legion", rootIssue, PausePodHoldResumed, resumedAt); err != nil || ended {
+	if ended, err := st.EndLivePausePodHold(ctx, "legion", rootIssue, PausePodHoldResumed, resumedAt, nil); err != nil || ended {
 		t.Fatalf("the resume's end with the tester queued and no process recorded = %t, %v; want nothing ended", ended, err)
 	}
 	const token = claim.Token("legion-legion-legion-208-implementer")
@@ -783,7 +783,7 @@ func TestTheResumeEndsNoPodHoldForAClaimWithNoProcessYet(t *testing.T) {
 	if err := st.PutClaim(ctx, waiting); err != nil {
 		t.Fatalf("park the implementer's launch: %v", err)
 	}
-	if ended, err := st.EndLivePausePodHold(ctx, "legion", rootIssue, PausePodHoldResumed, resumedAt); err != nil || ended {
+	if ended, err := st.EndLivePausePodHold(ctx, "legion", rootIssue, PausePodHoldResumed, resumedAt, nil); err != nil || ended {
 		t.Fatalf("the resume's end with the implementer launching and no process recorded = %t, %v; want nothing ended", ended, err)
 	}
 	waiting.Generation = 2
@@ -792,8 +792,68 @@ func TestTheResumeEndsNoPodHoldForAClaimWithNoProcessYet(t *testing.T) {
 	if err := st.PutClaim(ctx, waiting); err != nil {
 		t.Fatalf("record the implementer's launch in the pod: %v", err)
 	}
-	if ended, err := st.EndLivePausePodHold(ctx, "legion", rootIssue, PausePodHoldResumed, resumedAt); err != nil || !ended {
+	if ended, err := st.EndLivePausePodHold(ctx, "legion", rootIssue, PausePodHoldResumed, resumedAt, nil); err != nil || !ended {
 		t.Fatalf("the resume's end with the implementer's process coming up in the pod = %t, %v; want the hold ended", ended, err)
+	}
+}
+
+// The resume ends a hold whose pause owes launches in the pod only to claims the pod cannot run,
+// though no role of the pod is live: no such launch can run in the pod. It reads the owed claims
+// itself, under the issue's lock, so a claim owed a launch that the resume did not name as lacked
+// keeps the hold — a key's agent on a step of the lacked role among them, which holds that role
+// beside the role's own claim and runs in a slot the pod has — and a hold whose pause owes no launch
+// is kept as before; OpenPausePodHolds reads the owed claims the resume asks the runtime about. The
+// control is the end as it stood, which read a live role alone.
+func TestTheResumeEndsAPodHoldWhosePauseOwesOnlyRolesThePodLacks(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const checker = claim.Role("checker")
+	const ownChecker = claim.Token("legion-legion-legion-208-checker")
+	const agent = claim.Token("legion-legion-legion-208-implementer")
+	type owedLaunch struct {
+		role  claim.Role
+		claim claim.Token
+	}
+	for _, tc := range []struct {
+		name   string
+		owed   []owedLaunch
+		lacked []claim.Token
+		ended  bool
+	}{
+		{name: "every owed claim lacked", owed: []owedLaunch{{checker, ownChecker}}, lacked: []claim.Token{ownChecker}, ended: true},
+		{name: "an owed claim the pod runs", owed: []owedLaunch{{checker, ownChecker}, {claim.RoleImplementer, agent}},
+			lacked: []claim.Token{ownChecker}},
+		{name: "a key's agent on the lacked role's step in a slot the pod has", owed: []owedLaunch{{checker, ownChecker}, {checker, agent}},
+			lacked: []claim.Token{ownChecker}},
+		{name: "no owed claim", lacked: []claim.Token{ownChecker}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			st := migratedStore(t)
+			openRunningTree(t, st)
+			pause, _ := pauseLegion(t, st, pausedAt)
+			if _, err := holdPod(st, pause, rootIssue, pausedAt); err != nil {
+				t.Fatalf("hold the pod: %v", err)
+			}
+			var owed []claim.Token
+			for _, launch := range tc.owed {
+				if _, err := st.Pool().Exec(ctx, `insert into pod_resumes (release_id, project, issue, role, claim, kind, at, clock_at, pause_id)
+					values (0, 'legion', $1, $2, $3, $4, $5, $5, $6)`, rootIssue, string(launch.role), string(launch.claim), pods.WakePause,
+					pausedAt.Add(time.Minute), pause.ID); err != nil {
+					t.Fatalf("owe %s a launch: %v", launch.claim, err)
+				}
+				owed = append(owed, launch.claim)
+			}
+			slices.Sort(owed)
+			holds, err := st.OpenPausePodHolds(ctx, "LEGION")
+			if err != nil || len(holds) != 1 || !slices.Equal(holds[0].Owed, owed) {
+				t.Fatalf("the open holds = %+v, %v; want the one hold, owing %v", holds, err, owed)
+			}
+			ended, err := st.EndLivePausePodHold(ctx, "legion", rootIssue, PausePodHoldResumed, pausedAt.Add(time.Hour), tc.lacked)
+			if err != nil || ended != tc.ended {
+				t.Fatalf("the resume's end with %v owed and %v lacked = %t, %v; want %t", owed, tc.lacked, ended, err, tc.ended)
+			}
+		})
 	}
 }
 
