@@ -72,8 +72,7 @@ func messageAttempts(t *testing.T, database *store.Store, messageID string) []mo
 // commitKeyedMessage writes what alice's keyed send to s1 commits before its delivery starts - the
 // message, and its key holding the message as its recovery point - and nothing else, as a process
 // that died between the commit and the attempt leaves them: the key in flight, leased leasedAgo
-// before the database's now() (a negative leasedAgo leases it ahead of now()), or finished with
-// status when status is set.
+// before the database's now(), or finished with status when status is set.
 func commitKeyedMessage(t *testing.T, database *store.Store, key, body, delivery string, leasedAgo time.Duration, status *int) string {
 	t.Helper()
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -99,8 +98,8 @@ func commitKeyedMessage(t *testing.T, database *store.Store, key, body, delivery
 }
 
 // strandAttempt opens messageID's first attempt as a sender that claimed it claimedAgo before the
-// database's now() (a negative claimedAgo claims it ahead of now()) and never came back leaves it:
-// pending, naming sessionID (empty for one stranded before anything was resolved).
+// database's now() and never came back leaves it: pending, naming sessionID (empty for one
+// stranded before anything was resolved).
 func strandAttempt(t *testing.T, database *store.Store, messageID, delivery, sessionID string, claimedAgo time.Duration) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -283,11 +282,15 @@ func TestASendInFlightAtShutdownStillSettles(t *testing.T) {
 // request's lease is still live when every other request reads the key however long the machine
 // takes between the two, and only the key's own state decides each answer: under the minute
 // production leases a key for (contracts.IdempotencyLease), a loaded machine could let it lapse and
-// a second request take the key over and make a second message.
+// a second request take the key over and make a second message. The lease's renewal
+// (renewRequestKeyLease) ticks on the wall clock and only ever moves the lease later. The server's
+// clock is held, so the listener client's window on the one send never ends however late the
+// stand-in's answer is read: the stand-in answers every call at once and nothing in the send tries
+// again, so no step of the run waits on a timer of the server's.
 func TestConcurrentSendsUnderOneKeyMakeOneMessage(t *testing.T) {
 	t.Parallel()
 	listener, sends := newBroadcastListener(t, agentSessions)
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clocktest.Held()})
 	served.requestKeyLease = pastTheRun
 	ctx := context.Background()
 	holder, err := database.Pool.Begin(ctx)
@@ -413,13 +416,17 @@ func TestAClientAbortMidSendStillDeliversOnce(t *testing.T) {
 // is told the first is in flight and sends nothing; the first past it starts the delivery, in the
 // message's own mode, rather than making the message again, and a later repeat finds it on its way
 // and sends nothing more.
+//
+// The server leases a key for what is left of the run (requestKeyLease = runLeft), so the key,
+// leased at the database's now(), is inside its lease when the first retry reads it however late
+// in the run that comes, and the lease is over once the test back-dates it by more than that.
 func TestARetryOfAMessageCommittedWithoutAnAnswerDeliversIt(t *testing.T) {
 	t.Parallel()
 	listener, sends := newBroadcastListener(t, agentSessions)
-	handler, database := newTargetedMessageHandler(t, listener.URL)
-	// The key's lease stands ahead of the database's now() by what is left of the run (runLeft),
-	// so the first retry reads it live however late in the run it comes.
-	id := commitKeyedMessage(t, database, "undelivered", "Still there?", "aside", -runLeft(t), nil)
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
+	lease := runLeft(t)
+	served.requestKeyLease = lease
+	id := commitKeyedMessage(t, database, "undelivered", "Still there?", "aside", 0, nil)
 	retry := func() *httptest.ResponseRecorder {
 		t.Helper()
 		return postAgentMessageKeyed(t, handler, "s1", map[string]any{"body": "Still there?", "delivery": "aside"}, "alice", "undelivered")
@@ -432,7 +439,7 @@ func TestARetryOfAMessageCommittedWithoutAnAnswerDeliversIt(t *testing.T) {
 		t.Fatalf("a retry inside the lease sent %v, want nothing", got)
 	}
 	if _, err := database.Pool.Exec(context.Background(),
-		`update request_keys set leased_at = now() - interval '2 minutes'`); err != nil {
+		`update request_keys set leased_at = now() - make_interval(secs => $1)`, (lease + time.Second).Seconds()); err != nil {
 		t.Fatalf("lapse the lease: %v", err)
 	}
 	resumed := retry()
@@ -463,6 +470,11 @@ func TestARetryOfAMessageCommittedWithoutAnAnswerDeliversIt(t *testing.T) {
 // leaves it to that sender; once the claim has lapsed the retry resumes the attempt under its own
 // number, and so its own delivery key, as a same-mode retry from the agent card does - an attempt
 // stranded before anything was resolved included, which takes the message's session.
+//
+// The server's lapse of a message's delivery claim is what is left of the run
+// (messageClaimLapse = runLeft), so the claim, written at the database's now(), is live whenever
+// the first retry reads it however late in the run that comes, and it has lapsed once the test
+// back-dates it by more than that lapse.
 func TestARetryOfAStrandedSendResumesItsAttempt(t *testing.T) {
 	t.Parallel()
 	created := http.StatusCreated
@@ -472,11 +484,11 @@ func TestARetryOfAStrandedSendResumesItsAttempt(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			listener, sends := newBroadcastListener(t, agentSessions)
-			handler, database := newTargetedMessageHandler(t, listener.URL)
+			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
+			lapse := runLeft(t)
+			served.messageClaimLapse = lapse
 			id := commitKeyedMessage(t, database, "stranded", "Status?", "steer", 0, &created)
-			// The claim stands ahead of the database's now() by what is left of the run (runLeft),
-			// so the first retry reads it live however late in the run it comes.
-			strandAttempt(t, database, id, "steer", pinned, -runLeft(t))
+			strandAttempt(t, database, id, "steer", pinned, 0)
 			retry := func() model.Message {
 				t.Helper()
 				response := postAgentMessageKeyed(t, handler, "s1", map[string]any{"body": "Status?", "delivery": "steer"}, "alice", "stranded")
@@ -495,7 +507,8 @@ func TestARetryOfAStrandedSendResumesItsAttempt(t *testing.T) {
 			}
 
 			if _, err := database.Pool.Exec(context.Background(),
-				`update message_deliveries set claimed_at = now() - interval '2 minutes' where message_id = $1`, id,
+				`update message_deliveries set claimed_at = now() - make_interval(secs => $2) where message_id = $1`,
+				id, (lapse + time.Second).Seconds(),
 			); err != nil {
 				t.Fatalf("lapse the claim: %v", err)
 			}

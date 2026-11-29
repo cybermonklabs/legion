@@ -699,6 +699,14 @@ type server struct {
 	// leaves them, keeps those. Only a test sets them, so a handler that outlives its lease or its
 	// limit is the test's choice rather than minutes of wall clock.
 	requestKeyLease, requestKeyRenewal, requestKeyRunLimit time.Duration
+	// messageClaimLapse replaces the lapse of a sender's claim on a targeted message's delivery
+	// attempt (model.DeliveryClaimLapse, a minute), which every read of a message_deliveries claim
+	// in this package judges it by (messageClaimFreeSQL) and the delivery sweep waits an attempt
+	// out for (owedMessageAttempt); zero, which every server the deployment builds leaves it, keeps
+	// that. Only a test sets it, so a claim staged at the database's now() stays live for a span
+	// the test chose rather than one a loaded machine can outrun, and a claim staged past that
+	// span reads as lapsed.
+	messageClaimLapse time.Duration
 	// drainReadLimit replaces how long a drain waits for the rest of a request's body
 	// (bodyDrainLimit, a minute); zero, which every server the deployment builds leaves it, keeps
 	// that. Only a test sets it, so a body that stalls is the test's choice rather than a minute of
@@ -2683,6 +2691,27 @@ func (s *server) clock() clock.Clock {
 		return s.deps.Clock
 	}
 	return clock.Real()
+}
+
+// messageClaimLapseInterval is the lapse of a sender's claim on a targeted message's delivery
+// attempt as a Postgres interval literal in whole seconds: model.DeliveryClaimLapseInterval, or
+// messageClaimLapse's on a server a test set it on.
+func (s *server) messageClaimLapseInterval() string {
+	if s.messageClaimLapse > 0 {
+		return fmt.Sprintf("interval '%d seconds'", int64(s.messageClaimLapse/time.Second))
+	}
+	return model.DeliveryClaimLapseInterval
+}
+
+// messageClaimFreeSQL is model.DeliveryClaimFreeSQL under this server's lapse of a targeted
+// message's delivery claim (messageClaimLapseInterval): true of an attempt no sender holds, never
+// claimed or claimed more than that lapse ago. Every read of a message_deliveries claim in this
+// package judges it so; a comment_deliveries claim is judged by model.DeliveryClaimFreeSQL itself.
+func (s *server) messageClaimFreeSQL() string {
+	if s.messageClaimLapse > 0 {
+		return model.DeliveryClaimFreeAfterSQL(s.messageClaimLapseInterval())
+	}
+	return model.DeliveryClaimFreeSQL
 }
 
 func (s *server) begin(ctx context.Context) (pgx.Tx, error) {

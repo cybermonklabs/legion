@@ -1485,7 +1485,10 @@ func TestReplyDeliveryFrameNamesItsThreadTarget(t *testing.T) {
 // A sender that dies in between leaves the attempt pending: a retry records its own attempt,
 // and the session's own reply still lands on the pending one. The server's clock is held, so
 // the listener client's window on the send never ends while the stand-in reads the attempt's
-// row: the send answers once that read is done, however long it takes.
+// row: the send answers once that read is done, however long it takes. The server's lapse of a
+// message's delivery claim is what is left of the run (messageClaimLapse = runLeft), so the
+// claim the test writes at the database's now() is live whenever the retry reads it, however late
+// in the run that comes.
 func TestTargetedMessageAttemptIsPendingAcrossItsSend(t *testing.T) {
 	t.Parallel()
 	var database *store.Store
@@ -1535,8 +1538,8 @@ func TestTargetedMessageAttemptIsPendingAcrossItsSend(t *testing.T) {
 		}
 	}))
 	defer listener.Close()
-	var handler http.Handler
-	handler, database = newTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clocktest.Held()})
+	served.messageClaimLapse = runLeft(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Durable targeted attempt", "before")
 	message := createIssueMessage(t, handler, issue.Key, map[string]any{
 		"body": "This attempt must be durable before its send.", "target": "session:s1", "delivery": "steer",
@@ -1549,13 +1552,11 @@ func TestTargetedMessageAttemptIsPendingAcrossItsSend(t *testing.T) {
 		t.Fatalf("settled attempt = %#v, want one sent attempt carrying its envelope", message.Deliveries)
 	}
 
-	// A sender is still working on attempt 1: the row is pending and its claim is live. The claim
-	// stands ahead of the database's now() by what is left of the run (runLeft), so the retry
-	// below reads it live however late in the run it comes.
+	// A sender is still working on attempt 1: the row is pending and its claim is live.
 	if _, err := database.Pool.Exec(context.Background(), `
-		update message_deliveries set state = 'pending', envelope_id = null, claimed_at = now() + make_interval(secs => $2)
+		update message_deliveries set state = 'pending', envelope_id = null, claimed_at = now()
 		where message_id = $1 and attempt = 1
-	`, message.ID, runLeft(t).Seconds()); err != nil {
+	`, message.ID); err != nil {
 		t.Fatalf("strand attempt 1: %v", err)
 	}
 	read := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/messages/"+message.ID, nil, "alice")

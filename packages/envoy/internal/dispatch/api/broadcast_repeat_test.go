@@ -205,12 +205,19 @@ func TestConcurrentBroadcastsWithOneKeyMakeOneBroadcast(t *testing.T) {
 // recipient the broadcast still owes on its way before it answers, as a repeat of a single-session
 // send does (sendHeldMessageOn). It hands no recipient a second frame: not the one already
 // delivered, and not the one a live sender is delivering right now.
+//
+// The server's lapse of a message's delivery claim is what is left of the run
+// (messageClaimLapse = runLeft), so a claim written at the database's now() is live whenever the
+// repeat reads it, however late in the run that comes, and one written more than that lapse
+// before it has lapsed.
 func TestBroadcastRepeatResumesEveryOwedRecipientAndDeliversEachOnce(t *testing.T) {
 	t.Parallel()
 	const body = "Status before the deploy?"
 	requested := []string{"planner", "tester", "reviewer", "archivist"}
 	listener, sends := newBroadcastListener(t, broadcastSessionsJSON(t, requested))
-	handler, database, deps := newTestServer(t, testServerOptions{envoyURL: listener.URL})
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
+	lapse := runLeft(t)
+	served.messageClaimLapse = lapse
 	direct := directServer(deps)
 	actor := model.Actor{Kind: "user", ID: "alice"}
 	ctx := store.WithTransactionTracking(context.Background())
@@ -244,8 +251,7 @@ func TestBroadcastRepeatResumesEveryOwedRecipientAndDeliversEachOnce(t *testing.
 		t.Fatalf("the broadcast has no recipient %q", sessionID)
 		return model.Message{}
 	}
-	// claimed writes the claim on sessionID's attempt ago before the database's now(): a negative
-	// ago claims it ahead of now().
+	// claimed writes the claim on sessionID's attempt ago before the database's now().
 	claimed := func(sessionID string, ago time.Duration) {
 		t.Helper()
 		if _, err := database.Pool.Exec(context.Background(),
@@ -259,11 +265,9 @@ func TestBroadcastRepeatResumesEveryOwedRecipientAndDeliversEachOnce(t *testing.
 		t.Fatalf("deliver the one recipient the process reached: %v", err)
 	}
 	// The tester's sender claimed its attempt and died inside the send: the claim has lapsed.
-	claimed("tester", 5*time.Minute)
-	// The archivist's sender is alive and inside its claim's lease, so that attempt is its own. Its
-	// claim stands ahead of the database's now() by what is left of the run (runLeft), so it is
-	// inside model.DeliveryClaimLapse whenever the repeat reads it, however late in the run.
-	claimed("archivist", -runLeft(t))
+	claimed("tester", lapse+time.Second)
+	// The archivist's sender is alive and inside its claim's lease, so that attempt is its own.
+	claimed("archivist", 0)
 	// The reviewer's attempt was never claimed at all: the write opened it and nothing took it.
 
 	repeat := postBroadcastKeyed(t, handler, input, "alice", "press-1")
