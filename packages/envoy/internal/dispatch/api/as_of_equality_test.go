@@ -44,6 +44,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -161,10 +162,11 @@ func asOfUpload(t *testing.T, handler http.Handler, owner, name, content string)
 // and one left open and snoozed, and an approval request answered with a reply and handed back;
 // the spec with two versions, an issue document with two versions, a Verification document with
 // a check and a result, and an empty document removed after the cut; a project document with a
-// comment and an ask; and an agent upload.
-func seedAsOfWorld(t *testing.T, handler http.Handler) *asOfWorld {
+// comment and an ask; and an agent upload. The answers row's since and the snooze's end are taken
+// from the database's clock, which stamps the world's writes and ends a snooze.
+func seedAsOfWorld(t *testing.T, handler http.Handler, database *store.Store) *asOfWorld {
 	t.Helper()
-	w := &asOfWorld{deleted: map[string]string{}, since: time.Now().UTC().Add(-time.Hour).Format(time.RFC3339)}
+	w := &asOfWorld{deleted: map[string]string{}, since: databaseCut(t, database).Time().Add(-time.Hour).Format(time.RFC3339)}
 
 	for key, name := range map[string]string{asOfProject: "The as-of world", asOfOtherProject: "The other project"} {
 		asOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": key, "name": name}, "alice")
@@ -254,7 +256,7 @@ func seedAsOfWorld(t *testing.T, handler http.Handler) *asOfWorld {
 	w.openQuestion = decodeBody[model.Ask](t, asOfSessionWrite(t, handler, http.MethodPost, "/api/v1/issues/"+w.parent+"/asks",
 		map[string]any{"question": "Which cut do the reads test against?"})).ID
 	asOfWrite(t, handler, http.MethodPut, "/api/v1/me/asks/"+w.openQuestion+"/snooze",
-		map[string]any{"snoozed_until": time.Now().UTC().Add(48 * time.Hour).Format(time.RFC3339)}, "alice")
+		map[string]any{"snoozed_until": databaseCut(t, database).Time().Add(48 * time.Hour).Format(time.RFC3339)}, "alice")
 	summary := map[string]any{"summary": "Reads the past as it was."}
 	requested := decodeBody[struct {
 		Ask model.Ask `json:"ask"`
@@ -655,6 +657,21 @@ func databaseCut(t *testing.T, database *store.Store) asof.Cut {
 	return asof.CutAt(now)
 }
 
+// awaitDatabasePast waits until the database's clock_timestamp() is past at, so every write that
+// starts once it returns is stamped later than at: a write the test sends after a cut is stamped
+// after the cut.
+func awaitDatabasePast(t *testing.T, database *store.Store, at time.Time) {
+	t.Helper()
+	testwait.Until(t, "the database's clock to pass "+at.Format(time.RFC3339Nano)+" (the clock it read)", func() (time.Time, bool) {
+		var clock time.Time
+		var past bool
+		if err := database.Pool.QueryRow(t.Context(), `select clock, clock > $1 from clock_timestamp() as database_clock(clock)`, at).Scan(&clock, &past); err != nil {
+			t.Fatalf("read the database's clock: %v", err)
+		}
+		return clock, past
+	})
+}
+
 // withAsOf is target with as_of set to cut.
 func withAsOf(t *testing.T, target string, cut asof.Cut) string {
 	t.Helper()
@@ -678,11 +695,12 @@ func withAsOfValue(t *testing.T, target, value string) string {
 // kind answers, read with as_of at the cut, answers exactly what it answered at the cut, and
 // nothing written after it, for each of four callers. Every read at the cut is made first, once
 // the world has settled and the event horizon has reached it; the cut is the database's clock
-// after the last of them; 5 ms later the world is written again; and once that has settled, and
-// the keyword table's fill has read every event past the cut (fillTextVersionsPast), each route
-// is read with as_of at the cut. The as_of read is held to the read at the cut by
-// asOfComparison, and every statement it sends is held to the writes a read may make: the DPoP
-// proof's replay row, a personal token's last_used_at and the caches Dispatch rebuilds.
+// after the last of them; once that clock has passed the cut (awaitDatabasePast) the world is
+// written again; and once that has settled, and the keyword table's fill has read every event
+// past the cut (fillTextVersionsPast), each route is read with as_of at the cut. The as_of read
+// is held to the read at the cut by asOfComparison, and every statement it sends is held to the
+// writes a read may make: the DPoP proof's replay row, a personal token's last_used_at and the
+// caches Dispatch rebuilds.
 //
 // Each route is then read once more, with no as_of, by a fifth caller: a read-only token whose
 // cut is the harness's cut and that is otherwise alice's read-only token that holds person
@@ -700,8 +718,9 @@ func withAsOfValue(t *testing.T, target, value string) string {
 // must show it to alice's caller and not to bob's, at the cut and as of it (hiddenShown), so a
 // search row cannot pass because the comment matched nothing or because no caller had it hidden.
 func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T) {
+	t.Parallel()
 	rig := newAsOfRig(t)
-	world := seedAsOfWorld(t, rig.handler)
+	world := seedAsOfWorld(t, rig.handler, rig.database)
 	world.seedHiddenComment(t, rig.handler, rig.database)
 	callers := rig.callers(t)
 	author := slices.IndexFunc(callers, func(caller asOfReader) bool { return caller.login == brokerTestPerson })
@@ -735,7 +754,7 @@ func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T) {
 		}
 	}
 	cut := rig.cut(t)
-	time.Sleep(5 * time.Millisecond)
+	awaitDatabasePast(t, rig.database, cut.Time())
 	world.writeAfterTheCut(t, rig.handler)
 	rig.settle(t)
 	fillTextVersionsPast(t, rig.database, cut)
@@ -1434,6 +1453,7 @@ func abbreviateAnswer(body []byte) string {
 // their declarations state (declaredReads), both ways and each once: a route that answers as_of
 // with no row, and a row whose route does not answer as_of, each fail by name.
 func TestEveryAnswersRouteHasAnEqualityRow(t *testing.T) {
+	t.Parallel()
 	rows := map[string]bool{}
 	var problems []string
 	for _, row := range asOfEqualityRows {
@@ -1470,15 +1490,18 @@ func TestEveryAnswersRouteHasAnEqualityRow(t *testing.T) {
 
 // TestAWindowCountsFromTheCut: a window a route counts back from now counts back from the cut
 // (decision 12). The cut is taken after an open ask and a message the listener took for its
-// session, and the reads run more than a second later, after a second such message, so a window
-// counted from now differs from one counted from the cut. GET /api/v1/asks/open answers as_of the
-// cut and each ask's age_seconds from the cut. GET /api/v1/agents/{session_id}/answers takes
-// since as the cut less 72 hours when the request names none and lists the message sent before
-// the cut and not the one after; it takes a since a second less than seven days before the cut,
-// which is more than seven days before now, and refuses one a second more than seven days before
-// the cut 400; and it answers no items for a since after the cut, where the present read lists the
-// later message, since nothing after the cut exists at it.
+// session. The test then waits until the database's clock, which counts an ask's age at the
+// present, and Go's clock, which the answers read takes its now from, are both more than a second
+// past the cut, and sends a second such message, so a window counted from now differs from one
+// counted from the cut. GET /api/v1/asks/open answers as_of the cut and each ask's age_seconds
+// from the cut. GET /api/v1/agents/{session_id}/answers takes since as the cut less 72 hours when
+// the request names none and lists the message sent before the cut and not the one after; it
+// takes a since a second less than seven days before the cut, which is more than seven days
+// before now, and refuses one a second more than seven days before the cut 400; and it answers no
+// items for a since after the cut, where the present read lists the later message, since nothing
+// after the cut exists at it.
 func TestAWindowCountsFromTheCut(t *testing.T) {
+	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: newAsOfListener(t)})
 	const project = "ASOW"
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "The window"}, "alice")
@@ -1499,7 +1522,15 @@ func TestAWindowCountsFromTheCut(t *testing.T) {
 	awaitBackgroundWrites(t, served)
 	safeHorizon(t, served)
 	cut := databaseCut(t, database)
-	time.Sleep(2 * time.Second)
+	// More than a second past the cut, an ask's age counted from the database's clock and a window
+	// counted from Go's clock each differ from the one counted from the cut, and the message sent
+	// next is stamped at or after the since a second after the cut, which the present read takes.
+	past := cut.Time().Add(time.Second)
+	awaitDatabasePast(t, database, past)
+	testwait.Until(t, "Go's clock, which the answers read takes its now from, to pass "+past.Format(time.RFC3339Nano)+" (the clock it read)", func() (time.Time, bool) {
+		now := time.Now()
+		return now, now.After(past)
+	})
 	after := send("Sent after the cut.")
 	awaitBackgroundWrites(t, served)
 	safeHorizon(t, served)
@@ -1605,6 +1636,7 @@ func TestAWindowCountsFromTheCut(t *testing.T) {
 // and pinned at the present, and refuses each with a cut 400 AS_OF_NOT_SERVED naming the
 // parameter, since the route roster and a person's pins keep no history (decision 5).
 func TestThePastTimeIssueListingRefusesAFilterWithNoHistory(t *testing.T) {
+	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	const project = "ASOL"
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "The listing"}, "alice")
@@ -1638,6 +1670,7 @@ func TestThePastTimeIssueListingRefusesAFilterWithNoHistory(t *testing.T) {
 // and neither request at the cut runs a statement but the as_of gate's read of the database's
 // clock, so the list's handler read nothing. The same list at the cut with no order answers 200.
 func TestAPastTimeThreadListRefusesAPageOfThreads(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	counter := &roundTrips{}
 	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)}

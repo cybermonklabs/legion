@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // searchAtCutQuery is a query no text of these tests holds a word of; the stand-in embedder maps
@@ -37,27 +38,34 @@ func fillTextVersions(t *testing.T, database *store.Store) {
 	}
 }
 
-// fillTextVersionsPast runs the keyword table's fill until the reach it stores or computes is at
-// or past cut, so a search at cut reads the table and is not refused (TextVersionsAt). A reach
-// stays a second behind the clock, and behind every transaction still open, so the loop waits
-// for it.
+// fillTextVersionsPast runs the keyword table's fill, and waits until the reach it stores or
+// computes is at or past cut, so a search at cut reads the table and is not refused
+// (TextVersionsAt). A reach stays a second behind the clock, and behind every transaction still
+// open. Each read of the wait computes the reach (TextVersionsReach), and runs the fill again
+// only when the fill's cursor stands below the newest event: for events past the cursor.
 func fillTextVersionsPast(t *testing.T, database *store.Store, cut asof.Cut) {
 	t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		fillTextVersions(t, database)
+	fillTextVersions(t, database)
+	testwait.Until(t, "the keyword table's fill to reach the cut "+cut.String()+" (the reach it stored or computed)", func() (string, bool) {
+		var behind bool
+		if err := database.Pool.QueryRow(t.Context(), `
+			select coalesce((select event_id from public.search_text_versions_fill where id = 1), 0)
+				< coalesce((select max(id) from public.events), 0)
+		`).Scan(&behind); err != nil {
+			t.Fatalf("read the keyword fill's cursor beside the newest event: %v", err)
+		}
+		if behind {
+			fillTextVersions(t, database)
+		}
 		reach, reached, err := database.TextVersionsReach(t.Context())
 		if err != nil {
 			t.Fatalf("read the keyword table's reach: %v", err)
 		}
-		if reached && !reach.Before(cut.Time()) {
-			return
+		if !reached {
+			return "none", false
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the keyword table's fill reached %s (reached: %t) 30 s on, before the cut %s", reach, reached, cut)
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
+		return reach.Format(time.RFC3339Nano), !reach.Before(cut.Time())
+	})
 }
 
 // searchAtCutWorld is a server with a stand-in embedder (fakeEmbedder) and one issue of its own
