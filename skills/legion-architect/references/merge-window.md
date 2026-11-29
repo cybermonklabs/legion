@@ -13,7 +13,7 @@ The read counts only the runs of the App that the base's rules require for `merg
     apps=$(gh api --paginate --slurp "repos/<owner>/<repo>/rules/branches/$base_path" |
       jq -ec '[.[][] | select(.type == "required_status_checks") | .parameters.required_status_checks[]? | select(.context == "merge-window") | .integration_id | values]') &&
     gh api --paginate --slurp 'repos/<owner>/<repo>/commits/<head sha>/check-runs?check_name=merge-window&per_page=100' |
-      jq -e --argjson apps "$apps" '[.[].check_runs[] | select(.name == "merge-window") | select($apps == [] or (.app.id as $id | any($apps[]; . == $id)))] | max_by(.id) | {status, conclusion, title: .output.title}'
+      jq -ec --argjson apps "$apps" '[.[].check_runs[] | select($apps == [] or (.app.id | IN($apps[])))] | max_by(.id) | {status, conclusion, title: .output.title}'
 )
 ```
 
@@ -21,4 +21,4 @@ The read counts only the runs of the App that the base's rules require for `merg
 
 - A `failure` whose title starts `Held by ` or `Not judged: ` holds the head: enqueue nothing, turn no auto-merge on, name the title in your summary, and read the window again on each wake before you enqueue.
 
-- A read that fails (the command exits other than 0), or any other run, decides nothing: enqueue nothing, turn no auto-merge on, name the failed read in your summary, and read the window again on a later wake.
+- A read that fails (the command exits other than 0), or any other run, decides nothing: enqueue nothing, turn no auto-merge on, name the failed read, or the run as the read printed it, in your summary, and read the window again on a later wake.

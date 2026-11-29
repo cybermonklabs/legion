@@ -68,28 +68,11 @@ func TestWindowSuccessWakesTheMerger(t *testing.T) {
 
 			rig.apply("window-change", fact)
 			oneWake(t, rig.pool, claim.RoleMerger, pods.WakeChecks, "head1")
-			if got := phaseOf(t, rig.pool, "LEGION-208"); got != phase.Merging {
-				t.Fatalf("the window settlement moved the issue to %s, want merging", got)
-			}
-			read, err := rig.pool.Begin(t.Context())
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer read.Rollback(context.Background())
-			pr, err := rig.engine.pullRequest(t.Context(), read, fact.Repo, fact.Number)
-			if err != nil || pr == nil {
-				t.Fatalf("read the recorded settlement: pull request %+v, error %v", pr, err)
-			}
-			if pr.CheckedHead != "head1" || slices.Contains(pr.Failing, "merge-window") != tc.failing {
+			assertPhase(t, rig.pool, phase.Merging)
+			if pr := recordedPR(t, rig.pool, "LEGION-208"); pr.CheckedHead != "head1" || slices.Contains(pr.Failing, "merge-window") != tc.failing {
 				t.Fatalf("the head's recorded settlement = %+v, want merge-window failing %t at head1", pr, tc.failing)
 			}
-			var moves int
-			if err := rig.pool.QueryRow(t.Context(), `select count(*) from outbox where kind = 'dispatch_status'`).Scan(&moves); err != nil {
-				t.Fatal(err)
-			}
-			if moves != 0 {
-				t.Fatalf("the window settlement queued %d status moves, want no backward move", moves)
-			}
+			assertOutboxCount(t, rig.pool, "dispatch_status", 0)
 		})
 	}
 }

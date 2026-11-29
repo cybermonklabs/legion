@@ -683,8 +683,9 @@ The merger never turns auto-merge on, and the daemon submits no merge and change
 of any pull request. The repository's own required reviews and checks decide when it lands; Legion
 bypasses none of them and waits for a review only a person can give. The one check the merger reads
 before it merges or enqueues is Dispatch's merge window, `merge-window`: the newest run of the App
-the base's rules require for it, or of any App while the rules require none. While that run holds
-the head, its title starting `Held by` or `Not judged:`, or while the merger cannot read it, the
+the base's rules require for it, or of any App while the rules name no App for it. Only a success,
+or no run at the head, lets the merge go on. While that run holds the head, its title starting
+`Held by` or `Not judged:`, while it is any other run, or while the merger cannot read it, the
 merger merges nothing, sends nothing back and waits; the window's success reaches it as a CI
 settlement. A pull request already in the merge queue stays there. On
 an issue whose plan has no reviewer step and a base that requires an approving review, the merger
