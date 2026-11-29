@@ -858,7 +858,10 @@ const phaseColumns = `issue, role, claim, handoff_commit, pass, handoff_record, 
 
 // phaseRowNowOrder is the order that puts first a role's row now among its phases rows, as
 // PhaseRowOf picks it (rowAbove): the highest entry, then the later step, by task and then place.
-// The statements that pick that row among many issues' rows order each issue's rows of a role by it.
+// The statements that pick that row among many issues' rows order each issue's rows of a role by
+// it, and so does the fold of a new generation (clearGeneration), which keeps that row of each
+// role. internal/store states it again for its own statements (its phaseRowNowOrder), since that
+// package cannot import this one.
 const phaseRowNowOrder = "entry desc, step_task desc, step_place desc"
 
 // Phases is every phases row of issue: one row for each step a role ran of the issue's plan, and
@@ -2305,13 +2308,15 @@ func (s *Postgres) clearGeneration(ctx context.Context, tx pgx.Tx, where, key, d
 	//
 	// A role of that issue that stood at two steps has a row for each, and the statement after the
 	// fold gives every row of the role the same step, ('', 0), so the rows of one role fold first
-	// into the one PhaseRowOf picks, the highest entry, then the later step: the number the role's
-	// next entry rises from, which is never reset. The other rows are the last generation's steps,
-	// whose reports go with the generation. A claim whose rows go keeps the entry it was last given
-	// on its claims row, which its next step's entry also rises above (workflow's enter).
+	// into the one PhaseRowOf picks, the first in phaseRowNowOrder, the highest entry, then the
+	// later step: the number the role's next entry rises from, which is never reset. The other rows
+	// are the last generation's steps, whose reports go with the generation. A claim whose rows go
+	// keeps the entry it was last given on its claims row, which its next step's entry also rises
+	// above (workflow's enter). The role and the step are the key of a row with its issue, so the
+	// fold keeps one row of each role and no column it compares is null.
 	for _, statement := range []string{
-		"delete from phases p where p.issue = $1 and exists (select 1 from phases q where q.issue = p.issue and q.role = p.role " +
-			"and (q.entry, q.step_task, q.step_place) > (p.entry, p.step_task, p.step_place))",
+		"delete from phases p where p.issue = $1 and (p.role, p.step_task, p.step_place) not in " +
+			"(select distinct on (role) role, step_task, step_place from phases where issue = $1 order by role, " + phaseRowNowOrder + ")",
 		"update phases set step_task = '', step_place = 0 where issue = $1",
 	} {
 		tag, err := tx.Exec(ctx, statement, key)

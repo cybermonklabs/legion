@@ -123,16 +123,23 @@ const slotWaitingStart = `kind = 'supervise' and payload->>'op' = 'start' and co
 // now. A claim takes the role of each step its agent runs, so a claim on the row's role need not be
 // the claim the row reaches: a row whose named claim, or whose role's own claim, has failed holds
 // no pod, though a keyed agent's claim on that role runs. A role that stands at two steps of a task
-// keeps a row for each, so the subquery reads the role's row now alone, in PhaseRowOf's order. The
-// idle rule leaves such a row out (idleWaitingRow).
+// keeps a row for each, so the subquery reads the role's row now alone, the first in
+// phaseRowNowOrder. The idle rule leaves such a row out (idleWaitingRow).
 const heldMessageForNoClaimThisPodAnswers = `kind in ('hook_prompt', 'phase_ended') and not exists (select 1 from claims c
 	where c.issue = outbox.issue
 		and c.token = coalesce(nullif(outbox.payload->>'claim', ''),
 			(select case when p.step_task <> '' and p.claim <> '' then p.claim end from phases p
 				where p.issue = outbox.issue and p.role = outbox.payload->>'role'
-				order by p.entry desc, p.step_task desc, p.step_place desc limit 1),
+				order by ` + phaseRowNowOrder + ` limit 1),
 			'legion-' || c.project || '-' || lower(outbox.issue) || '-' || (outbox.payload->>'role'))
 		and (c.state not in ('suspended', 'failed', 'retired') or (c.state = 'suspended' and c.suspended_by = 'released')))`
+
+// phaseRowNowOrder is the order that puts first a role's row now among its phases rows: the
+// highest entry, then the later step, by task and then place. It is record's order
+// (record.PhaseRowOf, whose statements read record's phaseRowNowOrder), stated again because this
+// package cannot import record, whose tests import this package. Its columns are unqualified, and
+// each statement here that orders by it reads them from the phases rows it orders.
+const phaseRowNowOrder = "entry desc, step_task desc, step_place desc"
 
 // IdleReleaseRow is one outbox row a release writes, encoded by its caller (record.NewOutboxRow),
 // in the order the issue's lifecycle lane runs them: the check of the workspace for unpushed
@@ -1047,12 +1054,11 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 // of the plan step its row runs (phases.claim and phases.step_task), what record.WorkerClaim reads
 // of a row, and nil where the issue has none. The idle view carries them (pods.IdleView.Phases),
 // and a claim write's state event reads them (workedRoles). A role that stands at two steps of a
-// task keeps a row for each, and the map holds one row of a role, the row now (record.PhaseRowOf):
-// read in the ascending order of that rule, the row now of each role is the last one the loop
-// writes.
+// task keeps a row for each, and the map holds one row of a role, the row now (record.PhaseRowOf),
+// the first of the role's rows in phaseRowNowOrder.
 func phasesOf(ctx context.Context, tx pgx.Tx, issue string) (map[claim.Role]pods.IdlePhase, error) {
-	rows, err := tx.Query(ctx, `select role, claim, step_task from phases where issue = $1
-		order by entry, step_task, step_place`, issue)
+	rows, err := tx.Query(ctx, `select distinct on (role) role, claim, step_task from phases where issue = $1
+		order by role, `+phaseRowNowOrder, issue)
 	if err != nil {
 		return nil, err
 	}

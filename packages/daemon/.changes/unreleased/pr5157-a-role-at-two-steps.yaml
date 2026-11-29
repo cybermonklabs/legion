@@ -40,4 +40,8 @@ body: |-
   this release together, and back together. Roll back only after each task whose plan names a role
   at two steps is done or stopped. Before you pin the earlier image, remove from every project's
   `default_steps` each role it names at two steps, which the earlier release refuses when it loads
-  `legion.yaml`. The migration's header and the Kubernetes guide hold the way back.
+  `legion.yaml`, and remove from every hook's `moves` the eight moves back it refuses there:
+  `implementing-testing`, `implementing-reviewing`, `implementing-accepting`, and each phase a step
+  runs as moved back to itself, such as `implementing-implementing`. With every daemon stopped,
+  delete the queued hook prompts of such a move of a phase to itself, which the earlier release
+  fails at every attempt. The migration's header and the Kubernetes guide hold the way back.

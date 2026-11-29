@@ -37,9 +37,10 @@ import (
 //     step (RoleName), where no agent of steps has that name and no other key holds it.
 //
 // An agent left with no name would share its name with another agent, or take a key's: this
-// release runs one agent of each role for an issue, so the caller refuses an owner's version with
-// one before it writes anything (UnnamedAgents), and gives the default steps of a new generation
-// the name with a session of their own (workflow's defaultRows).
+// release runs one agent that starts with each role for an issue (plan's stepReasons), so the
+// caller refuses an owner's version with one before it writes anything (UnnamedAgents), and gives
+// the default steps of a new generation the name with a session of their own (workflow's
+// defaultRows).
 //
 // The steps of one key are one agent (PlanStep.PlanAgent), so they share one name in every task.
 func NameAgents(earlier, steps []PlanStep, held []KeyName) []PlanStep {
