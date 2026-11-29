@@ -3,6 +3,7 @@ package backends_test
 import (
 	"maps"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -15,15 +16,18 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword/onepasswordtest"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/secretstoretest"
 )
 
 // storeRigs are the rigs the store contract runs on, by Backend.ID(): each store over its fake. A
 // store the registry holds with no row fails TestEachRegisteredStoreRunsTheContract.
 var storeRigs = map[string]func(t *testing.T) secretstoretest.StoreRig{
-	"aws":    awsRig,
-	"gcp":    gcpRig,
-	"memory": memoryRig,
+	"aws":         awsRig,
+	"gcp":         gcpRig,
+	"memory":      memoryRig,
+	"onepassword": onePasswordRig,
 }
 
 // TestEachRegisteredStoreRunsTheContract runs the store contract on every store the registry holds,
@@ -150,4 +154,56 @@ func memoryRig(*testing.T) secretstoretest.StoreRig {
 		},
 		Remove: func(_ *testing.T, slug string) { store.Delete(prefix + slug) },
 	}
+}
+
+// onePasswordVault is the vault the rigs read: an id of 1Password's form, and no real vault's.
+const onePasswordVault = "vault0000000000000000000aa"
+
+// onePasswordRig is the 1Password store over its fake vault: each fixture is an API Credential
+// item another writer made, its value the credential and its tags the cipher section's fields, and
+// an archived item is one scheduled for deletion. Every item of a vault is on that vault's own
+// encryption and no create leaves an item waiting for its value, so the rig holds neither an
+// off-key nor an Unfilled secret. The store's reads answer the items it keeps for its ReadLag,
+// which Pass lets go by on the clock the fake vault and the store share.
+func onePasswordRig(*testing.T) secretstoretest.StoreRig {
+	const prefix = "cipher-"
+	at := &movingClock{now: time.Date(2026, 11, 23, 9, 0, 0, 0, time.UTC)}
+	fake := &onepasswordtest.Fake{Now: at.Now}
+	ids := map[string]string{}
+	return secretstoretest.StoreRig{
+		Store:   onepassword.New(fake, onePasswordVault, onepassword.Unlimited, at.Now),
+		Prefix:  prefix,
+		ReadLag: onepassword.ReadLag,
+		Pass:    func(_ *testing.T, d time.Duration) { at.Add(d) },
+		Put: func(_ *testing.T, f secretstoretest.Fixture) {
+			title := prefix + f.Slug
+			if f.Outside {
+				title = "x" + title
+			}
+			state := onepassword.StateActive
+			if f.Deleted {
+				state = onepassword.StateArchived
+			}
+			ids[f.Slug] = fake.Hold(onepassword.Item{ID: ids[f.Slug], Title: title, State: state, Credential: f.Value, Cipher: maps.Clone(f.Tags)}).ID
+		},
+		Remove: func(_ *testing.T, slug string) { fake.Remove(ids[slug]) },
+	}
+}
+
+// movingClock is the clock the 1Password rigs share with their fake vault, which Pass moves.
+type movingClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (c *movingClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *movingClock) Add(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
 }

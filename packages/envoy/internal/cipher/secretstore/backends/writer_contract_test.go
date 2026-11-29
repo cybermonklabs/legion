@@ -25,6 +25,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword/onepasswordtest"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/secretstoretest"
 )
 
@@ -32,9 +34,10 @@ import (
 // OpenWriter opens it, over its fake. A store the registry holds with no row fails
 // TestEachRegisteredStoreRunsTheWriterContract.
 var writerRigs = map[string]func(t *testing.T) secretstoretest.WriterRig{
-	"aws":    awsWriterRig,
-	"gcp":    gcpWriterRig,
-	"memory": memoryWriterRig,
+	"aws":         awsWriterRig,
+	"gcp":         gcpWriterRig,
+	"memory":      memoryWriterRig,
+	"onepassword": onePasswordWriterRig,
 }
 
 // TestEachRegisteredStoreRunsTheWriterContract runs the writer contract on every store the
@@ -260,6 +263,55 @@ func memoryWriterRig(t *testing.T) secretstoretest.WriterRig {
 			if err := other.SetTags(context.Background(), id, held, tags, secretstore.TagCheck{}); err != nil {
 				t.Fatalf("another writer's retag: %v", err)
 			}
+		},
+	}
+}
+
+// onePasswordWriterRig is the 1Password writer over its fake vault, signed in through op as a
+// person. Restore has no call on 1Password, so "restore" names no call of the fake: the
+// contract's restore case meets secretstore.ErrNoRestore, which keeps the archived item.
+func onePasswordWriterRig(t *testing.T) secretstoretest.WriterRig {
+	const prefix = "cipher-"
+	fake := &onepasswordtest.Fake{}
+	opts := onepasswordtest.Failing(t)
+	onepasswordtest.Use(t, &opts, fake, onepassword.OpAccount{Email: "Ada@Example.com"})
+	w, err := onepassword.Backend{}.OpenWriter(context.Background(), secretstore.Settings{
+		Store: onepassword.Name, Prefix: prefix,
+		Fields: map[string]string{"onepassword_vault": onePasswordVault},
+		Words:  func(s string) string { return s },
+	}, secretstore.WriterOptions{Stores: []secretstore.StoreOptions{opts}})
+	if err != nil {
+		t.Fatalf("OpenWriter: %v", err)
+	}
+	t.Cleanup(func() { _ = w.Close() })
+	calls := map[string]string{
+		"create": onepasswordtest.CallCreate, "set": onepasswordtest.CallPut,
+		"tags": onepasswordtest.CallPut, "delete": onepasswordtest.CallArchive,
+	}
+	return secretstoretest.WriterRig{
+		Writer: w, Prefix: prefix,
+		LoseNextAnswer: func(call string) func() bool {
+			c, named := calls[call]
+			if !named {
+				return func() bool { return false }
+			}
+			return fake.LoseNextAnswer(c)
+		},
+		DenyNext: func(call, message string) {
+			if c, named := calls[call]; named {
+				fake.DenyNext(c, message)
+			}
+		},
+		Retag: func(t *testing.T, id string, tags map[string]string) {
+			t.Helper()
+			for _, item := range fake.Items() {
+				if item.Title == id && item.State == onepassword.StateActive {
+					maps.Copy(item.Cipher, tags)
+					fake.Hold(item)
+					return
+				}
+			}
+			t.Fatalf("another writer's retag: the fake vault holds no active item titled %s", id)
 		},
 	}
 }
