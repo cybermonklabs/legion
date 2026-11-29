@@ -25,7 +25,10 @@
 -- as the plan tables name none (20261117034837_issue_plans), because an owner can give a plan
 -- before the daemon records its issue, at generation 0, and PutPlan writes this table with it; so
 -- an operator who removes an issue's record by hand removes its rows here too. Each row holds the
--- latest generation whose steps gave the key that name (record.KeyName.Generation). The table is filled below from the plan_steps rows this migration names.
+-- latest generation whose steps gave the key that name (record.KeyName.Generation), which, in the
+-- release that added this migration, tells a row with no key that shows the name before the key held
+-- it from one written after it (workflow's handedBefore, which a later release removed). The table is
+-- filled below from the plan_steps rows this migration names.
 --
 -- Every row the table already holds is named by the update below with the name record.NameAgents
 -- gave it, where the rows it holds still show that name. A step with no key is named for its role:

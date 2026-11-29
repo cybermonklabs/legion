@@ -20,13 +20,14 @@ import (
 // after the issue's close (retroAgentStart), before the start brings the claim back. The steps of
 // one key are one claim, and its next step, the look of the issue's production check after its
 // close, or the retro after that close, may be of another role than the claim holds (R3 of
-// dispatch://INFRA-4112/spec); its next step may also be of another agent than the one whose
-// session it holds (work.Agent, the start's agent, startAgent, and supervise.Claim.SessionAgent).
-// Either way the process the claim may still run was started for the work before it, so the start
-// asks that process to suspend, as the daemon and keeping its session, and is a wait
-// (wait.ErrWaiting) on the row's backoff while the claim still runs: a claim in a turn holds the
-// suspension for the turn's end and a launching one until its agent is ready (supervise's suspend
-// rows), as stopElsewhere's suspension is held, so the work before it is not cut off mid-turn.
+// dispatch://INFRA-4112/spec); its next step, or that retro, may also be of another agent than the
+// one whose session it holds (work.Agent, the start's agent, startAgent, and
+// supervise.Claim.SessionAgent). Either way the process the claim may still run was started for
+// the work before it, so the start asks that process to suspend, as the daemon and keeping its
+// session, and is a wait (wait.ErrWaiting) on the row's backoff while the claim still runs: a claim
+// in a turn holds the suspension for the turn's end and a launching one until its agent is ready
+// (supervise's suspend rows), as stopElsewhere's suspension is held, so the work before it is not
+// cut off mid-turn.
 // Once the claim runs nothing it takes the role of the step, the look or the retro
 // (supervise.Machine.Rerole), the one place a claim's role changes. The decision that brings the
 // claim back then resumes it on its session in that role or, for another agent, leaves the session
@@ -56,8 +57,9 @@ func (r *outbox) prepareClaimForStep(ctx context.Context, machine *supervise.Mac
 	payload record.SuperviseRequest, work supervise.StartWork) error {
 	held := machine.Claim()
 	step := phaseEntry(payload)
-	rerole := (step || lookStart(payload) || retroAgentStart(payload)) && held.Role != payload.Role
-	if !rerole && !(step && held.SessionOfAnotherAgent(work.Agent)) {
+	retro := retroAgentStart(payload)
+	rerole := (step || lookStart(payload) || retro) && held.Role != payload.Role
+	if !rerole && !((step || retro) && held.SessionOfAnotherAgent(work.Agent)) {
 		return nil
 	}
 	if rerole {
@@ -67,6 +69,9 @@ func (r *outbox) prepareClaimForStep(ctx context.Context, machine *supervise.Mac
 	}
 	if !held.RunsNothing() {
 		reason := fmt.Sprintf("its claim's next step on %s is another agent's", issue.Key)
+		if retro {
+			reason = fmt.Sprintf("its claim's next work on %s is another agent's", issue.Key)
+		}
 		if rerole {
 			reason = fmt.Sprintf("its agent's next work on %s is the %s's", issue.Key, payload.Role)
 		}

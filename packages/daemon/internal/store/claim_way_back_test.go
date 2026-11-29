@@ -198,12 +198,13 @@ func TestTheWayBackTakesTheClaimOffEachRowTheReleaseBeforeDecodes(t *testing.T) 
 }
 
 // A start a refused launch queues names the pod whose refusal queued it
-// (record.SuperviseRequest.RefusedPod), and a start an earlier build of this release queued could
-// name a session to leave, `leaveSession`, a key no build writes now: keys the release before does
-// not know and decodes strictly, so such a start left queued at a rollback would fail its decode at
-// every attempt. The way back the migration's header gives takes each key off each queued supervise
-// row, as it takes `claim`, and keeps every other key, which the raw payload shows (keptAllBut): the
-// release before then decodes the row, and this release still decodes it after the roll forward.
+// (record.SuperviseRequest.RefusedPod), and a start the release that added the migration queued
+// can name the session to leave, `leaveSession`, a key that release writes and this release does
+// not: keys the release before does not know and decodes strictly, so such a start left queued at a
+// rollback would fail its decode at every attempt. The way back the migration's header gives takes
+// each key off each queued supervise row, as it takes `claim`, and keeps every other key, which the
+// raw payload shows (keptAllBut): the release before then decodes the row, and this release still
+// decodes it after the roll forward.
 func TestTheWayBackTakesTheRefusedPodAndTheSessionToLeaveOffAQueuedStart(t *testing.T) {
 	t.Parallel()
 	for _, key := range []string{"refusedPod", "leaveSession"} {
