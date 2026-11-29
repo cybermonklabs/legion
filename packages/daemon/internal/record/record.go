@@ -350,6 +350,12 @@ type Issue struct {
 	// rows (pods.RunningColumn, read as RunningOf reads it), in task id order. It is read only:
 	// PutIssue writes nothing of it, and workflow's moveTask reads it again on the issue it moves.
 	Running []RunningStep
+	// ViewTask is the task of the issue's plan this copy of the issue is read for, "" for the
+	// issue itself: a copy read for one task of a plan that holds several stands in that task's
+	// phase and hold (TaskStanding), not the issue's (the workflow's walk of the task it names). It
+	// has no column, and PutIssue refuses a copy that names one, which the workflow writes as the
+	// issue, in the phase each of its tasks derives (workflow's putIssue).
+	ViewTask string
 	// ClaimLeft is why the newest claim release that judged the issue's Dispatch holder left that
 	// holder's claim (ClaimRelease, which the outbox's releaseClaim runs), nil for none: a release
 	// that took the claim, or that found none, clears it. Only Store.RecordClaimLeft writes it, and
@@ -596,6 +602,22 @@ const HoldTaskStopped HoldReason = "task-stopped"
 // workflow, or an open Dispatch child of it (workflow's acceptanceHeld, dispatch://INFRA-3320 R8).
 // From is phase.Retro, which holds no slot: the retro starts once none of them holds it.
 const HoldForChildren HoldReason = "children"
+
+// TaskStanding is where an issue stands for one task alone, whose place's phase is at (PhaseAt)
+// and whose state is state: at itself, and for a held task held from at for its hold's reason
+// (reason, PlanTask.HoldReason), or for a stopped task held from at for its stop
+// (HoldTaskStopped). It is the one reading of a task's standing: the workflow's copy of an issue
+// read for one task (Issue.ViewTask) stands in it, and the derivation of an issue's phase from its
+// tasks ranks it (workflow's issuePhaseOfTasks).
+func TaskStanding(at phase.Phase, state TaskState, reason HoldReason) (phase.Phase, *Hold) {
+	switch state {
+	case TaskHeld:
+		return phase.Held, &Hold{From: at, Reason: reason}
+	case TaskStopped:
+		return phase.Held, &Hold{From: at, Reason: HoldTaskStopped}
+	}
+	return at, nil
+}
 
 // Awaiting is what a root in awaiting_person waits on: an ask its architect opened on the root
 // (Ask, the ask's id), or the closed design gate at a spec version (GateVersion) on the document
@@ -2762,7 +2784,9 @@ type Store interface {
 	// prepared before a correction writes no old repository back. CorrectIssueRepository is what
 	// moves an issue onto another repository, and this release's rename pass writes a configured
 	// rename's new name on a recorded issue through RenameIssueRepository beside it, which
-	// dispatch://INFRA-3532's own change removes.
+	// dispatch://INFRA-3532's own change removes. It refuses a copy read for one task of the
+	// issue's plan (Issue.ViewTask), whose phase is that task's: the workflow writes such a copy
+	// as the issue (workflow's putIssue).
 	PutIssue(ctx context.Context, tx pgx.Tx, issue Issue) error
 	// MarkIssueMoved records at as when the daemon last saw key move (Issue.MovedAt), the one
 	// writer of that column: the write sites hand it the fact's own moment, and PutIssue names the

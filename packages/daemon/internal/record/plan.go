@@ -326,8 +326,9 @@ func (p *StoredPlan) TaskOf(id string) (PlanTask, bool) {
 // (plan.Sinks), whatever the plan's count of tasks, and none (false) where the plan holds no task,
 // or more than one task no task needs, which plan.Supported refuses. It is the one rule by which
 // the record reads the task that merges: the read of an issue's merge pull request
-// (MergePullRequest) and the task that takes the issue's branch before its start
-// (takesIssueBranch).
+// (MergePullRequest), the task that takes the issue's branch before its start
+// (takesIssueBranch) and the line of each task (Line), whose retro and merge are that task's
+// alone (Running, and the workflow's walk of each task, Walk.Merges).
 func (p *StoredPlan) MergingTask() (string, bool) {
 	tasks := make([]plan.Task, len(p.Tasks))
 	for i, row := range p.Tasks {
@@ -419,19 +420,20 @@ func NamedSteps(steps []PlanStep) []plan.Step {
 
 // Line is the line of phases a task on steps walks (plan.Line): the phase each step's role runs
 // as (plan.RunsAs) in the steps' order, step for a role the deployment defines, then the retro and
-// the merge.
-func Line(steps []PlanStep) []phase.Phase {
-	return plan.Line(NamedSteps(steps))
+// the merge where the task merges (merges: it is its plan's task that merges, MergingTask).
+func Line(steps []PlanStep, merges bool) []phase.Phase {
+	return plan.Line(NamedSteps(steps), merges)
 }
 
-// LineSteps is the part of line (Line) each step runs: all of it but the retro and the merge,
-// which end every line; nil for a line too short to hold them. It is the one reading of that
-// shape, for PhaseAt and the workflow's walk (Walk.steps).
+// LineSteps is the part of line (Line) each step runs: all of it but the retro and the merge
+// that end the line of a task that merges, and all of it for the line of a task that does not,
+// which ends at its last step. It is the one reading of that shape, for PhaseAt and the workflow's
+// walk (Walk.steps).
 func LineSteps(line []phase.Phase) []phase.Phase {
-	if len(line) < 2 {
-		return nil
+	if n := len(line); n >= 2 && line[n-2] == phase.Retro && line[n-1] == phase.Merging {
+		return line[:n-2]
 	}
-	return line[:len(line)-2]
+	return line
 }
 
 // PhaseAt is the one mapping of where a task stands to a phase: the phase an issue whose one task
@@ -473,6 +475,7 @@ func PhaseAt(line []phase.Phase, place TaskPlace, state TaskState) phase.Phase {
 // running task with no role.
 func (p *StoredPlan) Running() ([]RunningStep, error) {
 	var running []RunningStep
+	merging, merges := p.MergingTask()
 	for _, task := range p.Tasks {
 		if task.State != TaskRunning && task.State != TaskHeld {
 			continue
@@ -480,7 +483,7 @@ func (p *StoredPlan) Running() ([]RunningStep, error) {
 		var role claim.Role
 		if task.Place.Started() {
 			steps := p.Steps[task.Task]
-			at := PhaseAt(Line(steps), task.Place, task.State)
+			at := PhaseAt(Line(steps, merges && task.Task == merging), task.Place, task.State)
 			role = phase.RoleFor(at)
 			if at == phase.Step {
 				role = claim.Role(steps[task.Place.Position-1].Role)
