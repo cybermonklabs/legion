@@ -5,7 +5,40 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 )
+
+// A claim is a task's sub-owner's where the agent its token ends in is named for one
+// (plan.IsSubOwnerAgent), and only then: a step's claim, an architect's, the controller's and a
+// token that names no agent are not, even one that starts with `sub-owner-`. The fault is a test of
+// the whole token in place of its agent; the control is a SubOwnerOf that tests the prefix of the
+// whole token, which misses the sub-owner's claim and takes the token with no agent.
+func TestSubOwnerOfReadsTheAgentOfTheClaim(t *testing.T) {
+	token := func(agent claim.Agent) claim.Token {
+		t.Helper()
+		token, err := claim.AgentToken("legion", "I-1", agent)
+		if err != nil {
+			t.Fatalf("AgentToken(legion, I-1, %s): %v", agent, err)
+		}
+		return token
+	}
+	for _, tc := range []struct {
+		name      string
+		token     claim.Token
+		wantAgent claim.Agent
+		want      bool
+	}{
+		{name: "a sub-owner's claim", token: token(plan.SubOwnerAgent("f")), wantAgent: "sub-owner-f", want: true},
+		{name: "a step's claim", token: token("implementer")},
+		{name: "an architect's claim", token: token(claim.Agent(claim.RoleArchitect))},
+		{name: "the controller's claim", token: claim.ControllerToken("legion")},
+		{name: "a token that names no agent", token: claim.Token(plan.SubOwnerAgent("f"))},
+	} {
+		if agent, ok := SubOwnerOf(tc.token); agent != tc.wantAgent || ok != tc.want {
+			t.Errorf("SubOwnerOf(%s), %s = %q, %t; want %q, %t", tc.token, tc.name, agent, ok, tc.wantAgent, tc.want)
+		}
+	}
+}
 
 // Each agent of a version gets one name, the last part of its claim token: the steps of one key
 // share it, a step with no key gets the role it is on, and the owner gets none, since its claim is
