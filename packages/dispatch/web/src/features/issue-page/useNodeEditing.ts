@@ -145,6 +145,8 @@ export function nodeEditable(
  * the page's selection went meanwhile; a caret not placed yet goes in as Enter puts it, once the
  * focus is back in the row or its editor's box (above). The focus entering another row of the
  * tree with no press - an address's landing, any script's focus - ends the editing.
+ * Where a press on the row's words asked for that caret, it goes in where the press read it
+ * (`EditedRow.at`), and the box is scrolled as for the press, not as for Enter.
  *
  * Escape leaves the caret for the row it came from. The editor calls `preventDefault` on the
  * key before it reaches the page's keyboard registry, which drops every binding of the press
@@ -377,6 +379,8 @@ export function useNodeEditing({
     // moved on - and the row it focused says nothing either. So the editor's drawing is watched on
     // while the caret is put off, until the hold is on, for an editor never handed over that draws
     // the node's block.
+    // Where a press on the row's words asked for the caret, the new `editing` keeps where the press
+    // read it (`at`), so the caret goes back there rather than where Enter puts it.
     //
     // The row is watched on after the caret is placed, until the reader's first act, for two
     // things the editor does to the caret before the reader has done anything. It changes its

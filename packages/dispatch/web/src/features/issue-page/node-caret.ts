@@ -784,6 +784,8 @@ const NORMAL_LINE_HEIGHT = 1.2;
  * the box and under it is read from where the two stand, so it counts whatever the row draws
  * there: the body under the words, and on a phone the line of the tag, the author and the time
  * under them (`NodeRow.tsx`'s `NODE_ROW_LAYOUT`).
+ * With `bring` false, as for a press (`holdEditorAtBlock`'s `at`), it holds the box alone and
+ * brings nothing on screen.
  */
 function holdBoxInRow(row: HTMLElement, box: HTMLElement, least: number, bring: boolean): void {
   const published = getComputedStyle(document.documentElement);

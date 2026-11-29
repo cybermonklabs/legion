@@ -2296,14 +2296,11 @@ test("a key that only scrolls the page keeps the reader's place in the Spec view
   });
 });
 
-// The tester's finding at cac836d5: a press on a statement's words puts the caret at the press
-// and keeps the reader's place. The press opens the statement's editor with the caret where the
-// reader pressed, as a press on any text a reader may edit does, so the page has nothing to bring
-// on screen and does not move. At cac836d5 the press puts the caret at the start of the statement's
-// words, offset 0 of its first text, whatever word was pressed, and where the statement's top
-// stands above the screen the page jumps up to that start: at 1440 x 900 on a large issue's copy,
-// 471 px for a statement whose top stood 400 px above the screen and 191 px for one 120 px above
-// it, and 459 px and 179 px at 390 x 844 by touch.
+// A press on a statement's words puts the caret at the press and keeps the reader's place. The
+// press opens the statement's editor with the caret where the reader pressed, as a press on any
+// text a reader may edit does, so the page has nothing to bring on screen and does not move. A
+// caret put at the start of the words would move the page up to that start where the statement's
+// top stands above the screen.
 // SLOW(>=2s): a seeded issue of sixty statements and one of 600 words, a load of the Spec view, a
 // turn of the wheel and a press, each read once the page has stopped moving.
 test("a press on a Spec statement's words puts the caret at the press and keeps the reader's place", async ({
@@ -2524,13 +2521,11 @@ test("a comment the Spec view's address keeps is drawn whole with the focus on i
   });
 });
 
-// The tester's finding at 130a685b: a press on a statement's words after a reference still puts
-// the caret in the word pressed. The Spec view draws a reference to another issue by that issue's
-// key and title, while the statement's editor holds the reference as it is written, so a count of
-// the drawn characters before the press is not the editor's count. At 130a685b the press is
-// placed by that count, and every press after such a reference lands in another word: on a large
-// issue's copy, "with" put the caret in "which", "adds" in "reading" and "checks" in "included:",
-// at 1440 x 900 and at 390 x 844 alike, while a press before any reference lands in its word.
+// A press on a statement's words after a reference still puts the caret in the word pressed. The
+// Spec view draws a reference to another issue by that issue's key and title, while the
+// statement's editor holds the reference as it is written, so a count of the drawn characters
+// before the press is not the editor's count, and a press placed by that count lands in another
+// word.
 // SLOW(>=2s): a seeded issue of sixty statements, a second issue to cite, a load of the Spec view,
 // a turn of the wheel and a press, each read once the page has stopped moving.
 test("a press on a Spec statement's words after a reference puts the caret in the word pressed", async ({
@@ -2567,13 +2562,11 @@ test("a press on a Spec statement's words after a reference puts the caret in th
   });
 });
 
-// The tester's finding at 8b8986a7: a press on a statement's words after inline HTML puts the
-// caret in the word pressed. The Spec view draws a statement's inline HTML, such as a placeholder
-// `<name>`, as its characters, while the statement's editor holds it as an inline `html` node that
-// the caret cannot enter, so a count of the drawn characters before the press is not the editor's
-// count. At 8b8986a7 the press counts it as drawn, and a press after it lands that many characters
-// on: on a large issue's copy, a statement that writes "Kept by <name>" twice put the caret in
-// "before" for a press on "merged", and in "that" for one on "make".
+// A press on a statement's words after inline HTML puts the caret in the word pressed. The Spec
+// view draws a statement's inline HTML, such as a placeholder `<name>`, as its characters, while
+// the statement's editor holds it as an inline `html` node that the caret cannot enter, so a count
+// of the drawn characters before the press is not the editor's count, and a press counted as drawn
+// lands that many characters on.
 // SLOW(>=2s): a seeded issue of sixty statements, a load of the Spec view, a turn of the wheel and
 // a press, each read once the page has stopped moving.
 test("a press on a Spec statement's words after inline HTML puts the caret in the word pressed", async ({
@@ -2661,13 +2654,13 @@ test("a press on a Spec statement's words after every inline kind the editor hol
 
 // A press past inline HTML that ends a statement of several lines puts the caret after it, and
 // the editor's box stands the caret's line where the press was. The caret after an atom that ends
-// the words stands between two elements, where the browser draws a collapsed range no box; at
-// e18d2df4 the box was then scrolled to put the middle of the whole paragraph at the press, which
-// stood the caret's line lines under the pointer. Chromium answers a point past the end of the
-// atom's line with the end of the atom's text, inside it, and `pressInWords` reads that place by
-// the atom's last line as a press after it. The press is under the atom's own box, which is as
-// tall as its font and not as its line, and still on its line. The press, the place the browser
-// answers for it, the editor's layout, the caret's boxes and the scroll are the browser's own.
+// the words stands between two elements, where the browser draws a collapsed range no box, so the
+// caret's line is read from the atom's last line (`caretBox`). Chromium answers a point past the
+// end of the atom's line with the end of the atom's text, inside it, and `pressInWords` reads
+// that place by the atom's last line as a press after it. The press is under the atom's own box,
+// which is as tall as its font and not as its line, and still on its line. The press, the place
+// the browser answers for it, the editor's layout, the caret's boxes and the scroll are the
+// browser's own.
 // SLOW(>=2s): a seeded issue of sixty statements, a load of the Spec view and a press, each read
 // once the page has stopped moving.
 test("a press past inline HTML that ends a Spec statement of several lines keeps the caret's line at the press", async ({
