@@ -325,6 +325,64 @@ func TestTheSessionPeerCheckRefusesWithoutItsGenerationItsTableItsShimOrItsAgent
 	}
 }
 
+// v5 (3): a microVM pod's check refuses a connection from an agent that is still dumpable, with an
+// error that names what it read: the agent's status and its /proc directory, each with the uid it
+// is owned by, which are one uid where the agent is dumpable. A gVisor pod's check, whose guard is
+// Yama's (requireTraceScope), admits that same agent as it always has. Once the agent's status is
+// owned by another uid, as a process that is not dumpable has its status owned by root, the same
+// microVM check admits it: it reads both owners again at each connection.
+func TestAMicroVMSessionPeerRefusesADumpableAgentNamingWhatItRead(t *testing.T) {
+	// Not parallel: it writes the package variable peerProc (newPeerRig), which the session
+	// peer check reads; outside the tests that set it, only a launcher with a writer audience
+	// runs that check, and every test that gives a launcher one is serial.
+	r := newPeerRig(t)
+	dir := filepath.Join(r.pod.proc, strconv.Itoa(peerAgent))
+	status := filepath.Join(dir, "status")
+	r.pod.writeWhole(status, "Name:\tomp\nState:\tS (sleeping)\nThreads:\t1\n")
+	owner := os.Getuid()
+	if err := r.check(t).admit(sessionproxy.Peer{PID: peerAgent}); err != nil {
+		t.Fatalf("a gVisor pod's check refused the dumpable agent: %v", err)
+	}
+	r.manager.cfg.MicroVM = true
+	check := r.check(t)
+	want := fmt.Sprintf("the agent of generation 4, pid %d, is still dumpable: %s is owned by uid %d and %s by uid %d,"+
+		" where a process that is not dumpable has its status owned by root: a process of the role could then act as the agent"+
+		" and use its connection to the session database", peerAgent, status, owner, dir, owner)
+	if err := check.admit(sessionproxy.Peer{PID: peerAgent}); err == nil || err.Error() != want {
+		t.Fatalf("a microVM pod's check answered the dumpable agent %v; want %q", err, want)
+	}
+	if err := check.admit(sessionproxy.Peer{PID: os.Getpid()}); err != nil {
+		t.Fatalf("the launcher was refused: %v", err)
+	}
+	// The control: a file of another owner stands for the status of an agent that is not dumpable,
+	// which root owns: the root directory, or, for a test run by the root directory's own owner,
+	// which may give a file of its own away, such a file given to uid 65534.
+	notOwn := "/"
+	other, err := ownerOf(notOwn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if int(other) == owner {
+		notOwn = filepath.Join(t.TempDir(), "status")
+		if err := os.WriteFile(notOwn, nil, 0o444); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chown(notOwn, 65534, -1); err != nil {
+			skipOutsideCI(t, "the test runs as uid %d, which owns /, and cannot give a file away to uid 65534: %v", owner, err)
+		}
+		other = 65534
+	}
+	if err := os.Remove(status); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(notOwn, status); err != nil {
+		t.Fatal(err)
+	}
+	if err := check.admit(sessionproxy.Peer{PID: peerAgent}); err != nil {
+		t.Fatalf("the agent whose status is owned by uid %d, not its own %d, was refused: %v", other, owner, err)
+	}
+}
+
 // writerRig is an issue pod's launcher of one role, tester, whose session database names a writer
 // audience, as TestAnIssuePodsSessionURLNamesTheSocketAsTheRoleSeesIt builds one, with the writer
 // token under its roles directory: its manager, with no generation running, the roles directory,
@@ -545,6 +603,40 @@ func TestAWriterGenerationIsRefusedUnlessYamaForbidsTracingTheAgent(t *testing.T
 	}
 }
 
+// A microVM guest has no Yama, so a microVM pod's writer generation reads no ptrace_scope: where the
+// scope reads 0, which refuses a gVisor pod's start naming the file, a microVM pod's start goes on
+// to its proxy, and its check refuses an agent that is still dumpable in Yama's place
+// (TestAMicroVMSessionPeerRefusesADumpableAgentNamingWhatItRead).
+func TestOnlyAGVisorWriterGenerationReadsTheTraceScope(t *testing.T) {
+	// Not parallel: it writes the package variable ptraceScopeFile (useTraceScope), which only a
+	// start under a writer audience reads (requireTraceScope), and every test that sets it or
+	// gives a launcher a writer audience is serial.
+	path := useTraceScope(t, "0\n")
+	for _, tc := range []struct {
+		name    string
+		microVM bool
+	}{
+		{"a gVisor pod's", false},
+		{"a microVM pod's", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newWriterRig(t, writerDatabase, &sessionDialer{addr: idleUpstream(t)})
+			r.m.cfg.MicroVM = tc.microVM
+			proxy, _, err := r.session(t, shimwire.LauncherStart{Generation: 4, AgentExecutable: testExecutable(t)}, nil)
+			if tc.microVM {
+				if err != nil || proxy == nil {
+					t.Fatalf("startSession = %v; want the generation's proxy, with %s read as nothing", err, path)
+				}
+				return
+			}
+			want := "generation 4: the session writer token needs " + path + ` to read 1 or more, and it reads "0": `
+			if err == nil || !strings.HasPrefix(err.Error(), want) || proxy != nil {
+				t.Fatalf("startSession = %v (a proxy: %v); want a refusal starting %q and no proxy", err, proxy != nil, want)
+			}
+		})
+	}
+}
+
 // An Oh My Pi writer start must name the agent's executable as an absolute path: the check knows
 // the agent by it, so a start that names none, or a relative one, is refused before anything is
 // written or dialed. A Claude Code start names none and goes on.
@@ -661,10 +753,18 @@ const (
 	peerRelease      = "peer-release"
 )
 
+// actAsPreload stands for pi-legion's preload module in the session peer test's stand-ins
+// (TestSessionPeerStandInHelper), which run it first, as Bun runs a preload before a program's own
+// code. Under Linux it is preloadStandIn (sessionpeer_linux_test.go), which that file's init sets;
+// the stand-ins run in a role's namespaces, which need Linux, so elsewhere none runs and it refuses.
+var actAsPreload = func() error { return errors.New("the preload's stand-in calls prctl, which needs Linux") }
+
 // sessionPeerShim is the shim stand-in: the test binary run as `<binary> worker-shim`, the
 // argv the shim rule knows a shim by (roleShim), so TestMain runs it before the test framework
 // reads any argument. It starts the agent stand-in as its one direct child, with the plan's end
-// as its deadline, and exits with that child's status, as the shim ends with its agent.
+// as its deadline, and with the preload a microVM pod's launcher names added to the agent's
+// environment as the shim adds it (shimwire.PreloadedAgentEnv), and exits with that child's
+// status, as the shim ends with its agent.
 func sessionPeerShim() int {
 	var plan peerPlan
 	if err := json.Unmarshal([]byte(os.Getenv(peerPlanEnv)), &plan); err != nil {
@@ -678,7 +778,7 @@ func sessionPeerShim() int {
 	}
 	args := reentryUntil(plan.End, "TestSessionPeerStandInHelper")
 	agent := exec.Command(self, args...)
-	agent.Env = append(os.Environ(), peerStandInEnv+"=agent")
+	agent.Env = append(shimwire.PreloadedAgentEnv(os.Environ(), os.Getpid()), peerStandInEnv+"=agent")
 	agent.Stdout, agent.Stderr = os.Stdout, os.Stderr
 	if err := agent.Run(); err != nil {
 		fmt.Fprintln(os.Stderr, "shim stand-in:", err)
@@ -688,11 +788,14 @@ func sessionPeerShim() int {
 }
 
 // TestSessionPeerStandInHelper is the agent stand-in and its child, both the test binary, so both
-// run the agent's executable. The agent starts the child, which connects to the generation's
-// socket first and reports it. The agent then tries to read the writer token, writes out its own
-// environment, connects, and reports what it saw. A connection is admitted when the upstream
-// echoes it through the proxy. The child stays until the test lets it end, so the test can read
-// its pid in the launcher's process table; the agent stays until the child ends.
+// run the agent's executable. Each first runs as pi-legion's preload would where BUN_OPTIONS names
+// it, as Bun runs it before a program's own code (actAsPreload): the agent turns not dumpable
+// where its shim named itself the parent, and the child, a Bun child that carries the option,
+// stays dumpable. The agent starts the child, which connects to the generation's socket first and
+// reports it. The agent then tries to read the writer token, writes out its own environment,
+// connects, and reports what it saw. A connection is admitted when the upstream echoes it through
+// the proxy. The child stays until the test lets it end, so the test can read its pid in the
+// launcher's process table; the agent stays until the child ends.
 func TestSessionPeerStandInHelper(t *testing.T) {
 	// Not parallel: a helper child, run in a process of its own; here it returns at once.
 	which := os.Getenv(peerStandInEnv)
@@ -702,6 +805,9 @@ func TestSessionPeerStandInHelper(t *testing.T) {
 	fail := func(err error) {
 		fmt.Fprintf(os.Stderr, "%s stand-in: %v\n", which, err)
 		os.Exit(2)
+	}
+	if err := actAsPreload(); err != nil {
+		fail(err)
 	}
 	var plan peerPlan
 	if err := json.Unmarshal([]byte(os.Getenv(peerPlanEnv)), &plan); err != nil {
@@ -818,8 +924,10 @@ type peerGeneration struct {
 
 // startPeerGeneration starts the generation and returns once the agent stand-in has reported. With
 // microVM the launcher is a microVM pod's (Config.MicroVM), whose manager starts role-init with no
-// PID namespace of its own (manager.command), so the role's processes are in the test's.
-func startPeerGeneration(t *testing.T, microVM bool) *peerGeneration {
+// PID namespace of its own (manager.command), so the role's processes are in the test's, and names
+// the agent's preload (agentPreloadEnv), which makes the agent stand-in not dumpable (actAsPreload).
+// env is what the start command carries besides the plan.
+func startPeerGeneration(t *testing.T, microVM bool, env ...string) *peerGeneration {
 	t.Helper()
 	if err := helperCopyRefusal(); err != nil {
 		t.Fatal(err)
@@ -851,7 +959,7 @@ func startPeerGeneration(t *testing.T, microVM bool) *peerGeneration {
 		t.Fatal(err)
 	}
 	if got := g.m.start(context.Background(), shimwire.LauncherStart{
-		ID: "start-1", Generation: 1, Argv: []string{exe, shimArgument}, Env: []string{peerPlanEnv + "=" + string(plan)}, AgentExecutable: exe,
+		ID: "start-1", Generation: 1, Argv: []string{exe, shimArgument}, Env: append([]string{peerPlanEnv + "=" + string(plan)}, env...), AgentExecutable: exe,
 	}); !got.OK {
 		t.Fatalf("start = %#v; the launcher's log: %s", got, g.log.String())
 	}
@@ -892,14 +1000,19 @@ func (g *peerGeneration) release() {
 // could have become the pin, and it is refused: the fake dialer sees no dial for it, and the
 // proxy's one refusal line names the child's pid in the launcher's PID namespace and its command.
 // The agent connects next and is admitted: its round trip reaches the upstream. Inside the role's
-// namespaces the agent cannot read the writer token, which the roles directory holds.
+// namespaces the agent cannot read the writer token, which the roles directory holds. A gVisor
+// pod's launcher names no preload, so the agent is dumpable, and its check, whose guard is Yama's
+// (requireTraceScope), admits it all the same.
 func TestARealRolesAgentIsAdmittedAndItsChildIsRefused(t *testing.T) {
 	// Not parallel: it writes the package variable roleHome (useRoleLayout, through
 	// startPeerGeneration), which parallel tests read (roleCoverFlags); its other writes,
 	// launcherExecutable and ptraceScopeFile, only a start under a writer audience reads.
 	g := startPeerGeneration(t, false)
 	defer g.release()
-	g.requireAgentAdmittedAndChildRefused()
+	_, agent := g.requireAgentAdmittedAndChildRefused()
+	if !dumpableAsTheCheckReads(t, agent.PID) {
+		t.Errorf("the agent, pid %d, of a gVisor pod's generation is not dumpable; want it dumpable, as no preload made it otherwise", agent.PID)
+	}
 }
 
 // A real microVM role's agent is admitted, and its child is refused and logged, as a gVisor
@@ -908,7 +1021,10 @@ func TestARealRolesAgentIsAdmittedAndItsChildIsRefused(t *testing.T) {
 // runs in a stage of its own (inMicroVMStage): the peer check finds the agent by its place under
 // the role-init and the shim in the launcher's process table (sessionPeer.findAgent), which no PID
 // namespace of the role's decides, and the role-init's subreaper keeps every orphan of the role
-// under it rather than under the launcher.
+// under it rather than under the launcher. v5 (2): the agent stand-in made itself not dumpable and
+// let any process trace it as far as Yama goes (PR_SET_PTRACER_ANY), as its preload has it
+// (actAsPreload), and the launcher, which owns the role's user namespaces, still reads every file
+// the check reads of it, its stat, exe, ns/pid and status, and admits its connection.
 func TestARealMicroVMRolesAgentIsAdmittedAndItsChildIsRefused(t *testing.T) {
 	// Not parallel: it writes the package variable roleHome (useRoleLayout, through
 	// startPeerGeneration), which parallel tests read (roleCoverFlags); its other writes,
@@ -926,6 +1042,93 @@ func TestARealMicroVMRolesAgentIsAdmittedAndItsChildIsRefused(t *testing.T) {
 	if agent.PIDNamespace != launcher.PIDNamespace {
 		t.Errorf("the agent is in %s, want the launcher's %s: a microVM role has no PID namespace of its own", agent.PIDNamespace, launcher.PIDNamespace)
 	}
+	if agent.Exe != g.exe {
+		t.Errorf("the launcher read the agent's exe as %q, want %s", agent.Exe, g.exe)
+	}
+	if start, err := memoryguard.ReadStartTime("/proc", agent.PID); err != nil || start != agent.StartTime {
+		t.Errorf("the launcher read the agent's start time as %d (%v), want the scan's %d", start, err, agent.StartTime)
+	}
+	if dumpableAsTheCheckReads(t, agent.PID) {
+		t.Errorf("the agent, pid %d, of a microVM pod's generation is dumpable; want its preload's stand-in to have made it not dumpable", agent.PID)
+	}
+}
+
+// v5 (5): a microVM pod's launcher names pi-legion's preload module to the generation, over a
+// module the daemon's start command carried, and the shim (its stand-in, which adds it as the shim
+// does, shimwire.PreloadedAgentEnv) starts the agent with `--preload=<module>` after the
+// BUN_OPTIONS the pod's environment sets and with its own pid as the parent, over a parent the
+// start command carried; the agent is then not dumpable, as the launcher reads it. A gVisor pod's
+// launcher names no module and takes out the one and the parent the start command carried, so
+// the agent gets the pod's BUN_OPTIONS as they are and stays dumpable.
+func TestAMicroVMGenerationsAgentIsPreloadedNotDumpable(t *testing.T) {
+	// Not parallel: it writes the package variable roleHome (useRoleLayout, through
+	// startPeerGeneration), which parallel tests read (roleCoverFlags), and the process's
+	// environment (t.Setenv).
+	for _, tc := range []struct {
+		name    string
+		microVM bool
+	}{
+		{"gVisor", false},
+		{"microVM", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.microVM && !inMicroVMStage(t) {
+				return
+			}
+			t.Setenv(shimwire.BunOptionsVariable, "--smol")
+			g := startPeerGeneration(t, tc.microVM,
+				shimwire.AgentPreloadVariable+"=/elsewhere/preload.ts", shimwire.NotDumpableParentVariable+"=1")
+			defer g.release()
+			_, agent := g.requireAgentAdmittedAndChildRefused()
+			env := map[string]string{}
+			for _, entry := range strings.Split(g.said(peerAgentEnviron), "\x00") {
+				if name, value, ok := strings.Cut(entry, "="); ok {
+					env[name] = value
+				}
+			}
+			told := func(name string) string {
+				if value, ok := env[name]; ok {
+					return value
+				}
+				return "unset"
+			}
+			want := map[string]string{
+				shimwire.BunOptionsVariable: "--smol", shimwire.AgentPreloadVariable: "unset", shimwire.NotDumpableParentVariable: "unset",
+			}
+			if tc.microVM {
+				want = map[string]string{
+					shimwire.BunOptionsVariable:        "--smol --preload=" + AgentPreloadModule,
+					shimwire.AgentPreloadVariable:      AgentPreloadModule,
+					shimwire.NotDumpableParentVariable: strconv.Itoa(agent.PPID),
+				}
+			}
+			for name, value := range want {
+				if got := told(name); got != value {
+					t.Errorf("the agent was started with %s=%q, want %q", name, got, value)
+				}
+			}
+			if dumpable := dumpableAsTheCheckReads(t, agent.PID); dumpable == tc.microVM {
+				t.Errorf("the agent, pid %d, is dumpable: %v; want %v", agent.PID, dumpable, !tc.microVM)
+			}
+		})
+	}
+}
+
+// dumpableAsTheCheckReads is whether the process pid of this process's /proc is dumpable as a
+// microVM pod's session peer check reads it (requireNotDumpable): its status owned by the uid
+// that owns its /proc directory.
+func dumpableAsTheCheckReads(t *testing.T, pid int) bool {
+	t.Helper()
+	dir := filepath.Join("/proc", strconv.Itoa(pid))
+	dirOwner, err := ownerOf(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	statusOwner, err := ownerOf(filepath.Join(dir, "status"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return statusOwner == dirOwner
 }
 
 // requireAgentAdmittedAndChildRefused holds a peer generation's two stand-ins to their answers:

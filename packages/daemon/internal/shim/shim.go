@@ -117,7 +117,8 @@ type Config struct {
 	// Argv is the wrapped OMP invocation.
 	Argv []string
 	// Env is the shim's own environment (os.Environ()). OMP and the adoption command inherit it,
-	// and the adoption rewrites the workspace its LEGION_WORKSPACE names.
+	// OMP's with the preload a microVM pod's launcher names added (shimwire.PreloadedAgentEnv), and
+	// the adoption rewrites the workspace its LEGION_WORKSPACE names.
 	Env []string
 	// ProviderEnv is NAME=value pairs for OMP's environment only (--provider-env-dir).
 	ProviderEnv []string
@@ -574,7 +575,10 @@ func (s *shim) spawnOnce() bool {
 		}
 	}
 	cmd := exec.Command(s.cfg.Argv[0], s.cfg.Argv[1:]...)
-	cmd.Env = append(slices.Clone(s.cfg.Env), s.cfg.ProviderEnv...)
+	// The agent's exec alone loads the preload a microVM pod's launcher names, which makes the agent
+	// not dumpable (shimwire.PreloadedAgentEnv); the shim's other children start from s.cfg.Env,
+	// whose BUN_OPTIONS no preload is added to.
+	cmd.Env = shimwire.PreloadedAgentEnv(append(slices.Clone(s.cfg.Env), s.cfg.ProviderEnv...), os.Getpid())
 	cmd.Stderr = os.Stderr
 	stdin, err := cmd.StdinPipe()
 	if err != nil {

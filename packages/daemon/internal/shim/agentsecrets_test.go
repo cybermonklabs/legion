@@ -14,8 +14,9 @@ import (
 )
 
 // fakeAgentSecrets is `agent-secrets` as the shim runs it: keygen writes key.pem and prints a
-// fixed thumbprint; renew records its invocation and either sleeps or exits the test-controlled
-// code; anything else fails.
+// fixed thumbprint; renew records its invocation, and in renew.env the BUN_OPTIONS and
+// LEGION_NOT_DUMPABLE_PARENT it was started with ("unset" for either it was not), and either
+// sleeps or exits the test-controlled code; anything else fails.
 const fakeThumbprint = "NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs"
 
 const fakeRenewRestartDelay = 5 * time.Second
@@ -30,6 +31,8 @@ case "$1" in
     umask 077; printf 'fake key\n' >"$3/key.pem"; printf '%s\n' "` + fakeThumbprint + `"; exit 0 ;;
   renew)
     shift; printf 'renew %s %s\n' "$$" "$*" >>"$AGENT_SECRETS_KEY_DIR/renew.log"
+    printf '%s|%s' "${BUN_OPTIONS-unset}" "${LEGION_NOT_DUMPABLE_PARENT-unset}" >"$AGENT_SECRETS_KEY_DIR/renew.env.tmp"
+    mv "$AGENT_SECRETS_KEY_DIR/renew.env.tmp" "$AGENT_SECRETS_KEY_DIR/renew.env"
     if [ "$AGENT_SECRETS_TEST_RENEW_EXIT" = 76 ]; then
       printf 'agent-secrets renew: enrollment %s permanently refused by broker: HTTP 403 POD_TOKEN_REQUIRED: fake refusal\n' "$(cat "$AGENT_SECRETS_KEY_DIR/enrollment")" >&2
     fi

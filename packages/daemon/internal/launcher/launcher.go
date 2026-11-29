@@ -60,11 +60,13 @@ type Config struct {
 	// MicroVM says the pod runs in a GKE Sandbox microVM rather than under gVisor (--microvm), in
 	// either form: the daemon renders it on a microVM issue pod's container and on the project
 	// controller's pod where the project's sandbox is a microVM. It decides the pod's memory watch
-	// (runsGuest) and the namespaces of an issue pod's role-init (manager.command,
+	// (runsGuest), the namespaces of an issue pod's role-init (manager.command,
 	// RoleInitConfig.MicroVM) and of each cache trimmer sweep's deleter (serveVolumeTrim,
-	// startRemover). It comes from the pod as built, never from the daemon's acknowledgement,
-	// whose settings are the configuration of the moment: a pod kept since its issue, or its
-	// project, moved to the other sandbox still runs where it was built.
+	// startRemover), and the session writer token's guard of the agent: Yama's ptrace_scope under
+	// gVisor (requireTraceScope), and in a microVM an agent made not dumpable by its preload
+	// (agentPreloadEnv, sessionPeer.requireNotDumpable). It comes from the pod as built, never from
+	// the daemon's acknowledgement, whose settings are the configuration of the moment: a pod kept
+	// since its issue, or its project, moved to the other sandbox still runs where it was built.
 	MicroVM bool
 	// Metadata has this launcher serve the pod-local metadata endpoint (metadata.go), which only a
 	// microVM pod's container does (MicroVM set), in either form: a microVM issue pod's roles
@@ -1007,6 +1009,9 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart) shi
 	// carried, when this launcher serves it, and the environment as it is when it does not
 	// (metadataEnv).
 	env = metadataEnv(env, m.metadataAddress)
+	// The agent's preload: named to a generation under role-init in a microVM pod, whose shim
+	// hands it to the agent alone, and taken out everywhere else (agentPreloadEnv).
+	env = agentPreloadEnv(env, m.namespaced && m.cfg.MicroVM)
 	process, err := m.command(command, env)
 	if err != nil {
 		return abandon(err)
@@ -1444,9 +1449,11 @@ func writeCredential(path, content string) error {
 // token at <roles-dir>/session-writer/token (SessionWriterDirName), and admits only the launcher and
 // the generation's agent (sessionPeer). The token's path goes to the proxy alone, never into the
 // generation's environment or a file. The generation is refused before anything is written where
-// Yama lets a role's process trace the agent (requireTraceScope), or where no process could be
-// known as the agent (newSessionPeer): command names the agent's executable, and env, the
-// generation's environment, says whether the start is a Claude Code one.
+// no process could be known as the agent (newSessionPeer): command names the agent's executable,
+// and env, the generation's environment, says whether the start is a Claude Code one. In a gVisor
+// pod it is refused too where Yama lets a role's process trace the agent (requireTraceScope); a
+// microVM guest has no Yama, and there the check refuses an agent that is still dumpable instead
+// (sessionPeer.requireNotDumpable).
 //
 // ctx bounds the proxy's start, so a start still in progress when the container is told to stop is
 // abandoned, and its proof dial is bounded besides by proofTimeout, so an instance that never
@@ -1464,8 +1471,10 @@ func (m *manager) startSession(ctx context.Context, command shimwire.LauncherSta
 		ProofTimeout: m.proofTimeout(), Drain: sessionDrain, Log: m.stderr,
 	}
 	if database.WriterAudience != "" {
-		if err := requireTraceScope(); err != nil {
-			return nil, "", fmt.Errorf("generation %d: %v", generation, err)
+		if !m.cfg.MicroVM {
+			if err := requireTraceScope(); err != nil {
+				return nil, "", fmt.Errorf("generation %d: %v", generation, err)
+			}
 		}
 		peer, err := newSessionPeer(m, command, env)
 		if err != nil {

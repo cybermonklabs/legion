@@ -68,20 +68,21 @@ type microVMPlan struct {
 // microVMAgentPlan is what one generation's agent reports on: its case, the label its lines carry,
 // its role and the sibling role whose directory it must not reach, the cover its namespace is built
 // over, the paths a role's namespace replaces with the kind of each (the inventory), the
-// directory both roles and the stage share to say when each is ready (the /proc case), and, in a
+// directory both roles and the stage share to say when each is ready (the /proc case), in a
 // state row, what its shim does and whether the session process it leaves ignores SIGTERM
-// (microVMRow).
+// (microVMRow), and in the dumpable case whether it makes itself not dumpable.
 type microVMAgentPlan struct {
-	Case       string
-	Label      string
-	Role       string
-	Sibling    string
-	Cover      RoleCover
-	Paths      []microVMPath
-	Control    string
-	Shim       string
-	IgnoreTerm bool
-	Deadline   time.Time
+	Case        string
+	Label       string
+	Role        string
+	Sibling     string
+	Cover       RoleCover
+	Paths       []microVMPath
+	Control     string
+	Shim        string
+	IgnoreTerm  bool
+	NotDumpable bool
+	Deadline    time.Time
 }
 
 // microVMPath is one path a role's namespace replaces, as the stage resolved it, with what its
@@ -91,10 +92,12 @@ type microVMPath struct {
 	Kind roleReplacementKind
 }
 
-// microVMProbe is what the probe opens: each path by its name, which its line under Label carries.
+// microVMProbe is what the probe opens: each path by its name, which its line under Label carries,
+// and, where Act names a process, what it reads when it tries to act as that process (actAs).
 type microVMProbe struct {
 	Label string
 	Opens []microVMOpen
+	Act   int
 }
 
 type microVMOpen struct{ Name, Path string }
@@ -765,6 +768,8 @@ func runMicroVMStage(t *testing.T, plan microVMPlan) error {
 		return s.byHand()
 	case "state":
 		return s.state()
+	case "dumpable":
+		return s.dumpable()
 	}
 	return fmt.Errorf("no stage case %q", plan.Case)
 }
@@ -1125,6 +1130,8 @@ func TestMicroVMRoleAgentHelper(t *testing.T) {
 		err = standAsOtherRole(t, plan, say)
 	case "state":
 		err = leaveRoleState(plan, say)
+	case "dumpable":
+		err = standAsAgentOfItsCommand(t, plan, say)
 	default:
 		err = fmt.Errorf("no agent case %q", plan.Case)
 	}
@@ -1288,7 +1295,8 @@ func awaitRelease(plan microVMAgentPlan) error {
 }
 
 // TestMicroVMRoleProbeHelper is the probe: a process of its starter's own namespaces that opens each
-// path it is given and prints what the open answered under its label.
+// path it is given and prints what the open answered under its label, and tries to act as the
+// process it is given, if any (actAs).
 func TestMicroVMRoleProbeHelper(t *testing.T) {
 	// Not parallel: a helper child, run in a process of its own; here it returns at once.
 	encoded := os.Getenv(microVMProbeEnv)
@@ -1303,20 +1311,29 @@ func TestMicroVMRoleProbeHelper(t *testing.T) {
 	for _, open := range probe.Opens {
 		fmt.Printf("%s %s=%s\n", probe.Label, open.Name, opened(open.Path))
 	}
+	if probe.Act != 0 {
+		actAs(probe.Label, probe.Act)
+	}
 	exitHelper(t)
 }
 
 // runProbe runs the probe as a child of this process, in its own namespaces, opening opens, its
 // lines under label going to this process's standard output.
 func runProbe(t *testing.T, label string, opens ...microVMOpen) error {
-	body, err := json.Marshal(microVMProbe{Label: label, Opens: opens})
+	return runProbeOf(t, microVMProbe{Label: label, Opens: opens})
+}
+
+// runProbeOf runs the probe of probe as a child of this process, in its own namespaces, its lines
+// going to this process's standard output.
+func runProbeOf(t *testing.T, probe microVMProbe) error {
+	body, err := json.Marshal(probe)
 	if err != nil {
 		return err
 	}
-	probe := exec.Command(stageSelf, reentry(t, "TestMicroVMRoleProbeHelper")...)
-	probe.Env = append(os.Environ(), microVMProbeEnv+"="+string(body))
-	probe.Stdout, probe.Stderr = os.Stdout, os.Stderr
-	return probe.Run()
+	cmd := exec.Command(stageSelf, reentry(t, "TestMicroVMRoleProbeHelper")...)
+	cmd.Env = append(os.Environ(), microVMProbeEnv+"="+string(body))
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	return cmd.Run()
 }
 
 // opened is what an open of path for reading answers: `opened`, or the name of the errno it was

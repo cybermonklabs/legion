@@ -848,3 +848,101 @@ func untilStdinEnds() {
 	case <-time.After(2 * time.Minute):
 	}
 }
+
+// v5 (4): the guest watch keeps a microVM role's agent that is not dumpable at the score it has had
+// since its role-init started, the watch's own starting oom_score_adj, and writes nothing to it:
+// the watch writes a protected process's score only to set it back where it reads above that
+// start (Guest's score), and the agent's preload made it not dumpable before any of Oh My Pi's
+// code ran, so its oom_score_adj is root's and no process of the role can raise it, while a write
+// of it would fail. A child of the agent that carries the preload's option and stays dumpable, as
+// a Bun child that Oh My Pi starts with no environment of its own does, is the agent's work, and
+// the watch raises it to 1000. The generation is a real one, its agent the session peer test's
+// stand-in (actAsPreload), under the real role-init in a stage of its own PID namespace
+// (inMicroVMStage), and the watch reads the stage's /proc with the launcher's own classifier and
+// writes each score itself; the hour's line counts the child's one raise and no failed write.
+func TestTheGuestWatchKeepsANonDumpableAgentsScore(t *testing.T) {
+	// Not parallel: it writes the package variable roleHome (useRoleLayout, through
+	// startPeerGeneration), which parallel tests read (roleCoverFlags).
+	if !inMicroVMStage(t) {
+		return
+	}
+	g := startPeerGeneration(t, true)
+	defer g.release()
+	table, agent := g.requireAgentAdmittedAndChildRefused()
+	child := table.Children(agent.PID)[0]
+	if dumpableAsTheCheckReads(t, agent.PID) {
+		t.Fatalf("the agent, pid %d, is dumpable; want its preload's stand-in to have made it not dumpable", agent.PID)
+	}
+	if !dumpableAsTheCheckReads(t, child.PID) {
+		t.Fatalf("the agent's child, pid %d, is not dumpable; want it dumpable, as its parent is not the shim", child.PID)
+	}
+	environ, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(child.PID), "environ"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if carried := shimwire.BunOptionsVariable + "=--preload=" + AgentPreloadModule; !slices.Contains(strings.Split(string(environ), "\x00"), carried) {
+		t.Fatalf("the agent's child does not carry %s", carried)
+	}
+	start := oomScoreAdj(t, "self")
+	if start >= 1000 {
+		skipOutsideCI(t, "the stage's own oom_score_adj is %d, so no raise to 1000 can be told from the score a process starts with", start)
+	}
+
+	pod := newGuardPod(t)
+	pod.setKernelKills(0, guardGiB, 32*guardMiB)
+	classifier := newPodClassifier(t.TempDir(), []*manager{g.m}, &pidGuard{})
+	// The role's shim runs the copy of the test binary the generation was started from, which the
+	// classifier knows a shim by, as a pod's knows its launcher's own binary.
+	classifier.exe = g.exe
+	clock := newGuardClock()
+	lines := &lockedBuffer{}
+	guest := memoryguard.NewGuest(memoryguard.GuestConfig{
+		Proc: "/proc", Cgroup: pod.cgroup, Classify: classifier.classify, Clock: clock,
+		Logf: func(format string, args ...any) { fmt.Fprintf(lines, format+"\n", args...) },
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		guest.Run(ctx)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+	// The watch's first scan is its start's, done once the watch asks for the next one.
+	next := testwait.Receive(t, "the guest watch's first scan", clock.waits)
+	if got := oomScoreAdj(t, strconv.Itoa(agent.PID)); got != start {
+		t.Errorf("the agent reads oom_score_adj %d after the watch's first scan, want the watch's start, %d; the watch's log:\n%s", got, start, lines.String())
+	}
+	if got := oomScoreAdj(t, strconv.Itoa(child.PID)); got != 1000 {
+		t.Errorf("the agent's child reads oom_score_adj %d after the watch's first scan, want 1000; the watch's log:\n%s", got, lines.String())
+	}
+	// The next scan, an hour on, closes the hour with its line.
+	next.fire <- clock.advance(next.d + time.Hour)
+	testwait.Receive(t, "the guest watch's scan an hour on", clock.waits)
+	if got := oomScoreAdj(t, strconv.Itoa(agent.PID)); got != start {
+		t.Errorf("the agent reads oom_score_adj %d an hour on, want the watch's start, %d", got, start)
+	}
+	log := lines.String()
+	if strings.Contains(log, "score failed") {
+		t.Errorf("a score write of the watch's failed; its log:\n%s", log)
+	}
+	if !strings.Contains(log, " raised=1 unraised=0\n") {
+		t.Errorf("the watch's hour line counts no one raise and no failed write; its log:\n%s", log)
+	}
+}
+
+// oomScoreAdj is the oom_score_adj of the process at /proc/<pid>, pid "self" for this one.
+func oomScoreAdj(t *testing.T, pid string) int {
+	t.Helper()
+	body, err := os.ReadFile(filepath.Join("/proc", pid, "oom_score_adj"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	score, err := strconv.Atoi(strings.TrimSpace(string(body)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return score
+}
