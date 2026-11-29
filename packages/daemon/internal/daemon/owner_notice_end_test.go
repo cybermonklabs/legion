@@ -10,7 +10,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -103,12 +102,6 @@ func (s laterFinish) FinishLeasedOutbox(ctx context.Context, tx pgx.Tx, id int64
 	return s.Store.FinishLeasedOutbox(ctx, tx, id, leaseToken)
 }
 
-// starts is how many starts of LEGION-208's architect the outbox holds: a relaunch of the owner.
-func (r *acceptanceRig) starts() int {
-	r.t.Helper()
-	return architectStarts(r.t, r.pool, r.issue.Key)
-}
-
 // noticeEnded is the moment the last owner-step of run starts of LEGION-208's acceptance ended
 // (step_starts.owner_notice_ended_at), zero for none.
 func (r *acceptanceRig) noticeEnded(starts int64) time.Time {
@@ -180,8 +173,9 @@ func TestAnUnheardTellingIsToldOnceMoreAfterTheBound(t *testing.T) {
 			t.Fatalf("the pass within the bound of the notice's end queued %d owner-steps, want none", told)
 		}
 		r.sweep(ended.Add(ownerBound+time.Minute), stepped)
-		if told, _ := r.told(); told != 1 || r.starts() != 0 {
-			t.Fatalf("the pass past the bound of the notice's end queued %d owner-steps and %d starts, want one owner-step and no start", told, r.starts())
+		if told, _ := r.told(); told != 1 || architectStarts(t, r.pool, r.issue.Key) != 0 {
+			t.Fatalf("the pass past the bound of the notice's end queued %d owner-steps and %d starts, want one owner-step and no start",
+				told, architectStarts(t, r.pool, r.issue.Key))
 		}
 		r.sweep(ended.Add(ownerBound+2*time.Minute), stepped)
 		if told, _ := r.told(); told != 1 {
@@ -264,8 +258,9 @@ func TestASilenceSweptWhileItsAcceptanceNoticeWaitsIsToldOnceItLeaves(t *testing
 			t.Fatalf("the pass within the bound of the notice's end queued %d owner-steps, want none", told)
 		}
 		r.sweep(left.Add(ownerBound+time.Minute), stepped)
-		if told, _ := r.told(); told != 1 || r.starts() != 0 {
-			t.Fatalf("the pass past the bound of the notice's end queued %d owner-steps and %d starts, want one owner-step and no start", told, r.starts())
+		if told, _ := r.told(); told != 1 || architectStarts(t, r.pool, r.issue.Key) != 0 {
+			t.Fatalf("the pass past the bound of the notice's end queued %d owner-steps and %d starts, want one owner-step and no start",
+				told, architectStarts(t, r.pool, r.issue.Key))
 		}
 	}
 	t.Run("a pass while the notice waits", func(t *testing.T) {
@@ -348,8 +343,9 @@ func TestARefusedNoticeIsToldOnceMoreAfterTheBound(t *testing.T) {
 				t.Fatalf("the pass within the bound of the refusal queued %d owner-steps, want none", told)
 			}
 			r.sweep(ended.Add(ownerBound+time.Minute), stepped)
-			if told, _ := r.told(); told != 1 || r.starts() != 0 {
-				t.Fatalf("the pass past the bound of the refusal queued %d owner-steps and %d starts, want one owner-step and no start", told, r.starts())
+			if told, _ := r.told(); told != 1 || architectStarts(t, r.pool, r.issue.Key) != 0 {
+				t.Fatalf("the pass past the bound of the refusal queued %d owner-steps and %d starts, want one owner-step and no start",
+					told, architectStarts(t, r.pool, r.issue.Key))
 			}
 			before := len(publisher.publishes())
 			r.deliver(ended.Add(ownerBound+2*time.Minute), publisher)
@@ -383,13 +379,10 @@ const (
 // endCase is one owner-step of the open run of an acceptance and the outbox that ends it: at is
 // the case's start, and clock the outbox's, held at at until a row moves it.
 type endCase struct {
-	t         *testing.T
-	pool      *store.Pool
-	records   record.Store
+	ownerBase
 	sup       *supervisor
 	key       string
 	architect claim.Token
-	at        time.Time
 	clock     *heldClock
 }
 
@@ -398,55 +391,43 @@ type endCase struct {
 // architect's claim supervised in state.
 func newEndCase(t *testing.T, shape endShape, state supervise.ClaimState, starts int64) *endCase {
 	t.Helper()
-	ctx := context.Background()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	at := time.Now().UTC().Truncate(time.Second)
 	root, child := ownerRoot(phase.Accepting, "needs_review"), ownerChild()
+	var issues []record.Issue
 	key := root.Key
 	switch shape {
 	case endAtOwn:
-		putOutboxIssue(t, pool, records, root)
+		issues = []record.Issue{root}
 	case endAtHeld:
 		root.Phase, root.Hold = phase.Held, &record.Hold{From: phase.Accepting, Reason: record.HoldTaskStopped}
-		putOutboxIssue(t, pool, records, root)
+		issues = []record.Issue{root}
 	case endAtLingering:
-		linger := at.Add(time.Hour)
+		linger := time.Now().UTC().Add(time.Hour)
 		root.Phase, root.Status, root.LingerUntil = phase.Done, "done", &linger
-		putOutboxIssue(t, pool, records, root)
-		putOutboxIssue(t, pool, records, child)
-		key = child.Key
+		issues, key = []record.Issue{root, child}, child.Key
 	case endAtUnroutable:
 		child.Tree, child.Parent = "LEGION-900", new("LEGION-900")
-		putOutboxIssue(t, pool, records, child)
-		key = child.Key
+		issues, key = []record.Issue{child}, child.Key
 	case endAtChild:
 		root.Phase, root.Status = phase.Implementing, "in_progress"
-		putOutboxIssue(t, pool, records, root)
-		putOutboxIssue(t, pool, records, child)
-		key = child.Key
+		issues, key = []record.Issue{root, child}, child.Key
 	}
+	base := newOwnerBase(t, issues...)
 	architect := mustClaimToken(t, key, claim.RoleArchitect)
 	for run := int64(1); run <= starts; run++ {
 		status := record.RunEnded
 		if run == starts {
 			status = record.RunOpen
 		}
-		seedAcceptanceRun(t, pool, key, "default", run, architect, status, at.Add(-time.Hour))
+		seedAcceptanceRun(t, base.pool, key, "default", run, architect, status, base.at.Add(-time.Hour))
 	}
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	if state != "" {
-		if _, _, err := sup.Create(ctx, supervise.Claim{Token: architect, Project: "legion", Tree: root.Key, Issue: key, Role: claim.RoleArchitect,
+		if _, _, err := sup.Create(base.ctx, supervise.Claim{Token: architect, Project: "legion", Tree: root.Key, Issue: key, Role: claim.RoleArchitect,
 			Generation: 1, State: state, Session: "ses-owner"}, ""); err != nil {
 			t.Fatalf("supervise %s's architect: %v", key, err)
 		}
 	}
-	return &endCase{t: t, pool: pool, records: records, sup: sup, key: key, architect: architect, at: at, clock: &heldClock{at: at}}
-}
-
-// runner is the outbox on the case's clock, with publisher answering each publish.
-func (c *endCase) runner(publisher outboxNotices) *outbox {
-	return ownerRunner(c.pool, c.records, publisher, c.sup, c.clock.Now)
+	return &endCase{ownerBase: base, sup: sup, key: key, architect: architect, clock: &heldClock{at: base.at}}
 }
 
 // deliver queues notice, an owner-step of run 1, and runs the outbox once over it, which finishes
@@ -454,7 +435,7 @@ func (c *endCase) runner(publisher outboxNotices) *outbox {
 func (c *endCase) deliver(notice record.Notice, publisher outboxNotices) {
 	c.t.Helper()
 	enqueueOutbox(c.t, c.pool, c.records, mustOutboxRow(c.t, c.key, notice, c.at.Add(-time.Minute)))
-	if err := c.runner(publisher).RunOnce(context.Background()); err != nil {
+	if err := ownerRunner(c.pool, c.records, publisher, c.sup, c.clock.Now).RunOnce(context.Background()); err != nil {
 		c.t.Fatalf("run the outbox: %v", err)
 	}
 	if rows := outboxRows(c.t, c.pool); rows != 0 {
@@ -468,7 +449,8 @@ func (c *endCase) deliver(notice record.Notice, publisher outboxNotices) {
 func (c *endCase) rehold() {
 	c.t.Helper()
 	reported := reportedNotice{issue: c.key, notice: ownerStepOf("default", 1, 0), row: 1, architect: c.architect}
-	if err := c.runner(&outboxPublisher{}).reholdNotice(context.Background(), reported, notify.ReasonReceiptTimeout, "ses-owner"); err != nil {
+	if err := ownerRunner(c.pool, c.records, &outboxPublisher{}, c.sup, c.clock.Now).reholdNotice(context.Background(), reported,
+		notify.ReasonReceiptTimeout, "ses-owner"); err != nil {
 		c.t.Fatalf("re-hold the owner-step: %v", err)
 	}
 	if rows := outboxRows(c.t, c.pool); rows != 0 {
@@ -578,7 +560,7 @@ func TestAChildsOwnerStepWaitsForItsOwnArchitect(t *testing.T) {
 	enqueueOutbox(t, c.pool, c.records, mustOutboxRow(t, c.key, ownerStepOf("default", 1, 0), c.at.Add(-time.Minute)))
 	own := notify.RoleTopicPrefix + string(c.architect)
 	publisher := &outboxPublisher{err: fmt.Errorf("publish notice: listener returned 404 Not Found: %w", notify.ErrNoHolder)}
-	if err := c.runner(publisher).RunOnce(context.Background()); err != nil {
+	if err := ownerRunner(c.pool, c.records, publisher, c.sup, c.clock.Now).RunOnce(context.Background()); err != nil {
 		t.Fatalf("run the outbox: %v", err)
 	}
 	if topics, rows := publisher.topics(), outboxRows(t, c.pool); !slices.Equal(topics, []string{own}) || rows != 1 {
@@ -595,7 +577,7 @@ func TestAChildsOwnerStepWaitsForItsOwnArchitect(t *testing.T) {
 	c.sup = sup
 	c.clock.advance(time.Hour)
 	publisher.refuseWith(nil)
-	if err := c.runner(publisher).RunOnce(context.Background()); err != nil {
+	if err := ownerRunner(c.pool, c.records, publisher, c.sup, c.clock.Now).RunOnce(context.Background()); err != nil {
 		t.Fatalf("run the outbox: %v", err)
 	}
 	published := publisher.publishes()
@@ -646,39 +628,26 @@ func TestAReleasedOwnersBackstopWaitsOutTheSilenceBound(t *testing.T) {
 // whose stored agent is agent, and its own architect's claim in state. The daemon's runtime boots
 // on it (workflowRuntime with the engine and the pod tables), at the moment at.
 type upgradeRig struct {
-	t       *testing.T
-	ctx     context.Context
-	pool    *store.Pool
-	records record.Store
-	st      *store.Store
-	own     claim.Token
-	above   claim.Token
-	at      time.Time
+	ownerBase
+	st    *store.Store
+	own   claim.Token
+	above claim.Token
 }
 
 const upgradeChild = "LEGION-209"
 
 func newUpgradeRig(t *testing.T, state supervise.ClaimState, agentIsAbove bool) *upgradeRig {
 	t.Helper()
-	ctx := context.Background()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
 	root, child := ownerRoot(phase.Implementing, "in_progress"), ownerChild()
-	putOutboxIssue(t, pool, records, root)
-	putOutboxIssue(t, pool, records, child)
-	st := outboxTreeStore(t, pool, root.Key)
-	r := &upgradeRig{t: t, ctx: ctx, pool: pool, records: records, st: st, own: mustClaimToken(t, upgradeChild, claim.RoleArchitect),
-		above: mustClaimToken(t, root.Key, claim.RoleArchitect), at: time.Now().UTC().Truncate(time.Second)}
-	if err := st.PutClaim(ctx, supervise.Claim{Token: r.own, Project: "legion", Tree: root.Key, Issue: upgradeChild, Role: claim.RoleArchitect,
-		TreeEpoch: 1, Generation: 1, ServingGeneration: 1, State: state, Session: "ses-child", SessionFile: "/tmp/child.jsonl",
-		PluginContract: api.DaemonAPIVersion()}); err != nil {
-		t.Fatalf("seed the child's own architect's claim: %v", err)
-	}
+	base := newOwnerBase(t, root, child)
+	r := &upgradeRig{ownerBase: base, st: outboxTreeStore(t, base.pool, root.Key), own: mustClaimToken(t, upgradeChild, claim.RoleArchitect),
+		above: mustClaimToken(t, root.Key, claim.RoleArchitect)}
+	putOwnerClaim(t, r.st, r.own, root.Key, upgradeChild, state, "", "ses-child")
 	agent := r.own
 	if agentIsAbove {
 		agent = r.above
 	}
-	seedAcceptanceRun(t, pool, upgradeChild, "default", 1, agent, record.RunOpen, r.at.Add(-time.Hour))
+	seedAcceptanceRun(t, r.pool, upgradeChild, "default", 1, agent, record.RunOpen, r.at.Add(-time.Hour))
 	return r
 }
 
@@ -710,12 +679,6 @@ func (r *upgradeRig) ownerSteps() []record.Notice {
 		notices = append(notices, notice)
 	}
 	return notices
-}
-
-// starts is how many starts of the child's own architect the outbox holds.
-func (r *upgradeRig) starts() int {
-	r.t.Helper()
-	return architectStarts(r.t, r.pool, upgradeChild)
 }
 
 // stepRecords is the last write the outbox holds of each step record of the child's acceptance,
@@ -830,8 +793,8 @@ func TestAnOwnerTheReleaseBeforeLeftFailedIsStartedAgainAtTheUpgrade(t *testing.
 			}
 			r.boot(r.at, 1)
 			told := r.ownerSteps()
-			if r.starts() != 1 || len(told) != tc.told {
-				t.Fatalf("the boot queued %d starts and the owner-steps %+v, want one start and %d owner-steps", r.starts(), told, tc.told)
+			if starts := architectStarts(t, r.pool, upgradeChild); starts != 1 || len(told) != tc.told {
+				t.Fatalf("the boot queued %d starts and the owner-steps %+v, want one start and %d owner-steps", starts, told, tc.told)
 			}
 			if tc.told == 1 && (told[0].OwnerStep == nil || told[0].OwnerStep.Starts != 1 ||
 				told[0].Reason != resumeTaskOf(t, r.pool, ownerEngine(t, r.st, r.records, r.at), upgradeChild)) {
@@ -839,7 +802,7 @@ func TestAnOwnerTheReleaseBeforeLeftFailedIsStartedAgainAtTheUpgrade(t *testing.
 			}
 			r.boot(r.at.Add(time.Minute), 1)
 			r.boot(r.at.Add(2*time.Minute), 2)
-			if starts, again := r.starts(), r.ownerSteps(); starts != 1 || len(again) != tc.told {
+			if starts, again := architectStarts(t, r.pool, upgradeChild), r.ownerSteps(); starts != 1 || len(again) != tc.told {
 				t.Fatalf("later boots left %d starts and the owner-steps %+v, want the one start and %d owner-steps", starts, again, tc.told)
 			}
 		})

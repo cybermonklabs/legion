@@ -32,14 +32,11 @@ const ownerBound = 30 * time.Minute
 // reminder at reminder. task is the task the plan's rows name, "default" for a run with no plan
 // rows.
 type acceptanceRig struct {
-	t       *testing.T
-	ctx     context.Context
-	pool    *store.Pool
-	records record.Store
-	st      *store.Store
-	issue   record.Issue
-	token   claim.Token
-	task    string
+	ownerBase
+	st    *store.Store
+	issue record.Issue
+	token claim.Token
+	task  string
 }
 
 // ownerAt is how newOwnerRig seeds the owner's claim and the run of its acceptance.
@@ -53,29 +50,21 @@ type ownerAt struct {
 
 func newOwnerRig(t *testing.T, at ownerAt) *acceptanceRig {
 	t.Helper()
-	ctx := context.Background()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
 	issue := ownerRoot(phase.Accepting, "needs_review")
-	putOutboxIssue(t, pool, records, issue)
-	st := outboxTreeStore(t, pool, issue.Key)
-	r := &acceptanceRig{t: t, ctx: ctx, pool: pool, records: records, st: st, issue: issue,
+	base := newOwnerBase(t, issue)
+	r := &acceptanceRig{ownerBase: base, st: outboxTreeStore(t, base.pool, issue.Key), issue: issue,
 		token: mustClaimToken(t, issue.Key, claim.RoleArchitect), task: "default"}
 	if at.planRows {
 		r.task = "a"
 		r.seedPlan()
 	}
-	if err := st.PutClaim(ctx, supervise.Claim{Token: r.token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleArchitect,
-		TreeEpoch: 1, Generation: 1, ServingGeneration: 1, State: at.state, SuspendedBy: at.by, Session: "ses-owner",
-		SessionFile: "/tmp/owner.jsonl", PluginContract: api.DaemonAPIVersion()}); err != nil {
-		t.Fatalf("seed the owner's claim: %v", err)
-	}
+	putOwnerClaim(t, r.st, r.token, issue.Tree, issue.Key, at.state, at.by, "ses-owner")
 	var reminder *time.Time
 	if !at.reminder.IsZero() {
 		reminder = &at.reminder
 	}
 	r.exec(`update claims set step_at = $1, activity_next_reminder_at = $2 where token = $3`, at.stepped, reminder, string(r.token))
-	seedAcceptanceRun(t, pool, issue.Key, r.task, 1, r.token, record.RunOpen, at.started)
+	seedAcceptanceRun(t, r.pool, issue.Key, r.task, 1, r.token, record.RunOpen, at.started)
 	return r
 }
 
@@ -133,6 +122,39 @@ func ownerChild() record.Issue {
 	return record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 		Tree: "LEGION-208", Parent: new("LEGION-208"), Title: "child", Phase: phase.Accepting, Generation: 1, Status: "needs_review",
 		Rank: "V", LastDispatchSeq: 1}
+}
+
+// ownerBase is what each rig of the owner's tests stands on: a pool of its own that holds the rig's
+// issues, the record store, and the moment at the rig starts at.
+type ownerBase struct {
+	t       *testing.T
+	ctx     context.Context
+	pool    *store.Pool
+	records record.Store
+	at      time.Time
+}
+
+// newOwnerBase is an ownerBase whose pool holds issues.
+func newOwnerBase(t *testing.T, issues ...record.Issue) ownerBase {
+	t.Helper()
+	b := ownerBase{t: t, ctx: context.Background(), pool: isolatedOutboxPool(t), records: record.NewStore(),
+		at: time.Now().UTC().Truncate(time.Second)}
+	for _, issue := range issues {
+		putOutboxIssue(t, b.pool, b.records, issue)
+	}
+	return b
+}
+
+// putOwnerClaim stores token's claim, the own architect of issue in tree, in state (suspended by by
+// where it is suspended) and in session, as the store holds a claim the daemon launched.
+func putOwnerClaim(t *testing.T, st *store.Store, token claim.Token, tree, issue string, state supervise.ClaimState,
+	by supervise.SuspendSource, session string) {
+	t.Helper()
+	if err := st.PutClaim(context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: tree, Issue: issue,
+		Role: claim.RoleArchitect, TreeEpoch: 1, Generation: 1, ServingGeneration: 1, State: state, SuspendedBy: by,
+		Session: session, SessionFile: "/tmp/" + session + ".jsonl", PluginContract: api.DaemonAPIVersion()}); err != nil {
+		t.Fatalf("seed the claim of %s's own architect: %v", issue, err)
+	}
 }
 
 // seedAcceptanceRun writes run starts of key's acceptance, step 5 of task, begun at started under
@@ -528,8 +550,7 @@ func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {
 	pool := st.Pool()
 	records := record.NewStore()
 	for _, issue := range []record.Issue{
-		{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "root",
-			Phase: phase.Accepting, Generation: 1, Status: "needs_review", Rank: "U", LastDispatchSeq: 1},
+		ownerRoot(phase.Accepting, "needs_review"),
 		{Key: "LEGION-210", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-210", Title: "other",
 			Phase: phase.Retro, Generation: 1, Status: "in_progress", Rank: "V", LastDispatchSeq: 1},
 	} {
@@ -549,11 +570,7 @@ func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {
 		t.Fatalf("boot on this release: %v", err)
 	}
 	owner := mustClaimToken(t, "LEGION-208", claim.RoleArchitect)
-	if err := st.PutClaim(ctx, supervise.Claim{Token: owner, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleArchitect,
-		TreeEpoch: 1, Generation: 1, ServingGeneration: 1, State: supervise.StateIdle, Session: "ses-owner", SessionFile: "/tmp/owner.jsonl",
-		PluginContract: api.DaemonAPIVersion()}); err != nil {
-		t.Fatalf("seed the owner's claim: %v", err)
-	}
+	putOwnerClaim(t, st, owner, "LEGION-208", "LEGION-208", supervise.StateIdle, "", "ses-owner")
 	if _, err := pool.Exec(ctx, `update claims set step_at = $1 where token = $2`, before, string(owner)); err != nil {
 		t.Fatalf("seed the owner's last step: %v", err)
 	}
