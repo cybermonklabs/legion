@@ -2046,20 +2046,23 @@ type supervision struct {
 	// one goroutine all the same.
 	podUpdateEndedMu sync.Mutex
 	podUpdateEnded   map[string]string
-	// podUpdateBootMu guards podUpdateBootSwept and podUpdateBootRounds: whether the daemon's first
-	// sweep has run, and the rounds that sweep found open, an older daemon's, whose pod's drift no
-	// sweep has read since (noteBootRounds). Such a round ends with no replacement at its first
-	// reading where the pod's drift only drains, and goes on with its reasons written again where it
-	// breaks (endRoundOverDrainingDrift, restateRoundReasons, dispatch://INFRA-4754 R1); a launch
-	// into its pod before that reading reads the drift itself and keeps the pod unless a kind of
-	// it breaks (bootReadingAtLaunch), and before the first sweep every round is such a round. A
-	// round this daemon opens is never one. An entry goes at its reading
-	// (takeBootRound), or at the first sweep where no claim records it (forgetBootRounds). Nothing
-	// of it is in the store: a restart is the boot it is for. A mutex of its own, for the reason
+	// podUpdateBootMu guards podUpdateBootSwept, podUpdateBootRounds and podUpdateRestated: whether
+	// the daemon's first sweep has run, and the rounds that sweep found open, an older daemon's,
+	// whose pod's drift no sweep has read since (noteBootRounds). Such a round ends with no
+	// replacement at its first reading where the pod's drift only drains, and goes on with its
+	// reasons written again where it breaks (endRoundOverDrainingDrift, restateRoundReasons,
+	// dispatch://INFRA-4754 R1); a launch into its pod before that reading reads the drift itself
+	// and keeps the pod unless a kind of it breaks (bootReadingAtLaunch), and before the first sweep
+	// every round is such a round. A round this daemon opens is never one. An entry goes at its
+	// reading (takeBootRound), or at the first sweep where no claim records it (forgetBootRounds).
+	// podUpdateRestated is, by round, the terms a boot reading wrote again, which every decision
+	// of the round reads (roundTerms) until no claim records the round. Nothing of it is in the
+	// store: a restart is the boot it is for. A mutex of its own, for the reason
 	// podUpdateWorkspaceMu has one.
 	podUpdateBootMu     sync.Mutex
 	podUpdateBootSwept  bool
 	podUpdateBootRounds map[string]bool
+	podUpdateRestated   map[string]string
 	// podUpdateLaunchMu guards podUpdateLaunchReplaced, what the launches into an issue's pod
 	// decided of the update round open over it (roundPodEndsAtLaunch, launchRound): by issue, the
 	// round, whether a launch replaced its pod as the round's own replacement and what that launch

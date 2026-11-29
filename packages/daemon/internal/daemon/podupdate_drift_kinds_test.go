@@ -661,19 +661,51 @@ func TestAPodlessBootRoundWhoseReadKeepsFailingIsToldPastItsBound(t *testing.T) 
 // A launch before the boot's first sweep into the pod of a round found open at the boot, over drift
 // that breaks the pod, writes the round's reasons again with the marker before it goes on to the
 // rule of a launch into a round's pod: a member of the round that is not launching records the
-// marked reasons, so the round's end names them.
+// marked reasons, so the round's end names them. The launch decides by those marked terms too
+// (roundTerms), though its own claim still records the older text while its machine is inside the
+// launch: a round over a drift that breaks the pod replaces it whatever the read of the workspace
+// finds, a commit no branch holds or a read that cannot be made included. The control is the same
+// launch in a round that does not break the pod, the controller's, over the unpushed commit: it
+// keeps the pod. Read by the older, unmarked text, the breaking round would keep it too.
 func TestALaunchBeforeTheFirstSweepWritesABreakingRoundsReasonsAgain(t *testing.T) {
 	t.Parallel()
-	rig := newPodUpdateRig(t, answeredThenSuspended(claim.RoleImplementer), answeredThenSuspended(claim.RoleTester))
-	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
-	token := rig.tokens[claim.RoleImplementer]
-	rig.intoPod(claim.RoleImplementer, podUpdatePod)
-	rig.sup.post(token, supervise.RequestResume{Claim: token, By: supervise.SuspendedByOperator})
-	rig.awaitClaim(claim.RoleImplementer, "its launch to record its process", func(c supervise.Claim) bool { return c.Locator != nil })
 	want := recordedReasons(podUpdateDrift)
-	rig.awaitClaim(claim.RoleTester, "the round's reasons written again with the marker", func(c supervise.Claim) bool {
-		return c.UpdateRound == podUpdateRound && c.UpdateReasons == want
-	})
+	for _, tc := range []struct {
+		name string
+		read func(rig *podUpdateRig)
+		// controller is whether the round is the controller's, which does not break the pod.
+		controller bool
+		replaced   int
+	}{
+		{"a clean workspace", func(rig *podUpdateRig) { rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundClean) }, false, 1},
+		{"a workspace that holds an unpushed commit", func(rig *podUpdateRig) { rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundUnpushed) }, false, 1},
+		{"a workspace that cannot be read", func(rig *podUpdateRig) { rig.rt.FailWorkspaceWork(podUpdateIssue, errRoundRead) }, false, 1},
+		{"control: the controller's round over an unpushed commit", func(rig *podUpdateRig) { rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundUnpushed) }, true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			member := answeredThenSuspended
+			if tc.controller {
+				member = func(role claim.Role) podUpdateRole { return controllers(answeredThenSuspended(role)) }
+			}
+			rig := newPodUpdateRig(t, member(claim.RoleImplementer), member(claim.RoleTester))
+			rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
+			tc.read(rig)
+			token := rig.tokens[claim.RoleImplementer]
+			rig.intoPod(claim.RoleImplementer, podUpdatePod)
+			rig.sup.post(token, supervise.RequestResume{Claim: token, By: supervise.SuspendedByOperator})
+			rig.awaitClaim(claim.RoleImplementer, "its launch to record its process", func(c supervise.Claim) bool { return c.Locator != nil })
+			if got := len(rig.rt.CallsOf("ReplaceRoundPodAtLaunch")); got != tc.replaced {
+				t.Fatalf("the launch replaced the round's pod %d times, want %d", got, tc.replaced)
+			}
+			if tc.controller {
+				return
+			}
+			rig.awaitClaim(claim.RoleTester, "the round's reasons written again with the marker", func(c supervise.Claim) bool {
+				return c.UpdateRound == podUpdateRound && c.UpdateReasons == want
+			})
+		})
+	}
 }
 
 // pausingHandler is a log handler that holds the first record whose message is msg until release is

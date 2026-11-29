@@ -597,7 +597,6 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 		}
 		return nil
 	}
-	restated := ""
 	if open != "" && s.bootRoundUnread(group, open) {
 		// The round's boot mark goes only once this reading's end or restatement is recorded
 		// (takeBootRound below): a launch reads the mark before the sweep's end
@@ -614,7 +613,7 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 		// written again from this reading, so the reason of each kind that breaks carries the
 		// marker (runtime.BreakingDrift) that tells the round's replacement the drift breaks the
 		// pod.
-		restated = s.restateRoundReasons(issue, group, open, drift.reasons)
+		s.restateRoundReasons(issue, group, open, drift.reasons)
 		s.takeBootRound(open)
 	}
 	if open == "" && !drift.reasons.Breaks() {
@@ -661,7 +660,7 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 	if open != "" {
 		// A round open here is over the pod the claims record, the one round this issue can be
 		// in: a round over any other pod has ended above.
-		terms, repository := cmp.Or(restated, roundReasons(group, open)), roundRepository(group, open)
+		terms, repository := s.roundTerms(group, open), roundRepository(group, open)
 		if replace, decided := s.completePodUpdate(ctx, issue, group, live, open, pod, terms, clock); decided {
 			return replace
 		}
@@ -762,20 +761,28 @@ func (s *supervision) takeBootRound(round string) bool {
 
 // forgetBootRounds drops every round found open at the boot that no claim of the sweep's groups
 // records any more: it ended by another way before a sweep read its drift (its pod gone, or
-// replaced at a launch), and the pod it was over is gone, so its id never comes back.
+// replaced at a launch), and the pod it was over is gone, so its id never comes back. The terms a
+// boot reading wrote again for a round (podUpdateRestated) go the same way, once no claim records
+// the round.
 func (s *supervision) forgetBootRounds(byIssue map[string][]supervise.Claim) {
 	s.podUpdateBootMu.Lock()
 	defer s.podUpdateBootMu.Unlock()
-	for round := range s.podUpdateBootRounds {
-		recorded := false
+	recorded := func(round string) bool {
 		for _, group := range byIssue {
 			if slices.ContainsFunc(group, func(c supervise.Claim) bool { return c.UpdateRound == round }) {
-				recorded = true
-				break
+				return true
 			}
 		}
-		if !recorded {
+		return false
+	}
+	for round := range s.podUpdateBootRounds {
+		if !recorded(round) {
 			delete(s.podUpdateBootRounds, round)
+		}
+	}
+	for round := range s.podUpdateRestated {
+		if !recorded(round) {
+			delete(s.podUpdateRestated, round)
 		}
 	}
 }
@@ -802,13 +809,21 @@ const restateRoundLine = "supervise: the update round open at the daemon's boot 
 // that breaks (dispatch://INFRA-4754 R1). An older daemon recorded the round's reasons as text
 // with no marker; written again, the reason of each kind that breaks starts with
 // runtime.BreakingDrift, the mark a reader of the round's reasons tells a drift that breaks the pod
-// by (dispatch://INFRA-3271's R7). Each
-// member's machine writes the reasons and nothing else (supervise.PodUpdateOpen.Restate). It answers
-// the reasons it wrote, which the rest of this sweep names as the round's terms.
+// by (dispatch://INFRA-3271's R7). Each member's machine writes the reasons and nothing else
+// (supervise.PodUpdateOpen.Restate), each when it takes the post: a machine inside a launch's
+// decision takes it only once that launch is over, so a snapshot of the claims can still show the
+// older text. The daemon keeps the terms it wrote (podUpdateRestated) for every decision of the
+// round to read (roundTerms) before it posts them, and answers them.
 func (s *supervision) restateRoundReasons(issue string, group []supervise.Claim, round string, reasons runtime.DriftReasons) string {
 	terms := reasons.String()
 	s.log.Info(restateRoundLine, "issue", issue, "round", round, "kinds", reasons.Kinds(),
 		"was", roundReasons(group, round), "reasons", terms)
+	s.podUpdateBootMu.Lock()
+	if s.podUpdateRestated == nil {
+		s.podUpdateRestated = map[string]string{}
+	}
+	s.podUpdateRestated[round] = terms
+	s.podUpdateBootMu.Unlock()
 	for _, c := range group {
 		if !memberOf(c, round) {
 			continue
@@ -816,6 +831,20 @@ func (s *supervision) restateRoundReasons(issue string, group []supervise.Claim,
 		s.supervisor.post(c.Token, supervise.PodUpdateOpen{Claim: c.Token, Round: round, Reasons: terms, Restate: true})
 	}
 	return terms
+}
+
+// roundTerms is the reasons round is decided by: those a boot reading wrote again for it
+// (restateRoundReasons, podUpdateRestated), where one did, and otherwise those group's claims
+// record (roundReasons). A machine takes the terms written again only when it takes their post,
+// so a group read before then, a launching claim's own above all, can still record the older,
+// unmarked text; a keep of the pod, its replacement and the replacement's record read these, so
+// a round over a drift that breaks the pod is never read as one its roles could keep working
+// under.
+func (s *supervision) roundTerms(group []supervise.Claim, round string) string {
+	s.podUpdateBootMu.Lock()
+	terms := s.podUpdateRestated[round]
+	s.podUpdateBootMu.Unlock()
+	return cmp.Or(terms, roundReasons(group, round))
 }
 
 // completePodUpdate decides a round that is over. Before the round's bound that is every claim
@@ -2530,7 +2559,7 @@ func (s *supervision) roundPodEndsAtLaunch(ctx context.Context, token claim.Toke
 	if ends, held := launchRoundPodEnds(group, launching, round, clock); !ends {
 		return s.keepAtLaunch(issue, round, token, held)
 	}
-	reasons := roundReasons(group, round)
+	reasons := s.roundTerms(group, round)
 	read := s.readPodWorkspace(ctx, issue, round, runtime.Known{}, viaLaunch, at)
 	read.origin = roundRepository(group, round)
 	if roundKeeps(reasons, read) {
@@ -3050,7 +3079,7 @@ func (s *supervision) podlessRound(ctx context.Context, issue string, group []su
 				return nil
 			}
 			_, live := s.liveGroup(group)
-			if replace := s.replacementByIssue(issue, live, round, sandboxPod, cmp.Or(terms, roundReasons(group, round)), clock); replace != nil {
+			if replace := s.replacementByIssue(issue, live, round, sandboxPod, cmp.Or(terms, s.roundTerms(group, round)), clock); replace != nil {
 				return replace
 			}
 		}
