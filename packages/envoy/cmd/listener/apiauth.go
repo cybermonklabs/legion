@@ -305,9 +305,6 @@ type admissionWarnings struct {
 }
 
 func newAdmissionWarnings(now func() time.Time) *admissionWarnings {
-	if now == nil {
-		now = time.Now
-	}
 	return &admissionWarnings{now: now, last: map[string]time.Time{}, held: map[string]int{}}
 }
 
