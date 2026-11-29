@@ -304,6 +304,12 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 	require.Equal(t, "integer", dispatch.InputProperties["pprofPort"].Type)
 	require.False(t, dispatch.InputProperties["pprofPort"].Secret)
 	require.NotContains(t, dispatch.RequiredInputs, "pprofPort")
+	// The end of /api/v1 is an optional plain string, an RFC 3339 time a program knows when it
+	// runs, and no secret: a consumer's SDK sends it as a value, and leaves it out to set no end.
+	require.Equal(t, "string", dispatch.InputProperties["apiV1End"].Type)
+	require.True(t, dispatch.InputProperties["apiV1End"].Plain)
+	require.False(t, dispatch.InputProperties["apiV1End"].Secret)
+	require.NotContains(t, dispatch.RequiredInputs, "apiV1End")
 	// The app pod's container sizes, envoy-dispatch's and cloud-sql-proxy's, are six optional
 	// plain strings, Kubernetes quantities.
 	for _, input := range []string{"appCpu", "appMemory", "proxyCpu", "proxyMemory", "appEphemeralStorage", "proxyEphemeralStorage"} {
@@ -380,11 +386,22 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 	require.True(t, dispatch.InputProperties["regionalNetwork"].Plain)
 	require.False(t, dispatch.InputProperties["regionalNetwork"].Secret)
 	require.NotContains(t, dispatch.RequiredInputs, "regionalNetwork")
+	// callerOwnsNetworkAdmissionAndSeedIam, which leaves out the Router, the RouterNat, the
+	// Connection and the NATS seed's four grants, and natsSeedGrantsByUid, false to leave out its two
+	// grants by uid, are optional plain booleans, not secret: each decides which resources register,
+	// so neither is another resource's output, and a stack that sets neither sends no property,
+	// keeping what it registered before they existed.
+	for _, input := range []string{"callerOwnsNetworkAdmissionAndSeedIam", "natsSeedGrantsByUid"} {
+		require.Equal(t, "boolean", dispatch.InputProperties[input].Type, input)
+		require.True(t, dispatch.InputProperties[input].Plain, input)
+		require.False(t, dispatch.InputProperties[input].Secret, input)
+		require.NotContains(t, dispatch.RequiredInputs, input)
+	}
 	// region and hostname, which name every cloud resource, are the only inputs the schema
 	// requires: every other input configures Dispatch itself, which clusterOnly does not build.
 	require.ElementsMatch(t, []string{"region", "hostname"}, dispatch.RequiredInputs)
 	require.True(t, dispatch.Properties["agentToken"].Secret)
-	for _, output := range []string{"serviceAccountIssuer", "serviceAccountSubject", "serviceAccountUid"} {
+	for _, output := range []string{"serviceAccountIssuer", "serviceAccountSubject", "serviceAccountUid", "listenerServiceAccountUid"} {
 		require.Equal(t, "string", dispatch.Properties[output].Type, output)
 		require.False(t, dispatch.Properties[output].Secret, output)
 	}
