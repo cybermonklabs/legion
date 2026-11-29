@@ -395,6 +395,14 @@ func (h *harness) launchIn(tree, issue string, role claim.Role) (claim.Token, st
 	if err != nil {
 		h.t.Fatalf("token: %v", err)
 	}
+	return token, h.launchAs(tree, issue, token, role)
+}
+
+// launchAs is launchIn for the claim token, whose role is role: an agent of its own, such as a
+// task's sub-owner (claim.AgentToken), whose token no role names. It returns the boot token the
+// launch minted.
+func (h *harness) launchAs(tree, issue string, token claim.Token, role claim.Role) string {
+	h.t.Helper()
 	if _, err := h.store.OpenTreeLifecycle(h.ctx, testProject, tree, treelifecycle.AuthorityWorkflow); err != nil {
 		h.t.Fatalf("open the lifecycle of %s: %v", tree, err)
 	}
@@ -407,7 +415,7 @@ func (h *harness) launchIn(tree, issue string, role claim.Role) (claim.Token, st
 	if err := m.Handle(h.ctx, supervise.RequestSpawn{Claim: token}); err != nil {
 		h.t.Fatalf("spawn %s: %v", token, err)
 	}
-	return token, h.bootToken(token)
+	return h.bootToken(token)
 }
 
 // bootToken is the boot token the claim's latest launch carried.
