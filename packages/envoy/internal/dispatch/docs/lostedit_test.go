@@ -153,7 +153,6 @@ func TestAnEditIsRefusedWhenAConcurrentChangeRemovesItsTextBeforeTheVersion(t *t
 		{name: "the browser moves the paragraph", edit: movingTopLevelBlockLast("Alpha paragraph.")},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
 			service, artifactID := lostEditService(t)
 			browser := model.Actor{Kind: "user", ID: "alice"}
 			service.addConnection(artifactID, service.nextConnection.Add(1), browser)
@@ -227,7 +226,6 @@ func TestAnEditThatSurvivesAConcurrentChangeStillReportsSuccess(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
 			service, artifactID := lostEditService(t)
 			edit := startEditInFlight(t, service, artifactID, model.EditOp{
 				Op: "replace", Find: "Alpha paragraph.", With: "Alpha paragraph edited.",
@@ -351,7 +349,6 @@ func TestAnAcceptedSuggestionIsRefusedWhenAConcurrentChangeRemovesItsText(t *tes
 		{name: "between the version and the publish", lateEdit: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
 			service, artifactID := lostEditService(t)
 			ctx := context.Background()
 			if _, err := joinedMarkQuote(service, artifactID, MarkSpec{
@@ -509,7 +506,6 @@ func TestABatchAnswersForTheBlocksItsUpdateRewroteInPassing(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
 			service, artifactID := newTestService(t)
 			service.settle = time.Hour
 			seedServiceText(t, service, artifactID, "Alpha paragraph.\n\nBravo paragraph.\n\nCharlie paragraph.\n")
@@ -559,7 +555,6 @@ func TestAnEditThatInsertsNothingStillReachesAVerdict(t *testing.T) {
 		{name: "a shortening replace", op: model.EditOp{Op: "replace", Find: "Alpha paragraph.", With: "Alpha"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
 			service, artifactID := lostEditService(t)
 			edit := startEditInFlight(t, service, artifactID, test.op)
 			if _, err := service.SnapshotVersion(edit.ctx, artifactID, lostEditAgent); err != nil {

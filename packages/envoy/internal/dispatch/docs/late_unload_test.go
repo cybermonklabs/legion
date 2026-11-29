@@ -161,11 +161,9 @@ func TestARoomALateSettlementLoadedStaysForAWriterThatTookItUp(t *testing.T) {
 func TestARoomALateSettlementLoadedStaysForAWriterThatTookItUpWhileItLoaded(t *testing.T) {
 	t.Parallel()
 	t.Run("the load ends before the write commits", func(t *testing.T) {
-		t.Parallel()
 		writerTakesUpALoadingSettlementRoom(t, false)
 	})
 	t.Run("the write commits before the load ends", func(t *testing.T) {
-		t.Parallel()
 		writerTakesUpALoadingSettlementRoom(t, true)
 	})
 }

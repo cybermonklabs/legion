@@ -134,7 +134,6 @@ func TestIssueReopenClosesADocumentConnectionAdmittedWhileClosed(t *testing.T) {
 		{name: "a recreated state's default open flag", recreated: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
 			service, artifactID := newTestService(t)
 			seedServiceText(t, service, artifactID, "before")
 			httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
@@ -237,7 +236,6 @@ func TestSchemaVersionAdmissionAuthorizesMismatchAndVersionlessClientsReadOnly(t
 	t.Parallel()
 	for _, schemaVersion := range []string{"0", ""} {
 		t.Run(schemaVersion, func(t *testing.T) {
-			t.Parallel()
 			service, artifactID := newTestService(t)
 			request := httptest.NewRequest(
 				http.MethodGet,
@@ -467,7 +465,6 @@ func TestTheStoreJudgesAnUpdateByItsHeader(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
 			database := storetest.Open(t)
 			artifactID := createDocument(t, database, "")
 			ctx := context.Background()
@@ -559,7 +556,6 @@ func TestALoadThatPanicsFailsItsRoomWhereThePanicIsMet(t *testing.T) {
 		{name: "a caller whose context ended while the load ran", callerGone: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
 			database := storetest.Open(t)
 			artifactID := createDocument(t, database, "")
 			panicking := &panickingRoomLoadStore{VersionedStore: NewPgVersioned(database), room: artifactID}
@@ -705,7 +701,6 @@ func TestDocumentSocketRefusesARoomOutsideTheSchema(t *testing.T) {
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
 			service, artifactID := newTestService(t)
 			seedServiceText(t, service, artifactID, "before")
 			test.corrupt(t, service, artifactID)

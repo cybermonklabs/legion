@@ -83,7 +83,6 @@ func TestAForcedCloseKeepsTheBrowserThatJoinedWhileItRan(t *testing.T) {
 		}},
 	} {
 		t.Run(closer.name, func(t *testing.T) {
-			t.Parallel()
 			service, artifactID := newTestService(t)
 			service.settle = time.Hour
 			seedServiceText(t, service, artifactID, "before")
@@ -222,7 +221,6 @@ func TestAForcedCloseKeepsWhatTheRoomThatReplacedItLoaded(t *testing.T) {
 	}
 
 	t.Run("the closed issue its load read", func(t *testing.T) {
-		t.Parallel()
 		service, artifactID := newTestService(t)
 		service.settle = time.Hour
 		seedServiceText(t, service, artifactID, "before")
@@ -251,7 +249,6 @@ func TestAForcedCloseKeepsWhatTheRoomThatReplacedItLoaded(t *testing.T) {
 	})
 
 	t.Run("the ask blocks, edit source and settlement its load read", func(t *testing.T) {
-		t.Parallel()
 		service, artifactID := newTestService(t)
 		// Nothing settles during the test, so the settlement the replacement room's load arms is
 		// the one the record carries at the end: armed on the live record, it runs at the time it
@@ -400,7 +397,6 @@ func TestALoadTakesTheStoredEditSourceOnlyWhenNothingNewerIsRecorded(t *testing.
 			func(*roomState) *roomState { fresh := quietState(); fresh.creditSeq.Add(1); return fresh }, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
 			service, artifactID := newTestService(t)
 			state := quietState()
 			service.rooms.Store(artifactID, state)
@@ -424,7 +420,6 @@ func TestALoadTakesTheStoredEditSourceOnlyWhenNothingNewerIsRecorded(t *testing.
 		{"an open write", func(state *roomState) { state.liveWriter = &liveWrite{} }, true},
 	} {
 		t.Run("the record held "+held.name+" at the mark", func(t *testing.T) {
-			t.Parallel()
 			service, artifactID := newTestService(t)
 			state := quietState()
 			held.hold(state)
@@ -460,7 +455,6 @@ func TestAForcedCloseKeepsTheFailuresOfTheRoomThatReplacedIt(t *testing.T) {
 		}},
 	} {
 		t.Run(closer.name, func(t *testing.T) {
-			t.Parallel()
 			service, artifactID := newTestService(t)
 			service.settle = time.Hour
 			seedServiceText(t, service, artifactID, "before")
