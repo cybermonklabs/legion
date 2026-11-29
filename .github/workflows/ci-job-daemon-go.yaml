@@ -47,8 +47,8 @@ name: CI job daemon-go
 #     job runs (the comment on each step says which), and the images those tests start: NATS in
 #     both, PgBouncer in daemon-go-legs, and PostgreSQL 16 in leg 2 of daemon-go-legs, which runs
 #     the one test that starts it;
-#   * the user-namespace sysctl and the Yama ptrace-scope sysctl internal/launcher's
-#     role-namespace tests need, in daemon-go-race-legs, which runs them;
+#   * the user-namespace sysctl internal/launcher's role-namespace tests need, in
+#     daemon-go-race-legs, which runs them;
 #   * setup-go and the go-daemon cache restore in both, this module's build cache. The `test`
 #     job keeps a setup-go of its own — its held-port, CI-filter and build-tag-lister steps still
 #     run go — but no restore: the entry holds what compiling packages/daemon leaves behind, and
@@ -525,25 +525,15 @@ jobs:
             packages/envoy/internal/testnats/nats.go HubImage
 
       # internal/launcher's role-namespace tests start each role generation in unprivileged user,
-      # mount, PID and IPC namespaces, as an issue pod's launcher does, and internal/shimwire's
-      # cases of a microVM pod's start wrapper run its setup command in a nested user namespace;
-      # both t.Fatal rather than skip under GITHUB_ACTIONS. Ubuntu 24.04 restricts unprivileged
-      # user namespaces with an AppArmor sysctl, so the job turns it off on its throwaway runner
-      # (`|| true`: a runner image without the key restricts nothing), and the unshare after it is
-      # the verdict that the restriction is gone.
-      #
-      # The same runner's Yama (kernel.yama.ptrace_scope 1 on Ubuntu) refuses a process ptrace
-      # access to any process that is not its descendant. A microVM guest has no Yama, and
-      # internal/launcher's microVM cases stand for that guest: the start wrapper's case proves
-      # that the user namespace alone refuses a process its setup command leaves, and its control,
-      # the same setup in the shim's own namespace, must attach, which Yama would refuse. So the
-      # job sets the scope to 0 (`|| true`: a kernel without Yama refuses nothing), and that case
-      # fails, naming the value it read, where the scope reads above 0.
-      - name: Allow unprivileged user namespaces and turn Yama's ptrace scope off (the launcher's role-namespace tests)
+      # mount, PID and IPC namespaces, as an issue pod's launcher does, and t.Fatal rather than
+      # skip under GITHUB_ACTIONS. Ubuntu 24.04 restricts unprivileged user namespaces with an
+      # AppArmor sysctl, so the job turns it off on its throwaway runner (`|| true`: a runner
+      # image without the key restricts nothing), and the unshare after it is the verdict that
+      # the restriction is gone.
+      - name: Allow unprivileged user namespaces (the launcher's role-namespace tests)
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           unshare --user --map-root-user true
-          sudo sysctl -w kernel.yama.ptrace_scope=0 || true
 
       # internal/daemon's tests run in parallel, its scratch-Dispatch tests each with a Dispatch
       # process and a database of their own, beside the step's other packages, so this samples the

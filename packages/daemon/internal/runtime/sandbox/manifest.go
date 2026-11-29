@@ -484,11 +484,6 @@ type keptPod struct {
 	// served tarball for the reconnected session, then tells that digest to the role.
 	checker  string
 	recorded bool
-	// microVM is whether this pod runs in a microVM, as its stored template's label says
-	// (labelSandbox, which podTemplate writes from the sandbox the launch that built the pod
-	// decided): its role's start wrapper then runs its work in a nested user namespace
-	// (launch.nestsStart).
-	microVM bool
 }
 
 // leakCheckerAnnotation records on a pod template's metadata the manifest digest of the
@@ -546,17 +541,6 @@ func (l launch) enrolls(r *Runtime) bool {
 		return l.kept.enrolled
 	}
 	return r.enrollsIn(nil, l.spec.Role)
-}
-
-// nestsStart is whether this launch's start wrapper runs its work before the agent's exec in a
-// user namespace nested under the shim's (startScript, shimwire.StartScript), which a pod that runs
-// in a microVM needs: of the live pod it keeps, as that pod was built (keptPod.microVM), or of the
-// pod it builds itself (microVM).
-func (l launch) nestsStart() bool {
-	if l.kept != nil {
-		return l.kept.microVM
-	}
-	return l.microVM != nil
 }
 
 // tradesIn is the one decision whether a generation of role started now in a pod holds an

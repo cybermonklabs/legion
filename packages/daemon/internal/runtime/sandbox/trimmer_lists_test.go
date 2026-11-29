@@ -323,7 +323,7 @@ func renderedStartWrapper(t *testing.T, role claim.Role) string {
 	t.Helper()
 	r := sandboxRuntime(t, SandboxConfig{})
 	return startScript(roleStateHome(role), 3, testPlugins(), claudeConfigDir(role),
-		installLockWait(r.bootTimeout, r.registrationIntervals), false)
+		installLockWait(r.bootTimeout, r.registrationIntervals))
 }
 
 // reportsOnly holds a negative control's run of the rule to one complaint more than the rendered
