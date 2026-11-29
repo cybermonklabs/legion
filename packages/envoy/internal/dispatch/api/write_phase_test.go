@@ -11,7 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -104,7 +106,9 @@ func TestACloseCommittedWhileAWriterWaitsOnTheOwnerLockIsRefused(t *testing.T) {
 func TestAThreadReadWaitsForAWritersReadPhase(t *testing.T) {
 	t.Parallel()
 	gate := &gatedProjectMark{entered: make(chan struct{}), release: make(chan struct{})}
-	handler, _, database := pooledDocumentHandlerWith(t, 8, time.Hour, func(service *docs.Service) docs.API {
+	// The service's timers run on a fake clock nothing moves, so no settlement runs by itself and
+	// takes the owner lock behind the test.
+	handler, _, database := pooledDocumentHandlerWith(t, 8, docs.Deps{Clock: clocktest.Held()}, func(service *docs.Service) docs.API {
 		gate.API = service
 		return gate
 	})
@@ -222,7 +226,9 @@ func awaitNoTransactionIDHolder(t *testing.T, database *store.Store) {
 func TestTwoWritersOfOneOwnerSerializeWithoutATransactionID(t *testing.T) {
 	t.Parallel()
 	gate := &gatedMarkQuote{entered: make(chan struct{}), release: make(chan struct{})}
-	handler, _, database := pooledDocumentHandlerWith(t, 8, time.Hour, func(service *docs.Service) docs.API {
+	// The service's timers run on a fake clock nothing moves, so no settlement runs by itself and
+	// takes the owner lock behind the test.
+	handler, _, database := pooledDocumentHandlerWith(t, 8, docs.Deps{Clock: clocktest.Held()}, func(service *docs.Service) docs.API {
 		gate.API = service
 		return gate
 	})
@@ -392,6 +398,9 @@ func TestTwoPatchesOfOneIssueSerializeOnItsOwnerLockAndLoseNoUpdate(t *testing.T
 // shows in every one of them.
 func TestAFailedWritePhaseLeavesNothing(t *testing.T) {
 	t.Parallel()
+	// Each row's document service runs its timers on a fake clock nothing moves, so no settlement
+	// runs by itself: one would write a version and an event between the fingerprints a row
+	// compares.
 	suggest := func(t *testing.T, handler http.Handler) (issueKey, artifactID, commentID string) {
 		t.Helper()
 		issue := createInteractionIssue(t, handler, "TEST", "Failed write phase", "foo")
@@ -429,8 +438,8 @@ func TestAFailedWritePhaseLeavesNothing(t *testing.T) {
 		var service *docs.Service
 		var gate *firstReplaceGate
 		handler, database, _, served := newInteractionServer(t, func(database *store.Store) docs.API {
-			service = docs.New(docs.Deps{Store: database, Settle: time.Hour})
-			t.Cleanup(func() { _ = service.Shutdown(context.Background()) })
+			service = docs.New(docs.Deps{Store: database, Clock: clocktest.Held()})
+			t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), service) })
 			gate = &firstReplaceGate{
 				API: service, firstEntered: make(chan struct{}), releaseFirst: make(chan struct{}), secondEntered: make(chan struct{}),
 			}
@@ -490,8 +499,8 @@ func TestAFailedWritePhaseLeavesNothing(t *testing.T) {
 	t.Run("a unique violation", func(t *testing.T) {
 		var service *docs.Service
 		handler, database, _, served := newInteractionServer(t, func(database *store.Store) docs.API {
-			service = docs.New(docs.Deps{Store: database, Settle: time.Hour})
-			t.Cleanup(func() { _ = service.Shutdown(context.Background()) })
+			service = docs.New(docs.Deps{Store: database, Clock: clocktest.Held()})
+			t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), service) })
 			return service
 		})
 		handler = withDeadline(t, handler)
@@ -533,8 +542,8 @@ func TestAFailedWritePhaseLeavesNothing(t *testing.T) {
 	t.Run("a comment whose event collides", func(t *testing.T) {
 		var service *docs.Service
 		handler, database, _, served := newInteractionServer(t, func(database *store.Store) docs.API {
-			service = docs.New(docs.Deps{Store: database, Settle: time.Hour})
-			t.Cleanup(func() { _ = service.Shutdown(context.Background()) })
+			service = docs.New(docs.Deps{Store: database, Clock: clocktest.Held()})
+			t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), service) })
 			return service
 		})
 		handler = withDeadline(t, handler)
@@ -561,8 +570,8 @@ func TestAFailedWritePhaseLeavesNothing(t *testing.T) {
 	// of their own (store.RunWrite): the event's collision takes the message's row with it.
 	t.Run("a message whose event collides", func(t *testing.T) {
 		handler, database, _, served := newInteractionServer(t, func(database *store.Store) docs.API {
-			service := docs.New(docs.Deps{Store: database, Settle: time.Hour})
-			t.Cleanup(func() { _ = service.Shutdown(context.Background()) })
+			service := docs.New(docs.Deps{Store: database, Clock: clocktest.Held()})
+			t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), service) })
 			return service
 		})
 		handler = withDeadline(t, handler)

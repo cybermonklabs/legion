@@ -8,12 +8,13 @@ import (
 	"net/http/httptest"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/persistence"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -110,15 +111,17 @@ func newUploadRaceFixture(t *testing.T) *uploadRaceFixture {
 	f := &uploadRaceFixture{}
 	f.handler, f.database = newInteractionHandler(t, func(database *store.Store) docs.API {
 		f.persistence = &heldAppendStore{PgVersioned: docs.NewPgVersioned(database)}
+		// The service's timers run on a fake clock nothing moves, so no settlement runs by itself
+		// and takes the document's owner row behind the race.
 		service := docs.New(docs.Deps{
 			Store:       database,
 			Persistence: f.persistence,
 			Identity:    headerIdentity(database),
-			Settle:      time.Hour,
+			Clock:       clocktest.Held(),
 		})
-		// Runs before the service shuts down: a failed assertion must not leave the upload
-		// held inside its transaction.
-		t.Cleanup(func() { _ = service.Shutdown(context.Background()) })
+		// The release below runs before the service shuts down, cleanups running last first: a
+		// failed assertion must not leave the upload held inside its transaction.
+		t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), service) })
 		t.Cleanup(f.persistence.release)
 		f.docs = &engagingDocs{API: service, engaged: make(chan struct{})}
 		return f.docs

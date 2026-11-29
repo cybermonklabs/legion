@@ -29,8 +29,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -273,16 +275,52 @@ func shotRead(t *testing.T, handler http.Handler, served *server, statements *sh
 func nothingOwed(t *testing.T, database *store.Store) {
 	t.Helper()
 	testwait.Until(t, "the document service to owe no document a settlement (the documents it owes one)", func() ([]string, bool) {
-		rows, err := database.Pool.Query(context.Background(), `select artifact_id::text from doc_settlements_pending order by 1`)
-		if err != nil {
-			t.Fatalf("read the settlements owed: %v", err)
-		}
-		owed, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil {
-			t.Fatalf("read the settlements owed: %v", err)
-		}
+		owed := settlementsOwed(t, database)
 		return owed, len(owed) == 0
 	})
+}
+
+// shotRoomSettle is the settle delay of the room's own document service, whose timers run on a
+// fake clock: how far ahead of that fake's present a flushed edit arms the room's settlement.
+const shotRoomSettle = 20 * time.Millisecond
+
+// nothingOwedOnRoomClock waits, as nothingOwed does, until no document is owed a settlement, for a
+// room whose document service runs its timers on roomClock, a fake only this wait moves. An edit
+// arms the room's settlement shotRoomSettle ahead of the fake's present, and nothing runs it but a
+// move of the fake: on each read the wait moves the fake to the earliest deadline armed within
+// shotRoomSettle of its present, when there is one, and then reads what is still owed. It moves no
+// further, so a timer armed farther ahead, as the compaction queue arms its a second and more
+// ahead, does not fire, and the test runs no compaction the real clock would not have run by then.
+// roomClock stands where the test started it (clocktest.New) until this wait moves it, so a
+// compaction check armed a second ahead stays a second ahead however long the test runs. Its one
+// bound is the test binary's deadline (testwait.Until), and its give-up names the documents still
+// owed a settlement at its last read.
+func nothingOwedOnRoomClock(t *testing.T, database *store.Store, roomClock *clocktest.Fake) {
+	t.Helper()
+	testwait.Until(t, "the room's settlements, moved through on its fake clock, to leave no document owed a settlement (the documents owed one)", func() ([]string, bool) {
+		roomClock.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
+			if len(armed) == 0 || armed[0].After(now.Add(shotRoomSettle)) {
+				return time.Time{}, false
+			}
+			return armed[0], true
+		})
+		owed := settlementsOwed(t, database)
+		return owed, len(owed) == 0
+	})
+}
+
+// settlementsOwed reads the documents owed a settlement (doc_settlements_pending), in order.
+func settlementsOwed(t *testing.T, database *store.Store) []string {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `select artifact_id::text from doc_settlements_pending order by 1`)
+	if err != nil {
+		t.Fatalf("read the settlements owed: %v", err)
+	}
+	owed, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the settlements owed: %v", err)
+	}
+	return owed
 }
 
 // shotPerson is the person the shot pages are drawn for, signed in with a session cookie.
@@ -640,9 +678,11 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 	// The room: a page opens the spec and leaves it, and the room writes nothing.
 	// The room is served as a page's socket reaches it, signed in with the cookie, on the traced
 	// pool, by a document service of the test's own: the test server's names no identity for its
-	// sockets.
-	documents := docs.New(docs.Deps{Store: traced, Identity: cookies, Settle: 20 * time.Millisecond})
-	t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
+	// sockets. Its timers run on a fake clock the test moves only through the settlement an edit
+	// arms (nothingOwedOnRoomClock).
+	roomClock := clocktest.New(time.Now())
+	documents := docs.New(docs.Deps{Store: traced, Identity: cookies, Settle: shotRoomSettle, Clock: roomClock})
+	t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documents) })
 	sockets := &servedSockets{finished: make(map[string]chan struct{})}
 	roomServer := httptest.NewServer(sockets.serve(documents.ServeHTTP))
 	t.Cleanup(roomServer.Close)
@@ -671,7 +711,8 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 	page.appendParagraph(t, "A keystroke the visual guard would have stopped.")
 	page.closeAndWait(t)
 	testwait.Returns(t, "the work the room's keystroke and close detached to end", served.detached.wait)
-	nothingOwed(t, database)
+	// The keystroke armed the room's settlement on its fake clock, which only the wait moves.
+	nothingOwedOnRoomClock(t, database, roomClock)
 	edited := statements.stop()
 	if !slices.ContainsFunc(violationsOnly(shotWriteViolations(shotRoomChannel, "the spec's room", edited)), func(violation string) bool {
 		return strings.HasPrefix(violation, "the spec's room wrote doc_updates: ")

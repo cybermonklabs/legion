@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"sync"
 	"testing"
-	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -42,7 +42,9 @@ func TestConcurrentAnchoredWritesDoNotWedgeTheirPool(t *testing.T) {
 	const maxConns = 4
 	for _, writers := range []int{maxConns, maxConns * 2} {
 		t.Run(fmt.Sprintf("writers=%d", writers), func(t *testing.T) {
-			handler, _ := pooledDocumentHandler(t, maxConns, time.Hour)
+			// The service's timers run on a fake clock nothing moves, so no settlement runs by
+			// itself and takes a connection of the pool beside the writes.
+			handler, _, _ := pooledDocumentHandlerWith(t, maxConns, docs.Deps{Clock: clocktest.Held()}, nil)
 			handler = withDeadline(t, handler)
 			issue := createInteractionIssue(t, handler, "TEST", "Anchored concurrency",
 				"alpha bravo charlie delta echo foxtrot golf hotel")
@@ -115,7 +117,10 @@ func TestSettlementsBehindAnAnchoredWriteDoNotWedgeThePool(t *testing.T) {
 	t.Parallel()
 	const maxConns = 4
 	gate := &gatedMarkQuote{entered: make(chan struct{}), release: make(chan struct{})}
-	handler, service, database := pooledDocumentHandlerWith(t, maxConns, 10*time.Millisecond,
+	// The service's timers run on a fake clock nothing moves, so no settlement a write arms runs by
+	// itself: the spec's own never runs, and the only settlements that run are the two siblings'
+	// the test asks for below.
+	handler, service, database := pooledDocumentHandlerWith(t, maxConns, docs.Deps{Clock: clocktest.Held()},
 		func(service *docs.Service) docs.API {
 			gate.API = service
 			return gate
@@ -172,8 +177,10 @@ func TestSettlementsBehindAnAnchoredWriteDoNotWedgeThePool(t *testing.T) {
 	}()
 	waitForAcquiredConns(t, database, 2)
 
+	// SettleNow arms each sibling's settlement with no delay, so it runs at once, on the fake too,
+	// and queues on the issue row behind the held write holding a connection.
 	for _, artifactID := range siblings {
-		service.ScheduleSettlement(artifactID)
+		service.SettleNow(artifactID)
 	}
 	waitForAcquiredConns(t, database, maxConns)
 
