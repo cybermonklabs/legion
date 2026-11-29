@@ -102,12 +102,58 @@ func wakeLogged(t *testing.T, logs *lockedBuffer, msg string) map[string]any {
 func TestEveryWakeReportCrossesTheBusAsAValidEnvelope(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1))
+	requireEveryWakeReportCrossesTheBus(t, url, url, func(_ int, publish func()) { publish() })
+}
+
+// TestEveryWakeReportCrossesTheBusOnceThoughTheStreamAcknowledgesItLate is the tester's red row
+// (INFRA-6374, dispatch://INFRA-6374/comment/c1b69136-815a-4b0b-8c5c-97009fca6c5c): the row above,
+// with the reports' client reaching the server through a proxy that holds the stream's
+// acknowledgement of the first report for half as long again as a report's attempt
+// (wakeReportAttempt), the latency of a stand-in that answers late on purpose (testwait.Pause). The
+// row reads one message for each report, so a report the stream stored and acknowledged after its
+// attempt had ended on the wall clock, which the report then publishes again, is read in the next
+// report's place: no verdict of the row turns on how soon an acknowledgement comes.
+func TestEveryWakeReportCrossesTheBusOnceThoughTheStreamAcknowledgesItLate(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	proxy := testnats.StartProxy(t, url)
+	requireEveryWakeReportCrossesTheBus(t, proxy.URL(), url, func(report int, publish func()) {
+		if report != 0 {
+			publish()
+			return
+		}
+		reader, err := bus.Connect([]string{url})
+		if err != nil {
+			t.Fatalf("connect the reader of what the stream holds: %v", err)
+		}
+		defer reader.Close()
+		proxy.FreezeServerReplies()
+		published := make(chan struct{})
+		go func() {
+			defer close(published)
+			publish()
+		}()
+		testwait.Until(t, "the stream to hold the first report, whose acknowledgement the proxy holds", func() (int, bool) {
+			stored := storedWakeCount(t, reader)
+			return stored, stored >= 1
+		})
+		testwait.Pause(wakeReportAttempt + wakeReportAttempt/2)
+		proxy.Restore()
+		<-published
+	})
+}
+
+// requireEveryWakeReportCrossesTheBus publishes a report of each kind through a client of the
+// server at clientURL, each publish made inside around (around(i, publish) for the i-th report),
+// and reads what crossed the bus on a core subscriber of readURL, one message for each report.
+func requireEveryWakeReportCrossesTheBus(t *testing.T, clientURL, readURL string, around func(report int, publish func())) {
+	t.Helper()
+	client, err := bus.ConnectOwningStream([]string{clientURL}, bus.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("connect the bus: %v", err)
 	}
 	t.Cleanup(client.Close)
-	conn := testnats.Connect(t, url)
+	conn := testnats.Connect(t, readURL)
 	t.Cleanup(conn.Close)
 	subscription, err := conn.SubscribeSync(bus.LegionWakeTopic)
 	if err != nil {
@@ -118,7 +164,7 @@ func TestEveryWakeReportCrossesTheBusAsAValidEnvelope(t *testing.T) {
 		t.Fatalf("flush the subscription: %v", err)
 	}
 
-	for _, report := range []wakeReport{
+	for i, report := range []wakeReport{
 		{Kind: wakeKindRole, Role: "legion-legion-legion-208-implementer"},
 		{Kind: wakeKindAgent, Session: "session-1"},
 		{Kind: wakeKindReady},
@@ -126,7 +172,9 @@ func TestEveryWakeReportCrossesTheBusAsAValidEnvelope(t *testing.T) {
 		// The bus takes each report at its first attempt, so no timer of the report's own decides
 		// anything here, and they run on the real clock.
 		testwait.Returns(t, "the "+report.Kind+" report to be published", func() {
-			publishWakeReport(context.Background(), clock.Real(), client, logging.New("test"), report)
+			around(i, func() {
+				publishWakeReport(context.Background(), clock.Real(), client, logging.New("test"), report)
+			})
 		})
 		message, err := subscription.NextMsgWithContext(testwait.Context(t))
 		if err != nil {
@@ -184,7 +232,39 @@ func TestEveryWakeReportCrossesTheBusAsAValidEnvelope(t *testing.T) {
 func TestAWakeReportIsRetriedUntilTheBusTakesIt(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)
-	client, err := bus.Connect([]string{url})
+	requireAWakeReportIsRetriedUntilTheBusTakesIt(t, url, url, nil, func(*bus.Client) {})
+}
+
+// TestAWakeReportIsRetriedUntilTheBusTakesItThoughTheStreamAcknowledgesTheRetryLate is the
+// tester's red row (INFRA-6374, dispatch://INFRA-6374/comment/c1b69136-815a-4b0b-8c5c-97009fca6c5c):
+// the row above, with the report's client reaching the server through a proxy that holds the
+// stream's acknowledgement of the retried attempt for three times a report's attempt
+// (wakeReportAttempt), past the bus's own five-second bound on an acknowledgement. The row moves the
+// report's clock once, so a retried attempt that the client's acknowledgement bound ended on the
+// wall clock waits for a third attempt that never comes: no verdict of the row turns on how soon an
+// acknowledgement comes.
+func TestAWakeReportIsRetriedUntilTheBusTakesItThoughTheStreamAcknowledgesTheRetryLate(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	proxy := testnats.StartProxy(t, url)
+	requireAWakeReportIsRetriedUntilTheBusTakesIt(t, proxy.URL(), url, proxy.FreezeServerReplies, func(owner *bus.Client) {
+		testwait.Until(t, "the stream to hold the retried report, whose acknowledgement the proxy holds", func() (int, bool) {
+			stored := storedWakeCount(t, owner)
+			return stored, stored >= 1
+		})
+		testwait.Pause(3 * wakeReportAttempt)
+		proxy.Restore()
+	})
+}
+
+// requireAWakeReportIsRetriedUntilTheBusTakesIt is the retry row over a report client of the
+// server at clientURL, on url's stream: beforeRetry, when it is not nil, runs once the stream
+// exists and before the report's clock moves to the retry, and afterRetry once it has moved, with
+// the stream's owner. The retried attempt's outcome is read off the report's log before the row
+// waits for its goroutine, so an attempt that failed fails the row by name.
+func requireAWakeReportIsRetriedUntilTheBusTakesIt(t *testing.T, clientURL, url string, beforeRetry func(), afterRetry func(owner *bus.Client)) {
+	t.Helper()
+	client, err := bus.Connect([]string{clientURL})
 	if err != nil {
 		t.Fatalf("connect the bus: %v", err)
 	}
@@ -219,7 +299,16 @@ func TestAWakeReportIsRetriedUntilTheBusTakesIt(t *testing.T) {
 		t.Fatalf("create the stream: %v", err)
 	}
 	t.Cleanup(owner.Close)
+	if beforeRetry != nil {
+		beforeRetry()
+	}
 	reportClock.Advance(wakeReportRetry)
+	afterRetry(owner)
+	if retried := testwait.Next(t, "the retried attempt's outcome in the report's log", logs.Stream(), func(line string) bool {
+		return strings.Contains(line, "legion wake report") && strings.Contains(line, `"attempts":2`)
+	}); !strings.Contains(retried, "legion wake report published") {
+		t.Fatalf("the retried attempt was not published: %s", retried)
+	}
 	testwait.Receive(t, "the retried report to be published and its goroutine to end", reported)
 
 	if published := wakeLogged(t, logs, "legion wake report published"); published["attempts"] != float64(2) {
