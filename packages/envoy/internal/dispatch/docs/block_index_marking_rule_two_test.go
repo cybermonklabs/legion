@@ -394,7 +394,7 @@ func requireVersionNodeWrittenBy(t *testing.T, database *store.Store, refKey str
 	`, graphstore.KindVersion, address, document, by).Scan(&node, &version); err != nil {
 		t.Fatalf("read the transactions that wrote the node of version %d (%s) and version %d of %s: %v", number, address, by, document, err)
 	}
-	if node != version {
+	if node != version || node == "none" {
 		t.Errorf("the node of version %d (%s) was written by transaction %s and version %d of %s by transaction %s, want one transaction: the node was not written in the write of version %d",
 			number, address, node, by, document, version, by)
 	}
