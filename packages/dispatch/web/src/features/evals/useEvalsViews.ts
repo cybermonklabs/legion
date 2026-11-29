@@ -34,9 +34,11 @@ export interface EvalsViewFacets {
 export interface EvalsViewState {
   readonly kind: EvalKind;
   readonly status: EvalsViewStatus;
-  /** The first page's answer: its window, compare range, total and freshness. */
+  /** The first page's answer: its window, compare range, total and freshness. While `subscribed`,
+   *  the answer the kind painted last for this project, where it painted one: a held answer, of
+   *  the window or the repositories before, which a reader draws as still loading. */
   readonly answer: EvalListResponse | undefined;
-  /** Every eval of the pages landed, in their order. */
+  /** Every eval of the pages landed, in their order; while `subscribed`, the held answer's. */
   readonly items: readonly EvalListItem[];
   /** Subscribes again each page that was refused. */
   readonly retry: () => void;

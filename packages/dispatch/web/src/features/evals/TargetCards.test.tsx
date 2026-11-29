@@ -489,6 +489,69 @@ test("a facet set re-subscribes the delivery view with the facets, and the narro
   expect(figure("merge-to-production", "median")).toBe("20m");
 });
 
+// The held cards' row: while the view of another window has not answered, `useEvalsViews` keeps
+// the answer the kind painted last, and a card that draws it says the numbers are still loading.
+test("a window change keeps a card's chart under a loading mark until the new window's view answers", async () => {
+  const sockets = installFakeLiveSockets();
+  spies.push({ mockRestore: sockets.restore });
+  const rescope = renderSubscribedCards(SCOPE);
+  await waitFor(() => expect(sockets.sockets.length).toBeGreaterThan(0));
+  const socket = sockets.latest();
+  act(() => socket.open());
+  /** The evals view of `kind` over the last `preset` days, once the cards have subscribed it. */
+  const viewOf = (kind: string, preset: number) =>
+    waitFor(() => {
+      const frame = socket
+        .subscribes()
+        .find(
+          (sent) =>
+            sent.view.kind === "evals" &&
+            "preset" in sent.view.window &&
+            sent.view.window.preset === preset &&
+            queryOf(sent).get("kind") === kind
+        );
+      if (frame === undefined) throw new Error(`no ${kind} view of ${preset} days was subscribed`);
+      return frame;
+    });
+  const cards = ["merge-to-production", "pr-open-to-merge"];
+  const [delivery, legion] = await Promise.all([viewOf("delivery", 28), viewOf("legion", 28)]);
+  act(() => socket.receive(snapshotFrame(delivery.sub, answerOf(leadTimes(45)))));
+  act(() => socket.receive(snapshotFrame(legion.sub, answerOf([]))));
+  for (const slug of cards) {
+    expect(card(slug)).toHaveAttribute("data-state", "painted");
+    expect(figure(slug, "median")).toBe("45m");
+    expect(within(card(slug)).queryByRole("status")).toBeNull();
+    expect(card(slug)).not.toHaveAttribute("aria-busy");
+  }
+
+  // The header's window changed: its delivery view is subscribed and has not answered, so each
+  // card keeps the chart it drew, marked as loading and busy.
+  act(() => rescope({ ...SCOPE, window: { preset: 7 } }));
+  const next = await viewOf("delivery", 7);
+  for (const slug of cards) {
+    expect(card(slug)).toHaveAttribute("data-state", "subscribed");
+    expect(figure(slug, "median")).toBe("45m");
+    const mark = within(card(slug)).getByRole("status");
+    expect(mark.textContent).toBe("loading\u2026");
+    // The mark is laid over the card's target line and takes no room: the card keeps its size.
+    expect(mark).toHaveClass("absolute");
+    expect(card(slug)).toHaveAttribute("aria-busy", "true");
+  }
+  // A card whose eval the held answer does not hold has no chart to keep: it reads "loading…" in
+  // the chart's place, as it does before any answer.
+  expect(within(card("deploy-frequency")).getByText("loading\u2026")).toBeInTheDocument();
+  expect(within(card("deploy-frequency")).queryByRole("status")).toBeNull();
+  expect(card("deploy-frequency")).not.toHaveAttribute("aria-busy");
+
+  act(() => socket.receive(snapshotFrame(next.sub, answerOf(leadTimes(20)))));
+  for (const slug of cards) {
+    expect(card(slug)).toHaveAttribute("data-state", "painted");
+    expect(figure(slug, "median")).toBe("20m");
+    expect(within(card(slug)).queryByRole("status")).toBeNull();
+    expect(card(slug)).not.toHaveAttribute("aria-busy");
+  }
+});
+
 test('a window-only card says "window and repository only" while a facet is set, and nothing with none', async () => {
   const delivery = [
     evalItem(

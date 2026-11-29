@@ -1,7 +1,7 @@
 import { memo, type ReactNode, useMemo } from "react";
 
 import type { EvalKind } from "../../api/queries";
-import { textMutedOnSurface } from "../../theme/classes";
+import { surfaceBg, textMutedOnSurface } from "../../theme/classes";
 import { targetLabel } from "../delivery/lib/target";
 import { lastUtcDate, utcDate } from "../delivery/lib/window";
 import { TargetBadge } from "../delivery/TargetBadge";
@@ -145,6 +145,9 @@ export const TARGET_CARDS: readonly CardSpec[] = [
 /** The words the issue table names the unowned P0 card's issues by. */
 const UNOWNED_P0_LABEL = "P0 with no owner";
 
+/** What a card says while its view has not answered. */
+const LOADING = "loading\u2026";
+
 /** What draws one target card. */
 interface TargetCardProps {
   days: { from: string; to: string } | null;
@@ -157,9 +160,13 @@ interface TargetCardProps {
  *  beside the title, and its target. A card whose eval the view does not hold, or whose series it
  *  holds no row of, reads "no data", never 0 (spec R5). While a facet or the search is set, a card
  *  of an eval they narrow names them, or is marked loading while its values are the unnarrowed
- *  ones, and any other card reads "window and repository only" (plan D3). Its model is built from
- *  its series and the view's window and compare range, so a delta of another eval of the view
- *  builds it again only where that delta moved one of them. */
+ *  ones, and any other card reads "window and repository only" (plan D3). While its view is
+ *  subscribed and holds the answer it painted last (`useEvalsViews`: another window or
+ *  repository, not answered yet), the card keeps that answer's chart and says "loading…" over the
+ *  end of its target line, marked busy: the numbers drawn are the scope's before. The mark is
+ *  laid over that line and takes no room of its own, so the card is the same size with it and
+ *  without. Its model is built from its series and the view's window and compare range, so a
+ *  delta of another eval of the view builds it again only where that delta moved one of them. */
 function TargetCardOf({ days, project, spec, view }: TargetCardProps): ReactNode {
   const item = view.items.find((candidate) => candidate.definition.slug === spec.slug);
   const window = view.answer?.window;
@@ -198,6 +205,8 @@ function TargetCardOf({ days, project, spec, view }: TargetCardProps): ReactNode
     UNOWNED_P0_LABEL
   );
   const state = view.status;
+  // The chart drawn is the held answer's, of the scope before: the view has not answered this one.
+  const held = state === "subscribed" && model !== null;
   const narrowing = narrowingOf(view.facets, spec.slug, series);
   const badge =
     verdict === null ? null : (
@@ -210,7 +219,7 @@ function TargetCardOf({ days, project, spec, view }: TargetCardProps): ReactNode
       : null;
   return (
     <article
-      aria-busy={link.state.kind === "resolving" ? true : undefined}
+      aria-busy={held || link.state.kind === "resolving" ? true : undefined}
       aria-label={spec.title}
       className={TILE}
       data-card={spec.slug}
@@ -224,11 +233,7 @@ function TargetCardOf({ days, project, spec, view }: TargetCardProps): ReactNode
               {badge}
             </div>
             <p className={`text-sm ${textMutedOnSurface}`}>
-              {state === "subscribed"
-                ? "loading\u2026"
-                : state === "failed"
-                  ? "could not load"
-                  : "no data"}
+              {state === "subscribed" ? LOADING : state === "failed" ? "could not load" : "no data"}
             </p>
           </>
         ) : (
@@ -240,8 +245,13 @@ function TargetCardOf({ days, project, spec, view }: TargetCardProps): ReactNode
           />
         )}
       </NarrowedChart>
-      <div className={`text-[11px] ${textMutedOnSurface}`}>
+      <div className={`text-[11px] ${textMutedOnSurface}${held ? " relative" : ""}`}>
         {target === null ? "no target" : `target ${targetLabel(target)}`}
+        {held ? (
+          <span className={`absolute right-0 bottom-0 pl-1.5 ${surfaceBg}`} role="status">
+            {LOADING}
+          </span>
+        ) : null}
       </div>
       {days === null ? null : (
         <div className={`text-[11px] ${textMutedOnSurface}`} data-card-days>
