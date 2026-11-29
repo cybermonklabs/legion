@@ -525,12 +525,13 @@ func (r *outbox) exceptionNotice(exception roleLaneException) (reportedNotice, b
 // before the name — the session claims its role at its first turn — so a notice this releases, and
 // the catch-up that same ready writes, can still be refused no_holder and wait the outbox's own
 // backoff (record.RetryBackoff, one second doubling to a cap of 64) until the name is taken. What
-// the release ends is the wait for the architect, not the wait for the role. That covers a copy
-// waiting out its re-send delay, whichever session it failed on (a Go relaunch resumes the
-// claim's session file, so the relaunched agent registers the very session id the stopped one
-// had), and a notice held on the outbox's backoff while nobody held the role. A copy waiting
-// minutes for a stopped session's registration to lapse would otherwise hold back every later
-// notice to that architect behind the fence, after the architect is back. Released, the notices
+// the release ends is the wait for the claim, an architect's or a task's sub-owner's
+// (record.NoticeGoesTo), not the wait for the role. That covers a copy waiting out its re-send
+// delay, whichever session it failed on (a Go relaunch resumes the claim's session file, so the
+// relaunched agent registers the very session id the stopped one had), and a notice held on the
+// outbox's backoff while nobody held the role. A copy waiting minutes for a stopped session's
+// registration to lapse would otherwise hold back every later notice to that claim behind the
+// fence, after its agent is back. Released, the notices
 // go in the order they were written, ahead of the ones behind them. The waiting notices and their
 // trees are one repeatable read, each tree read once; the fence is not read, since a release only
 // makes a notice due and its send still passes the fence.
@@ -593,7 +594,7 @@ func (r *outbox) releaseWaiting(ctx context.Context, recipients ...claim.Token) 
 			for i, row := range released {
 				ids[i] = row.ID
 			}
-			r.log.Info("outbox notices released: their architect is ready", "recipients", recipients, "rows", ids)
+			r.log.Info("outbox notices released: their claim is ready", "recipients", recipients, "rows", ids)
 		})
 		return nil
 	}); err != nil {

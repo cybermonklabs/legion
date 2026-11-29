@@ -38,9 +38,10 @@ import (
 // SerializeFacts): an admission reconcile's and a fact's.
 const faultMatch = "legion.apply_fact"
 
-// noticesReleasedMessage is what a release of the notices waiting for a ready architect logs
-// once its transaction has committed (outbox.releaseWaiting).
-const noticesReleasedMessage = "outbox notices released: their architect is ready"
+// noticesReleasedMessage is what a release of the notices waiting for a ready claim, an
+// architect's or a task's sub-owner's, logs once its transaction has committed
+// (outbox.releaseWaiting).
+const noticesReleasedMessage = "outbox notices released: their claim is ready"
 
 // faultedPools is one cloned database reached two ways: direct, which seeds and observes, and
 // faulted, through a proxy whose armed fault holds or cuts one transaction's commit. Both are
