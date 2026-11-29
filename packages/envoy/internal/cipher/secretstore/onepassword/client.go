@@ -9,6 +9,7 @@ package onepassword
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 	"time"
@@ -99,6 +100,16 @@ const (
 // with no such reading would lose every field Cipher does not own.
 var errUnreadPut = errors.New("a 1Password Put writes onto the item as its client read it, and this item was not read")
 
+// maxItemFields is the most fields a write takes, of the item as its client read it and of
+// item.Cipher each: this store's own bound, far past what an API Credential item holds, and not one
+// 1Password documents. The list mergeFields builds is sized from both counts, and the first comes
+// from what 1Password answered, so each is refused past this bound before that size is computed,
+// which keeps it from overflowing (errTooManyFields).
+const maxItemFields = 1000
+
+// errTooManyFields is a write's refusal of an item past maxItemFields.
+var errTooManyFields = fmt.Errorf("a 1Password write takes at most %d fields of the item and %d cipher fields", maxItemFields, maxItemFields)
+
 // newSectionID is the id a write gives the cipher section it adds to an item whose sections, of
 // the ids taken, hold none titled cipher: cipherSection, or, where a section of another title holds
 // that id, the first of cipher-2, cipher-3 and on that none does.
@@ -134,8 +145,8 @@ func cipherSections[S any](sections []S, ops sectionOps[S]) []string {
 // writeItem is sections and fields, an item's as a client read them, with item's credential and
 // cipher fields written over them (mergeFields), a section labelled cipherSection added where item
 // has cipher fields and sections none (newSectionID). The cipher fields a write adds go in the
-// item's first cipher section.
-func writeItem[S, F any](sections []S, fields []F, item Item, so sectionOps[S], fo fieldOps[F]) ([]S, []F) {
+// item's first cipher section. An item past maxItemFields is refused, writing nothing.
+func writeItem[S, F any](sections []S, fields []F, item Item, so sectionOps[S], fo fieldOps[F]) ([]S, []F, error) {
 	ids := cipherSections(sections, so)
 	if len(ids) == 0 && len(item.Cipher) > 0 {
 		taken := make([]string, 0, len(sections))
@@ -150,7 +161,11 @@ func writeItem[S, F any](sections []S, fields []F, item Item, so sectionOps[S], 
 	if len(ids) > 0 {
 		section = ids[0]
 	}
-	return sections, mergeFields(fields, ids, section, item, fo)
+	merged, err := mergeFields(fields, ids, section, item, fo)
+	if err != nil {
+		return nil, nil, err
+	}
+	return sections, merged, nil
 }
 
 // fieldOps reads and makes one client's fields, for readFields and mergeFields.
@@ -196,8 +211,17 @@ func readFields[F any](fields []F, cipherSections []string, ops fieldOps[F]) (cr
 // takes the value item.Cipher holds for its label, and one whose label it does not hold, or a
 // second field of one label, is dropped; every other field is kept as it is. A credential no
 // field held is added, and so is a field for each label of item.Cipher no field held, in the order
-// of the labels, in section, the item's first cipher section.
-func mergeFields[F any](fields []F, cipherSections []string, section string, item Item, ops fieldOps[F]) []F {
+// of the labels, in section, the item's first cipher section. It refuses fields or a Cipher past
+// maxItemFields before it sizes the list.
+func mergeFields[F any](fields []F, cipherSections []string, section string, item Item, ops fieldOps[F]) ([]F, error) {
+	// Each length is held to the bound on its own, in the comparison that guards it, before the
+	// two are added: so the sum is at most twice maxItemFields and one, and cannot overflow.
+	if len(fields) > maxItemFields {
+		return nil, fmt.Errorf("%w: this item holds %d fields", errTooManyFields, len(fields))
+	}
+	if len(item.Cipher) > maxItemFields {
+		return nil, fmt.Errorf("%w: the write holds %d cipher fields", errTooManyFields, len(item.Cipher))
+	}
 	merged := make([]F, 0, len(fields)+len(item.Cipher)+1)
 	credentialSeen, written := false, map[string]bool{}
 	for _, f := range fields {
@@ -226,5 +250,5 @@ func mergeFields[F any](fields []F, cipherSections []string, section string, ite
 	for _, label := range labels {
 		merged = append(merged, ops.newCipher(section, label, item.Cipher[label]))
 	}
-	return merged
+	return merged, nil
 }

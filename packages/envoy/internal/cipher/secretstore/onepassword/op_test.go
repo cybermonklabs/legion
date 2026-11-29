@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -331,4 +332,52 @@ func compact(t *testing.T, raw json.RawMessage) []byte {
 		t.Fatal(err)
 	}
 	return out.Bytes()
+}
+
+// TestAWritePastTheFieldBoundIsRefusedBeforeItIsSized: a write whose item, as op read it, holds
+// more fields than maxItemFields, or whose Cipher holds more, is refused with errTooManyFields
+// before mergeFields sizes its list from those counts, and op runs nothing; a Cipher at the bound
+// is written.
+func TestAWritePastTheFieldBoundIsRefusedBeforeItIsSized(t *testing.T) {
+	var calls []opCall
+	client := NewOpClient(opVault, recordingRun(&calls, firstOpItem(t)))
+	ctx := context.Background()
+
+	var top opObject
+	if err := json.Unmarshal(firstOpItem(t), &top); err != nil {
+		t.Fatal(err)
+	}
+	fields := make([]opObject, maxItemFields+1)
+	for i := range fields {
+		fields[i] = opObject{"id": opJSON(fmt.Sprintf("note-%d", i)), "label": opJSON(fmt.Sprintf("note %d", i)), "value": opJSON("x")}
+	}
+	top["fields"] = opJSON(fields)
+	crowded, err := opItemOf(opJSON(top))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Put(ctx, crowded); !errors.Is(err, errTooManyFields) {
+		t.Errorf("a Put of an item op read with %d fields = %v; want errTooManyFields", maxItemFields+1, err)
+	}
+
+	cipher := func(n int) map[string]string {
+		m := make(map[string]string, n)
+		for i := range n {
+			m[fmt.Sprintf("tag-%d", i)] = "v"
+		}
+		return m
+	}
+	if _, err := client.Create(ctx, Item{Title: "cipher-crowded", Credential: "v", Cipher: cipher(maxItemFields + 1)}); !errors.Is(err, errTooManyFields) {
+		t.Errorf("a Create of %d cipher fields = %v; want errTooManyFields", maxItemFields+1, err)
+	}
+	if len(calls) != 0 {
+		t.Fatalf("op ran %d times for writes past the bound: %+v; a refusal must come before any call", len(calls), calls)
+	}
+
+	if _, err := client.Create(ctx, Item{Title: "cipher-full", Credential: "v", Cipher: cipher(maxItemFields)}); err != nil {
+		t.Errorf("a Create of %d cipher fields, the bound itself = %v; want it written", maxItemFields, err)
+	}
+	if len(calls) != 1 {
+		t.Errorf("op ran %d times for a write at the bound, want once", len(calls))
+	}
 }

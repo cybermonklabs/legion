@@ -39,7 +39,10 @@ func TestSDKItemRoundTrips(t *testing.T) {
 		Credential: "deel-value",
 		Cipher:     map[string]string{"owner": "ada@example.com", "tier": "agent", "type": "github-app", CreateField: "0123456789abcdef0123456789abcdef"},
 	}
-	params := sdkCreateParams(testVault, made)
+	params, err := sdkCreateParams(testVault, made)
+	if err != nil {
+		t.Fatalf("sdkCreateParams: %v", err)
+	}
 	if params.Category != sdk.ItemCategoryAPICredentials || params.VaultID != testVault {
 		t.Fatalf("create params category %q vault %q, want %q in %q", params.Category, params.VaultID, sdk.ItemCategoryAPICredentials, testVault)
 	}
