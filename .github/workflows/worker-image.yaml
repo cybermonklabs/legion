@@ -205,7 +205,7 @@ jobs:
       # order every later build of main extends; a pull request's head is stamped as the branch
       # holds it, and no production project runs such an image.
       # On a pull request this workflow is the merge ref's while the checkout is the head's, so a
-      # head from before the cutover to entry files (dispatch://INFRA-1569) holds no order script.
+      # head from before the cutover to entry files holds no order script.
       # Such a head still declares `const DaemonAPIVersion = <n>` with one space in version.go, and
       # its Dockerfile takes no stamp, so its stamp is empty. A later head declares no such line, and
       # its build refuses an empty stamp here rather than link an unstamped `legion`.

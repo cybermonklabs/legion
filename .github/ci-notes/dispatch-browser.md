@@ -51,7 +51,7 @@ reading of the stacks' PostgreSQL, which stood as a copy in each job's own step 
 review read the two together. Two more stood beside them, the Playwright install and the key
 its apt archive cache was restored under: those two jobs run in the image this repository
 builds now, which carries the three browsers and every host package they need, so both of
-those scripts are gone with the steps that called them (dispatch://INFRA-1443).
+those scripts are gone with the steps that called them.
 
 The budget rule every job and step of dispatch-browser.yaml follows, this file being where it is written down now
 that ci.yaml's dispatch job is gone: a step's budget is its measured maximum plus 15 per cent,
@@ -244,8 +244,8 @@ binary, jq, python3 with PyYAML - which .github/scripts/ci-tools.sh imports to r
 of .github/ci-tools.yaml, in the second-source step of ./.github/actions/setup-bun, which
 runs before any browser step here - flock, a C/C++ toolchain for the dependency whose
 install falls back to a source build, and a DejaVu core font added. So this job downloads
-no browser and installs no browser host package from Ubuntu's mirror pool at run time
-(dispatch://INFRA-1443). The digest is written out as a literal rather than through an
+no browser and installs no browser host package from Ubuntu's mirror pool at run time.
+The digest is written out as a literal rather than through an
 expression because .github/scripts/check-ci-images.sh reads a `container:` image out of
 the parsed YAML and refuses one holding a `${{ }}`, which it cannot resolve to a row.
 
@@ -409,7 +409,7 @@ job's budget is 1,080 + 120 + 120 + 530 + 180 + 120 = 2,150 s, 35 min 50 s, roun
 The rows behind those seconds were the suite of the head those runs measured. Listed
 again at this change's head, the suite holds 1,427 rows in 194 files, which is two
 listings rather than one: the three `-alone` projects are out of the default selection
-since dispatch://INFRA-1280, so a command that names no project lists 1,373 rows in 191
+so a command that names no project lists 1,373 rows in 191
 files and one that names those three lists the other 54, in 3 files. The ten projects
 this job's shard command (.github/scripts/dispatch-browser-shard-suite.sh) names hold 1,353 rows in 190 files; the four of those the
 pull-request lane names hold 1,252, of which that lane's `@pr` grep selects 282. The two
@@ -563,7 +563,7 @@ figure harness-postgres.ts records for itself.
 One script, called from here and from the alone job's step of this name, as this file's
 head says a body the two jobs share must be: it stood as a copy in each job's step
 list, the two differing in nothing but the number of copies they made, until a review
-read them together (dispatch://INFRA-1443).
+read them together.
 Its head says what each line it prints is for. The argument is this job's stack count,
 the `--workers 4` the browser step passes Playwright (.github/scripts/dispatch-browser-shard-suite.sh), so the copy time it prints
 is this job's own.
@@ -842,7 +842,7 @@ attempt failed. A green run's upload is small.
 
 The three projects whose rows are read from the wall clock, one machine each. Each leg runs
 one worker and names one project, and a wall-clock project takes nothing else with it - it
-names no `dependencies` since dispatch://INFRA-1280 - so nothing else is on the machine
+names no `dependencies` - so nothing else is on the machine
 while it measures. The full lane alone: a pull request runs no clock row, since a shard
 job's machine cannot hold one still enough to measure.
 
@@ -858,8 +858,8 @@ too, and so do their reasons.
 
 This job takes the container because its matrix holds webkit-alone and firefox-alone,
 which launch the two engines the image exists for; chromium-alone is a leg of a container
-job and rides in it, which is what keeps one job list and not two
-(dispatch://INFRA-1443). The shard job's head says what each option is for and why the
+job and rides in it, which is what keeps one job list and not two.
+The shard job's head says what each option is for and why the
 digest is a literal.
 
 The browser step's budget, its `timeout-minutes: 3`, is measured, on the full-lane run of the head that sharded
@@ -880,7 +880,7 @@ The job budget, the alone job's `timeout-minutes`, is the rule's arithmetic, rea
 digest this file pins, for the reason the shard job's head gives, which also says why a
 reading taken on that build carries across the rebuilds after it: the figures it replaces
 were read at 99bdf09cf435, which pinned the image from before build-essential was added to it
-(dispatch://INFRA-1443), over three legs of one run. The two steps that moved most are
+over three legs of one run. The two steps that moved most are
 `./.github/actions/setup-bun`, 2 -> 20 s, and `Initialize containers`, 38 -> 45 s, the
 larger image to pull; neither carries a budget of its own, so both land in the sum that
 is this job's whole margin, and the old one left it below what the rule gives.
@@ -1158,7 +1158,7 @@ Testing, its headless shell and ffmpeg - download in 8 to 9 s, and it would add 
 playwright-Linux- entry is 481 MiB. There is no browser cache anywhere in this
 workflow to join: the shard and alone jobs restored one until they moved into the
 image that carries the browsers, which took their restores and ci-caches.yaml's
-browsers job with them (dispatch://INFRA-1443). This job stays on the runner, because
+browsers job with them. This job stays on the runner, because
 nothing can make it launch another engine, and so keeps this one download.
 
 ## Why the two-process job pulls its stack's Postgres image
@@ -1479,7 +1479,7 @@ failed row", names it as it names the rest.
 ## Why the merge job runs on arm64
 
 arm64, for the reason .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64
-gives (INFRA-4222). This job
+gives. This job
 runs JavaScript actions, `bunx playwright merge-reports` and two scripts over gh and jq, with
 the runner image's own node, python3, gh and jq. The one toolchain it installs is Bun, from
 the aarch64 row of .github/actions/setup-bun that ci.yaml's tool-fallback-arm job proves.
@@ -1635,7 +1635,7 @@ fault from a failing row, so it is named apart.
 
 Reading four. What a row of each layer costs, which nothing published before: the merge
 job printed rows and the flake rate and no duration statistic at all, so
-dispatch://INFRA-1407's k1 and dispatch://INFRA-983's R13 had no repeatable command to
+the k1 and the R13 had no repeatable command to
 read. The two classes are the `stub` and `stub-phone` projects' rows and every other
 row, which is what "the project or tag the configuration gives them" names after that
 change.

@@ -175,7 +175,7 @@ Why the data is a file and not the workflow's own text. Actions hands a step's i
 action as one environment variable, INPUT_FILTERS, and Linux caps one such string at 131,072
 bytes (MAX_ARG_STRLEN). The whole block in one step came to 137,498 bytes once rule 17's
 generated `!` patterns were written into it, and the job then failed to start at all ("An
-error occurred trying to start process ... Argument list too long", dispatch://INFRA-1413).
+error occurred trying to start process ... Argument list too long").
 The filters were declared in three steps for that, each string its own YAML document, and a
 rule of .github/scripts/check-ci-filters.sh refused a string that came near the cap again.
 That rule is retired now that the steps are one: the path handed over is about thirty bytes,
@@ -194,7 +194,7 @@ The second of the three filter strings. Actions hands a step's input to the acti
 environment variable, and Linux caps one of those at MAX_ARG_STRLEN, 131,072 bytes: the
 whole block in one step came to 137,498 bytes once the generated `!` patterns were
 written into it, and the job could not start at all ("An error occurred trying to start
-process ... Argument list too long", dispatch://INFRA-1413). So the filters are declared
+process ... Argument list too long"). So the filters are declared
 in more than one step, each string its own YAML document; the third step's comment says
 why there are three. Which filter is in which step is
 grouping, not meaning: the split keeps every filter that shares a group with another in
@@ -212,7 +212,7 @@ check holds it to.
 The third of the filter strings, for the reason the second's comment gives: the second
 came within rule 18's margin again once envoy_go_race carried a generated block of its
 own, when search_text_test.go's read narrowed from packages/envoy/** to the Markdown it
-opens, and the first had no room for a filter either (dispatch://INFRA-1413). The three
+opens, and the first had no room for a filter either. The three
 race lane filters are here, and so is envoy_client, which the first step had no room for
 once main's new test files grew its generated blocks, and so is private_names_port, whose
 generated block names every migration test of the daemon's store and grows with each one
@@ -330,11 +330,11 @@ No bun_install and no skills/** - this job reads no page of skills/: the tests o
 suite that packed the two plugins - and so
 resolved the root manifest, the lockfile and the patches - or staged each plugin's
 partition of skills/ with the prepack script are the plugin-pack job's now, and
-this job installs nothing (dispatch://INFRA-1413, A4).
+this job installs nothing.
 
 The list is the one the test job's filter used to name through this anchor while
 it gated nothing of its own; it is now the daemon-go job's own filter, so a change
-a Go test cannot see no longer runs 1,083 s of them (dispatch://INFRA-1413).
+a Go test cannot see no longer runs 1,083 s of them.
 
 ## daemon_go_tests: pi-legion's agents: internal/prompts/roles_test.go stats `agents/<name>.md`.
 
@@ -358,7 +358,7 @@ and what the three read: the two plugin packages, everything their prepack build
 each bundle from, the skills it stages, and the frozen install that prepack builds
 against, the lockfile included. Those reads are why the job exists: while these
 tests were daemon-go's, bun.lock and skills/ were on that filter and a change to
-either ran the daemon's whole Go suite (dispatch://INFRA-1413).
+either ran the daemon's whole Go suite.
 No Stage 1 script, no uv and no NATS images: those are daemon-go's steps, not this
 one's.
 
@@ -450,7 +450,7 @@ ci-job-test.yaml, as every gate does, and the harnesses under .github/scripts na
 test-lib.sh, which each of them sources for `check`, `is` and `summary`.
 Before these the job's filter carried one pattern, '.github/scripts/*', for all of
 them: a change to any one script ran every harness, and 28 of the 66 commits that
-touched that directory since 2026-10-01 changed no Go file (dispatch://INFRA-1413).
+touched that directory since 2026-10-01 changed no Go file.
 
 ## release_push_test: The rule file release-push.sh reads beside itself
 
@@ -548,7 +548,7 @@ test, and no package directory it loads under packages/envoy/internal holds a
 Markdown file. The 230 that ride in today are the pmdoc parser's corpus
 (internal/dispatch/pmdoc/testdata), which only the jobs that run pmdoc's tests
 read, so a guide or a corpus case written under packages/envoy/internal starts no
-notices build (dispatch://INFRA-1413's A2).
+notices build.
 
 ## sessions_script: The session message-wait suite's own job: the suite
 
@@ -670,7 +670,7 @@ install both jobs ran stood here too, with the pinned apt list it installed, the
 key their apt archive cache was read under and the check that the list had not
 fallen behind Playwright: those two jobs run in the image this repository builds
 now, which carries the browsers and their host packages, so all four files are
-gone (dispatch://INFRA-1443).
+gone.
 
 ## dispatch_browser: The file store's one-collection rule, which the shard job's wait script and its check step run
 
@@ -685,7 +685,7 @@ check again. internal/tests3 embeds the same file for the Go tests' server, whic
 The container image the shard and alone jobs run in and everything that decides
 which bytes it is: the row that pins its digest, the Dockerfile it is built from
 and the workflow that builds it. A change to any of them changes what those jobs
-run inside, so they run (dispatch://INFRA-1443). The row is named as the whole
+run inside, so they run. The row is named as the whole
 file because a paths filter matches files and not rows, so any row change
 re-runs the browser jobs; that is correct and cheap. The two-process and merge
 jobs are on this same filter and run in no container, so an image change runs
@@ -1112,7 +1112,7 @@ walk every non-test .go file of the module, and those source guards carry
 `//go:build !race`, so the race build compiles none of them and the text-check job
 runs their tests instead. one_expression_guard_test.go walks the module the same way
 and is on that side of the tag for the same reason,
-so no module-wide walk is left in this job's build (dispatch://INFRA-1413). What is
+so no module-wide walk is left in this job's build. What is
 left is the closure of `go test -race ./internal/dispatch/api/` (`go list -deps
 -test -race` in packages/envoy), one pattern per directory, with what those
 packages embed and the testdata of the package whose tests this job runs: a
@@ -1138,8 +1138,8 @@ migrations and goldens across it.
 ## envoy_go_race_docs: The document service's own race job. Not packages/envoy/**, as envoy_go_race
 
 The document service's own race job. Not packages/envoy/**, as envoy_go_race has:
-a race job of twenty minutes or more must not run on every change under that tree
-(INFRA-490). This is the closure of ./internal/dispatch/docs/ (`go list -deps -test
+a race job of twenty minutes or more must not run on every change under that tree.
+This is the closure of ./internal/dispatch/docs/ (`go list -deps -test
 -race`), one pattern per directory, with what those packages embed and the testdata
 its own tests read - this package's, and pmdoc's, which one of them names through
 `..`. A dependency's testdata no test of this job reads is not an input.
@@ -1153,7 +1153,7 @@ runs them, to the frozen shell script's verdicts, case for case. That build is w
 this list is as long as it is - legion_command is what the binary is made of - and
 why the step has a job: while it was the test job's, the whole closure sat on the
 `test` filter, so a change to one package of the daemon ran thirty-odd shell
-harnesses and the Bun suites of scripts/ with it (dispatch://INFRA-1413).
+harnesses and the Bun suites of scripts/ with it.
 
 ## private_names_port: The rule file the harness names to the binary
 
@@ -1385,8 +1385,8 @@ and so never uses). There is no browser cache beside the Go
 families any more: dispatch-browser.yaml's shard and alone jobs run in the image this
 repository builds, which carries Chromium, WebKit and Firefox at /ms-playwright, so a
 ~/.cache/ms-playwright restore would carry nothing they do not already have, and
-ci-caches.yaml's browsers job, the only writer of that entry, is gone with the restores
-(dispatch://INFRA-1443). setup-bun reads and writes its cache only on main
+ci-caches.yaml's browsers job, the only writer of that entry, is gone with the restores.
+setup-bun reads and writes its cache only on main
 (.github/actions/setup-bun), which of this workflow's events is the dispatched run alone, and
 not in the tool-fallback and tool-fallback-arm jobs at all: that action reads the id of the
 job that called it and passes no-cache for those two on every ref, so a restored Bun cannot
@@ -1655,7 +1655,7 @@ CI_OK_SELECTED_BY, a JSON object, is.
 changes, pr-title, cancel-started and ci-ok run on arm64: each runs JavaScript actions and
 shell scripts over the image's own gh, jq, git and coreutils, and builds or fetches no binary,
 so the architecture reaches nothing they compute; at busy hours the x64 pool queues a job for
-about 15 minutes where the arm64 pool starts one in seconds (INFRA-4222). priority-conflicts
+about 15 minutes where the arm64 pool starts one in seconds. priority-conflicts
 runs there for the same reason: git, jq and gh are all it runs.
 
 ## Why a change that conflicts with a priority pull request fails
@@ -1753,7 +1753,7 @@ either reads `success` for a step that did not run.
 
 ## Why the daemon's Go suite has an output of its own
 
-The daemon's Go suite, a job of its own since dispatch://INFRA-1413: the test job used
+The daemon's Go suite, a job of its own: the test job used
 to carry it behind the `test` output, so a change to a shell script ran it too. It is a slow
 suite (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request): 43.1 minutes at
 the 90th percentile of a pull request's run on 2026-11-22.
@@ -1762,7 +1762,7 @@ the 90th percentile of a pull request's run on 2026-11-22.
 
 The one test of that suite that packs the two plugin releases, in a job of its own: its
 pack reads bun.lock, so with it in daemon-go a lockfile change ran the daemon's whole Go
-suite (dispatch://INFRA-1413, A4).
+suite.
 
 ## Why the step-models chain is a job of its own
 
@@ -1791,7 +1791,7 @@ job while its companion stays off. Such a run is not the paired result
 
 The private-name port harness, in a job of its own: it builds the `legion` binary of
 this head, so as a step of the test job it put that build's whole closure on the test
-filter (dispatch://INFRA-1413).
+filter.
 
 ## Why the session message-wait suite has an output of its own
 
@@ -1945,7 +1945,7 @@ and costs most, runs its slow suites once more before the queue, at the head a r
 approves (.github/ci-notes/ci.md#a-large-pull-request-runs-its-slow-suites-once-at-the-approved-head).
 
 Why a slow suite runs in the queue and not on every pull request its paths select, measured on
-2026-11-27 (dispatch://INFRA-3862) over the merge groups of 2026-11-25 and 2026-11-26 (1,085 runs;
+2026-11-27 over the merge groups of 2026-11-25 and 2026-11-26 (1,085 runs;
 289 pull requests merged) and 420 pull-request runs whose paths verdicts ci-ok logged: a merged
 pull request had 10.98 pull-request runs and 3.75 merge-group runs, rebuilds included. So every
 slow suite cost fewer runner-minutes in the queue, counting the queue runs a failure threw away,
@@ -2017,7 +2017,7 @@ mark and fails no job (`continue-on-error`): it only reads.
 
 A line number names whatever line a later edit moves there, and nothing reads a citation of a
 file the citing change does not touch, so a line-number citation in the CI's own files drifted
-with the next merge that edited the cited file (dispatch://INFRA-4017), and so did the line
+with the next merge that edited the cited file, and so did the line
 numbers that the //ci: lines of the test files under packages/ cited. A citation under .github,
 or in a //ci: line outside it, is therefore one exact token on one line: a backtick, the path of
 a tracked file from the repository root as git ls-files prints it, a hash, a name, a backtick, as
@@ -2109,7 +2109,7 @@ stays: a lane label never runs a suite its filter did not select. No such need a
 `full-ci`: keep it for a change to the Dispatch store's migrations before its approval, or for a
 person who asks for it. Between 19:40 and 21:35Z on 2026-11-26 the slow suites took 13,072 of
 the 24,967 pull-request runner-minutes, 9,981 of them under `full-ci`, and on Legion's branches
-819 of 9,384 went to a suite a `ci_check` of the issue named (dispatch://INFRA-3862).
+819 of 9,384 went to a suite a `ci_check` of the issue named.
 
 A label that names no such output - a misspelling, a job id such as `lane:envoy-go` where the
 output is `lane:envoy_go`, or an output that is not held back - turns on nothing and fails
@@ -2163,7 +2163,7 @@ Two workflows make it:
   pod of a settlement whose only change is skipped runs beside newer runs that stay success, so
   an edit whose `pr-title` run stays success is told nobody; a newer run of a check that failed
   or was cancelled is a change, whatever skipped runs stand beside it
-  (`packages/daemon/internal/workflow/review.go#changesOnlySkippedRuns`, dispatch://INFRA-6293).
+  (`packages/daemon/internal/workflow/review.go#changesOnlySkippedRuns`).
   The script reads the size from the
   event's payload and puts the label `large-pr` on a large pull request, or takes it off
   one that shrank. Its `GITHUB_TOKEN` holds `pull-requests: write`, which a pull request's labels
@@ -2196,7 +2196,7 @@ Two workflows make it:
   to a review thread, so the head settles again each time. The Legion daemon tells no role and
   wakes no pod of a settlement whose only change is such skipped runs
   (`packages/daemon/internal/workflow/review.go#tellChecks`,
-  `packages/daemon/internal/workflow/wake.go#wakeOnSettlement`, dispatch://INFRA-6293). Since
+  `packages/daemon/internal/workflow/wake.go#wakeOnSettlement`). Since
   `lead` and the hold post under those texts, a later review never leaves a skipped `lead` or
   `ci-ok` over an approval-time run's at the same head: a skipped run replacing a run of another
   word, which the daemon tells its roles of and wakes a pod for.
@@ -2262,7 +2262,7 @@ required check of the pull request's own event that exists and is pending makes 
 main) while its required `pr-title` was queued after an edit, and GitHub answered
 UNPROCESSABLE, "Pull request Required status check \"pr-title\" is queued." pr-title.yaml's
 header records a review's run that waited for a runner holding the required pr-title pending
-until the queue took the pull request (dispatch://INFRA-1825). This mechanism's case differs from
+until the queue took the pull request. This mechanism's case differs from
 both: the head holds the push run's ci-ok, passed, under the `pull_request` event, beside this
 workflow's ci-ok, pending, under `pull_request_review`. Whether GitHub refuses
 `enqueuePullRequest` then is UNKNOWN: no large pull request has been approved on main with this
@@ -2272,7 +2272,7 @@ only on success. Legion's merger enqueues with `enqueuePullRequest` and waits fo
 check still running (packages/daemon/internal/prompts/roles/merger.md, steps 4 and 6), but
 Legion's own readers do not read checks as GitHub does: cistore keeps one check run per name and
 GitHubLink.tsx the newest per name, workflow and event, where GitHub's rollup reads every one of
-them, so either can show a head green that GitHub holds (dispatch://INFRA-5728). The seconds
+them, so either can show a head green that GitHub holds. The seconds
 between the approval and GitHub creating the run, before the ci-ok check run exists, are open in
 any case: on test pull request #5347 the ci-ok job was created 4 to 7 s after the review's
 submission (reviews 6038732981, 6039778587, 6040743425 and 6040755108), and the rollup read
@@ -2299,7 +2299,7 @@ cancelled (run 45392143357, created 12:17:56Z, its ci-ok job 12:18:35Z). A later
 head follows the run already testing it, as `lead` says above; an approval of a newer head leaves
 the older head's run to finish. To run an approval-time run again after a failure that was not
 the change's, re-run its failed jobs (`gh run rerun <run> --failed`): a later attempt of a job
-replaces its own check run (the k28 probe of INFRA-1066, ci-ok-reconcile.sh's header). A run
+replaces its own check run (the k28 probe, ci-ok-reconcile.sh's header). A run
 that follows it does **not** take that new verdict: a follower concludes on the first poll that
 sees the followed run's ci-ok completed, whatever its conclusion, and the polls are 60 s apart,
 so by the time anyone re-runs the lead run its followers have already failed their own ci-ok,
@@ -2503,7 +2503,7 @@ the host the first source is on, installs all ten tools through the source
 the refusal of every one of them.
 It is permanent rather than a scaffold. A second source nothing exercises rots — a copy
 nothing fills, a seam a refactor dropped, a digest nobody reads — and the hour of 504s this
-work answers is the hour nobody wants to learn that in (dispatch://INFRA-1873). This
+work answers is the hour nobody wants to learn that in. This
 repository's own principle is that testing means booting and running it, so what says the
 fallback works on the day the assets are down is a job that takes them down and installs
 anyway.
@@ -2561,8 +2561,8 @@ server. Anything in your workflow that terminates the runner process, starves it
 CPU/Memory, or blocks its network access can cause this error."
 Read the job record beside it: a lost runner leaves one step `in_progress` and every step
 after it `pending`, and the job ends before its own `timeout-minutes` would have fired.
-Three wrong causes were offered for that one job before anyone ran that command
-(dispatch://INFRA-2605). `docs/testing.md` says the same for any job of this repository.
+Three wrong causes were offered for that one job before anyone ran that command.
+`docs/testing.md` says the same for any job of this repository.
 
 BEFORE YOU PUT A BOUND ON A STEP OF THIS JOB: A BOUND BELONGS ONLY WHERE FIRING IT IS LOUD.
 A step the runner ends at its `timeout-minutes` leaves the same `outcome` behind it as a
@@ -2578,7 +2578,7 @@ would satisfy that control and leave the job green, where the job's own ceiling 
 cancelled it and failed ci-ok. That is why each of those installs is timed as well as read -
 the nine with nowhere to go by the control step "Check all nine installs with nowhere to go failed, and failed in their own time", the twenty corrupted cases by
 `report` itself - and why a new bound on a step some later assertion accepts the failure of
-needs the same treatment or none at all (dispatch://INFRA-2605).
+needs the same treatment or none at all.
 
 ## Why the tool-fallback job needs no packages scope
 
@@ -2810,7 +2810,7 @@ when it prints them rather than when it ends and carry their own times.
 ## Why the daemon's Go suite is a job of its own
 
 The Go daemon's own suite: the plain step, the race step and the Stage 1 proof, with the
-Postgres, the tools and the cache they need. It left the test job in dispatch://INFRA-1413,
+Postgres, the tools and the cache they need. It left the test job,
 where one filter had to cover both: a change to a shell script, to packages/claude-envoy or
 to bun.lock ran 1,083 s (median) of Go tests that could not see it. Fail-open with typecheck
 and test, for the reason #the-fail-open-jobs-and-what-they-buy-while-changes-is-broken gives.
@@ -2824,8 +2824,8 @@ check-run names the two steps' jobs had (ci-job-daemon-go.md#why-the-daemons-tes
 
 The three tests of the daemon's Go suite that .github/scripts/ci_job_reads.py's
 PLUGIN_PACK_TESTS names: the one that packs the two plugin releases and loads them, and the
-two prompt probes of agentmodels_omp_test.go. They left daemon-go in
-dispatch://INFRA-1413: the pack reads bun.lock and the two plugin packages, and the
+two prompt probes of agentmodels_omp_test.go. They left daemon-go
+the pack reads bun.lock and the two plugin packages, and the
 agent-model probe stages skills/, so that filter named the lockfile and skills/, and a change
 to either ran the daemon's whole Go suite. Here they run on their own inputs, and the
 daemon-go race step skips them by name (.github/scripts/ci_job_reads.py's PLUGIN_PACK_TESTS
@@ -2835,8 +2835,8 @@ builds both steps' text).
 
 The harness that holds this repository's four private-name rules, as the `legion` binary of
 this head runs them, to the frozen shell script's verdicts case for case
-(.github/scripts/check-private-names-port.test.sh). It left the test job in
-dispatch://INFRA-1413: the harness builds ./cmd/legion, so that job's filter had to name the
+(.github/scripts/check-private-names-port.test.sh). It left the test job
+the harness builds ./cmd/legion, so that job's filter had to name the
 whole closure of that build, and a change to any package of the daemon ran thirty-odd shell
 harnesses and the Bun suites of scripts/ that could not see it. Fail-open with typecheck,
 test, daemon-go and plugin-pack, for the reason #the-fail-open-jobs-and-what-they-buy-while-changes-is-broken gives, and as this step
@@ -2868,7 +2868,7 @@ needs are declared here. `contents: read` is its checkout's; `actions: read` and
 ## Why the session message-wait suite carries a database of its own
 
 The session message-wait suite, which creates a session-store database of its own and
-refuses without one. It was a step of the test job until dispatch://INFRA-1413: the one step
+refuses without one. It was a step of the test job until a later change: the one step
 of that job that needs a database, which is why it has one here instead of a Postgres
 service on a job whose other steps would start it for nothing.
 
@@ -2931,7 +2931,7 @@ gates nothing
 Two inputs, each a literal of its caller's. `lane` decides the projects each job of the called
 workflow runs, so nothing here chooses them a second time; it picks no browser to install any
 more: the shard and alone jobs run in the image this repository builds, which carries all three
-engines (dispatch://INFRA-1443), and the two-process job installs Chromium whatever the lane.
+engines, and the two-process job installs Chromium whatever the lane.
 `job` is the caller's own id. GitHub names each job of a called workflow `<caller> / <job>`, and
 `<outer> / <caller> / <job>` where the caller is itself in a called workflow, as ci.yaml is under
 `.github/workflows/large-pr-lanes.yaml#approval`. So a pull request's browser checks are
@@ -3139,8 +3139,8 @@ product. Two kinds, each built from a list in `.github/scripts/ci_job_reads.py`,
 texts and the legs' `-skip` are both built from:
 
 - the unit packages' rows whose bound, measured from the test's own clock, is under twice its
-  slowest reading (`UNIT_ALONE_TESTS`, thirty-eight tests in twelve packages, by the rule of
-  dispatch://INFRA-1075 that #2733 applied over its paired runs), one package and one test at a
+  slowest reading (`UNIT_ALONE_TESTS`, thirty-eight tests in twelve packages, by the rule
+   that #2733 applied over its paired runs), one package and one test at a
   time (`-parallel 1`); the legs skip each by its name, which `hold_unit_alone_tests` holds to one
   package of the module;
 - the rows of the plain run the race build cannot make that measure time
@@ -3266,7 +3266,7 @@ SOCKS5 dialer record each dial's error in one record and read it back,
 TestConnectsSharingADialerRecordItsLastError), the listener, where the role claim watcher, the
 session and interest watchers and the request handlers meet, with the role claim view, its
 lock and its epoch in the registry store and the watchers' completeness and rescans in kvwatch
-(INFRA-141), the session cache, whose reads take its shared lock beside watcher writes and the
+the session cache, whose reads take its shared lock beside watcher writes and the
 expiry timer's callback as kvwatch's resume point is read while a replaced watcher still
 applies, natscred, whose service keeper probes with the connection's options while
 internal/bus may be setting its handlers (natscred/probe_race_test.go, which only the race
@@ -3280,7 +3280,7 @@ that walks a live document without its lock races the room's peers, which no ord
 shows: envoy-go's unit-test step runs without -race (LEGION-499). The lane sits beside
 envoy-go because -race runs these packages several times slower, and each job carries a
 package deadline of its own, since go test's ten-minute default is a whole package's.
-envoy-go runs none of these packages plain any more (INFRA-1408) but the NATS auth service,
+envoy-go runs none of these packages plain any more but the NATS auth service,
 whose skips its unit legs count (`.github/go-legs.yaml#twice`): its unit legs leave out every
 package the lane runs, each package under a tree's directory among them, since
 `.github/scripts/ci_job_reads.py#hold_envoy_legs` refuses a package added under a tree that no
@@ -3307,8 +3307,8 @@ as its own job's, and leaves the others' numbers standing when one is red.
 envoy-go-race-api's tests drive the Dispatch store, so its job carries the lane's Postgres
 service.
 
-pmdoc is not in this lane: its tests run plain only, in envoy-go's unit-test step
-(INFRA-1408). It sat here because LEGION-571's flakes - pmdoc's own under -race and load, not
+pmdoc is not in this lane: its tests run plain only, in envoy-go's unit-test step.
+It sat here because LEGION-571's flakes - pmdoc's own under -race and load, not
 a race in production code - cost three review rounds when nothing ran the package under -race
 before a PR claimed it. Its product code is still race-instrumented wherever a race job
 compiles it, since envoy-go-race-docs imports pmdoc; what went is the second, race-built run
@@ -3355,7 +3355,7 @@ LEGION-499).
 The same run is the package's run under Go's cleanup detector: GODEBUG=checkfinalizers=1 makes
 the runtime report a cleanup or a finalizer whose closure or argument reaches the object it is
 attached to, a cycle that keeps that object alive for the life of the process, and that is the
-defect that held this package's memory (dispatch://INFRA-1085). This is the only package of the
+defect that held this package's memory. This is the only package of the
 repository that registers a cleanup, so no other job needs it. The detector is the runtime's own
 bookkeeping and runs beside the race detector in one process, so no job runs the package again
 for it: the job envoy-go-docs-finalizers that ran all of its tests a second time, plain, for this
@@ -3385,7 +3385,7 @@ empty or refused list fails the step instead of running -run "", which matches e
 
 ## The Dispatch server's two-process tests
 
-The two-process tests (packages/envoy/cmd/dispatch/multiprocess_test.go, INFRA-66): each row
+The two-process tests (packages/envoy/cmd/dispatch/multiprocess_test.go): each row
 starts two real envoy-dispatch processes against one Postgres and one NATS - which is what
 production runs - and drives them over HTTP, their own logs and NATS's own consumer and
 stream reads. They build only under the `multiprocess` tag, so envoy-go's unit run leaves
@@ -3500,7 +3500,7 @@ restores go-envoy-race now.
 
 ## The server-change soak
 
-The server-change soak (packages/envoy/cmd/listener/server_change_test.go, INFRA-547): it
+The server-change soak (packages/envoy/cmd/listener/server_change_test.go): it
 drives two real envoy-listener binaries over a three-server NATS cluster, with a session
 stand-in moved between the servers by lame-duck shutdowns and forced kills and three senders
 publishing through the listener, and holds every message to reaching its session or failing
@@ -3521,8 +3521,8 @@ no container runtime and no database.
 
 ## The secrets broker's two-process tests
 
-The two-process tests of the secrets broker (packages/envoy/cmd/cipherd/multiprocess_test.go,
-INFRA-236): each row starts real cmd/cipherd binaries against one Postgres - which is what the
+The two-process tests of the secrets broker
+(packages/envoy/cmd/cipherd/multiprocess_test.go): each row starts real cmd/cipherd binaries against one Postgres - which is what the
 broker's Deployment runs once it carries more than one replica - and drives them over real
 HTTP and their own logs. They race one refresh token and one device code against both
 processes, migrate one empty database with both at once, prove a retag read by one process is
@@ -3573,7 +3573,7 @@ Deliverer.Text) and checked against the acceptance contract.
 
 ## The session stall suites, the session state rig and the live Dispatch stack
 
-The session stall suites (INFRA-548): each freezes a session's NATS path behind
+The session stall suites: each freezes a session's NATS path behind
 envoy-client's stall proxy (test/stall-proxy.ts) on a real natsd and listener, which
 test/envoy-stack.ts builds with go build from packages/envoy, and holds the client to a
 reconnect within 60 s: envoy-client's shared connection options on their own, then the real
@@ -3583,13 +3583,13 @@ the message sent while it was cut off once. They run only with LEGION_E2E_ENVOY_
 which only this job sets, so the envoy-client, pi-envoy and claude-envoy jobs, which set up no
 Go, skip them.
 
-The session state rig (dispatch://INFRA-392) runs on the same stack and needs no agent: it
+The session state rig runs on the same stack and needs no agent: it
 SIGSTOPs a child process carrying envoy-client's own registration and heartbeat and holds the
 listener to `unresponsive` — the role claim kept, the send stored — until the gone horizon.
 Its longest property waits out that horizon and one reaper pass: the role claim reaper runs
 at ENVOY_ROLE_CLAIM_REAP_INTERVAL, which the rig sets to two seconds, so the suite costs the
 horizon rather than the five minutes that reaper's own default would cost it.
-The live Dispatch-stack suite rides this job too (dispatch://INFRA-1727). It builds
+The live Dispatch-stack suite rides this job too. It builds
 packages/envoy's ./cmd/dispatch, makes a database of its own on DISPATCH_TEST_DATABASE_URL and
 runs the real `dispatch` CLI against that server (packages/envoy-client/test/dispatch-stack.ts),
 so it needs a PostgreSQL and a Go, which this job is the only envoy-client lane to have: the
@@ -3634,7 +3634,7 @@ refused result 17.0 s, queued after the comment mention.
 
 ## What the refill live proof shows
 
-packages/envoy/scripts/e2e-refill.sh, the refill live proof (INFRA-261): on a real listener
+packages/envoy/scripts/e2e-refill.sh, the refill live proof: on a real listener
 and a NATS server of its own, the listener keeps its copy of a bucket while it reads the
 bucket again, and refuses its two list routes, with no active-sessions sample, while it cannot
 stand behind that copy. The job runs every scenario of the script: reread, interrupt (stop

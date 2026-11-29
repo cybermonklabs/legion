@@ -70,7 +70,7 @@ tenth is the watch's start, which spawns the sampler and reads the file system i
 watch: 3 s, 5 s and 4 s in those three jobs and 9 s in job 130306447638, so it is the
 one added step whose cost a reader can see, and the item above allows for it. The watch
 itself is a sampler beside the job rather than a step of it, so those two steps are its
-whole cost to this budget (dispatch://INFRA-2605).
+whole cost to this budget.
 
 THE HELM ROW ADDS SEVEN STEPS TO THAT SUM AND NO MINUTE: the head's own `install-helm`,
 and the corrupt, install and report steps of cases 17 and 18. Its tarball is 17,455,249
@@ -152,7 +152,7 @@ around its live-tests step and which prints the series there too).
 The job record times every step boundary, so a reader lines any step of this job up
 against the second it ran in. That is what this job could not answer on 2026-11-10,
 when one of its runs lost its hosted runner and GitHub's annotation named starvation of
-CPU or memory as one of three causes (dispatch://INFRA-2605).
+CPU or memory as one of three causes.
 WHAT IT DOES NOT SHOW is the loss itself: a runner that stops answering stores no log at
 all, so the series ends where the log ends and says nothing about the second after it.
 It is the headroom of every run that does store a log, and the reading for a command

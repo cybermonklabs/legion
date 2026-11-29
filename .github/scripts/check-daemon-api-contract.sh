@@ -7,7 +7,7 @@
 # renumbered after its review had run (one was renumbered three times while its round ran, each
 # time paying a forward merge, a test round, a review round and a thrown-away approval).
 #
-# Since dispatch://INFRA-1569 no branch picks a number. The numbered entries of
+# No branch picks a number. The numbered entries of
 # packages/daemon/internal/api/version.go (each line that starts `// <n>: `) end at L, the
 # greatest number of packages/contracts/fixtures/daemon-api/released-contracts.json. Each contract
 # change after them is an entry: the file packages/daemon/internal/api/contract_<id>_<slug>.go,

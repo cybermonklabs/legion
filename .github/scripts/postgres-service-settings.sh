@@ -42,7 +42,7 @@
 #     (packages/daemon/internal/testpg/template.go), which forces a checkpoint before and after
 #     the copy and another at the drop, and with fsync on each checkpoint waits for the disk.
 #     daemon-go-race's command at 2b43effb in one 4-CPU pod with this image beside it
-#     (dispatch://INFRA-1075): internal/daemon 586.6 s with them on, 261.7 s and 281.3 s off.
+#     internal/daemon 586.6 s with them on, 261.7 s and 281.3 s off.
 #   max_connections = 1000. The Dispatch lanes need testlimits.ServerConnections plus the
 #     superuser reserve of 3 (980 + 3 = 983 at this writing), which
 #     .github/scripts/pg-connection-ceiling.sh checks against the server in each such job. That

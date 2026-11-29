@@ -77,7 +77,7 @@ jobs:
     # A job its own limit cuts off reports `cancelled`, which ci-ok fails, and 10 did that to
     # the merge groups of 2026-11-08T23:22Z and 2026-11-09T00:53Z with every step of the job
     # concluded `success`, when the files still ran one after another under a 10-minute limit.
-    # 28 rather than the next minute up: #2918 (dispatch://INFRA-1545) makes install-jj retry
+    # 28 rather than the next minute up: #2918 makes install-jj retry
     # on a 1057 s ladder and gates a job's ceiling above its slowest retried step, a refusal
     # that names 18 minutes, and that branch carries 28, so both hold one value on this line.
     # Every figure here is a cold-Bun one: off main the setup-bun wrapper passes no-cache, so a

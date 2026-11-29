@@ -73,8 +73,8 @@
 #      (the operator decided so): no rule refuses a link for being one; a name, term or issue key
 #      in it is still refused.
 #
-# Rule 6 reads new text only: the tree keeps the keys from before it, which the operator's rule
-# ("Stop new leaks only") leaves in place. PRIVATE_NAME_RULES picks the rules a run reads: `names`
+# Rule 6 reads new text only: the tree's own files hold no such key, so a pull request's new text
+# is where one could come back. PRIVATE_NAME_RULES picks the rules a run reads: `names`
 # (the default) reads rules 1 to 5, and `keys` reads rule 6 alone, which check-pr-text.sh asks for
 # over a pull request's new text (its header says which text, and from when).
 #

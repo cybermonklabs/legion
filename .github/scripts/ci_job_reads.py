@@ -1084,7 +1084,7 @@ def packages_kept(root: str, pattern: str, under: str = ".") -> list:
     own pattern, rather than the superset `./...` or a list kept by hand beside it: the closure of
     `./...` carries a dropped package's test files and RULES - the files only its tests read -
     onto this job's filter, and a change to one of them would go on starting a job that does not
-    run the test that reads it (dispatch://INFRA-1413)."""
+    run the test that reads it."""
     base = Path(root)
     # A step that lists a subtree rather than the module (`go list ./<under>/... | grep -Ev`,
     # database-skips.sh's ./internal/cipher/...) passes it as `under`; "." is the module's ./....
@@ -1302,7 +1302,7 @@ def names_pattern(names):
 #     package no longer declares.
 # Their reads - the lockfile, the two plugin packages, what their prepack reads, and skills/ - are
 # inputs of this one job rather than of the daemon's whole Go suite, so a lockfile-only change, or
-# a change to one skill, runs these tests and no other daemon Go test (dispatch://INFRA-1413, A4).
+# a change to one skill, runs these tests and no other daemon Go test.
 # Both step texts are built from this one list, and check-ci-filters.sh pins each step's whole
 # script, so the -skip and the -run cannot come to name different tests.
 PLUGIN_PACK_TESTS = ["TestTheRealPluginsOnTheRealOhMyPi", "TestTheAgentModelCheckOnTheRealOhMyPi",
@@ -1502,7 +1502,7 @@ hold_session_client_left_tests()
 # standard library and the module cache - and neither starts a database, a container, tmux or jj,
 # so they are text-check work: they run in the text-checks job, where they wait behind no fixture,
 # and the daemon-go plain step, which runs their package, skips them by name, so each runs once
-# per run of the router (dispatch://INFRA-1413, R3).
+# per run of the router.
 # The other three tests of that file drive a machine and stay in the plain step. Nothing of the file
 # moves package - all five read unexported identifiers of internal/supervise - which is why these
 # two are run by name rather than moved into a package of text checks.
@@ -1723,7 +1723,7 @@ ADOPTER_TEXT = "go test -count=1 -v -timeout 4m " + " ".join(ADOPTER_PKGS)
 # DATABASE_SKIPS_PACKAGES, each the package alone: the writer hold's client, internal/holdrecord,
 # whose journal tests run on the broker's own routes over its Postgres. It fails on any skip there
 # as on any failed test in the run. They ran in a step of their own after the unit step
-# until INFRA-1075: cmd/cipherd alone, 714 s, held that step at 15.3 minutes, in which its four -p
+# until a later change: cmd/cipherd alone, 714 s, held that step at 15.3 minutes, in which its four -p
 # slots ran 1,817 s of package time, half what they had, while the unit step, 14.8 minutes, ran
 # before it (merge-group run 45048924209, job 137290624677); in one go test the two share the
 # slots, and now each leg's packages share its own. The script's own DEFAULT_EXCEPT, a `grep -Ev`
@@ -1758,7 +1758,7 @@ UNIT_TEST_TIMEOUT = "20m"
 # (the verification's check c8). It runs them in envoy-go-skips, with the job's env, no -tags and
 # no -race, the build the unit legs run cmd/cipher and internal/cipher/api in, so a second run in
 # a leg asked nothing the count does not: the legs skip them by name, and the count is their one
-# run (O15 of dispatch://INFRA-1408, which go-test-step-expansion.py's duplicate verdict reads;
+# run (which go-test-step-expansion.py's duplicate verdict reads;
 # .github/scripts/audited_scripts.py's BACKEND_COUNT_TESTS is this list).
 BACKEND_COUNT_AGENT_SECRETS = "cmd/cipher"
 BACKEND_COUNT_BROKER_API = f"{DATABASE_SKIPS_TREE}/api"
@@ -1965,7 +1965,7 @@ RACE_API_SCRIPT = legs_script(ENVOY, RACE_API.job,
 # the module the race lane, internal/integration and the text checks leave it, pmdoc among them -
 # skips the test by name: a second run there would rewrite the committed file and pass whatever
 # that file held, so the pair would run twice per run of the router with nothing asked of the
-# second (dispatch://INFRA-1413). The other test,
+# second. The other test,
 # `packages/envoy/internal/dispatch/pmdoc/web_fixtures_test.go#TestTheWebFixtureFindsItsFilesFromAnyDirectory`, stats that the same file
 # exists, and an existence check is a read by this table's own rule (the contracts gate declares
 # skills/dispatch-writing-specs/SKILL.md for an existsSync alone), so it runs in the fixture step
@@ -2006,7 +2006,7 @@ for backend_package in BACKEND_COUNT_TESTS:
                          f"{ENVOY_PLAIN_JOB} leg of {GO_LEGS} runs that package, so the -skip below skips nothing; "
                          f"name the step that runs that package now and move the skip to it")
 # The tests whose assertion is a bound on how long something takes, measured from the test's own
-# clock, under twice its slowest reading (the rule of dispatch://INFRA-1075, which #2733 applied to
+# clock, under twice its slowest reading (which #2733 applied to
 # every package of the unit step over its paired runs): beside a leg's other packages they measure
 # the load, so envoy-go-alone runs them on a runner nothing else loads, one package at a time and
 # one test at a time (-parallel 1), and the unit legs skip each by its name. Two of #2733's forty
@@ -2303,8 +2303,8 @@ def by_name_job(path: Path) -> str:
     return "the envoy-go-claim-model job" if path.as_posix() in CLAIM_MODEL_TESTS else "the text-check job"
 
 
-# The priorities read's tests over its corpus of production's counts (internal/dispatch/api,
-# INFRA-5791), keyed by path as TEXT_CHECK_TESTS is. Each carries `//go:build !race`, so the walk
+# The priorities read's tests over its corpus of production's counts
+# (internal/dispatch/api), keyed by path as TEXT_CHECK_TESTS is. Each carries `//go:build !race`, so the walk
 # below puts them in the plain run the race build cannot make. They assert no time: the bound's test
 # holds the answers of the reads it times and their shape under each plan (the statements, the round
 # trips and the event probes) and prints their times, which c-both-forms' step, outside CI, holds to
@@ -2312,7 +2312,7 @@ def by_name_job(path: Path) -> str:
 # rows that measure no time, in envoy-go-race-impossible (RACE_IMPOSSIBLE_STEP). The bound's test
 # reads each statement's database time from pg_stat_statements and stops where the server does not
 # preload it, and the four are checks whose server is a Postgres of the image CI pins started with
-# shared_preload_libraries=pg_stat_statements and max_connections=200 (INFRA-5791's verification). A
+# shared_preload_libraries=pg_stat_statements and max_connections=200. A
 # server loads that module only at its start, and every Postgres service starts on the one command
 # line postgres-service-settings.sh --command prints (check-workflow-files.sh's rule 7), which
 # preloads nothing, so the job's service cannot be that server. So that step runs these tests in a
@@ -2746,7 +2746,7 @@ SESSIONS_STEP = "Test the session message-wait script"
 # job's one list of the filters that matched (.github/ci-notes/ci.md#one-list-for-the-test-jobs-step-gates).
 # Before this table one pattern, `.github/scripts/*`, stood for all of them on the job's own
 # filter, so a change to any one script ran every harness - and, while the daemon's Go suite was
-# in the same job, 1,083 s (median) of Go tests with them (dispatch://INFRA-1413). The job's
+# in the same job, 1,083 s (median) of Go tests with them. The job's
 # filter now takes what these gates read, as it takes every step gate's reads
 # (ci_filter_coverage.gate_read_sets), so a change to a harness or its subject selects the job
 # and exactly that step's filter is in the list it reads.
@@ -2769,7 +2769,7 @@ def harness(filter, step, harness_script, subjects, lib=True):
                 reads=reads(*entries, *subjects))
 
 
-# The private-name port harness, a job of its own since dispatch://INFRA-1413: it is the one
+# The private-name port harness, a job of its own: it is the one
 # harness of this repository that builds a binary of this head, so the filter that selects it
 # has to name that build's whole closure (LEGION_BUILD). While the step was the test job's, that
 # closure was on the `test` filter and a change to any package of the daemon ran thirty-odd shell
@@ -2832,7 +2832,7 @@ def browser_gate(filter, job):
     # This gate lists no script Run, and cannot: a Run pinned to a script's text is reduced only
     # where nothing around the ci.yaml job can move what the script compiles, and around_job
     # reads that over every job of the called workflow. The shard and alone jobs run in a
-    # container (dispatch://INFRA-1443), which shell_reason counts as exactly such a thing, so a
+    # container, which shell_reason counts as exactly such a thing, so a
     # script Run here would fall to reading every Go file of the repository. It costs this
     # filter nothing. Those two jobs run no go command at all - run-server.sh and run-broker.sh
     # execute the binaries the first entry below builds - and the scripts the multiprocess job

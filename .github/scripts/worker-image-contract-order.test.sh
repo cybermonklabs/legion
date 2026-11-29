@@ -3,7 +3,7 @@
 # build job, its own `run:` text read out of the workflow, over a shallow clone of a scratch
 # repository, as that job runs it over its one-commit checkout. On a pull request the workflow
 # comes from the merge ref while the checkout is the pull request's head, so the step meets heads
-# from before the cutover to entry files (dispatch://INFRA-1569): in such a head, version.go
+# from before the cutover to entry files: in such a head, version.go
 # declares `const DaemonAPIVersion = <n>`, no scripts/daemon-contract-order.sh exists, and its
 # Dockerfile takes no stamp. The cases require:
 #

@@ -208,7 +208,7 @@ check "the API legs' step with one more argument, which the entry's xargs does n
 # envoy-go's "Count the store-form rows on each backend" runs backend-count.sh from the
 # repository root and holds no `go test` of its own, so until AUDITED_SCRIPTS read that script
 # the reader skipped the step, and the second run of its five tests (both packages also run whole
-# in other steps of the job) was in neither verdict: O15 of dispatch://INFRA-1408. The step is
+# in other steps of the job) was in neither verdict: O15. The step is
 # read here as the verdicts read it, out of every step of this head. The count runs them in the
 # same job, env and build as the steps that run their packages whole, so those steps skip them
 # and the count is their one run: the second check holds each to the one step that skips it, read

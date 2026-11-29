@@ -110,7 +110,7 @@ jobs:
       # own for each Dispatch server and the CI-result stack's brokers; the suites share only the
       # checkout, the Postgres service and the Go module and build caches.
       #
-      # The role takeover smoke (INFRA-404, A5): one line per row of its spec's R8 table, driven
+      # The role takeover smoke: one line per row of its spec's R8 table, driven
       # with real client processes against a listener and natsd this job already sets Go up for.
       # It needs no model provider and no deployment, so unlike the other smokes in
       # packages/pi-envoy/scripts it runs here.
@@ -173,7 +173,7 @@ jobs:
       - name: A CI job's refused result prints no workflow command
         run: ../../.github/scripts/harness-pool.sh start packages/envoy-client/src/__tests__/ci-result-refusal-log.live.test.ts ../../.github/scripts/bun_test_run.py ci-result-refusal-log bun test src/__tests__/ci-result-refusal-log.live.test.ts
         working-directory: packages/envoy-client
-      # The design-gate advice over the real CLI and a real Dispatch server (dispatch://INFRA-1727):
+      # The design-gate advice over the real CLI and a real Dispatch server:
       # the server this suite starts is built from this tree, so what it asserts is the sentence a
       # person reads in a terminal rather than one rendered from a stub.
       - name: Design-gate advice of the real CLI against a real Dispatch
@@ -187,7 +187,7 @@ jobs:
         run: ../../.github/scripts/harness-pool.sh start packages/envoy-client/src/__tests__/dispatch-keyed-resend-live.test.ts ../../.github/scripts/bun_test_run.py dispatch-keyed-resend bun test src/__tests__/dispatch-keyed-resend-live.test.ts
         working-directory: packages/envoy-client
       # The moved-approval-request advice over the same real CLI and real Dispatch
-      # (dispatch://INFRA-3096): it proves the field the server fills on a write that takes an
+      # it proves the field the server fills on a write that takes an
       # open approval request back from the person is the field the CLI reads and prints.
       - name: Moved-approval advice of the real CLI against a real Dispatch
         run: ../../.github/scripts/harness-pool.sh start packages/envoy-client/src/__tests__/moved-approval-advice.live.test.ts ../../.github/scripts/bun_test_run.py moved-approval-advice bun test src/__tests__/moved-approval-advice.live.test.ts

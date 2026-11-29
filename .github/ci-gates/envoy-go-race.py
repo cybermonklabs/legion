@@ -5,7 +5,7 @@
 # whose packages hold_envoy_legs holds to the lane's), the forced-order steps in the last leg;
 # envoy-go-race-api's runs its package through database-skips.sh (RACE_API_SCRIPT), which counts
 # that run's skips, and envoy-go-race-docs' runs the package under .github/scripts/race_memory.py
-# (dispatch://INFRA-1085), so its gate pins that whole line while the lane table still names
+# so its gate pins that whole line while the lane table still names
 # the package, which is what keeps it out of the unit legs. The job envoy-go-race itself only
 # restates its legs' result, so each citation names envoy-go-race-legs (ENVOY_RACE_FILE).
 GATE = gate("envoy_go_race", "envoy-go-race",

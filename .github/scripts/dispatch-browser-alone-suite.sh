@@ -76,7 +76,7 @@ export DISPATCH_E2E_BROKER_BIN_DIR="$GITHUB_WORKSPACE/packages/envoy/out/dispatc
 export PLAYWRIGHT_BLOB_OUTPUT_DIR="$RUNNER_TEMP/leg-report/blob-report"
 export PLAYWRIGHT_BLOB_OUTPUT_NAME="report-alone-$project.zip"
 # `--project` and `--workers=1` are the whole selection, and the first of them selects
-# this leg's rows and nothing else. Until dispatch://INFRA-1280 it did not: each
+# this leg's rows and nothing else. Until a later change it did not: each
 # `-alone` project named every parallel project in its `dependencies`, so this command
 # carried `--no-deps`, without which Playwright would have run the whole suite here
 # before this leg's own rows, and the shard jobs had run it already. Those

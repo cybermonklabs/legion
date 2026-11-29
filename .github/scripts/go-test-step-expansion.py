@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The test functions each `go test` step of ci.yaml's router runs, which two run and which none.
 
-This is the tool check k1 of dispatch://INFRA-1408 asks for (its A1): it expands every `go test`
+This is the tool check k1 of its issue asks for (its A1): it expands every `go test`
 step of `.github/workflows/ci.yaml`, and of every workflow a job of it calls, whose working
 directory is `packages/envoy`, `packages/envoy/infra` or `packages/daemon` into the test
 functions the step really runs - through the step's own packages, `-tags`, `-race`, `-run` and
@@ -216,7 +216,7 @@ EXCEPTIONS = (
         package="github.com/sjawhar/envoy/infra/host",
         functions=None,
         requirement=(
-            "R3 (dispatch://INFRA-1408/spec): envoy-smoke's pulumilive step over infra/host keeps "
+            "R3: envoy-smoke's pulumilive step over infra/host keeps "
             "running the whole package, untagged tests included, because envoy-smoke runs on a "
             "Dispatch-only change where envoy-infra-build does not, and in such a run those untagged "
             "tests would otherwise run nowhere. A -run of the tagged tests alone would make "
@@ -237,7 +237,7 @@ EXCEPTIONS = (
             "TestRenderReuseAReplicaReplaysTheRoomsFormattingExactly",
         ),
         requirement=(
-            "R2 (dispatch://INFRA-1408/spec): the two render-reuse storms run fewer seeds and "
+            "R2: the two render-reuse storms run fewer seeds and "
             "fewer edits under the race detector (raceEnabled), so envoy-go's plain step is their "
             "full-size run and envoy-go-race-docs is the detector's run of the shrunk one."
         ),
@@ -287,7 +287,7 @@ EXCEPTIONS = (
         package="github.com/sjawhar/envoy/cmd/dispatch",
         functions=None,
         requirement=(
-            "R1 (dispatch://INFRA-4330/spec): in a merge-group run, the twobuild suite runs twice "
+            "R1: in a merge-group run, the twobuild suite runs twice "
             "on purpose, against the newest release's build (dispatch-two-builds) and against the "
             "tree's own build (dispatch-two-builds-same), so a row whose assertion holds only "
             "across a version boundary fails in the merge group of the change that breaks it. The "
@@ -304,7 +304,7 @@ EXCEPTIONS = (
         package="github.com/sjawhar/envoy/internal/cipher/proxyrules",
         functions=("FuzzAirlock",),
         requirement=(
-            "R3 (dispatch://INFRA-1408/spec): airlock-lean holds the Go airlock to its Lean model, "
+            "R3: airlock-lean holds the Go airlock to its Lean model, "
             "and its filter takes files envoy_go's does not - its own job file, "
             ".github/actions/install-elan/** and packages/envoy/scripts/airlock-lean-axioms.sh - "
             "so on such a change envoy-go does not run and the seed corpus would run nowhere. Its "
@@ -913,7 +913,7 @@ def main() -> int:
     print("# Run it at two commits and compare the pair sets:")
     print("#   grep '^PAIR' head.txt > head.pairs; grep '^PAIR' base.txt > base.pairs")
     print("#   diff base.pairs head.pairs      (empty: the two commits run the same functions)")
-    print("# Check k1 of dispatch://INFRA-1408. No CI job runs this script; the module header")
+    print("# Check k1 of its issue. No CI job runs this script; the module header")
     print("# says why, and what it needs (CGO_ENABLED=1 for the -race steps, no service).")
     print()
     print(f"== steps expanded ({len(steps)}) ==")

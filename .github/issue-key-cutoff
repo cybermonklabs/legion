@@ -1,0 +1,4 @@
+# The commit that adds this file to main starts the issue-key rule of check-pr-text.sh (its
+# section THE ISSUE-KEY RULE): from the first legion-v* release that holds that commit, a pull
+# request's new text names no issue key of the deployment's own Dispatch projects. The script reads
+# when the file was added, never what it holds.

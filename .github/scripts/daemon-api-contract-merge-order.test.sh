@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Two branches that each change the daemon API merge in either order, with no conflict on a
-# contract value and no renumber round (dispatch://INFRA-1569, R1).
+# contract value and no renumber round.
 #
 # The test copies HEAD's tree into a scratch repository as one base commit, and makes two
 # branches from it. Branch a adds an entry with a new answer and its route; branch b adds an entry

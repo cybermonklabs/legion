@@ -16,7 +16,7 @@
 # directions, and a lane whose tests talk to Postgres all run long pays for it in the proxy's CPU
 # and in the suite's time. So ci-job-dispatch-memory.yaml publishes no port. Measured on the
 # dispatch-memory suite, the same tests, the same runner image and the same service, three runs
-# each way, one job a row (scratch run 46055613107, dispatch://INFRA-5962):
+# each way, one job a row (scratch run 46055613107):
 #
 #   reached at      job           tests  machine  docker-proxy   Postgres  servers
 #   localhost:5432  140697245037  539.2    1,898  131.2 (6.9 %)     281.5  1,024.8

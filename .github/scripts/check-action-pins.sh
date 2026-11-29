@@ -18,7 +18,7 @@
 # repository draws on that token's one budget of 15,000 calls an hour. On 2026-11-21 CI spent all
 # of it between 16:24:15Z and 17:19:51Z, 1,712 setup-go runs made 3,424 of those calls, and the
 # steps that read the API after that, CodeQL's upload and pr-title's read of the pull request
-# among them, failed until the budget reset at 17:24:15Z (dispatch://INFRA-3904). With the base
+# among them, failed until the budget reset at 17:24:15Z. With the base
 # URL, setup-go lists the versions and downloads Go from go.dev and makes no GitHub API call. The
 # empty token is needed too: setup-go sends its token with every download, so with the base URL
 # alone the job's GITHUB_TOKEN would go to go.dev.

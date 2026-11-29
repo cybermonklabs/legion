@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # A changelog fragment of a daemon API contract change says which contract its change is, and an
-# operator reads that number against the `legion version --contracts` of the build they run. Until
-# dispatch://INFRA-1569 a change picked its number by hand and renumbered while it waited, and a
+# operator reads that number against the `legion version --contracts` of the build they run. Until a later change
+#  a change picked its number by hand and renumbered while it waited, and a
 # fragment written before the last renumber kept the old number: the three
 # pr2751-admission-counts-issues.yaml fragments named contract 47 for the change that
 # packages/daemon/internal/api/version.go numbers 51, and declares no 47.

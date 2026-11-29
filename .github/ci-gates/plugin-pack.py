@@ -6,7 +6,7 @@
 # closure as well as what the three read: the two plugin packages, what their prepack builds
 # each bundle from, skills/, and the lockfile the frozen install reads. The job exists for
 # those reads: with the tests here, a change to the lockfile or to one skill runs them
-# instead of the daemon's whole Go suite (dispatch://INFRA-1413).
+# instead of the daemon's whole Go suite.
 GATE = gate("plugin_pack", PLUGIN_PACK_JOB, exact=[
     pinned_step(PLUGIN_PACK_JOB, PLUGIN_PACK_STEP, DAEMON, PLUGIN_PACK_SCRIPT, [
         (DAEMON, [f"./{PLUGIN_PACK_PACKAGE}/"], "go test -run over the package the three tests are in", {}),
@@ -23,7 +23,7 @@ GATE = gate("plugin_pack", PLUGIN_PACK_JOB, exact=[
     # The prompts this checkout ships, laid out for the agent-model probe as the release lays
     # them out: these were a RULES row of agentmodels_omp_test.go while the daemon-go race
     # step ran that test, which put skills/ on that job's filter and ran 1,083 s of Go tests
-    # that could not see a skill (dispatch://INFRA-1413).
+    # that could not see a skill.
     ("packages/pi-legion/agents/**", f"{at(PLUGIN_PACK_JOB, PLUGIN_PACK_STEP)}: "
                                      "`packages/daemon/internal/daemon/agentmodels_omp_test.go#shippedPromptPlugin` copies it with copyDir"),
     ("scripts/pi-plugin-prepack.sh", f"{at(PLUGIN_PACK_JOB, PLUGIN_PACK_STEP)}: "

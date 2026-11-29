@@ -6,7 +6,7 @@ or the record its job or step rests on. A value's own arithmetic stays beside th
 
 ## Why the checks run as two jobs
 
-Until dispatch://INFRA-1075 measured it, one job ran every step in turn on one 4-core
+Until a later change measured it, one job ran every step in turn on one 4-core
 `ubuntu-24.04-arm` runner. Its wall over every green merge-group run of 2026-11-27 (91 runs, the
 27 that ran dispatch-ui) was p50 449 s (393 to 503). The step "Test dispatch dashboard"
 ran the package's `test` script, the web lane and then the harness lane, and took p50 287 s

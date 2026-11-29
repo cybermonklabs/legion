@@ -53,7 +53,7 @@ jobs:
     # the helper makes here is of npm, which answers. In the step list of job 129743510021 one
     # step alone is above 3 s: the faulted setup-bun at 32 s, which is the 107 MB npm download.
     # The two minutes above stay as the headroom of the run where npm does not answer at once.
-    # This job is therefore the control of the change INFRA-2621 makes to the tool-fallback job:
+    # This job is therefore the control of the change a change makes to the tool-fallback job:
     # a stand-in curl shortens that job's arranged refusals, and this job, whose measured runs
     # drive no such ladder, must not move.
     # That paragraph is about the two Bun halves, which run first, behind no stand-in curl.
@@ -102,7 +102,7 @@ jobs:
 
       # The same reading as the tool-fallback job's, over both halves of this one, and for the
       # same reason: no other arm64 job of this repository takes this reading of its runner, so
-      # nothing else says what one of those runners had (dispatch://INFRA-2605). What the series
+      # nothing else says what one of those runners had. What the series
       # shows and what it cannot is in the notes on that job's own pair,
       # .github/ci-notes/ci-job-tool-fallback.md#what-the-machine-watch-records-and-what-it-cannot-show.
       - name: Start the machine watch over both halves

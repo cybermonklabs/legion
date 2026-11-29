@@ -15,7 +15,7 @@ name: Dispatch browser nightly
 # workflows" page says: "Notifications for scheduled workflows are sent to the user who last
 # modified the cron syntax in the workflow file." Nothing else is told: this call passes no
 # `ci-ok-changes`, so the merge job's report step does not run and the run posts no check, files
-# no issue and sends no message. dispatch://INFRA-1066's R22 owns a reader for nightly results,
+# no issue and sends no message. The R22 owns a reader for nightly results,
 # and this workflow deliberately builds no second one: a reader written here is the thing R22
 # would then have to replace.
 #
@@ -76,14 +76,14 @@ jobs:
     with:
       lane: full
       job: dispatch-browser
-  # The guard on the stubbed layer's recordings (dispatch://INFRA-1407's R3). A recording is a
+  # The guard on the stubbed layer's recordings. A recording is a
   # snapshot of a server that keeps moving: this re-records every stubbed row against the real
   # harness and fails when a route no longer answers as its recording holds.
   #
   # It compares the status of each route and nothing else - never a body's values and never its
   # shape - which is the third of four guards, each watching what the others cannot: the
   # generated contract holds client and server to one shape at compile time
-  # (dispatch://INFRA-1406), the contract test holds every committed recording's body to that
+  # the contract test holds every committed recording's body to that
   # shape on every pull request (packages/dispatch/e2e/__tests__/stub-recordings.test.ts), this
   # watches the status of each route, and the rows that stayed on the real stack hold the
   # server's behaviour. `packages/dispatch/e2e/stub/recording.ts#statusDrift` is the whole of
@@ -93,7 +93,7 @@ jobs:
   # from the default branch alone and offers a `workflow_dispatch` only for a file the default
   # branch holds, so a workflow that exists only on a branch can be dispatched by nobody and
   # proved before its merge by nothing
-  # (dispatch://INFRA-1621/comment/36392fee-60e8-4dbd-9068-bd8524088d08 records that refusal).
+  # (records that refusal).
   # This file already stands on main with both triggers, so `gh workflow run
   # dispatch-browser-nightly.yaml --ref <branch>` runs the branch's own copy of this job.
   #
@@ -109,12 +109,12 @@ jobs:
   # none. The recording step runs every stubbed row once against one harness stack, measured at
   # 7 m 18 s for 132 rows in this issue's pod, so 438 x 1.15 = 504 s -> 9 min, doubled to 18
   # for a runner slower than that pod and for the rows this layer will hold. The layout layer's
-  # 42 rows (e2e/layout-*.stub.e2e.ts) fit in it: in dispatch://INFRA-5200's pod the step took
+  # 42 rows (e2e/layout-*.stub.e2e.ts) fit in it: in the pod the step took
   # 3.3 min without them and 7.3 min with them (43 rows then; one control row of under a second
   # was folded into another since), 240 s, and a layout reading costs 1.8 times on a shard what
   # it costs in that pod (2.9 s, run 45301444362, against 1.6 s), so 432 s on the runner. With the
   # other rows' 251 s there (nightly runs 45303170467 and 45159394267), the step's maximum is
-  # 683 s. The three fix pull requests of dispatch://INFRA-5200 add states to their routes'
+  # 683 s. The three fix pull requests add states to their routes'
   # layout rows, read in that pod: the issue page's 90 readings and two header rows took 193 s
   # (its recording run of 2026-11-24); the Inbox's 10 readings 17 s (24.2 and 25.6 s against
   # 7.8 s without them); the other pages' 20 readings 32 s at 1.6 s a reading. That is 242 s in

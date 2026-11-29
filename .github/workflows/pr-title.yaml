@@ -44,12 +44,12 @@ name: PR Title
 # run of a check CI has made already. A draft's new head has no
 # `pr-title` until it is marked ready or edited, and a draft cannot merge.
 #
-# A review, a comment and a review comment start no run either (dispatch://INFRA-1825). Every run
+# A review, a comment and a review comment start no run either. Every run
 # reads every issue comment, review and review comment, as `.github/workflows/ci.yaml#pr-title` job does, so the
 # text a review brings is checked by the next push's run, the next edit's run and the merge
 # queue's group, and the group's run is the one the merge waits for. A run a review started
 # bought only an earlier verdict, and it delayed the merge: GitHub keys a head's checks by name,
-# workflow and event (docs/solutions/github/a-head-is-green-by-the-newest-run-of-each-check-name-workflow-and-event-INFRA-256.md),
+# workflow and event (docs/solutions/github/a-head-is-green-by-the-newest-run-of-each-check-name-workflow-and-event.md),
 # so the review run, waiting for a runner, held the required `pr-title` pending, and the merge
 # queue took the pull request only once it passed. Of the 40 pull requests merged from
 # 2026-11-17T11:00Z to 2026-11-18T11:00Z, 17 had a green ci-ok before their approval and were

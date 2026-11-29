@@ -106,11 +106,11 @@ jobs:
       # all-full 82.3 / 95.9, all-seeded 67.5 / 90.6, all-quick 50.4 / 64.8, typing 43.9 / 62.5,
       # stops 23.0 / 25.5, waits 15.7 / 17.7, path 33.5 / 43.1, identity 32.9 / 62.3,
       # checker-quota 27.2 / 29.0, daemons 25.1 / 33.1, units 16.4 / 36.3, and
-      # refusals 13.3 / 18.1 (dispatch://INFRA-6321/artifact/cluster-test-cases-md).
+      # refusals 13.3 / 18.1.
       # The `stops` and `waits` parts together keep the original `stops` position in the queue.
       # Run 46132865270 measured `stops` at 83.1 s before the split, over the 60 s target.
       # Each part keeps the 15 min bound to end a hang. The pool's records show whether each
-      # entry meets the 60 s target of dispatch://INFRA-6321. That target is not a timeout.
+      # entry meets the 60 s target. That target is not a timeout.
       # The pool sets HARNESS_POOL_DEADLINE_MS to the part's start plus the bound less 30 s.
       # The command passes it as LEGION_PROOF_DEADLINE_MS so proof_guard_from_env in proof-wait.sh
       # lets a wait name what it waited for before the pool stops the part, as case (gg) checks.

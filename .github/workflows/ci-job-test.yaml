@@ -98,7 +98,7 @@ jobs:
     # the Stage 1 proof beside them, are .github/workflows/ci-job-daemon-go.yaml's now. What is
     # left is the Bun install, the shell-script harnesses and a handful of Bun suites, the Claude
     # Code plugin build and the lint and typecheck steps having gone to tooling-checks below -
-    # less than the 325 s of setup dispatch://INFRA-1052 measured before the plain Go step
+    # less than the 325 s of setup a change measured before the plain Go step
     # started, less the tool installs that went with those steps. Thirty minutes is about six
     # times that, which leaves a slow runner room and still fails a hung harness inside the hour.
     timeout-minutes: 30

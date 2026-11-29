@@ -74,7 +74,7 @@ jobs:
       # never reaches: an unknown option, --help, and an E2E_NATS_PORT, E2E_PORT or E2E_SESSION_PORT
       # another process already holds, which the driver uses as given and fails on rather than
       # replacing it or running against a server it did not start. It needs the bun and go this job
-      # already has, and it runs first because it is seconds (INFRA-250).
+      # already has, and it runs first because it is seconds.
       - name: Refusal test for e2e-local.sh
         run: bash scripts/e2e-local.test.sh
         working-directory: packages/envoy
@@ -127,7 +127,7 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-{0}-{1}-', runner.os, runner.arch) }}
-      # Every scenario of the proof (INFRA-261): reread, interrupt (stop and restart),
+      # Every scenario of the proof: reread, interrupt (stop and restart),
       # recreate-live (both shapes) and refuse. The script needs curl, flock, go, jq and setsid,
       # which the runner image carries and setup-go adds. Its evidence directory is the runner's
       # temporary directory, so the upload below finds it.
