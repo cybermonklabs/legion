@@ -448,11 +448,12 @@ func TestAKeptPodRecordsAndTellsTheManifestItsReconnectedLauncherWasServed(t *te
 }
 
 // A change of the deployment's manifest digest alone is drift: an issue pod built under one digest
-// is reported drifted, naming both, by a daemon restarted under another, so its update round
-// opens and replaces the pod once its workers have pushed — a corrected digest reaches every pod.
-// The drift's item names the setting by the variable its roles are handed the digest in alone, so
-// the round's ask names that key and no digest. A pod built under no setting records none and has
-// not drifted for it, and neither has a pod built under the digest the daemon still runs.
+// is reported drifted, naming both, by a daemon restarted under another. The kind drains: no round
+// opens for it, the kept pod's roles are told the digest it records, and a corrected digest reaches
+// each pod at the next pod after its release. The reason's item names the setting by the variable
+// its roles are handed the digest in alone, never by the digest.
+// A pod built under no setting records none and has not drifted for it, and neither has a pod
+// built under the digest the daemon still runs.
 func TestAChangedManifestDigestIsDrift(t *testing.T) {
 	t.Parallel()
 	moved := leakguard.Setting{Repository: testLeakCheck.Repository, ManifestSHA256: strings.Repeat("7c", 32)}
@@ -474,8 +475,8 @@ func TestAChangedManifestDigestIsDrift(t *testing.T) {
 				withOptions(func(o *Options) { o.LeakCheck, o.LeakCheckSetting = servedLeakCheck(), tc.built }))
 			loc := g.spawn(workerSpec(t))
 			r2 := restartedOver(t, g, loc, func(o *Options) { o.LeakCheck, o.LeakCheckSetting = servedLeakCheck(), tc.now })
-			drifted := podDriftOf(t, g, r2, loc)
-			reasons := reasonsOf(drifted)
+			drifted := driftReasonsOf(t, g, r2, loc)
+			reasons := drifted.Texts()
 			switch {
 			case tc.reason == "" && len(drifted) != 0:
 				t.Fatalf("PodDrift = %q, want nothing", reasons)

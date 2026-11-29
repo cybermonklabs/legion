@@ -121,8 +121,7 @@ func (b *goldenBuild) newNotices(r goldenRendering) {
 	b.notice(r, "hour-passed", arch, hookPromptUndeliveredNotice(parent, prompt, &keptRoleMessageUndelivered{end: texts.UndeliveredHourPassed, since: since}, posts),
 		goldenWant("issue", parent, "why", texts.UndeliveredHourPassed, "since", since, "message_posts", posts))
 
-	// workspace-kept: the launcher's read, an update round's keep with its drift, and a read made
-	// again that failed.
+	// workspace-kept: the launcher's read, and an update round's keep with its drift.
 	claims := store.ClaimStates{{Role: claim.RoleArchitect, State: supervise.StateRetired}, {Role: claim.RoleImplementer, State: supervise.StateFailed}}
 	commits := []string{r.sha("kept/commit-a"), r.sha("kept/commit-b")}
 	head := r.sha("kept/head")
@@ -132,10 +131,8 @@ func (b *goldenBuild) newNotices(r goldenRendering) {
 		"commits", len(commits)+r.n, "commit_ids", commits, "more_commit_ids", r.n, "claims[0].role", claim.RoleArchitect, "claims[0].state", "retired",
 		"claims[1].role", claim.RoleImplementer, "claims[1].state", "failed"))
 	drift := r.words("kept/drift", 12)
-	round := roundKeptNotice(parent, kept.Pod, drift, claims, found, nil, false)
+	round := roundKeptNotice(parent, kept.Pod, drift, claims, found, nil)
 	b.notice(r, "round", arch, round, goldenWant("issue", parent, "keep", texts.KeepRound, "drift", round.Drift))
-	again := roundKeptNotice(parent, kept.Pod, drift, nil, runtime.WorkspaceWork{}, errors.New(r.words("kept/read-error", 20)), true)
-	b.notice(r, "read-again", arch, again, goldenWant("issue", parent, "keep", texts.KeepReadAgain, "read_error", again.ReadError))
 
 	// workspace-taken: an update round's replacement of a pod that broke, with a kept volume the
 	// issue's record moved off the pod's repository, and a launch's own.
@@ -161,14 +158,12 @@ func (b *goldenBuild) newRoleMessages(r goldenRendering) {
 	b.roleMessage(r, "holds", claim.RoleMerger, issue, holds, texts.UrgencyOf(texts.MergerHoldsChanged, claim.RoleMerger, texts.Variant{}),
 		goldenWant("issue", issue, "project", r.prefix, "document", record.MergeHoldsDocumentRef(r.prefix)))
 
-	// pod-kept: a round's keep, and a read made again.
+	// pod-kept: a round's keep.
 	work := runtime.WorkspaceWork{Head: r.sha("podkept/head"), Changed: true, Commits: []string{r.sha("podkept/commit")}, Count: 1}
 	drift := r.words("podkept/drift", 10)
 	pod := "pod-" + r.id("podkept/pod")
-	b.roleMessage(r, "round", claim.RoleImplementer, issue, podKeptRecord(issue, pod, drift, work, false), texts.UrgencyOf(texts.PodKept, claim.RoleImplementer, texts.Variant{}),
+	b.roleMessage(r, "round", claim.RoleImplementer, issue, podKeptRecord(issue, pod, drift, work), texts.UrgencyOf(texts.PodKept, claim.RoleImplementer, texts.Variant{}),
 		goldenWant("issue", issue, "keep", texts.KeepRound, "pod", pod, "drift", drift, "changed", true, "head", work.Head, "commits", 1, "commit_ids", work.Commits))
-	b.roleMessage(r, "read-again", claim.RoleTester, issue, podKeptRecord(issue, pod, "", work, true), texts.UrgencyOf(texts.PodKept, claim.RoleTester, texts.Variant{}),
-		goldenWant("issue", issue, "keep", texts.KeepReadAgain, "pod", pod))
 
 	// phase-ended: the plain form, and under a merge forward the move dropped.
 	held := r.words("ended/held", 25)

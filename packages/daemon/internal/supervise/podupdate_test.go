@@ -62,7 +62,7 @@ const (
 
 // testDrift is the drift the sweep posts with testReasons: the image, as items
 // (Claim.UpdateDrift).
-var testDrift = []runtime.DriftItem{{Key: runtime.DriftImage, Image: testImage}}
+var testDrift = []runtime.DriftItem{{Key: string(runtime.DriftImage), Image: testImage}}
 
 // updateHarness is a machine whose daemon speaks contract. The register() walk records that same
 // number as the claim's own plugin contract, so contract decides whether this claim can answer an
@@ -274,6 +274,43 @@ func TestPodUpdateALaterOpenOfTheSameRoundKeepsTheTermsItOpenedWith(t *testing.T
 		t.Errorf("stored reasons = %q, want the %q the round opened with", stored.UpdateReasons, testReasons)
 	}
 	h.wantPrompts(0)
+}
+
+// The one exception to the fixed terms: the daemon's first reading since its boot of a round an
+// older daemon opened, which goes on over drift that breaks the pod, writes that round's reasons
+// again (PodUpdateOpen.Restate, dispatch://INFRA-4754 R1), so they carry the marker of a drift that
+// breaks. Only the reasons move: the round, its clock and its ask's mark stay, the claim is written
+// once, and the worker is sent nothing. A restate of a round the claim is not in opens nothing.
+func TestPodUpdateARestateWritesTheOpenRoundsReasonsAgain(t *testing.T) {
+	h := updateHarness(t, PodUpdateContract)
+	h.reach(StateReady)
+	h.openUpdate(testRound, testReasons)
+	settled := len(h.store.history())
+	marked := runtime.BreakingDrift + testReasons
+
+	h.advance(time.Minute)
+	h.must(PodUpdateOpen{Claim: h.token, Round: testRound, Reasons: marked, Restate: true})
+	h.must(PodUpdateOpen{Claim: h.token, Round: testRound, Reasons: marked, Restate: true})
+
+	c := h.wantRound(testRound)
+	if c.UpdateReasons != marked {
+		t.Errorf("UpdateReasons = %q, want them written again as %q", c.UpdateReasons, marked)
+	}
+	if c.UpdateOpenedAt == nil || !c.UpdateOpenedAt.Equal(epoch) {
+		t.Errorf("UpdateOpenedAt = %v, want the first post's %v: a restate keeps the round's clock", c.UpdateOpenedAt, epoch)
+	}
+	if got := len(h.store.history()); got != settled+1 {
+		t.Errorf("two restates of the open round wrote the claim %d times, want once", got-settled)
+	}
+	if stored := h.store.load(h.token); stored.UpdateReasons != marked {
+		t.Errorf("stored reasons = %q, want %q", stored.UpdateReasons, marked)
+	}
+	h.wantPrompts(0)
+
+	h.must(PodUpdateOpen{Claim: h.token, Round: "pod:another", Reasons: marked, Restate: true})
+	if c := h.wantRound(testRound); c.UpdateReasons != marked {
+		t.Errorf("a restate of another round moved this claim to round %q for %q, want it left in %q", c.UpdateRound, c.UpdateReasons, testRound)
+	}
 }
 
 // A round records the repository its pod was built from beside its reasons, as its first post
@@ -875,9 +912,10 @@ func TestPodUpdateARestartLeavesTheHeldTaskToNoTurnButItsOwn(t *testing.T) {
 // so you push nothing." A round whose drift does not break the pod names no breaks_pod.
 func TestUpdateTaskNamesTheMomentThePodGoesAndWhatGoesWithIt(t *testing.T) {
 	endsAt := time.Date(2026, 11, 13, 14, 30, 0, 0, time.FixedZone("UTC+2", 2*60*60))
-	drift := []runtime.Drift{{
-		DriftItem: runtime.DriftItem{Key: runtime.DriftImage, Image: testImage},
-		Reason:    "image ghcr.io/cybermonklabs/legion-worker@sha256:" + strings.Repeat("0", 64) + ", now " + testImage,
+	drift := runtime.DriftReasons{{
+		Kind:      runtime.DriftImage,
+		DriftItem: runtime.DriftItem{Key: string(runtime.DriftImage), Image: testImage},
+		Text:      "image ghcr.io/cybermonklabs/legion-worker@sha256:" + strings.Repeat("0", 64) + ", now " + testImage,
 	}}
 	var keys, values []string
 	for i := range 30 {
@@ -886,13 +924,9 @@ func TestUpdateTaskNamesTheMomentThePodGoesAndWhatGoesWithIt(t *testing.T) {
 			key, held, handed = "account", "legion-old", "legion-new"
 		}
 		keys, values = append(keys, key), append(values, held, handed)
-		drift = append(drift, runtime.Drift{DriftItem: runtime.DriftItem{Key: key}, Reason: key + " " + held + ", now " + handed})
+		drift = append(drift, runtime.DriftReason{Kind: runtime.DriftResources, DriftItem: runtime.DriftItem{Key: key}, Text: key + " " + held + ", now " + handed})
 	}
-	items := make([]runtime.DriftItem, len(drift))
-	reasons := make([]string, len(drift))
-	for i, d := range drift {
-		items[i], reasons[i] = d.DriftItem, d.Reason
-	}
+	items, reasons := drift.Items(), drift.Texts()
 
 	ask := UpdateTask("LEGION-209", claim.RoleImplementer, testRound, testRoundPod, items, strings.Join(reasons, ", "), endsAt)
 

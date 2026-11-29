@@ -3,6 +3,7 @@ package workflow
 import (
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -12,19 +13,40 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
-// The look names its check in the form a report sends back: the time the check opened, to the
-// microsecond, as RFC 3339 (check_opened_at), which a report gives as the identity of the check it
-// is of.
+// checkTaskLookID is the look id the tests give a check's look: 26 base32 characters, the form
+// crypto/rand's Text makes in startLook.
+const checkTaskLookID = "Q3VZ7KXNM2HD5WRTB4PLJ6CYAF"
+
+// The look names its check and its own id in the form a report sends each back: the time the check
+// opened, to the microsecond, as RFC 3339 (check_opened_at), and then, on the line right after it,
+// the look id (look_id). A report gives both from this task as the identity of the check and of
+// the look it is of. The id is on that line alone, the last look's task included.
 func TestTheCheckTaskNamesItsCheckInTheFormAReportSendsBack(t *testing.T) {
 	t.Parallel()
 	opened := time.Date(2026, 10, 19, 6, 0, 0, 123456000, time.UTC)
 	issue := record.Issue{Key: "LEGION-208", Title: "a production check"}
-	check := record.ProductionCheck{Issue: issue.Key, OpenedAt: opened, Looks: 2}
-	if look := CheckLook(issue, check, wakeMerge, "merge-43", false); look.CheckOpenedAt != "2026-10-19T06:00:00.123456Z" {
-		t.Fatalf("the look names the check opened at %s, want %s", look.CheckOpenedAt, opened.Format(time.RFC3339Nano))
-	}
-	if value := readTaskOf(t, checkTask(issue, check, wakeMerge, "merge-43", false)).fields["check_opened_at"]; value != "2026-10-19T06:00:00.123456Z" {
-		t.Fatalf("wire identity = %q, want RFC3339 with its microseconds", value)
+	for _, last := range []bool{false, true} {
+		check := record.ProductionCheck{Issue: issue.Key, OpenedAt: opened, Looks: 2, LookID: checkTaskLookID}
+		look := CheckLook(issue, check, wakeMerge, "merge-43", last)
+		if look.CheckOpenedAt != "2026-10-19T06:00:00.123456Z" || look.LookID != checkTaskLookID {
+			t.Fatalf("the look (last %t) names the check opened at %s and the look id %q, want %s and %q", last, look.CheckOpenedAt, look.LookID,
+				opened.Format(time.RFC3339Nano), checkTaskLookID)
+		}
+		task := checkTask(issue, check, wakeMerge, "merge-43", last)
+		read := readTaskOf(t, task)
+		if value := read.fields["check_opened_at"]; value != "2026-10-19T06:00:00.123456Z" {
+			t.Fatalf("wire identity = %q, want RFC3339 with its microseconds", value)
+		}
+		if id := read.fields["look_id"]; id != checkTaskLookID {
+			t.Fatalf("the task (last %t) gives the look id %q, want %q", last, id, checkTaskLookID)
+		}
+		openedAt := slices.IndexFunc(read.lines, func(line string) bool { return strings.HasPrefix(line, "check_opened_at: ") })
+		if idLine := slices.Index(read.lines, "look_id: "+checkTaskLookID); openedAt < 0 || idLine != openedAt+1 {
+			t.Fatalf("the task (last %t) = %q, want the look_id line right after the check_opened_at line", last, task)
+		}
+		if strings.Count(task, checkTaskLookID) != 1 {
+			t.Fatalf("the task (last %t) gives the look id %d times, want once, on its own line", last, strings.Count(task, checkTaskLookID))
+		}
 	}
 }
 
@@ -55,7 +77,7 @@ var checkTaskWakes = []struct {
 func checkTaskFor(cause, detail string, last bool) (texts.CheckLookRecord, string) {
 	issue := record.Issue{Key: "LEGION-208", Title: "A production check"}
 	check := record.ProductionCheck{Issue: issue.Key, Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43",
-		OpenedAt: checkOpened, BoundAt: checkOpened.Add(14 * 24 * time.Hour), Looks: 2, Role: claim.RoleTester}
+		OpenedAt: checkOpened, BoundAt: checkOpened.Add(14 * 24 * time.Hour), Looks: 2, Role: claim.RoleTester, LookID: checkTaskLookID}
 	return CheckLook(issue, check, cause, detail, last), checkTask(issue, check, cause, detail, last)
 }
 
@@ -96,15 +118,15 @@ func TestTheCheckTaskNamesWhatWokeItsOwnLook(t *testing.T) {
 // (pending) and that a last look nobody reported closes the check as not run (unreported, R7's
 // second sentence), the pull request, the merge commit (none where the record holds none, which
 // the reader then reads from GitHub), the check's bound in whole days with the time of the look at
-// that bound, and the time the check opened, which names the check a report is of
-// (check_opened_at).
+// that bound, the time the check opened, which names the check a report is of
+// (check_opened_at), and the look's own id (look_id).
 func TestTheCheckTaskNamesTheFactsOfItsLook(t *testing.T) {
 	t.Parallel()
 	look, _ := checkTaskFor(wakeBound, boundText(14*24*time.Hour)+" since the issue closed", true)
 	want := texts.CheckLookRecord{Issue: "LEGION-208", Title: "A production check", Kind: texts.CheckLook, Look: 2, WokenBy: texts.WokenByBound,
 		Last: true, NotMetRequirement: texts.LookNotMetRequirement, UnobservedRequirement: texts.LookUnobservedRequirement, Pending: texts.LastLookPending,
 		Unreported: texts.LastLookUnreported, PullRequest: "sjawhar/legion#43", MergeCommit: "merge-43", BoundDays: 14, LastLook: checkOpened.Add(14 * 24 * time.Hour).UTC(),
-		CheckOpenedAt: checkOpened.UTC().Format(time.RFC3339Nano)}
+		CheckOpenedAt: checkOpened.UTC().Format(time.RFC3339Nano), LookID: checkTaskLookID}
 	if !reflect.DeepEqual(look, want) {
 		t.Fatalf("the bound's look = %+v, want %+v", look, want)
 	}

@@ -451,10 +451,9 @@ type MergerHoldsChangedRecord struct {
 // PodKeptRecord is the message to the worker of an issue's open phase that the daemon kept the
 // issue's pod for its disk (the daemon's podKeptRecord): an update round's read of the workspace
 // before its replacement found work that no branch or tag on origin holds, and the round ended
-// with no replacement (Keep: KeepRound), or a read made again after a turn found such work in a
-// pod an earlier read kept (KeepReadAgain). It names the pod, the drift the round was opened for,
-// or the drift the daemon reads of the pod for a read made again (Drift, absent where the daemon
-// recorded none), and what the read found (WorkFound). What the worker does with it is its prompt's.
+// with no replacement (Keep: KeepRound). It names the pod, the drift the round was opened for
+// (Drift, absent where the daemon recorded none), and what the read found (WorkFound). What the
+// worker does with it is its prompt's.
 type PodKeptRecord struct {
 	RoleHead
 	Keep  string `json:"keep"`

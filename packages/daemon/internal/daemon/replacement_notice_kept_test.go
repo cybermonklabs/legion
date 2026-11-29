@@ -68,9 +68,9 @@ func (r *podUpdateRig) wantToldOnceNaming(what, naming string) {
 }
 
 // noticeNames says whether a workspace-taken notice names naming: a commit its read found
-// (commit_ids) or the Sandbox its act deleted (sandbox).
+// (commit_ids), the working copy's change it found (head) or the Sandbox its act deleted (sandbox).
 func noticeNames(notice record.Notice, naming string) bool {
-	return slices.Contains(notice.CommitIDs, naming) || notice.Sandbox == naming
+	return slices.Contains(notice.CommitIDs, naming) || notice.Head == naming || notice.Sandbox == naming
 }
 
 func TestAWorkspaceTakenNoticeTheStoreRefusedGoesOutOnceTheStoreTakesIt(t *testing.T) {

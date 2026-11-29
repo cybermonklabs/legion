@@ -100,7 +100,7 @@ func TestPodUpdateAsksEachRoleOnceOnItsOwnTopicOverTenSweeps(t *testing.T) {
 	t.Parallel()
 	// The round the failed and the departed claims already record, as this daemon opens one: its
 	// reasons and its items, which every claim that joins the round is given (roundTerms).
-	opened := []runtime.DriftItem{{Key: runtime.DriftImage, Image: podUpdateImage}}
+	opened := podUpdateOpenedFor().Items()
 	rig := newPodUpdateRig(t,
 		podUpdateRole{role: claim.RoleImplementer, state: supervise.StateWorking, session: true, inPod: true, contract: api.DaemonAPIVersion()},
 		podUpdateRole{role: claim.RoleTester, state: supervise.StateIdle, session: true, inPod: true, contract: api.DaemonAPIVersion()},
@@ -110,7 +110,7 @@ func TestPodUpdateAsksEachRoleOnceOnItsOwnTopicOverTenSweeps(t *testing.T) {
 		podUpdateRole{role: claim.RoleReviewer, state: supervise.StateSuspended, session: true, contract: api.DaemonAPIVersion(),
 			suspendedBy: supervise.SuspendedByDaemon, round: podUpdateRound, reasons: podUpdateDrift, drift: opened, left: podUpdateRound, unasked: true},
 	)
-	rig.drifts(podUpdateDrift)
+	rig.driftsBy(podUpdateOpenedFor()...)
 	asked := []claim.Role{claim.RoleArchitect, claim.RoleImplementer, claim.RoleTester}
 	before := rig.prompts()
 
@@ -130,7 +130,7 @@ func TestPodUpdateAsksEachRoleOnceOnItsOwnTopicOverTenSweeps(t *testing.T) {
 	rows := map[claim.Role]int{}
 	for _, ask := range rig.asks() {
 		rows[ask.Role]++
-		wantAskOf(t, ask, []string{podUpdateDigest}, nil, "", podUpdateStart.Add(podUpdateGrace))
+		wantAskOf(t, ask, []string{podUpdateDigest}, []string{"account"}, "", podUpdateStart.Add(podUpdateGrace))
 	}
 	for _, role := range asked {
 		if rows[role] != 1 {
@@ -226,7 +226,7 @@ func TestPodUpdateALaterSweepThatReadsOtherDriftKeepsTheRoundsTerms(t *testing.T
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
 	roles := []claim.Role{claim.RoleImplementer, claim.RoleTester}
-	rig.drifts(podUpdateDrift)
+	rig.driftsBy(podUpdateOpenedFor()...)
 
 	rig.tick()
 	for _, role := range roles {
@@ -234,16 +234,16 @@ func TestPodUpdateALaterSweepThatReadsOtherDriftKeepsTheRoundsTerms(t *testing.T
 	}
 
 	// The pod drifts again under the open round: a second key moves.
-	rig.drifts(podUpdateDrift, "disk")
+	rig.driftsBy(append(podUpdateOpenedFor(), runtime.DriftReason{Kind: runtime.DriftDisk, Text: "disk 20Gi, now 40Gi"})...)
 	for range 3 {
 		rig.clock.advance(time.Minute)
 		rig.tick()
 	}
 	for _, role := range roles {
 		rig.settle(role)
-		if c := rig.claimOf(role); c.UpdateRound != podUpdateRound || c.UpdateReasons != podUpdateDrift {
+		if c := rig.claimOf(role); c.UpdateRound != podUpdateRound || c.UpdateReasons != podUpdateOpenedFor().String() {
 			t.Errorf("the %s records round %q for %q, want %q: a later sweep writes no new reasons over an open round",
-				role, c.UpdateRound, c.UpdateReasons, podUpdateDrift)
+				role, c.UpdateRound, c.UpdateReasons, podUpdateOpenedFor().String())
 		}
 	}
 	asks := rig.asks()
@@ -251,7 +251,7 @@ func TestPodUpdateALaterSweepThatReadsOtherDriftKeepsTheRoundsTerms(t *testing.T
 		t.Fatalf("the sweeps enqueued %d asks, want one for each of the %d roles: %+v", len(asks), len(roles), asks)
 	}
 	for _, ask := range asks {
-		wantAskOf(t, ask, []string{podUpdateDigest}, nil, "", podUpdateStart.Add(podUpdateGrace))
+		wantAskOf(t, ask, []string{podUpdateDigest}, []string{"account"}, "", podUpdateStart.Add(podUpdateGrace))
 	}
 
 	rig.suspendByOperator(claim.RoleTester)
@@ -261,8 +261,8 @@ func TestPodUpdateALaterSweepThatReadsOtherDriftKeepsTheRoundsTerms(t *testing.T
 	if len(notices) != 1 || notices[0].Update == nil {
 		t.Fatalf("at the bound %s the controller was told %+v, want one update-stalled notice", rig.clock.Now(), notices)
 	}
-	if got := notices[0].Update; !slices.Equal(got.Images, []string{podUpdateDigest}) || len(got.Settings) != 0 || got.Reasons != "" {
-		t.Errorf("the late-round notice names images %q, settings %q and reasons %q; want the image %s the round opened with and nothing else",
+	if got := notices[0].Update; !slices.Equal(got.Images, []string{podUpdateDigest}) || !slices.Equal(got.Settings, []string{"account"}) || got.Reasons != "" {
+		t.Errorf("the late-round notice names images %q, settings %q and reasons %q; want the image %s and the setting account the round opened with and nothing else",
 			got.Images, got.Settings, got.Reasons, podUpdateDigest)
 	}
 }
@@ -335,7 +335,7 @@ func TestAnUpdateRoundOverASpawnOfAnotherProjectsIssueAsksItNothing(t *testing.T
 		t.Fatalf("restore the spawn of %s: %v", other, err)
 	}
 	rig.conns.Register(token, fake.NewConn())
-	rig.rt.ScriptPodDrift(token, driftOf(podUpdateDrift)...)
+	rig.rt.ScriptPodDrift(token, breaking(podUpdateDrift)...)
 	round := supervise.PodRound(otherPod)
 	since := len(rig.logs.String())
 

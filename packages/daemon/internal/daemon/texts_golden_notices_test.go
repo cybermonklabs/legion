@@ -826,7 +826,7 @@ func goldenUpdateStall(r goldenRendering) (updateStall, []runtime.DriftItem) {
 
 // goldenDrift is an update round's drift: a new image and 30 changed settings.
 func goldenDrift(r goldenRendering) []runtime.DriftItem {
-	drift := []runtime.DriftItem{{Key: runtime.DriftImage, Image: "registry.example/legion-worker@sha256:" + r.sha("update/image") + r.sha("update/image2")[:24]}}
+	drift := []runtime.DriftItem{{Key: string(runtime.DriftImage), Image: "registry.example/legion-worker@sha256:" + r.sha("update/image") + r.sha("update/image2")[:24]}}
 	for i := range 30 {
 		drift = append(drift, runtime.DriftItem{Key: fmt.Sprintf("setting_%s_%02d", r.words(fmt.Sprintf("update/setting/%d", i), 6), i)})
 	}
@@ -1316,7 +1316,7 @@ func (s *goldenStore) UnclaimedKept(context.Context, pgx.Tx, string) ([]record.P
 	return s.tree.kept, s.tree.approval, nil
 }
 
-func (s *goldenStore) DropCatchUps(context.Context, pgx.Tx, string, time.Time) ([]int64, error) {
+func (s *goldenStore) DropCatchUps(context.Context, pgx.Tx, string) ([]int64, error) {
 	return nil, nil
 }
 

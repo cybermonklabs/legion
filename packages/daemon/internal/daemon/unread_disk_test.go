@@ -580,7 +580,7 @@ func TestAFailedReadsErrorKeepsItsEnd(t *testing.T) {
 
 	t.Run("the_round's_notices", func(t *testing.T) {
 		for name, readError := range map[string]string{
-			"roundKeptNotice": roundKeptNotice("LEGION-208", "pod-a", podUpdateDrift, nil, runtime.WorkspaceWork{}, failed, false).ReadError,
+			"roundKeptNotice": roundKeptNotice("LEGION-208", "pod-a", podUpdateDrift, nil, runtime.WorkspaceWork{}, failed).ReadError,
 			"workFoundOf":     workFoundOf(runtime.WorkspaceWork{}, failed).ReadError,
 		} {
 			if !strings.Contains(readError, end) {
@@ -636,7 +636,7 @@ func TestAFailedReadsErrorIsQuotedAsData(t *testing.T) {
 	})
 
 	t.Run("the_round's_notices", func(t *testing.T) {
-		holdsQuoted(t, "roundKeptNotice", roundKeptNotice("LEGION-208", "pod-a", podUpdateDrift, nil, runtime.WorkspaceWork{}, failed, false).ReadError)
+		holdsQuoted(t, "roundKeptNotice", roundKeptNotice("LEGION-208", "pod-a", podUpdateDrift, nil, runtime.WorkspaceWork{}, failed).ReadError)
 		holdsQuoted(t, "workspaceTakenNotice", workspaceTakenNotice("LEGION-208", "round-1", "pod-a", runtime.BreakingDrift+podUpdateDrift,
 			nil, runtime.WorkspaceWork{}, failed, false, repositoryMove{}).ReadError)
 		holdsQuoted(t, "launchTakenNotice", launchTakenNotice(runtime.TakenPod{Claim: mustClaimToken(t, "LEGION-208", claim.RoleReviewer),

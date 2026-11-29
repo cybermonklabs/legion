@@ -7737,42 +7737,6 @@
     },
     {
       "kind": "workspace-kept",
-      "variant": "read-again",
-      "sample": 1,
-      "reader": "architect",
-      "form": "notice",
-      "urgency": "med",
-      "issue": "ALPHA-1320",
-      "summary": "workspace-kept on ALPHA-1320",
-      "payload": {
-        "kind": "workspace-kept",
-        "issue": "ALPHA-1320",
-        "keep": "read-again",
-        "pod": "pod-4c97c5af-7226-91b4-9426-f66c82aafc6a",
-        "drift": "utm bgnj wyf",
-        "read_error": "\"jnnfku etvtxjaf lufk\""
-      }
-    },
-    {
-      "kind": "workspace-kept",
-      "variant": "read-again",
-      "sample": 2,
-      "reader": "architect",
-      "form": "notice",
-      "urgency": "med",
-      "issue": "BRAVO-2320",
-      "summary": "workspace-kept on BRAVO-2320",
-      "payload": {
-        "kind": "workspace-kept",
-        "issue": "BRAVO-2320",
-        "keep": "read-again",
-        "pod": "pod-4e300957-a1b6-dbb5-6d86-22f68f333596",
-        "drift": "ink cwbbrz c",
-        "read_error": "\"atqeb yxfvnkvs hwqur\""
-      }
-    },
-    {
-      "kind": "workspace-kept",
       "variant": "round",
       "sample": 1,
       "reader": "architect",
@@ -14604,50 +14568,6 @@
         "issue": "BRAVO-2330",
         "project": "BRAVO",
         "document": "dispatch://BRAVO/artifact/merge-holds-md"
-      }
-    },
-    {
-      "kind": "pod-kept",
-      "variant": "read-again",
-      "sample": 1,
-      "reader": "tester",
-      "form": "role-message",
-      "urgency": "med",
-      "issue": "ALPHA-1330",
-      "summary": "pod-kept on ALPHA-1330",
-      "payload": {
-        "kind": "pod-kept",
-        "issue": "ALPHA-1330",
-        "keep": "read-again",
-        "pod": "pod-936a57f1-fd56-a81a-e0ee-ffcced31f2cf",
-        "changed": true,
-        "head": "59f43ca9091fb840cbae44a56dcfd5c8053d4c7e",
-        "commits": 1,
-        "commit_ids": [
-          "ccd728d00778e777fd9a3eec56ac85f407edc3fc"
-        ]
-      }
-    },
-    {
-      "kind": "pod-kept",
-      "variant": "read-again",
-      "sample": 2,
-      "reader": "tester",
-      "form": "role-message",
-      "urgency": "med",
-      "issue": "BRAVO-2330",
-      "summary": "pod-kept on BRAVO-2330",
-      "payload": {
-        "kind": "pod-kept",
-        "issue": "BRAVO-2330",
-        "keep": "read-again",
-        "pod": "pod-ded5bce8-e228-4e5f-ad13-7750c2f2ecb6",
-        "changed": true,
-        "head": "b3966c322cc7be74ddf725269ced9046b8225f07",
-        "commits": 1,
-        "commit_ids": [
-          "3a978d84c2c0a43117ba72f0e9ef108f5ad3ecad"
-        ]
       }
     },
     {

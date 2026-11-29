@@ -61,7 +61,7 @@ func TestTheUpdateDriftMigrationLeavesAnOlderRoundWithItsTextAndTheItemsRoundTri
 	}
 	c := claims[0]
 	items := []runtime.DriftItem{
-		{Key: runtime.DriftImage, Image: "ghcr.io/cybermonklabs/legion-worker@sha256:" + strings.Repeat("ab", 32)},
+		{Key: string(runtime.DriftImage), Image: "ghcr.io/cybermonklabs/legion-worker@sha256:" + strings.Repeat("ab", 32)},
 		{Key: "resources"}, {Key: "account"},
 	}
 	c.UpdateDrift = items

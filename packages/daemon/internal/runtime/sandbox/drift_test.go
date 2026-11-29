@@ -19,18 +19,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// driftOf is the reason of each part of loc's pod that has drifted from the configuration r would
-// build one from now (PodDrift, podDriftOf).
-func driftOf(t *testing.T, g *rig, r *Runtime, loc runtime.Locator) []string {
-	t.Helper()
-	return reasonsOf(podDriftOf(t, g, r, loc))
-}
-
-// podDriftOf is what PodDrift answers of loc's pod. A runtime that cannot be asked fails the
-// test: an error is never a statement that something drifted.
+// driftOf is why loc's pod has drifted from the configuration r would build one from now
+// (PodDrift). A runtime that cannot be asked fails the test: an error is never a statement that
+// something drifted.
 //
 // PodDrift reads loc's Sandbox and the pod of the same name from r's informer stores. A write gets
-// to those stores through the watch, after the API has it. Thus podDriftOf first waits until r's
+// to those stores through the watch, after the API has it. Thus driftOf first waits until r's
 // stores hold the Sandbox and the pod that g's trackers hold, within a minute (testwait.Bounded). Where
 // the tracker holds no such pod, the wait holds until the store holds none too. Without
 // the wait, a test that reads a write from the tracker can ask PodDrift about the Sandbox before
@@ -40,7 +34,17 @@ func driftOf(t *testing.T, g *rig, r *Runtime, loc runtime.Locator) []string {
 // (controller_test.go, setResourceVersion), and "the fake's tracker leaves the version alone"
 // (lifecycle_test.go, versionedTracker). Stores that already hold the trackers' objects give the
 // answer they gave before this wait.
-func podDriftOf(t *testing.T, g *rig, r *Runtime, loc runtime.Locator) []runtime.Drift {
+func driftOf(t *testing.T, g *rig, r *Runtime, loc runtime.Locator) []string {
+	t.Helper()
+	drifted := driftReasonsOf(t, g, r, loc)
+	if drifted == nil {
+		return nil
+	}
+	return drifted.Texts()
+}
+
+// driftReasonsOf is driftOf's reading with each reason's kind and item.
+func driftReasonsOf(t *testing.T, g *rig, r *Runtime, loc runtime.Locator) runtime.DriftReasons {
 	t.Helper()
 	name := loc.Sandbox.Name
 	// differs names what the stores held unlike the trackers at the last read: the Sandbox, the
@@ -70,15 +74,6 @@ func podDriftOf(t *testing.T, g *rig, r *Runtime, loc runtime.Locator) []runtime
 		t.Fatalf("PodDrift %s: %v", loc.Claim, err)
 	}
 	return drifted
-}
-
-// reasonsOf is the reason of each drift, in order.
-func reasonsOf(drifted []runtime.Drift) []string {
-	var reasons []string
-	for _, d := range drifted {
-		reasons = append(reasons, d.Reason)
-	}
-	return reasons
 }
 
 // operatorVolume is an operator's own volume (runtime.kubernetes.pod.volumes), and operatorMount a
@@ -312,7 +307,7 @@ func TestPodShapeEncodesEqualConfigurationsIdentically(t *testing.T) {
 		Metadata: podMetadata{Annotations: map[string]string{podShapeAnnotation: podShape(first, issuePod{}, nil)}},
 	}}}
 	if drifted := podShapeDrift(built, podShape(otherwise, issuePod{}, nil)); len(drifted) > 0 {
-		t.Errorf("podShapeDrift = %q, want nothing: the same amounts spelled otherwise are the same configuration", reasonsOf(drifted))
+		t.Errorf("podShapeDrift = %q, want nothing: the same amounts spelled otherwise are the same configuration", drifted.Texts())
 	}
 }
 
@@ -401,18 +396,18 @@ func TestPodDriftNamesEachConfigurationKeyThatMoved(t *testing.T) {
 			g := newRig(t, nil, withOptions(tc.before))
 			loc := g.spawn(workerSpec(t))
 			r2 := secondRuntime(t, g, tc.now)()
-			drifted := podDriftOf(t, g, r2, loc)
+			drifted := driftReasonsOf(t, g, r2, loc)
 			switch {
 			case tc.key == "" && len(drifted) > 0:
 				t.Fatalf("PodDrift = %+v, want nothing: the configuration did not move", drifted)
 			case tc.key == "":
-			case len(drifted) != 1 || drifted[0].Key != tc.key || !strings.HasPrefix(drifted[0].Reason, tc.key+" "):
+			case len(drifted) != 1 || drifted[0].Key != tc.key || !strings.HasPrefix(drifted[0].Text, tc.key+" "):
 				t.Fatalf("PodDrift = %+v, want exactly one drift of the key %s, whose reason names it", drifted, tc.key)
-			case !strings.Contains(drifted[0].Reason, ", now "):
+			case !strings.Contains(drifted[0].Text, ", now "):
 				t.Fatalf("PodDrift = %+v, want its reason to name what the pod holds and what it would be handed now", drifted)
-			case tc.key == runtime.DriftImage && drifted[0].Image != nextImage:
+			case tc.key == string(runtime.DriftImage) && drifted[0].Image != nextImage:
 				t.Fatalf("PodDrift = %+v, want the image's item to name the image a pod is built from now, %s", drifted, nextImage)
-			case tc.key != runtime.DriftImage && drifted[0].Image != "":
+			case tc.key != string(runtime.DriftImage) && drifted[0].Image != "":
 				t.Fatalf("PodDrift = %+v, want the setting's item to name its key alone", drifted)
 			}
 		})
@@ -441,11 +436,11 @@ func TestPodDriftComparesASandboxWithoutAPodShapeByImageAlone(t *testing.T) {
 			loc := g.spawn(workerSpec(t))
 			r2 := secondRuntime(t, g, tc.now)()
 			forgetPodShape(t, g, r2, loc.Sandbox.Name)
-			drifted := podDriftOf(t, g, r2, loc)
+			drifted := driftReasonsOf(t, g, r2, loc)
 			if (len(drifted) > 0) != tc.drifted {
 				t.Fatalf("PodDrift = %+v, want drifted %t of a sandbox that records no shape", drifted, tc.drifted)
 			}
-			if tc.drifted && (drifted[0].Key != runtime.DriftImage || drifted[0].Image != nextImage || !strings.HasPrefix(drifted[0].Reason, "image ")) {
+			if tc.drifted && (drifted[0].Key != string(runtime.DriftImage) || drifted[0].Image != nextImage || !strings.HasPrefix(drifted[0].Text, "image ")) {
 				t.Fatalf("PodDrift = %+v, want its one drift to be the image, %s now", drifted, nextImage)
 			}
 		})
@@ -712,12 +707,12 @@ func TestPodDriftReadsTheFacetsThatAreNoLongerStaleAddresses(t *testing.T) {
 				state, connected := r2.launchers.state(workerToken, loc.Sandbox.PodUID)
 				return connected && state.Child != nil
 			})
-			items := podDriftOf(t, g, r2, loc)
-			drifted := strings.Join(reasonsOf(items), "; ")
+			items := driftReasonsOf(t, g, r2, loc)
+			drifted := strings.Join(items.Texts(), "; ")
 			if !strings.Contains(drifted, tc.says+" ") {
 				t.Errorf("PodDrift = %q, want a reason naming %s", drifted, tc.says)
 			}
-			if !slices.ContainsFunc(items, func(d runtime.Drift) bool { return d.Key == tc.key && strings.HasPrefix(d.Reason, tc.says+" ") }) {
+			if !slices.ContainsFunc(items, func(d runtime.DriftReason) bool { return d.Key == tc.key && strings.HasPrefix(d.Text, tc.says+" ") }) {
 				t.Errorf("PodDrift = %+v, want the reason naming %s keyed %s", items, tc.says, tc.key)
 			}
 			obs := readopt(t, g.ctx, r2, loc)[0]
@@ -743,21 +738,21 @@ func TestPodDriftReadsTheFacetsThatAreNoLongerStaleAddresses(t *testing.T) {
 // its reason. The account is the only thing each case changes, so it is the only reason PodDrift
 // has to give: a pod drifted in the account alone is named for the account and for nothing else.
 //
-// The reason opens on runtime.BreakingDrift, the runtime's mark of a drift that breaks the pod
-// (R7 of #5285, spec v23: the spec's architect ruled at 04:00Z on 2026-11-24 that
-// a pod's account is such a drift). The mark is set here, where the account's drift is decided, so
-// the daemon's update round over it replaces the pod after the read of its workspace, whatever the
-// read finds, and tells the issue's architect what it took (runtime.Breaks).
+// The reason's kind is runtime.DriftAccount, which breaks the pod (R7 of #5285, spec v23: the
+// spec's architect ruled at 04:00Z on 2026-11-24 that a pod's account is such a drift), so the
+// round records it opening on runtime.BreakingDrift, and the daemon's update round over it replaces
+// the pod after the read of its workspace, whatever the read finds, and tells the issue's architect
+// what it took (runtime.Breaks).
 func TestPodDriftNamesTheServiceAccountThePodRunsAs(t *testing.T) {
 	t.Parallel()
-	// The phrase drift.go's PodDrift builds, runtime.BreakingDrift+"account "+<the account the
-	// pod runs as>+", now "+<the configured account>, pinned whole and spelled out: it is what an
+	// The phrase drift.go's PodDrift builds, "account "+<the account the pod runs as>+", now "+<the
+	// configured account>, of the kind runtime.DriftAccount, pinned whole and spelled out: it is what an
 	// operator reads of the round, so a change of it there is read beside this test of what it
 	// means. Its two halves here are defaultServiceAccount, which the rig's pods run as, and
 	// otherAccount; the row that configures no account pins those two halves the other way round,
 	// and reads `default` in the configured one, which is what serviceAccountOr makes of an unset
 	// account.
-	const says = runtime.BreakingDrift + "account default, now legion-worker"
+	const says = "account default, now legion-worker"
 	for name, tc := range map[string]struct {
 		account string            // what the restarted daemon is configured with
 		stored  func(*corev1.Pod) // what the pod is edited to run as before the reading
@@ -766,7 +761,7 @@ func TestPodDriftNamesTheServiceAccountThePodRunsAs(t *testing.T) {
 		"a pod on default under a configuration naming another account": {otherAccount, nil, says},
 		"a pod already on the configured account":                       {otherAccount, onAccount(otherAccount), ""},
 		"no configured account and a pod on default":                    {"", onAccount(defaultServiceAccount), ""},
-		"no configured account and a pod on a named one":                {"", onAccount(otherAccount), runtime.BreakingDrift + "account legion-worker, now default"},
+		"no configured account and a pod on a named one":                {"", onAccount(otherAccount), "account legion-worker, now default"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			g := newRig(t, nil)
@@ -775,12 +770,12 @@ func TestPodDriftNamesTheServiceAccountThePodRunsAs(t *testing.T) {
 				g.update(g.pod(loc.Sandbox.Name), tc.stored)
 			}
 			r2 := restartedOver(t, g, loc, func(o *Options) { o.Pod.ServiceAccount = tc.account })
-			drifted := driftOf(t, g, r2, loc)
+			drifted := driftReasonsOf(t, g, r2, loc)
 			switch {
 			case tc.says == "" && len(drifted) > 0:
-				t.Errorf("PodDrift = %q of a pod on the configured account, want nothing", drifted)
-			case tc.says != "" && !slices.Equal(drifted, []string{tc.says}):
-				t.Errorf("PodDrift = %q, want %q and nothing beside it", drifted, tc.says)
+				t.Errorf("PodDrift = %+v of a pod on the configured account, want nothing", drifted)
+			case tc.says != "" && !slices.Equal(drifted, runtime.DriftReasons{{Kind: runtime.DriftAccount, DriftItem: runtime.DriftItem{Key: "account"}, Text: tc.says}}):
+				t.Errorf("PodDrift = %+v, want %q of the account's kind and nothing beside it", drifted, tc.says)
 			}
 		})
 	}

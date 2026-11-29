@@ -1252,12 +1252,11 @@ type WorkFound struct {
 // WorkspaceKeptRecord is the notice that the daemon keeps an issue's pod for its disk, because a
 // read of its workspace found work that no branch or tag on origin holds, or could not be made
 // (the daemon's keptNotice, roundKeptNotice): what made the read (Keep, a Keep word), the pod, the
-// drift the update round was opened for, or the drift the daemon reads of the pod for a read made
-// again (Drift, absent where the daemon recorded none), what the read found (WorkFound), and the
-// state of each claim of the issue (Claims, absent where the daemon holds none). It goes to the
-// issue's architect, or to the project's controller where that architect will not hold its role
-// again (the daemon's tellControllerOfKeptPod). What ends the keep and how the work is pushed are
-// the readers' prompts'.
+// drift the update round was opened for (Drift, absent where the daemon recorded none), what the
+// read found (WorkFound), and the state of each claim of the issue (Claims, absent where the
+// daemon holds none). It goes to the issue's architect, or to the project's controller where that
+// architect will not hold its role again (the daemon's tellControllerOfKeptPod). What ends the
+// keep and how the work is pushed are the readers' prompts'.
 type WorkspaceKeptRecord struct {
 	NoticeHead
 	Keep  string `json:"keep"`
@@ -1268,12 +1267,10 @@ type WorkspaceKeptRecord struct {
 }
 
 // The words of what made the read that kept a pod (WorkspaceKeptRecord.Keep): the pod's launcher,
-// since no role process runs in the pod; an update round, before its replacement; or a read made
-// again after a turn, with no round, of a pod an earlier read kept.
+// since no role process runs in the pod, or an update round, before its replacement.
 const (
-	KeepLauncher  = "launcher"
-	KeepRound     = "round"
-	KeepReadAgain = "read-again"
+	KeepLauncher = "launcher"
+	KeepRound    = "round"
 )
 
 // WorkspaceTakenRecord is the notice that a replacement of an issue's pod took a disk that may

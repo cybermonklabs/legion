@@ -325,8 +325,10 @@ const (
 // boundText): cut to whole days it would be no bound the check has, and a decimal number of hours
 // names most bounds under an hour only nearly. The pending summary that named the wake goes in
 // the summary block, by the checking role. A spec that is a view on an ancestor's requirement
-// blocks names that ancestor (ViewOf, as every phase task of the issue does), and CheckOpenedAt
-// is when the check opened, the time a look's evidence is read from.
+// blocks names that ancestor (ViewOf, as every phase task of the issue does), CheckOpenedAt is
+// when the check opened, the time a look's evidence is read from, and LookID is the look's own id.
+// The report names both back, from this task alone: the task is the one text that gives the role
+// the id, which is a secret (dispatch://INFRA-3518's R3).
 type CheckLookRecord struct {
 	Issue                 string    `json:"-"`
 	Title                 string    `json:"-"`
@@ -334,6 +336,7 @@ type CheckLookRecord struct {
 	ViewOf                string    `json:"view_of,omitempty"`
 	Look                  int       `json:"look"`
 	CheckOpenedAt         string    `json:"check_opened_at,omitempty"`
+	LookID                string    `json:"look_id,omitempty"`
 	WokenBy               string    `json:"woken_by"`
 	RetryOf               string    `json:"retry_of,omitempty"`
 	Last                  bool      `json:"last,omitempty"`

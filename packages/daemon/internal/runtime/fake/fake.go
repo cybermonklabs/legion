@@ -122,7 +122,8 @@ type Runtime struct {
 	resumes      []SpawnResult
 	probes       []ProbeResult
 	failures     map[string]error
-	drift        map[claim.Token][]runtime.Drift
+	drift        map[claim.Token]runtime.DriftReasons
+	issueDrift   map[string]runtime.DriftReasons
 	repository   map[claim.Token]string
 	gone         map[claim.Token]bool
 	issuePods    map[string]string
@@ -181,7 +182,8 @@ func NewRuntime() *Runtime {
 	fake := &Runtime{
 		Now:         time.Now,
 		failures:    map[string]error{},
-		drift:       map[claim.Token][]runtime.Drift{},
+		drift:       map[claim.Token]runtime.DriftReasons{},
+		issueDrift:  map[string]runtime.DriftReasons{},
 		repository:  map[claim.Token]string{},
 		gone:        map[claim.Token]bool{},
 		probesOf:    map[claim.Token][]ProbeResult{},
@@ -268,18 +270,32 @@ func (r *Runtime) FailAdoptWorkingCopy(err error) { r.fail("AdoptWorkingCopy", e
 // FailCleanupTree makes every later CleanupTree return err; nil clears it.
 func (r *Runtime) FailCleanupTree(err error) { r.fail("CleanupTree", err) }
 
-// ScriptPodDrift makes every later PodDrift of token's claim answer drift, as the Sandbox runtime
-// answers a pod built from a configuration the runtime has since moved on from, until a round's
-// own replacement takes the claim's recorded pod (roundTook, PodDrift). A claim no call named has
-// drifted from nothing, which is the uninteresting case; no drift clears this claim's answer.
-func (r *Runtime) ScriptPodDrift(token claim.Token, drift ...runtime.Drift) {
+// ScriptPodDrift makes every later PodDrift of token's claim answer reasons, as the Sandbox
+// runtime answers a pod built from a configuration the runtime has since moved on from, until a
+// round's own replacement takes the claim's recorded pod (roundTook, PodDrift). A claim no call
+// named has drifted from nothing, which is the uninteresting case, and carries no floor kind; nil
+// clears this claim's answer.
+func (r *Runtime) ScriptPodDrift(token claim.Token, reasons ...runtime.DriftReason) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if len(drift) == 0 {
+	if len(reasons) == 0 {
 		delete(r.drift, token)
 		return
 	}
-	r.drift[token] = slices.Clone(drift)
+	r.drift[token] = slices.Clone(reasons)
+}
+
+// ScriptIssuePodDrift makes every later IssuePodDrift of issue answer reasons for the pod
+// ScriptIssuePod set, as the Sandbox runtime answers the pod of an issue's Sandbox read by the
+// issue alone. An issue no call named has drifted from nothing; nil clears its answer.
+func (r *Runtime) ScriptIssuePodDrift(issue string, reasons ...runtime.DriftReason) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if reasons == nil {
+		delete(r.issueDrift, issue)
+		return
+	}
+	r.issueDrift[issue] = reasons
 }
 
 // ScriptPodGone makes every later PodDrift of token's claim answer runtime.ErrPodGone, as a
