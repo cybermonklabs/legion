@@ -176,7 +176,7 @@ func TestAReopenedApprovalRequestNamesTheVersionAClosedSettlementWrote(t *testin
 	}
 
 	f.peer = connectBrowserPeer(t, documentService, f.spec)
-	closeIssueThroughPatch(t, handler, database, issue.Key)
+	closeArtifactIssue(t, handler, issue.Key)
 	settleNow(t, documentService, database, f.spec, settles)
 	closed := settleClosedEdit(t, f, replaceFirstParagraph("Context", "Context, edited in the margin"))
 	if _, written := documentTexts(t, handler, f.spec); closed <= named || !strings.Contains(written, "edited in the margin") {
@@ -242,7 +242,7 @@ func TestAReopenCarriesAnApprovalToTheApprovedTextAClosedSettlementWroteBack(t *
 		t.Fatalf("approval after the edit on the open issue = %s, want stale at version %d", describeApproval(read), approved.Version+1)
 	}
 
-	closeIssueThroughPatch(t, handler, database, issue.Key)
+	closeArtifactIssue(t, handler, issue.Key)
 	settleNow(t, documentService, database, f.spec, settles)
 	closed := settleClosedEdit(t, f, replaceFirstParagraph("Context, changed while open", "Context"))
 	if _, written := documentTexts(t, handler, f.spec); closed != approved.Version+2 || written != approvedText {
@@ -342,7 +342,7 @@ func TestAReopenKeepsTheRequestWithThePersonWhenAClosedSettlementWroteBackItsTex
 	_, namedText := documentTexts(t, handler, f.spec)
 
 	f.peer = connectBrowserPeer(t, documentService, f.spec)
-	closeIssueThroughPatch(t, handler, database, issue.Key)
+	closeArtifactIssue(t, handler, issue.Key)
 	settleNow(t, documentService, database, f.spec, settles)
 	if edited := settleClosedEdit(t, f, replaceFirstParagraph("Context", "Context, edited in the margin")); edited != named+1 {
 		t.Fatalf("the closed issue's settlement of the edit left the spec at version %d, want %d", edited, named+1)
@@ -511,7 +511,7 @@ func TestAReopenWithNoClosedVersionMovesAndCarriesNothing(t *testing.T) {
 			moved.Approval.Version, moved.Approval.RequestedVersion, named+1, named)
 	}
 
-	closeIssueThroughPatch(t, handler, database, issue.Key)
+	closeArtifactIssue(t, handler, issue.Key)
 	settleNow(t, documentService, database, spec, settles)
 	if latest := readApproval(t, handler, spec).Approval.LatestVersion; latest != named+1 {
 		t.Fatalf("the spec is at version %d after the close, want %d: the close left nothing to save", latest, named+1)
@@ -562,7 +562,7 @@ func TestAReopenWritesNoSecondReviewForAnApprovalAlreadyCarriedToTheLatestVersio
 	}
 	reviews := artifactReviewCount(t, database, spec)
 
-	closeIssueThroughPatch(t, handler, database, issue.Key)
+	closeArtifactIssue(t, handler, issue.Key)
 	settleNow(t, documentService, database, spec, settles)
 	seq := latestIssueSeq(t, database, issue.Key)
 	if reopened := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{"status": "todo"}, "alice"); reopened.Code != http.StatusOK {
@@ -739,7 +739,7 @@ func TestAReopenCarriesAnApprovalOnlyOverTheAsksTheCloseWithdrew(t *testing.T) {
 			block: "margin-decision",
 			closed: func(t *testing.T, c reopenCarryCase) {
 				peer := connectBrowserPeer(t, c.documents, c.spec)
-				closeIssueThroughPatch(t, c.handler, c.database, c.issue)
+				closeArtifactIssue(t, c.handler, c.issue)
 				c.settle(t, "what the close left owed")
 				c.edit(t, peer, func(tree *pmdoc.Node) error {
 					typed, err := pmdoc.Parse(":::ask{#margin-decision urgency=\"med\" multiple=\"false\"}\nShip without the rollback path?\n:::\n")
@@ -781,7 +781,7 @@ func TestAReopenCarriesAnApprovalOnlyOverTheAsksTheCloseWithdrew(t *testing.T) {
 				})
 				c.settle(t, "the deletion of the decision's block")
 				c.requireRetracted(t, "retracted-decision", "once its block was deleted")
-				closeIssueThroughPatch(t, c.handler, c.database, c.issue)
+				closeArtifactIssue(t, c.handler, c.issue)
 				c.settle(t, "what the close left owed")
 				c.edit(t, peer, func(tree *pmdoc.Node) error {
 					tree.Children = append(tree.Children, taken)

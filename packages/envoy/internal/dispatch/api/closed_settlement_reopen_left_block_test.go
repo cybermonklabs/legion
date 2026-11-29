@@ -42,7 +42,7 @@ func TestAWithdrawnAskWhoseBlockLeftWhileClosedIsRestoredAtTheReopen(t *testing.
 	awaitIndexedAskBlock(t, handler, spec, "leaving-decision", "Will it stay?")
 	ask := requireBlockAsk(t, handler, issue.Key, spec, "leaving-decision")
 	peer := connectBrowserPeer(t, documentService, spec)
-	closeIssueThroughPatch(t, handler, database, issue.Key)
+	closeArtifactIssue(t, handler, issue.Key)
 	alice := model.Actor{Kind: "user", ID: "alice", Proven: true}
 	requireWithdrawn(t, handler, issue.Key, ask, alice)
 
@@ -218,7 +218,7 @@ func rewordWithdrawnDecisionWhileClosed(t *testing.T) rewordedWhileClosed {
 	awaitIndexedAskBlock(t, handler, spec, "rewording-decision", askedQuestion)
 	ask := requireBlockAsk(t, handler, issue.Key, spec, "rewording-decision")
 	peer := connectBrowserPeer(t, documentService, spec)
-	closeIssueThroughPatch(t, handler, database, issue.Key)
+	closeArtifactIssue(t, handler, issue.Key)
 	alice := model.Actor{Kind: "user", ID: "alice", Proven: true}
 	requireWithdrawn(t, handler, issue.Key, ask, alice)
 

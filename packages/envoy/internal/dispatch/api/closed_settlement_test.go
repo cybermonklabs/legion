@@ -24,10 +24,13 @@ import (
 // A closed issue's document settles like any other, and its settlement changes no ask of the
 // issue: the asks stand as the close left them, and an ask block with no row is saved resolved
 // with none until the issue reopens, when it becomes an open ask credited to its author. The
-// close and the reopen go through PATCH /api/v1/issues/{key}, as a person's do. No room sync runs
+// close and the reopen go through PATCH /api/v1/issues/{key}, as a person's do, and the close
+// stays in the past, where the PATCH stamped closed_at (closeArtifactIssue). No room sync runs
 // here, so the issue's rooms never hear of the close, and a browser connected before it goes on
-// writing into its room. Each document service of these tests runs its timers on a fake clock
-// (newClosedSettlementHandler), so a settlement runs only where the test runs it.
+// writing into its room: the store admits each update the room takes after the close as made
+// inside the close margin, a window past any run that each document service of these tests sets
+// (closedSettlementHandlerOn). Each document service of these tests runs its timers on a fake
+// clock (newClosedSettlementHandler), so a settlement runs only where the test runs it.
 
 // closedSettlementSpec is the spec of TestASettlementAfterACloseChangesNoAsk: a decision the
 // close withdraws, and a decision a person answers before the close.
@@ -61,7 +64,12 @@ func closedSettlementHandlerSettlingAfter(t *testing.T, settle time.Duration) (h
 }
 
 // closedSettlementHandlerOn is the API over a document service built from deps on the test's own
-// database, with the header identity (headerIdentity). The test's cleanup shuts the service down
+// database, with the header identity (headerIdentity) and a close margin of pastTheRun
+// (docs.Deps.CloseMargin). The close margin is a window the test sets, past any run: the store's
+// append gate admits a browser's update its room took no later than the margin after the issue's
+// close (observedBeforeClose), so an update a room takes after the close, however long a loaded
+// machine takes, is admitted as made inside the margin, while the close stays in the past, where
+// the PATCH stamped closed_at (closeArtifactIssue). The test's cleanup shuts the service down
 // through the shared wait (docstest.Shutdown), on a context that ends where that wait gives up
 // (testwait.Context): Shutdown's drain budget (docs.ShutdownDrainBudget) runs on the service's
 // clock, which on a fake nothing moves at the cleanup, so that give-up is its one bound there.
@@ -69,7 +77,7 @@ func closedSettlementHandlerOn(t *testing.T, deps docs.Deps) (http.Handler, *sto
 	t.Helper()
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		deps.Store, deps.Identity = database, headerIdentity(database)
+		deps.Store, deps.Identity, deps.CloseMargin = database, headerIdentity(database), pastTheRun
 		documentService = docs.New(deps)
 		t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
 		return documentService
@@ -152,12 +160,16 @@ func settleNow(t *testing.T, documents *docs.Service, database *store.Store, doc
 	awaitOwingNothingOn(t, database, document, settles)
 }
 
-// closeIssueThroughPatch closes issue through PATCH /api/v1/issues/{key} as alice, which withdraws
-// its open asks and sweeps its documents' ask blocks before it answers, and then moves the close
-// pastTheRun ahead in the database: the issue reads closed, and the store's close margin, which
-// admits a browser's update its room took no later than the margin after closed_at, admits every
-// browser update the issue's rooms take for the rest of the run, however long a loaded machine
-// takes over it (observedBeforeClose).
+// closeIssueThroughPatch closes issue through PATCH /api/v1/issues/{key} as alice
+// (closeArtifactIssue), which withdraws its open asks and sweeps its documents' ask blocks before
+// it answers, and then moves the close pastTheRun ahead in the database: the issue reads closed,
+// and the store's close margin, which admits a browser's update its room took no later than the
+// margin after closed_at (observedBeforeClose), admits every browser update the issue's rooms take
+// for the whole run, whatever margin the store keeps. So a test that calls it does not check the
+// close margin: a planted defect that drops the margin from the append gate still passes such a
+// test. The tests of the closed_settlement files close in the past instead (closeArtifactIssue),
+// where the PATCH stamped closed_at, inside the margin their document service sets
+// (closedSettlementHandlerOn).
 func closeIssueThroughPatch(t *testing.T, handler http.Handler, database *store.Store, issue string) {
 	t.Helper()
 	closeArtifactIssue(t, handler, issue)
@@ -258,7 +270,7 @@ func TestASettlementAfterACloseChangesNoAsk(t *testing.T) {
 	settleNow(t, documentService, database, spec, settles)
 	peer := connectBrowserPeer(t, documentService, spec)
 
-	closeIssueThroughPatch(t, handler, database, issue.Key)
+	closeArtifactIssue(t, handler, issue.Key)
 	alice := model.Actor{Kind: "user", ID: "alice", Proven: true}
 	requireWithdrawn(t, handler, issue.Key, withdrawn, alice)
 	if got := readBlockAsk(t, handler, answered); got.State != "answered" {
@@ -322,7 +334,7 @@ func TestAnAskBlockWithNoRowIsResolvedWhileClosedAndOpensAtTheReopen(t *testing.
 	spec := issue.PrimaryArtifactID
 	settleNow(t, documentService, database, spec, settles)
 	peer := connectBrowserPeer(t, documentService, spec)
-	closeIssueThroughPatch(t, handler, database, issue.Key)
+	closeArtifactIssue(t, handler, issue.Key)
 
 	settleNow(t, documentService, database, spec, settles)
 	stored := storedUpdateCount(t, database, spec)
