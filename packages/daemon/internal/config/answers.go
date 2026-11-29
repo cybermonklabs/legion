@@ -49,10 +49,10 @@ var answerModelID = regexp.MustCompile(`^([^/\s]+)/\S+$`)
 // loop is then off.
 type Answers struct {
 	// RoutesFile is `answers.routes_file`, the Oh My Pi model-routes file (models.yml) the
-	// deployment's agents read, an absolute path: a relative one resolved against the file's
-	// directory, and against the working directory too where the file was named by a relative
-	// path. The loader read it for the names of its providers, which Providers is keyed by; no
-	// daemon code reads it after the load yet.
+	// deployment's agents read, an absolute path: an absolute one kept as written, and a relative
+	// one resolved against the file's directory, and against the working directory too where the
+	// file was named by a relative path. The loader read it for the names of its providers, which
+	// Providers is keyed by; no daemon code reads it after the load yet.
 	RoutesFile string
 	// Providers are the model providers the loop may call, each by the name RoutesFile gives it,
 	// with its endpoint and its key. A provider of RoutesFile that is not here is not called.
@@ -540,10 +540,11 @@ func readNumber(value *yaml.Node, key string) (*float64, error) {
 	return &number, nil
 }
 
-// resolveAnswers settles `answers` once the runtime is: routes_file and each api_key_file made
-// absolute against the file's directory, and against the working directory too where the file was
-// named by a relative path (a refusal naming the key where the working directory cannot be read),
-// the routes file read and every key of `answers.providers` held to a provider it names
+// resolveAnswers settles `answers` once the runtime is: routes_file and each api_key_file kept as
+// absolute paths (absoluteUnderConfig), an absolute one as written and a relative one resolved
+// against the file's directory, and against the working directory too where the file was named by
+// a relative path (a refusal naming the key where the working directory cannot be read), the
+// routes file read and every key of `answers.providers` held to a provider it names
 // (checkRoutesFile), and the conversation store the runtime's own store needs
 // (conversationStoreOf). A block that names no model provider, or no such store, or that the file
 // sets beside `dispatch_token_broker: true`, leaves cfg.Answers nil, the loop off as with no
@@ -563,9 +564,9 @@ func resolveAnswers(file fileConfig, configDir string, cfg *Config) error {
 	}
 	routesFile := ""
 	if read.routesFile != "" {
-		absolute, err := filepath.Abs(underConfig(read.routesFile, configDir))
+		absolute, err := absoluteUnderConfig(read.routesFile, configDir, routesFileKey)
 		if err != nil {
-			return fmt.Errorf("%s could not be made an absolute path: %w", routesFileKey, err)
+			return err
 		}
 		routesFile = absolute
 		if err := checkRoutesFile(routesFile, read.providerKeys); err != nil {
@@ -602,9 +603,9 @@ func resolveAnswers(file fileConfig, configDir string, cfg *Config) error {
 	}
 	for provider, endpoint := range read.providers {
 		if endpoint.Credential.File != "" {
-			absolute, err := filepath.Abs(underConfig(endpoint.Credential.File, configDir))
+			absolute, err := absoluteUnderConfig(endpoint.Credential.File, configDir, endpoint.Credential.key+".api_key_file")
 			if err != nil {
-				return fmt.Errorf("%s.api_key_file could not be made an absolute path: %w", endpoint.Credential.key, err)
+				return err
 			}
 			endpoint.Credential.File = absolute
 		}
@@ -612,6 +613,24 @@ func resolveAnswers(file fileConfig, configDir string, cfg *Config) error {
 	}
 	cfg.Answers = answers
 	return nil
+}
+
+// absoluteUnderConfig is the path an `answers` path key names, as the load keeps it: an absolute
+// path exactly as written, never cleaned, since `<dir>/link/../models.yml`, where link is a
+// symbolic link, names the file the kernel finds through the link's target, and its cleaned form
+// `<dir>/models.yml` another file; a relative one resolved against configDir (underConfig), and
+// against the working directory too where configDir is relative, the file having been named by a
+// relative path. key is the key a refusal names, where the working directory cannot be read.
+func absoluteUnderConfig(path, configDir, key string) (string, error) {
+	resolved := underConfig(path, configDir)
+	if filepath.IsAbs(resolved) {
+		return resolved, nil
+	}
+	absolute, err := filepath.Abs(resolved)
+	if err != nil {
+		return "", fmt.Errorf("%s could not be made an absolute path: %w", key, err)
+	}
+	return absolute, nil
 }
 
 // checkRoutesFile reads the routes file at path, `answers.routes_file` resolved, and holds each of

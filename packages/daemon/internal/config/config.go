@@ -29,9 +29,10 @@
 // `api_key_command` under its own environment in an empty directory of the answer engine's own, so
 // a key command names its program and its files by absolute path and takes its inputs as
 // arguments; for web_search, the daemon reads it again on each search (AnswerCredential.Read).
-// The load keeps `api_key_file`, as it keeps `answers.routes_file`, as an absolute path, made so
-// against the working directory too where the file is named by a relative path. No daemon code
-// reads the key yet.
+// The load keeps `api_key_file`, as it keeps `answers.routes_file`, as an absolute path: an
+// absolute one as written, and a relative one resolved against the file's directory, and against
+// the working directory too where the file is named by a relative path. No daemon code reads the
+// key yet.
 package config
 
 import (
