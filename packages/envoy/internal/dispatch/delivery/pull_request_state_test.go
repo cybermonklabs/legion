@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -86,13 +87,16 @@ func (s stateIntake) subjects(issue string) []int {
 	return numbers
 }
 
-// reconcileAnswering runs one pass of the reconcile's re-read of the heads
+// reconcileAnswering runs one pass of the reconcile's read of the heads
 // (ListStalePullRequestHeads) at now, with GitHub answering every pull request of acme/widgets
-// as issue's, in state, last updated at updatedAt.
-func (s stateIntake) reconcileAnswering(issue, state, updatedAt string, now time.Time) {
+// as issue's, in state, last updated at updatedAt, and answers how many pull requests the pass
+// read from GitHub.
+func (s stateIntake) reconcileAnswering(issue, state, updatedAt string, now time.Time) int32 {
 	s.t.Helper()
 	fake := newFakeGitHub(s.t)
+	var reads atomic.Int32
 	fake.handle("GET /repos/acme/widgets/pulls/{number}", func(w http.ResponseWriter, r *http.Request) {
+		reads.Add(1)
 		number, _ := strconv.Atoi(r.PathValue("number"))
 		mustEncode(s.t, w, pullRequestStateEvent(issue, "", state, number, updatedAt)["pull_request"])
 	})
@@ -102,6 +106,7 @@ func (s stateIntake) reconcileAnswering(issue, state, updatedAt string, now time
 	if err := NewReconcile(s.pool, fake.newTestClient(), nil, unrenamed()).reconcilePullRequestHeads(s.ctx, now); err != nil {
 		s.t.Fatalf("reconcile the pull request heads: %v", err)
 	}
+	return reads.Load()
 }
 
 // A pull request that closed without merging stays closed whatever `pull_request` event comes
@@ -260,7 +265,7 @@ func TestAMergedPullRequestStaysMerged(t *testing.T) {
 		t.Fatalf("after copies from before the merge #%d is %q at %s, rule %d, checked at %v; want merged at %s, rule 0, checked at %v",
 			number, stored.State, stored.HeadSHA, stored.attributionRule, stored.CheckedAt, merged.HeadSHA, merged.CheckedAt)
 	}
-	offered, err := ListStalePullRequestHeads(intake.ctx, intake.pool, PullRequestHeadBatch, time.Now())
+	offered, err := ListStalePullRequestHeads(intake.ctx, intake.pool, PullRequestHeadBatch)
 	if err != nil {
 		t.Fatalf("list the stale heads: %v", err)
 	}
@@ -312,25 +317,23 @@ func TestAnEnvelopeWithNoStateStoresWhatItsActionSays(t *testing.T) {
 }
 
 // An envelope with no state whose action names no state either can only guess that the pull
-// request is open, so its write is no read of the state: it leaves the row's checked_at where
-// the last read of the pull request put it. So a guess after a close holds only until the
-// reconcile's next read of the row, however many such envelopes come, and that read closes it.
-// The close's read is set to a fixed moment long past, so a guess that stamped a read would move
-// it to the present: unequal to that moment, and not yet due at the pass that moment makes due.
-func TestAGuessedStateDoesNotPutOffTheReconcilesRead(t *testing.T) {
+// request is open, so its write is no read of the state: it leaves the row unread, however
+// recently a read stamped it (UpsertPullRequestHead). So a guess after a close holds only until
+// the reconcile's next pass, which reads the row once and closes it, and the pass after that does
+// not read it again.
+//
+// The negative control is the rule before this one, under which a complete write that carried no
+// read time kept the row's: the guess then stays stamped with the close's read, and no pass reads
+// it.
+func TestAGuessedStateLeavesTheRowUnreadForTheNextPass(t *testing.T) {
 	fastPageRetries(t)
 	intake := newStateIntake(t)
 	const number = 6465
 	issue := seedHeadIssue(t, intake.ctx, intake.pool, number)
 	intake.deliver(number, pullRequestStateEvent(issue, "opened", "open", number, "2026-11-23T21:00:00Z"))
 	intake.deliver(number, pullRequestStateEvent(issue, "closed", "closed", number, "2026-11-23T21:10:00Z"))
-	read := time.Date(2026, 11, 23, 21, 10, 0, 0, time.UTC)
-	tag, err := intake.pool.Exec(intake.ctx, `
-		update pull_request_heads set checked_at = $3
-		where repo = $1 and number = $2 and state = 'closed' and checked_at is not null
-	`, "acme/widgets", number, read)
-	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("set the close's read of #%d to %v: %v, %d rows; want the closed, checked row", number, read, err, tag.RowsAffected())
+	if closed := readHead(t, intake.ctx, intake.pool, "acme/widgets", number); closed.State != "closed" || closed.CheckedAt == nil {
+		t.Fatalf("after the close #%d is %q checked at %v, want closed and read", number, closed.State, closed.CheckedAt)
 	}
 	for _, at := range []string{"2026-11-23T21:11:00Z", "2026-11-23T21:12:00Z"} {
 		payload := envelopePayload(t, pullRequestStateEvent(issue, "labeled", "closed", number, at))
@@ -338,38 +341,44 @@ func TestAGuessedStateDoesNotPutOffTheReconcilesRead(t *testing.T) {
 		intake.deliverPayload(number, payload)
 	}
 	guessed := readHead(t, intake.ctx, intake.pool, "acme/widgets", number)
-	if guessed.State != "open" || guessed.CheckedAt == nil || !guessed.CheckedAt.Equal(read) {
-		t.Errorf("after two labels with no state #%d is %q checked at %v, want the guess open and still checked at %v, the close's read",
-			number, guessed.State, guessed.CheckedAt, read)
+	if guessed.State != "open" || guessed.CheckedAt != nil {
+		t.Fatalf("after two labels with no state #%d is %q checked at %v, want the guess open and unread",
+			number, guessed.State, guessed.CheckedAt)
 	}
-	intake.reconcileAnswering(issue, "closed", "2026-11-23T21:12:00Z", read.Add(PullRequestHeadStaleAfter+time.Second))
+	if reads := intake.reconcileAnswering(issue, "closed", "2026-11-23T21:12:00Z", time.Now()); reads != 1 {
+		t.Fatalf("the pass after the guess read #%d %d times, want once", number, reads)
+	}
 	if stored := readHead(t, intake.ctx, intake.pool, "acme/widgets", number); stored.State != "closed" {
-		t.Fatalf("after the reconcile's pass due from the close's read #%d is stored %q, want closed", number, stored.State)
+		t.Fatalf("after the reconcile's pass #%d is stored %q, want closed", number, stored.State)
+	}
+	if reads := intake.reconcileAnswering(issue, "closed", "2026-11-23T21:12:00Z", time.Now()); reads != 0 {
+		t.Fatalf("the pass after that read #%d %d times, want none: the read stamped the row", number, reads)
 	}
 }
 
-// A row that holds a closed pull request as open, as an event before this build could leave
-// one, is closed at the reconcile's next read of it, and its issue's head set lets it go: the
-// reconcile reads every open row again (ListStalePullRequestHeads) and stores the state GitHub
-// answers.
+// A row that holds a closed pull request as open, as an event before the state was read from
+// GitHub's word could leave one, is closed at the reconcile's next pass once the row is unread,
+// and its issue's head set lets it go. Such a row was stamped by the read that last decided it,
+// and no pass reads an open row a read has stamped, so migration
+// 20261129203708_pull_request_heads_open_unread leaves every open row unread once
+// (store's TestTheOpenUnreadMigrationLeavesEveryOpenRowUnread): this is the row as it leaves it.
 func TestTheReconcileClosesAClosedPullRequestStoredOpen(t *testing.T) {
 	fastPageRetries(t)
 	intake := newStateIntake(t)
 	const number = 6470
 	issue := seedHeadIssue(t, intake.ctx, intake.pool, number)
-	now := time.Now()
-	stale, eventAt := now.Add(-10*time.Minute), time.Date(2026, 11, 23, 21, 59, 0, 0, time.UTC)
+	eventAt := time.Date(2026, 11, 23, 21, 59, 0, 0, time.UTC)
 	if err := UpsertPullRequestHead(intake.ctx, intake.pool, nil, PullRequestHead{
 		Repo: "acme/widgets", Number: number, HeadSHA: fmt.Sprintf("%040x", number), HeadRef: "legion/" + issue,
 		BaseRef: "main", State: "open", IssueKey: &issue, AttributionSource: "branch", AttributionComplete: true,
-		EventAt: &eventAt, CheckedAt: &stale,
+		EventAt: &eventAt,
 	}); err != nil {
 		t.Fatalf("store #%d open: %v", number, err)
 	}
 	if subjects := intake.subjects(issue); len(subjects) != 1 {
 		t.Fatalf("before the reconcile %s's head set holds %v, want #%d", issue, subjects, number)
 	}
-	intake.reconcileAnswering(issue, "closed", "2026-11-23T21:59:00Z", now)
+	intake.reconcileAnswering(issue, "closed", "2026-11-23T21:59:00Z", time.Now())
 	stored := readHead(t, intake.ctx, intake.pool, "acme/widgets", number)
 	if subjects := intake.subjects(issue); stored.State != "closed" || len(subjects) != 0 {
 		t.Fatalf("after the reconcile #%d is stored %q and %s's head set holds %v, want it closed and none", number, stored.State, issue, subjects)

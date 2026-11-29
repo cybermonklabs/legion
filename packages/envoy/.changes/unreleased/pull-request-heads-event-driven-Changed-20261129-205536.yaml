@@ -1,0 +1,19 @@
+kind: Changed
+body: |-
+  The delivery reconcile no longer reads every open pull request from GitHub every five minutes.
+  It reads an open pull request's head row only while no read has decided it: a `pull_request`
+  event that saw less than a read does, or did not say the pull request's state, leaves the row
+  unread, and so does an issue write that adds or removes a link to the pull request's URL. The
+  next pass reads such a row once. GitHub's `pull_request` events carry every other change of an
+  open pull request, and the redelivery sweep sends again a delivery the listener failed. A raised
+  attribution rule now offers each open row once, as it already offered each merged row. One
+  migration leaves every open row unread once, so the first passes after the upgrade read each
+  open pull request one more time and repair any row an earlier release stored wrong.
+
+  Limits: an issue's move to another repository, a link to a GitHub issue that a pull request's
+  body cites, an issue created after a pull request named its key, a delivery GitHub stopped
+  keeping, and GitHub's own retarget of a pull request whose base branch was deleted or renamed
+  reach an open pull request's row only at its next event or its merge.
+time: 2026-11-29T20:55:36Z
+custom:
+    Issue: pull-request-heads-event-driven
