@@ -783,11 +783,11 @@ func TestARebuildIsRefusedWhileAnotherProcessHoldsTheRoom(t *testing.T) {
 
 // drainsToTheGiveUp ends service's Shutdown drain where the test gives up
 // (Deps.ShutdownDrainDeadline, testwait.GiveUpAt), not at production's ShutdownDrainBudget, a span
-// on the wall clock that a loaded machine can outlast, and returns service. The tests that call it
-// get their service from a helper other files share (newTestService, newPeeredService,
-// newTestServiceInstance, newProcessPair, newSchemaRepairService), and the helper's cleanup, or the
-// test's own, fails the test on Shutdown's error. The deadline is set at each test's own call
-// because settlement_repair_test.go depends on those shared helpers keeping production's budget.
+// on the wall clock that a loaded machine can outlast, and returns service. A drain that budget
+// cuts short fails a cleanup that checks Shutdown's error, and leaves alive for the leak check a
+// service whose cleanup does not. Each test calls it on its own services and on those that helpers
+// other files share build for it (newTestService, newPeeredService, newTestServiceInstance,
+// newProcessPair, newSchemaRepairService), whose budget settlement_repair_test.go depends on.
 func drainsToTheGiveUp(t *testing.T, service *Service) *Service {
 	t.Helper()
 	service.shutdownDrain = clock.DeadlineAt(testwait.GiveUpAt(t))
