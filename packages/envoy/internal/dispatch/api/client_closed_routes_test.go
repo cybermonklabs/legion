@@ -112,12 +112,7 @@ func TestEveryRouteLogsARequestItsClientClosedWithNoErrorLine(t *testing.T) {
 
 			written := logged.String()[mark:]
 			requestLines := accesslogtest.Lines(written)
-			var faults []string
-			for line := range strings.Lines(written) {
-				if strings.Contains(line, "level=ERROR") {
-					faults = append(faults, strings.TrimSuffix(line, "\n"))
-				}
-			}
+			faults := errorLinesIn(written)
 			var wrong []string
 			if panicked != nil {
 				wrong = append(wrong, fmt.Sprintf("panicked with %v", panicked))

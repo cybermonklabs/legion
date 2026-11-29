@@ -21,10 +21,9 @@ var mintedBlockID = regexp.MustCompile(`#[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-
 // and the mark of a refusal of the text (contracts.TextRefusalHeader), asked for a new document's
 // refusals and without them. A text holding U+0000 is among them: the v2 decoder leaves its refusal
 // to the handler (requestBody.TextChecked), which makes it in the upload's words, marked, as the
-// /api/v1 route does. A text the
-// store takes is answered the markdown the /api/v1 route answers, a minted block id aside.
-// Each text and each way it is sent is a parallel subtest of its own, since the round trips read
-// the text alone.
+// /api/v1 route does. A text the store takes is answered the markdown the /api/v1 route answers, a
+// minted block id aside. The round trips compute their answer from the text alone, so parallel
+// subtests share one handler.
 func TestTheV2RoundTripsRefuseEachTextAsTheirV1RoutesDo(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

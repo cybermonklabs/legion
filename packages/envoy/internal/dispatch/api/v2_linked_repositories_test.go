@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	githublimits "github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/ratelimit"
@@ -92,34 +93,32 @@ func TestV2RecordsAndReadsAResultAtALinkedRepositorysCommit(t *testing.T) {
 // commit, refuses the /api/v2 record and its dry run alike with 502 GITHUB_UNREADABLE, and nothing
 // is stored; a 500 is refused in the same words by both. A rate-limited dry run names GitHub's wait
 // in Retry-After. The record after it words its refusal by the limit Dispatch then holds, sending
-// GitHub nothing, so its words are not the dry run's, and its Retry-After names that limit's wait
-// as the database's clock reads it. So the test reads the held wait right before and right after
-// the record and requires the record's Retry-After between the two, rounded up: its verdict does
-// not depend on how much time passes between the dry run and the record. The negative control is
-// the same body where GitHub answers the linked read: the record takes it.
+// GitHub nothing, so its words are not the dry run's. Its Retry-After names that limit's wait as
+// the database's clock reads it, so the verdict does not depend on how much time passes between the
+// dry run and the record. That limit must have been recorded with the wait GitHub named, or the
+// record's Retry-After would be held to a wait GitHub never gave. The negative control is the same
+// body where GitHub answers the linked read: the record takes it.
 func TestV2RefusesAResultWhoseLinkedReadDidNotAnswer(t *testing.T) {
 	t.Parallel()
 	const linkedCommit = "9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9e"
 	wait := strconv.Itoa(int(rateLimitWait / time.Second))
-	// scope is acme/tools' installation, 77 as linkedRepositoriesGitHub answers it, which a
-	// rate-limited read of acme/tools leaves Dispatch holding a limit on.
+	// linkedRepositoriesGitHub answers 77 as acme/tools' installation, the scope a rate-limited read
+	// of acme/tools leaves Dispatch holding a limit on.
 	scope := githubapp.InstallationScope(77)
 	// dryRetryAfter is the dry run's Retry-After, and the record's where heldLimit is false. Where
-	// heldLimit is true, the record is refused by the limit the dry run left Dispatch holding, and
-	// its Retry-After is read from that limit.
+	// heldLimit is true, the limit the dry run left Dispatch holding refuses the record.
 	for _, row := range []struct {
 		name          string
 		github        func(*linkedGitHub)
 		status        int
 		dryRetryAfter string
 		heldLimit     bool
-		sameWords     bool
 	}{
 		{"a linked read GitHub answered 500", func(linked *linkedGitHub) { linked.erroring = []string{"acme/tools"} },
-			http.StatusBadGateway, "", false, true},
+			http.StatusBadGateway, "", false},
 		{"a linked read GitHub rate-limited", func(linked *linkedGitHub) { linked.rateLimited = []string{"acme/tools"} },
-			http.StatusBadGateway, wait, true, false},
-		{"a linked read GitHub answered", func(*linkedGitHub) {}, http.StatusCreated, "", false, true},
+			http.StatusBadGateway, wait, true},
+		{"a linked read GitHub answered", func(*linkedGitHub) {}, http.StatusCreated, "", false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -135,8 +134,8 @@ func TestV2RefusesAResultWhoseLinkedReadDidNotAnswer(t *testing.T) {
 			body := resultBody("k1", "pass", linkedCommit, nil)
 
 			dry := dispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/results/dry-run", body, "alice")
-			// heldWait is the wait of the limit Dispatch holds on scope, read on the database's
-			// clock, the one the record's own read of that limit is judged by.
+			// The record's own read of this limit is judged by the database's clock, so heldWait
+			// reads it there.
 			heldWait := func(when string) time.Duration {
 				t.Helper()
 				held, _, err := githublimits.New(database.Pool).Wait(t.Context(), scope)
@@ -154,6 +153,9 @@ func TestV2RefusesAResultWhoseLinkedReadDidNotAnswer(t *testing.T) {
 			recorded := dispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/results", body, "alice")
 			if row.heldLimit {
 				heldAfter = heldWait("after")
+				if recordedWait := githubapptest.RecordedWait(t, database, scope); recordedWait != rateLimitWait {
+					t.Errorf("the limit Dispatch holds on %s was recorded with a wait of %v where GitHub named %v", scope, recordedWait, rateLimitWait)
+				}
 			}
 			if recorded.Code != row.status {
 				t.Fatalf("the /api/v2 record: status=%d body=%s, want %d", recorded.Code, recorded.Body.String(), row.status)
@@ -169,9 +171,9 @@ func TestV2RefusesAResultWhoseLinkedReadDidNotAnswer(t *testing.T) {
 			}
 			dryCode, dryText := refusalOf(t, dry)
 			code, text := refusalOf(t, recorded)
-			if dryCode != "GITHUB_UNREADABLE" || code != "GITHUB_UNREADABLE" || (row.sameWords && dryText != text) {
+			if dryCode != "GITHUB_UNREADABLE" || code != "GITHUB_UNREADABLE" || (!row.heldLimit && dryText != text) {
 				t.Errorf("the dry run refused %s %q and the record %s %q, want both GITHUB_UNREADABLE (in one sentence: %t)",
-					dryCode, dryText, code, text, row.sameWords)
+					dryCode, dryText, code, text, !row.heldLimit)
 			}
 			for _, answer := range []struct {
 				name     string
