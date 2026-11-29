@@ -1563,14 +1563,16 @@ func leftOutAttrs(sessionID string, left filterLeftOut, from string) []slog.Attr
 // A stopped session's row stays until the interest reaper deletes it (store.Registry.Reap, a pass
 // every 5 minutes), which it does once the row is older than store.InterestReapAllowance, 15
 // minutes after its last write, and the session reads not live (sessionMayBeLive). That gives two
-// cases. Where the session bucket keeps its default maximum age (session.BucketMaxAge, 5 minutes),
-// the session's record lapses 5 minutes after its last registration, it then reads not live, and
-// the row goes 15 to 20 minutes after its last write: one listener names it at most twice. Where
-// the deployment sets a maximum age past the gone horizon (WithSessionMaxAge), the record stands
-// and notGone holds the session live until session.GoneHorizon, an hour after its last
-// registration: the row goes 60 to 65 minutes after it, and one listener names it at most seven
-// times. In either case a busy topic costs at most six lines an hour for one session and topic,
-// where a line per message would flood the log, and every such row is named at least once.
+// cases. Where the session bucket's maximum age is past the gone horizon - the age the listener
+// creates the bucket with (session.BucketMaxAge, two hours), or one the deployment sets
+// (WithSessionMaxAge) - the record stands and notGone holds the session live until
+// session.GoneHorizon, an hour after its last registration: the row goes 60 to 65 minutes after
+// it, and one listener names it at most seven times. Where the bucket keeps the 5 minute maximum
+// age an earlier build created it with, the session's record lapses 5 minutes after its last
+// registration, it then reads not live, and the row goes 15 to 20 minutes after its last write:
+// one listener names it at most twice. In either case a busy topic costs at most six lines an
+// hour for one session and topic, where a line per message would flood the log, and every such
+// row is named at least once.
 const fanoutLeftOutLogWindow = 10 * time.Minute
 
 // registrationLeftOutLogWindow is how often a registration logs filterLeftOutLine for one session
