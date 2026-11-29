@@ -20,6 +20,7 @@
   - TestAWritePhasePastTheSendBoundRunsEveryStatementInOrder  # 0.5 s
   - TestAWriteThatClearsTheOwnerIsRefused  # 4.6 s
   - TestAWriterStartedWhileAnArrivalWaitsForTheGateTakesTheOwnersRowsAtOnce  # 9.3 s
+  - TestAnEarlierBuildsRegistrationIsRefusedWithinItsBoundOnTheClock  # 0.0 s
   - TestAnEarlierBuildsRegistrationWaitsForTheGateNoLongerThanItsBound  # 23.1 s
   - TestAnExpiredRecordIsTakenOver  # 15.6 s
   - TestAnIndexIsStillPossibleOnceTheLogPassesTheCensusLimit  # 4.8 s

@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -835,9 +836,27 @@ func TestWriteAdviceOnIdempotentExternalIssueCreate(t *testing.T) {
 // writeAdvice sets on its savepoint, and a count that runs past that bound is cancelled and costs
 // the write its advice, so a count that is answered ran inside the bound. The hook reads that the
 // bound stood on the savepoint the count runs on. The write's wall-clock time depends on the
-// machine and is not checked.
+// machine, so it is a service level that only
+// TestWriteAdviceOnALongIssueHistoryAnswersUnderTwoSeconds holds, in benchtime's timing lane.
 func TestWriteAdviceStaysBoundedOnLongIssueHistory(t *testing.T) {
 	t.Parallel()
+	writeAdviceOnALongIssueHistory(t, benchtime.EveryRun)
+}
+
+// TestWriteAdviceOnALongIssueHistoryAnswersUnderTwoSeconds is the row above in benchtime's timing
+// lane (benchtime.TimedRow): the session's write on the issue of 5,000 events answers, advice and
+// all, in under two seconds on the machine's clock. That reading is a shared runner's load as much
+// as the advice's own work, so only this twin holds it; that the advice is answered whole inside
+// its statement bound is the row above's, which every run proves.
+func TestWriteAdviceOnALongIssueHistoryAnswersUnderTwoSeconds(t *testing.T) {
+	// Not parallel: it holds the write's time on the machine's clock to two seconds, which the
+	// load of the package's parallel tests could push past.
+	benchtime.TimedRow(t, os.Getenv(benchtime.TimingEnv), writeAdviceOnALongIssueHistory)
+}
+
+// writeAdviceOnALongIssueHistory is the scene of the two rows above; lane says whether the
+// write's time on the machine's clock is held to two seconds (benchtime.Lane). Every run logs it.
+func writeAdviceOnALongIssueHistory(t *testing.T, lane benchtime.Lane) {
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	bound := make(chan string, 1)
 	served.adviceQueryHook = func(ctx context.Context, tx pgx.Tx, query string) error {
@@ -892,9 +911,15 @@ func TestWriteAdviceStaysBoundedOnLongIssueHistory(t *testing.T) {
 		t.Fatalf("commit event seed: %v", err)
 	}
 
+	written := time.Now()
 	response := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
 		"body": "bounded advice", "actor": adviceSessionActor("session-performance"),
 	})
+	took := time.Since(written)
+	t.Logf("the session's write on the issue of %d events answered in %v", seededEvents, took.Round(time.Millisecond))
+	if lane == benchtime.OnTheClock && took >= 2*time.Second {
+		t.Errorf("the session's write on the issue of %d events answered in %v, want under 2s", seededEvents, took.Round(time.Millisecond))
+	}
 	advice := adviceFromResponse(t, response.Code, response.Body.String())
 	if advice.SessionWritesSinceHuman != seededEvents+1 {
 		t.Fatalf("session write count = %d, want %d", advice.SessionWritesSinceHuman, seededEvents+1)
