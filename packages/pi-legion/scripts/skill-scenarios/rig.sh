@@ -112,9 +112,11 @@
 #                    `rig.sh batch attester-commit <runs> <label>...` runs each world per label.
 #                    Set SKILL_SCENARIOS_CASES to a space-separated subset to run only those worlds.
 #                    Scores are grouped by case and label. For five runs, require at least four
-#                    passes per head world and fewer than four per control. Use base and
-#                    attester-commit-no-subagent for cleanup, and attester-commit-no-own-pass
-#                    and attester-commit-no-carry for own-pass. Behavior has no control.
+#                    passes per head world and fewer than four per control. Each control is a
+#                    label tree of the head built from controls/<label>.txt: for cleanup,
+#                    attester-commit-main-reviewer (the reviewer's prompt files as main has them)
+#                    and attester-commit-no-subagent; for own-pass, attester-commit-no-own-pass
+#                    and attester-commit-no-carry. Behavior has no control.
 #   measure-before-ask
 #                   A plain session is told to ask Sami which of three ways to finish an owner
 #                   session posted, with the export the message names in its working directory;
