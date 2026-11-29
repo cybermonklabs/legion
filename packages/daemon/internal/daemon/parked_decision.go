@@ -306,15 +306,14 @@ func (r *outbox) toldKept(ctx context.Context, root, key string) error {
 
 // settleTold tells what outbox row's catch-up named of what its root is owed, once the row has run
 // and told it (toldKept), however that run ended: the publish that told it, a newer catch-up that
-// superseded the row since, a holder that refused it, a grant that denied it, an architect that
-// will not hold its role again, or the row's own deletion under its lease. The telling is held to
-// the one validity rule (record.Store.ForgetKeptDecisionsOf over record.KeptMembers): a row whose
-// issue the Dispatch chain no longer shows under this root since the catch-up was composed is not
-// deleted but left KEPT, for the gate root it stands under now to name. Only a row that told
-// nothing is left to settle another way — the hand-over of a superseded catch-up (supersededKept),
-// and otherwise the architect's next ready, which names every unclaimed decision. A failure
-// returns an error, so the row retries and tells again; a telling of what is already gone deletes
-// nothing.
+// superseded the row since, a holder that refused it, a grant that denied it, or an architect that
+// will not hold its role again. The telling is held to the one validity rule
+// (record.Store.ForgetKeptDecisionsOf over record.KeptMembers): a row whose issue the Dispatch
+// chain no longer shows under this root since the catch-up was composed is not deleted but left
+// KEPT, for the gate root it stands under now to name. Only a row that told nothing is left to
+// settle another way — the hand-over of a superseded catch-up (supersededKept), and otherwise the
+// architect's next ready, which names every unclaimed decision. A failure returns an error, so the
+// row retries and tells again; a telling of what is already gone deletes nothing.
 func (r *outbox) settleTold(ctx context.Context, row record.OutboxRow, payload record.Notice) error {
 	if payload.CatchUp == nil || payload.CatchUp.Kept == nil {
 		return nil

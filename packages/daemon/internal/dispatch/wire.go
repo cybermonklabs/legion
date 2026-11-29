@@ -23,6 +23,29 @@ type issueSummaryResponse struct {
 	ResolvedRepo     *string         `json:"resolved_repo"`
 	BlockedBy        []string        `json:"blocked_by"`
 	Claim            *claimResponse  `json:"claim"`
+	// PrimaryArtifactID is the issue's spec, "" for an issue that holds none.
+	PrimaryArtifactID string `json:"primary_artifact_id"`
+}
+
+// summary is the row as IssueSummary: one issue of Dispatch's listing.
+func (r issueSummaryResponse) summary() IssueSummary {
+	return IssueSummary{
+		Key:               r.Key,
+		Title:             r.Title,
+		Status:            r.Status,
+		Parent:            r.Parent,
+		Rank:              r.Rank,
+		Priority:          r.Priority,
+		Resolved:          resolvedPriority(r.ResolvedPriority, r.PriorityFrom),
+		HandedOver:        CarriesLegionLabel(r.Labels),
+		Labels:            r.Labels,
+		PrimaryArtifactID: r.PrimaryArtifactID,
+		LastSeq:           r.LastSeq,
+		ResolvedRepo:      deref(r.ResolvedRepo),
+		BlockedBy:         r.BlockedBy,
+		ClaimedBy:         r.Claim.holder(),
+		ClaimUnread:       r.Claim.unread(),
+	}
 }
 
 type issueResponse struct {

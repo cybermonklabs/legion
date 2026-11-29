@@ -161,6 +161,11 @@ func (r *statusRecorder) ListIssues(context.Context, string, []string) ([]dispat
 	return summaries, nil
 }
 
+// ParkedLabelled answers no issue: no route of the API prepares a person's approval.
+func (r *statusRecorder) ParkedLabelled(context.Context, string) ([]dispatch.IssueSummary, error) {
+	return nil, nil
+}
+
 // GetIssue answers Dispatch's issue read. Dispatch names the project of every issue it answers and
 // a sequence of 1 or more, and an API route's read of an issue is a reading of the copy only with
 // both (intake.ReadingOf, record.PutDispatchIssue), so an issue a case gives no project answers its
