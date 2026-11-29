@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -1023,14 +1024,21 @@ func TestTheOtherCredentialsAreUnaffectedByTheBrokerBranch(t *testing.T) {
 // resolves its caller again from a detached copy of that request, whose proof is already spent. A
 // second request carrying that proof is refused as the replay it is, while the re-resolution of
 // the connection it authenticated asks only whether the token is still live — which is what
-// whileCallerResolves calls on every heartbeat (callerStillResolves), driven here directly.
+// whileCallerResolves calls on every heartbeat (callerStillResolves), driven here directly. A
+// revocation reaches the open connection once the affirmative answer the verifier remembered has
+// lapsed, AffirmativeCacheTTL after it was remembered and not before: the cache reads the
+// verifier's clock (ciphertoken.Options.Now), a fake here that stands still until the row moves
+// it, first to a nanosecond short of that moment and then to it.
 func TestABrokerTokensReresolutionIsNotProofCheckedAgain(t *testing.T) {
 	t.Parallel()
-	rig := newBrokerTokenRig(t)
+	cacheClock := clocktest.New(time.Now())
+	rig := newBrokerTokenRig(t, func(options *ciphertoken.Options) { options.Now = cacheClock.Now })
 	caller := newBrokerCaller(t)
 	const token = "a-token-holding-a-socket-open"
 	rig.broker.Says(token, liveNamedToken(caller.jkt))
 	served := directServer(rig.deps)
+
+	remembered := cacheClock.Now()
 
 	admitted := caller.presenting(t, http.MethodGet, "/ws/live", token, nil)
 	actor, human, err := served.optionalActor(admitted)
@@ -1052,22 +1060,33 @@ func TestABrokerTokensReresolutionIsNotProofCheckedAgain(t *testing.T) {
 	}
 
 	// Once the broker stops holding the token live, the re-resolution refuses and the connection
-	// closes. The affirmative answer is remembered for a few seconds, so this reads past it.
+	// closes. The affirmative answer is remembered for AffirmativeCacheTTL, so the remembered
+	// answer still serves a nanosecond before that has passed on the cache's clock, and the
+	// refusal comes once it has.
 	rig.broker.Says(token, ciphertoken.Introspection{Active: false})
-	time.Sleep(ciphertoken.AffirmativeCacheTTL + 50*time.Millisecond)
+	cacheClock.Set(remembered.Add(ciphertoken.AffirmativeCacheTTL - time.Nanosecond))
+	if err := served.callerStillResolves(admitted); err != nil {
+		t.Fatalf("the re-resolution refused (%v) before AffirmativeCacheTTL had passed since the answer was remembered; want the remembered answer", err)
+	}
+	cacheClock.Set(remembered.Add(ciphertoken.AffirmativeCacheTTL))
 	if err := served.callerStillResolves(admitted); err == nil {
-		t.Fatal("a revoked token kept resolving on an open connection")
+		t.Fatalf("a revoked token kept resolving on an open connection %s after its answer was remembered; want the refusal once AffirmativeCacheTTL has passed",
+			ciphertoken.AffirmativeCacheTTL)
 	}
 }
 
 // TestTheRateRefusalCarriesTheWaitInItsHeader: the introspection bucket's refusal tells the
 // caller when to come back in Retry-After as well as in its prose, as the broker's own 429s do,
 // so a client reads the wait without parsing a sentence. The bucket here holds one request, so
-// the second presentation of a token the broker has not been asked about meets it.
+// the second presentation of a token the broker has not been asked about meets it. The bucket
+// reads the verifier's clock (ciphertoken.Options.Now), a fake here that never moves, so it
+// refills nothing between the two presentations however long the machine takes over them.
 func TestTheRateRefusalCarriesTheWaitInItsHeader(t *testing.T) {
 	t.Parallel()
+	bucketClock := clocktest.New(time.Now())
 	rig := newBrokerTokenRig(t, func(o *ciphertoken.Options) {
 		o.AddressLimit = ratelimit.Limit{Every: time.Minute, Burst: 1}
+		o.Now = bucketClock.Now
 	})
 	caller := newBrokerCaller(t)
 
