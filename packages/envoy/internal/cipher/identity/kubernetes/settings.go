@@ -205,7 +205,7 @@ func DefaultAccountRefusal(setting, text string) error {
 func podAccountRefusal(setting, text, account string) error {
 	switch {
 	case !oauthwire.AccountSubject.MatchString(account):
-		return fmt.Errorf("%s must name %s accounts, got %q (%w)", setting, AccountForm, text, identity.ErrAccountForm)
+		return &identity.FormError{Words: fmt.Sprintf("%s must name %s accounts, got %q", setting, AccountForm, text)}
 	case isDefaultServiceAccount(account):
 		return fmt.Errorf("%s names a namespace's default service account, got %q: every pod in that namespace whose spec names no account runs as it, so its token says nothing about which pod is asking; name a dedicated account", setting, text)
 	}

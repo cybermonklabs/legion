@@ -303,7 +303,10 @@ var ErrAccountForm = identity.ErrAccountForm
 // It is a function rather than a variable because each provider registers in its own init, which
 // runs after a package-level variable is set.
 func AccountFormError() error {
-	return fmt.Errorf("%w: an account is %s", ErrAccountForm, accountForms())
+	// The sentence the broker's own config gave before the forms moved into the providers, with
+	// this build's forms in it: an operator greps for these words (spec R5), and errors.Is still
+	// classifies the refusal through identity.FormError.
+	return &identity.FormError{Words: "config: an account is " + accountForms()}
 }
 
 // AccountForms is every registered provider's account form, in rank order: how a setting names

@@ -250,3 +250,17 @@ type Mention struct {
 // an account of its kind. A setting matches it (errors.Is) to refuse in its own words, naming
 // its entry form.
 var ErrAccountForm = errors.New("the account is written in no form this build of cipherd reads")
+
+// FormError is a refusal of an account's form in the setting's own words, carrying ErrAccountForm
+// for the readers that classify it (errors.Is) without printing the sentinel inside the sentence:
+// what an operator greps for is the words their setting has always given them, and what the code
+// branches on is the sentinel.
+type FormError struct {
+	// Words is the whole refusal, as the setting words it.
+	Words string
+}
+
+func (e *FormError) Error() string { return e.Words }
+
+// Unwrap answers ErrAccountForm, so errors.Is classifies this refusal without its text.
+func (e *FormError) Unwrap() error { return ErrAccountForm }
