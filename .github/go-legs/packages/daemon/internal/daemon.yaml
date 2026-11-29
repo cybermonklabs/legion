@@ -1414,7 +1414,7 @@
   - TestPollHoldReleaseReleasesASecondHoldTheSamePositionReaches  # 0.4 s
   - TestPollHoldReleaseRetriesAFailedClosingPass  # 0.3 s
   - TestPollHoldReleaseWarnsWhenAHoldPersistsPastItsBound  # 0.2 s
-  - TestPrepareArtifactReadsTheIssueOnlyForAPersonsOwnApproval  # 1.5 s
+  - TestPrepareArtifactReadsTheParkedListingOnlyForAPersonsOwnApproval  # 1.5 s
   - TestPrepareIssueReadsWhoSetTheLabelOfAnUnrecordedTriageRoot  # 1.2 s
   - TestProjectRecordsExpediteWakesOnlyWhenItMovedARow  # 0.1 s
   - TestProvisionsOfTwoIssuesOverlapAndTheirStoreStepsDoNot  # 0.1 s
