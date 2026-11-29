@@ -89,24 +89,27 @@ var errRequestReportTimeout = fmt.Errorf("the daemon gave no answer within the r
 //     (pendingRequest's taken, post): every request of a call that failed, and each request an
 //     answer did not keep. A call fails on every ending but an answer and a 4xx other than 408 or
 //     429, whoever sent the 4xx (call): the bridge cannot encode the report or build its request,
-//     the connection is refused or drops, the call reaches requestReportTimeout (10 s), the answer
-//     cannot be read, or the answer is a 5xx, a 408 or a 429, from the daemon or a proxy, whatever
-//     its body. A report is one call, a chunk of at most claim.MaxModelRequests (200) requests, all
-//     fresh or all put back; a report on its way is a call that has not ended yet.
+//     the connection is refused or drops, the call reaches requestReportTimeout (10 s), an answer
+//     that is not a 4xx other than 408 or 429 cannot be read, or the answer is a 5xx, a 408 or a
+//     429, from the daemon or a proxy, whatever its body. A 4xx is read by its status alone: one
+//     other than 408 or 429 is no failed call even where its body cannot be read, since the bridge
+//     reads the status before the error of the body's read (call, postJSON). A report is one call,
+//     a chunk of at most claim.MaxModelRequests (200) requests, all fresh or all put back; a report
+//     on its way is a call that has not ended yet.
 //   - A fresh request, open or pending, is due requestDueAfter after its end, requestSendMargin
 //     (2 s) short of requestWindow (15 s), on the bridge's clock, and one the bridge reads after
 //     that moment is due at once. The margin has one reason: a timer fires late, never early, and
 //     on a loaded machine (a production pod runs several roles on 2 CPUs, and roles compile there)
 //     it fires late by as much as the machine delays the bridge's process; the tester measured Oh
 //     My Pi's timers up to 0.75 s late under a Go compile
-//     (dispatch://INFRA-5899/artifact/tester-round12-fa6edafe-log). The margin covers that delay
-//     and the call's start. One window serves the bridge, whatever session a request ran in,
-//     armed for the earliest moment due (windowDueLocked): the first request arms it, and a request
-//     whose own moment comes before the window armed arms it again (armLocked). A window that
-//     fires before it is due, since a block moved the oldest end on, is armed again; one that is
-//     due closes every open request and flushes (flushLocked), as a turn's `result` does. A flush
-//     sends every fresh request pending at once, whatever report is on its way, in chunks of at
-//     most 200, each a call of its own that waits for no answer.
+//     (dispatch://INFRA-5899/artifact/tester-round12-fa6edafe-log). The margin covers that delay.
+//     One window serves the bridge, whatever session a request ran in, armed for the earliest
+//     moment due (windowDueLocked): the first request arms it, and a request whose own moment comes
+//     before the window armed arms it again (armLocked). A window that fires before it is due,
+//     since a block moved the oldest end on, is armed again; one that is due closes every open
+//     request and flushes (flushLocked), as a turn's `result` does. A flush sends every fresh
+//     request pending at once, whatever report is on its way, in chunks of at most 200, each a call
+//     of its own that waits for no answer.
 //   - A put-back request. S1 (dispatch://INFRA-5899/spec) does not bound it: the retry rule that
 //     follows does. It is due requestWindow after the end of the call that put it back
 //     (windowDueLocked), not requestDueAfter, whose margin is a fresh request's (above), and only
@@ -124,11 +127,11 @@ var errRequestReportTimeout = fmt.Errorf("the daemon gave no answer within the r
 //     its own report's requests, and the daemon takes a request again by its id and keeps the later
 //     end (record.Store.KeepModelRequests), so a crossing changes nothing it decides.
 //   - Dropped. A report answered with a 4xx other than 408 or 429, by the daemon or a proxy, is
-//     dropped with a line, and its requests are not put back. A request the contract's
-//     per-request schema refuses (claim.ModelRequestProblem) is dropped where the bridge reads it
-//     (assistant), with a line naming its id and the reason, so it never shares a report and the
-//     session's other requests still leave. A request older than the hour the host keeps
-//     (claim.ModelRequestsSpan) is dropped with a line at a flush.
+//     dropped with a line, even where the answer's body cannot be read, and its requests are not
+//     put back. A request the contract's per-request schema refuses (claim.ModelRequestProblem) is
+//     dropped where the bridge reads it (assistant), with a line naming its id and the reason, so
+//     it never shares a report and the session's other requests still leave. A request older than
+//     the hour the host keeps (claim.ModelRequestsSpan) is dropped with a line at a flush.
 //   - A turn's `result` closes every open request and flushes: every pending fresh request leaves
 //     at once, and put-back requests follow their rule.
 //   - Claude Code's end. Once Claude Code has ended, by its own exit or the bridge's stop, and the

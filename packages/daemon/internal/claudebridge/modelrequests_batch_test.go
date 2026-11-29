@@ -2,6 +2,7 @@ package claudebridge
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -10,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -656,38 +658,53 @@ func TestModelRequestsDropsRequestsPastKeepWindow(t *testing.T) {
 	}
 }
 
-// A report answered with a 408 or a 429 failed, from the daemon or a proxy and whatever its body,
-// and its request is put back, due requestWindow after the call; any other 4xx, the daemon's
-// refusal or a proxy's page, drops it with a line (modelRequests' doc).
+// A report answered with a 4xx is read by its status alone, from the daemon or a proxy and
+// whatever its body, even one that cannot be read: a 408 or a 429 failed, and its request is put
+// back, due requestWindow after the call; any other 4xx, the daemon's refusal or a proxy's page,
+// drops it with a line (modelRequests' doc). A body that cannot be read is one the stand-in cuts
+// short (cutShort): the bridge's read of that answer ends on an error, which the row checks it
+// did, and no other row's read does.
 func TestModelRequestsPutsBackA408OrA429AndDropsAnyOther4xx(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name   string
 		status int
 		body   string
-		again  bool
+		// cut is whether the stand-in cuts body short (cutShort), else it writes the whole of it.
+		cut   bool
+		again bool
 	}{
-		{"the daemon's 408", http.StatusRequestTimeout, `{"error":"the daemon gave up on the body"}`, true},
-		{"a proxy's 408", http.StatusRequestTimeout, "<html><body><h1>408 Request Timeout</h1></body></html>", true},
-		{"the daemon's 429", http.StatusTooManyRequests, `{"error":"too many reports"}`, true},
-		{"a proxy's 429", http.StatusTooManyRequests, "<html><body><h1>429 Too Many Requests</h1></body></html>", true},
-		{"the daemon's 409", http.StatusConflict, `{"error":"the claim's launch generation 4 is not its current one"}`, false},
-		{"a proxy's 403", http.StatusForbidden, "<html><body><h1>403 Forbidden</h1></body></html>", false},
+		{"the daemon's 408", http.StatusRequestTimeout, `{"error":"the daemon gave up on the body"}`, false, true},
+		{"a proxy's 408", http.StatusRequestTimeout, "<html><body><h1>408 Request Timeout</h1></body></html>", false, true},
+		{"the daemon's 429", http.StatusTooManyRequests, `{"error":"too many reports"}`, false, true},
+		{"a proxy's 429", http.StatusTooManyRequests, "<html><body><h1>429 Too Many Requests</h1></body></html>", false, true},
+		{"a 429 whose body cannot be read", http.StatusTooManyRequests, "<html><body><h1>429 Too Many Requests</h1></body></html>", true, true},
+		{"the daemon's 409", http.StatusConflict, `{"error":"the claim's launch generation 4 is not its current one"}`, false, false},
+		{"a proxy's 403", http.StatusForbidden, "<html><body><h1>403 Forbidden</h1></body></html>", false, false},
+		{"a 403 whose body cannot be read", http.StatusForbidden, "<html><body><h1>403 Forbidden</h1></body></html>", true, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			r := newModelRequestRig(t, func(w http.ResponseWriter, ids []string, attempt int) {
-				if attempt == 1 {
+				switch {
+				case attempt == 1 && row.cut:
+					cutShort(t, w, row.status, row.body)
+				case attempt == 1:
 					w.WriteHeader(row.status)
 					_, _ = io.WriteString(w, row.body)
-					return
+				default:
+					_ = json.NewEncoder(w).Encode(claim.ModelRequestsResponse{Kept: ids})
 				}
-				_ = json.NewEncoder(w).Encode(claim.ModelRequestsResponse{Kept: ids})
 			})
+			reads := &answerReads{RoundTripper: r.reporter.client.Transport}
+			r.reporter.client = &http.Client{Transport: reads}
 			r.assistant("a", r.clock.Now())
 			r.result()
 			r.expectBatch(t, []string{"a"})
 			r.awaitAnswer(t)
+			if failed := reads.failed.Load(); failed != row.cut {
+				t.Fatalf("the bridge's read of the answer ended on an error: %t, want %t", failed, row.cut)
+			}
 			if row.again {
 				r.fireWindow(t, r.clock.Now().Add(requestWindow))
 				r.expectBatch(t, []string{"a"})
@@ -700,6 +717,51 @@ func TestModelRequestsPutsBackA408OrA429AndDropsAnyOther4xx(t *testing.T) {
 			}
 		})
 	}
+}
+
+// cutShort answers status with half of body under a Content-Length for the whole of it, then
+// closes the connection through http.Hijacker, so the client reads the status, part of the body,
+// then an unexpected end.
+func cutShort(t *testing.T, w http.ResponseWriter, status int, body string) {
+	t.Helper()
+	conn, out, err := w.(http.Hijacker).Hijack()
+	if err != nil {
+		t.Errorf("hijack the connection: %v", err)
+		return
+	}
+	defer func() { _ = conn.Close() }()
+	_, _ = fmt.Fprintf(out, "HTTP/1.1 %d %s\r\nContent-Length: %d\r\n\r\n%s",
+		status, http.StatusText(status), len(body), body[:len(body)/2])
+	_ = out.Flush()
+}
+
+// answerReads is a client's transport that records whether the read of an answer's body ended on
+// an error, as the read of a body cut short of its Content-Length does.
+type answerReads struct {
+	http.RoundTripper
+	failed atomic.Bool
+}
+
+func (a *answerReads) RoundTrip(request *http.Request) (*http.Response, error) {
+	response, err := a.RoundTripper.RoundTrip(request)
+	if err == nil {
+		response.Body = answerBody{ReadCloser: response.Body, failed: &a.failed}
+	}
+	return response, err
+}
+
+// answerBody is an answer's body that records a read ending on an error other than its end.
+type answerBody struct {
+	io.ReadCloser
+	failed *atomic.Bool
+}
+
+func (b answerBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err != nil && !errors.Is(err, io.EOF) {
+		b.failed.Store(true)
+	}
+	return n, err
 }
 
 // A call that fails before it leaves failed, and its request is put back (modelRequests' doc):

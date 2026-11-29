@@ -731,10 +731,9 @@ var noProjectHasTheKey = json.RawMessage("null")
 // authored by one host session (?author_session=) across issues and unlinked project documents,
 // or every open ask on one project's issues and documents (?project=) regardless of author --
 // issue-owned via issues.project_key, document-owned via artifacts.project_key -- beside that
-// project's default assignee, which it answers even where the project has no open ask, and
-// leaves out at a cut whose records do not give it. Exactly one of the two query parameters
-// selects the scope. A human clarification leaves an ask open but makes the author responsible
-// for the next reply.
+// project's default assignee (openAsksResponse.DefaultAssignee). Exactly one of the two query
+// parameters selects the scope. A human clarification leaves an ask open but makes the author
+// responsible for the next reply.
 func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -831,13 +830,13 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 			`+clock+`,
 			exists (select 1 from mine where $2::timestamptz is not null and created_at >= $2),
 			coalesce((select jsonb_agg(to_jsonb(active) order by resolved_priority asc nulls last, created_at asc, id) from active), '[]'::jsonb),
-			-- The project's own default beside its asks, in this one statement so that both are
-			-- read from one snapshot and a move of the default cannot fall between them, and
-			-- whether a project has the key (at the cut, at one), so that the handler tells three
-			-- cases apart: the login as JSON, no project with the key, and a project whose default
-			-- is SQL null. The column is not null, so only the projects shadow answers that last,
-			-- at a cut whose records do not give the default (asof's projectsShadow). An author's
-			-- read names no project, and the handler reads neither.
+			-- The project's default and whether the project exists, read beside its asks in
+			-- this one statement so that all three come from one snapshot and a move of the
+			-- default cannot fall between them. The default is SQL null where no project has
+			-- the key and where the projects shadow at a cut gives none (asof's projectsShadow);
+			-- whether the project exists tells the two apart. The handler reads both into
+			-- default_assignee (openAsksResponse.DefaultAssignee). An author's read names no
+			-- project, and the handler reads neither.
 			exists (select 1 from projects where key = $3),
 			(select to_jsonb(default_assignee) from projects where key = $3)
 	`, args...).Scan(&asOf, &openedSince, &rawAsks, &projectFound, &defaultAssignee)
@@ -857,10 +856,9 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 		OpenedSince: openedSince,
 		Asks:        asks,
 	}
-	// A ?project= read answers the project's default, or null where no project has the key. A
-	// project whose default is SQL null is one a cut's records do not give, which the answer
-	// leaves out (openAsksAtTheCut). With no cut no project holds one, and the answer would be
-	// null, as it was before reads at a cut.
+	// A ?project= read sets default_assignee from the statement's two values, as
+	// openAsksResponse.DefaultAssignee says. Only the projects shadow at a cut holds a project
+	// whose default is SQL null: defaultUnknown has openAsksAtTheCut leave the member out.
 	defaultUnknown := false
 	if project != "" {
 		switch {
