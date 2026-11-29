@@ -306,7 +306,9 @@ func TestAMentionInFlightAtAKillReachesItsSessionOnceAfterTheClaimLapses(t *test
 // Nothing releases the resend's lookups of s1, so each ends at the window the listener client
 // gives it on the server's clock, a fake: the sweep runs on a goroutine of its own, and the wait
 // for the attempt moves the fake to the end of each held lookup's window and through the
-// take-over's backoffs (stepListenerWaits).
+// take-over's backoffs (stepListenerWaits). The outbox holds s1's copy back while the resend runs
+// and reads it again mentionPendingDelay later, a wait on the database's clock: the test's last
+// wait writes that wait passed on the copy's row and wakes the outbox, rather than wait it out.
 func TestAMentionClaimedByAKilledProcessStillReachesItsSessionWhenTheResendFails(t *testing.T) {
 	t.Parallel()
 	clock := clocktest.New(time.Now())
@@ -365,8 +367,29 @@ func TestAMentionClaimedByAKilledProcessStillReachesItsSessionWhenTheResendFails
 		t.Fatalf("resume the owed deliveries: %v", err)
 	}
 
+	// The outbox held s1's copy back while the resend ran, releasing its row for mentionPendingDelay
+	// (2 s) on the database's clock, as the route roster's TTL is judged there (expireStoredRoster):
+	// no clock of the server's reaches that wait, so each pass of this wait that finds the copy held
+	// back writes it due now and wakes the outbox as an insert of events does (migration 0107's
+	// notify on dispatch_events), and the outbox's next pass reads the row. The write moves when the
+	// copy is read and nothing of what it is: that pass decides it by the mention's attempts as any
+	// pass does, so the count below still holds s1 to exactly one copy. A row a pass has claimed is
+	// due fallbackClaim (a minute) out and is that pass's to record, which writes only a row still
+	// at its claim, so the write leaves alone any row due more than 2 s out; a pass that finds no
+	// held copy writes nothing and wakes nothing.
 	copies := 0
 	testwait.Until(t, fmt.Sprintf("the outbox to publish every event of %s and settle every held copy", issue.Key), func() (string, bool) {
+		if _, err := database.Pool.Exec(context.Background(), `
+			with held as (
+				update comment_fallback_copies set next_attempt_at = now()
+				where comment_id = $1 and settled_at is null
+					and next_attempt_at > now() and next_attempt_at <= now() + interval '2 seconds'
+				returning 1
+			)
+			select pg_notify($2, '') from held
+		`, claimed.ID, EventsChannel); err != nil {
+			t.Fatalf("make the held copy of %s due: %v", claimed.ID, err)
+		}
 		var unpublished, unsettled int
 		if err := database.Pool.QueryRow(context.Background(), `
 			select (select count(*) from events where issue_key = $1 and published_at is null),
