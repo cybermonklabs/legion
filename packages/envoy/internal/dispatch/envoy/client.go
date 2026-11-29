@@ -522,8 +522,9 @@ func (c *Client) do(ctx context.Context, route string, marked bool, build func()
 		}
 		return response, nil
 	}
-	// tryIdentity is a try on Dispatch's identity, made again while the listener answers that it
-	// could not check the token and the call's window holds the wait it names.
+	// tryIdentity makes the call once, and, for a client that presents Dispatch's identity, again
+	// while the listener answers that it could not check the token and the call's window holds
+	// the wait it names.
 	tryIdentity := func() (*http.Response, error) {
 		for {
 			response, err := try(false)

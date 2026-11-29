@@ -792,8 +792,9 @@ func main() {
 	//     that died left owed - keeps a timer of its own below, because no wake announces either:
 	//     a death commits nothing.
 	//   - boot passes, which run at start: the embedding coverage pass, which embedqueue.Run starts
-	//     on a process with an embedder once it has registered (embedqueue's runCoverage), and the
-	//     task progress reconciliation (retrying, briefly, rows another writer held).
+	//     on a process with an embedder once it has registered, and part of which it then repeats
+	//     on a timer of its own (runCoverage), and the task progress reconciliation (retrying,
+	//     briefly, rows another writer held).
 	//   - timers that stay, because GitHub has no feed of what they would miss - a webhook that
 	//     never arrived, a delivery that failed: the delivery reconcile and the architecture
 	//     import every 5 minutes, each starting after a random delay within one interval
