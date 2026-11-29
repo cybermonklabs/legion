@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/checkstatetest"
@@ -212,61 +213,90 @@ func TestAFailStateBeforeTheTesterCompletesStartsNothing(t *testing.T) {
 }
 
 // Each step of the type testing among the steps the issue runs passes when each check it reads
-// reads yes at its head, and its run ends passed; a check that reads no ends it failed, returning
-// the work to the step a failed step returns to. A check that a CI job runs, k3 here, counts too
-// while the engine reads every check (TestingLeavesCI false, as the daemon wires it until the end
-// of a task holds the checks a CI job runs); leaving those checks out, a fail of k3 fails no
-// testing step. Each case runs under both values. The issue here has no plan rows, so it walks the
-// steps of the task default on today's line (todaysWalk).
+// reads yes at its head, and its run ends passed, moving the task on to its next step; a check that
+// reads no ends it failed, returning the work to the step a failed step returns to, the step of the
+// type implementation before it. A check that a CI job runs, k3 here, counts too while the engine
+// reads every check (TestingLeavesCI false, as the daemon wires it until the end of a task holds
+// the checks a CI job runs); leaving those checks out, a fail of k3 fails no testing step. Each case
+// runs under both values, on each testing step of two walks: the steps of the task default on
+// today's line (todaysWalk), for an issue with no plan rows, and the steps the issue's owner picked
+// in a plan (cybermonklabs/legion#4611), `implementer tester acceptance:owner`, for an issue whose
+// plan rows pick them. There a pass moves the task to the owner's acceptance, which no review comes
+// before, and the task stands where its plan rows say it moved.
 func TestATestingStepPassesWhenItsChecksPass(t *testing.T) {
 	t.Parallel()
-	w := todaysWalk()
-	implementing, _ := w.PlaceOf(phase.Implementing)
-	tested := 0
+	owners := []string{"implementer", "tester", "acceptance:owner"}
+	ownersSteps := stepsPlanRows("LEGION-208", 1, owners...)
 	k3Failed := []intake.DispatchCheckState{passOf("k1", "tester"), passOf("k2", "tester"), inCI(stateOf("k3", "no", "fail", "ci"), "failure")}
-	for i, step := range w.Steps {
-		if step.Type != plan.TypeTesting {
-			continue
+	for _, walk := range []struct {
+		name string
+		// plan is the steps the owner picked for the issue's plan rows, nil for no plan rows.
+		plan []string
+		w    Walk
+		// passTo is the phase of the step after the testing step, where its pass moves the task.
+		passTo phase.Phase
+	}{
+		{"no plan rows, today's default steps", nil, todaysWalk(), phase.Reviewing},
+		{"plan rows, the owner's steps " + strings.Join(owners, " "), owners,
+			Walk{Stored: true, Task: "a", Steps: ownersSteps, Line: record.Line(ownersSteps)}, phase.Accepting},
+	} {
+		w := walk.w
+		implementing, _ := w.PlaceOf(phase.Implementing)
+		tested := 0
+		for i, step := range w.Steps {
+			if step.Type != plan.TypeTesting {
+				continue
+			}
+			p, place := w.Line[i], i+1
+			tested++
+			for _, tc := range []struct {
+				name    string
+				leaveCI bool
+				states  []intake.DispatchCheckState
+				want    phase.Phase
+				result  string
+				back    *int
+			}{
+				{"each check reads yes", false, []intake.DispatchCheckState{passOf("k1", "tester"), passOf("k2", "tester")}, walk.passTo, string(ResultPassed), nil},
+				{"each check reads yes", true, []intake.DispatchCheckState{passOf("k1", "tester"), passOf("k2", "tester")}, walk.passTo, string(ResultPassed), nil},
+				{"a check that a CI job runs reads no", false, k3Failed, phase.Implementing, string(ResultFailed), &implementing.Position},
+				{"a check that a CI job runs reads no", true, k3Failed, walk.passTo, string(ResultPassed), nil},
+				{"a check reads no", false, []intake.DispatchCheckState{passOf("k1", "tester"), stateOf("k2", "no", "fail")}, phase.Implementing, string(ResultFailed), &implementing.Position},
+				{"a check reads no", true, []intake.DispatchCheckState{passOf("k1", "tester"), stateOf("k2", "no", "fail")}, phase.Implementing, string(ResultFailed), &implementing.Position},
+			} {
+				t.Run(fmt.Sprintf("%s, step %d (%s): %s (TestingLeavesCI %t)", walk.name, place, p, tc.name, tc.leaveCI), func(t *testing.T) {
+					pool := migratedPool(t)
+					engine := stepEngine(nil)
+					engine.cfg.TestingLeavesCI = tc.leaveCI
+					if walk.plan == nil {
+						stepRoot(t, pool, phase.Implementing)
+					} else {
+						root := stepRoot(t, pool, phase.Admitted)
+						seedStepsPlan(t, pool, root.Key, root.Generation, walk.plan...)
+						move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
+					}
+					move(t, pool, engine, "LEGION-208", TriggerImplementationReady, "", record.PhaseRow{})
+					assertPhase(t, pool, p)
+					applyStates(t, pool, engine, "LEGION-208", statesRepo, headOne, 1, tc.states...)
+					if result, err := intake.ApplyFact(context.Background(), pool, "api", "tested", intake.HandoffComplete{
+						Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim", Summary: "tested",
+						Commit: headOne, HandoffRecord: "test-1", HandoffVersion: 1, StatesSerial: int64(len(tc.states)),
+					}, engine, admissionStub{}); err != nil || result.Refusal != nil {
+						t.Fatalf("apply the tester's completion: %+v, %v", result.Refusal, err)
+					}
+					assertPhase(t, pool, tc.want)
+					if walk.plan != nil {
+						at, _ := w.PlaceOf(tc.want)
+						assertWalksAt(t, pool, engine, "LEGION-208", tc.want, at)
+					}
+					_, end := runOf(stepWrites(t, pool, "LEGION-208"), record.PlaceStep, place)
+					assertEndOf(t, end, w.Task, record.PlaceStep, place, 1, tc.result, tc.back)
+				})
+			}
 		}
-		p, place := w.Line[i], placeOf("step", i+1)
-		tested++
-		for _, tc := range []struct {
-			name    string
-			leaveCI bool
-			states  []intake.DispatchCheckState
-			want    phase.Phase
-			result  string
-			back    *int
-		}{
-			{"each check reads yes", false, []intake.DispatchCheckState{passOf("k1", "tester"), passOf("k2", "tester")}, phase.Reviewing, string(ResultPassed), nil},
-			{"each check reads yes", true, []intake.DispatchCheckState{passOf("k1", "tester"), passOf("k2", "tester")}, phase.Reviewing, string(ResultPassed), nil},
-			{"a check that a CI job runs reads no", false, k3Failed, phase.Implementing, string(ResultFailed), &implementing.Position},
-			{"a check that a CI job runs reads no", true, k3Failed, phase.Reviewing, string(ResultPassed), nil},
-			{"a check reads no", false, []intake.DispatchCheckState{passOf("k1", "tester"), stateOf("k2", "no", "fail")}, phase.Implementing, string(ResultFailed), &implementing.Position},
-			{"a check reads no", true, []intake.DispatchCheckState{passOf("k1", "tester"), stateOf("k2", "no", "fail")}, phase.Implementing, string(ResultFailed), &implementing.Position},
-		} {
-			t.Run(fmt.Sprintf("step %d (%s): %s (TestingLeavesCI %t)", place.Place, p, tc.name, tc.leaveCI), func(t *testing.T) {
-				pool := migratedPool(t)
-				engine := stepEngine(nil)
-				engine.cfg.TestingLeavesCI = tc.leaveCI
-				stepRoot(t, pool, phase.Implementing)
-				move(t, pool, engine, "LEGION-208", TriggerImplementationReady, "", record.PhaseRow{})
-				assertPhase(t, pool, p)
-				applyStates(t, pool, engine, "LEGION-208", statesRepo, headOne, 1, tc.states...)
-				if result, err := intake.ApplyFact(context.Background(), pool, "api", "tested", intake.HandoffComplete{
-					Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim", Summary: "tested",
-					Commit: headOne, HandoffRecord: "test-1", HandoffVersion: 1, StatesSerial: int64(len(tc.states)),
-				}, engine, admissionStub{}); err != nil || result.Refusal != nil {
-					t.Fatalf("apply the tester's completion: %+v, %v", result.Refusal, err)
-				}
-				assertPhase(t, pool, tc.want)
-				_, end := runOf(stepWrites(t, pool, "LEGION-208"), place.Kind, place.Place)
-				assertEnd(t, end, place.Kind, place.Place, 1, tc.result, tc.back)
-			})
+		if tested == 0 {
+			t.Fatalf("the steps %v of the walk %s hold no step of the type testing, so nothing was tested", w.Steps, walk.name)
 		}
-	}
-	if tested == 0 {
-		t.Fatalf("the steps %v hold no step of the type testing, so nothing was tested", w.Steps)
 	}
 }
 

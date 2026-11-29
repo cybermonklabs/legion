@@ -38,23 +38,30 @@ func returnEngine() *Engine {
 }
 
 // seedStepsPlan writes the plan key's owner gave for its run generation: version 2, one task a
-// whose steps are words, each `role` or `role:key`, with the type plan.BuiltinRoles gives its
-// role, waiting at no act.
+// whose steps are words (stepsPlanRows), waiting at no act.
 func seedStepsPlan(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, words ...string) {
 	t.Helper()
 	v := record.PlanVersion{Issue: key, Generation: generation, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 		GivenBy: claim.Token(treeRoleToken(t, key, claim.RoleArchitect)), GivenAt: stepClock}
 	task := record.PlanTask{Issue: key, Generation: generation, Task: "a", PlanVersion: 2, BlockText: "Build the widget.", State: record.TaskWaiting}
-	roles := plan.BuiltinRoles()
-	steps := make([]record.PlanStep, 0, len(words))
-	for i, word := range words {
-		role, key, _ := strings.Cut(word, ":")
-		steps = append(steps, record.PlanStep{Issue: v.Issue, Generation: generation, Task: "a", Position: i + 1, Role: role,
-			AgentKey: key, Type: roles[role].Type})
-	}
+	steps := stepsPlanRows(key, generation, words...)
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		return record.NewStore().PutPlan(t.Context(), tx, v, []record.PlanTask{task}, steps)
 	})
+}
+
+// stepsPlanRows is the plan rows of the steps of task a of key's run generation that seedStepsPlan
+// writes: one step for each of words, each `role` or `role:key`, by place from 1, with the type
+// plan.BuiltinRoles gives its role.
+func stepsPlanRows(key string, generation uint64, words ...string) []record.PlanStep {
+	roles := plan.BuiltinRoles()
+	steps := make([]record.PlanStep, 0, len(words))
+	for i, word := range words {
+		role, agent, _ := strings.Cut(word, ":")
+		steps = append(steps, record.PlanStep{Issue: key, Generation: generation, Task: "a", Position: i + 1, Role: role,
+			AgentKey: agent, Type: roles[role].Type})
+	}
+	return steps
 }
 
 // reviewRequestsChanges ends key's review round, in reviewing, with a request for changes whose

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -297,5 +298,25 @@ func (r *statesRig) movedBackFailing(head string, failing ...record.FailingCheck
 	if newest := lines[len(lines)-1]; newest["issue"] != "LEGION-208" || newest["move"] != string(phase.Implementing) || newest["head"] != head ||
 		!slices.Equal(lineStrings(newest, "failing"), checkIDs(failing)) || len(lineStrings(newest, "waiting")) != 0 {
 		r.t.Fatalf("the newest line %q = %v, want move implementing, the head %q and failing %v", testingMoveDecided, newest, head, checkIDs(failing))
+	}
+}
+
+// taskNames fails unless the implementer's task (startTask), read once movedBackFailing found its
+// one start, names each check of named and no check of unnamed, each read in the task itself as a
+// word of its own: the check's id with no letter or digit beside it, so k3 is not read in k30.
+// movedBackFailing reads the checks of a move back through its notice; this reads the task.
+func (r *statesRig) taskNames(named []string, unnamed ...string) {
+	r.t.Helper()
+	task := startTask(r.t, r.pool, claim.RoleImplementer)
+	words := strings.FieldsFunc(task, func(c rune) bool { return !unicode.IsLetter(c) && !unicode.IsDigit(c) })
+	for _, check := range named {
+		if !slices.Contains(words, check) {
+			r.t.Fatalf("the implementer's task %q does not name %s", task, check)
+		}
+	}
+	for _, check := range unnamed {
+		if slices.Contains(words, check) {
+			r.t.Fatalf("the implementer's task %q names %s, want it not named", task, check)
+		}
 	}
 }
