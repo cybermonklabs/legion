@@ -42,7 +42,7 @@ var errEarlierAttemptInProcess = errors.New("the request ended while an earlier 
 //
 // The listener's other publishes under a message id do not take it, and the earlier publish the
 // refusal names stores the one copy all the same. The webhook routes (webhookRoutes:
-// internal/webhook's GitHub, Slack and Ghost Wispr handlers) answer their request by a publish
+// internal/webhook's GitHub and Slack handlers) answer their request by a publish
 // under the delivery's id, so a refusal there is answered 503 and logged `<source> publish in
 // process`, which no alarm counts (internal/webhook's failureOutcome); no sender limit charges a
 // webhook, and a redelivery, where its sender makes one, is answered by that copy as a duplicate.
