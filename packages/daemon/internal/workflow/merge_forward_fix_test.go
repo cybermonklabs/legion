@@ -154,12 +154,6 @@ func askedOfImplementer(t *testing.T, engine *Engine, moves ...TriggerKind) *fix
 	return r
 }
 
-// leavingCIEngine is returnEngine whose testing move leaves out the checks a CI job runs, the
-// narrowed testing step a fix stands beside.
-func leavingCIEngine() *Engine {
-	return returnEngine()
-}
-
 // A fix that opens while the implementer owes the merge forward of the head takes that merge as its
 // own first work: the fix opens at once, its job read stands, and its failure row names it; the
 // record's ask names the fix (record.MergeForward.Fix), so each message of that ask still queued
@@ -241,7 +235,7 @@ func TestAFixTakesTheMergeItsAgentOwes(t *testing.T) {
 		before func(r *fixRig)
 	}{
 		{name: "the tester's report at X stands"},
-		{name: "the tester's report at X stands after a restart", before: func(r *fixRig) { r.engine = leavingCIEngine() }},
+		{name: "the tester's report at X stands after a restart", before: func(r *fixRig) { r.engine = returnEngine() }},
 		{name: "the tester's report at X stands once the landing is an earlier one", before: func(r *fixRig) {
 			pr := recordedPR(r.t, r.pool, "LEGION-208")
 			pr.MergeForward = &record.MergeForward{Head: headTwo, Base: "main", Role: claim.RoleImplementer, Phase: phase.Testing,
@@ -250,7 +244,7 @@ func TestAFixTakesTheMergeItsAgentOwes(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			engine := leavingCIEngine()
+			engine := returnEngine()
 			r := askedOfImplementer(t, engine, TriggerImplementationReady)
 			assertPhase(t, r.pool, phase.Testing)
 			r.fails(fixHead, "k-ci")
@@ -302,7 +296,7 @@ func TestAFixTakesTheMergeItsAgentOwes(t *testing.T) {
 	// The fence still stands for a merge no fix took: with a landing of X at Y that no fix took
 	// kept before a later landing that fix 1 took, the tester's completion at X is refused.
 	t.Run("control: an ordinary landing beside the fix's own history refuses X", func(t *testing.T) {
-		r := newFixRig(t, leavingCIEngine(), []string{"implementer", "tester", "reviewer"}, TriggerImplementationReady)
+		r := newFixRig(t, returnEngine(), []string{"implementer", "tester", "reviewer"}, TriggerImplementationReady)
 		pr := recordedPR(t, r.pool, "LEGION-208")
 		pr.HeadSHA, pr.Base = headThree, "main"
 		pr.MergeForward = &record.MergeForward{Head: headThree, Base: "main", Role: claim.RoleImplementer, Phase: phase.Testing,

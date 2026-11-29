@@ -19,6 +19,7 @@ import {
   textSecondaryOnCanvas,
   textSecondaryOnSurface,
 } from "../../theme/classes";
+import { shortCommit } from "../issue-page/verification-filter/statement-state";
 import {
   type PlannedStep,
   type ShownState,
@@ -274,9 +275,13 @@ function Commits({ commits }: { commits: StepCommits | null }): ReactNode {
   if (commits === null) return NONE;
   return (
     <span className="font-mono" title={`${commits.start ?? NONE}..${commits.end ?? NONE}`}>
-      <span className="whitespace-nowrap">{commits.start?.slice(0, 10) ?? NONE}..</span>
+      <span className="whitespace-nowrap">
+        {commits.start === null ? NONE : shortCommit(commits.start)}..
+      </span>
       <wbr />
-      <span className="whitespace-nowrap">{commits.end?.slice(0, 10) ?? NONE}</span>
+      <span className="whitespace-nowrap">
+        {commits.end === null ? NONE : shortCommit(commits.end)}
+      </span>
     </span>
   );
 }

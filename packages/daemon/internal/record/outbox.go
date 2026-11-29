@@ -3679,7 +3679,7 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.OwnFix && value.Branch == "" {
 			return fmt.Errorf("an update ask to the fix names the fix's own branch")
 		}
-		if value.FixReads && (value.Branch != "" || value.OwnFix) {
+		if value.FixReads && value.Branch != "" {
 			return fmt.Errorf("an update ask to a fix that reads its job names no branch: it pushes nothing")
 		}
 	case MergeQueueRead:

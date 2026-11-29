@@ -1333,8 +1333,9 @@ func (e *Engine) tellGateMoved(ctx context.Context, tx pgx.Tx, key string, step 
 		}
 		// A fix's implementer holds no told row of its member's phase, whose holder is the phase's
 		// worker, so it is told the opening by the message, and the holder's row is left to the
-		// holder.
-		if fixRole, ok := fixOf[to.issue]; ok && role == fixRole && audience == record.AudienceHolder {
+		// holder. A fix's role is a worker's (OpenRoles names no architect), so its audience is the
+		// holder's.
+		if fixRole, ok := fixOf[to.issue]; ok && role == fixRole {
 			if err := e.enqueue(ctx, tx, to.issue, record.RoleMessage{Role: string(to.token), Body: opened}); err != nil {
 				return err
 			}

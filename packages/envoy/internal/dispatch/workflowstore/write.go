@@ -17,7 +17,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
+	// Named so, since the closure text of StepWrite.attributes would hide the package.
+	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // The forms of a step's names. A task id is a plan's slug, `default` for an issue whose owner gave
@@ -597,9 +598,9 @@ func fixCheckOfKind(id, kind string) error {
 
 // fixCheckForm refuses a fix_check that is no block id: the check is a block of the issue's
 // Verification document, and a block id is any text a row can store (pmdoc's storedBlockID), so
-// any but one holding U+0000, which PostgreSQL's text cannot hold (text.Storable).
+// any but one holding U+0000, which PostgreSQL's text cannot hold (dispatchtext.Storable).
 func fixCheckForm(check string) error {
-	if !text.Storable(check) {
+	if !dispatchtext.Storable(check) {
 		return refusal(ErrStepInput, "fix_check %q is not a block id: a block id holds no U+0000 and is UTF-8", check)
 	}
 	return nil

@@ -61,13 +61,13 @@ func (e *Engine) besideBranchOf(issue record.Issue, task string, fix int, role c
 	return branch, true
 }
 
-// refuseFixName refuses to open a fix of the task of pass for check, failing at the pass's head,
-// where the name of the fix's own branch cannot be made (claim.BesideBranch's err): the failure is
-// the owner's, its row written where none was, and the owner is told once for the check at that
-// head, by one ci-failed notice naming the task and the error; no fix opens, nothing of a fix is
-// delivered, and the fact goes on.
-func (e *Engine) refuseFixName(ctx context.Context, tx pgx.Tx, pass *fixPass, check string, failure record.CIFailure, row *record.CIFailure, err error) error {
-	issue, w := pass.issue, pass.w
+// refuseFixName refuses to open a fix of the task of pass for failure's check, failing at the
+// pass's head, where the name of the fix's own branch cannot be made (claim.BesideBranch's err):
+// the failure is the owner's, its row written where none was, and the owner is told once for the
+// check at that head, by one ci-failed notice naming the task and the error; no fix opens, nothing
+// of a fix is delivered, and the fact goes on.
+func (e *Engine) refuseFixName(ctx context.Context, tx pgx.Tx, pass *fixPass, failure record.CIFailure, row *record.CIFailure, err error) error {
+	issue, w, check := pass.issue, pass.w, failure.Check
 	e.log.Error("workflow: a fix of this task cannot be opened: no branch beside it can be named", "issue", issue.Key,
 		"generation", issue.Generation, "task", w.Task, "check", check, "head", pass.head, "error", err)
 	if row == nil {
@@ -84,10 +84,8 @@ func (e *Engine) refuseFixName(ctx context.Context, tx pgx.Tx, pass *fixPass, ch
 	if err2 != nil {
 		return err2
 	}
-	notice := ciFailedNotice(issue, w, check, pass.head, false, acts)
-	notice.Reason = fmt.Sprintf("Check %s fails at %s of task %s of %s, and no fix of task %s can run: Legion cannot name a branch beside it (%v). "+
-		"Decide with the person: %s.", check, pass.head, w.Task, issue.Key, w.Task, err, acts.decide())
-	return e.notice(ctx, tx, issue.Key, notice)
+	why := fmt.Sprintf("no fix of task %s can run: Legion cannot name a branch beside it (%v)", w.Task, err)
+	return e.notice(ctx, tx, issue.Key, ciFailedNotice(issue, w, check, pass.head, why, acts))
 }
 
 // UpdatePushes is where each role of issue key pushes at an update round's ask (supervise.UpdatePush,

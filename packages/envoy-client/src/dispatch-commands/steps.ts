@@ -1,5 +1,6 @@
 import type { PlannedStep, StepRecord } from "@legion/contracts";
 import { answeredText, setModelText } from "@legion/contracts";
+import { jsonEscape } from "../runner-log";
 import type { CommandContext, DispatchToolResult } from "./context";
 import { oneLineJson } from "./one-line-json";
 
@@ -29,15 +30,10 @@ const plainWord =
 const BLANK = /[\p{Mn}\p{Default_Ignorable_Code_Point}\u115F\u1160\u3164\uFFA0\u2800]/gu;
 
 /** A check id that is no plain word, as one JSON string: `oneLineJson`, with each character that
- *  shows nothing written as its own `\u` escape, so the id a reader sees is the id Dispatch holds,
- *  character for character. It reads back as the same string. */
+ *  shows nothing written as its own `\u` escape (`jsonEscape`), so the id a reader sees is the id
+ *  Dispatch holds, character for character. It reads back as the same string. */
 function quotedCheck(check: string): string {
-  return oneLineJson(check).replace(BLANK, (blank) =>
-    Array.from(
-      { length: blank.length },
-      (_, unit) => `\\u${blank.charCodeAt(unit).toString(16).padStart(4, "0")}`
-    ).join("")
-  );
+  return oneLineJson(check).replace(BLANK, jsonEscape);
 }
 
 /** What a run's line ends with after the models that answered it: ` at <start>..<end>`, the

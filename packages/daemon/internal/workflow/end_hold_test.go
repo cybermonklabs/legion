@@ -21,7 +21,7 @@ import (
 
 // jobRunning is check's state at a head while its CI job has not ended there.
 func jobRunning(check string) intake.DispatchCheckState {
-	return inCI(stateOf(check, "no", reasonNoResult, "ci"), ciNotCompleted)
+	return inCI(stateOf(check, "no", reasonNoResult, "ci"), record.CINotCompleted)
 }
 
 // ciPassing is check's state at a head where its CI job passed.

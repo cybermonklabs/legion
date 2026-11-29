@@ -214,7 +214,7 @@ func (e *Engine) copyMoveAfterFix(ctx context.Context, tx pgx.Tx, issue record.I
 		return "", nil, nil
 	case moveTo != "":
 		return moveTo, fix, nil
-	case fix.EndHead == "" || fix.EndHead == fix.Head:
+	case !fixMadeCommits(*fix):
 		return "", nil, nil
 	}
 	pr, err := e.store.PullRequest(ctx, tx, issue.Key)
@@ -246,6 +246,12 @@ func headAfterFix(fix record.TaskFix, pr *record.PullRequest) string {
 		return head
 	}
 	return fix.EndHead
+}
+
+// fixMadeCommits says whether fix ended with commits of its own: it has an end
+// (record.TaskFix.EndHead), and that end is not the head it started at.
+func fixMadeCommits(fix record.TaskFix) bool {
+	return fix.EndHead != "" && fix.EndHead != fix.Head
 }
 
 // movedFrom says whether the moves lead from the head from to the head to: to is from, or a chain
@@ -419,7 +425,7 @@ func (e *Engine) taskStepRuns(ctx context.Context, tx pgx.Tx, issue record.Issue
 // after the fix's: each step keeps its result.
 func fixWayOf(fix record.TaskFix, steps int, taskHead string) (way, place int) {
 	next := fix.Place + 1
-	madeCommits := (fix.EndHead != "" && fix.EndHead != fix.Head) || (taskHead != "" && taskHead != fix.Head)
+	madeCommits := fixMadeCommits(fix) || (taskHead != "" && taskHead != fix.Head)
 	switch {
 	case fix.Failed || fix.ReturnTo > 0:
 		place = fix.ReturnTo
@@ -473,7 +479,7 @@ func (e *Engine) afterFix(ctx context.Context, tx pgx.Tx, issue record.Issue, w 
 	// on an empty head: headAfterFix answers the fix's end there, which is the head the copy must
 	// move to, and the log below names it.
 	moveTo := head
-	if fix.EndHead != "" && fix.EndHead != fix.Head {
+	if fixMadeCommits(*fix) {
 		moveTo = headAfterFix(*fix, pr)
 	}
 	e.logOnCommit(ctx, "workflow: the way after a fix is taken", "issue", issue.Key, "task", w.Task, "fix", fix.Fix, "way", way,

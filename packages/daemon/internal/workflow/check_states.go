@@ -22,8 +22,6 @@ const (
 	stateYes = record.StateYes
 	// reasonNoResult is a check with no result at the head.
 	reasonNoResult = "no_result"
-	// ciNotCompleted is the case of a check CI proves whose run at the head has not concluded.
-	ciNotCompleted = record.CINotCompleted
 )
 
 // testingJudgement is what the states the daemon holds at the tested head say of each check of the
@@ -207,10 +205,10 @@ type testingMove struct {
 // "" where pr is no open pull request or heads the tested head: a set of check states at a commit
 // that heads no pull request never comes, which the testing move's wait then says (offHeadWaitReason).
 func offHead(tested string, pr *record.PullRequest) string {
-	if pr == nil || pr.State != record.PullRequestOpen || pr.HeadSHA == "" || pr.HeadSHA == tested {
-		return ""
+	if _, head := taskHead(pr); head != tested {
+		return head
 	}
-	return pr.HeadSHA
+	return ""
 }
 
 // sentence is the move in words, written from its fields alone.

@@ -505,9 +505,9 @@ func (e *Engine) endHoldRefusal(ctx context.Context, tx pgx.Tx, issue record.Iss
 		if fix != nil {
 			check, head = fix.Check, fix.Head
 		}
-		return &intake.Refusal{Status: 409, Code: "FIX_RUNNING", Message: fmt.Sprintf(
+		return refused("FIX_RUNNING", fmt.Sprintf(
 			"%s is held while a fix of task %s runs (check %s at %s); it goes on when the fix ends. This retry changed nothing.",
-			issue.Key, w.Task, check, head)}, nil
+			issue.Key, w.Task, check, head)).Refusal, nil
 	}
 	head, waits, err := e.ciWaits(ctx, tx, issue.Key)
 	if err != nil {
@@ -517,10 +517,10 @@ func (e *Engine) endHoldRefusal(ctx context.Context, tx pgx.Tx, issue record.Iss
 	if err != nil {
 		return nil, err
 	}
-	return &intake.Refusal{Status: 409, Code: "CI_PENDING", Message: fmt.Sprintf(
+	return refused("CI_PENDING", fmt.Sprintf(
 		"%s passed its last step and waits for CI at %s: %s. Legion starts its retro when each passes; a failure starts a fix where the task has one, else Legion tells you once. "+
 			"%s This retry changed nothing.",
-		issue.Key, head, strings.Join(waits, ", "), acts.before())}, nil
+		issue.Key, head, strings.Join(waits, ", "), acts.before())).Refusal, nil
 }
 
 // pastReport is the run that a completion of a phase its issue no longer stands in reports, which

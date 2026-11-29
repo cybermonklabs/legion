@@ -272,7 +272,7 @@ func (e *Engine) startFacts(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 func (e *Engine) besideFacts(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, place int, open record.TaskFix) (startFacts, error) {
 	facts := startFacts{Fix: open.Fix, Check: open.Check, Head: open.Head}
 	role := RoleFor(w.steps()[place-1])
-	bound, pushed, err := e.boundBranch(ctx, tx, issue, w, place)
+	bound, pushed, _, err := e.boundBranch(ctx, tx, issue, w, place)
 	if err != nil {
 		return startFacts{}, err
 	}
@@ -320,12 +320,7 @@ func (e *Engine) keptFacts(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 // is open): a resume of a step that still runs after its fix ended with its way pending, told of
 // that fix and of its branch until its step ends. false where the start is bound to none.
 func (e *Engine) boundFacts(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, place int) (startFacts, bool, error) {
-	bound, pushed, err := e.boundBranch(ctx, tx, issue, w, place)
-	if err != nil || bound == "" {
-		return startFacts{}, false, err
-	}
-	_, _, _, number, _, _ := claim.MatchBesideBranch(bound, []string{w.Task})
-	fix, err := e.store.FixAt(ctx, tx, issue.Key, issue.Generation, w.Task, number)
+	bound, pushed, fix, err := e.boundBranch(ctx, tx, issue, w, place)
 	if err != nil || fix == nil {
 		return startFacts{}, false, err
 	}
@@ -333,23 +328,23 @@ func (e *Engine) boundFacts(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 }
 
 // boundBranch is the branch beside a fix that the open start of the step at place of w's task of
-// issue is bound to (record.StepStart.PushBranch), "" for none, and the head the daemon holds of a
-// push of it, read from the fix the branch names (record.Store.FixAt, record.TaskFix.Pushed), ""
-// for none.
-func (e *Engine) boundBranch(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, place int) (branch, pushed string, err error) {
+// issue is bound to (record.StepStart.PushBranch), "" for none, the fix the branch names
+// (record.Store.FixAt), nil for none, and the head the daemon holds of a push of the branch, read
+// from that fix (record.TaskFix.Pushed), "" for none.
+func (e *Engine) boundBranch(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, place int) (branch, pushed string, fix *record.TaskFix, err error) {
 	start, err := e.store.StepStarts(ctx, tx, issue.Key, record.StepPlace{Task: w.Task, Kind: record.PlaceStep, Place: place})
 	if err != nil || start.Run != record.RunOpen || start.PushBranch == "" {
-		return "", "", err
+		return "", "", nil, err
 	}
 	_, _, _, number, role, ok := claim.MatchBesideBranch(start.PushBranch, []string{w.Task})
 	if !ok {
-		return start.PushBranch, "", nil
+		return start.PushBranch, "", nil, nil
 	}
-	fix, err := e.store.FixAt(ctx, tx, issue.Key, issue.Generation, w.Task, number)
+	fix, err = e.store.FixAt(ctx, tx, issue.Key, issue.Generation, w.Task, number)
 	if err != nil || fix == nil {
-		return start.PushBranch, "", err
+		return start.PushBranch, "", nil, err
 	}
-	return start.PushBranch, fix.Pushed[string(role)], nil
+	return start.PushBranch, fix.Pushed[string(role)], fix, nil
 }
 
 // fixFacts is the start facts of fix's own start (startFacts), pr being issue's pull request on

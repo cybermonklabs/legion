@@ -402,7 +402,7 @@ var skippedBesideSucceeded = settledRunsAt(fixHead, 1, []record.AttemptRun{worde
 
 // passWords are the words no report names a skipped run by: GitHub's word for a run that
 // succeeded, the daemon's conclusion of one (record.RunSucceeded), and a pass.
-var passWords = []string{"success", "succeeded", "passed"}
+var passWords = []string{"success", string(record.RunSucceeded), "passed"}
 
 // reportedWord is the word body, a report's (runsBody), names run by in the run's own clause,
 // `CI run "<name>" <id> <word>`, read to the comma or the full stop that ends that clause, so no
@@ -491,7 +491,7 @@ var acceptedChangeCases = []struct {
 	{"yes then no", true, true, record.CheckState{State: "yes", Seq: 2}, record.CheckState{State: "no", Reason: "fail", Seq: 3}, true},
 	{"no then yes again", true, true, record.CheckState{State: "no", Reason: "fail", Seq: 3}, record.CheckState{State: "yes", Seq: 4}, true},
 	{"a change of reason", true, true, record.CheckState{State: "no", Reason: "fail", Seq: 1}, record.CheckState{State: "no", Reason: "read_failed", Seq: 2}, true},
-	{"a change of CI case", true, true, record.CheckState{State: "no", Reason: reasonNoResult, CICase: ciNotCompleted, Seq: 1},
+	{"a change of CI case", true, true, record.CheckState{State: "no", Reason: reasonNoResult, CICase: record.CINotCompleted, Seq: 1},
 		record.CheckState{State: "no", Reason: reasonNoResult, CICase: "absent", Seq: 2}, true},
 	{"a change of roles", true, true, record.CheckState{State: "yes", Roles: []string{"tester"}, Seq: 1},
 		record.CheckState{State: "yes", Roles: []string{"tester", "reviewer"}, Seq: 2}, true},

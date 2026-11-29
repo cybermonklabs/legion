@@ -1287,18 +1287,15 @@ func (f AdoptWorkingCopy) Validate() error {
 		return fmt.Errorf("%w: adopt-working-copy carries no jj identity", ErrMalformedFrame)
 	case f.TimeoutMs <= 0:
 		return fmt.Errorf("%w: adopt-working-copy timeoutMs is %d", ErrMalformedFrame, f.TimeoutMs)
-	case f.FixFrom != "" && !commitShape.MatchString(f.FixFrom):
+	case f.FixFrom != "" && !commitIDShape.MatchString(f.FixFrom):
 		return fmt.Errorf("%w: adopt-working-copy fixFrom %q is not a full commit id", ErrMalformedFrame, f.FixFrom)
-	case f.MoveTo != "" && !commitShape.MatchString(f.MoveTo):
+	case f.MoveTo != "" && !commitIDShape.MatchString(f.MoveTo):
 		return fmt.Errorf("%w: adopt-working-copy moveTo %q is not a full commit id", ErrMalformedFrame, f.MoveTo)
 	case f.FixBranch != "" && !claim.IsBesideBranch(f.FixBranch):
 		return fmt.Errorf("%w: adopt-working-copy fixBranch %q is no branch beside a fix", ErrMalformedFrame, f.FixBranch)
 	}
 	return nil
 }
-
-// commitShape is a full commit id: 40 lowercase hex characters.
-var commitShape = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 // Validate refuses a handoff request Oh My Pi could not answer for this daemon: one with no
 // request id to correlate its response by, and one with no instructions, whose document would

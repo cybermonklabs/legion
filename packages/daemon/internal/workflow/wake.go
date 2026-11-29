@@ -714,32 +714,10 @@ func settlementDetail(fact intake.PullRequestChecks, next ciNextOf) string {
 const passedEveryCheck = "passed every check"
 
 // githubConclusions is each run of fact by its name, quoted, and the word GitHub gave it where the
-// settlement carried one, else the conclusion its lists give it (shownAs), in name order, then
+// settlement carried one, else the conclusion its lists give it (shownOf), in name order, then
 // each commit status it names with its state (namedStatuses).
 func githubConclusions(fact intake.PullRequestChecks) string {
-	shown := make(map[string]string, len(fact.CheckRuns))
-	for _, run := range fact.CheckRuns {
-		conclusion := record.RunSucceeded
-		switch {
-		case slices.Contains(fact.Failing, run.Name):
-			conclusion = record.RunFailed
-		case slices.Contains(fact.Cancelled, run.Name):
-			conclusion = record.RunCancelled
-		case run.Conclusion == record.RunSkipped:
-			conclusion = record.RunSkipped
-		}
-		shown[run.Name] = shownAs(run, conclusion)
-	}
-	for _, name := range fact.Failing {
-		if _, ok := shown[name]; !ok {
-			shown[name] = string(record.RunFailed)
-		}
-	}
-	for _, name := range fact.Cancelled {
-		if _, ok := shown[name]; !ok {
-			shown[name] = string(record.RunCancelled)
-		}
-	}
+	shown := shownOf(fact.CheckRuns, fact.Failing, fact.Cancelled)
 	statuses := slices.Clone(fact.Statuses)
 	slices.SortFunc(statuses, func(a, b record.CommitStatus) int { return strings.Compare(a.Context, b.Context) })
 	if len(shown) == 0 {

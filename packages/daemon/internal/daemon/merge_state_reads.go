@@ -302,18 +302,18 @@ func (w *workflowRuntime) climbMergeState(ctx context.Context, issue string) *re
 			// review 6049029052). A base that already holds it reads it on its own ladder.
 			handed := unknown
 			if handed == nil && key == "" {
-				handed = pr
-			}
-			if handed == nil && key == "" {
-				// The record's read failed, so there is no pull request to hand, and no base
-				// reads the issue: the climb reads again after the wait.
-				backoff = min(max(2*backoff, w.mergeStateWait()), mergeStateFollowWaits*w.mergeStateWait())
-				w.log.Warn("read GitHub's merge state for an issue whose read was asked for; the record's read failed, and the read is made again after the wait",
-					"issue", issue, "read", read, "wait", backoff, "error", err)
-				if !w.climbWait(ctx, issue, backoff) {
-					return nil
+				if pr == nil {
+					// The record's read failed, so there is no pull request to hand, and no base
+					// reads the issue: the climb reads again after the wait.
+					backoff = min(max(2*backoff, w.mergeStateWait()), mergeStateFollowWaits*w.mergeStateWait())
+					w.log.Warn("read GitHub's merge state for an issue whose read was asked for; the record's read failed, and the read is made again after the wait",
+						"issue", issue, "read", read, "wait", backoff, "error", err)
+					if !w.climbWait(ctx, issue, backoff) {
+						return nil
+					}
+					continue
 				}
-				continue
+				handed = pr
 			}
 			w.log.Warn("read GitHub's merge state for an issue whose read was asked for; the record stands as it was until the next read",
 				"issue", issue, "read", read, "handedToBase", handed != nil, "error", err)

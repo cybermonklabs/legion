@@ -273,16 +273,14 @@ func (s *Postgres) SetStepPushBranch(ctx context.Context, tx pgx.Tx, issue strin
 	}
 	// The update takes the open start alone and binds it only where it holds no branch yet; the
 	// row lock it takes keeps two bindings of one start in one order.
-	var bound string
-	err := tx.QueryRow(ctx, `update step_starts set push_branch = case when push_branch = '' then $6 else push_branch end
-		where issue = $1 and task = $2 and kind = $3 and place = $4 and starts = $5 and run = 'open'
-		returning push_branch`,
-		issue, place.Task, place.Kind, place.Place, starts, branch).Scan(&bound)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return fmt.Errorf("%s: %w", describe, ErrStepStartMismatch)
-	}
+	tag, err := tx.Exec(ctx, `update step_starts set push_branch = case when push_branch = '' then $6 else push_branch end
+		where issue = $1 and task = $2 and kind = $3 and place = $4 and starts = $5 and run = 'open'`,
+		issue, place.Task, place.Kind, place.Place, starts, branch)
 	if err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("%s: %w", describe, ErrStepStartMismatch)
 	}
 	return nil
 }

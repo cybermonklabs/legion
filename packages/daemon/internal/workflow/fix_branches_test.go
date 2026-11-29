@@ -218,7 +218,7 @@ func TestAContinuingStepKeepsItsBoundBranchUntilItEnds(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		branch, pushed, err = r.engine.boundBranch(ctx, tx, issue, w, 2)
+		branch, pushed, _, err = r.engine.boundBranch(ctx, tx, issue, w, 2)
 		return err
 	})
 	if branch != "" || pushed != "" {

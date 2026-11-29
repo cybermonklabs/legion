@@ -56,7 +56,7 @@ func (s *supervision) keepPodForRound(ctx context.Context, issue, round, pod, re
 	keep, err := s.supervisor.store.PodKeepOf(ctx, s.plan.project, issue)
 	if err == nil {
 		var told bool
-		if told, err = s.recordPodKept(ctx, issue, round, pod, reasons, read, group, keep.Phase, keep.FixRunning, false); err == nil {
+		if told, err = s.recordPodKept(ctx, issue, round, pod, reasons, read, group, keep, false); err == nil {
 			s.log.Info("supervise: the read of this update round's pod found work that no branch or tag on origin holds, or could not be made; the round ends with no replacement, and the pod and its roles keep working on the old image and settings",
 				append([]any{"issue", issue, "round", round, "pod", pod, "reasons", reasons, "told", told}, read.attrs()...)...)
 			s.endPodUpdates(issue, group, round)
@@ -83,8 +83,8 @@ func (s *supervision) keepPodForRound(ctx context.Context, issue, round, pod, re
 // (keptPodReadDue). A turn that started after read.at owes that read anyway (the Legion
 // reviewer's point 1).
 //
-// A worker of the open phase (openPhaseWorker, over issuePhase and fixRunning, whether a fix runs
-// beside the issue's step) is told, where its claim has a process in the pod and is not gone, and
+// A worker of the open phase (openPhaseWorker, over keep's phase and whether a fix runs beside the
+// issue's step, store.PodKeep) is told, where its claim has a process in the pod and is not gone, and
 // the read could read: by a role message that the pod waits for the push of the work
 // (podKeptMessage). Otherwise the issue's architect is told, by the
 // workspace-kept notice (record.WorkspaceKeptNotice, roundKeptMessage) on the decline a launcher's
@@ -94,13 +94,13 @@ func (s *supervision) keepPodForRound(ctx context.Context, issue, round, pod, re
 // recordDecline). So a read after a turn that finds the same work moves the row's moment and tells
 // nobody. again is a read that may end an earlier round's keep of the pod, made with no round
 // (readKeptPod), whose messages name no round (podKeptMessage, roundKeptMessage).
-func (s *supervision) recordPodKept(ctx context.Context, issue, round, pod, reasons string, read workspaceRead, group []supervise.Claim, issuePhase phase.Phase, fixRunning, again bool) (bool, error) {
+func (s *supervision) recordPodKept(ctx context.Context, issue, round, pod, reasons string, read workspaceRead, group []supervise.Claim, keep store.PodKeep, again bool) (bool, error) {
 	after, err := s.supervisor.Claims(ctx)
 	if err != nil {
 		return false, fmt.Errorf("read the claims of %s once the read of its pod is made: %w", issue, err)
 	}
 	at := keptMoment(read.at, append(slices.Clone(group), s.noticeGroup(claimsOf(after, issue))...))
-	if worker, live := openPhaseWorker(group, round, issuePhase, fixRunning); live && read.err == nil {
+	if worker, live := openPhaseWorker(group, round, keep.Phase, keep.FixRunning); live && read.err == nil {
 		message, err := record.NewOutboxRow(issue, record.RoleMessage{Role: string(worker.Token), Body: podKeptMessage(issue, pod, reasons, read.work, again)}, at)
 		if err != nil {
 			return false, fmt.Errorf("encode the message of %s's kept pod: %w", issue, err)
@@ -292,7 +292,7 @@ func (s *supervision) readKeptPod(ctx context.Context, step keptPodRead) {
 			append([]any{"issue", issue, "pod", pod}, read.attrs()...)...)
 		return
 	}
-	told, err := s.recordPodKept(ctx, issue, inPod, pod, step.reasons, read, group, keep.Phase, keep.FixRunning, true)
+	told, err := s.recordPodKept(ctx, issue, inPod, pod, step.reasons, read, group, keep, true)
 	if err != nil {
 		if ctx.Err() == nil {
 			s.log.Error("supervise: record the read of a kept pod; the sweep opens no round over the pod, and the next sweep reads the workspace again",

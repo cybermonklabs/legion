@@ -481,7 +481,7 @@ func updatePushStep(push UpdatePush) string {
 	case push.FixReads:
 		return "1. A fix of this issue reads its failed job, and you run that fix next. Its task names the branch that you push to. Push nothing to this issue's branch now."
 	case push.OwnFix:
-		return fmt.Sprintf("1. Push every commit of your fix that you want to keep to the branch %[1]s, not to this issue's branch: run jj -R \"$LEGION_WORKSPACE-fix\" bookmark set %[1]s -r @-, then jj -R \"$LEGION_WORKSPACE-fix\" git push --remote origin --bookmark %[1]s. Push to this issue's branch only when your fix ends. On the new pod, the daemon gives you your fix's task again, and the start of that task makes your fix's working copy first.", push.Branch)
+		return fmt.Sprintf("1. Push every commit of your fix that you want to keep to the branch %[1]s, not to this issue's branch: run jj -R \"%[2]s\" bookmark set %[1]s -r @-, then jj -R \"%[2]s\" git push --remote origin --bookmark %[1]s. Push to this issue's branch only when your fix ends. On the new pod, the daemon gives you your fix's task again, and the start of that task makes your fix's working copy first.", push.Branch, workspace.FixDir("$LEGION_WORKSPACE"))
 	case push.Branch != "":
 		return "1. This step keeps its own branch until it ends. Push nothing to this issue's branch. Push every commit that you want to keep to the branch " + push.Branch + ": " +
 			workspace.BesidePushCommand(push.Branch) + ". On the new pod, the daemon gives you your task again, and that task names the branch of your pushed commits where the daemon holds a push of it."

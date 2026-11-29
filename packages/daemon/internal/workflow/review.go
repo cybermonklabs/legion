@@ -414,30 +414,43 @@ func settledViewOf(pr record.PullRequest) settledView {
 	if pr.CheckedHead == "" {
 		return settledView{}
 	}
-	conclusions := make(map[string]record.RunConclusion, len(pr.CheckRuns)+len(pr.Failing)+len(pr.Cancelled))
+	shown := shownOf(pr.CheckRuns, pr.Failing, pr.Cancelled)
+	// The fence holds one run per name (classify's mergeAttemptSets), the run that decided it.
+	runs := make(map[string]int64, len(pr.CheckRuns))
 	for _, run := range pr.CheckRuns {
+		runs[run.Name] = run.ID
+	}
+	return settledView{head: pr.CheckedHead, shown: shown, runs: runs, statuses: namedStatuses(keptStatuses(pr, pr.CheckedHead))}
+}
+
+// shownOf is each check a settlement names, by the word its line names the check by: its
+// conclusion, which is failed for a name of failing, else cancelled for a name of cancelled, else
+// skipped for a run GitHub skipped, else succeeded; and, for a check of runs, the word GitHub gave
+// its run where that conclusion is the run's own (shownAs). A name of several runs is shown by its
+// last. It is the one precedence of a settlement's conclusions, which the line standing for a head
+// (settledViewOf) and the wake of a settlement (githubConclusions) both read.
+func shownOf(runs []record.AttemptRun, failing, cancelled []string) map[string]string {
+	conclusions := make(map[string]record.RunConclusion, len(runs)+len(failing)+len(cancelled))
+	for _, run := range runs {
 		conclusions[run.Name] = record.RunSucceeded
 		if run.Conclusion == record.RunSkipped {
 			conclusions[run.Name] = record.RunSkipped
 		}
 	}
-	for _, name := range pr.Cancelled {
+	for _, name := range cancelled {
 		conclusions[name] = record.RunCancelled
 	}
-	for _, name := range pr.Failing {
+	for _, name := range failing {
 		conclusions[name] = record.RunFailed
 	}
 	shown := make(map[string]string, len(conclusions))
 	for name, conclusion := range conclusions {
 		shown[name] = string(conclusion)
 	}
-	// The fence holds one run per name (classify's mergeAttemptSets), the run that decided it.
-	runs := make(map[string]int64, len(pr.CheckRuns))
-	for _, run := range pr.CheckRuns {
+	for _, run := range runs {
 		shown[run.Name] = shownAs(run, conclusions[run.Name])
-		runs[run.Name] = run.ID
 	}
-	return settledView{head: pr.CheckedHead, shown: shown, runs: runs, statuses: namedStatuses(keptStatuses(pr, pr.CheckedHead))}
+	return shown
 }
 
 // line is the view spelled as settledChecks says: "" while no settlement stands.

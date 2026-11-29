@@ -183,14 +183,14 @@ func (e *Engine) fixFailure(ctx context.Context, tx pgx.Tx, pass *fixPass, state
 		return nil
 	}
 	first, hasImplementation := firstImplementation(w)
+	role, typ, _ := stepOfWalk(w, w.Place)
 	switch {
-	case w.Place.Kind == record.PlaceStep && w.Place.Position >= 1 && w.Place.Position <= len(w.Steps) &&
-		w.Steps[w.Place.Position-1].Type == plan.TypeImplementation:
+	case typ == plan.TypeImplementation:
 		readers, err := e.ciReaders(ctx, tx, issue, w)
 		if err != nil {
 			return err
 		}
-		reader := stepReaderOf(readers, roleRecipient{issue: issue.Key, role: claim.Role(w.Steps[w.Place.Position-1].Role)})
+		reader := stepReaderOf(readers, roleRecipient{issue: issue.Key, role: claim.Role(role)})
 		if reader == nil {
 			return nil
 		}
@@ -198,9 +198,9 @@ func (e *Engine) fixFailure(ctx context.Context, tx pgx.Tx, pass *fixPass, state
 		if _, err := e.store.PutCIFailure(ctx, tx, failure); err != nil {
 			return err
 		}
-		return e.assignRepair(ctx, tx, pass, state, *reader, 0, " Fix it in this step.")
+		return e.assignRepair(ctx, tx, pass, state, *reader, " Fix it in this step.")
 	case hasImplementation && w.Place.Kind == record.PlaceStep && w.Place.Position > first:
-		return e.openFix(ctx, tx, pass, state.Check, first, failure, nil)
+		return e.openFix(ctx, tx, pass, first, failure, nil)
 	}
 	return nil
 }
@@ -218,7 +218,7 @@ func (e *Engine) endFailure(ctx context.Context, tx pgx.Tx, pass *fixPass, state
 	issue, w := pass.issue, pass.w
 	fixed := row != nil && row.Fix > 0
 	if first, hasImplementation := firstImplementation(w); !fixed && w.Stored && pass.fixesCI && hasImplementation {
-		return e.openFix(ctx, tx, pass, state.Check, first, failure, row)
+		return e.openFix(ctx, tx, pass, first, failure, row)
 	}
 	switch {
 	case row == nil:
@@ -239,18 +239,18 @@ func (e *Engine) endFailure(ctx context.Context, tx pgx.Tx, pass *fixPass, state
 	if err != nil {
 		return err
 	}
-	return e.notice(ctx, tx, issue.Key, ciFailedNotice(issue, w, state.Check, pass.head, fixed, acts))
+	why := "no fix takes it"
+	if fixed {
+		why += ": its one fix ended"
+	}
+	return e.notice(ctx, tx, issue.Key, ciFailedNotice(issue, w, state.Check, pass.head, why, acts))
 }
 
 // ciFailedNotice is the ci-failed notice to the owner of issue, on w, the walk of its run, of
-// check failing at head where no fix takes it, fixEnded where its one fix ran and ended: what
-// failed, and the owner's acts (acts, ciActsOf): the move back, and the stop of its task only
-// where that stop is taken.
-func ciFailedNotice(issue record.Issue, w Walk, check, head string, fixEnded bool, acts ciActs) record.Notice {
-	why := "no fix takes it"
-	if fixEnded {
-		why += ": its one fix ended"
-	}
+// check failing at head where no fix takes it, why saying what keeps a fix from it: what failed,
+// and the owner's acts (acts, ciActsOf): the move back, and the stop of its task only where that
+// stop is taken.
+func ciFailedNotice(issue record.Issue, w Walk, check, head, why string, acts ciActs) record.Notice {
 	return record.Notice{Kind: "ci-failed", Role: claim.RoleArchitect, Phase: record.StandsAt(issue), Reason: fmt.Sprintf(
 		"Check %s fails at %s of task %s of %s, and %s. Decide with the person: %s.", check, head, w.Task, issue.Key, why, acts.decide())}
 }
@@ -287,12 +287,12 @@ func (e *Engine) joinFix(ctx context.Context, tx pgx.Tx, pass *fixPass, state re
 	if fix.State != record.FixRunning {
 		return nil
 	}
-	return e.assignRepair(ctx, tx, pass, state, *fixReader(*fix), fix.Fix, " It is part of your fix.")
+	return e.assignRepair(ctx, tx, pass, state, *fixReader(*fix), " It is part of your fix.")
 }
 
-// openFix starts fix of the task of the pass for check at the pass's head, at place, the task's
-// first implementation step: the fix reads its failed job first (record.FixReading), the failure
-// names it, its row written, or row, the one there already, given the fix's number
+// openFix starts fix of the task of the pass for failure's check at the pass's head, at place, the
+// task's first implementation step: the fix reads its failed job first (record.FixReading), the
+// failure names it, its row written, or row, the one there already, given the fix's number
 // (record.Store.MarkCIFailureFix), and one read of the job is queued (record.FixJobRead), whose
 // answer starts the fix's step. A task held at its end for its CI is held for its fix from then
 // on, from retro still. Each other check that fails at the head in the same pass joins it
@@ -300,8 +300,8 @@ func (e *Engine) joinFix(ctx context.Context, tx pgx.Tx, pass *fixPass, state re
 // does not delay it: the fix takes that merge as its own first work (takeOwedMerge). A fix whose own
 // branch cannot be named (claim.BesideBranch) opens not at all: the owner is told once instead
 // (refuseFixName), and every other fact of the issue goes on.
-func (e *Engine) openFix(ctx context.Context, tx pgx.Tx, pass *fixPass, check string, place int, failure record.CIFailure, row *record.CIFailure) error {
-	issue, w := pass.issue, pass.w
+func (e *Engine) openFix(ctx context.Context, tx pgx.Tx, pass *fixPass, place int, failure record.CIFailure, row *record.CIFailure) error {
+	issue, w, check := pass.issue, pass.w, failure.Check
 	latest, err := e.store.LatestFix(ctx, tx, issue.Key, issue.Generation, w.Task)
 	if err != nil {
 		return err
@@ -321,7 +321,7 @@ func (e *Engine) openFix(ctx context.Context, tx pgx.Tx, pass *fixPass, check st
 	}
 	_, err = claim.BesideBranch(issue.Key, issue.Generation, w.Task, number, claim.RoleImplementer)
 	if err != nil {
-		return e.refuseFixName(ctx, tx, pass, check, failure, row, err)
+		return e.refuseFixName(ctx, tx, pass, failure, row, err)
 	}
 	fix := record.TaskFix{Issue: issue.Key, Generation: issue.Generation, Task: w.Task, Fix: number, State: record.FixReading,
 		Check: check, Head: pass.head, Place: place}
@@ -368,11 +368,11 @@ func ciFailureSentence(state record.CheckState, head string) string {
 
 // assignRepair gives the implementer its one repair assignment of the failure of state's check at
 // the pass's head (record.CINewsAssignment), for reader, the implementer's current work: the fix
-// it runs, fix being that fix's number, or its own implementation step, fix 0. The assignment's
+// it runs (record.CIReader.Fix), or its own implementation step, fix 0. The assignment's
 // sentence names the failure (ciFailureSentence) and ends with act. It is the fix rule's one way
 // to assign a repair besides the fix's own start task, so a failure is assigned once for each
 // check at each head, whichever of Dispatch's state and the listener's settlement came first.
-func (e *Engine) assignRepair(ctx context.Context, tx pgx.Tx, pass *fixPass, state record.CheckState, reader record.CIReader, fix int, act string) error {
+func (e *Engine) assignRepair(ctx context.Context, tx pgx.Tx, pass *fixPass, state record.CheckState, reader record.CIReader, act string) error {
 	issue := pass.issue
 	addressed, err := e.addressRoles(issue.Project, []roleRecipient{{issue: issue.Key, role: claim.RoleImplementer, row: issue.Key}}, nil)
 	if err != nil {
@@ -381,7 +381,7 @@ func (e *Engine) assignRepair(ctx context.Context, tx pgx.Tx, pass *fixPass, sta
 	for _, to := range addressed {
 		if err := e.enqueue(ctx, tx, to.issue, record.CINews{Purpose: record.CINewsAssignment, Role: string(to.token), Generation: issue.Generation,
 			Task: pass.w.Task, Repo: pass.pr.Repo, PullRequest: pass.pr.Number, Head: pass.head, Reader: &reader,
-			Assigned: &record.CIAssigned{Check: state.Check, Head: pass.head, CICase: state.CICase, Fix: fix},
+			Assigned: &record.CIAssigned{Check: state.Check, Head: pass.head, CICase: state.CICase, Fix: reader.Fix},
 			Body:     ciFailureSentence(state, pass.head) + act}); err != nil {
 			return err
 		}

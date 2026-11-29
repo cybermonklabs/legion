@@ -134,9 +134,6 @@ type CINews struct {
 
 func (CINews) OutboxKind() OutboxKind { return OutboxKindCINews }
 
-// Message is what the runner publishes: the row's body, unchanged.
-func (n CINews) Message(string) string { return n.Body }
-
 // MarshalJSON encodes n with a present set of checks as an array whatever slice it holds, so a
 // replacement by no checks is stored as `[]` and decodes again as a present empty set.
 func (n CINews) MarshalJSON() ([]byte, error) {
@@ -296,14 +293,11 @@ func (s *Postgres) EnqueueReadPrompt(ctx context.Context, tx pgx.Tx, issue strin
 		pending.Checks = &checks
 	}
 	pending.Body = ReadPromptBody(issue, pending.Head, snapshotChecks(pending.States))
-	if err := validateOutboxPayload(issue, pending); err != nil {
+	joined, err := NewOutboxRow(issue, pending, now)
+	if err != nil {
 		return false, fmt.Errorf("%s: join row %d: %w", describe, id, err)
 	}
-	payload, err := json.Marshal(pending)
-	if err != nil {
-		return false, fmt.Errorf("%s: %w", describe, err)
-	}
-	if _, err := tx.Exec(ctx, `update outbox set payload = $2 where id = $1`, id, payload); err != nil {
+	if _, err := tx.Exec(ctx, `update outbox set payload = $2 where id = $1`, id, []byte(joined.Payload)); err != nil {
 		return false, fmt.Errorf("%s: join row %d: %w", describe, id, err)
 	}
 	return true, nil

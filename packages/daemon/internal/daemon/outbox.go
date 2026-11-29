@@ -76,6 +76,11 @@ const (
 	// answers would hold the lane and every later lifecycle row of the issue behind it — the
 	// starts that wait for the branch first of all.
 	issueBranchTimeout = 30 * time.Second
+	// besideBranchesDeleteTimeout bounds one beside_branches_delete row's GitHub calls, its
+	// token's mint, each list and each delete with them: the row runs on its issue's role-message
+	// lane, one row at a time, so a call GitHub never answers would hold every later row of that
+	// lane behind it, the CI news and the fix's job reads among them.
+	besideBranchesDeleteTimeout = 30 * time.Second
 )
 
 // outbox runs each effect that the workflow transaction committed, one lane per issue and kind of
@@ -2383,14 +2388,11 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 // undelivered, are heldMessageOwed's, the one statement of the rule: the role is owed the row
 // while its claim is not gone (supervise.Claim.Gone) or is released with an issue that can be
 // woken. A row whose debt has ended takes the path above unchanged.
+//
+// A CI news row with no reader (record.CINews.Reader) is delivered here too, as the role message
+// it is (ciNews).
 func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload record.RoleMessage) error {
-	return r.deliverRoleMessage(ctx, row, payload.Role, payload.Body)
-}
-
-// deliverRoleMessage publishes body to role, a claim token, as roleMessage says a role message is
-// delivered: its pause debt, its finishes undelivered and its waits are roleMessage's. A CI news
-// row with no reader (record.CINews.Reader) is delivered by it too, as the role message it is.
-func (r *outbox) deliverRoleMessage(ctx context.Context, row record.OutboxRow, role, body string) error {
+	role, body := payload.Role, payload.Body
 	if r.notices == nil {
 		return errors.New("role message executor has no Envoy publisher")
 	}
@@ -2455,7 +2457,7 @@ func (r *outbox) deliverRoleMessage(ctx context.Context, row record.OutboxRow, r
 }
 
 // ciNews delivers a row of a task's CI news (record.CINews) to the claim it names. A row with no
-// reader is a role message, which deliverRoleMessage delivers as it does every other. A row for a
+// reader is a role message, which roleMessage delivers as it does every other. A row for a
 // reader is owed to that reader while its work is current (ciNewsStale): one whose work is not
 // finishes with one INFO line and wakes nothing. Otherwise a released reader is woken
 // (wakeForDelivery), as a hook prompt's role is, and the row waits on its backoff, or for the
@@ -2468,7 +2470,7 @@ func (r *outbox) deliverRoleMessage(ctx context.Context, row record.OutboxRow, r
 // finishes undelivered.
 func (r *outbox) ciNews(ctx context.Context, row record.OutboxRow, payload record.CINews) error {
 	if payload.Reader == nil {
-		return r.deliverRoleMessage(ctx, row, payload.Role, payload.Body)
+		return r.roleMessage(ctx, row, record.RoleMessage{Role: payload.Role, Body: payload.Body})
 	}
 	if r.notices == nil {
 		return errors.New("CI news executor has no Envoy publisher")
@@ -2490,7 +2492,7 @@ func (r *outbox) ciNews(ctx context.Context, row record.OutboxRow, payload recor
 		return nil
 	}
 	if r.supervisor != nil {
-		if held := r.supervisedClaim(token); held.State == supervise.StateFailed || held.State == supervise.StateRetired {
+		if held := r.supervisedClaim(token); supervise.FailedOrRetired(held.State) {
 			r.log.Info("outbox CI news finished undelivered: its reader's claim has failed or retired", append(attributes, "state", held.State)...)
 			return nil
 		}
@@ -2636,7 +2638,7 @@ func (r *outbox) besideBranchesDelete(ctx context.Context, row record.OutboxRow,
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(ctx, issueBranchTimeout)
+	ctx, cancel := context.WithTimeout(ctx, besideBranchesDeleteTimeout)
 	defer cancel()
 	repo := r.repositories.serving(recorded)
 	github, err := implementClient(ctx, r.tokens, r.githubAPI, repo)

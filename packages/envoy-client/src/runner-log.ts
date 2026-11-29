@@ -106,12 +106,15 @@ export function printableStrings<T>(value: T): T {
  * ever inside a string of JSON text, where an escape is valid.
  */
 export function printableJson(json: string): string {
-  return json
-    .replace(JSON_ESCAPED, (character) =>
-      Array.from(
-        { length: character.length },
-        (_, unit) => `\\u${hex(character.charCodeAt(unit), 4)}`
-      ).join("")
-    )
-    .replaceAll("##[", "##\\u005b");
+  return json.replace(JSON_ESCAPED, jsonEscape).replaceAll("##[", "##\\u005b");
+}
+
+/** `character` as JSON's `\uNNNN` escape of each of its UTF-16 code units, which a JSON reader
+ *  reads back as `character`: the escape `printableJson` writes, which a command that escapes
+ *  more characters inside JSON text writes for them too. */
+export function jsonEscape(character: string): string {
+  return Array.from(
+    { length: character.length },
+    (_, unit) => `\\u${hex(character.charCodeAt(unit), 4)}`
+  ).join("");
 }

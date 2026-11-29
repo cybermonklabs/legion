@@ -111,24 +111,22 @@ func fixReader(fix record.TaskFix) *record.CIReader {
 // issue (owningArchitect), the role of the step the issue stands in, and the implementer, whose
 // code the checks ran on, except in merging, where the merge and what breaks it are the merger's
 // (cybermonklabs/legion#4979). A phase the architect itself holds (accepting) is the owner's own
-// step, so the owner is told once, as the owner. Who is told is not who reads: each receiver's row
-// carries the work ciReaders gives it (readerOf), so a receiver that reads for no current work gets
-// a row the outbox finishes undelivered.
+// step, so the owner is told once, as the owner. A step no worker holds (no role) and the
+// implementer named twice, as the role of its own step, are left to eachRecipient, which tells
+// nobody for the one and each token once (addressRoles). Who is told is not who reads: each
+// receiver's row carries the work ciReaders gives it (readerOf), so a receiver that reads for no
+// current work gets a row the outbox finishes undelivered.
 func (e *Engine) ciReceivers(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]roleRecipient, error) {
 	owner, err := e.owningArchitect(ctx, tx, issue)
 	if err != nil {
 		return nil, err
 	}
 	recipients := []roleRecipient{{issue: owner, role: claim.RoleArchitect, row: issue.Key}}
-	roles := []claim.Role{RoleFor(record.StandsAt(issue))}
-	if !record.StandsIn(issue, phase.Merging) {
-		roles = append(roles, claim.RoleImplementer)
-	}
-	for _, role := range roles {
-		if role == "" || role == claim.RoleArchitect || slices.ContainsFunc(recipients, func(r roleRecipient) bool { return r.role == role }) {
-			continue
-		}
+	if role := RoleFor(record.StandsAt(issue)); role != claim.RoleArchitect {
 		recipients = append(recipients, roleRecipient{issue: issue.Key, role: role, row: issue.Key})
+	}
+	if !record.StandsIn(issue, phase.Merging) {
+		recipients = append(recipients, roleRecipient{issue: issue.Key, role: claim.RoleImplementer, row: issue.Key})
 	}
 	return recipients, nil
 }
@@ -433,8 +431,7 @@ func acceptedChange(written, held bool, before, after record.CheckState) bool {
 	if !written {
 		return false
 	}
-	return !held || before.State != after.State || before.Reason != after.Reason || before.CICase != after.CICase ||
-		!sameRoles(before.Roles, after.Roles)
+	return !held || !sameFailure(before, after) || !sameRoles(before.Roles, after.Roles)
 }
 
 // acceptedSetChange says whether a write of the head's set of checks, after, changed the set the
