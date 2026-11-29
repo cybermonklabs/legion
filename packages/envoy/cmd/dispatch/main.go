@@ -1981,7 +1981,7 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 	if boot.VerdictAppID, err = verdictAppID(env); err != nil {
 		return bootConfig{}, err
 	}
-	if boot.MergeWindowRepos, err = mergeWindowRepos(env); err != nil {
+	if boot.MergeWindowRepos, err = mergeWindowRepos(env, boot.NATSDisabled); err != nil {
 		return bootConfig{}, err
 	}
 	if boot.MergeWindowWorkerURL, err = mergeWindowWorkerURL(env, boot.MergeWindowRepos); err != nil {

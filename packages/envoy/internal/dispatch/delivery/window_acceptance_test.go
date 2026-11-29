@@ -100,8 +100,7 @@ func TestAReviewWithNoAuthorIsNoOpinion(t *testing.T) {
 }
 
 // A settlement's running and queued checks are no failed checks: the pull request stays ready
-// while its required checks run (c-ready's negative control "a running required check makes it
-// not ready").
+// while its required checks run.
 func TestASettlementsRunningChecksAreNoFailedChecks(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

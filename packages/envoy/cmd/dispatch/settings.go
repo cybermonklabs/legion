@@ -408,12 +408,12 @@ func writeSettings(w io.Writer) error {
 // lowercased, once, in the order given, and none when the value is empty. A name
 // refs.SplitGitHubRepo refuses, or a list beside DISPATCH_NATS_DISABLED=1, refuses the start:
 // the window's facts come through NATS.
-func mergeWindowRepos(env settingValues) ([]string, error) {
+func mergeWindowRepos(env settingValues, natsDisabled bool) ([]string, error) {
 	raw := strings.TrimSpace(env.get("DISPATCH_MERGE_WINDOW_REPOS"))
 	if raw == "" {
 		return nil, nil
 	}
-	if env.get("DISPATCH_NATS_DISABLED") == "1" {
+	if natsDisabled {
 		return nil, fmt.Errorf("DISPATCH_MERGE_WINDOW_REPOS requires NATS; unset DISPATCH_NATS_DISABLED")
 	}
 	var repos []string
