@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -27,9 +29,13 @@ import (
 // (awarenessNotifications), the earlier frame's lower ids, and so its removals, first. That bound,
 // perFrame + 2, is below the room's cap (maxAwarenessClientsPerRoom), so a task B that kept the
 // tombstones of the relayed removals fails it under production's cap and not only without it.
+//
+// Both processes run on a fake that stands where it starts and that the test never moves, so the
+// bound on each send of their relays (roomSyncSendTimeout, relayClock) never ends one: every frame
+// task A's relay sends reaches task B, however long Postgres takes to carry it.
 func TestRepeatedAwarenessFloodsDoNotGrowARoomsAwarenessWithoutLimit(t *testing.T) {
 	t.Parallel()
-	pair := newProcessPair(t)
+	pair := newProcessPairOnClock(t, nil, clocktest.New(time.Now()))
 	runAwareness(t, pair.taskA)
 	mostOnB := runAwarenessRecordingHeldClients(t, pair.taskB, pair.artifactID)
 	alice := pair.openReader(t, pair.serverA, "alice")
