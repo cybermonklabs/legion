@@ -138,7 +138,10 @@ func TestShutdownsDrainWakesOnceWhenARoomsHeldAppendLands(t *testing.T) {
 // costs is the question: one lock statement with a bounded wait, not a try-lock every millisecond.
 // The bound is Postgres's lock_timeout, read off the statements the settlement sends: the lock
 // statement goes out in a pipeline that first sets lock_timeout to 100 ms, so the database ends
-// the wait.
+// the wait. The service runs on a held fake clock: Shutdown's drain budget runs on Deps.Clock,
+// which only the test moves and this test never moves, so the budget never ends the settlement,
+// and a Shutdown that waited out its budget after the lock gave up would never return:
+// docstest.Shutdown then fails the test, naming the shutdown.
 func TestShutdownsSettlementLockWaitIsOneStatement(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -146,7 +149,7 @@ func TestShutdownsSettlementLockWaitIsOneStatement(t *testing.T) {
 	traced := storetest.TracedStore(t, database, tracer)
 	observer := storetest.SecondProcess(t, database)
 	artifactID := createDocument(t, database, "before")
-	service := newShutdownTestService(t, traced, nil)
+	service := newShutdownTestServiceOn(t, traced, nil, clocktest.Held(), nil)
 	seedServiceText(t, service, artifactID, "before")
 	settleCurrentGeneration(t, service, artifactID)
 	editLiveTree(t, service, artifactID, replaceRun("before", "after"))
