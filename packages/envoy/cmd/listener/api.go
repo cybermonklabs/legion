@@ -516,11 +516,10 @@ func storeAnswer(err error) bool {
 }
 
 // writeStoreError answers err from a write route's store work done within ctx: a store answer
-// (storeAnswered) as status naming err, as the route always answered it (a refused key still the
-// 413 or 400 writeNATSError gives it, a registration or interest write that lost its
-// compare-and-set on every attempt its 503 with Retry-After: 1 under busUnansweredPrefix, and a
-// conditional write another writer beat (bus.IsCASConflict) status naming err), and anything else
-// as the bus-unavailable 503 with Retry-After: 1 (writeBusUnavailable).
+// (storeAnswered) as writeNATSError answers it with status and err as its message (a refused key
+// the 413 or 400, a registration or interest write that lost its compare-and-set on every attempt
+// the 503 with Retry-After: 1 under busUnansweredPrefix, and any other store answer status naming
+// err), and anything else as writeBusUnavailable answers it.
 func writeStoreError(ctx context.Context, w http.ResponseWriter, err error, status int) {
 	if storeAnswered(ctx, err) {
 		writeNATSError(w, err, status, err.Error())
@@ -2455,17 +2454,17 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 		// The claimant's registration is the record this listener's cache holds (Get), in any
 		// state, until the bucket's maximum age would drop it: a claimant whose last registration
 		// is past the gone horizon is granted as one that registered a moment ago, since a Legion
-		// pane's claim (claimRoleAgainOnBusy, packages/pi-shared/src/legion-claim-core.ts) answers
-		// a 404 here by stopping its pane. On a cache miss the record is read from the session
-		// bucket stream's leader (RefreshFromLeader) within roleHolderReadTimeout, so one another
-		// listener wrote a moment ago, in the bucket and not yet in this listener's cache, is
-		// found. The read is the leader's because it decides the claim's write: on a replicated
-		// bucket a copy that has not applied the registration would refuse the claim as
-		// unregistered, or hand the predecessor rule below an instance id the session has replaced.
-		// RefreshFromLeader applies what it read to the cache and answers as Get does, so
-		// nats.ErrKeyNotFound is the answer for a claimant the bucket holds no record of, for one
-		// whose stored record is not its registration (session.DecodeEntry refuses it, with
-		// ErrEntryUnbound or a decode error) and for one whose record is past that age.
+		// pane's claim boot stops its pane on a 404 here (claimRoleAtFirstTurn,
+		// packages/pi-shared/src/legion-claim-core.ts). On a cache miss the record is read from
+		// the session bucket stream's leader (RefreshFromLeader) within roleHolderReadTimeout, so
+		// one another listener wrote a moment ago, in the bucket and not yet in this listener's
+		// cache, is found. The read is the leader's because it decides the claim's write: on a
+		// replicated bucket a copy that has not applied the registration would refuse the claim
+		// as unregistered, or hand the predecessor rule below an instance id the session has
+		// replaced. RefreshFromLeader applies what it read to the cache and answers as Get does,
+		// so nats.ErrKeyNotFound is the answer for a claimant the bucket holds no record of, for
+		// one whose stored record session.DecodeEntry refuses (ErrEntryUnbound, or a decode error)
+		// and for one whose record is past that age.
 		entry, err := d.sessions.Get(body.SessionID)
 		if errors.Is(err, nats.ErrKeyNotFound) {
 			readCtx, cancelRead := context.WithTimeout(ctx, roleHolderReadTimeout)
