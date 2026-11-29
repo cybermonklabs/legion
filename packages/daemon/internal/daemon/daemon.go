@@ -1175,7 +1175,13 @@ func renewDispatchCredential(ctx context.Context, client *cipherclient.Client, h
 // the launcher credential, since the daemon enrols nothing with this identity. A variable the
 // identity needs and does not have is refused by name: AGENT_SECRETS_MACHINE_IDENTITY, the
 // variables the identity it names reads (MachineIdentity's own words), and AGENT_SECRETS_URL.
+//
+// Before it reads the identity it has every client cipherclient.HTTPClient makes in the process
+// record each TLS handshake timeout it meets (RecordBrokerTLSTimeouts, tlsTimeouts): the client the
+// trade sends over, and those MachineIdentity hands a pool or github-actions identity for its own
+// exchange.
 func daemonBrokerClient(cfg config.Config, getenv func(string) string, log *slog.Logger) (*cipherclient.Client, cipheraddr.Address, error) {
+	RecordBrokerTLSTimeouts(tlsTimeouts)
 	identity, err := cipherclient.MachineIdentity(getenv)
 	if err != nil {
 		return nil, cipheraddr.Address{}, fmt.Errorf("dispatch_token_broker is set, so the daemon trades its own pod identity for its Dispatch credential: %w", err)
@@ -1195,7 +1201,7 @@ func daemonBrokerClient(cfg config.Config, getenv func(string) string, log *slog
 	}
 	client, err := cipherclient.New(cipherclient.Config{
 		BrokerURL: broker, Key: key, Subject: identity, Session: dispatch.DaemonSession(cfg.Project),
-		NoLauncherCredential: true, HTTP: daemonBrokerHTTP(), Log: log,
+		NoLauncherCredential: true, HTTP: cipherclient.HTTPClient(), Log: log,
 	})
 	if err != nil {
 		return nil, cipheraddr.Address{}, fmt.Errorf("dispatch_token_broker: %w", err)
@@ -1203,15 +1209,18 @@ func daemonBrokerClient(cfg config.Config, getenv func(string) string, log *slog
 	return client, broker, nil
 }
 
-// daemonBrokerHTTP is the HTTP client of the daemon's trade at the secrets broker
-// (daemonBrokerClient): cipherclient.HTTPClient's, its timeout on each call kept, over its
-// transport with a record of each TLS handshake timeout it meets (tlsTimeouts), which hands the
-// call the transport's own error. The daemon sets no cipherclient transport, so that transport is
-// http.DefaultTransport.
-func daemonBrokerHTTP() *http.Client {
-	client := cipherclient.HTTPClient()
-	client.Transport = tlstimeout.Transport(client.Transport, tlsTimeouts)
-	return client
+// RecordBrokerTLSTimeouts has every client cipherclient.HTTPClient makes in this process from then
+// on send over http.DefaultTransport with a record of each TLS handshake timeout it meets (r),
+// which hands the call the transport's own error, so the call fails as it would without it
+// (cipherclient.SetTransport). Those clients are a trade's at the secrets broker and the ones
+// cipherclient.MachineIdentity hands its pool and github-actions identities for their exchanges,
+// so a caller calls it before it reads its identity. The two processes of legion that trade at the
+// broker call it: the daemon, for its Dispatch credential (daemonBrokerClient, with tlsTimeouts),
+// and `legion controller start`, for its check of the controller's (cmd/legion's
+// controllerDispatchBroker); every other process of legion keeps cipherclient's default. A test
+// that calls it gives the default back with cipherclient.SetTransport(nil).
+func RecordBrokerTLSTimeouts(r *tlstimeout.Recorder) {
+	cipherclient.SetTransport(tlstimeout.Transport(http.DefaultTransport, r))
 }
 
 // tradeTransient is every failed trade but a refusal no retry cures

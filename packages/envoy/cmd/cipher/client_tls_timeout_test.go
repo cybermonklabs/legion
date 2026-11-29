@@ -18,21 +18,21 @@ import (
 
 // A broker whose listener takes the connection and never answers TLS ends agent-secrets' call in
 // net/http's own TLS handshake timeout, after http.DefaultTransport's 10 s, and the client
-// records it (brokerTLSTimeouts): one line naming agent-secrets, the broker's host and port alone,
+// records it (tlsTimeouts): one line naming agent-secrets, the broker's host and port alone,
 // nothing of the call's path or query, and the handshake timeout as its event. The call's error is
 // the one agent-secrets gave before the record existed, an unreachableError that a later call may
 // cure: `the broker at <host> did not answer in time: GET <URL without its query>
 // (AGENT_SECRETS_URL names <base>): net/http: TLS handshake timeout`.
 func TestABrokerThatNeverAnswersTLSIsRecordedAndRefusedAsBefore(t *testing.T) {
-	// Not parallel: it sets the package variable brokerTLSTimeouts.
+	// Not parallel: it sets the package variable tlsTimeouts.
 	var stderr logtest.Buffer
 	dir := t.TempDir()
-	previous := brokerTLSTimeouts
-	brokerTLSTimeouts = &tlstimeout.Recorder{
+	previous := tlsTimeouts
+	tlsTimeouts = &tlstimeout.Recorder{
 		Client: "agent-secrets", Stderr: &stderr, Bound: time.Second,
 		StampDir: filepath.Join(dir, "stamps"), Curl: filepath.Join(dir, "no-curl"),
 	}
-	t.Cleanup(func() { brokerTLSTimeouts = previous })
+	t.Cleanup(func() { tlsTimeouts = previous })
 	host := tlstimeouttest.Silent(t)
 	base := cipheraddr.New("https://" + host)
 	_, err := newClient(base).do(context.Background(), http.MethodGet, "https://"+host+"/v1/requests/req-1?wait=30", nil, nil)
@@ -58,18 +58,18 @@ func TestABrokerThatNeverAnswersTLSIsRecordedAndRefusedAsBefore(t *testing.T) {
 // identity exchange (cipherclient.HTTPClient) sends a call to a peer that takes the connection and
 // never answers TLS into net/http's own TLS handshake timeout after http.DefaultTransport's 10 s,
 // the error the same client made before the setup gives the same call, and the record under it
-// (brokerTLSTimeouts) writes one line naming agent-secrets, the host and port alone and the
+// (tlsTimeouts) writes one line naming agent-secrets, the host and port alone and the
 // handshake timeout as its event, with neither the token the call carried nor its path or query.
 func TestTheTradeAndSignInClientRecordsATLSHandshakeTimeout(t *testing.T) {
-	// Not parallel: it sets the package variable brokerTLSTimeouts, and the transport of every client internal/cipherclient makes in the process (cipherclient.SetTransport).
+	// Not parallel: it sets the package variable tlsTimeouts, and the transport of every client internal/cipherclient makes in the process (cipherclient.SetTransport).
 	var stderr logtest.Buffer
 	dir := t.TempDir()
-	previous := brokerTLSTimeouts
-	brokerTLSTimeouts = &tlstimeout.Recorder{
+	previous := tlsTimeouts
+	tlsTimeouts = &tlstimeout.Recorder{
 		Client: "agent-secrets", Stderr: &stderr, Bound: time.Second,
 		StampDir: filepath.Join(dir, "stamps"), Curl: filepath.Join(dir, "no-curl"),
 	}
-	t.Cleanup(func() { brokerTLSTimeouts = previous })
+	t.Cleanup(func() { tlsTimeouts = previous })
 	host := tlstimeouttest.Silent(t)
 	bare := cipherclient.HTTPClient()
 	t.Cleanup(func() { cipherclient.SetTransport(nil) })

@@ -85,9 +85,9 @@ func cmdResultGrant(args []string, stdout, stderr io.Writer) int {
 	}
 	subject := &runIdentity{Source: source}
 	// The trade sends over http.DefaultTransport with a record of each TLS handshake timeout it
-	// meets (brokerTLSTimeouts), on a client with no bound of its own, as http.DefaultClient has
+	// meets (tlsTimeouts), on a client with no bound of its own, as http.DefaultClient has
 	// none: ctx below bounds the call.
-	recorded := &http.Client{Transport: tlstimeout.Transport(http.DefaultTransport, brokerTLSTimeouts)}
+	recorded := &http.Client{Transport: tlstimeout.Transport(http.DefaultTransport, tlsTimeouts)}
 	client, err := cipherclient.New(cipherclient.Config{BrokerURL: base, Key: key, Subject: subject, NoLauncherCredential: true, HTTP: recorded})
 	if err != nil {
 		fmt.Fprintf(stderr, "agent-secrets result-grant: %s\n", redact.OneLine(err.Error()))

@@ -17,8 +17,8 @@ body: |-
   write, or `guard_bound`, which `legion` writes where the Legion leak guard's own 8 s bound, not
   one a caller's deadline shortened, stopped its gh read before GitHub sent any answer.
   `cipherclient.SetTransport` sets the transport of every client `cipherclient.HTTPClient` makes
-  from then on, nil for `http.DefaultTransport`; `agent-secrets` sets it to that transport with
-  the record.
+  from then on, nil for `http.DefaultTransport`; `agent-secrets`, and `legion`'s daemon and
+  `legion controller start`, set it to that transport with the record.
 time: 2026-11-27T23:00:00Z
 custom:
     Issue: INFRA-3562

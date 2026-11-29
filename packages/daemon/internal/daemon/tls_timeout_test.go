@@ -85,19 +85,30 @@ func TestTheDaemonsAgentSecretsLoginClientRecordsATLSHandshakeTimeout(t *testing
 	recorded := secretsBrokerClient()
 	bare := *recorded
 	bare.Transport = http.DefaultTransport
-	checkBrokerCallRecorded(t, stderr, recorded, &bare)
+	checkBrokerCallRecorded(t, stderr, tlstimeouttest.Silent(t), recorded, &bare)
 }
 
-// R11 of dispatch://INFRA-3562, the daemon's Dispatch credential: a call of the client
-// daemonBrokerClient trades the daemon's pod identity on (daemonBrokerHTTP) to a broker that takes
-// the connection and never answers TLS fails after http.DefaultTransport's 10 s with the error
-// cipherclient.HTTPClient, the client it traded on before, gives, and the record under it
-// (tlsTimeouts) writes one line naming legion, the host and port alone and the handshake timeout
-// as its event, with neither the proof the call carried nor its path.
-func TestTheDaemonsDispatchCredentialTradeClientRecordsATLSHandshakeTimeout(t *testing.T) {
-	// Not parallel: it sets the package variable tlsTimeouts.
+// R11 of dispatch://INFRA-3562, the daemon's Dispatch credential: once daemonBrokerClient has made
+// the client its pod identity trades on, a call of the client cipherclient.HTTPClient makes, which
+// that trade sends over and which cipherclient.MachineIdentity hands a pool or github-actions
+// identity for its own exchange, to a broker that takes the connection and never answers TLS fails
+// after http.DefaultTransport's 10 s with the error the same client gives on
+// http.DefaultTransport with no record, and the record under it (tlsTimeouts, put there by
+// RecordBrokerTLSTimeouts) writes one line naming legion, the host and port alone and the
+// handshake timeout as its event, with neither the proof the call carried nor its path.
+func TestTheDaemonsBrokerTradeAndMachineIdentityClientRecordsATLSHandshakeTimeout(t *testing.T) {
+	// Not parallel: it sets the package variable tlsTimeouts, and the transport of every client cipherclient makes in the process (cipherclient.SetTransport, through RecordBrokerTLSTimeouts in daemonBrokerClient).
 	stderr := swapTLSTimeouts(t)
-	checkBrokerCallRecorded(t, stderr, daemonBrokerHTTP(), cipherclient.HTTPClient())
+	t.Cleanup(func() { cipherclient.SetTransport(nil) })
+	host := tlstimeouttest.Silent(t)
+	cfg := config.Config{Project: "EXAMPLE", DispatchTokenBroker: true}
+	if _, _, err := daemonBrokerClient(cfg, getenvOf(podIdentity(t, "https://"+host)), quietLogger()); err != nil {
+		t.Fatalf("daemonBrokerClient: %v", err)
+	}
+	recorded := cipherclient.HTTPClient()
+	bare := *recorded
+	bare.Transport = http.DefaultTransport
+	checkBrokerCallRecorded(t, stderr, host, recorded, &bare)
 }
 
 // swapTLSTimeouts gives the test a tlsTimeouts of its own, restored when it ends: its line goes to
@@ -116,14 +127,13 @@ func swapTLSTimeouts(t *testing.T) *testlog.Buffer {
 	return stderr
 }
 
-// checkBrokerCallRecorded sends one call to a broker that takes the connection and never answers
-// TLS through recorded and, beside it so the two wait out their 10 s at once, through bare, the
-// same client with no record, and holds recorded to net/http's TLS handshake timeout, bare's same
-// error, and one record line in stderr naming legion, the host and port alone and the handshake
-// timeout, holding nothing of the call's proof or path.
-func checkBrokerCallRecorded(t *testing.T, stderr *testlog.Buffer, recorded, bare *http.Client) {
+// checkBrokerCallRecorded sends one call to host, a broker that takes the connection and never
+// answers TLS (tlstimeouttest.Silent), through recorded and, beside it so the two wait out their
+// 10 s at once, through bare, the same client with no record, and holds recorded to net/http's TLS
+// handshake timeout, bare's same error, and one record line in stderr naming legion, the host and
+// port alone and the handshake timeout, holding nothing of the call's proof or path.
+func checkBrokerCallRecorded(t *testing.T, stderr *testlog.Buffer, host string, recorded, bare *http.Client) {
 	t.Helper()
-	host := tlstimeouttest.Silent(t)
 	const proof = "invented-proof-not-a-secret"
 	call := func(client *http.Client) error {
 		req, err := http.NewRequest(http.MethodPost, "https://"+host+"/v1/enrollments/pod", strings.NewReader("{}"))

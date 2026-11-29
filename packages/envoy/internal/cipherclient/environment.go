@@ -99,9 +99,11 @@ const callTimeout = 30 * time.Second
 var clientTransport atomic.Pointer[http.RoundTripper]
 
 // SetTransport makes every client HTTPClient answers from then on send over rt, nil for
-// http.DefaultTransport, which is what a program that never calls it gets. agent-secrets' main
+// http.DefaultTransport, which is what a process that never calls it gets. agent-secrets' main
 // sets it once, to http.DefaultTransport with a record of each TLS handshake timeout it meets
-// (cmd/cipher's recordTLSTimeouts); every other program that links this package keeps the
+// (cmd/cipher's recordTLSTimeouts), and `legion` sets it the same way, through the public
+// forwarder, in its two processes that trade at the broker, the daemon and `legion controller
+// start` (packages/daemon's daemon.RecordBrokerTLSTimeouts); every other process keeps the
 // default, and a test that sets it restores it with SetTransport(nil). It is safe for concurrent
 // use: HTTPClient reads it once for each client it makes.
 func SetTransport(rt http.RoundTripper) {

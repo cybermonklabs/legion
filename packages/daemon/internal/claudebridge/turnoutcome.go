@@ -76,19 +76,16 @@ func startTurnReports(cfg Config, logger *log.Logger) *turnReports {
 		logger.Printf("reporting no turn outcomes: the boot token the daemon would recognise this claim by could not be read: %v", err)
 		return nil
 	}
-	reports := &turnReports{
+	// The report sends over http.DefaultTransport with a record of each TLS handshake timeout it
+	// meets (turnTLSTimeouts), which hands the report the transport's own error.
+	return &turnReports{
 		url:        strings.TrimSuffix(cfg.DaemonURL, "/") + "/legion/v1/claims/turn-outcome",
 		bootToken:  strings.TrimSpace(string(token)),
 		generation: cfg.Generation,
-		client:     &http.Client{},
+		client:     &http.Client{Transport: tlstimeout.Transport(http.DefaultTransport, turnTLSTimeouts)},
 		clock:      cfg.clock(),
 		log:        logger,
 	}
-	// The report sends over http.DefaultTransport with a record of each TLS handshake timeout it
-	// meets (turnTLSTimeouts), which hands the report the transport's own error. The client's
-	// literal stays as it is, since TestTheBridgeWaitsOnlyOnItsClock plants its waits on that text.
-	reports.client.Transport = tlstimeout.Transport(http.DefaultTransport, turnTLSTimeouts)
-	return reports
 }
 
 // turnTLSTimeouts is the record the bridge writes to its standard error when a report's call
