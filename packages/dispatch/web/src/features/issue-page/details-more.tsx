@@ -361,7 +361,9 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
     visitMark.current = { issue: issue.key, seq: lastReadSeq };
   }
   useKeymap("issue", [
+    // Each chord opens its address and reaches its section in Details, as the view chords do.
     {
+      effect: "moves the reader",
       id: "tab-activity",
       keys: "t v",
       label: CONTROL_LABELS.open_history,
@@ -373,6 +375,7 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
       },
     },
     {
+      effect: "moves the reader",
       id: "tab-collaborators",
       keys: "t o",
       label: CONTROL_LABELS.open_collaborators,

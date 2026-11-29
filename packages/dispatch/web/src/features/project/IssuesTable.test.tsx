@@ -7329,7 +7329,14 @@ describe("selection bar line pointer focus and List keymap", () => {
     table([issue("CORE-1"), issue("CORE-2"), issue("CORE-3")]);
     let helpOpened = 0;
     const unregisterHelp = appKeymap.register("global", [
-      { id: "help", keys: "?", label: "Keyboard shortcuts", run: () => (helpOpened += 1) },
+      {
+        // It only counts its presses, so it moves no one's focus.
+        effect: "moves nothing",
+        id: "help",
+        keys: "?",
+        label: "Keyboard shortcuts",
+        run: () => (helpOpened += 1),
+      },
     ]);
     try {
       const secondMark = await screen.findByRole("checkbox", { name: "Select CORE-2" });

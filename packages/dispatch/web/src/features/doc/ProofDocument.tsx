@@ -635,6 +635,7 @@ export function ProofDocument({
     page
       ? [
           {
+            effect: "moves the reader",
             id: "comment-on-selection",
             inEditable: true,
             keys: "$mod+Alt+m",

@@ -185,6 +185,8 @@ export function useIssueKeymap(issueKey: string): void {
   useKeymap(
     "issue",
     CHORDS.map(({ keys, label, part, path, tab }) => ({
+      // A chord opens an address and leaves the focus in what it drew.
+      effect: "moves the reader" as const,
       id: `tab-${tab}`,
       keys,
       label,

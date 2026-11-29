@@ -191,23 +191,27 @@ export function useRowKeymap<TData>({
   useKeymap(keymap.scope, [
     {
       ...keymap.next,
+      effect: "moves the reader",
       palette: false,
       run: () => moveFocus(1),
       when: canMove,
     },
     {
       ...keymap.previous,
+      effect: "moves the reader",
       palette: false,
       run: () => moveFocus(-1),
       when: canMove,
     },
     {
       ...keymap.open,
+      effect: "moves the reader",
       run: openFocusedRow,
       when: () => focusedRow() !== null,
     },
     {
       ...keymap.openOnEnter,
+      effect: "moves the reader",
       palette: false,
       run: openFocusedRow,
       when: () =>
@@ -218,8 +222,9 @@ export function useRowKeymap<TData>({
       : [
           {
             // Selecting walks the list with the row in hand, as the moving keys do, so it is no
-            // palette row.
+            // palette row. It ticks the row where the focus already is.
             ...select,
+            effect: "moves nothing" as const,
             palette: false,
             run: () => {
               const key = focusedRow()?.getAttribute(rowAttribute);

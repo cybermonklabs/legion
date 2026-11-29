@@ -103,7 +103,14 @@ test("an uncaused loss whose place now holds a form scrolls nothing, and the pag
   for (const withFocusout of [true, false]) {
     await scrollingNothing(async () => {
       const walked: string[] = [];
-      const next = { id: "next", keys: "j", label: "Next row", run: () => walked.push("j") };
+      // It only notes its presses, so it moves no one's focus.
+      const next = {
+        effect: "moves nothing" as const,
+        id: "next",
+        keys: "j",
+        label: "Next row",
+        run: () => walked.push("j"),
+      };
       const keys = renderHook(() => useKeymap("global", [next]), { wrapper: KeymapProvider });
       const main = mainOf("Pin");
       try {
