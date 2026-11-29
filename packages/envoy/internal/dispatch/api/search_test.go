@@ -10,9 +10,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -481,24 +484,28 @@ func TestSearchListsAnIssueFirstForItsOwnKey(t *testing.T) {
 // reachable the rows the pages can return. Consecutive offsets walk those rows in one order, and
 // an offset past them answers no rows with the same counts.
 //
-// The messages are written in one statement on the test's database rather than posted one by
+// The messages are written in one transaction on the test's database rather than posted one by
 // one: the subject is how search pages and counts them, not the route that creates them, whose
-// rows TestSearchFindsEveryKindWithSnippetsAndHrefs searches through that route. A row written so
-// is the row search reads of a posted one. The messages_search trigger (migrations 0061 and 0087)
-// fills its vector from its body on insert; the message arm reads that vector and the issue the
-// row is on; and a message no graph_nodes row names is visible to every reader (refs.VisibleEnd).
-// Every message ranks the same and carries its issue's updated_at as its recency, so the order
-// the offsets walk is the messages' ids, whatever created_at they share.
+// rows TestSearchFindsEveryKindWithSnippetsAndHrefs searches through that route. Each is written
+// with its graph node, as the route writes it (seedSearchMessages), so search reads it through
+// that node's visibility (refs.VisibleEnd) as it reads a posted message, and not as a row no node
+// names, which it shows every reader. The messages_search trigger (migrations 0061 and 0087)
+// fills its vector from its body on insert, and the message arm reads that vector and the issue
+// the row is on. Every message ranks the same and carries its issue's updated_at as its recency,
+// so the order the offsets walk is the messages' ids, whatever created_at they share.
 func TestSearchPagesTheFusedOrderAndCountsEveryMatch(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "SRCH", "Navigation", "")
-	if _, err := database.Pool.Exec(context.Background(), `
-		insert into messages (issue_key, author, body)
-		select $1, '{"kind":"user","id":"alice"}', 'Sextant reading ' || n || '.'
-		from generate_series(1, $2::int) n
-	`, issue.Key, contracts.SearchKindDepth+1); err != nil {
-		t.Fatalf("seed %d messages: %v", contracts.SearchKindDepth+1, err)
+	seeded := seedSearchMessages(t, database, issue.Key, contracts.SearchKindDepth+1)
+	var noded int
+	if err := database.Pool.QueryRow(context.Background(), `
+		select count(*) from graph_nodes where kind = $1 and id = any($2)
+	`, graphstore.KindMessage, seeded).Scan(&noded); err != nil {
+		t.Fatalf("count the nodes of the %d seeded messages: %v", len(seeded), err)
+	}
+	if noded != len(seeded) {
+		t.Fatalf("graph_nodes holds a message node for %d of the %d seeded messages, want one for each", noded, len(seeded))
 	}
 
 	page := func(offset int) model.SearchResponse {
@@ -538,6 +545,56 @@ func TestSearchPagesTheFusedOrderAndCountsEveryMatch(t *testing.T) {
 	if past := page(contracts.SearchKindDepth); len(past.Results) != 0 {
 		t.Fatalf("offset %d results = %#v, want none", contracts.SearchKindDepth, past.Results)
 	}
+}
+
+// seedSearchMessages writes count messages by alice on issueKey, the nth saying "Sextant reading
+// n.", in one transaction as the message route writes one (createStoredMessage), and answers their
+// ids. Each message's id and created_at are drawn before anything is written; its node is planned
+// by planMessageNode, written before its row (graphstore.QueueNodes), and what that write states
+// is appended after the row (graphstore.QueueCaused). The seed records no event, so those facts
+// carry none (graphstore.NoEvent), where the route's carry the message's own.
+func seedSearchMessages(t *testing.T, database *store.Store, issueKey string, count int) []string {
+	t.Helper()
+	ctx := context.Background()
+	author := model.Actor{Kind: "user", ID: "alice"}
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the seed of %d messages: %v", count, err)
+	}
+	defer tx.Rollback(ctx)
+	var ids []string
+	var createdAt time.Time
+	if err := tx.QueryRow(ctx, `
+		select array_agg(gen_random_uuid()::text), now() from generate_series(1, $1::int)
+	`, count).Scan(&ids, &createdAt); err != nil {
+		t.Fatalf("draw the ids of %d messages: %v", count, err)
+	}
+	nodes := make([]graphstore.Uncaused, len(ids))
+	for index, id := range ids {
+		if nodes[index], err = planMessageNode(ctx, tx, id, &issueKey, nil, author, nil, createdAt); err != nil {
+			t.Fatalf("plan the node of message %s: %v", id, err)
+		}
+	}
+	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		for _, node := range nodes {
+			graphstore.QueueNodes(b, node)
+		}
+		b.Queue("", `
+			insert into messages (id, issue_key, author, body, created_at)
+			select seeded.id::uuid, $2, $3::jsonb, 'Sextant reading ' || seeded.n || '.', $4::timestamptz
+			from unnest($1::text[]) with ordinality as seeded(id, n)
+		`, ids, issueKey, author, createdAt)
+		for _, node := range nodes {
+			graphstore.QueueCaused(b, node, graphstore.NoEvent)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("write %d messages and their nodes: %v", count, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the seed of %d messages: %v", count, err)
+	}
+	return ids
 }
 
 func TestSearchFiltersByProjectAndHonoursLimit(t *testing.T) {
