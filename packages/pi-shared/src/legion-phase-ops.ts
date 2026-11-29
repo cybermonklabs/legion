@@ -937,6 +937,16 @@ async function completeHandoff(
       ...rating,
     });
   }
+  // The daemon refuses a phase completion that gives a look id (CHECK_LOOK_ID_UNEXPECTED) before
+  // anything else such a completion carries, a pending verdict and a wake among them
+  // (answerCompletion in the daemon's internal/api/handoff.go), so this refuses it first too: a
+  // call that gives a look id beside a pending verdict or a wake is told of its look id, as the
+  // daemon would tell it, without the round trip.
+  if (args.look_id !== undefined) {
+    throw new Error(
+      `handoff_complete's look_id reports a production check. ${LOOK_REPORT_RULE} A step's completion gives no look id.`
+    );
+  }
   if (args.verdict === "pending") {
     throw new Error(
       `handoff_complete's pending verdict reports a production check. ${LOOK_REPORT_RULE} To complete a step, send pass or fail.`
@@ -947,13 +957,6 @@ async function completeHandoff(
   if (args.wake_at !== undefined) {
     throw new Error(
       `handoff_complete's wake_at reports a production check. ${LOOK_REPORT_RULE} A step's completion carries no wake.`
-    );
-  }
-  // The daemon refuses a phase completion that gives a look id (CHECK_LOOK_ID_UNEXPECTED), as it
-  // refuses one that carries a wake; this says so without the round trip.
-  if (args.look_id !== undefined) {
-    throw new Error(
-      `handoff_complete's look_id reports a production check. ${LOOK_REPORT_RULE} A step's completion gives no look id.`
     );
   }
   const record = await recordFrom(daemon, claim.issue);
