@@ -124,8 +124,9 @@ const ISSUE: IssueDetails = {
 const DOCUMENTS = buildIssuePath({ key: KEY, kind: "issue-documents" });
 const NOTES_ADDRESS = buildIssuePath({ key: KEY, kind: "artifact", slug: NOTES.slug });
 
-/** The chip that names the notes in a row's words (`RowText.tsx`). */
-const NOTES_CHIP = `a[href="${NOTES_ADDRESS}"]`;
+/** The chip that names the notes in a row's words (`RowText.tsx`), and not the node's own chip
+ *  to them, which the row draws too. */
+const NOTES_CHIP = `a[href="${NOTES_ADDRESS}"][data-row-chip]`;
 
 /** Where the router is, how it got there, and Back. */
 function Where(): ReactNode {
@@ -295,8 +296,14 @@ test("Escape from a document a chip opened returns to the chip's row with the fo
     await focusTheNotes();
     await user.keyboard("{Escape}");
     await waitFor(() => expect(address()).toBe(`/issues/${KEY}/conversation`));
-    const chip = await chipIn();
-    await waitFor(() => expect(chip, "the focus is not on the chip").toHaveFocus());
+    // The chip is read at each try, as the row draws it now: the row draws its words again as
+    // their reads come in, and the focus lands on the chip once it is drawn.
+    await waitFor(() =>
+      expect(
+        view.container.querySelector(`${chipRow} ${NOTES_CHIP}`),
+        "the focus is not on the chip"
+      ).toBe(document.activeElement)
+    );
   } finally {
     undraw();
   }

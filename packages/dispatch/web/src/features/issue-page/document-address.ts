@@ -6,7 +6,7 @@ import { artifactBlocksQuery } from "../../api/queries";
 import type { Artifact, IssueDetails } from "../../api/types";
 import { EVENT_FRESH } from "../refs/reference-target";
 import { buildIssuePath, type IssueRoute } from "../refs/routes";
-import type { ChipRecord } from "./chip-return";
+import { CHIP_MARKS, type ChipMark, type ChipRecord, markedLinks } from "./chip-return";
 import { DOCUMENT_OPEN_ATTRIBUTE, DOCUMENTS_LIST_ATTRIBUTE } from "./DocumentsList";
 import { type IssueAddress, issueAddress, presetPath } from "./issue-address";
 import { NODE_TYPES } from "./page-words";
@@ -115,12 +115,15 @@ export function useOpenedFromDocuments(issueKey: string): boolean {
 /**
  * What takes the focus at the address an opened document's way back returns to, which the
  * location it writes carries in its state as `chip` until the page draws it (`useReturnFocus`):
- * with `row`, the link of `href` in that row - the chip that opened the document, in the row that
- * held it (`ChipRecord`); with no row, the row of Documents' list whose link is `href` - the
- * document's own - and with neither, the list's first row.
+ * with `row`, the link of `href` in that row that carries `mark`, the `index`th of them - the
+ * chip that opened the document, in the row that held it (`ChipRecord`); with no row, the row of
+ * Documents' list whose link is `href` - the document's own - and with neither, the list's first
+ * row.
  */
 export interface ReturnFocus {
   readonly href?: string;
+  readonly index?: number;
+  readonly mark?: ChipMark;
   readonly row?: string;
 }
 
@@ -153,7 +156,10 @@ export function escapeWayBack(
   outline: string,
   chip: ChipRecord | undefined
 ): WayBack {
-  if (chip !== undefined) return { focus: { href: chip.href, row: chip.row }, to: chip.address };
+  if (chip !== undefined) {
+    const { href, index, mark, row } = chip;
+    return { focus: { href, index, mark, row }, to: chip.address };
+  }
   if (outline === presetPath(key, "documents")) return backToDocuments(key, slug);
   return { focus: {}, to: presetPath(key, "documents") };
 }
@@ -170,32 +176,47 @@ function returnFocusOf(state: unknown): ReturnFocus | undefined {
   if (typeof state !== "object" || state === null || !("chip" in state)) return undefined;
   const chip = state.chip;
   if (typeof chip !== "object" || chip === null) return undefined;
-  const href = "href" in chip && typeof chip.href === "string" ? chip.href : undefined;
-  const row = "row" in chip && typeof chip.row === "string" ? chip.row : undefined;
-  return { ...(href === undefined ? {} : { href }), ...(row === undefined ? {} : { row }) };
+  return {
+    href: "href" in chip && typeof chip.href === "string" ? chip.href : undefined,
+    index: "index" in chip && typeof chip.index === "number" ? chip.index : undefined,
+    mark: "mark" in chip ? CHIP_MARKS.find((mark) => mark === chip.mark) : undefined,
+    row: "row" in chip && typeof chip.row === "string" ? chip.row : undefined,
+  };
+}
+
+/** What the way back puts the focus on (`returnTarget`), and whether it is the link `focus`
+ *  names itself rather than what stands in for it until that link is drawn. */
+interface ReturnTarget {
+  readonly element: HTMLElement;
+  readonly named: boolean;
 }
 
 /** The link `focus` names (`ReturnFocus`), once the page draws what holds it: the chip in its
- *  row, else that row itself, whose words no longer draw the chip; the document's row of
- *  Documents' list, else the list's first row, where the list's first page does not draw it,
- *  else the list itself, which holds no row. Null until the row or the list is drawn. */
-function returnTarget({ href, row }: ReturnFocus): HTMLElement | null {
-  const link = href === undefined ? undefined : `a[href="${CSS.escape(href)}"]`;
+ *  row, the one of its mark and place, else that row itself until the row draws it - its words
+ *  and its node's chip are drawn by different reads, so either may come first, and the row may
+ *  no longer draw it at all; the document's row of Documents' list, else the list's first row,
+ *  where the list's first page does not draw it, else the list itself, which holds no row. Null
+ *  until the row or the list is drawn. */
+function returnTarget({ href, index = 0, mark, row }: ReturnFocus): ReturnTarget | null {
   if (row !== undefined) {
     const held =
       document.querySelector<HTMLElement>(rowSelectorOf(row)) ??
       document.querySelector<HTMLElement>(nodeRowSelectorOf(row));
     if (held === null) return null;
-    return (link === undefined ? null : held.querySelector<HTMLElement>(link)) ?? held;
+    if (href === undefined) return { element: held, named: true };
+    const link = markedLinks(held, href, mark)[index];
+    return link === undefined ? { element: held, named: false } : { element: link, named: true };
   }
   const list = document.querySelector<HTMLElement>(`[${DOCUMENTS_LIST_ATTRIBUTE}]`);
   if (list === null) return null;
   const rows = `[${DOCUMENT_OPEN_ATTRIBUTE}]`;
-  return (
-    (link === undefined ? null : list.querySelector<HTMLElement>(`${link}${rows}`)) ??
+  const element =
+    (href === undefined
+      ? null
+      : list.querySelector<HTMLElement>(`a[href="${CSS.escape(href)}"]${rows}`)) ??
     list.querySelector<HTMLElement>(rows) ??
-    list
-  );
+    list;
+  return { element, named: true };
 }
 
 /** How many frames the way back keeps the focus where it put it, against a landing of the
@@ -206,35 +227,49 @@ const KEPT_FRAMES = 20;
  * Puts the focus where an opened document's way back says (the location's `chip`,
  * `ReturnFocus`), once the page draws it, as an address's own landing does (the parts'
  * decision 413): in the commit that draws the row, or Documents' list, which may come after the
- * reads it waits for. The way back is the reader's own Escape or press, so where the address it
- * returned to lands on a row of its own after that - the row that holds the chip, which its
- * address names - the focus goes back to the link for a few frames (`KEPT_FRAMES`), until the
- * reader acts (`abortOnReaderAct`): from their first key, press, wheel or touch the focus is
- * theirs. Each arrival at such a location places it once, Back and Forward to it included.
+ * reads it waits for. A row draws its words and its node's chip by different reads, so the chip
+ * the reader pressed may come after the row: until it does, the row holds the focus in its place,
+ * and the chip takes it as it is drawn. The way back is the reader's own Escape or press, so where
+ * the address it returned to lands on a row of its own after that - the row that holds the chip,
+ * which its address names - the focus goes back to the link for a few frames (`KEPT_FRAMES`), the
+ * link looked up again at each, since a row drawn again draws it anew, until the reader acts
+ * (`abortOnReaderAct`): from their first key, press, wheel or touch the focus is theirs. Each
+ * arrival at such a location places it once, Back and Forward to it included.
  */
 export function useReturnFocus(): void {
   const { key, state } = useLocation();
   const focus = returnFocusOf(state);
   const href = focus?.href;
+  const index = focus?.index;
+  const mark = focus?.mark;
   const row = focus?.row;
   const wanted = focus !== undefined;
   // biome-ignore lint/correctness/useExhaustiveDependencies: `key` starts each arrival's placing again
   useEffect(() => {
     if (!wanted) return;
+    const named = { href, index, mark, row };
     const acts = abortOnReaderAct();
     let frame = 0;
-    const keep = (link: HTMLElement, left: number) => {
+    const keep = (left: number) => {
       frame = requestAnimationFrame(() => {
-        if (acts.signal.aborted || !link.isConnected) return;
-        if (document.activeElement !== link) link.focus();
-        if (left > 1) keep(link, left - 1);
+        if (acts.signal.aborted) return;
+        const target = returnTarget(named);
+        if (target?.named === true && document.activeElement !== target.element) {
+          target.element.focus();
+        }
+        if (left > 1) keep(left - 1);
       });
     };
     const place = (): boolean => {
-      const link = returnTarget({ href, row });
-      if (link === null) return false;
-      link.focus();
-      keep(link, KEPT_FRAMES);
+      const target = returnTarget(named);
+      if (target === null) return false;
+      if (!target.named) {
+        // Until the row draws the link, the row holds the focus, or what in it holds it already.
+        if (!target.element.contains(document.activeElement)) target.element.focus();
+        return false;
+      }
+      if (document.activeElement !== target.element) target.element.focus();
+      keep(KEPT_FRAMES);
       return true;
     };
     const drawn = new MutationObserver(() => {
@@ -246,5 +281,5 @@ export function useReturnFocus(): void {
       cancelAnimationFrame(frame);
       acts.abort();
     };
-  }, [href, key, row, wanted]);
+  }, [href, index, key, mark, row, wanted]);
 }
