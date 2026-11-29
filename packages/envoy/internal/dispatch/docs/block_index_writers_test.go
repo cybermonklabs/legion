@@ -189,10 +189,13 @@ func waitingStatement(t *testing.T, holder pgx.Tx) string {
 //
 // A document of more blocks than a write indexes in its own request writes no block row at all,
 // as it does today, and the block-index reconciliation then writes all three for it - proven by
-// killing the tick's transaction and finding none of them. The tick takes the document's owner
-// row and then its owed row before it writes either, in that order. The item block pass writes
-// no row of the store. The rebuild writes refs and marks work owed and writes no row of
-// document_blocks, block_refs or comments.
+// killing the tick's transaction and finding none of them. The service holds its writes to a
+// bound of a few blocks (deferBlockIndexBound) in place of deferBlockIndexBlocks, so that
+// document is a list a few blocks long: neither the deferral nor the tick's one transaction reads
+// how many blocks the bound is, and each tick renders and writes the document whole. The tick
+// takes the document's owner row and then its owed row before it writes either, in that order.
+// The item block pass writes no row of the store. The rebuild writes refs and marks work owed and
+// writes no row of document_blocks, block_refs or comments.
 func TestTheIndexPassesAreStoreWritersAndNoRepairExists(t *testing.T) {
 	t.Parallel()
 	requireEveryPassReadsItsSource(t)
@@ -204,7 +207,13 @@ func TestTheIndexPassesAreStoreWritersAndNoRepairExists(t *testing.T) {
 
 	ctx := context.Background()
 	database, service := blockIndexService(t)
-	document := writeDocumentThroughTheRequestPath(t, service, database, "heavy", deferredList(deferredItems))
+	// The bound this service's writes are held to, and a bullet list one item past it: one block
+	// for the list and one for each item's paragraph, so items+1 blocks against the bound, as
+	// deferredItems is against deferBlockIndexBlocks.
+	const bound = 3
+	const items = bound + 1
+	service.deferBlockIndexBound = bound
+	document := writeDocumentThroughTheRequestPath(t, service, database, "deferred", deferredList(items))
 	settle(t, database, document)
 
 	// The request indexed its references and left its blocks owed, as it does today.
@@ -255,8 +264,8 @@ func TestTheIndexPassesAreStoreWritersAndNoRepairExists(t *testing.T) {
 		t.Fatalf("the tick indexed %d documents, want the deferred one", tick.Documents)
 	}
 	blocks := countRows(t, database, "document_blocks", document)
-	if blocks != deferredItems+1 {
-		t.Fatalf("the tick wrote %d block rows of the %d-item list, want %d", blocks, deferredItems, deferredItems+1)
+	if blocks != items+1 {
+		t.Fatalf("the tick wrote %d block rows of the %d-item list, want %d", blocks, items, items+1)
 	}
 	if nodes := countBlockNodes(t, database, document); nodes != blocks {
 		t.Errorf("the tick wrote %d block nodes beside %d block rows, want one node a row", nodes, blocks)

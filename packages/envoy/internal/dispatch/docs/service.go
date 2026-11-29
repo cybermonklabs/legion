@@ -243,6 +243,12 @@ type Service struct {
 	// (markVersionedDocuments, readEventsAfterCursor, refs.PlanBlocks). A test sets another to run
 	// a build of that rule beside this one.
 	markingRule int
+	// deferBlockIndexBound is the number of blocks above which a document write leaves its block
+	// index to the block-index reconciliation (IndexDocumentReferences); zero, as New leaves it,
+	// is deferBlockIndexBlocks. Only a test sets it: one that proves the deferral with a document
+	// a few blocks long instead of one past 2,000 blocks, which each tick that indexes it renders
+	// and writes whole.
+	deferBlockIndexBound int
 	// eventHorizon is the event log's safe horizon the block-index tick reads, which
 	// blockIndexHorizon builds under horizonOnce on the first tick that asks for it.
 	horizonOnce  sync.Once
