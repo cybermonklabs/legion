@@ -124,9 +124,8 @@ func TestARoomALateSettlementLoadedStaysForAWriterThatTookItUp(t *testing.T) {
 	}
 	letSettle()
 	r.awaitSocketEnd("the second room's browser")
-	waits := testwait.Context(t)
 	testwait.Until(t, "the write and every settlement of the document to end", func() (string, bool) {
-		owed, err := settlementPending(waits, r.service.store.Pool, r.room)
+		owed, err := settlementPending(t.Context(), r.service.store.Pool, r.room)
 		if err != nil || owed {
 			return fmt.Sprintf("settlement owed=%t (read error: %v)", owed, err), false
 		}
@@ -294,9 +293,8 @@ func writerTakesUpALoadingSettlementRoom(t *testing.T, writeFirst bool) {
 	}
 
 	r.awaitSocketEnd("the second room's browser")
-	waits := testwait.Context(t)
 	testwait.Until(t, "the write and every settlement of the document to end, and nothing else to hold the room's record", func() (string, bool) {
-		owed, err := settlementPending(waits, r.service.store.Pool, r.room)
+		owed, err := settlementPending(t.Context(), r.service.store.Pool, r.room)
 		if err != nil || owed {
 			return fmt.Sprintf("settlement owed=%t (read error: %v)", owed, err), false
 		}

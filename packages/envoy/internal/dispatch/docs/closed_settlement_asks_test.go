@@ -351,10 +351,9 @@ func TestAnAskBlockOnAServiceThatHasNotHeardTheCloseGetsNoRow(t *testing.T) {
 	editAsPeer(t, b, pair.artifactID, appendBlocks(t, ":::ask{#unheard-close urgency=\"med\" multiple=\"false\"}\nAsked where the close is not heard?\n:::\n"))
 	b.removeConnection(pair.artifactID, 1)
 	const resolved = `#unheard-close urgency="med" multiple="false" state="resolved"`
-	waits := testwait.Context(t)
 	testwait.Until(t, "task B's timer to settle the document on the closed issue", func() (string, bool) {
 		version, markdown, _ := latestDocumentVersion(t, pair.database, pair.artifactID)
-		owed, err := settlementPending(waits, pair.database.Pool, pair.artifactID)
+		owed, err := settlementPending(t.Context(), pair.database.Pool, pair.artifactID)
 		saved := strings.Contains(markdown, "Asked where the close is not heard?")
 		return fmt.Sprintf("version=%d, block text saved=%t, settlement pending=%t, error=%v", version, saved, owed, err),
 			saved && err == nil && !owed
@@ -495,9 +494,8 @@ func resumeReturnedAskSettlement(t *testing.T, service *Service, artifactID stri
 // what naming what the test waits for.
 func waitForNoPendingSettlement(t *testing.T, service *Service, artifactID, what string) {
 	t.Helper()
-	waits := testwait.Context(t)
 	testwait.Until(t, what, func() (string, bool) {
-		owed, err := settlementPending(waits, service.store.Pool, artifactID)
+		owed, err := settlementPending(t.Context(), service.store.Pool, artifactID)
 		return fmt.Sprintf("settlement pending=%t, error=%v", owed, err), err == nil && !owed
 	})
 }

@@ -9,8 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/reearth/ygo/crdt"
-
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -76,9 +74,8 @@ func readPlacedUploadAnchors(t *testing.T, service *Service, artifactID string, 
 	}
 }
 
-// placeUploadComments places the size test's disjoint comment marks in one document update.
-// The comment rows and mark format match the single-comment fixture, but their setup needs
-// only one fork, render and write transaction. The size test takes its baseline after this.
+// placeUploadComments places the size test's disjoint comment marks through MarkQuote
+// and inserts their rows in the same transaction. The size test takes its baseline after this.
 func placeUploadComments(t *testing.T, service *Service, artifactID string, quotes []string) []placedAnchor {
 	t.Helper()
 	placed := make([]placedAnchor, 0, len(quotes))
@@ -91,27 +88,10 @@ func placeUploadComments(t *testing.T, service *Service, artifactID string, quot
 	}
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	if err := joinedWrite(service, func(ctx context.Context) error {
-		err := service.applyLive(commentMarkOperation(ctx), artifactID, alice, func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
-			valid, err := startTree(current, doc)
-			if err != nil {
-				return err
+		for _, anchor := range placed {
+			if _, err := service.MarkQuote(ctx, artifactID, MarkSpec{Kind: MarkComment, ID: anchor.id, By: alice}, anchor.quote, nil); err != nil {
+				return fmt.Errorf("mark %q with comment %s: %w", anchor.quote, anchor.id, err)
 			}
-			tree := valid.Node()
-			fragment := doc.GetXmlFragment(fragmentName)
-			var markErr error
-			transact(func(txn *crdt.Transaction) {
-				for _, anchor := range placed {
-					spec := MarkSpec{Kind: anchor.kind, ID: anchor.id, By: alice}
-					if _, err := markQuoteInTxn(txn, fragment, tree, anchor.quote, nil, nil, spec); err != nil {
-						markErr = fmt.Errorf("mark %q with comment %s: %w", anchor.quote, anchor.id, err)
-						return
-					}
-				}
-			})
-			return markErr
-		})
-		if err != nil {
-			return err
 		}
 		tx, _ := txFromContext(ctx)
 		for _, anchor := range placed {
