@@ -249,7 +249,7 @@ if [[ ${1-} == *-reader.py ]]; then
   printf '%s\n' "$$" >>"${FAKE_ROOT}/reader-pids"
   status=0
   "$REAL_PYTHON" "$@" || status=$?
-  /usr/bin/sleep 1
+  sleep 1
   exit "$status"
 fi
 exec "$REAL_PYTHON" "$@"
