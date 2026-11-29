@@ -487,6 +487,28 @@ func (rig *dispatchRig) nothingStoredFor(t *testing.T, s *rigSession) {
 	}
 }
 
+// nothingRelayedTo fails the test when a frame has reached s's stand-in, proving the absence with
+// a marker rather than a window: it stores a marker envelope on s's agent subject and waits through
+// the shared wait for the stand-in's next frame, which must be the marker. s's consumer follows its
+// agent subject in each form, the project forms (contracts.AgentSubject) beside the legacy one
+// (bus.SessionConsumerFilters), and the listener relays a session's consumer in stream order
+// (sessionRelays), so every copy the stream held for s on any of them when the marker was stored
+// reaches the stand-in before the marker. The stream holds the marker on s's legacy agent subject
+// from then on, so nothingStoredFor reads that subject before this.
+func (rig *dispatchRig) nothingRelayedTo(t *testing.T, s *rigSession) {
+	t.Helper()
+	subject := contracts.LegacyAgentSubject(s.id)
+	marker := listenerTestEnvelope(subject, "relay-marker-"+id.New())
+	if _, err := rig.warm.client.JS().Publish(subject, marshalListenerEnvelope(t, marker), natsgo.Context(testwait.Context(t))); err != nil {
+		t.Fatalf("store the marker on %s: %v", subject, err)
+	}
+	frame := testwait.Receive(t, fmt.Sprintf("the marker stored on %s to reach %s's stand-in", subject, s.id), s.standIn.frames)
+	if frame.item.EventID != marker.EventID {
+		t.Fatalf("%s's stand-in received %s (event %s, topic %s) before the marker stored after the answer, want nothing: %s was relayed a copy",
+			s.id, frame.msg.Data, frame.item.EventID, frame.item.Topic, s.id)
+	}
+}
+
 // asHuman makes one Dispatch request as the person who signed in: a comment and a broadcast carry
 // a human's identity.
 func (rig *dispatchRig) asHuman(
@@ -764,7 +786,11 @@ func TestDispatchBroadcastResolvesSessionsTheCacheHasNotRefilled(t *testing.T) {
 // Dispatch and the cold listener run on one fake clock, as on one machine's: each read of the
 // stalled bucket ends at the listener's own bound (roleHolderReadTimeout) once the rig's clock
 // passes it, the mention's lookup at Dispatch's bound and its sender's tries at Dispatch's
-// take-over pauses, each moved past only once armed at the moment its span names (step).
+// take-over pauses, each moved past only once armed at the moment its span names (step). Once the
+// broadcast is refused, the stream holds nothing on either session's agent subject
+// (nothingStoredFor), and nothing reaches either session's stand-in before a marker stored after
+// the answer (nothingRelayedTo), which the listener relays behind any copy on any subject the
+// session's consumer follows.
 func TestDispatchRefusesABroadcastWhenASessionReadDoesNotAnswer(t *testing.T) {
 	t.Parallel()
 	rig := newDispatchRigOn(t, rigClock{fake: clocktest.New(time.Now()), cold: true})
@@ -791,6 +817,8 @@ func TestDispatchRefusesABroadcastWhenASessionReadDoesNotAnswer(t *testing.T) {
 	}
 	rig.nothingStoredFor(t, planner)
 	rig.nothingStoredFor(t, tester)
+	rig.nothingRelayedTo(t, planner)
+	rig.nothingRelayedTo(t, tester)
 
 	attempt := rig.mention(t, key, planner.id, "Please take this one.")
 	if attempt.State != "failed" || attempt.Error == nil {

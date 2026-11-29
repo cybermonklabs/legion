@@ -583,10 +583,13 @@ func TestAnEdgeRefusedRoleForwardNamesNoHiddenHolder(t *testing.T) {
 // to. So at the edge the answer for a holder the scope does not show is the listener's own text,
 // still the 503 maybe_stored with Retry-After that every listener gives such a send, and the
 // error goes to the log; a holder the scope shows is answered with the error as it is. Each send
-// runs through sendToRole, whose every forward ends in process until its window ends. Each holder
-// is stored as another listener's registration (placeElsewhere), so the leader read that confirms
-// a holder the scope shows (edgeScope.holderConfirmed) finds a writer's record. Control: with edge
-// mode off, the scope shows every holder and the row fails.
+// runs through sendToRole, whose every forward ends in process until its window ends, which the
+// row ends at the send's third forward (sendEndingInProcess): the answer is then built by the
+// third pass, which resolved and held again the holder the passes before it held, so a later pass
+// that names that holder without the scope's confirmation fails the row. Each holder is stored as
+// another listener's registration (placeElsewhere), so the leader read that confirms a holder the
+// scope shows (edgeScope.holderConfirmed) finds a writer's record. Control: with edge mode off,
+// the scope shows every holder and the row fails.
 func TestAnEdgeRoleSendThatEndedInProcessNamesNoHiddenHolder(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRig(t)
@@ -610,14 +613,28 @@ func TestAnEdgeRoleSendThatEndedInProcessNamesNoHiddenHolder(t *testing.T) {
 // Retry-After of an earlier attempt in process, and returns the answer's body.
 //
 // The send's window, publishDeliveryWindow from its arrival as the route gives it, is timed on a
-// fake the helper moves past it once the send has done what the row needs: forwarded once, and,
-// with movedTo set, held movedTo through a whole pass, which the second read of movedTo's record
-// after the move shows, since each pass reads it (roleHolderSessions.Holder) before it holds the
-// holder it resolves. That second read does not answer, so the window ends inside it and the pass
-// ends there, as a window ending under a resolution does. The window so ends at once, and what the
-// send answers follows from what it did, not from how many forwards fit in the window on the
-// machine's clock. The context reports no deadline of the fake's (clock.WithShownTimeout), so each
-// forward is given roleForwardTimeout to wait (forwardWindow); the stand-in below answers at once.
+// fake that the row moves past it itself, once the send has done what the row needs, so what the
+// send answers follows from what it did, not from how many passes fit in the window on the
+// machine's clock. The send runs on a goroutine of its own, and the row waits through the shared
+// wait for the step a later pass reports:
+//   - With movedTo empty, the third forward, which the send's third pass makes: the first pass
+//     forwards to the holder the send's first resolution held, and each later pass resolves and
+//     holds that holder again before it forwards (roleSend.hold), so the answer is built by a pass
+//     that held again a holder it already held. The forward reports itself and then waits until
+//     the send's context has ended, so the window ends inside it, the pause after it returns at
+//     once, and the third pass's forward is the send's last.
+//   - With movedTo set, the second read of movedTo's record after the move, which the third pass
+//     makes as it resolves the role (roleHolderSessions.Holder, which reads the bucket for a
+//     holder past the live window): the second pass reads it once and holds movedTo through the
+//     whole pass. That read does not answer, so the window ends while the read is held, and the
+//     pass ends there, as a window ending under a resolution does.
+//
+// Between two passes the send pauses publishRetryPause (pauseBeforeRetry), on the real clock at its
+// production value: no test sets it, and it decides no verdict, since the row waits for the later
+// pass's step through the shared wait, never for a span, and its own move of the fake is what ends
+// the send. Each send so waits out two real pauses, after its first pass and after its second. The
+// context reports no deadline of the fake's (clock.WithShownTimeout), so each forward is given
+// roleForwardTimeout to wait (forwardWindow); the stand-in below answers at once.
 func sendEndingInProcess(t *testing.T, rig *edgeRig, role, holder, project, movedTo string) string {
 	t.Helper()
 	var scope *edgeScope
@@ -625,12 +642,16 @@ func sendEndingInProcess(t *testing.T, rig *edgeRig, role, holder, project, move
 		scope = &edgeScope{projects: rig.projects, logger: rig.harness.config.logger}
 	}
 	window := clocktest.New(time.Now())
-	endWindow := func() { window.Advance(publishDeliveryWindow) }
+	arrived := time.Now()
+	ctx, cancel := clock.WithShownTimeout(window, context.Background(), publishDeliveryWindow)
+	defer cancel()
 	var moved atomic.Bool
 	rig.placeElsewhere(t, holder, project)
 	if _, err := rig.deps.registry.SetRole(holder, "shared-listener", role, false); err != nil {
 		t.Fatalf("claim %s for %s: %v", role, holder, err)
 	}
+	// heldRead names the read of movedTo's record the third pass makes, which does not answer.
+	heldRead := make(chan string, 1)
 	if movedTo != "" {
 		released := make(chan struct{})
 		t.Cleanup(func() { close(released) })
@@ -638,12 +659,8 @@ func sendEndingInProcess(t *testing.T, rig *edgeRig, role, holder, project, move
 		var readsSinceMove atomic.Int32
 		swapSessionBucket(t, rig.harness.sessions, func(kv natsgo.KeyValue) natsgo.KeyValue {
 			raw = kv
-			return stalledSessionGetKV{KeyValue: kv, key: movedTo, released: released, answers: func() bool {
-				if !moved.Load() || readsSinceMove.Add(1) != 2 {
-					return true
-				}
-				endWindow()
-				return false
+			return stalledSessionGetKV{KeyValue: kv, key: movedTo, released: released, entered: heldRead, answers: func() bool {
+				return !moved.Load() || readsSinceMove.Add(1) != 2
 			}}
 		})
 		live, _ := rig.deps.sessions.Windows()
@@ -676,28 +693,41 @@ func sendEndingInProcess(t *testing.T, rig *edgeRig, role, holder, project, move
 		}
 	}
 	var forwards atomic.Int32
+	// forwarded is the number of each forward the send makes, as it makes it.
+	forwarded := &testwait.Stream[int32]{}
 	rig.deps.delivery.forwardRole = inlineForward(func(subject string, _ contracts.Envelope, _ string, _ time.Duration) error {
-		if forwards.Add(1) == 1 {
-			if movedTo == "" {
-				endWindow()
-			} else {
-				if _, err := rig.deps.registry.SetRole(movedTo, "shared-listener", role, false); err != nil {
-					t.Errorf("move %s to %s: %v", role, movedTo, err)
-				}
-				moved.Store(true)
+		n := forwards.Add(1)
+		if n == 1 && movedTo != "" {
+			if _, err := rig.deps.registry.SetRole(movedTo, "shared-listener", role, false); err != nil {
+				t.Errorf("move %s to %s: %v", role, movedTo, err)
 			}
+			moved.Store(true)
+		}
+		forwarded.Add(n)
+		if n == 3 && movedTo == "" {
+			// The row ends the window once it has seen this forward, and the forward ends after.
+			<-ctx.Done()
 		}
 		unconfirmed := fmt.Errorf("bus: %w: flush publish to %q: nats: timeout", bus.ErrPublishUnconfirmed, subject)
 		return fmt.Errorf("%w: %w: %w", errEarlierAttemptInProcess, bus.ErrForwardNotStored, unconfirmed)
 	})
 	recorder := httptest.NewRecorder()
 	record := &requestRecord{logger: rig.harness.config.logger, line: "listener publish", laneKey: "topic"}
-	arrived := time.Now()
-	ctx, cancel := clock.WithShownTimeout(window, context.Background(), publishDeliveryWindow)
-	defer cancel()
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, role+"-in-process")
+	sender := senderOf(httptest.NewRequest(http.MethodPost, "/v1/messages/publish", nil), item)
 	keep := false
-	sendToRole(ctx, recorder, scope, record, rig.deps, item, senderOf(httptest.NewRequest(http.MethodPost, "/v1/messages/publish", nil), item), listenerwire.PublishRequest{Keep: &keep}, role, arrived, nil)
+	sent := make(chan struct{})
+	go func() {
+		defer close(sent)
+		sendToRole(ctx, recorder, scope, record, rig.deps, item, sender, listenerwire.PublishRequest{Keep: &keep}, role, arrived, nil)
+	}()
+	if movedTo == "" {
+		testwait.Next(t, "the send's third forward, which its third pass makes", forwarded, func(n int32) bool { return n == 3 })
+	} else {
+		testwait.Receive(t, "the third pass's read of "+movedTo+"'s record, the second since the role moved to it", heldRead)
+	}
+	window.Advance(publishDeliveryWindow)
+	testwait.Receive(t, "the send to "+role+" to answer once its window ended", sent)
 	body := strings.TrimSpace(recorder.Body.String())
 	t.Logf("the send to %s after %d forwards answered %d, Retry-After %q: %s", role, forwards.Load(), recorder.Code, recorder.Header().Get("Retry-After"), body)
 	var answer listenerwire.APIError

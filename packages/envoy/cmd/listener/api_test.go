@@ -60,22 +60,22 @@ func (f *fakeStreamInfo) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.St
 }
 
 // stalledStreamInfo is a stream-info lookup that never answers until the test ends, like a
-// JetStream API that has stopped responding. It reports each lookup on issued as the lookup is
-// issued: whether the context nats.go was handed (nats.ContextOpt) reports a deadline, which is
-// what nats.go bounds its own wait for the answer by.
+// JetStream API that has stopped responding. It hands each lookup's context over on issued as the
+// lookup is issued: the context nats.go was handed (nats.ContextOpt), whose deadline is what
+// nats.go bounds its own wait for the answer by, or nil for a lookup issued with none.
 type stalledStreamInfo struct {
-	issued  chan bool
+	issued  chan context.Context
 	release chan struct{}
 }
 
 func (f stalledStreamInfo) StreamInfo(_ string, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
-	shown := false
+	var issued context.Context
 	for _, opt := range opts {
 		if ctx, ok := opt.(nats.ContextOpt); ok {
-			_, shown = ctx.Deadline()
+			issued = ctx.Context
 		}
 	}
-	f.issued <- shown
+	f.issued <- issued
 	<-f.release
 	return &nats.StreamInfo{}, nil
 }
@@ -1126,22 +1126,31 @@ func TestTheInterestReaperWhoseSessionCacheTrailsTheBucketKeepsALiveSessionsInte
 // stalledReadKV is a session bucket whose writes land and whose reads of the keys it stalls never
 // answer, like a bucket the listener can write through but whose direct get and stream message get
 // have stopped answering for those keys: a direct get waits until the test ends, and a leader read
-// (bus.LeaderReads) until its context ends. Each read it stalls names its key on began as the read
-// starts, so a test knows the read is under way, under the bound its caller armed before it. A read
-// of any other key is the bucket's own, a leader read through leader, the handle it stands over.
+// (bus.LeaderReads) until its context ends. Each read it stalls is named on began as the read
+// starts (stalledRead), so a test knows the read is under way, under the bound its caller armed
+// before it, and can read whether a leader read's context has ended. A read of any other key is
+// the bucket's own, a leader read through leader, the handle it stands over.
 type stalledReadKV struct {
 	nats.KeyValue
 	leader   bus.KeyValue
 	stalls   func(key string) bool
-	began    *testwait.Stream[string]
+	began    *testwait.Stream[stalledRead]
 	released <-chan struct{}
+}
+
+// stalledRead is a read stalledReadKV holds, as it begins: the key it reads, and the context a
+// leader read was made under. A direct get takes no context (nats.KeyValue.Get): its caller's
+// bound is bus.Bounded's wait around the get, which hands the get nothing, so ctx is nil for it.
+type stalledRead struct {
+	key string
+	ctx context.Context
 }
 
 func (kv stalledReadKV) Get(key string) (nats.KeyValueEntry, error) {
 	if !kv.stalls(key) {
 		return kv.KeyValue.Get(key)
 	}
-	kv.began.Add(key)
+	kv.began.Add(stalledRead{key: key})
 	<-kv.released
 	return nil, errors.New("the session bucket's read never answered")
 }
@@ -1150,7 +1159,7 @@ func (kv stalledReadKV) NewestFromLeader(ctx context.Context, key string) (nats.
 	if !kv.stalls(key) {
 		return kv.leader.NewestFromLeader(ctx, key)
 	}
-	kv.began.Add(key)
+	kv.began.Add(stalledRead{key: key, ctx: ctx})
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
@@ -1200,14 +1209,13 @@ func swapSessionHandle(t *testing.T, sessions *session.SessionRegistry, swap fun
 
 // stallSessionReads makes bucket reads of sessions stall until the test ends, keeping its writes:
 // the reads of keys, or every read when keys names none. A read that does not answer must take
-// nothing from a role holder. It returns the key of each read it stalls as that read begins
-// (stalledReadKV), for a test that moves its clock past a read's bound only once the read is
-// under way.
-func stallSessionReads(t *testing.T, sessions *session.SessionRegistry, keys ...string) *testwait.Stream[string] {
+// nothing from a role holder. It returns each read it stalls as that read begins (stalledRead),
+// for a test that moves its clock past a read's bound only once the read is under way.
+func stallSessionReads(t *testing.T, sessions *session.SessionRegistry, keys ...string) *testwait.Stream[stalledRead] {
 	t.Helper()
 	released := make(chan struct{})
 	t.Cleanup(func() { close(released) })
-	began := &testwait.Stream[string]{}
+	began := &testwait.Stream[stalledRead]{}
 	stalls := func(key string) bool { return len(keys) == 0 || slices.Contains(keys, key) }
 	swapSessionHandle(t, sessions, func(old bus.KeyValue) bus.KeyValue {
 		stalled := stalledReadKV{KeyValue: old.Legacy(), leader: old, stalls: stalls, began: began, released: released}
@@ -1228,16 +1236,58 @@ func serveOnItsOwn(handler http.Handler, request *http.Request) <-chan *httptest
 	return answered
 }
 
+// sessionRead is the read of a session's record that a caller of pastStalledRead turns on, which
+// decides what of that read's own end the stalled bucket can show.
+type sessionRead int
+
+const (
+	// directGet is session.SessionRegistry.Refresh, a direct get. nats.go's KV Get takes no
+	// context: the caller's bound is bus.Bounded's wait around the get, and nothing that ends
+	// with that bound reaches the bucket, so no read of the stalled bucket can show which clock
+	// ended the read. The answer that comes once the fake passed the bound is all the row reads.
+	directGet sessionRead = iota
+	// leaderRead is session.SessionRegistry.RefreshFromLeader under a caller's context that
+	// reports a deadline (a route's clock.WithShownTimeout): the read's bound is then the fake's
+	// own deadline context (clock.WithShownDeadline returns it as it is), which the fake ends
+	// inline in Advance, so it has ended once Advance returns.
+	leaderRead
+	// backgroundLeaderRead is RefreshFromLeader under a caller's context that reports no deadline,
+	// a reaper's context.Background() (sessionMayBeLive): clock.WithShownDeadline wraps the fake's
+	// deadline context in a deadline context of the context package's, on the wall clock, whose end
+	// the context package passes on from the fake's on a goroutine of its own. Whether it has ended
+	// right after Advance is a race, so pastStalledRead reads only that the read is a leader read.
+	backgroundLeaderRead
+)
+
+func (r sessionRead) String() string {
+	switch r {
+	case directGet:
+		return "direct get"
+	case leaderRead:
+		return "leader read"
+	default:
+		return "leader read under no deadline"
+	}
+}
+
 // pastStalledRead waits until the read of sessionID's session the stall holds has begun (began,
 // from stallSessionReads) and its bound is armed on fake at exactly roleHolderReadTimeout past
 // the fake's present, the moment fake was made at and has stood at since: the caller moves fake
-// no further before this call. It fails if what answers on answered has answered while that read
-// is held, then moves fake past the bound, which ends the read as its caller's bound does, and
-// returns what answers then. what names the call that answers.
-func pastStalledRead[T any](t *testing.T, fake *clocktest.Fake, began *testwait.Stream[string], sessionID string, answered <-chan T, what string) T {
+// no further before this call. read is the read the caller's row turns on, and the read the stall
+// holds must be of that kind: a direct get, which hands the bucket no context, or a leader read,
+// which hands it its own. It fails if what answers on answered has answered while that read is
+// held, then moves fake past the bound, which ends the read as its caller's bound does. A
+// leaderRead's context has ended once that move returns, since the fake ends its own deadline
+// contexts inline in Advance: one still running is held by a bound other than its caller's on
+// fake, a timer of the wall clock's among them, which the answer that comes later would not tell
+// apart. It returns what answers then. what names the call that answers.
+func pastStalledRead[T any](t *testing.T, fake *clocktest.Fake, began *testwait.Stream[stalledRead], sessionID string, read sessionRead, answered <-chan T, what string) T {
 	t.Helper()
 	start := fake.Now()
-	testwait.Next(t, "the read of "+sessionID+"'s session to reach the stalled bucket", began, func(key string) bool { return key == sessionID })
+	stalled := testwait.Next(t, "the read of "+sessionID+"'s session to reach the stalled bucket", began, func(r stalledRead) bool { return r.key == sessionID })
+	if leader := stalled.ctx != nil; leader != (read != directGet) {
+		t.Fatalf("the read of %s's session reached the stalled bucket as a leader read: %t, want a %s", sessionID, leader, read)
+	}
 	fake.AwaitArmedAt(t, "the bound of the read of "+sessionID+"'s session, roleHolderReadTimeout on its caller's clock", start.Add(roleHolderReadTimeout))
 	select {
 	case <-answered:
@@ -1245,6 +1295,9 @@ func pastStalledRead[T any](t *testing.T, fake *clocktest.Fake, began *testwait.
 	default:
 	}
 	fake.Advance(roleHolderReadTimeout)
+	if read == leaderRead && stalled.ctx.Err() == nil {
+		t.Fatalf("the leader read of %s's session was still under way once the fake passed its bound: its context had not ended, so a bound other than roleHolderReadTimeout on its caller's clock holds it", sessionID)
+	}
 	return testwait.Receive(t, what+" to answer once the bound of the read of "+sessionID+"'s session passed", answered)
 }
 
@@ -1266,7 +1319,14 @@ func (discardingCache) CompleteRead(kvwatch.Read)         {}
 // holder's liveness read. Each row's caller times that read's bound on a fake clock (a route's on
 // listenerDeps.clock, the role lane's on its cfg.clock, the reaper's on the clock it is given), and
 // the row moves the fake past the bound only once the read is under way and its bound armed at
-// exactly roleHolderReadTimeout (pastStalledRead): the answer comes then, and not before.
+// exactly roleHolderReadTimeout (pastStalledRead): the answer comes then, and not before. The
+// lookup and the role delivery read the holder by a direct get (roleHolderSessions, Refresh); the
+// soft claim's liveness read is a leader read under the route's deadline (liveSessionEntry,
+// RefreshFromLeader), whose context has ended once the fake passed its bound; the reaper's is a
+// leader read under context.Background() (sessionMayBeLive) (sessionRead says what each shows).
+// A direct get's context reaches no bucket, so the last row calls the holder read the lookup and
+// the role delivery make (holderRecord) itself, with a read that takes its context, and reads that
+// context ended once the fake passed the bound.
 func TestARoleHolderWhoseSessionCannotBeReadKeepsItsClaim(t *testing.T) {
 	t.Parallel()
 	holderOf := func(t *testing.T, d *listenerDeps, role string) string {
@@ -1285,7 +1345,7 @@ func TestARoleHolderWhoseSessionCannotBeReadKeepsItsClaim(t *testing.T) {
 		fake := clocktest.New(time.Now())
 		observer.clock = fake
 		answered := serveOnItsOwn(roleGetHandler(observer, logging.New("test")), httptest.NewRequest(http.MethodGet, "/v1/roles/unread", nil))
-		recorder := pastStalledRead(t, fake, began, "ses_holder", answered, "GET /v1/roles/unread")
+		recorder := pastStalledRead(t, fake, began, "ses_holder", directGet, answered, "GET /v1/roles/unread")
 		const read = "read role holder session: read session ses_holder from the bucket: context deadline exceeded"
 		if recorder.Code != http.StatusServiceUnavailable || !strings.Contains(recorder.Body.String(), read) {
 			t.Fatalf("GET /v1/roles/unread while the holder's session cannot be read: status %d %s, want 503 naming %q", recorder.Code, recorder.Body.String(), read)
@@ -1306,7 +1366,7 @@ func TestARoleHolderWhoseSessionCannotBeReadKeepsItsClaim(t *testing.T) {
 		observer.clock = fake
 		answered := serveOnItsOwn(roleSetHandler(observer, "test-machine", logging.New("test")), httptest.NewRequest(http.MethodPost, "/v1/roles/set",
 			strings.NewReader(`{"session_id":"ses_resumer","role":"unread","soft":true}`)))
-		recorder := pastStalledRead(t, fake, began, "ses_holder", answered, "the soft claim of role unread")
+		recorder := pastStalledRead(t, fake, began, "ses_holder", leaderRead, answered, "the soft claim of role unread")
 		const read = "read role holder liveness: read session ses_holder from the bucket: context deadline exceeded"
 		if recorder.Code != http.StatusServiceUnavailable || !strings.Contains(recorder.Body.String(), read) {
 			t.Fatalf("soft claim while the holder's session cannot be read: status %d %s, want 503 naming %q", recorder.Code, recorder.Body.String(), read)
@@ -1356,7 +1416,7 @@ func TestARoleHolderWhoseSessionCannotBeReadKeepsItsClaim(t *testing.T) {
 			defer close(delivered)
 			coreNATSDeliveryHandler(cfg)(&nats.Msg{Data: data})
 		}()
-		pastStalledRead(t, fake, began, "ses_holder", delivered, "the role lane's delivery to role unread")
+		pastStalledRead(t, fake, began, "ses_holder", directGet, delivered, "the role lane's delivery to role unread")
 		cfg.roleForwards.settled(t)
 		if forwards.Load() != 0 {
 			t.Fatalf("role delivery while the holder's session cannot be read forwarded %d times, want none", forwards.Load())
@@ -1386,12 +1446,57 @@ func TestARoleHolderWhoseSessionCannotBeReadKeepsItsClaim(t *testing.T) {
 			sweep, err := observer.registry.ReapRoleClaims(context.Background(), live, observer.sessions.TTL(), 0)
 			swept <- sweepAnswer{sweep: sweep, err: err}
 		}()
-		answer := pastStalledRead(t, fake, began, "ses_holder", swept, "the role reaper's sweep")
+		answer := pastStalledRead(t, fake, began, "ses_holder", backgroundLeaderRead, swept, "the role reaper's sweep")
 		if answer.err != nil || answer.sweep.Reaped != 0 {
 			t.Fatalf("reap role claims while the holder's session cannot be read = %+v, %v; want none", answer.sweep, answer.err)
 		}
 		if holder := holderOf(t, claimant, "unread"); holder != "ses_holder" {
 			t.Fatalf("the claim after the reaper is held by %q, want ses_holder", holder)
+		}
+	})
+	t.Run("a resolution's read of its holder", func(t *testing.T) {
+		t.Parallel()
+		// holderRecord is the holder read of every resolution through roleHolderSessions and
+		// cachedThenLeaderHolderSessions, the lookup's and the role delivery's among them. Its
+		// read here is one of the row's own: it hands over the context holderRecord gives it and
+		// holds until that context ends, as a bucket that stopped answering would. The registry
+		// holds no entry for ses_holder, so its cache shows it nothing live and holderRecord reads.
+		// The caller's context reports a deadline (clock.WithShownTimeout on the fake), so the
+		// read's bound is the fake's own deadline context, which the fake ends inline in Advance.
+		_, sessions := setupSessionsTest(t, nil, nil)
+		start := time.Now()
+		fake := clocktest.New(start)
+		ctx, cancel := clock.WithShownTimeout(fake, t.Context(), time.Hour)
+		defer cancel()
+		reads := make(chan context.Context, 1)
+		read := func(readCtx context.Context, sessionID string) (session.SessionEntry, error) {
+			reads <- readCtx
+			<-readCtx.Done()
+			return session.SessionEntry{}, fmt.Errorf("read session %s from the bucket: %w", sessionID, readCtx.Err())
+		}
+		type holderAnswer struct {
+			entry session.SessionEntry
+			err   error
+		}
+		answered := make(chan holderAnswer, 1)
+		go func() {
+			entry, err := holderRecord(ctx, fake, sessions, "ses_holder", read)
+			answered <- holderAnswer{entry: entry, err: err}
+		}()
+		readCtx := testwait.Receive(t, "holderRecord's read of ses_holder's session to begin", reads)
+		fake.AwaitArmedAt(t, "the bound of holderRecord's read of ses_holder's session, roleHolderReadTimeout on its caller's clock", start.Add(roleHolderReadTimeout))
+		select {
+		case answer := <-answered:
+			t.Fatalf("holderRecord answered %+v, %v while its read of ses_holder's session was still held, before its bound passed", answer.entry, answer.err)
+		default:
+		}
+		fake.Advance(roleHolderReadTimeout)
+		if readCtx.Err() == nil {
+			t.Fatal("holderRecord's read of ses_holder's session was still under way once the fake passed its bound: the context it was given had not ended, so a bound other than roleHolderReadTimeout on its caller's clock holds it")
+		}
+		answer := testwait.Receive(t, "holderRecord to answer once the bound of its read passed", answered)
+		if !errors.Is(answer.err, context.DeadlineExceeded) {
+			t.Fatalf("holderRecord once the bound of its read passed = %+v, %v; want the read's context.DeadlineExceeded", answer.entry, answer.err)
 		}
 	})
 }
@@ -2022,7 +2127,7 @@ func TestRoleSetHandlerSoftClaimPredecessorInstance(t *testing.T) {
 		observer.clock = fake
 		answered := serveOnItsOwn(roleSetHandler(observer, "test-machine", logging.New("test")), httptest.NewRequest(http.MethodPost, "/v1/roles/set",
 			strings.NewReader(`{"session_id":"ses_claimant","role":"unread-predecessor","soft":true,"previous_session_id":"ses_pred"}`)))
-		recorder := pastStalledRead(t, fake, began, "ses_pred", answered, "the soft claim naming ses_pred")
+		recorder := pastStalledRead(t, fake, began, "ses_pred", leaderRead, answered, "the soft claim naming ses_pred")
 		const read = "read role predecessor registration: read session ses_pred from the bucket: context deadline exceeded"
 		if recorder.Code != http.StatusServiceUnavailable || !strings.Contains(recorder.Body.String(), read) {
 			t.Fatalf("soft claim whose predecessor cannot be read: status %d %s, want 503 naming %q", recorder.Code, recorder.Body.String(), read)
@@ -2370,12 +2475,18 @@ func TestSubscribeHandlerReadsADefaultBranchWorkflowTopicsRepositoryWithoutWarni
 // (listenerDeps.clock), and the registration answers 200 with a warning that the wiring could not
 // be verified. The route runs on a fake clock: the lookup is issued with a deadline nats.go reads,
 // the bound is armed at exactly unwiredRepositoryWarningTimeout past the fake's start, and the
-// route answers once the fake moves past it, and not before.
+// route answers once the fake moves past it, and not before. The lookup itself ends with the
+// check: once the route has answered, the context the lookup was issued on has ended, so no bound
+// other than the check's keeps the lookup running (a context of the lookup's own, detached from
+// the check's, would). The route has ended that context before it answers, so the read waits on no
+// clock. The deadline the lookup's context reports is, on the fake, the one
+// clock.WithShownDeadline shows, which bounds nothing (a fake keeps its own deadlines to itself),
+// so the row reads the lookup's end rather than how far off its deadline is.
 func TestSubscribeHandlerDoesNotBlockOnUnwiredRepositoryCheck(t *testing.T) {
 	t.Parallel()
 	client := setupPublishTestClient(t)
 	registry, sessions := setupSessionsTest(t, nil, nil)
-	lookup := stalledStreamInfo{issued: make(chan bool, 1), release: make(chan struct{})}
+	lookup := stalledStreamInfo{issued: make(chan context.Context, 1), release: make(chan struct{})}
 	t.Cleanup(func() { close(lookup.release) })
 	start := time.Now()
 	fake := clocktest.New(start)
@@ -2395,7 +2506,11 @@ func TestSubscribeHandlerDoesNotBlockOnUnwiredRepositoryCheck(t *testing.T) {
 		"delivery":{"consumer":true,"epoch":"e"},
 		"topics":["notifications.github.example-org.example-repo.pr.>"]
 	}`)))
-	if shown := testwait.Receive(t, "subscribe's stream-info lookup of example-org/example-repo to be issued", lookup.issued); !shown {
+	lookupCtx := testwait.Receive(t, "subscribe's stream-info lookup of example-org/example-repo to be issued", lookup.issued)
+	if lookupCtx == nil {
+		t.Fatal("the stream-info lookup was issued with no context, which nats.go waits out on a bound of its own")
+	}
+	if _, shown := lookupCtx.Deadline(); !shown {
 		t.Fatal("the stream-info lookup was issued on a context that reports no deadline, which nats.go waits out on a bound of its own")
 	}
 	fake.AwaitArmedAt(t, "the unwired-repository check's bound, unwiredRepositoryWarningTimeout on the subscribe route's clock", start.Add(unwiredRepositoryWarningTimeout))
@@ -2408,6 +2523,9 @@ func TestSubscribeHandlerDoesNotBlockOnUnwiredRepositoryCheck(t *testing.T) {
 	}
 	fake.Advance(unwiredRepositoryWarningTimeout)
 	recorder := testwait.Receive(t, "subscribe to answer once its unwired-repository check's bound passed", answered)
+	if lookupCtx.Err() == nil {
+		t.Fatal("subscribe answered once its check's bound passed while the context of its stream-info lookup had not ended: the lookup outlives the check, under a bound other than unwiredRepositoryWarningTimeout on the route's clock")
+	}
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body = %s", recorder.Code, recorder.Body.String())
 	}
@@ -4425,7 +4543,7 @@ func TestSessionEntryRouteAnswersServiceUnavailableWhenTheStoreReadDoesNotAnswer
 	fake := clocktest.New(time.Now())
 	observer.clock = fake
 	answered := serveOnItsOwn(sessionEntryHandler(observer), httptest.NewRequest(http.MethodGet, "/v1/registry/ses_unread", nil))
-	answer := pastStalledRead(t, fake, began, "ses_unread", answered, "GET /v1/registry/ses_unread")
+	answer := pastStalledRead(t, fake, began, "ses_unread", directGet, answered, "GET /v1/registry/ses_unread")
 	if answer.Code != http.StatusServiceUnavailable {
 		t.Fatalf("GET /v1/registry/ses_unread while the session bucket cannot be read: status %d %s, want 503",
 			answer.Code, answer.Body.String())
