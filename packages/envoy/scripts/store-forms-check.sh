@@ -221,7 +221,8 @@ shown() {
   if [ "$code" != 0 ]; then : >"$work/$1.shown"; fi
 }
 # stored_value ROW: the value the store itself holds for the secret ROW.shown names, read without
-# the CLI: the memory secrets file the broker follows, or Secret Manager's latest version.
+# the CLI: the memory secrets file the broker follows, Secret Manager's latest version, or the
+# 1Password item's credential field.
 stored_value() {
   local secret_name
   secret_name="$(jq -r '.secret_name // empty' "$work/$1.shown" 2>/dev/null || true)"

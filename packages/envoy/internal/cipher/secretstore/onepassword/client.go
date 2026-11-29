@@ -94,6 +94,11 @@ const (
 	cipherFieldPrefix = "cipher-"
 )
 
+// errUnreadPut is a client's refusal of a Put of an item it did not read: each client's write
+// replaces the whole item, so it writes Cipher's fields onto the item as it read it, and an item
+// with no such reading would lose every field Cipher does not own.
+var errUnreadPut = errors.New("a 1Password Put writes onto the item as its client read it, and this item was not read")
+
 // newSectionID is the id a write gives the cipher section it adds to an item whose sections, of
 // the ids taken, hold none titled cipher: cipherSection, or, where a section of another title holds
 // that id, the first of cipher-2, cipher-3 and on that none does.
@@ -103,6 +108,49 @@ func newSectionID(taken []string) string {
 		id = cipherSection + "-" + strconv.Itoa(n)
 	}
 	return id
+}
+
+// sectionOps reads and makes one client's item sections, for cipherSections and writeItem.
+type sectionOps[S any] struct {
+	// idOf is s's id.
+	idOf func(s S) string
+	// labelOf is s's label, which the SDK calls its title.
+	labelOf func(s S) string
+	// newCipher is a section labelled cipherSection whose id is id.
+	newCipher func(id string) S
+}
+
+// cipherSections is the ids of the sections labelled cipherSection.
+func cipherSections[S any](sections []S, ops sectionOps[S]) []string {
+	var ids []string
+	for _, s := range sections {
+		if ops.labelOf(s) == cipherSection {
+			ids = append(ids, ops.idOf(s))
+		}
+	}
+	return ids
+}
+
+// writeItem is sections and fields, an item's as a client read them, with item's credential and
+// cipher fields written over them (mergeFields), a section labelled cipherSection added where item
+// has cipher fields and sections none (newSectionID). The cipher fields a write adds go in the
+// item's first cipher section.
+func writeItem[S, F any](sections []S, fields []F, item Item, so sectionOps[S], fo fieldOps[F]) ([]S, []F) {
+	ids := cipherSections(sections, so)
+	if len(ids) == 0 && len(item.Cipher) > 0 {
+		taken := make([]string, 0, len(sections))
+		for _, s := range sections {
+			taken = append(taken, so.idOf(s))
+		}
+		id := newSectionID(taken)
+		sections = append(slices.Clone(sections), so.newCipher(id))
+		ids = []string{id}
+	}
+	section := ""
+	if len(ids) > 0 {
+		section = ids[0]
+	}
+	return sections, mergeFields(fields, ids, section, item, fo)
 }
 
 // fieldOps reads and makes one client's fields, for readFields and mergeFields.

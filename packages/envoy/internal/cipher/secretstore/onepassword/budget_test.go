@@ -50,8 +50,6 @@ func newBudgetRig(t *testing.T, limit int) *budgetRig {
 		clock: at,
 		fake: &onepasswordtest.Fake{Now: at.Now, Cost: map[string]int{
 			onepasswordtest.CallList: onepassword.ListRequests, onepasswordtest.CallGet: onepassword.GetRequests(1),
-			onepasswordtest.CallCreate: onepassword.CreateRequests, onepasswordtest.CallPut: onepassword.PutRequests,
-			onepasswordtest.CallArchive: onepassword.ArchiveRequests,
 		}},
 		db: st.SecretStoreDatabase(), pool: st.Pool, log: &logtest.Buffer{}, limit: limit,
 	}
@@ -89,6 +87,18 @@ func (r *budgetRig) setCount(t *testing.T, n int) {
 	if _, err := r.pool.Exec(ctx, `insert into onepassword_requests (hour, requests) values ($1, $2)`, r.clock.Now().Truncate(time.Hour), n); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// archive moves the item of id to the vault's Archive, as a person revoking it in the 1Password app
+// does: the item stays, archived, and spends no request.
+func (r *budgetRig) archive(t *testing.T, id string) {
+	t.Helper()
+	item, ok := r.fake.Item(id)
+	if !ok {
+		t.Fatalf("archive: the vault holds no item %s", id)
+	}
+	item.State = onepassword.StateArchived
+	r.fake.Hold(item)
 }
 
 // dayStep is one call of runDay: what it was, and how it went.
@@ -137,7 +147,7 @@ func (r *budgetRig) runDay(t *testing.T, replicas [2]*onepassword.Store, check f
 	}
 }
 
-// TestOneDayStaysInTheBudget (c-op-budget): two replicas over one vault and one count, at a
+// TestOneDayStaysInTheBudget: two replicas over one vault and one count, at a
 // budget of 900, run a day of reloads every 5 minutes each, with item changes, rereads and value
 // reads: every call answers, every value read answers the item's current credential, no call
 // holds (the test fails at the first that does), the day ends with the count under 900, and the
@@ -215,10 +225,10 @@ func TestALowBudgetHoldsListsAndDescribesOnly(t *testing.T) {
 // 1,440 in a rolling day, which 1Password's hard account limit does not forgive. The clock here
 // starts mid-hour, which the day-long cases do not do, so the partly overlapping row is real.
 //
-// Control: run against the window that counts only the 24 newer rows (`hour > $1`, as it was
-// before this test), the case fails, the List spending past the 720 because the window dropped
-// them early. That run was made by hand and is not a test of its own here, since the shape it
-// checks is the query's one comparison.
+// Control: run against a window that counts only the 24 newer rows (`hour > $1`), the case
+// fails, the List spending past the 720 because the window dropped them early. That run was made
+// by hand and is not a test of its own here, since the shape it checks is the query's one
+// comparison.
 func TestTheOldestPartlyOverlappingHourStaysInTheWindow(t *testing.T) {
 	r := newBudgetRig(t, 900)
 	// Mid-hour, so the oldest row of the window is the one the day's edge falls inside.
@@ -291,7 +301,7 @@ func TestAnArchiveUnderAHeldBudgetIsStillServed(t *testing.T) {
 
 	// Outside a hold, the first reload after an archive stops serving it: that is the one an
 	// operator counts on, and the control for the held case below.
-	r.fake.Remove(r.ids[0])
+	r.archive(t, r.ids[0])
 	r.clock.Advance(onepassword.ReadLag + time.Minute)
 	after, err := store.List(ctx, testPrefix, secretstore.ReadOptions{})
 	if err != nil {
@@ -316,7 +326,7 @@ func TestAnArchiveUnderAHeldBudgetIsStillServed(t *testing.T) {
 			source = ls.Source
 		}
 	}
-	r.fake.Remove(held.ID)
+	r.archive(t, held.ID)
 	r.setCount(t, r.limit)
 
 	// Inside the read lag, with the budget held, the value read answers what the store kept: the
@@ -404,7 +414,7 @@ func TestAHeldListWithNoEarlierResultSpendsFromTheReserve(t *testing.T) {
 	}
 }
 
-// TestValueReadsPastTheReserveAreCountedAndLogged (Review focus 5): with the whole budget spent,
+// TestValueReadsPastTheReserveAreCountedAndLogged: with the whole budget spent,
 // value reads still call 1Password and answer, each made past ReadLag after the last List so it
 // lists the vault again, the count passes the budget by their requests alone, and the pass is
 // logged once an hour.

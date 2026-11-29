@@ -195,15 +195,11 @@ var opFields = fieldOps[opObject]{
 	},
 }
 
-// opCipherSections is the ids of the sections labelled cipherSection.
-func opCipherSections(sections []opObject) []string {
-	var ids []string
-	for _, s := range sections {
-		if opString(s, "label") == cipherSection {
-			ids = append(ids, opString(s, "id"))
-		}
-	}
-	return ids
+// opSections reads and makes op's sections.
+var opSections = sectionOps[opObject]{
+	idOf:      func(s opObject) string { return opString(s, "id") },
+	labelOf:   func(s opObject) string { return opString(s, "label") },
+	newCipher: func(id string) opObject { return opObject{"id": opJSON(id), "label": opJSON(cipherSection)} },
 }
 
 // opItemOf is the Item of raw, one item's JSON as op answers it, with raw as its base.
@@ -216,7 +212,7 @@ func opItemOf(raw json.RawMessage) (Item, error) {
 	if err != nil {
 		return Item{}, err
 	}
-	credential, cipher := readFields(item.Fields, opCipherSections(item.Sections), opFields)
+	credential, cipher := readFields(item.Fields, cipherSections(item.Sections, opSections), opFields)
 	return Item{
 		ID: item.ID, Title: item.Title, State: state, Version: item.Version, CreatedAt: item.CreatedAt, UpdatedAt: item.UpdatedAt,
 		Credential: credential, Cipher: cipher, base: bytes.Clone(raw),
@@ -323,15 +319,17 @@ func (c opClient) Create(ctx context.Context, item Item) (Item, error) {
 }
 
 // Put runs op item edit with item written onto the JSON op answered for it (opWrite) on op's
-// standard input: op takes an item's own JSON as the template of its edit.
+// standard input: op takes an item's own JSON as the template of its edit. It refuses, running
+// nothing, an item op did not read: the edit replaces the whole item, so a template built from
+// the item's fields alone would drop every field Cipher does not own.
 func (c opClient) Put(ctx context.Context, item Item) (Item, error) {
+	raw, ok := item.base.([]byte)
+	if !ok {
+		return Item{}, errUnreadPut
+	}
 	var top opObject
-	if raw, ok := item.base.([]byte); ok {
-		if err := json.Unmarshal(raw, &top); err != nil {
-			return Item{}, fmt.Errorf("the item op answered is no JSON object: %w", err)
-		}
-	} else {
-		top = opObject{"id": opJSON(item.ID), "category": opJSON("API_CREDENTIAL")}
+	if err := json.Unmarshal(raw, &top); err != nil {
+		return Item{}, fmt.Errorf("the item op answered is no JSON object: %w", err)
 	}
 	top["version"] = opJSON(item.Version)
 	out, err := c.op(ctx, opJSON(opWrite(top, item)), "item", "edit", item.ID, "--vault", c.vault, "--format", "json")
@@ -347,32 +345,18 @@ func (c opClient) Archive(ctx context.Context, id string) error {
 	return err
 }
 
-// opWrite is top, an item's JSON, with item's title, and its credential and cipher fields written
-// over top's own (mergeFields), a section labelled cipher added where item has cipher fields and
-// top none.
+// opWrite is top, an item's JSON, with item's title, and its sections and fields as writeItem
+// writes item over them.
 func opWrite(top opObject, item Item) opObject {
 	top = maps.Clone(top)
 	var sections, fields []opObject
 	_ = json.Unmarshal(top["sections"], &sections)
 	_ = json.Unmarshal(top["fields"], &fields)
-	ids := opCipherSections(sections)
-	if len(ids) == 0 && len(item.Cipher) > 0 {
-		taken := make([]string, 0, len(sections))
-		for _, s := range sections {
-			taken = append(taken, opString(s, "id"))
-		}
-		id := newSectionID(taken)
-		sections = append(sections, opObject{"id": opJSON(id), "label": opJSON(cipherSection)})
-		ids = []string{id}
-	}
-	section := ""
-	if len(ids) > 0 {
-		section = ids[0]
-	}
+	sections, written := writeItem(sections, fields, item, opSections, opFields)
 	top["title"] = opJSON(item.Title)
 	if len(sections) > 0 {
 		top["sections"] = opJSON(sections)
 	}
-	top["fields"] = opJSON(mergeFields(fields, ids, section, item, opFields))
+	top["fields"] = opJSON(written)
 	return top
 }

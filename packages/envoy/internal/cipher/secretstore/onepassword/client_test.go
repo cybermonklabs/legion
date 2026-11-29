@@ -5,6 +5,7 @@ package onepassword
 import (
 	"context"
 	"errors"
+	"os/exec"
 	"reflect"
 	"testing"
 	"time"
@@ -69,7 +70,10 @@ func TestSDKItemRoundTrips(t *testing.T) {
 	}
 	item.Credential = "new-value"
 	item.Cipher = map[string]string{"owner": "grace@example.com", "requesters": "ada@example.com"}
-	put := sdkPutItem(testVault, item)
+	put, err := sdkPutItem(item)
+	if err != nil {
+		t.Fatalf("sdkPutItem of an item the SDK read: %v", err)
+	}
 	if put.Version != 4 || put.ID != read.ID {
 		t.Errorf("the Put's item is %s at version %d, want %s at the held version 4", put.ID, put.Version, read.ID)
 	}
@@ -83,6 +87,41 @@ func TestSDKItemRoundTrips(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("a changed Item through the Put's SDK Item and back:\n got %+v\nwant %+v", got, want)
 	}
+}
+
+// TestAPutOfAnItemNoClientReadIsRefused: each client's Put writes Cipher's fields onto the item as
+// that client read it, since the write replaces the whole item; an item no client read would lose
+// every field Cipher does not own, so both clients refuse it before any call: the SDK's calls no
+// ItemsPut, and op's runs no op.
+func TestAPutOfAnItemNoClientReadIsRefused(t *testing.T) {
+	unread := Item{ID: "item000000000000000000000a", Title: "cipher-deel-api-key", Version: 3, Credential: "v", Cipher: map[string]string{"owner": "ada@example.com"}}
+	put := false
+	if _, err := (sdkClient{items: putRecorder{put: &put}, vault: testVault}).Put(context.Background(), unread); !errors.Is(err, errUnreadPut) {
+		t.Errorf("the SDK client's Put of an item it did not read = %v; want errUnreadPut", err)
+	}
+	if put {
+		t.Error("the SDK client's Put of an item it did not read called ItemsPut; it must refuse before any call")
+	}
+	ran := false
+	op := NewOpClient(opVault, func(*exec.Cmd) error { ran = true; return nil })
+	if _, err := op.Put(context.Background(), unread); !errors.Is(err, errUnreadPut) {
+		t.Errorf("op's Put of an item it did not read = %v; want errUnreadPut", err)
+	}
+	if ran {
+		t.Error("op's Put of an item it did not read ran op; it must refuse before any call")
+	}
+}
+
+// putRecorder is the SDK's ItemsAPI with Put recording that it was called, and every other call
+// unimplemented.
+type putRecorder struct {
+	sdk.ItemsAPI
+	put *bool
+}
+
+func (p putRecorder) Put(context.Context, sdk.Item) (sdk.Item, error) {
+	*p.put = true
+	return sdk.Item{}, nil
 }
 
 // hasField reports whether put holds the field id exactly as read held it.

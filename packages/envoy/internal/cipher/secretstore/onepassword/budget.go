@@ -11,41 +11,55 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 )
 
-// The requests each call of Client spends of the account's daily limit. They are provisional:
-// how many requests one SDK List or GetAll costs is not measured, and the live run on the test
-// vault measures them with `op service-account ratelimit` before and after each call.
-const (
-	ListRequests    = 1
-	CreateRequests  = 1
-	PutRequests     = 1
-	ArchiveRequests = 1
-)
+// The requests the store's two calls of 1Password spend of the account's daily limit, which the
+// store spends from its Budget. They are provisional: how many requests one SDK List or GetAll
+// costs is not measured, and the live run on the test vault measures them with
+// `op service-account ratelimit` before and after each call. The writer's calls spend from no
+// Budget.
+const ListRequests = 1
 
 // GetRequests is the requests one Get of n items spends.
 func GetRequests(n int) int { return 1 }
 
-// The calls a store spends its Budget for.
+// Spending is what a store spends its Budget for, which says whether the budget may hold it.
+type Spending int
+
 const (
-	// callList is a call of the store's List.
-	callList = "list"
-	// callDescribe is a call of the store's Describe.
-	callDescribe = "describe"
-	// callRead is a call of a value read, which a Budget never holds.
-	callRead = "read"
-	// callFirst is a List's or a Describe's call that the budget holds, on a store that holds no
-	// earlier result to answer instead.
-	callFirst = "first"
+	// SpendList is a List of the vault, on a store that holds an earlier result to answer
+	// instead: it holds once the moving 24 hours would pass four fifths of the budget.
+	SpendList Spending = iota + 1
+	// SpendDescribe is a Describe's read of one title, held as SpendList is.
+	SpendDescribe
+	// SpendFirst is a List's or a Describe's call on a store that holds no earlier result to
+	// answer, such as one that starts during a hold: it spends from the reserve up to the whole
+	// budget, and past it the budget answers ErrBudgetSpent, counting nothing.
+	SpendFirst
+	// SpendRead is a value read's call, which never holds.
+	SpendRead
 )
+
+// String is the name the budget's lines give s: list, describe, first or read.
+func (s Spending) String() string {
+	switch s {
+	case SpendList:
+		return "list"
+	case SpendDescribe:
+		return "describe"
+	case SpendFirst:
+		return "first"
+	case SpendRead:
+		return "read"
+	}
+	return fmt.Sprintf("spending(%d)", int(s))
+}
 
 // Budget is the deployment's daily budget of 1Password requests, which the store spends from
 // before each call it makes.
 type Budget interface {
-	// Spend counts n requests of call and answers false, counting nothing, when call may hold and
-	// the moving 24 hours plus n would pass limit - limit/5. A "read" call always spends. A "first"
-	// call - a List or Describe on a store that holds no earlier result to answer, such as one that
-	// starts during a hold - spends from the reserve up to limit itself, and past limit answers
-	// ErrBudgetSpent, counting nothing.
-	Spend(ctx context.Context, call string, n int) (spent bool, err error)
+	// Spend counts n requests spent for s, and answers false, counting nothing, where s may hold
+	// and the moving 24 hours plus n would pass limit - limit/5; for SpendFirst past limit itself
+	// it answers ErrBudgetSpent, counting nothing (Spending says which may hold).
+	Spend(ctx context.Context, s Spending, n int) (spent bool, err error)
 }
 
 // Unlimited is the Budget that never holds: it spends every call and counts nothing.
@@ -53,7 +67,7 @@ var Unlimited Budget = unlimited{}
 
 type unlimited struct{}
 
-func (unlimited) Spend(context.Context, string, int) (bool, error) { return true, nil }
+func (unlimited) Spend(context.Context, Spending, int) (bool, error) { return true, nil }
 
 // ErrBudgetSpent is a List or a Describe the budget refused on a store that holds no earlier
 // result: the whole day's budget is spent. The store answers it as a store error, so the policy
@@ -120,13 +134,14 @@ func NewBudget(db secretstore.Database, limit int, now func() time.Time, log *sl
 	return &pgBudget{db: db, limit: limit, now: now, log: log}
 }
 
-// Spend counts n requests of call, as Budget says.
-func (b *pgBudget) Spend(ctx context.Context, call string, n int) (bool, error) {
+// Spend counts n requests spent for call, as Budget says. A SpendFirst that spends past four fifths
+// logs the hold as a held List or Describe does, since the window is past the hold all the same.
+func (b *pgBudget) Spend(ctx context.Context, call Spending, n int) (bool, error) {
 	at := b.now().UTC()
 	hour := at.Truncate(time.Hour)
 	reserve := b.limit / 5
 	var spent int
-	paid := false
+	paid, pastHold := false, false
 	err := b.db.InTx(ctx, func(tx secretstore.Tx) error {
 		if err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, budgetLock); err != nil {
 			return fmt.Errorf("lock the 1Password request count: %w", err)
@@ -134,14 +149,15 @@ func (b *pgBudget) Spend(ctx context.Context, call string, n int) (bool, error) 
 		if err := tx.QueryRow(ctx, `select coalesce(sum(requests), 0)::bigint from onepassword_requests where hour >= $1`, hour.Add(-24*time.Hour)).Scan(&spent); err != nil {
 			return fmt.Errorf("read the 1Password request count: %w", err)
 		}
+		pastHold = spent+n > b.limit-reserve
 		switch call {
-		case callRead:
-		case callFirst:
+		case SpendRead:
+		case SpendFirst:
 			if spent+n > b.limit {
 				return ErrBudgetSpent
 			}
 		default:
-			if spent+n > b.limit-reserve {
+			if pastHold {
 				return nil
 			}
 		}
@@ -163,32 +179,34 @@ func (b *pgBudget) Spend(ctx context.Context, call string, n int) (bool, error) 
 	case !paid:
 		b.held(call, spent, reserve)
 		return false, nil
+	case call == SpendFirst && pastHold:
+		b.held(call, spent, reserve)
 	}
 	b.spent(call, spent+n, at)
 	return true, nil
 }
 
 // held logs the start of a hold.
-func (b *pgBudget) held(call string, spent, reserve int) {
+func (b *pgBudget) held(call Spending, spent, reserve int) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.holding {
 		return
 	}
 	b.holding = true
-	b.log.Warn(heldMessage, "call", call, "spent", spent, "budget", b.limit, "reserve", reserve)
+	b.log.Warn(heldMessage, "call", call.String(), "spent", spent, "budget", b.limit, "reserve", reserve)
 }
 
 // spent logs the end of a hold, at a List or Describe that spent, and a value read's spend past the
 // budget, once an hour.
-func (b *pgBudget) spent(call string, total int, at time.Time) {
+func (b *pgBudget) spent(call Spending, total int, at time.Time) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	switch {
-	case (call == callList || call == callDescribe) && b.holding:
+	case (call == SpendList || call == SpendDescribe) && b.holding:
 		b.holding = false
-		b.log.Info(resumedMessage, "call", call, "spent", total, "budget", b.limit)
-	case call == callRead && total > b.limit && (b.passedAt.IsZero() || at.Sub(b.passedAt) >= time.Hour):
+		b.log.Info(resumedMessage, "call", call.String(), "spent", total, "budget", b.limit)
+	case call == SpendRead && total > b.limit && (b.passedAt.IsZero() || at.Sub(b.passedAt) >= time.Hour):
 		b.passedAt = at
 		b.log.Warn(passedMessage, "spent", total, "budget", b.limit)
 	}

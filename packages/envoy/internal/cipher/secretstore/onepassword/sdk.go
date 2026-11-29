@@ -12,7 +12,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 
 	sdk "github.com/1password/onepassword-sdk-go"
@@ -132,9 +131,14 @@ func (c sdkClient) Create(ctx context.Context, item Item) (Item, error) {
 	return sdkItem(made), nil
 }
 
-// Put writes item onto the SDK item it was read as (sdkPutItem).
+// Put writes item onto the SDK item it was read as (sdkPutItem), and refuses, calling nothing, an
+// item the SDK did not read.
 func (c sdkClient) Put(ctx context.Context, item Item) (Item, error) {
-	put, err := c.items.Put(ctx, sdkPutItem(c.vault, item))
+	sent, err := sdkPutItem(item)
+	if err != nil {
+		return Item{}, err
+	}
+	put, err := c.items.Put(ctx, sent)
 	if err != nil {
 		return Item{}, fmt.Errorf("1Password ItemsPut: %w", sdkError(err))
 	}
@@ -175,21 +179,17 @@ func sdkSection(f sdk.ItemField) string {
 	return *f.SectionID
 }
 
-// sdkCipherSections is the ids of the sections titled cipherSection.
-func sdkCipherSections(sections []sdk.ItemSection) []string {
-	var ids []string
-	for _, s := range sections {
-		if s.Title == cipherSection {
-			ids = append(ids, s.ID)
-		}
-	}
-	return ids
+// sdkSections reads and makes the SDK's sections.
+var sdkSections = sectionOps[sdk.ItemSection]{
+	idOf:      func(s sdk.ItemSection) string { return s.ID },
+	labelOf:   func(s sdk.ItemSection) string { return s.Title },
+	newCipher: func(id string) sdk.ItemSection { return sdk.ItemSection{ID: id, Title: cipherSection} },
 }
 
 // sdkItem is the Item an SDK item is, with the SDK item as its base. Its State is "": the SDK's
 // Item carries none.
 func sdkItem(item sdk.Item) Item {
-	credential, cipher := readFields(item.Fields, sdkCipherSections(item.Sections), sdkFields)
+	credential, cipher := readFields(item.Fields, cipherSections(item.Sections, sdkSections), sdkFields)
 	return Item{
 		ID: item.ID, Title: item.Title, Version: item.Version, CreatedAt: item.CreatedAt, UpdatedAt: item.UpdatedAt,
 		Credential: credential, Cipher: cipher, base: item,
@@ -199,39 +199,20 @@ func sdkItem(item sdk.Item) Item {
 // sdkCreateParams is the create of item as an API Credential item of vault: its credential, and
 // a section titled cipher holding its cipher fields.
 func sdkCreateParams(vault string, item Item) sdk.ItemCreateParams {
-	sections, fields := sdkWrite(nil, nil, item)
+	sections, fields := writeItem(nil, nil, item, sdkSections, sdkFields)
 	return sdk.ItemCreateParams{Category: sdk.ItemCategoryAPICredentials, VaultID: vault, Title: item.Title, Sections: sections, Fields: fields}
 }
 
-// sdkPutItem is the SDK item a Put of item sends: the SDK item item was read as (an API
-// Credential item of vault with item's id where none was), with item's title and Version, and its
-// credential and cipher fields written over that item's own (mergeFields).
-func sdkPutItem(vault string, item Item) sdk.Item {
+// sdkPutItem is the SDK item a Put of item sends: the SDK item item was read as, with item's title
+// and Version, and its sections and fields as writeItem writes item over them. An item the SDK
+// did not read is refused (errUnreadPut): ItemsPut replaces the whole item, so an item built from
+// Cipher's fields alone would drop every field Cipher does not own.
+func sdkPutItem(item Item) (sdk.Item, error) {
 	base, ok := item.base.(sdk.Item)
 	if !ok {
-		base = sdk.Item{ID: item.ID, Category: sdk.ItemCategoryAPICredentials, VaultID: vault}
+		return sdk.Item{}, errUnreadPut
 	}
 	base.Title, base.Version = item.Title, item.Version
-	base.Sections, base.Fields = sdkWrite(base.Sections, base.Fields, item)
-	return base
-}
-
-// sdkWrite is sections and fields with item's credential and cipher fields written over them,
-// with a section titled cipher added where item has cipher fields and sections none.
-func sdkWrite(sections []sdk.ItemSection, fields []sdk.ItemField, item Item) ([]sdk.ItemSection, []sdk.ItemField) {
-	ids := sdkCipherSections(sections)
-	if len(ids) == 0 && len(item.Cipher) > 0 {
-		taken := make([]string, 0, len(sections))
-		for _, s := range sections {
-			taken = append(taken, s.ID)
-		}
-		id := newSectionID(taken)
-		sections = append(slices.Clone(sections), sdk.ItemSection{ID: id, Title: cipherSection})
-		ids = []string{id}
-	}
-	section := ""
-	if len(ids) > 0 {
-		section = ids[0]
-	}
-	return sections, mergeFields(fields, ids, section, item, sdkFields)
+	base.Sections, base.Fields = writeItem(base.Sections, base.Fields, item, sdkSections, sdkFields)
+	return base, nil
 }

@@ -198,10 +198,13 @@ func TestOpCommandsCarryNoValue(t *testing.T) {
 		ID: "item000000000000000000000a", Title: "cipher-deel-api-key", Version: 3, Credential: "s3cret-credential-value",
 		Cipher: map[string]string{"owner": "ada@example.com", "tier": "agent", "requesters": "grace@example.com", CreateField: "0123456789abcdef0123456789abcdef"},
 	}
-	if _, err := client.Create(ctx, item); err != nil {
+	made, err := client.Create(ctx, item)
+	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-	if _, err := client.Put(ctx, item); err != nil {
+	// A Put writes onto the item as op read it, here the one the create answered.
+	made.Credential, made.Cipher = item.Credential, item.Cipher
+	if _, err := client.Put(ctx, made); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
 	if err := client.Archive(ctx, item.ID); err != nil {

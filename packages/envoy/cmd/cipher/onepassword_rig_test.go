@@ -383,7 +383,7 @@ func (s onePasswordTypeStore) sdkStarted() int {
 	return s.rig.sdkStarts
 }
 
-// TestTheCLIStartsNoSDKWithoutTheStore (Review focus 4): with OP_SERVICE_ACCOUNT_TOKEN set, every
+// TestTheCLIStartsNoSDKWithoutTheStore: with OP_SERVICE_ACCOUNT_TOKEN set, every
 // secret form against a broker on AWS starts no 1Password SDK, which runs its core as WebAssembly
 // and would cost every form its start. Control: the same form against a broker on a 1Password
 // vault starts it once.

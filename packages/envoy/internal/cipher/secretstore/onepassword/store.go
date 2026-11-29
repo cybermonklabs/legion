@@ -48,8 +48,10 @@ const maxNameLength = 255
 //     vault and answers ErrNotFound. That read also lists the vault afresh, and the store's held
 //     reloads answer what it last listed, so the refreshed listing, without the archive, can show
 //     before the hold ends. The hold itself ends only once enough of the window's requests age out
-//     to bring the count under four fifths, which is not the next hour but can be up to a day and
-//     an hour (Budget's window). So a hold delays the grant, not the secret.
+//     to bring the count under four fifths (Budget's window), and value reads keep spending while
+//     it lasts: a read past this lag lists the vault, up to 240 lists a day for each replica, so a
+//     budget whose four fifths is under what the replicas' reads spend can hold for good. So a
+//     hold delays the grant, not the secret.
 //
 // An operator revoking a leaked credential under a hold reads what to do in operate.md: the value
 // stops within this lag whatever they do, and the grant ends at once only by raising
@@ -107,28 +109,28 @@ func (*Store) ValidName(id string) error {
 	return nil
 }
 
-// spend spends n requests of call from the store's budget before a call of 1Password. held is a
-// List's or a Describe's call the budget holds on a store that holds an earlier result, which the
-// store answers instead; a store that holds none spends the call as callFirst, from the reserve,
-// and past the whole budget answers ErrBudgetSpent, so a held call never answers empty.
-func (s *Store) spend(ctx context.Context, call string, n int) (held bool, err error) {
+// spend spends n requests for call from the store's budget before a call of 1Password, in one
+// Spend. A List's or a Describe's call on a store that holds no earlier result is spent as
+// SpendFirst, from the reserve, and past the whole budget answers ErrBudgetSpent, so a held call
+// never answers empty; held is such a call the budget holds on a store that holds an earlier
+// result, which the store answers instead.
+func (s *Store) spend(ctx context.Context, call Spending, n int) (held bool, err error) {
+	if call != SpendRead {
+		s.mu.Lock()
+		first := s.listedAt.IsZero()
+		s.mu.Unlock()
+		if first {
+			call = SpendFirst
+		}
+	}
 	spent, err := s.budget.Spend(ctx, call, n)
-	if err != nil || spent {
+	switch {
+	case err != nil || spent:
 		return false, err
-	}
-	s.mu.Lock()
-	earlier := !s.listedAt.IsZero()
-	s.mu.Unlock()
-	if earlier {
-		return true, nil
-	}
-	if spent, err = s.budget.Spend(ctx, callFirst, n); err != nil {
-		return false, err
-	}
-	if !spent {
+	case call == SpendFirst:
 		return false, ErrBudgetSpent
 	}
-	return false, nil
+	return true, nil
 }
 
 // list lists the vault and reads in full, in one Get, each item want picks from that List,
@@ -136,7 +138,7 @@ func (s *Store) spend(ctx context.Context, call string, n int) (held bool, err e
 // last, each item read is kept, and an item the List no longer answers is dropped. It spends each
 // of the two calls as call before it makes it, and answers held, changing nothing, where the
 // budget holds either. The caller holds s.refreshing.
-func (s *Store) list(ctx context.Context, call string, want func(o Overview, kept Item, held bool) bool) (held bool, err error) {
+func (s *Store) list(ctx context.Context, call Spending, want func(o Overview, kept Item, held bool) bool) (held bool, err error) {
 	if held, err := s.spend(ctx, call, ListRequests); held || err != nil {
 		return held, err
 	}
@@ -291,7 +293,7 @@ func (s *Store) listing(title string, item Item, archived bool, opts secretstore
 func (s *Store) List(ctx context.Context, prefix string, opts secretstore.ReadOptions) ([]secretstore.Listing, error) {
 	s.refreshing.Lock()
 	defer s.refreshing.Unlock()
-	_, err := s.list(ctx, callList, func(o Overview, kept Item, held bool) bool {
+	_, err := s.list(ctx, SpendList, func(o Overview, kept Item, held bool) bool {
 		return strings.HasPrefix(o.Title, prefix) && (o.State == StateActive || opts.IncludeDeleted) && (!held || !kept.UpdatedAt.Equal(o.UpdatedAt))
 	})
 	if err != nil {
@@ -325,7 +327,7 @@ func (s *Store) Describe(ctx context.Context, id string, opts secretstore.ReadOp
 	held := false
 	if len(ids) > 0 {
 		var err error
-		if held, err = s.spend(ctx, callDescribe, GetRequests(len(ids))); err != nil {
+		if held, err = s.spend(ctx, SpendDescribe, GetRequests(len(ids))); err != nil {
 			return secretstore.Listing{}, err
 		}
 	}
@@ -348,7 +350,7 @@ func (s *Store) Describe(ctx context.Context, id string, opts secretstore.ReadOp
 		}
 	}
 	if len(ids) == 0 {
-		if _, err := s.list(ctx, callDescribe, func(o Overview, _ Item, _ bool) bool { return wanted(o) }); err != nil {
+		if _, err := s.list(ctx, SpendDescribe, func(o Overview, _ Item, _ bool) bool { return wanted(o) }); err != nil {
 			return secretstore.Listing{}, err
 		}
 	}
@@ -387,7 +389,7 @@ func (s *Store) Read(ctx context.Context, source string, opts secretstore.ReadOp
 	if value, held, err := s.held(id, true); held {
 		return value, err
 	}
-	_, err := s.list(ctx, callRead, func(o Overview, kept Item, held bool) bool {
+	_, err := s.list(ctx, SpendRead, func(o Overview, kept Item, held bool) bool {
 		return o.ID == id && (!held || !kept.UpdatedAt.Equal(o.UpdatedAt))
 	})
 	if err != nil {
@@ -433,7 +435,7 @@ func (s *Store) held(id string, fresh bool) (string, bool, error) {
 func (s *Store) titled(ctx context.Context, title string) ([]Item, error) {
 	s.refreshing.Lock()
 	defer s.refreshing.Unlock()
-	if _, err := s.list(ctx, callRead, func(o Overview, _ Item, _ bool) bool { return o.Title == title }); err != nil {
+	if _, err := s.list(ctx, SpendRead, func(o Overview, _ Item, _ bool) bool { return o.Title == title }); err != nil {
 		return nil, err
 	}
 	s.mu.Lock()
