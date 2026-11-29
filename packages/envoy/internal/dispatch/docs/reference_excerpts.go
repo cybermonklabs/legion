@@ -633,7 +633,7 @@ func (s *Service) markStaleExcerpts(ctx context.Context) bool {
 // that clock stamps and judges the retry (excerptMoment). The pass adds the wait to that retry
 // (refs.NextExcerptRetryAt) to the reading of the same clock, on which the loop arms its timer.
 func (s *Service) reconcileExcerptPass(ctx context.Context) time.Time {
-	documents, full, err := s.reconcileReferenceExcerpts(ctx)
+	documents, full, err := s.ReconcileReferenceExcerpts(ctx)
 	if documents > 0 {
 		s.log().Info("dispatch: reconciled reference excerpts", "documents", documents)
 	}
@@ -676,13 +676,7 @@ func (s *Service) excerptMoment() *time.Time {
 	return store.MomentOn(s.excerptClock)
 }
 
-// ReconcileReferenceExcerpts runs one batch of the reconciliation at the server's pace
-// (reconcileReferenceExcerpts).
-func (s *Service) ReconcileReferenceExcerpts(ctx context.Context) (documents int, full bool, err error) {
-	return s.reconcileReferenceExcerpts(ctx)
-}
-
-// reconcileReferenceExcerpts reads each document of one batch of drift as the caller sees it
+// ReconcileReferenceExcerpts reads each document of one batch of drift as the caller sees it
 // (TextWithBlocks), with no transaction or connection held, and stores its mentions' excerpts at
 // the version the drift named. A document whose stored history does not load or whose tree is
 // outside the schema has no block to show, so its mentions are stored with none and keep the
@@ -700,7 +694,7 @@ func (s *Service) ReconcileReferenceExcerpts(ctx context.Context) (documents int
 // and each deferral (refs.DeferExcerptsAt) counts its wait from the moment it is made, both on the
 // database's clock, or on a test's fake (excerptMoment): a document deferred after a pass that ran
 // longer than its backoff still waits the whole of it, rather than falling due at once.
-func (s *Service) reconcileReferenceExcerpts(ctx context.Context) (documents int, full bool, err error) {
+func (s *Service) ReconcileReferenceExcerpts(ctx context.Context) (documents int, full bool, err error) {
 	drifted, err := refs.DriftedExcerptsAt(ctx, s.store.Pool, referenceExcerptBatch, s.excerptMoment())
 	if err != nil {
 		return 0, false, err

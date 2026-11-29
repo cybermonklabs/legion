@@ -27,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -107,16 +106,11 @@ func newTestServiceOnTo(t *testing.T, database *store.Store, logger *slog.Logger
 	return newTestServiceWith(t, deps)
 }
 
-// newTestServiceWith gives a service the formKept gate and registers its shutdown.
+// newTestServiceWith builds a service through newSeamService and sets its formKept gate.
 func newTestServiceWith(t *testing.T, deps Deps) *Service {
 	t.Helper()
-	service := New(deps)
+	service := newSeamService(t, deps)
 	service.SetFormGate(formKept)
-	testcleanup.Add(t, func() {
-		if err := docstest.Shutdown(t, testwait.Context(t), service); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
-	})
 	return service
 }
 
@@ -5936,19 +5930,19 @@ func (s *Service) room(name string) *roomState {
 	return state
 }
 
-// recordActor makes actor a pending author of room's next version, and its latest editor, as a
-// landed browser edit does. Under the document's advisory lock (AppendUpdatesWithCredit) it makes
-// the writes such an append makes: a durable pending author, and a pending-settlement row saying
-// the document owes a settlement from that edit and naming actor as its latest edit source
-// (updateOwedStatement). It then names actor on the room's record, where a
-// settlement on this process reads the source while that row stands. A test staging a document
-// that owes no settlement deletes the row after this call (clearPendingSettlementRow).
+// recordActor records an actor's edit credit for one room through recordActorIn.
 func (s *Service) recordActor(t *testing.T, room string, actor model.Actor) {
 	t.Helper()
 	s.recordActorIn(t, []string{room}, actor)
 }
 
-// recordActorIn records the same edit credit in each of rooms in one transaction.
+// recordActorIn records the same edit credit in each room in one transaction. Under the
+// documents' advisory locks (AppendUpdatesWithCredit), it writes a durable pending author
+// and a pending-settlement row for each room. The row says the document owes a settlement
+// from that edit and names actor as its latest edit source (updateOwedStatement).
+// It then names actor on each room's record, where a settlement on this process reads the
+// source while that row stands. A test staging a document that owes no settlement deletes
+// the row after this call (clearPendingSettlementRow).
 func (s *Service) recordActorIn(t *testing.T, rooms []string, actor model.Actor) {
 	t.Helper()
 	if len(rooms) > 1 {
@@ -5975,11 +5969,13 @@ func (s *Service) recordActorIn(t *testing.T, rooms []string, actor model.Actor)
 	}
 	var owed owedUpdates
 	owed.credit(&actor, actor.Kind == "user")
-	statement, err := settlementPendingStatement(rooms, owed.lastActor, owed.credited, true, owed.person, owed.setPerson)
-	if err != nil {
-		t.Fatalf("the statement recording %s's edit as owed: %v", actor.ID, err)
+	for _, room := range rooms {
+		statement, err := updateOwedStatement(room, owed)
+		if err != nil {
+			t.Fatalf("the statement recording %s's edit for %s as owed: %v", actor.ID, room, err)
+		}
+		plan.add(statement)
 	}
-	plan.add(statement)
 	if err := plan.send(ctx, tx); err != nil {
 		t.Fatalf("record %s's pending authorship and settlement credit: %v", actor.ID, err)
 	}
