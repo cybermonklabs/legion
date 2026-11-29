@@ -478,7 +478,7 @@ which is for a machine's delivery lease, the hand-back marks of its stopping pod
 and its delivery ledger.
 No listener opens the bucket yet:
 the listener of dispatch://INFRA-557 and dispatch://INFRA-6344 will.
-Each user may write only its own machine's keys there:
+By a key write, each user may write only its own machine's keys there:
 `lease.listener-<machine id>` (the lease),
 `handback.listener-<machine id>.*` (the lease's hand-back marks)
 and `delivery.listener-<machine id>.*.*` (the delivery ledger)

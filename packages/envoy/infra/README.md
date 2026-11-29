@@ -4560,8 +4560,8 @@ So every session on a host can write another session's record in any of the seve
 buckets from `envoy_interests` to `envoy_dpop_proofs`, its session entry in `envoy_sessions` and
 its known-session record in `envoy_known_sessions` among them, and any session's last-seen record
 in `envoy_last_seen`.
-In `envoy_listener` it can write the keys of the machine its host user names, and no other
-machine's.
+In `envoy_listener` it can write, by a key write, the keys of the machine its host user names,
+and no other machine's.
 The auth service's per-session credentials, which give each session a NATS user of its own, are what narrow
 that reach; nothing here can, since one user serves every session on the host.
 

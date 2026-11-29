@@ -120,18 +120,18 @@ func ListenerBuckets() []string {
 // A key scoped to the writing machine would leave such a read with no record to find.
 const LastSeenPrefix = "seen."
 
-// ListenerLeaseKey is the key for machine machineID's delivery lease in ListenerStateBucket. The
-// listener's grant (natsgrant.ListenerState) allows a write of this key and of no other machine's
-// lease key. The machine's token in it is its durable's name in the bucket's spelling
-// (listenerStateToken).
+// ListenerLeaseKey is the key for machine machineID's delivery lease in ListenerStateBucket. By a
+// key write, the listener's grant (natsgrant.ListenerState) allows a write of this key and of no
+// other machine's lease key. The machine's token in it is its durable's name in the bucket's
+// spelling (listenerStateToken).
 func ListenerLeaseKey(machineID string) string {
 	return "lease." + listenerStateToken(ListenerDurable(machineID))
 }
 
 // ListenerLedgerPrefix begins each key for the delivery ledger in ListenerStateBucket of the
 // listeners that bind durable (ListenerDurable), durable spelled as one token of the bucket's keys
-// (listenerStateToken). The listener's grant (natsgrant.ListenerState) allows a write of its own
-// machine's ledger keys and of no other machine's.
+// (listenerStateToken). By a key write, the listener's grant (natsgrant.ListenerState) allows a
+// write of its own machine's ledger keys and of no other machine's.
 func ListenerLedgerPrefix(durable string) string {
 	return "delivery." + listenerStateToken(durable) + "."
 }
@@ -141,12 +141,12 @@ func ListenerLedgerPrefix(durable string) string {
 // vouches for the lease record released at that revision. No listener of this build writes or
 // reads one yet. In the listener of dispatch://INFRA-557 and dispatch://INFRA-6344, a pod that
 // stops gracefully will write that mark, and the pod that takes the record will read it before it
-// shortens its settle hold. The listener's grant (natsgrant.ListenerState) allows a write of its
-// own machine's marks and of no other machine's, and the MaxAge that listener gives the bucket
-// removes a mark nobody reads. A mark is keyed by the revision it vouches for, not by the machine
-// alone, so a mark that names the revision a stopping pod released says nothing about the record
-// another pod wrote when it took the lease. durable is spelled in the key as listenerStateToken
-// spells it.
+// shortens its settle hold. By a key write, the listener's grant (natsgrant.ListenerState) allows
+// a write of its own machine's marks and of no other machine's, and the MaxAge that listener gives
+// the bucket removes a mark nobody reads. A mark is keyed by the revision it vouches for, not by
+// the machine alone, so a mark that names the revision a stopping pod released says nothing about
+// the record another pod wrote when it took the lease. durable is spelled in the key as
+// listenerStateToken spells it.
 func ListenerHandBackPrefix(durable string) string {
 	return "handback." + listenerStateToken(durable) + "."
 }
