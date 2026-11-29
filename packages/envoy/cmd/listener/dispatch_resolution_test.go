@@ -254,6 +254,13 @@ func startListenerDelivery(t *testing.T, d *listenerDeps) *cmdtest.LockedBuffer 
 		// session delivery opened below, set there as main.go sets it.
 		consumerGrant: &consumerGrantAnswer{},
 	}
+	// The durable handler's bounds and pauses run on the clock d's routes hand their handovers
+	// (d.delivery's, trailingListenersOn's still fake), so a handover the role lane or a keep starts
+	// here waits on the clock the routes' handovers wait on. Set before the role forwarder copies
+	// the configuration.
+	if d.delivery != nil {
+		config.clock = d.delivery.clock
+	}
 	// The role lane's forwards run off the handler, as main.go wires them (wireRoleForwarder).
 	config = wireTestRoleForwarder(t, config)
 	// The connection carries the threshold the listener's own windows derive, as main opens it

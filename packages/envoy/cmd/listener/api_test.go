@@ -834,7 +834,9 @@ func TestRoleHolderLapsedResponseDoesNotInventLastSeen(t *testing.T) {
 // listener's interest registry opens with stores beside its replica count, for a test that puts
 // the registries on a clock of its own (store.WithClock). Both session registries run on one fake
 // clock, as two listeners of one machine do, which stands at the moment they opened
-// (trailingListenersOn names it for a row that stamps or ages a registration).
+// (trailingListenersOn names it for a row that stamps or ages a registration). Both delivery
+// configurations (listenerDeps.delivery, withRoleClaimDrain's) run on a second fake that stands
+// still too (trailingListenersOn says how a row moves it).
 func trailingListeners(t *testing.T, stores ...store.OpenOption) (claimant, observer *listenerDeps) {
 	t.Helper()
 	return trailingListenersOn(t, clocktest.New(time.Now()), stores...)
@@ -844,9 +846,21 @@ func trailingListeners(t *testing.T, stores ...store.OpenOption) (claimant, obse
 // (session.WithSessionClock): each stamps a registration with it and judges a session's state by
 // it, so a row that writes a registration into the session bucket itself stamps it from
 // sessionClock, and a row that ages a session moves it.
+//
+// Both listeners' delivery configurations run on one clocktest.Fake made here
+// (listenerDeliveryHandlerConfig.clock), which nothing moves, and so does the durable handler a
+// listener's delivery runs (startListenerDelivery takes d.delivery's clock): a kept-lane handover
+// either listener starts (handOverKeptRole) waits each of its pauses - the busy lane's claim
+// window (bus.KeptRoleClaimWindow) and the widening pause after a walk or a read that failed
+// (roleKeepDrainBackoff) - and bounds each holder and claim read it makes (roleHolderReadTimeout)
+// on that fake, so none of them ends because time passed on the machine. A row whose handover must
+// get past one of those pauses reaches the fake through either listener's configuration
+// (d.delivery.clock.(*clocktest.Fake)), waits for the pause to be armed on it
+// (clocktest.Fake.AwaitArmedAt) and moves it past the pause then.
 func trailingListenersOn(t *testing.T, sessionClock *clocktest.Fake, stores ...store.OpenOption) (claimant, observer *listenerDeps) {
 	t.Helper()
 	client := setupPublishTestClient(t)
+	deliveryClock := clocktest.New(time.Now())
 	open := func(name string) *listenerDeps {
 		t.Helper()
 		registry, err := store.Open(t.Context(), client.Conn, append([]store.OpenOption{store.WithReplicas(1)}, stores...)...)
@@ -866,7 +880,9 @@ func trailingListenersOn(t *testing.T, sessionClock *clocktest.Fake, stores ...s
 		if err != nil {
 			t.Fatalf("open the %s's legion agent registry: %v", name, err)
 		}
-		return withRoleClaimDrain(t, &listenerDeps{client: client, registry: registry, sessions: sessions, legionAgents: newLegionAgentRegistry(agents)})
+		d := withRoleClaimDrain(t, &listenerDeps{client: client, registry: registry, sessions: sessions, legionAgents: newLegionAgentRegistry(agents)})
+		d.delivery.clock = deliveryClock
+		return d
 	}
 	claimant, observer = open("claimant"), open("observer")
 	observer.sessions.StopWatch()
