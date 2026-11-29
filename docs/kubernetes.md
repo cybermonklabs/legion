@@ -1108,7 +1108,7 @@ and a member the mapping does not model is refused by name (`readSessionStore` a
 The loader refuses a value of it that is not a Google service account's email:
 `runtime.kubernetes.session_database.impersonate_service_account must be a Google service account's email, such as <name>@<project>.iam.gserviceaccount.com` (the value is not quoted, since a key pasted there would print).
 When the member is set, the loader also refuses a `user` that is not that account's IAM login:
-`runtime.kubernetes.session_database.user must be "<login>": Cloud SQL's IAM login for the service account impersonate_service_account names is its email without .gserviceaccount.com` (the value is not quoted, since a token pasted there would print).
+`runtime.kubernetes.session_database.user must be "<login>": Cloud SQL's IAM login for the service account impersonate_service_account names is its email without .gserviceaccount.com` (the value is not quoted, since a token pasted there would print; and where the login holds a run of 8 hex digits, or of 10 letters and digits that holds a digit, as a token pasted as the account's name does, neither is it: `runtime.kubernetes.session_database.user must be Cloud SQL's IAM login for the service account impersonate_service_account names, its email without .gserviceaccount.com`).
 Both checks use `ompsessions.ServiceAccountLogin` (`internal/ompsessions/store.go`), and the pod's proxy holds to the same rule.
 
 **What a pod signs in as, and what a deployment grants for it.**
@@ -5307,7 +5307,7 @@ an operator who knows the root volume raises `ephemeral_storage_request` so the 
 - a request past its limit, once both are settled
   — the file set one side or both, since the defaults never exceed: `runtime.kubernetes.resources.issue.memory_request 9Gi exceeds memory
   8Gi`, and likewise `cpu_request … exceeds cpu …` and `ephemeral_storage_request …
-  exceeds ephemeral_storage …`, for `controller` too, and `runtime.kubernetes.repository_cache.resources.…` likewise.
+  exceeds ephemeral_storage …`, for `controller` too, and `runtime.kubernetes.repository_cache.resources.…` likewise; a quantity that holds a run of 8 hex digits, or of 10 letters and digits that holds a digit, read in any case, is left out (`… memory_request exceeds memory`).
   This is a breaking configuration change for a file that sets an issue pod's `memory_request` above 8Gi or its `cpu_request` above 2 with no limit beside it.
   To load such a file, set the limit beside the request, as in `issue: {memory: 32Gi, memory_request: 9Gi}`;
 
@@ -5979,7 +5979,7 @@ The loader refuses each of these, naming the key, and `legion config check` show
 
 - a `canary_issues` entry that is not an issue key: `runtime.kubernetes.sandbox.canary_issues entry <n> is not an issue key, such as LEGION-208`, the entry named by its place in the list, from 1, and named as written only where it has a key's shape (`runtime.kubernetes.sandbox.canary_issues entry "legion_208" is not an issue key, such as LEGION-208`).
 
-- a `canary_issues` entry named twice: `runtime.kubernetes.sandbox.canary_issues names <KEY> twice`.
+- a `canary_issues` entry named twice: `runtime.kubernetes.sandbox.canary_issues names <KEY> twice`, or, for a key that holds a run of 8 hex digits, or of 10 letters and digits that holds a digit, read in any case, which an upper-case token followed by `-` and a number is, by the two entries' places: `runtime.kubernetes.sandbox.canary_issues entry <n> names the issue entry <m> names: an issue is named once`.
 
 - no `microvm.compute_class` while an issue pod runs in a microVM: `runtime.kubernetes.sandbox.microvm.compute_class is required while runtime.kubernetes.sandbox.type is microvm or runtime.kubernetes.sandbox.canary_issues names an issue: the ComputeClass whose nodes run the microVM pods`.
 
@@ -11001,7 +11001,7 @@ each issue's pod (every role of it alike) and the image probe's.
   The agent's OpenTelemetry detector assigns last-wins, so the daemon's pairs come last, and a launch spec may not set the name.
   A spend row names an arm (`legion.arms`, below), an issue or a role where the collector keeps it.
   The project controller's pod serves no issue and carries the role alone, and the image probe's container, which runs no role either, keeps the operator's value as the operator wrote it.
-  The value is read for its content as well as its name: load refuses a member the agent's detector would throw on — one that does not split on `=` into one key and one value, one with an empty key, one whose key or value does not percent-decode or runs past 255 characters once decoded, and one naming `legion.issue`, `legion.role` or `legion.arms`, which the runtime writes itself — naming that one member and what is wrong with it, never the rest of the value.
+  The value is read for its content as well as its name: load refuses a member the agent's detector would throw on — one that does not split on `=` into one key and one value, one with an empty key, one whose key or value does not percent-decode or runs past 255 characters once decoded, and one naming `legion.issue`, `legion.role` or `legion.arms`, which the runtime writes itself — naming that one member by its place among the value's comma-separated members (`its member 2 …`) and what is wrong with it, never a member as written: the member refused fits no grammar of the variable and can be a credential pasted there, and the rest of the value is nobody's business.
   One such member costs the launch every attribute of the variable, the operator's own project attribute among them, because the detector's caller catches the throw with an empty hand, and `legion config check` gives boot's verdict before a restart.
   Like every `pod.env` variable, the attributes reach a role with the start command of its next generation, in no pod specification, so no pod is replaced.
   [`deploy/kubernetes/operator-route/`](../deploy/kubernetes/operator-route/README.md) is an example of one, the one the Go live harnesses run on:

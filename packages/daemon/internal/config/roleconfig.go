@@ -61,8 +61,10 @@ func readRoleConfigFiles(value *yaml.Node, key string) (map[claim.Role][]string,
 // no overlay, since a key that wants none is left out; a relative or unclean path would resolve
 // against wherever the Oh My Pi that loads it starts, which is no file of the operator's. An entry
 // that is no clean absolute path, or holds `:`, is named by its number alone, never as written: it
-// fits no grammar of the key, and need not be a path at all. reader names that Oh My Pi and owner
-// whom the key belongs to, the two words the two keys' refusals differ in.
+// fits no grammar of the key, and need not be a path at all. A path named twice is named as written
+// only where it has a path's shape (pathShape), and by the two entries' numbers otherwise. reader
+// names that Oh My Pi and owner whom the key belongs to, the two words the two keys' refusals
+// differ in.
 func readOverlayFiles(value *yaml.Node, key, reader, owner string) ([]string, error) {
 	files, err := readStrings(value, key)
 	if err != nil {
@@ -72,12 +74,15 @@ func readOverlayFiles(value *yaml.Node, key, reader, owner string) ([]string, er
 		return nil, fmt.Errorf("%s names no overlay: give %s at least one path, or leave it out", key, owner)
 	}
 	for index, file := range files {
+		earlier := slices.Index(files[:index], file)
 		switch {
 		case !filepath.IsAbs(file) || filepath.Clean(file) != file:
 			return nil, fmt.Errorf("%s entry %d must be a clean absolute path: %s reads it from wherever it starts", key, index+1, reader)
 		case strings.Contains(file, ":"):
 			return nil, fmt.Errorf("%s entry %d holds `:`, which separates the overlays PI_CONFIG_FILES names", key, index+1)
-		case slices.Contains(files[:index], file):
+		case earlier >= 0 && !pathShape(file):
+			return nil, fmt.Errorf("%s entry %d names the path entry %d names: an overlay is named once", key, index+1, earlier+1)
+		case earlier >= 0:
 			return nil, fmt.Errorf("%s names %s twice", key, file)
 		}
 	}
@@ -107,12 +112,12 @@ func checkRoleConfigFiles(cfg Config) error {
 		if backend := cfg.BackendFor(role); backend != runtime.BackendOmp {
 			return fmt.Errorf("%s names Oh My Pi overlays, and worker_backends.%s is %s, which reads none: drop the role from one of the two", field, role, backend)
 		}
-		for _, file := range files {
+		for index, file := range files {
 			if slices.Contains(everyRole.files, file) {
-				return fmt.Errorf("%s entry %s is already every role's overlay (%s): name only what this role adds", field, file, everyRole.key)
+				return fmt.Errorf("%s is already every role's overlay (%s): name only what this role adds", overlayEntry(field, index, file), everyRole.key)
 			}
 			if k := cfg.Runtime.Kubernetes; k != nil {
-				if err := checkRoleConfigMount(k.Pod, field, file); err != nil {
+				if err := checkRoleConfigMount(k.Pod, field, index, file); err != nil {
 					return err
 				}
 			}
@@ -180,8 +185,8 @@ func checkDeclaredOverlays(cfg Config, field, owner string, files []string, role
 		}
 	}
 	if k := cfg.Runtime.Kubernetes; k != nil {
-		for _, file := range files {
-			if err := checkRoleConfigMount(k.Pod, field, file); err != nil {
+		for index, file := range files {
+			if err := checkRoleConfigMount(k.Pod, field, index, file); err != nil {
 				return err
 			}
 		}
@@ -189,14 +194,29 @@ func checkDeclaredOverlays(cfg Config, field, owner string, files []string, role
 	return nil
 }
 
-// checkRoleConfigMount refuses file, an overlay of role_config_files' field, unless a mount of the
-// operator's pod block (runtime.kubernetes.pod.volume_mounts), which every role's pod and the
-// image probe's carry, holds it: the deepest mount at or above it, as the kernel resolves the
-// path. A mount at the file itself must be a sub_path mount, since a whole volume mounts as a
-// directory; and under a whole ConfigMap or Secret volume that projects items, the file must be one
-// of them, since the kubelet writes nothing else there. Whether the ConfigMap or Secret holds the
-// key is the cluster's to say, which the image probe reads.
-func checkRoleConfigMount(pod PodConfig, field, file string) error {
+// overlayEntry is the entry at index (from 0) of the overlays of field, file, as a refusal names it:
+// `field entry <file>` where the path has a path's shape (pathShape), and `field entry n`
+// otherwise, since the reader holds an overlay to a clean absolute path alone, which "/" and a
+// token pasted after it fit.
+func overlayEntry(field string, index int, file string) string {
+	if pathShape(file) {
+		return field + " entry " + file
+	}
+	return fmt.Sprintf("%s entry %d", field, index+1)
+}
+
+// checkRoleConfigMount refuses file, the overlay at index of role_config_files' field, unless a
+// mount of the operator's pod block (runtime.kubernetes.pod.volume_mounts), which every role's
+// pod and the image probe's carry, holds it: the deepest mount at or above it, as the kernel
+// resolves the path. A mount at the file itself must be a sub_path mount, since a whole volume
+// mounts as a directory; and under a whole ConfigMap or Secret volume that projects items, the
+// file must be one of them, since the kubelet writes nothing else there. Whether the ConfigMap or
+// Secret holds the key is the cluster's to say, which the image probe reads. The overlay is named
+// as overlayEntry names it, and the mount's path and the item's path it is short of with it only
+// where the overlay has a path's shape; a volume's name only where it has a name's shape
+// (nameShape, volumeNamed) and an item's path only where it has a path's shape, each by its place
+// otherwise, since the reader holds neither to a grammar of its own.
+func checkRoleConfigMount(pod PodConfig, field string, index int, file string) error {
 	var holder *corev1.VolumeMount
 	for i, mount := range pod.VolumeMounts {
 		if file != mount.MountPath && !strings.HasPrefix(file, mount.MountPath+"/") {
@@ -206,14 +226,16 @@ func checkRoleConfigMount(pod PodConfig, field, file string) error {
 			holder = &pod.VolumeMounts[i]
 		}
 	}
+	entry := overlayEntry(field, index, file)
 	if holder == nil {
-		return fmt.Errorf("%s entry %s is under no %s.volume_mounts mount_path: a role's pod and the image probe's see only the image and the operator's mounts, so mount the ConfigMap that holds it there", field, file, podKey)
+		return fmt.Errorf("%s is under no %s.volume_mounts mount_path: a role's pod and the image probe's see only the image and the operator's mounts, so mount the ConfigMap that holds it there", entry, podKey)
 	}
 	if holder.SubPath != "" {
 		return nil
 	}
+	volume := volumeNamed(pod.Volumes, holder.Name)
 	if file == holder.MountPath {
-		return fmt.Errorf("%s entry %s is the mount_path of volume %s, which mounts as a directory: name a file in it, or mount the file with sub_path", field, file, holder.Name)
+		return fmt.Errorf("%s is the mount_path of volume %s, which mounts as a directory: name a file in it, or mount the file with sub_path", entry, volume)
 	}
 	items := projectedItems(pod.Volumes, holder.Name)
 	if items == nil {
@@ -221,13 +243,29 @@ func checkRoleConfigMount(pod PodConfig, field, file string) error {
 	}
 	rel := strings.TrimPrefix(file, holder.MountPath+"/")
 	var paths []string
-	for _, item := range items {
+	for i, item := range items {
 		if path.Clean(item.Path) == rel {
 			return nil
 		}
-		paths = append(paths, item.Path)
+		if pathShape(item.Path) {
+			paths = append(paths, item.Path)
+		} else {
+			paths = append(paths, fmt.Sprintf("item %d", i+1))
+		}
 	}
-	return fmt.Errorf("%s entry %s is not among the items volume %s projects at %s (%s): add an item with path %s", field, file, holder.Name, holder.MountPath, strings.Join(paths, ", "), rel)
+	if !pathShape(file) {
+		return fmt.Errorf("%s is not among the items volume %s projects (%s): add an item for it", entry, volume, strings.Join(paths, ", "))
+	}
+	return fmt.Errorf("%s is not among the items volume %s projects at %s (%s): add an item with path %s", entry, volume, holder.MountPath, strings.Join(paths, ", "), rel)
+}
+
+// volumeNamed is the volume of pod.volumes named name as a refusal names it: its name where it has
+// a name's shape (nameShape), and its place (`runtime.kubernetes.pod.volumes[2]`) otherwise.
+func volumeNamed(volumes []corev1.Volume, name string) string {
+	if nameShape(name) {
+		return name
+	}
+	return fmt.Sprintf("%s.volumes[%d]", podKey, slices.IndexFunc(volumes, func(v corev1.Volume) bool { return v.Name == name }))
 }
 
 // projectedItems are the items the pod block's ConfigMap or Secret volume named name projects, nil

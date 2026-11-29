@@ -81,8 +81,8 @@ func TestDefaultStepsAreReadAndRefused(t *testing.T) {
 		t.Fatalf("DefaultSteps = %+v, want %+v", got, want)
 	}
 
-	// An entry is read as the plan reads a step, white space around it and all, so a quoted entry
-	// with a space after its role loads as that one step.
+	// An entry is split at white space as the plan splits its steps, so a quoted entry with white
+	// space around its role is that one step.
 	cfg, err = Load(writeConfigFile(t, defaultStepsFile(`{default_steps: ["implementer ", reviewer]}`)), noEnv)
 	if err != nil {
 		t.Fatalf(`Load(["implementer ", reviewer]): %v`, err)

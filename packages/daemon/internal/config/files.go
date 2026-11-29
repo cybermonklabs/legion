@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -209,53 +210,115 @@ func (c ControllerConfig) MaterializeInstructions(stateDir string) (string, erro
 // answered, to DeploymentInstructionsCopy: boot reads the file with every other refusal before it
 // writes anything, and writes this copy before the first pane opens; the daemon writes it again
 // whenever a launch reads an edited file. The copy is replaced whole, so a launch composing its
-// prompt while it is written reads the old copy or the new one, never half of one.
+// prompt while it is written reads the old copy or the new one, never half of one. A failure names
+// the path only where it has a path's shape (writeFailure), since the state directory is a path the
+// operator writes.
 func WriteDeploymentInstructions(contents []byte, stateDir, legionID string) error {
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
-		return fmt.Errorf("create state directory %s: %w", stateDir, err)
+		return writeFailure("create state directory", stateDir, "create the state directory", err)
 	}
 	target := DeploymentInstructionsCopy(stateDir)
 	body := fmt.Sprintf("# Deployment instructions (%s)\n\n%s", legionID, contents)
 	if err := writeAtomically(target, body); err != nil {
-		return fmt.Errorf("write %s: %w", target, err)
+		return writeFailure("write", target, "write the deployment instructions' copy in the state directory", err)
 	}
 	return nil
+}
+
+// writeFailure is a failed write under the state directory: `<what> <path>: <err>` where the path
+// has a path's shape (pathShape), what being `create state directory` or `write`, and otherwise
+// unshaped, which says what failed without its path, and err's cause alone (osCause), since an os
+// error's own text repeats the path. The path holds the state directory, a path the operator
+// writes, and a variant's copy's path its experiment's and its own name.
+func writeFailure(what, path, unshaped string, err error) error {
+	if pathShape(path) {
+		return fmt.Errorf("%s %s: %w", what, path, err)
+	}
+	return fmt.Errorf("%s: %w", unshaped, osCause(err))
+}
+
+// osCause is err's cause where err is an os error that repeats its path (*fs.PathError,
+// *os.LinkError), and err otherwise.
+func osCause(err error) error {
+	var pathErr *fs.PathError
+	if errors.As(err, &pathErr) {
+		return pathErr.Err
+	}
+	var linkErr *os.LinkError
+	if errors.As(err, &linkErr) {
+		return linkErr.Err
+	}
+	return err
 }
 
 // ReadMemoryInstructions is the project's memory instructions file
 // (`projects.<KEY>.memory.instructions`, the memory arm of the experiment the block is), refused
 // naming the operator's path when it is missing, unreadable, or blank: a configured file with
-// nothing in it is a misconfiguration, not an empty fragment. It writes nothing, so boot reads it
-// with every other refusal before it writes anything. It refuses in the block's own words rather
-// than ReadVariantInstructions', since the documentation quotes them and the block is refused in
-// no new way; an arm of `experiments.memory`, which is the `experiments` key's, is read by
-// ReadVariantInstructions as every arm of that key is.
+// nothing in it is a misconfiguration, not an empty fragment. The path is named only where it has
+// a path's shape (pathShape), and the read's error, which repeats it, with it; otherwise the
+// refusal names the key and why in fileerr's words (unreadable), since the reader holds the path
+// to a clean absolute one alone, which a token pasted after a "/" is. It writes nothing, so boot
+// reads it with every other refusal before it writes anything. It refuses in the block's own words
+// rather than ReadVariantInstructions', since the documentation quotes them and the block is
+// refused in no new way; an arm of `experiments.memory`, which is the `experiments` key's, is read
+// by ReadVariantInstructions as every arm of that key is.
 func ReadMemoryInstructions(instructionsPath string) ([]byte, error) {
 	contents, err := os.ReadFile(instructionsPath)
-	if err != nil {
+	shaped := pathShape(instructionsPath)
+	switch {
+	case err != nil && !shaped:
+		return nil, unreadable("memory instructions", err)
+	case err != nil:
 		return nil, fmt.Errorf("memory instructions file %s could not be read: %w", instructionsPath, err)
+	case strings.TrimSpace(string(contents)) != "":
+		return contents, nil
+	case !shaped:
+		return nil, errors.New("memory instructions names a file that is empty")
 	}
-	if strings.TrimSpace(string(contents)) == "" {
-		return nil, fmt.Errorf("memory instructions file %s is empty", instructionsPath)
+	return nil, fmt.Errorf("memory instructions file %s is empty", instructionsPath)
+}
+
+// tokenNameShown stands, in what ReadVariantInstructions and WriteVariantInstructions print, for
+// an experiment's or a variant's name that holds a token's run (tokenShaped), which
+// experimentNamePattern takes: those are handed the two names alone, not always their places.
+const tokenNameShown = "[a name that holds a token's run]"
+
+// variantNamed is the variant variant of the experiment experiment as a refusal names them by
+// their names alone: each name where it holds no token's run, and tokenNameShown in its place
+// where it holds one.
+func variantNamed(experiment, variant string) string {
+	shown := func(name string) string {
+		if tokenShaped(name) {
+			return tokenNameShown
+		}
+		return name
 	}
-	return contents, nil
+	return "experiment " + shown(experiment) + " variant " + shown(variant)
 }
 
 // ReadVariantInstructions is one declared variant's instructions file
 // (`projects.<KEY>.experiments.<name>.variants[].instructions`), refused naming the operator's
 // path, with the experiment and the arm that name it, when it is missing, unreadable, or blank: a
-// configured key with nothing to append is a misconfiguration, not an empty fragment. It writes
-// nothing, so boot reads every variant's file with every other refusal before it writes anything.
-// The `memory` block's own `instructions` is read by ReadMemoryInstructions instead.
+// configured key with nothing to append is a misconfiguration, not an empty fragment. The path is
+// named, and the read's error with it, only where it has a path's shape, as
+// ReadMemoryInstructions names one, and each name only where it holds no token's run, with
+// tokenNameShown in its place otherwise. It writes nothing, so boot reads every variant's file with
+// every other refusal before it writes anything. The `memory` block's own `instructions` is read by
+// ReadMemoryInstructions instead.
 func ReadVariantInstructions(experiment, variant, instructionsPath string) ([]byte, error) {
 	contents, err := os.ReadFile(instructionsPath)
-	if err != nil {
-		return nil, fmt.Errorf("instructions file %s of experiment %s variant %s could not be read: %w", instructionsPath, experiment, variant, err)
+	of, shaped := "of "+variantNamed(experiment, variant), pathShape(instructionsPath)
+	switch {
+	case err != nil && !shaped:
+		return nil, unreadable("instructions "+of, err)
+	case err != nil:
+		return nil, fmt.Errorf("instructions file %s %s could not be read: %w", instructionsPath, of, err)
+	case strings.TrimSpace(string(contents)) != "":
+		return contents, nil
+	case !shaped:
+		return nil, fmt.Errorf("instructions %s names a file that is empty", of)
 	}
-	if strings.TrimSpace(string(contents)) == "" {
-		return nil, fmt.Errorf("instructions file %s of experiment %s variant %s is empty", instructionsPath, experiment, variant)
-	}
-	return contents, nil
+	return nil, fmt.Errorf("instructions file %s %s is empty", instructionsPath, of)
 }
 
 // ReadHookPrompt is the words of the prompt_file of hook, the hook at index of `hooks`
@@ -301,18 +364,34 @@ func ReadHookPrompt(index int, hook Hook) (string, error) {
 // its own: a reader of the copy builds it with VariantInstructionsFile, as a launch's arms do
 // (experiment.Launch). The copy is headed `# Memory instructions (<legionID>)` for the block's
 // arm, as the block's copy was before any experiment was declared, and
-// `# <experiment>/<variant> instructions (<legionID>)` for an arm of the `experiments` key.
+// `# <experiment>/<variant> instructions (<legionID>)` for an arm of the `experiments` key. A
+// failure names the path only where it has a path's shape, and the variant by its place
+// (variantCopyNamed) otherwise (writeFailure).
 func WriteVariantInstructions(contents []byte, stateDir, legionID, experiment string, variant Variant) error {
 	target := VariantInstructionsFile(stateDir, experiment, variant)
 	if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
-		return fmt.Errorf("create state directory %s: %w", filepath.Dir(target), err)
+		return writeFailure("create state directory", filepath.Dir(target), "create the state directory of the instructions' copy of "+variantCopyNamed(experiment, variant), err)
 	}
 	header := fmt.Sprintf("# %s/%s instructions (%s)", experiment, variant.Name, legionID)
 	if variant.MemoryBlock {
 		header = fmt.Sprintf("# Memory instructions (%s)", legionID)
 	}
 	if err := writeAtomically(target, header+"\n\n"+string(contents)); err != nil {
-		return fmt.Errorf("write %s: %w", target, err)
+		return writeFailure("write", target, "write the instructions' copy of "+variantCopyNamed(experiment, variant), err)
 	}
 	return nil
+}
+
+// variantCopyNamed is the variant of experiment whose copy WriteVariantInstructions writes, as a
+// refusal names it without its path: the memory block for the block's arm; the variant's path in
+// the file, which names a name that holds a token's run by its place, for an arm of the declared
+// list (Variant.ConfigFilesField, less `.config_files`); and otherwise its names (variantNamed).
+func variantCopyNamed(experiment string, variant Variant) string {
+	if variant.MemoryBlock {
+		return "the memory block"
+	}
+	if field, ok := strings.CutSuffix(variant.ConfigFilesField, ".config_files"); ok {
+		return field
+	}
+	return variantNamed(experiment, variant.Name)
 }

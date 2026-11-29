@@ -792,6 +792,18 @@ func nameShape(name string) bool {
 	return keyShape(name) || roleWordShape(name)
 }
 
+// memberField is the path a refusal names a member of the mapping or list key by: `key.name`, the
+// member's own name, or `key[n]` (place), its index in the file's order, where the reader names the
+// member by its place: a project whose key holds a token's run in any case (readProjects), and an
+// experiment or a variant whose name holds one (readExperiments, readVariants). The reader takes
+// such a name, since its grammar does; only the refusal's text leaves it out.
+func memberField(key, name, place string) string {
+	if place != "" {
+		return key + place
+	}
+	return key + "." + name
+}
+
 // readRuntime reads `runtime`: the `tmux` scalar (no block), or a one-key mapping, `{kubernetes:
 // {...}}` or `{tmux: {...}}`, whose block it reads. A bare `kubernetes` scalar is refused: it
 // carries no block, and the block is the only source of what a pod needs.
@@ -1167,12 +1179,45 @@ var providerVarName = regexp.MustCompile(`^[A-Z_][A-Z0-9_]*$`)
 // providerVarRule is the refusal's words for a name providerVarName does not match.
 const providerVarRule = "must be an upper-case environment variable name (upper-case letters, digits, and underscores, not starting with a digit)"
 
+// providerVarNamed is env, the variable of the provider_keys entry at entry (from 1), as a refusal
+// names it: as written where it holds no token's run in any case (tokenShapedInAnyCase), since
+// providerVarName takes capitals and an upper-case token, such as an access key's id, fits it, and
+// `the variable of entry n` otherwise.
+func providerVarNamed(env string, entry int) string {
+	if tokenShapedInAnyCase(env) {
+		return fmt.Sprintf("the variable of entry %d", entry)
+	}
+	return env
+}
+
 // spendAttributesRule is the refusal's words for an operator value of
 // runtime.SpendAttributesVariable that runtime.SpendAttributesRefusal refuses: one malformed
 // member is caught by the detector's caller with an empty hand, so it costs the launch the whole
 // variable. The two readers of that value (readPodEnv, readPaneEnv) share this clause and keep
 // their own verb before it, so each refusal reads as its own configuration key's sentence.
 const spendAttributesRule = "a value the agent's OpenTelemetry detector would throw on, which costs the launch every attribute of the variable, the operator's own among them"
+
+// spendAttributesRefusal is runtime.SpendAttributesRefusal of value, an operator's
+// runtime.SpendAttributesVariable, with the member it refuses named by its place among the value's
+// comma-separated members (`its member 2 …`), never as written: a member the detector would throw
+// on fits no grammar of the variable, and can be a credential pasted there. Each member is judged
+// alone, in order, as the runtime judges them, so the first it refuses is the one the runtime's
+// own reason quotes; "" where it refuses none.
+func spendAttributesRefusal(value string) string {
+	for index, member := range strings.Split(value, ",") {
+		why := runtime.SpendAttributesRefusal(member)
+		if why == "" {
+			continue
+		}
+		rest := strings.TrimPrefix(why, "its member ")
+		quoted, err := strconv.QuotedPrefix(rest)
+		if err != nil {
+			return fmt.Sprintf("its member %d is one the detector throws on", index+1)
+		}
+		return fmt.Sprintf("its member %d%s", index+1, strings.TrimPrefix(rest, quoted))
+	}
+	return ""
+}
 
 // ProviderKey is one `provider_keys` entry: Env, the variable Oh My Pi reads (GEMINI_API_KEY), and
 // where its value is held in this deployment, named apart because a deployment names its secrets per
@@ -1218,34 +1263,38 @@ func readProviderKeys(value *yaml.Node, key string) ([]ProviderKey, error) {
 		return nil, errors.New(providerKeysShape)
 	}
 	keys := []ProviderKey{}
-	seen := map[string]bool{}
+	seen := map[string]int{}
 	for i := 0; i+1 < len(value.Content); i += 2 {
 		envNode, secretNode := value.Content[i], value.Content[i+1]
-		env := envNode.Value
+		env, entry := envNode.Value, i/2+1
 		if envNode.Kind != yaml.ScalarNode || !providerVarName.MatchString(env) {
 			// By its position, not its text: what stands where a variable name goes can be a key
 			// pasted into the wrong place, and this refusal is printed as it is.
-			return nil, fmt.Errorf("%s entry %d: its key (the variable OMP reads) %s", key, i/2+1, providerVarRule)
+			return nil, fmt.Errorf("%s entry %d: its key (the variable OMP reads) %s", key, entry, providerVarRule)
 		}
+		named := providerVarNamed(env, entry)
 		if strings.HasPrefix(env, "AGENT_SECRETS_") {
-			return nil, fmt.Errorf("%s names %s: an AGENT_SECRETS_* variable is the runtime's (AGENT_SECRETS_URL, AGENT_SECRETS_KEY_DIR) or the daemon's own agent-secrets machine login, and is never exported into an agent's environment", key, env)
+			return nil, fmt.Errorf("%s names %s: an AGENT_SECRETS_* variable is the runtime's (AGENT_SECRETS_URL, AGENT_SECRETS_KEY_DIR) or the daemon's own agent-secrets machine login, and is never exported into an agent's environment", key, named)
 		}
 		if slices.Contains(paneGitHubEnv, env) {
 			return nil, fmt.Errorf("%s names %s, which the daemon sets on every pane and pod (the role's GitHub App tokens are the gh files under LEGION_GH_OWNERS_DIR, GH_CONFIG_DIR its issue's owner's and LEGION_GH_PATH the real gh `legion gh` runs; GH_TOKEN, GITHUB_TOKEN and GH_HOST are emptied so nothing outranks them), so a provider key may not use that name", key, env)
 		}
-		if seen[env] {
+		if earlier, twice := seen[env]; twice {
+			if tokenShapedInAnyCase(env) {
+				return nil, fmt.Errorf("%s entry %d names the variable entry %d names: a variable is named once", key, entry, earlier)
+			}
 			return nil, fmt.Errorf("%s names %s twice", key, env)
 		}
-		seen[env] = true
+		seen[env] = entry
 		var secret string
 		if secretNode.Kind != yaml.ScalarNode || secretNode.Decode(&secret) != nil {
-			return nil, fmt.Errorf("%s value for %s (the key that holds it) must be a string", key, env)
+			return nil, fmt.Errorf("%s value for %s (the key that holds it) must be a string", key, named)
 		}
 		if path, isFile := strings.CutPrefix(secret, providerKeyFilePrefix); isFile {
 			if !filepath.IsAbs(path) {
 				// By the variable alone: a value that is no path can be the provider's key itself,
 				// pasted after the `file:` where its path goes.
-				return nil, fmt.Errorf("%s value for %s names a file by a path that is not absolute; write %s/abs/path", key, env, providerKeyFilePrefix)
+				return nil, fmt.Errorf("%s value for %s names a file by a path that is not absolute; write %s/abs/path", key, named, providerKeyFilePrefix)
 			}
 			keys = append(keys, ProviderKey{Env: env, File: filepath.Clean(path)})
 			continue
@@ -1253,7 +1302,7 @@ func readProviderKeys(value *yaml.Node, key string) ([]ProviderKey, error) {
 		if !envVarName.MatchString(secret) {
 			// By the variable it is for, not its text: a value that is no secretsd key's name can be
 			// the provider's key itself, pasted where its name goes.
-			return nil, fmt.Errorf("%s value for %s (the key that holds it) %s, or %s and an absolute path", key, env, envNameRule, providerKeyFilePrefix)
+			return nil, fmt.Errorf("%s value for %s (the key that holds it) %s, or %s and an absolute path", key, named, envNameRule, providerKeyFilePrefix)
 		}
 		keys = append(keys, ProviderKey{Env: env, Secret: secret})
 	}
@@ -1708,10 +1757,14 @@ func checkProviderKeyFiles(file fileConfig) error {
 	if file.Kubernetes == nil {
 		return nil
 	}
-	for _, key := range file.ProviderKeys {
+	for index, key := range file.ProviderKeys {
 		if key.File != "" {
 			// By the variable alone: the path can be the provider's key itself, pasted after `file:/`.
-			return fmt.Errorf("provider_keys.%s names a file, which only runtime tmux reads: under runtime kubernetes a provider key is a key of the providers Secret", key.Env)
+			field := "provider_keys." + key.Env
+			if tokenShapedInAnyCase(key.Env) {
+				field = fmt.Sprintf("provider_keys entry %d", index+1)
+			}
+			return fmt.Errorf("%s names a file, which only runtime tmux reads: under runtime kubernetes a provider key is a key of the providers Secret", field)
 		}
 	}
 	return nil
@@ -1750,7 +1803,7 @@ func checkSlackChannels(cfg Config) error {
 	}
 	for _, key := range slices.Sorted(maps.Keys(cfg.Projects)) {
 		if len(cfg.Projects[key].SlackChannels) > 0 {
-			return fmt.Errorf("projects.%s.slack_channels needs controller: daemon and runtime.kubernetes.agent_secrets: Slack replies need the daemon-launched controller enrolled with the secrets broker, which grants it the Slack bot token (LEGION_SLACK_BOT_TOKEN)", key)
+			return fmt.Errorf("%s.slack_channels needs controller: daemon and runtime.kubernetes.agent_secrets: Slack replies need the daemon-launched controller enrolled with the secrets broker, which grants it the Slack bot token (LEGION_SLACK_BOT_TOKEN)", projectField(key, cfg.Projects[key]))
 		}
 	}
 	return nil
