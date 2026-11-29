@@ -1011,6 +1011,27 @@ test("Cancel closes the New priority form and puts the focus back on New priorit
   expect(document.activeElement).toBe(opener);
 });
 
+// Add priority, the form's submit, pressed with Enter in the title box, closes the form, sends the
+// title and puts the focus back on New priority, as Cancel does. Left to the control row's
+// hand-off (`ControlRow`), the focus the title box held went to Columns from 700 px up and to New
+// priority at the compact widths in a browser, and to the page's body here.
+test("Add priority closes the New priority form, sends its title and puts the focus back on New priority", async () => {
+  const user = userEvent.setup();
+  const { create } = page(FIFTEEN);
+  await screen.findByRole("row", { name: "#1 Legion works reliably first" });
+  const opener = screen.getByRole("button", { name: "New priority" });
+  await user.click(opener);
+  const form = screen.getByRole("form", { name: "New priority" });
+  await user.type(
+    within(form).getByRole("textbox", { name: "Title of the new priority" }),
+    "Spend ruthlessly{Enter}"
+  );
+  expect(screen.queryByRole("form", { name: "New priority" })).toBeNull();
+  await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+  expect(create.mock.calls[0]?.[0]).toEqual({ title: "Spend ruthlessly" });
+  expect(document.activeElement).toBe(opener);
+});
+
 test("a title is a link to the priority's own page, where it is renamed, and no field", async () => {
   page(FIFTEEN);
   const row = await screen.findByRole("row", { name: "#2 Linkage closure eval" });

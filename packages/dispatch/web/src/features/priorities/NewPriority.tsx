@@ -27,10 +27,10 @@ const BUTTON = `rounded-lg border text-sm ${controlPadding.toolbar} ${borderDefa
  * is marked as the row's own line (`data-row-line`): while it is drawn, the row's first line
  * wraps and the slot of the page's own controls draws no box, so the form stands under the row's
  * other controls and the row never runs past its width (`ControlRow`). Its title box, Add priority
- * and Cancel wrap inside the form where the line cannot hold them. Cancel puts the keyboard focus
- * back on New priority, the button that opened the form, before the form goes, with no scroll of
- * the engine's own (`landWhole`), so the focus never falls to the page's body and the row's
- * hand-off has no loss to answer.
+ * and Cancel wrap inside the form where the line cannot hold them. Cancel and Add priority put the
+ * keyboard focus back on New priority, the button that opened the form, before the form goes,
+ * with no scroll of the engine's own (`landWhole`), so the focus never falls to the page's body
+ * and the row's hand-off has no loss to answer.
  */
 export function NewPriority(): ReactNode {
   const { add, canWrite } = usePriorityWrites();
@@ -60,6 +60,7 @@ export function NewPriority(): ReactNode {
             add.mutate({ title: named });
             setTitle("");
             setAdding(false);
+            if (opener.current !== null) landWhole(opener.current);
           }}
         >
           <input
