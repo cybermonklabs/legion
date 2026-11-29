@@ -1127,8 +1127,9 @@ func (r *Runtime) setMode(ctx context.Context, s *sandbox, mode string) error {
 // claim from this runtime. It never suspends or deletes an issue Sandbox, even when this runtime
 // sees no sibling role: the issue's Sandbox, Secrets, pod and that pod's disk go by the tree cleanup
 // (CleanupTree, once every claim of the tree retired), the issue's close and release (SuspendIssue;
-// ReleaseIssue keeps a Sandbox owning a kept volume), the orphan sweep and a replacing launch. The
-// project controller's Sandbox is its claim's alone, so releasing that claim deletes it (releaseControllerSandbox).
+// ReleaseIssue keeps a Sandbox owning a kept volume), an update round's replacement (ReplacePod,
+// ReplaceIssuePod), the orphan sweep and a replacing launch. The project controller's Sandbox is
+// its claim's alone, so releasing that claim deletes it (releaseControllerSandbox).
 func (r *Runtime) Release(ctx context.Context, k runtime.Known) error {
 	if err := k.Validate(); err != nil {
 		return fmt.Errorf("sandbox runtime: release: %w", err)
@@ -1288,8 +1289,8 @@ func (r *Runtime) runningProcessConn(loc runtime.Locator) (runtime.Conn, error) 
 // ReconcileOrphans deletes the project's Sandboxes nothing owns, once older than grace. An issue
 // Sandbox is owned by its tree's lifecycle: it is an orphan once its tree's cleanup confirmed or
 // when it has no lifecycle, which a launch whose create reached the API after its tree's cleanup
-// listed it can leave. A Sandbox of a tree whose lifecycle is open or releasing is its cleanup's
-// alone (CleanupTree), whatever claims are known: a launch passes its claim's lifecycle check
+// listed it can leave. The orphan sweep deletes none of the Sandboxes of a tree whose lifecycle is
+// open or releasing (CleanupTree and the issue's close or release do), whatever claims are known: a launch passes its claim's lifecycle check
 // before it creates a Sandbox, so what this runtime launches is never swept. The project
 // controller's Sandbox is owned by the controller's claim: it is an orphan once that claim is
 // retired or gone. known is every claim the daemon has not retired, a suspended one included
@@ -1314,8 +1315,8 @@ func (r *Runtime) runningProcessConn(loc runtime.Locator) (runtime.Conn, error) 
 // Each Sandbox whose pod runs an image other than the runtime's (imageDrift), or as a
 // ServiceAccount other than the configured one (accountDrift), is warned of, named with both
 // images or both accounts, at the boot reconciliation and at every sweep until the pod is
-// replaced — its update round's replacement for the image, and for the account that same round's
-// where a round covers the pod, a relaunch of one of its roles where none does (warnPodDrift,
+// replaced — for the image at its idle release or by a round another drift opens (an image opens
+// none), and for the account by the update round where a round covers the pod, a relaunch of one of its roles where none does (warnPodDrift,
 // roundCovers): a release whose daemon stops serving a route, or stops setting a variable, that
 // the previous image's agents call or read leaves such a pod's agents calling this daemon as the
 // older release, and a pod created under an account the configuration has since moved off leaves
