@@ -79,17 +79,17 @@ func cwTransition(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, 
 		if err != nil {
 			return err
 		}
+		s, err := firstScope(ctx, tx, engine, *issue)
+		if err != nil {
+			return err
+		}
 		var place record.TaskPlace
 		if target != "" {
-			w, err := engine.walk(ctx, tx, *issue)
-			if err != nil {
-				return err
-			}
-			if place, _ = w.PlaceOf(target); place == (record.TaskPlace{}) {
+			if place, _ = s.walk.PlaceOf(target); place == (record.TaskPlace{}) {
 				return fmt.Errorf("the walk of %s holds no place of %s", key, target)
 			}
 		}
-		if err := engine.transition(ctx, tx, *issue, trigger, place, handoff, pr, reason); err != nil {
+		if err := engine.transition(ctx, tx, s, trigger, place, handoff, pr, reason); err != nil {
 			return err
 		}
 		return engine.SettleFact(ctx, tx)
@@ -376,11 +376,11 @@ func TestASecondMoveOfAWaitingParentSendsNothingAgain(t *testing.T) {
 	rows := outboxRows(t, pool)
 
 	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		w, err := engine.walk(ctx, tx, first)
+		s, err := firstScope(ctx, tx, engine, first)
 		if err != nil {
 			return err
 		}
-		return engine.awaitChildren(ctx, tx, first, w, childrenHold{Start: phase.Implementing, Task: "another task", Cause: "a later pass",
+		return engine.awaitChildren(ctx, tx, s, childrenHold{Start: phase.Implementing, Task: "another task", Cause: "a later pass",
 			Open: []record.OpenChild{{Key: cwChild, Status: "todo"}}, Ended: claim.RoleTester})
 	}); err != nil {
 		t.Fatalf("the second move: %v", err)

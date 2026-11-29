@@ -133,8 +133,7 @@ func TestATaskNamesItsWorkingCopyItsStepAndTheReportsBeforeIt(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		_, err = engine.StartPromotedWorker(ctx, tx, *issue, claim.RoleReviewer, false)
-		return err
+		return engine.startPromotedOn(ctx, tx, *issue, claim.RoleReviewer)
 	})
 
 	resumed := daemonsLines(t, "resumed reviewer", withoutRoundsSentences(t, pool, lastStart(t, pool, root.Key, claim.RoleReviewer)), text)
@@ -209,8 +208,7 @@ func TestAStepOfASecondTaskNamesItsOwnWorkingCopy(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		_, err = engine.StartPromotedWorker(ctx, tx, *issue, claim.RoleImplementer, false)
-		return err
+		return engine.startPromotedOn(ctx, tx, *issue, claim.RoleImplementer)
 	})
 	hasPrefix(t, "resumed implementer", lastStart(t, pool, root.Key, claim.RoleImplementer), working+"implementing. Task: b. Step 1 of 2: implementer.")
 
@@ -414,8 +412,7 @@ func TestATaskOfAnIssueWithNoPlanRowsIsTodaysTextWithItsWorkingCopy(t *testing.T
 				if err != nil {
 					return err
 				}
-				_, err = tc.engine.StartPromotedWorker(ctx, tx, *issue, claim.RoleTester, false)
-				return err
+				return tc.engine.startPromotedOn(ctx, tx, *issue, claim.RoleTester)
 			})
 
 			if resumed, want := lastStart(t, pool, root.Key, claim.RoleTester), tc.working+"\nContinue root. Issue: LEGION-208. Phase: testing."+

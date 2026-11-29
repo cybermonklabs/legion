@@ -428,12 +428,13 @@ func ownersPart(task string) (before, text, round string, ok bool) {
 // what its owner decided, such as a learning to record, so it is told the text of the task's block
 // last, as a step is. The merge acts on GitHub's state and on Legion's rules, and is told no text.
 //
-// The phase the worker starts in is issue.Phase, the phase each caller has put the issue in
-// before it composes the task, and w is the walk of its run as the caller read it, after any move
+// The phase the worker starts in is the phase of s's copy, which each caller has put there before
+// it composes the task, and s's walk is the walk of its task as the caller read it, after any move
 // of its task (moveTask). A run with plan rows whose line holds no place in that phase is
 // refused: no start of such a run names one, and a task that named none would read as an issue
 // with no plan rows.
-func (e *Engine) standingPart(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) (Standing, error) {
+func (e *Engine) standingPart(ctx context.Context, tx pgx.Tx, s TaskScope) (Standing, error) {
+	issue, w := s.issue, s.walk
 	var rows []record.PhaseRow
 	var err error
 	if place, _ := w.placeIn(issue.Phase); w.Stored && place.Kind == record.PlaceStep {

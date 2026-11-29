@@ -3729,10 +3729,13 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 	// comeBack is one claim of a member the promotion brings back: the member's phase owner, which
 	// the promotion starts on its phase's work, or another stored claim, which comes back on a start
 	// that names it and carries no task.
+	// An owner's scope is the scope of the task of its step (workflow's PromotedScope), whose copy
+	// stands in that task's phase; a claim that is no owner has none.
 	type comeBack struct {
 		role  claim.Role
 		token claim.Token
 		owner bool
+		scope workflow.TaskScope
 	}
 	type midPhaseMember struct {
 		issue record.Issue
@@ -3802,12 +3805,17 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 		}
 		standing := midPhaseMember{issue: member, carriedSlot: carried}
 		// Each owner is the claim the promotion's start reaches (PromotedWorkerClaim): the agent of
-		// the step the member stands in, which can be a keyed agent on a step of another role. Its
-		// token's refusal stays the fact's, as it was: the step's own role is the member's work
-		// rather than a session brought back. A claim that works two of the steps is started once.
+		// the step the member stands in, which can be a keyed agent on a step of another role, read
+		// on the scope of that step's task (PromotedScope). Its token's refusal stays the fact's, as
+		// it was: the step's own role is the member's work rather than a session brought back. A
+		// claim that works two of the steps is started once.
 		ownerTokens := map[claim.Token]bool{}
 		for _, owner := range owners {
-			token, err := a.engine.PromotedWorkerClaim(ctx, tx, member, owner)
+			scope, err := a.engine.PromotedScope(ctx, tx, member, owner)
+			if err != nil {
+				return err
+			}
+			token, err := a.engine.PromotedWorkerClaim(scope, owner)
 			if err != nil {
 				return err
 			}
@@ -3815,7 +3823,7 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 				continue
 			}
 			ownerTokens[token] = true
-			standing.claims = append(standing.claims, comeBack{role: owner, token: token, owner: true})
+			standing.claims = append(standing.claims, comeBack{role: owner, token: token, owner: true, scope: scope})
 			keys = append(keys, record.RoleRunKey{Token: token, Issue: member.Key, Role: owner, Generation: member.Generation})
 		}
 		// Every other stored claim of the member comes back with the tree, on a start that names it
@@ -3881,7 +3889,7 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 				continue
 			}
 			started = true
-			if held, err = a.engine.StartPromotedWorker(ctx, tx, member, owner.role, standing.carriedSlot); err != nil {
+			if held, err = a.engine.StartPromotedWorker(ctx, tx, owner.scope, owner.role, standing.carriedSlot); err != nil {
 				return err
 			}
 		}
@@ -4501,7 +4509,13 @@ func (a *Admission) resumeSlottedWorkers(ctx context.Context, tx pgx.Tx, issues 
 			startedArchitect(role.Issue.Key)
 			store.OnCommit(ctx, behind)
 		case sendPhaseEntry:
-			if err := a.engine.SendOwedEntry(ctx, tx, role.Issue, role.Role, role.Row); err != nil {
+			// The worker is sent its entry's work on the scope of its role's step's task
+			// (workflow's PromotedScope), as the promotion's start is.
+			scope, err := a.engine.PromotedScope(ctx, tx, role.Issue, role.Role)
+			if err != nil {
+				return err
+			}
+			if err := a.engine.SendOwedEntry(ctx, tx, scope, role.Role, role.Row); err != nil {
 				return fmt.Errorf("start the worker of slotted issue %s again: %w", role.Issue.Key, err)
 			}
 			store.OnCommit(ctx, behind)

@@ -63,7 +63,7 @@ type roleForReader struct {
 // architect's completion there, as its reader took the issue's phase while RoleFor named no role
 // (phase.Of, and the completion route's answerCompletion, which reads the phase LeftBy answers
 // where the role does not work the issue's), or reads only the places of a plan's steps, which
-// admitted never is (reportsBefore, Walk.RoleAt, and Engine.restartTask, which reads its task's
+// admitted never is (reportsBefore, Walk.RoleAt, and Engine.startAtFirstStep, which reads its task's
 // first step: a planner's, an implementer's or a role of the deployment's, as plan.Supported
 // holds every task to an implementer step with each tester, reviewer and acceptance step after
 // it, and record.StoredPlan.Running, which reads the step, the retro or the merge a running task
@@ -168,7 +168,7 @@ var roleForReaders = map[readerSite]roleForReader{
 	// issue with none.
 	{file: "internal/workflow/line.go", fn: "Walk.endingRole"}: {calls: 2, tests: []string{
 		"TestThePhaseFinishedNoticeOutOfAdmittedCarriesNoRole", "TestAHeldStepOfTheDeploymentNamesItsRole"}},
-	{file: "internal/workflow/plan_stop.go", fn: "Engine.restartTask"}: {calls: 1, tests: []string{
+	{file: "internal/workflow/plan_stop.go", fn: "Engine.startAtFirstStep"}: {calls: 1, tests: []string{
 		"TestATodoOnAStoppedRootStartsItsTaskAtStepOne", "TestARetryOfADeploymentStepRestartsItsRole"}},
 	// The role of the step the stop ended, and of the phase where no step of the task ran.
 	{file: "internal/workflow/plan_stop.go", fn: "Engine.taskStopped"}: {calls: 2, tests: []string{

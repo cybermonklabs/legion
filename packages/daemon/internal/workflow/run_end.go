@@ -275,16 +275,14 @@ func (e *Engine) settleRuns(ctx context.Context, tx pgx.Tx, runs *factRuns, keys
 		}
 		// The run's own walk, at its generation, names the phase its place is the step of, so the
 		// end is written for the step of that run's plan, whichever run the issue stands in now:
-		// the walk of the run's task, read on the copy of the issue read for it (viewOn).
+		// the walk of the run's task, read on its scope (scopeOrNoPlan).
 		stood.Generation, stood.Hold = row.Generation, nil
 		ranPlan, err := e.store.Plan(ctx, tx, stood.Key, stood.Generation)
 		if err != nil {
 			return err
 		}
-		stood, w, onPlan, err := viewOn(stood, ranPlan, row.Place.Task)
-		if err != nil {
-			return err
-		}
+		ran, onPlan := scopeOrNoPlan(stood, ranPlan, row.Place.Task)
+		stood, w := ran.issue, ran.walk
 		stood.Hold = nil
 		var onWalk bool
 		if onPlan {
@@ -335,9 +333,9 @@ type issueReader func(key string) (*record.Issue, error)
 // (nil for none), restarted whether a start of its place is about to begin, and read how its tree's
 // root is read. A run is over when its issue has no record, or the task of its run stands at
 // another place on the walk of its run or in another generation (standingStep, on the copy of the
-// issue read for that task, viewOn, which a task its plan no longer holds has none of, and which a
-// task its plan holds stands in no step of); when a start of its place begins; or when its tree's
-// root lingers, unless it is a merge that can still land in that linger (mergeCanLand, whose
+// issue read for that task, scopeOrNoPlan, which a task its plan no longer holds has none of, and
+// which a task its plan holds stands in no step of); when a start of its place begins; or when its
+// tree's root lingers, unless it is a merge that can still land in that linger (mergeCanLand, whose
 // closed lingers runs holds). One run is none of these whatever the issue's standing: the retro of
 // a run whose retro after the close is open (record.RunRetro.Open), which runs after the issue left
 // its phases, at the run it is of, while the tree lingers, and ends by its report, its bound or a
@@ -360,8 +358,8 @@ func (e *Engine) runOver(ctx context.Context, tx pgx.Tx, runs *factRuns, run run
 
 // runOverByStanding is runOver's rule of now, run's issue as it stands: it stands in another
 // generation, or the task of run stands at another place on the walk of its run, read on the copy
-// of now read for that task (viewOn), or its tree's root lingers and run is no merge that can
-// still land in that linger.
+// of now read for that task (scopeOrNoPlan), or its tree's root lingers and run is no merge that
+// can still land in that linger.
 func (e *Engine) runOverByStanding(ctx context.Context, tx pgx.Tx, runs *factRuns, run runAt, now record.Issue, read issueReader) (bool, error) {
 	if now.Generation != run.generation {
 		return true, nil
@@ -370,10 +368,8 @@ func (e *Engine) runOverByStanding(ctx context.Context, tx pgx.Tx, runs *factRun
 	if err != nil {
 		return false, err
 	}
-	view, w, onPlan, err := viewOn(now, stored, run.place.Task)
-	if err != nil {
-		return false, err
-	}
+	s, onPlan := scopeOrNoPlan(now, stored, run.place.Task)
+	view, w := s.issue, s.walk
 	if !onPlan {
 		return true, nil
 	}
@@ -396,17 +392,13 @@ func (e *Engine) runOverByStanding(ctx context.Context, tx pgx.Tx, runs *factRun
 	return !canLand, err
 }
 
-// uncountedRunOpen is the boot's answer (OpenUncountedRuns) to whether issue, as read reads its
-// tree, stands in an open run that no start of this release counted, and that run: issue, the copy
-// of the issue read for one of its tasks where its plan holds several (viewsOf), stands in a step
-// whose runs are recorded on the walk of its run (standingStep), the end rule does not hold that
-// run over (runOver), its tree is not the operator's, which runs no step of the workflow
+// uncountedRunOpen is the boot's answer (OpenUncountedRuns) to whether s's copy, as read reads its
+// tree, stands in an open run that no start of this release counted, and that run: the copy stands
+// in a step whose runs are recorded on the walk of its task (standingStep), the end rule does not
+// hold that run over (runOver), its tree is not the operator's, which runs no step of the workflow
 // (record.OperatorHoldsTree), and its generation started a run (generationStarted).
-func (e *Engine) uncountedRunOpen(ctx context.Context, tx pgx.Tx, runs *factRuns, issue record.Issue, read issueReader) (runAt, bool, error) {
-	w, err := e.walk(ctx, tx, issue)
-	if err != nil {
-		return runAt{}, false, err
-	}
+func (e *Engine) uncountedRunOpen(ctx context.Context, tx pgx.Tx, runs *factRuns, s TaskScope, read issueReader) (runAt, bool, error) {
+	issue, w := s.issue, s.walk
 	step, ok := standingStep(w, issue)
 	if !ok {
 		return runAt{}, false, nil

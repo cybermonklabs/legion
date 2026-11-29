@@ -442,7 +442,7 @@ func LineSteps(line []phase.Phase) []phase.Phase {
 // out of the workflow; the phase of the step at place, retro or merging at the task's retro or
 // merge; and admitted for a task at no act, which has not started. A task stopped or held keeps
 // its place, and the hold overlays this phase (Hold.From). A step place the line does not hold
-// derives no phase. The workflow writes an issue's phase from it (moveTask, writeIssueOn), and
+// derives no phase. The workflow writes an issue's phase from it (moveTask, putScope), and
 // Running reads the role of a running task's act from it.
 func PhaseAt(line []phase.Phase, place TaskPlace, state TaskState) phase.Phase {
 	if state == TaskDone || state == TaskLeft {

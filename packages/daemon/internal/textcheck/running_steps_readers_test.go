@@ -83,13 +83,28 @@ var runningStepsReaders = map[readerSite]roleForReader{
 	{file: "internal/workflow/idle.go", fn: "idleOpenSteps"}: {calls: 1, tests: []string{
 		"TestTheIdleReleaseTakesNoClaimOfARunningStep", "TestAPhaseReminderIsArmedOnlyForTheClaimTheStepNames"}},
 	{file: "internal/workflow/line.go", fn: "Engine.moveTask"}: {calls: 2, tests: []string{"TestAMoveOfTheTaskSetsTheRoleOfItsStep"}},
-	{file: "internal/workflow/plan_stop.go", fn: "rolesAt"}:    {calls: 1, tests: []string{"TestAStopReachesTheDeploymentRoleThatRuns"}},
+	// The running steps of the issue a leave writes: those the move of its last task left, read
+	// fresh by that move (moveTask), none for a task moved to done or left.
+	{file: "internal/workflow/linger.go", fn: "Engine.endTaskWithLeave"}: {calls: 2, tests: []string{"TestTheTaskPlaceAndThePhaseMoveInOneWrite"}},
+	{file: "internal/workflow/plan_stop.go", fn: "rolesAt"}:              {calls: 1, tests: []string{"TestAStopReachesTheDeploymentRoleThatRuns"}},
 	{file: "internal/workflow/plan_stop.go", fn: "Engine.taskStopped"}: {calls: 1, tests: []string{
 		"TestStopTaskHoldsTheIssueAndStopsTheStep", "TestAStopReachesTheDeploymentRoleThatRuns"}},
 	{file: "internal/workflow/resume.go", fn: "Engine.suspendedPhaseOwners"}: {calls: 1, tests: []string{
 		"TestEachResumePathReachesEachRunningStep", "TestTheResumePathsGiveTheRunningDeploymentRoleItsWork"}},
 	{file: "internal/workflow/review.go", fn: "Engine.tellChecks"}: {calls: 1, tests: []string{
 		"TestASettlementMovesNothingAndTellsTheThreeRoles", "TestTheWorkflowsOtherReadersNameTheRunningDeploymentRole"}},
+	// The readers that turn a fact into a task's scope: the step of the claim's agent, a held step
+	// among them (StepOfAgent), and the first running step of the role for a fact that names no
+	// agent (scopeOfAgent); the step of a completion's agent (completionScope); the step of a worker's
+	// move back (backwardScope); the held step of the claim a retry names (heldScope); and the open
+	// step of the role a promotion starts (PromotedScope, OpenStepsOf).
+	{file: "internal/workflow/scope.go", fn: "Engine.scopeOfAgent"}: {calls: 2, tests: []string{
+		"TestEveryPlannedStartNamesItsStepsClaim", "TestARetryOfADeploymentStepRestartsItsRole"}},
+	{file: "internal/workflow/scope.go", fn: "Engine.completionScope"}: {calls: 1, tests: []string{"TestADeploymentRoleOfAnyTypeStartsAndReports"}},
+	{file: "internal/workflow/scope.go", fn: "Engine.backwardScope"}:   {calls: 1, tests: []string{"TestEveryBackwardMoveIsCountedByItsPair"}},
+	{file: "internal/workflow/scope.go", fn: "Engine.heldScope"}:       {calls: 1, tests: []string{"TestEveryPlannedStartNamesItsStepsClaim"}},
+	{file: "internal/workflow/scope.go", fn: "Engine.PromotedScope"}: {calls: 1, tests: []string{
+		"TestAPromotionStartsEachRunningStepOfAMember", "TestEveryPlannedStartNamesItsStepsClaim"}},
 	{file: "internal/workflow/steps.go", fn: "workerAt"}: {calls: 1, tests: []string{
 		"TestTheStartOfADeploymentStepNamesItsAgent", "TestAKeyedAgentsStepOfAnotherRoleCountsOnlyThatRolesLaunch",
 		"TestParentWaitsHoldsEveryPhaseStart", "TestTheWorkflowsOtherReadersNameTheRunningDeploymentRole"}},

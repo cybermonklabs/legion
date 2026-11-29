@@ -354,7 +354,7 @@ type Issue struct {
 	// issue itself: a copy read for one task of a plan that holds several stands in that task's
 	// phase and hold (TaskStanding), not the issue's (the workflow's walk of the task it names). It
 	// has no column, and PutIssue refuses a copy that names one, which the workflow writes as the
-	// issue, in the phase each of its tasks derives (workflow's putIssue).
+	// issue, in the phase each of its tasks derives (workflow's putScope).
 	ViewTask string
 	// ClaimLeft is why the newest claim release that judged the issue's Dispatch holder left that
 	// holder's claim (ClaimRelease, which the outbox's releaseClaim runs), nil for none: a release
@@ -1280,7 +1280,7 @@ type PhaseRow struct {
 	// EntryFrom is the phase the start that raised that entry moved the issue from, written beside
 	// the four fields above in the same transaction (workflow's start and enter): the phase a
 	// transition left, awaiting_children for the return from a wait on the children, and held for
-	// the release of a hold that raises one (workflow's restartTask and StartHeldRetro). It is
+	// the release of a hold that raises one (workflow's startAtFirstStep and StartHeldRetro). It is
 	// "" where no move raised the entry: the promotion's start of a mid-phase worker a re-admitted
 	// tree brings back, which hands the role the phase it already stands in, and every row a
 	// daemon upgraded in place found. Like the entry it is never reset: ClearGeneration leaves it
@@ -2786,7 +2786,7 @@ type Store interface {
 	// rename's new name on a recorded issue through RenameIssueRepository beside it, which
 	// dispatch://INFRA-3532's own change removes. It refuses a copy read for one task of the
 	// issue's plan (Issue.ViewTask), whose phase is that task's: the workflow writes such a copy
-	// as the issue (workflow's putIssue).
+	// as the issue (workflow's putScope).
 	PutIssue(ctx context.Context, tx pgx.Tx, issue Issue) error
 	// MarkIssueMoved records at as when the daemon last saw key move (Issue.MovedAt), the one
 	// writer of that column: the write sites hand it the fact's own moment, and PutIssue names the

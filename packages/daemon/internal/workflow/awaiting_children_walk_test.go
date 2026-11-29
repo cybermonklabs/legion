@@ -255,8 +255,8 @@ func TestAWaitAtADeploymentStepNamesTheStepItGoesBackTo(t *testing.T) {
 	assertWalksAt(t, pool, engine, root.Key, phase.AwaitingChildren, record.TaskPlace{Kind: record.PlaceStep, Position: 3})
 	var returns childrenReturn
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		w, err := engine.walk(ctx, tx, waiting)
-		returns = w.childrenReturn(waiting.ChildrenWait.Start)
+		s, err := firstScope(ctx, tx, engine, waiting)
+		returns = s.walk.childrenReturn(waiting.ChildrenWait.Start)
 		return err
 	})
 	const checkerStep, linterStep = "the checker's step", "the linter's step"

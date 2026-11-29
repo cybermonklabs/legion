@@ -15,7 +15,7 @@ import (
 // now (uncountedRunOpen: this release's end rule does not hold it over, its tree is not the
 // operator's, and its generation started a run) gets an open row there
 // (record.Store.OpenUncountedStep), with the agent and the moment its start would have named
-// (upgradedStart). An issue whose plan holds several tasks is read for each of them (viewsOf), each
+// (upgradedStart). Each task of an issue's run is read on its own scope (scopes), each
 // task's step its own. So a member of a lingering or closed tree, and every issue of a tree whose
 // root waits for the promotion that opens it — a root a hand-over carried in, and the members of a
 // tree admitted again — get none. It queues no record: the run reaches Dispatch with its end,
@@ -49,23 +49,24 @@ func (e *Engine) OpenUncountedRuns(ctx context.Context, tx pgx.Tx) (int, error) 
 	booting := &factRuns{}
 	opened := 0
 	for _, issue := range issues {
-		views, walks, err := e.viewsOf(ctx, tx, issue)
+		scopes, err := e.scopes(ctx, tx, issue)
 		if err != nil {
 			return 0, err
 		}
-		for at, view := range views {
-			step, ok := standingStep(walks[at], view)
+		for _, s := range scopes {
+			view := s.issue
+			step, ok := standingStep(s.walk, view)
 			if !ok || counted[runAt{issue: issue.Key, place: step.place}] {
 				continue
 			}
-			_, open, err := e.uncountedRunOpen(ctx, tx, booting, view, read)
+			_, open, err := e.uncountedRunOpen(ctx, tx, booting, s, read)
 			if err != nil {
 				return 0, err
 			}
 			if !open {
 				continue
 			}
-			agent, startedAt, err := e.upgradedStart(ctx, tx, view, step.at)
+			agent, startedAt, err := e.upgradedStart(ctx, tx, s, step.at)
 			if err != nil {
 				return 0, err
 			}
