@@ -2,9 +2,10 @@ import { mkdirSync } from "node:fs";
 
 import { DISPATCH_READ_ONLY_TOKEN } from "@legion/contracts";
 
+import { NETWORK_ERROR_MESSAGE, REQUEST_DEADLINE_MS } from "../web/src/api/client";
 import { baseUrl, createIssue, createProject, e2eAgentToken, getIssue } from "./api";
 import { runDispatch } from "./dispatch-cli";
-import { expect, type Page, test } from "./test";
+import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
 async function createAskWithToken(issue: string, token: string): Promise<Response> {
@@ -329,4 +330,111 @@ test("Settings gives p0 only where its box is ticked, and the command sets P0 on
     `P0 after widening Without P0: ${afterWiden.stdout}${afterWiden.stderr}`
   ).toBe(0);
   expect((await getIssue(fourth.key)).priority).toBe(0);
+});
+
+/** What the section says when the read of the token list has failed, and before why the read of
+ *  it after a mint whose answer was lost has not settled (`TOKENS_NOT_LOADED`,
+ *  web/src/features/settings/AgentTokensSection.tsx). */
+const TOKENS_NOT_LOADED = "Couldn't load agent tokens.";
+
+/** Routes this page's mints so that the first reaches Dispatch, which mints its token, and loses
+ *  its answer, as a dropped connection loses it. The page makes it again under its key, which
+ *  Dispatch answers `409 KEY_COMMITTED`, since a key never keeps a mint's answer, which holds the
+ *  token's value; the browser is offline before the page has that answer, so the read of the
+ *  token list the landing starts is one the browser cannot send. `sent` counts the mints the page
+ *  made. */
+async function mintLostOffline(page: Page): Promise<{ readonly sent: () => number }> {
+  const context = page.context();
+  let sent = 0;
+  await page.route("**/api/v1/me/agent-tokens", async (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    sent += 1;
+    const response = await route.fetch();
+    if (sent === 1) return route.abort("failed");
+    await context.setOffline(true);
+    await page.waitForFunction(() => !navigator.onLine);
+    await route.fulfill({ response });
+  });
+  return { sent: () => sent };
+}
+
+/** Runs the page's clock past the read bound, the request deadline from the mint's landing
+ *  (`REQUEST_DEADLINE_MS`, web/src/api/client.ts). TanStack's notifyManager batches its delivery
+ *  on a zero-delay page timer, which the last millisecond runs. */
+async function runPastReadBound(page: Page): Promise<void> {
+  await page.clock.fastForward(REQUEST_DEADLINE_MS);
+  await page.clock.runFor(1);
+}
+
+/** Reads `line`, the section's line that says why the read of the token list has not settled, as
+ *  `reason` with its Retry pressable, then presses Retry with the browser still offline: the line
+ *  stays, its Retry held and keeping the focus, while the read it makes again is out, and the next
+ *  jump past the bound lets Retry go again, the line saying `reason` still. */
+async function retryOffline(page: Page, line: Locator, reason: string): Promise<void> {
+  await expect(line.locator("p")).toHaveText(reason);
+  const retry = line.getByRole("button", { name: "Retry" });
+  await expect(retry).not.toHaveAttribute("aria-disabled");
+  await retry.click();
+  await expect(retry).toHaveAttribute("aria-disabled", "true");
+  await expect(retry).toBeFocused();
+  await expect(line.locator("p")).toHaveText(reason);
+  await runPastReadBound(page);
+  await expect(retry, "Retry is still held past the read bound").not.toHaveAttribute(
+    "aria-disabled"
+  );
+  await expect(line.locator("p")).toHaveText(reason);
+}
+
+// SLOW(>=2s): runs the page's clock past the 30 s read bound twice, and waits out the second the
+// page waits before it makes the lost mint again.
+// INFRA-5613: a mint Dispatch made and lost the answer to reads the token list again to find the
+// token it made, and until that read settles the section says it is looking for it and offers no
+// Revoke it and mint another. The browser is offline before the page has the answer that says
+// the mint landed (`mintLostOffline`), so that read is one TanStack pauses and never answers: the
+// write store reads every query again as such a landing comes, so the list's fetch is out, and
+// paused, before the section reads it again. The row proves R1 there: the section looks for the
+// token while that read is out, at the read bound (`REQUEST_DEADLINE_MS`) it stops looking and
+// says why the list is not read, in the line its Retry is in, and that Retry reads the list again
+// under the same bound without minting again; back online, the read lands, the line goes and the
+// section offers to revoke the token the lost mint made and mint another. On main the assertion
+// that the section is looking fails, before the jump: there the section's read again answers at
+// once over the paused fetch, so the section takes the list it holds, from before the mint, as
+// read, and draws no "Looking for it…" while the browser is offline.
+test("a mint whose answer was lost and whose list read the browser cannot send is let go within the read bound, says why, and tries again", async ({
+  context,
+  page,
+}) => {
+  const mint = await mintLostOffline(page);
+  await page.clock.install();
+  await page.goto("/settings");
+  await expect(page.getByText("No agent tokens yet.")).toBeVisible();
+  const looking = page.getByRole("status").filter({ hasText: "Looking for it…" });
+  const line = page.getByRole("alert").filter({ hasText: TOKENS_NOT_LOADED });
+  try {
+    await page.getByLabel("Token label").fill("Laptop");
+    await page.getByRole("button", { name: "New token" }).click();
+    // The mint landed, its answer lost, with the browser offline: the section is looking for its
+    // token through the read the landing started, and the bound is running.
+    await expect(page.getByTestId("landed-without-answer")).toContainText(
+      "Token “Laptop” was made, but Dispatch lost its answer"
+    );
+    await expect(looking).toBeVisible();
+    await expect(line).toHaveCount(0);
+
+    await runPastReadBound(page);
+    await expect(
+      looking,
+      "the section is still looking for the token past the read bound"
+    ).toHaveCount(0);
+    await retryOffline(page, line, `${TOKENS_NOT_LOADED} ${NETWORK_ERROR_MESSAGE}.`);
+  } finally {
+    await context.setOffline(false);
+  }
+
+  // Back online, the read lands: the line goes, and the section offers the one token the lost
+  // mint made. Retry read the list again and minted nothing again.
+  await expect(line).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Revoke it and mint another" })).toBeVisible();
+  await expect(page.getByRole("cell", { exact: true, name: "Laptop" })).toBeVisible();
+  expect(mint.sent()).toBe(2);
 });

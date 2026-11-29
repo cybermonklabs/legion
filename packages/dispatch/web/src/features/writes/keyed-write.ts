@@ -329,6 +329,29 @@ function pause(
   return promise;
 }
 
+/**
+ * What `check`, the page's sign-in check after a `401` (`KeyedWriteOptions.unauthorized`),
+ * answers - whether it still names the person who pressed the write, `false` where there is no
+ * check - or `undefined` once `signal` aborts, at once, as `pause` ends its wait. The check waits
+ * through a network that is down on purpose (`askSignInAgain`): one TanStack paused offline has
+ * not answered, so the reader's Stop trying is what ends a wait no answer ends while the browser
+ * is offline (INFRA-5613). The check is asked either way, since its read of who is signed in is
+ * the page's news of a lapse, and one that fails before the abort fails the write.
+ */
+function signInCheck(
+  check: (() => Promise<boolean>) | undefined,
+  signal: AbortSignal | undefined
+): Promise<boolean | undefined> {
+  const { promise, reject, resolve } = Promise.withResolvers<boolean | undefined>();
+  const stop = () => resolve(undefined);
+  if (signal?.aborted === true) stop();
+  else signal?.addEventListener("abort", stop, { once: true });
+  (check?.() ?? Promise.resolve(false))
+    .then((still) => resolve(still === true), reject)
+    .finally(() => signal?.removeEventListener("abort", stop));
+  return promise;
+}
+
 /** How one keyed write is tried: `login` is the person who pressed it, sent on every attempt so
  *  Dispatch refuses it under anyone else's session; `carried` is the method of the request that
  *  has already gone out under this write's key, which whoever holds the page's writes knows and
@@ -384,9 +407,10 @@ export class OneRequestPerWriteError extends Error {
  * `404` (the thing is gone either way). Rejects with anything else at once: a 4xx, its refusal; an
  * error of the page's own. Every attempt must make the same request, the one the write was
  * `planned` as if it was (`OneRequestPerWriteError`). `signal` stops the trying between attempts -
- * a wait ends at once, an attempt in flight is let finish, since it may already have reached
- * Dispatch and its answer is still the write's - and the write then rejects with
- * `SendStoppedError`. A write whose key is spent (`keySpent`) ends with `SendExpiredError`
+ * a wait ends at once, the wait for the sign-in check after a `401` included (`signInCheck`), an
+ * attempt in flight is let finish, since it may already have reached Dispatch and its answer is
+ * still the write's - and the write then rejects with `SendStoppedError`. A write whose key is
+ * spent (`keySpent`) ends with `SendExpiredError`
  * before the attempt that would go under it - its first, or the one after a wait - since that
  * attempt would be a new write to Dispatch rather than a repeat of the first. The key is spent
  * by what it has carried: `carried`, the method that went out under it before this call, and
@@ -459,7 +483,10 @@ export async function writeUnderKey<T>(
         const wait = retryAfter(error, backoff);
         if (wait === undefined) throw endingAfter(error, unanswered || carried !== null);
         if (isUnauthorized(error)) {
-          const stillSignedIn = (await unauthorized?.()) === true;
+          // The check waits while the browser is offline; Stop trying ends that wait as it ends
+          // the wait before the next attempt (`signInCheck`).
+          const stillSignedIn = await signInCheck(unauthorized, signal);
+          if (stillSignedIn === undefined) throw new SendStoppedError();
           if (stillSignedIn && unauthorizedWhileSignedIn) {
             throw endingAfter(error, unanswered || carried !== null);
           }

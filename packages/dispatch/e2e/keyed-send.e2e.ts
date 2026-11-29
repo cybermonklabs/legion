@@ -1,3 +1,5 @@
+import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
+import { STOP_TRYING_LABEL, STOPPING_LABEL } from "../web/src/features/writes/write-words";
 import {
   agentRow,
   getSentMessages,
@@ -508,6 +510,63 @@ test("a comment whose @-mention's send is slow is answered before the send, with
     await expect(page.getByText(/^Couldn't send/)).toHaveCount(0);
   } finally {
     await setSessionSendDelay(plannerSession.session_id, 0);
+    await alice.close();
+  }
+});
+
+// INFRA-5613: a send Dispatch answers `401` waits for the page's sign-in check, read again,
+// before it is made again (`writeUnderKey`), and that check waits through a network that is down
+// on purpose (`askSignInAgain`). The browser is offline before the page has the `401`, so the
+// check is one TanStack pauses and never answers. Past the send's deadline (`SEND_DEADLINE_MS`)
+// the composer says the send is still being tried and offers Stop trying. The row proves R1
+// there: Stop trying ends the send at once, stopped, with nothing sent again, and the composer
+// says so beside its Retry. On main the assertion after the press fails: Stop trying reads
+// Stopping…, refused, and the send stays held for as long as the browser is offline.
+test("Stop trying ends a write whose sign-in check after a 401 the browser cannot send", async ({
+  browser,
+}) => {
+  await seedAgents();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const posts = watchWrites(page, "POST", messages);
+    // Dispatch is not asked: the browser goes offline, then the page is answered `401`.
+    await page.route(`**${messages}`, async (route) => {
+      if (route.request().method() !== "POST") return route.fallback();
+      await alice.setOffline(true);
+      await page.waitForFunction(() => !navigator.onLine);
+      await route.fulfill({
+        body: JSON.stringify({ code: "UNAUTHENTICATED", error: "sign in again" }),
+        contentType: "application/json",
+        status: 401,
+      });
+    });
+    await page.clock.install();
+    await openAgents(page);
+    const row = agentRow(page, plannerSession.session_id);
+    const stop = row.getByRole("button", { exact: true, name: STOP_TRYING_LABEL });
+    try {
+      await send(page, "Stopped while the sign-in check waits");
+      await expect.poll(() => posts.length).toBe(1);
+      // The send waits on the sign-in check the browser cannot send. Past its deadline, on the
+      // page's own clock, it is late, and the composer offers Stop trying.
+      await page.clock.fastForward(SEND_DEADLINE_MS + 1);
+      await page.clock.runFor(1);
+      await stop.click();
+      await expect(
+        row.getByRole("button", { exact: true, name: STOPPING_LABEL }),
+        "Stop trying did not end the send that waits on the sign-in check"
+      ).toHaveCount(0);
+      await expect(stop).toHaveCount(0);
+      await expect(
+        row.getByRole("alert").getByRole("button", { exact: true, name: "Retry" })
+      ).toBeVisible();
+      expect(posts).toHaveLength(1);
+    } finally {
+      await alice.setOffline(false);
+    }
+    expect(await getSentMessages()).toEqual([]);
+  } finally {
     await alice.close();
   }
 });

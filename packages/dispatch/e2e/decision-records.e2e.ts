@@ -1,3 +1,6 @@
+import { REQUEST_DEADLINE_MS } from "../web/src/api/client";
+import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
+import { STOP_TRYING_LABEL } from "../web/src/features/writes/write-words";
 import {
   createIssue,
   createIssueArtifact,
@@ -7,6 +10,7 @@ import {
   listComments,
 } from "./api";
 import { blockId } from "./editor";
+import { pendingWrites } from "./keyed-writes";
 import { serveWithoutDisplayTrees } from "./strip-trees";
 import { expect, test } from "./test";
 
@@ -223,4 +227,85 @@ test("a decision whose answer carries no reading is drawn block by block @pr", a
   await expect(
     page.getByRole("form", { name: `Change ${LISTED}` }).getByTestId("decision-quote")
   ).toHaveText("Notices live in a table.");
+});
+
+// SLOW(>=2s): runs the page's clock past the 30 s read bound and the 30 s send deadline, and
+// waits out the second a write waits before it is made again once the browser is back online.
+// INFRA-5613: Send change reads the decisions document's text once, at the press, to count which
+// of the quote's places is the decision's own, and Send change is off while that read is out. The
+// browser is offline at the press, so that read is one TanStack pauses and never answers. The row
+// proves R1 there: at the read bound (`REQUEST_DEADLINE_MS`, web/src/api/client.ts) the read is
+// given up as a failed one is, and the change goes as the keyed write it is, its anchor naming no
+// place; that write keeps trying while the browser is offline, and past its own deadline
+// (`SEND_DEADLINE_MS`) the shell offers Stop trying for it, as for every write; back online, it
+// lands, anchored where its quote stands, once, in the document, and the form goes. On main the
+// first assertion after the jump past the bound fails: no write is out, the read still holding
+// Send change.
+test("Send change is let go within the read bound when the decisions document cannot be read offline, and the change goes as a write that keeps trying", async ({
+  context,
+  page,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: "Notices are lost today.\n",
+    title: "Decisions read offline",
+  });
+  const decisions = await createIssueArtifact(issue.key, {
+    content: `## ${DECISION}\n\n${REASON}\n`,
+    name: "decisions.md",
+  });
+  const reasonBlock = await blockId(decisions.artifact.id, REASON);
+
+  await page.clock.install();
+  await page.goto(`/issues/${issue.key}/decisions`);
+  const waiting = page.getByRole("region", { name: "Waiting for your review" });
+  await waiting.getByRole("button", { name: "Change" }).click();
+  const composer = page.getByRole("form", { name: `Change ${DECISION}` });
+  await expect(composer.getByTestId("decision-quote")).toHaveText(REASON);
+  await composer.getByRole("textbox").fill(LISTED_CHANGE);
+  const sendChange = composer.getByRole("button", { name: "Send change" });
+  const pending = pendingWrites(page);
+  try {
+    await context.setOffline(true);
+    await page.waitForFunction(() => !navigator.onLine);
+    await sendChange.click();
+    // The press reads the decisions document's text, which the browser cannot send: Send change
+    // is off while it waits, and no write is out yet.
+    await expect(sendChange).toBeDisabled();
+    await expect(pending).toHaveCount(0);
+
+    // The bound is the request deadline from the press (`readWithinBound`), which the page's own
+    // clock runs. TanStack's notifyManager batches its delivery on a zero-delay page timer.
+    await page.clock.fastForward(REQUEST_DEADLINE_MS);
+    await page.clock.runFor(1);
+    await expect(pending, "the change did not go as a write past the read bound").toBeVisible();
+    await expect(composer).toBeVisible();
+
+    // The write keeps trying with the browser offline, and past its deadline it is late: the
+    // shell names it and offers Stop trying for it.
+    await page.clock.fastForward(SEND_DEADLINE_MS + 1);
+    await page.clock.runFor(1);
+    await expect(
+      pending
+        .getByRole("listitem")
+        .filter({ hasText: DECISION })
+        .getByRole("button", { exact: true, name: STOP_TRYING_LABEL })
+    ).toBeVisible();
+  } finally {
+    await context.setOffline(false);
+  }
+
+  // Back online, the write lands: the form goes, nothing is pending, and the comment is anchored
+  // to the block its quote stands in, the one place it does.
+  await expect(composer).toBeHidden();
+  await expect(pending).toHaveCount(0);
+  await expect
+    .poll(async () => {
+      const comments = await listComments(issue.key, decisions.artifact.id);
+      return comments
+        .filter((comment) => comment.body === LISTED_CHANGE)
+        .map((comment) => comment.anchor);
+    })
+    .toMatchObject([{ block_id: reasonBlock, orphaned: false, quote: REASON }]);
 });

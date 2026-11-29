@@ -367,7 +367,9 @@ function ChangeComposer({
     },
   });
   // Whether the send is reading the decisions document's text, which it does before the comment
-  // goes out: Send is off while it does, as it is while the comment is out.
+  // goes out: Send is off while it does, as it is while the comment is out. That read ends at the
+  // read bound where it has not settled - offline TanStack pauses it - and the comment goes then
+  // (`readChangeAnchor`), a write that keeps trying and offers Stop trying as every write does.
   const [reading, setReading] = useState(false);
   // The one place inside a row that takes the tab order, and only while it is open: this is a
   // form a reader is typing in, so Tab walks its field, Send change and Cancel as it does in
@@ -400,9 +402,10 @@ function ChangeComposer({
         // Which of the quote's places in the decisions document is this decision's own, counted
         // here, at the send, over the document's own reading, which the send reads once now:
         // `changeAnchor` walks every decision above this one, which no render of a row pays for
-        // (decision 92). With no reading - the read failed - the anchor names no place: Dispatch
-        // takes it where the quote stands once, and refuses it where the quote stands more than
-        // once, which the form says in the page's words with the draft kept.
+        // (decision 92). With no reading - the read failed, or did not settle within the read
+        // bound, as offline - the anchor names no place: Dispatch takes it where the quote
+        // stands once, and refuses it where the quote stands more than once, which the form says
+        // in the page's words with the draft kept.
         setReading(true);
         void readChangeAnchor(queryClient, decision, documentId, issueKey, quote).then((anchor) => {
           setReading(false);

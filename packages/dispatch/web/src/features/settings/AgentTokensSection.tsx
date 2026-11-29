@@ -3,13 +3,15 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useState } from "react";
 
 import { api } from "../../api/client";
-import { replaceQueryData } from "../../api/query-client";
+import { invalidateWaitingForPaused, replaceQueryData } from "../../api/query-client";
+import { useReadBound } from "../../api/read-bound";
 import type {
   AgentToken,
   CreatedAgentToken,
   DispatchScope,
   DispatchTokenScope,
 } from "../../api/types";
+import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import {
@@ -55,6 +57,10 @@ import {
 } from "./dispatch-scope-choices";
 
 const agentTokensQueryKey = ["agent-tokens"] as const;
+
+/** What the section says when the read of the token list has failed, and before why the read of
+ *  it after a mint whose answer was lost has not settled (`useReadBound`). */
+const TOKENS_NOT_LOADED = "Couldn't load agent tokens.";
 
 const whoAmIScopesQueryKey = ["whoami-scopes"] as const;
 
@@ -243,6 +249,9 @@ export function AgentTokensSection(): ReactNode {
   const [shownToken, setShownToken] = useState<CreatedAgentToken>();
   /** When the token list was last read again after a mint whose answer was lost. */
   const [rereadAt, setRereadAt] = useState<number | undefined>(undefined);
+  // The hold through that read, and why it has not settled once the read bound ended the hold
+  // (`createToken`'s `onSuccess`).
+  const [unsettled, holdThrough, readAgain, retrying] = useReadBound(agentTokensQueryKey);
   const { copy, reset: resetCopyStatus, status: copyStatus } = useCopyFeedback();
   const tokens = useQuery({ queryKey: agentTokensQueryKey, queryFn: () => api.listAgentTokens() });
   // The scopes Dispatch says the person at this browser holds (`GET /api/v1/whoami`). Set P0 is
@@ -268,17 +277,28 @@ export function AgentTokensSection(): ReactNode {
     // The whole set the boxes hold, `read` among them for a read-only token.
     write: ({ name: label, scopes }, bounds) =>
       api.createAgentToken({ name: label, scopes: [...scopes] }, bounds),
-    onSuccess: (created) => {
+    onMutate: pressOfWrite,
+    onSuccess: (created, _input, press: WritePress) => {
       setName("");
       setNewScopes(NEW_TOKEN_SCOPES);
       if (created === null) {
         // Minted, and its value - shown once only - is gone with the answer
         // (`createToken.unanswered`): the token is listed once the list is read again, and the
-        // reader can replace it.
+        // reader can replace it. Until that read settles, landed or failed, the section says it
+        // is looking for the token and offers no replace. A read that has not settled by the
+        // request deadline (`REQUEST_DEADLINE_MS`) - one paused while the browser is offline -
+        // ends that wait then: the section says why the list is not read yet, with a Retry that
+        // reads it again and never mints again (`useReadBound`), until that read settles. The
+        // read waits on a fetch the network had already paused, which that deadline ends too:
+        // the write store reads every query again as a landing with no answer comes, so the
+        // list's fetch is out by now, and a read that answered at once over it while the browser
+        // is offline would take the list from before the mint as read. The mint is not held
+        // through the read, as its form is emptied already; the hold is the press's the mint
+        // began under (`pressOfWrite`).
         setShownToken(undefined);
-        void queryClient
-          .invalidateQueries({ queryKey: agentTokensQueryKey })
-          .then(() => setRereadAt(Date.now()));
+        const read = invalidateWaitingForPaused(queryClient, agentTokensQueryKey);
+        void read.then(() => setRereadAt(Date.now()));
+        void holdThrough(read, press);
         return;
       }
       const { token, ...safeToken } = created;
@@ -396,7 +416,7 @@ export function AgentTokensSection(): ReactNode {
       {tokens.isError ? (
         <div className="mt-6">
           <QueryError
-            message="Couldn't load agent tokens."
+            message={TOKENS_NOT_LOADED}
             onRetry={() => void tokens.refetch()}
             retrying={tokens.isFetching}
           />
@@ -551,9 +571,20 @@ export function AgentTokensSection(): ReactNode {
             another.
           </LandedWithoutAnswer>
           {!lost.listed ? (
-            <p className={`text-sm ${textMutedOnCanvas}`} role="status">
-              Looking for it…
-            </p>
+            unsettled === undefined ? (
+              <p className={`text-sm ${textMutedOnCanvas}`} role="status">
+                Looking for it…
+              </p>
+            ) : (
+              // The mint landed, and the read of the list that finds its token has not settled:
+              // Retry reads the list again (`readAgain`), held while that read is out, and never
+              // mints again.
+              <QueryError
+                message={`${TOKENS_NOT_LOADED} ${unsettled}.`}
+                onRetry={readAgain}
+                retrying={retrying}
+              />
+            )
           ) : candidates.length === 0 ? (
             <p className={`text-sm ${textSecondaryOnCanvas}`} role="status">
               No live token “{lost.label}” made since you pressed New token is listed, so none was

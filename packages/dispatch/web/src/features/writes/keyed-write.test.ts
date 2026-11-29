@@ -193,6 +193,46 @@ test("a refusal in a try after an earlier try sent under the key is no verdict t
   expect(await verdictAfter([lapsed(), lapsed()], "PUT")).toBe(false);
 });
 
+// INFRA-5613: after a `401` the write waits for the page's sign-in check, read again, before it
+// tries again, and the write store's check waits through a network that is down on purpose
+// (`askSignInAgain`): offline it never answers. The reader's Stop trying aborts the write's
+// signal, and that ends the wait at once, as it ends the wait before the next attempt: the write
+// ends stopped, with no attempt after the one Dispatch answered. Without the abort ending it the
+// write is still waiting on the check here, and stays so for as long as the check does.
+test("Stop trying ends a write whose sign-in check after a 401 never answers", async () => {
+  const stop = new AbortController();
+  const asked = Promise.withResolvers<void>();
+  let attempts = 0;
+  let ended: unknown = "still waiting on the sign-in check";
+  void writeUnderKey(
+    () => {
+      attempts += 1;
+      return Promise.reject(new ApiError(401, { code: "UNAUTHORIZED", error: "sign in" }));
+    },
+    keyMinted(Date.now()),
+    {
+      carried: null,
+      signal: stop.signal,
+      unauthorized: () => {
+        asked.resolve();
+        return new Promise<boolean>(() => {});
+      },
+    }
+  ).then(
+    (answer) => {
+      ended = answer;
+    },
+    (error: unknown) => {
+      ended = error;
+    }
+  );
+  await asked.promise;
+  stop.abort();
+  await settle();
+  expect(ended, "the write ended once its signal aborted").toBeInstanceOf(SendStoppedError);
+  expect(attempts).toBe(1);
+});
+
 // The key stops only the write that sends it. A `PUT` or a `DELETE` sends none, so Dispatch
 // keeps nothing under one for it and making it again is the same change: a tab that slept past
 // the key's lifetime still makes it. A key a `POST` went out under is the write the guard is
