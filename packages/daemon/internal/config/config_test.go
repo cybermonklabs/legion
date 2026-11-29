@@ -1215,12 +1215,13 @@ func TestAPrivateKeyCommandsStderrQuotesNoWordOfItOrAPrivateKey(t *testing.T) {
 	// case that the command never wrote whole, and a key of fewer than 10 characters pasted in the
 	// command's place, which holds no run of 10 for the rule above to find, are each in neither the
 	// refusal nor the live line, in any case. A URL the program prints keeps its password out of
-	// both too, whether or not its user holds a run: the URL rule reads the text first, before the
-	// scrub writes `[a token's run]`, whose space would end the URL ahead of the password, and the
-	// live line, which no later rule reads, takes it as the refusal does. The command builds each
-	// URL from short pieces, so no word of the command holds it.
+	// both too, whether its user holds a run, is a word of the command, or neither: the URL rule
+	// reads the text first, before the scrub writes `[a token's run]` or Withheld writes `[a word
+	// of the command]`, either of whose spaces would end the URL ahead of the password, and the live
+	// line, which no later rule reads, takes it as the refusal does. The command builds each URL
+	// from short pieces, so no word of the command holds it whole.
 	hex, alphanumeric, password := "dead"+"beef", "Kq7Zm2"+"Xw9R", "hunter"+"-two"
-	// The URL's scheme is joined at run time, so no line here holds a URL with its userinfo whole.
+	// The URL's scheme is written in two pieces, so no line here holds a URL with its userinfo whole.
 	scheme := "https:" + "//"
 	for _, tc := range []struct{ name, command, stderr, want, run, password string }{
 		{name: "a run inside app/<run>, printed alone", command: `x=app/` + strings.ToUpper(hex) + `; echo "error: key ${x#app/} not found" >&2; exit 3`,
@@ -1235,6 +1236,8 @@ func TestAPrivateKeyCommandsStderrQuotesNoWordOfItOrAPrivateKey(t *testing.T) {
 			stderr: "fetch " + scheme + hex + ":" + password + "@vault.example.com/v1 refused", want: "fetch " + scheme + "[a URL with credentials]/v1 refused", run: hex, password: password},
 		{name: "a URL with a password and no run, on the live line too", command: `printf 'fetch ` + scheme + `%s:%s%s@vault.%s%s/v1 refused\n' reader hunt er-two exam ple.com >&2; exit 3`,
 			stderr: "fetch " + scheme + "reader:" + password + "@vault.example.com/v1 refused", want: "fetch " + scheme + "[a URL with credentials]/v1 refused", password: password},
+		{name: "a URL whose user is a word of the command, its password after it", command: `printf 'fetch ` + scheme + `%s:%s%s@vault.%s%s/v1 refused\n' ` + name + ` hunt er-two exam ple.com >&2; exit 3`,
+			stderr: "fetch " + scheme + name + ":" + password + "@vault.example.com/v1 refused", want: "fetch " + scheme + "[a URL with credentials]/v1 refused", run: name[:10], password: password},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body := strings.Replace(minimalFile, "private_key: implement-test-key", fmt.Sprintf("private_key_command: %q", tc.command), 1)
