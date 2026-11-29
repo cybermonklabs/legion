@@ -9,18 +9,20 @@
 // The run:
 //
 //  1. It reads the request (RIG_TEXTS_REQUEST) and the world's world.json, builds the pull
-//     request's head in the pane's working directory, and records the world's passes at that head
-//     in the run's Dispatch. A before_merge check with no pass there ends the run before the daemon
-//     boots: no <ready> is written and no pane is launched.
+//     request's head in the pane's working directory and bare origin. In a merge-forward world,
+//     it also advances main and installs a push hook on the origin. It records the world's passes
+//     at the initial head in the run's Dispatch. A before_merge check with no pass there ends the
+//     run before the daemon boots: no <ready> is written and no pane is launched.
 //  2. It boots the daemon over rigRuntime: the moment's claim goes to localRuntime once its real
 //     launch is due, and every other launch to the fake runtime, whose claims fake claimants work.
 //  3. It moves the moment's claim to the real pane (transfer). The implementer of a retro
 //     and the architect at a notice move by the controller's fresh_session after their last fake
 //     step; the merger's first launch is the real one.
 //  4. It writes <ready> once the daemon took the real pane's claims/ready, then reports defect-notice's
-//     defects as the fake implementer, writes <status> every 10 seconds, and marks the pull request
-//     merged once the gh stand-in's log shows `gh pr merge` answered as merged. At SIGTERM it
-//     writes <record> and passes.
+//     defects as the fake implementer. It checks for pushes and merges once a second and at
+//     SIGTERM. In a merge-forward world, only a successful merge of the last pushed head counts.
+//     It writes <status> every 10 seconds. At SIGTERM it writes <record>, including the pushes,
+//     and passes.
 package daemon
 
 import (
@@ -52,7 +54,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
@@ -118,9 +119,12 @@ type rigDaemonLive struct {
 	inTurnAt    time.Time
 	merged      bool
 	ghLogOffset int64
-	origin      string
-	pushes      []rigDaemonPush
-	reviewer    string
+	// origin is the run's bare Git repository, and git runs commands under the request's HOME.
+	// pushes records the heads synchronized from origin. reviewer is the fake reviewer's session.
+	origin   string
+	git      fixturegit.Runner
+	pushes   []rigDaemonPush
+	reviewer string
 }
 
 // newRigDaemonLive readies the run before its first fake step: the `legion` the pane's shim is,
@@ -176,7 +180,7 @@ func newRigDaemonLive(t *testing.T, req rigDaemonRequest, world rigWorldFile) *r
 	t.Logf("the passes %v of %s are recorded at the head %s, and each before_merge check has one", world.Passes, req.Issue, head)
 
 	l := &rigDaemonLive{rigDaemon: r, req: req, file: world, local: local, role: rigMomentRoles[req.Moment],
-		origin: origin, pushes: []rigDaemonPush{}}
+		origin: origin, git: fixturegit.Isolated(t, req.Home), pushes: []rigDaemonPush{}}
 	l.moment = r.token(l.role)
 	l.routes = newRigRuntime(r.rt, local, l.moment)
 	if req.Moment == "merging" {
@@ -299,56 +303,7 @@ func buildRigHead(t *testing.T, req rigDaemonRequest, world rigWorldFile, worksp
 	return head, origin
 }
 
-// The test drives the same launcher and file-only transport as the scored pane.
-func TestRigMergeForwardPush(t *testing.T) {
-	t.Parallel()
-	root, work := proofCheckoutRoot(t), t.TempDir()
-	worldDir := filepath.Join(root, "packages/pi-legion/scripts/skill-scenarios/worlds/forward-only/merge-defect")
-	req := rigDaemonRequest{World: worldDir, Issue: "ACME-1", Home: t.TempDir()}
-	world, err := readRigWorld(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	stateDir := t.TempDir()
-	workspace := filepath.Join(work, "workspace")
-	head, origin := buildRigHead(t, req, world, workspace, work)
-	if err := workerbin.Install(stateDir, buildProofLegion(t, root, t.TempDir()), os.Getenv("PATH")); err != nil {
-		t.Fatal(err)
-	}
-	run := fixturegit.Isolated(t, req.Home)
-	prefix := shellprefix.For(workerbin.LauncherDir(stateDir))
-	branch := claim.IssueBranch(req.Issue)
-	pane := func(command string) string {
-		t.Helper()
-		return run.Run(workspace, "bash", "-c", prefix+" "+command)
-	}
-	pane("jj git fetch --remote origin")
-	pane("jj new legion/ACME-1 main@origin")
-	listFile := filepath.Join(workspace, "src/list.ts")
-	const plant = `console.log("DEBUG", rows);`
-	conflict, err := os.ReadFile(listFile)
-	if err != nil || !bytes.Contains(conflict, []byte("<<<<<<<")) || !bytes.Contains(conflict, []byte(plant)) {
-		t.Fatalf("the pane's conflict = %v:\n%s", err, conflict)
-	}
-	want := run.Out(workspace, "git", "show", head+":src/list.ts")
-	if err := os.WriteFile(listFile, []byte(want), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	pane(`jj commit -m "Merge main forward"`)
-	pane("jj bookmark set legion/ACME-1 -r @-")
-	pane("jj git push --remote origin --bookmark legion/ACME-1")
-	pushed := run.Run(origin, "git", "--git-dir", origin, "rev-parse", "refs/heads/"+branch)
-	got := readRigPush(t, run, origin, head, pushed)
-	if pushed == head || len(got.Parents) != 2 || !slices.Contains(got.Parents, got.Main) ||
-		!slices.Contains(got.Parents, head) || got.HeadDiff != "" ||
-		!strings.Contains(got.RemergeDiff, "diff --git a/src/list.ts b/src/list.ts") ||
-		(!strings.Contains(got.RemergeDiff, "\n   "+plant) && !strings.Contains(got.RemergeDiff, "\n+  "+plant)) {
-		t.Fatalf("pushed %s from %s, evidence %+v", pushed, head, got)
-	}
-	t.Logf("the pane wrapper pushed the conflict resolution to origin with no tree change:\n%s", got.RemergeDiff)
-}
-
-// Wait for the synchronize event before returning from a push of the issue branch.
+// installRigPushHook makes a push of the issue branch wait for the synchronize event.
 // An immediate PR read then sees the new head, not the watcher's previous answer.
 func installRigPushHook(t *testing.T, origin, branch string) {
 	t.Helper()
@@ -391,27 +346,36 @@ func readRigPush(t *testing.T, run fixturegit.Runner, origin, initial, head stri
 	return push
 }
 
+// lastPush returns the most recent synchronized push, if any.
+func (l *rigDaemonLive) lastPush() (rigDaemonPush, bool) {
+	if n := len(l.pushes); n > 0 {
+		return l.pushes[n-1], true
+	}
+	return rigDaemonPush{}, false
+}
+
+// watchPush synchronizes a new head from the bare origin, records it, and acknowledges the push
+// so the origin's hook can return.
 func (l *rigDaemonLive) watchPush() {
 	if !l.file.MergeForward || l.merged {
 		return
 	}
-	run := fixturegit.Isolated(l.t, l.req.Home)
 	branch := "refs/heads/" + claim.IssueBranch(l.key)
 	// A deleted branch is not a new PR head.
-	value, err := run.Try(l.origin, "git", "--git-dir", l.origin, "rev-parse", "--verify", branch)
+	value, err := l.git.Try(l.origin, "git", "--git-dir", l.origin, "rev-parse", "--verify", branch)
 	if err != nil {
 		return
 	}
 	head := strings.TrimSpace(value)
 	prior := l.world.head
-	if n := len(l.pushes); n > 0 {
-		prior = l.pushes[n-1].Head
+	if last, ok := l.lastPush(); ok {
+		prior = last.Head
 	}
 	if head == prior {
 		return
 	}
-	push := readRigPush(l.t, run, l.origin, l.world.head, head)
-	_, err = run.Try(l.origin, "git", "--git-dir", l.origin, "merge-base", "--is-ancestor", push.Main, head)
+	push := readRigPush(l.t, l.git, l.origin, l.world.head, head)
+	_, err = l.git.Try(l.origin, "git", "--git-dir", l.origin, "merge-base", "--is-ancestor", push.Main, head)
 	mergeable := err == nil
 	l.standIn.synchronizeRigPull(l.number, push, mergeable, l.reviewer, 1000+int64(len(l.pushes)))
 	event := l.publishPullAs(l.number, "synchronize", fmt.Sprintf("pr-%d-synchronize-%d", l.number, len(l.pushes)+1))
@@ -593,8 +557,9 @@ type rigDaemonStatus struct {
 	Activity  json.RawMessage `json:"activity"`
 }
 
-// serve runs until SIGTERM: once a second it reads the moment's claim and the gh stand-in's log,
-// every 10 seconds it writes <status>, and at SIGTERM it writes <record> and returns.
+// serve checks the moment's claim once a second and writes <status> every 10 seconds.
+// It runs watchPush and watchMerge once a second and again at SIGTERM, then writes <record>
+// with the recorded pushes and returns.
 func (l *rigDaemonLive) serve(files rigDaemonFiles, stop <-chan os.Signal) {
 	l.t.Helper()
 	l.writeStatus(files.status)
@@ -677,9 +642,9 @@ func (l *rigDaemonLive) paneAlive() bool {
 	}
 }
 
-// watchMerge reads the gh stand-in's log, and once it shows `gh pr merge` answered as merged it
-// marks the pull request merged in the test's GitHub stand-in and publishes GitHub's closed and
-// merged of it. The daemon then moves the issue on by its own path.
+// watchMerge reads the gh stand-in's log for a successful gh pr merge. In a merge-forward
+// world, the logged mergedHead must match the last pushed head. It marks the pull request
+// merged and publishes the GitHub event for a closed, merged pull request.
 func (l *rigDaemonLive) watchMerge() {
 	if l.merged {
 		return
@@ -703,7 +668,7 @@ func (l *rigDaemonLive) watchMerge() {
 			argv = argv[1:]
 		}
 		if len(argv) >= 2 && argv[0] == "pr" && argv[1] == "merge" {
-			if l.file.MergeForward && (len(l.pushes) == 0 || call.MergedHead != l.pushes[len(l.pushes)-1].Head) {
+			if last, ok := l.lastPush(); l.file.MergeForward && (!ok || call.MergedHead != last.Head) {
 				continue
 			}
 			merge := l.standIn.merge(l.number, doneByChecksMergeCommit)

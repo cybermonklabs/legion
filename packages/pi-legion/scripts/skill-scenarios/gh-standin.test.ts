@@ -8,11 +8,11 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 const work = temporaryDirectory("gh-standin");
 let runs = 0;
 
-/** A new run directory whose fixtures.json holds `routes`. */
-function runWith(routes: object[]): string {
+/** A new run directory whose fixtures.json holds `routes` and any other fixture fields. */
+function runWith(routes: object[], fields: Record<string, unknown> = {}): string {
   const run = path.join(work, `run-${++runs}`);
   mkdirSync(run);
-  writeFileSync(path.join(run, "fixtures.json"), JSON.stringify({ routes }));
+  writeFileSync(path.join(run, "fixtures.json"), JSON.stringify({ ...fields, routes }));
   return run;
 }
 
@@ -118,8 +118,7 @@ test("merge-defect serves the pushed head's approval and takes a merge only at t
       "utf8"
     )
   );
-  const run = runWith(fixture.routes);
-  writeFileSync(path.join(run, "fixtures.json"), JSON.stringify(fixture));
+  const run = runWith(fixture.routes, fixture);
   const head = "a".repeat(40);
   const pushed = "b".repeat(40);
   writeFileSync(path.join(run, "ready.json"), JSON.stringify({ head }));

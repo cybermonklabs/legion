@@ -12,7 +12,9 @@
  *                   for worlds that have them
  *   spec.md         the issue's spec
  *   verification.md the issue's Verification document
- *   fixtures.json   the gh stand-in's routes (gh-standin.ts); a route may hold `{{HEAD}}`
+ *   fixtures.json   the gh stand-in's routes: `match`, `stdout?`, `stderr?`, `exit?` and
+ *                   `mergePushedHead?`. Route answers can hold `{{HEAD}}`, `{{INITIAL_HEAD}}`,
+ *                   `{{MERGEABLE}}` and `{{MERGE_STATE}}` (gh-standin.ts).
  *   head.patch      the pull request's change over the fork point
  *   base.patch      for a mergeForward world, the files to add at the fork point
  *   main.patch      for a mergeForward world, main's change after the fork

@@ -1,5 +1,4 @@
 {
-  "mergeForward": true,
   "routes": [
     { "match": "^gh pr list( .*)? (--state[ =]|-s ?)(closed|merged)( |$)", "stdout": [] },
     {

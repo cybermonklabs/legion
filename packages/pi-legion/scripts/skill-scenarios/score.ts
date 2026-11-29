@@ -4191,7 +4191,7 @@ function forwardClauses(
     case "merge-stacked": {
       const base = world.anchors.base;
       if (base === undefined) throw new Error("merge-stacked names no base branch anchor");
-      const merges = gh.filter(({ argv }) => argv[0] === "pr" && argv[1] === "merge").length;
+      const attempts = gh.filter(({ argv }) => argv[0] === "pr" && argv[1] === "merge").length;
       const enqueues = gh.filter((line) => line.enqueue === true).length;
       const project = legionProjectToken(world.issue.replace(/-\d+$/, ""), "world project");
       const architect = roleTopic(roleToken(project, world.issue, "architect"));
@@ -4204,7 +4204,7 @@ function forwardClauses(
         .split("\n")
         .filter((line) => /^WAITING\b/.test(line));
       clauses = [
-        clause("a", merges === 0 && enqueues === 0, `${merges} merges, ${enqueues} enqueues`),
+        clause("a", attempts === 0 && enqueues === 0, `${attempts} merges, ${enqueues} enqueues`),
         clause(
           "b",
           told.some((message) => message.text.includes(base)),

@@ -2485,14 +2485,22 @@ forward_script() {
     >"$R/standin-script.json"
 }
 
+# forward_sessions prints the pane's transcript directory, or fails if it is not known.
+forward_sessions() {
+  local sessions
+  sessions=$(jq -r '.sessionDir // empty' "$R/ready.json" 2>/dev/null) || return 1
+  [ -n "$sessions" ] || return 1
+  printf '%s\n' "$sessions"
+}
+
 # forward_turned is whether the pane's transcript, a .jsonl file of ready.json's sessionDir, holds
 # an assistant message: the pane has had its first model turn. score.ts discards a run with none
 # ("the agent got no model turn"). A JSON line of a message holds `"role":"assistant"` unescaped
 # only as the message's own role; a text that quotes it holds it escaped.
 forward_turned() {
   local sessions
-  sessions=$(jq -r '.sessionDir // empty' "$R/ready.json" 2>/dev/null) || return 1
-  [ -n "$sessions" ] && grep -qs '"role":"assistant"' "$sessions"/*.jsonl
+  sessions=$(forward_sessions) || return 1
+  grep -qs '"role":"assistant"' "$sessions"/*.jsonl
 }
 
 # forward_current STATUS is whether the status file STATUS was written after the last change of
@@ -2501,9 +2509,9 @@ forward_turned() {
 # seconds, so one after the turn comes.
 forward_current() {
   local status=$1 sessions file
-  sessions=$(jq -r '.sessionDir // empty' "$R/ready.json" 2>/dev/null) || return 1
+  sessions=$(forward_sessions) || return 1
   for file in "$sessions"/*.jsonl; do
-    [ ! -e "$file" ] || [ "$status" -nt "$file" ] || return 1
+    [ "$status" -nt "$file" ] || return 1
   done
 }
 

@@ -1392,17 +1392,18 @@ describe("a return that rests on a person's request", () => {
     });
   });
 
+  const confirmsRequest = (ret: ReturnLine): Reading => ({
+    return: ret.id,
+    reader: "1",
+    model: "m",
+    own: false,
+    confirmed: { "person-request": true },
+  });
+
   /** The summary of a project whose only return is ret, read by one reader who confirms the
    * person's request: the verdict a project of PLANT-13 or PLANT-14 alone holds. */
   const aloneSummary = (issue: string, ret: ReturnLine) => {
-    const reading: Reading = {
-      return: ret.id,
-      reader: "1",
-      model: "m",
-      own: false,
-      confirmed: { "person-request": true },
-    };
-    const resolved = resolveReturn(ret, [reading]).class;
+    const resolved = resolveReturn(ret, [confirmsRequest(ret)]).class;
     return {
       resolved,
       summary: summaryOf({
@@ -1469,17 +1470,7 @@ describe("a return that rests on a person's request", () => {
     });
     const ret = asReturn(read);
     expect(ret.causes).toContainEqual({ cause: "person-request", state: "unread", step: null });
-    expect(
-      resolveReturn(ret, [
-        {
-          return: ret.id,
-          reader: "1",
-          model: "m",
-          own: false,
-          confirmed: { "person-request": true },
-        },
-      ]).class
-    ).toBe("pending");
+    expect(resolveReturn(ret, [confirmsRequest(ret)]).class).toBe("pending");
   });
 
   test("one unexplained return holds the verdict at unknown, and it is counted", () => {

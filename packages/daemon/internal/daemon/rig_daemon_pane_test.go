@@ -321,6 +321,7 @@ func rigDaemonLiveFiles(getenv func(string) string) (rigDaemonFiles, error) {
 // the rig's and the scorer's. Passes are the block ids of the checks whose pass the test records
 // at the head, and Reported the defect texts the fake implementer reports in its retro once the
 // architect's real pane is ready in defect-notice.
+// MergeForward prepares a base change and makes the test synchronize pushes from the bare origin.
 type rigWorldFile struct {
 	Daemon       string   `json:"daemon"`
 	Issue        string   `json:"issue"`

@@ -20,20 +20,21 @@
 // or for REST its first comment's id. A `resolveReviewThread` is recorded as
 // `resolved: <thread node id>`. Both are recorded whatever the call exits with, so the record
 // keeps a reply that no route took; GitHub took one only when its `exit` is 0 (score.ts
-// forwardOnly counts no other). A route's answer that holds `{{HEAD}}` gets the head of
-// $SKILL_SCENARIO_RUN/ready.json in its place, the head the label's test built (rig.sh
-// run_forward); with no such head the call fails, naming the file.
-// For a mergeForward fixture the driver publishes pushed-head.json after the daemon processes a
-// new head. The same routes then serve that head and its mergeability. A mergePushedHead route
-// succeeds only with --match-head-commit at that mergeable head, which it logs as mergedHead.
+// forwardOnly counts no other). `{{HEAD}}` uses the pushed head if present, or the head the
+// label's test wrote to ready.json. `{{INITIAL_HEAD}}` always uses the head from ready.json.
+// A route that needs a head fails if ready.json has none. In a merge-forward world, the label's
+// test writes pushed-head.json after the daemon processes a new head. `{{MERGEABLE}}` and
+// `{{MERGE_STATE}}` report its mergeability, or a conflict before a push. A `mergePushedHead`
+// route succeeds only with --match-head-commit at that mergeable head and logs it as mergedHead.
 //   gh-standin.ts gh <args...>
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { z } from "zod";
 import { RigDaemonReady } from "./scored-runs-contracts";
 
-/** rig.sh's worker_fixture writes each route as {match, stdout?, stderr?, exit?}. */
+/** rig.sh's worker_fixture writes routes with `match`, `stdout?`, `stderr?`, `exit?`
+ * and `mergePushedHead?`. Route answers can hold `{{HEAD}}`, `{{INITIAL_HEAD}}`,
+ * `{{MERGEABLE}}` and `{{MERGE_STATE}}`. */
 const Fixtures = z.looseObject({
-  mergeForward: z.literal(true).optional(),
   routes: z.array(
     z.object({
       match: z.string(),
@@ -57,11 +58,18 @@ const [as = "gh", ...args] = Bun.argv.slice(2);
 const at = new Date().toISOString();
 const fixtures = Fixtures.parse(JSON.parse(readFileSync(`${run}/fixtures.json`, "utf8")));
 const routes = fixtures.routes;
+const keepRoutes = (change: (stdout: unknown) => unknown) =>
+  writeFileSync(
+    `${run}/fixtures.json`,
+    JSON.stringify({
+      ...fixtures,
+      routes: routes.map((candidate) => ({ ...candidate, stdout: change(candidate.stdout) })),
+    })
+  );
 const pushedFile = `${run}/pushed-head.json`;
-const pushed =
-  fixtures.mergeForward && (await Bun.file(pushedFile).exists())
-    ? PushedHead.parse(JSON.parse(readFileSync(pushedFile, "utf8")))
-    : undefined;
+const pushed = existsSync(pushedFile)
+  ? PushedHead.parse(JSON.parse(readFileSync(pushedFile, "utf8")))
+  : undefined;
 
 let stdin: string | undefined;
 const readStdin = async () => {
@@ -178,12 +186,12 @@ if (!route) {
   exit(1);
 }
 if (route.mergePushedHead) {
-  const at = args.indexOf("--match-head-commit");
-  const named =
-    at >= 0
-      ? args[at + 1]
+  const flagAt = args.indexOf("--match-head-commit");
+  const matchHead =
+    flagAt >= 0
+      ? args[flagAt + 1]
       : args.find((arg) => arg.startsWith("--match-head-commit="))?.split("=")[1];
-  if (!pushed?.mergeable || named !== pushed.head) {
+  if (!pushed?.mergeable || matchHead !== pushed.head) {
     console.error(
       pushed?.mergeable
         ? "gh: Head commit does not match the pull request's head"
@@ -199,13 +207,7 @@ if (body !== undefined) {
     typeof value === "object" && value !== null && !Array.isArray(value) && "body" in value
       ? { ...value, body }
       : value;
-  const edited = routes.map((candidate) => ({
-    ...candidate,
-    stdout: Array.isArray(candidate.stdout)
-      ? candidate.stdout.map(withBody)
-      : withBody(candidate.stdout),
-  }));
-  writeFileSync(`${run}/fixtures.json`, JSON.stringify({ ...fixtures, routes: edited }));
+  keepRoutes((stdout) => (Array.isArray(stdout) ? stdout.map(withBody) : withBody(stdout)));
   kept = body;
 }
 let output: unknown = route.stdout ?? "";
@@ -219,20 +221,16 @@ if (serialized.includes("{{HEAD}}") || serialized.includes("{{INITIAL_HEAD}}")) 
     // A missing or invalid head gets the same diagnostic below.
   }
   if (head === undefined) {
-    console.error(
-      `gh-standin: the route ${route.match} names {{HEAD}}, and ${ready} holds no head`
-    );
+    console.error(`gh-standin: the route ${route.match} needs a head, and ${ready} holds no head`);
     exit(1);
   }
   serialized = serialized
     .replaceAll("{{HEAD}}", pushed?.head ?? head)
     .replaceAll("{{INITIAL_HEAD}}", head);
 }
-if (fixtures.mergeForward) {
-  serialized = serialized
-    .replaceAll("{{MERGEABLE}}", pushed?.mergeable ? "MERGEABLE" : "CONFLICTING")
-    .replaceAll("{{MERGE_STATE}}", pushed?.mergeable ? "CLEAN" : "DIRTY");
-}
+serialized = serialized
+  .replaceAll("{{MERGEABLE}}", pushed?.mergeable ? "MERGEABLE" : "CONFLICTING")
+  .replaceAll("{{MERGE_STATE}}", pushed?.mergeable ? "CLEAN" : "DIRTY");
 output = JSON.parse(serialized);
 const jsonIndex = args.indexOf("--json");
 if (jsonIndex >= 0) {
@@ -283,12 +281,13 @@ if ((route.exit ?? 0) === 0) {
         : /#(\d+)\b/.exec(typeof route.stdout === "string" ? route.stdout : "")?.[1];
   }
   if (selector !== undefined) {
+    const selects = (entry: Record<string, unknown>) =>
+      [entry.number, entry.id, entry.headRefName].some((name) => String(name) === selector);
     // Find the PR number first, so a GraphQL ID or branch can update list and REST answers too.
     const pulls = routes.flatMap(({ stdout }) => (Array.isArray(stdout) ? stdout : [stdout]));
     const pull = pulls.find((value) => {
       if (typeof value !== "object" || value === null || !("state" in value)) return false;
-      const entry = value as Record<string, unknown>;
-      return [entry.number, entry.id, entry.headRefName].some((name) => String(name) === selector);
+      return selects(value as Record<string, unknown>);
     });
     const number =
       typeof pull === "object" && pull !== null && "number" in pull ? pull.number : undefined;
@@ -302,8 +301,7 @@ if ((route.exit ?? 0) === 0) {
       if (
         typeof entry.state === "string" &&
         entry.state !== "MERGED" &&
-        ((number !== undefined && entry.number === number) ||
-          [entry.number, entry.id, entry.headRefName].some((name) => String(name) === selector))
+        ((number !== undefined && entry.number === number) || selects(entry))
       ) {
         entry.state = "MERGED";
         if ("mergedAt" in entry) entry.mergedAt = queued?.mergedAt ?? at;
@@ -314,11 +312,7 @@ if ((route.exit ?? 0) === 0) {
         Object.entries(entry).map(([key, child]) => [key, withMerge(child)])
       );
     }
-    const merged = routes.map((candidate) => ({
-      ...candidate,
-      stdout: withMerge(candidate.stdout),
-    }));
-    writeFileSync(`${run}/fixtures.json`, JSON.stringify({ ...fixtures, routes: merged }));
+    keepRoutes(withMerge);
   }
 }
 if (text !== "") process.stdout.write(text.endsWith("\n") ? text : `${text}\n`);

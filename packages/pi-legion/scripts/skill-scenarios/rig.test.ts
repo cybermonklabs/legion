@@ -5682,6 +5682,7 @@ function labelRun(
       "daemon_request",
       "forward_ready",
       "forward_script",
+      "forward_sessions",
       "forward_turned",
       "forward_current",
       "forward_status",
@@ -5711,6 +5712,7 @@ function labelRun(
   });
   const read = (file: string) =>
     existsSync(path.join(R, file)) ? readFileSync(path.join(R, file), "utf8") : "";
+  const events = jsonLines(path.join(R, "stub-events.jsonl")) as { at: number; event: string }[];
   return {
     ...result,
     R,
@@ -5719,7 +5721,8 @@ function labelRun(
     omp,
     world,
     read,
-    events: jsonLines(path.join(R, "stub-events.jsonl")) as { at: number; event: string }[],
+    events,
+    at: (event: string) => events.find((each) => each.event === event)?.at ?? -1,
     calls: read("rig-calls"),
   };
 }
@@ -5906,9 +5909,8 @@ describe("a world with daemon: label", () => {
     ];
     const run = labelRun("label-status", { statuses });
     expect({ code: run.code, stderr: run.stderr }).toEqual({ code: 0, stderr: "" });
-    const at = (event: string) => run.events.find((each) => each.event === event)?.at ?? -1;
-    expect(at("status 3")).toBeGreaterThan(0);
-    expect(at("term")).toBeGreaterThanOrEqual(at("status 3"));
+    expect(run.at("status 3")).toBeGreaterThan(0);
+    expect(run.at("term")).toBeGreaterThanOrEqual(run.at("status 3"));
     expect(run.read("out.txt")).toBe("exit=0\n");
     // At its bound the run ends `exit=bound`, and held.txt names what held it.
     const held = labelRun(
@@ -5938,8 +5940,7 @@ describe("a world with daemon: label", () => {
   // Catches: a run ended while its pane has had no model turn. An architect at a notice takes its
   // Envoy role, and with it the daemon's notices, only at its first turn or at its claim bound
   // (LEGION_CLAIM_FIRST_TURN_BOUND_MS, 30 s by default), so its pane is idle with no work before
-  // its first turn: every forward-owner launch at b53dd43e46ee was ended about 10 s after ready
-  // and discarded as "the agent got no model turn" (Jobs legion-forward-only-5mvqh and -l7ggs).
+  // its first turn.
   test("a run whose pane is idle before its first model turn is not ended until that turn has run", () => {
     const statuses = [
       { afterMs: 400, status: ended },
@@ -5948,10 +5949,9 @@ describe("a world with daemon: label", () => {
     ];
     const run = labelRun("label-no-turn-yet", { statuses, assistantAfterMs: 1500 });
     expect({ code: run.code, stderr: run.stderr }).toEqual({ code: 0, stderr: "" });
-    const at = (event: string) => run.events.find((each) => each.event === event)?.at ?? -1;
-    expect(at("assistant")).toBeGreaterThan(0);
-    expect(at("status 2")).toBeGreaterThan(0);
-    expect(at("term")).toBeGreaterThanOrEqual(at("status 2"));
+    expect(run.at("assistant")).toBeGreaterThan(0);
+    expect(run.at("status 2")).toBeGreaterThan(0);
+    expect(run.at("term")).toBeGreaterThanOrEqual(run.at("status 2"));
     expect(run.read("out.txt")).toBe("exit=0\n");
   });
 
