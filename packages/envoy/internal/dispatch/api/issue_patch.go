@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -1439,8 +1438,17 @@ func refuseTakenExternalLinks(ctx context.Context, tx pgx.Tx, key string, links 
 // the links it holds and one insert of every link it names, as a batch of their own
 // (store.RunWrite), so nothing of this process comes between the statements while the
 // transaction holds its id. refuseTakenExternalLinks refused a URL another issue held before the
-// first write; one another issue took since is the unique index's refusal
+// first write; one another issue took since is a row the insert meets in the unique index
 // (issue_external_links_url), answered 409 EXTERNAL_LINK_TAKEN naming the URL.
+//
+// The insert skips a URL it meets there (on conflict (url) do nothing) and answers the URLs it
+// wrote, so the patch names the first URL of links it did not write, in the request's order, and
+// the request's transaction is rolled back. It does not read the URL from the unique
+// violation's detail: Postgres leaves the key out of that detail for a role that meets row
+// security on the table, which the request role does on every deployment, and an issue the
+// caller does not see holds a URL all the same. Postgres applies no policy to the row a skipped
+// insert meets, so a URL a hidden issue holds is answered as one a visible issue holds, without
+// that issue's key, as before.
 //
 // The insert takes its rows in the order of their URLs, whatever order links holds. Two patches
 // of two issues that name the same new URLs both pass the owners read, since neither sees the
@@ -1449,7 +1457,7 @@ func refuseTakenExternalLinks(ctx context.Context, tx pgx.Tx, key string, links 
 // hold a URL the other waits for, which Postgres ends by killing one of them (40P01), a valid
 // patch answered 500; in one order, a patch waiting at a URL holds only lower ones, and the
 // patch it waits for, already past that URL, waits only at higher ones, so the wait ends at the
-// other's commit with the unique index's refusal, 409 EXTERNAL_LINK_TAKEN
+// other's commit with the URL skipped, 409 EXTERNAL_LINK_TAKEN
 // (TestIssuePatchesNamingTheSameNewLinksInOppositeOrdersNeverDeadlock). The answer reads the
 // links ordered by URL (issueExternalLinksStatement), so the order of the insert changes no
 // answer.
@@ -1460,34 +1468,31 @@ func writeExternalLinks(ctx context.Context, tx pgx.Tx, key string, links []mode
 		urls[index] = link.URL
 		kinds[index] = cmp.Or(link.Kind, "url")
 	}
-	err := store.RunWrite(ctx, tx, func(write *store.WriteBatch) error {
+	var written []string
+	if err := store.RunWrite(ctx, tx, func(write *store.WriteBatch) error {
 		write.Queue("", `delete from issue_external_links where issue_key = $1`, key)
 		if len(links) > 0 {
 			write.Queue("", `
-				insert into issue_external_links (issue_key, url, kind)
-				select $1, link.url, link.kind from unnest($2::text[], $3::text[]) as link(url, kind)
-				order by link.url
-			`, key, urls, kinds)
+				with written as (
+					insert into issue_external_links (issue_key, url, kind)
+					select $1, link.url, link.kind from unnest($2::text[], $3::text[]) as link(url, kind)
+					order by link.url
+					on conflict (url) do nothing
+					returning url
+				)
+				select coalesce(array_agg(url), '{}') from written
+			`, key, urls, kinds).QueryRow(func(row pgx.Row) error {
+				return row.Scan(&written)
+			})
 		}
 		return nil
-	})
-	if isUniqueViolation(err) {
-		return errorf(apicode.ExternalLinkTaken, "%s is already linked from another issue", takenExternalLink(err, urls))
+	}); err != nil {
+		return err
 	}
-	return err
-}
-
-// takenExternalLink is the URL whose insert err, a unique violation of issue_external_links_url,
-// refused: the one its detail names ("Key (url)=(<url>) already exists."), else the request's
-// URLs joined, where Postgres names none.
-func takenExternalLink(err error, urls []string) string {
-	var pgError *pgconn.PgError
-	if errors.As(err, &pgError) {
-		if url, found := strings.CutPrefix(pgError.Detail, "Key (url)=("); found {
-			if url, found = strings.CutSuffix(url, ") already exists."); found {
-				return url
-			}
+	for _, url := range urls {
+		if !slices.Contains(written, url) {
+			return errorf(apicode.ExternalLinkTaken, "%s is already linked from another issue", url)
 		}
 	}
-	return strings.Join(urls, ", ")
+	return nil
 }
