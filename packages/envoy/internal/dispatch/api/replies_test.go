@@ -420,8 +420,8 @@ func TestMarkThreadReadClearsTheRowUntilTheNextReply(t *testing.T) {
 
 func TestMarkThreadReadRefusesWhatItCannotStore(t *testing.T) {
 	t.Parallel()
-	// The server's clock stands still an hour behind the wall clock, so only a cutoff judged on
-	// the server's clock refuses the mark below: judged on time.Now(), the mark is in the past.
+	// The server's clock starts an hour behind the wall clock, so only a cutoff judged on the
+	// server's clock refuses the mark below: judged on time.Now(), the mark is in the past.
 	fake := clocktest.New(time.Now().Add(-time.Hour))
 	handler, _, _ := newTestServer(t, testServerOptions{clock: fake})
 	issue := createInteractionIssue(t, handler, "TEST", "Refusals", "A spec")
