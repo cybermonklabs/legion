@@ -1,13 +1,13 @@
 import { expect, spyOn, test } from "bun:test";
 
-import type { CaretAt } from "../node-caret";
+import type { CaretAt } from "../caret-place";
 import { pressInWords } from "./pressed-words";
 
 // A press on a statement's words is read as the count of the characters its editor holds before
 // it, and the word pressed with its neighbours, from the words the view drew: each inline kind the
 // view draws in place of what the editor holds counts as the editor holds it. Each case reads the
 // count and the word whole, so a count off by the kind's characters fails here even where the
-// editor would find the word pressed again (`node-caret.ts`'s `placeAt`).
+// editor would find the word pressed again (`caret-place.ts`'s `placeAt`).
 
 /**
  * Draws `html` as a statement's drawn words and reads a press `into` characters into its text
@@ -161,9 +161,9 @@ test("a press at the start of the text after a hard break or an atom says the ca
     y: 2,
     offset: "Line one.\n".length,
     word: ["one.\n", "Line", " two,", 0],
-    next: true,
+    after: "text",
   });
-  expect(pressIn(KEPT, AFTER, 0)).toEqual({ x: 1, y: 2, offset: "Kept by ".length, next: true });
+  expect(pressIn(KEPT, AFTER, 0)).toEqual({ x: 1, y: 2, offset: "Kept by ".length, after: "text" });
 });
 
 // An atom that opens the words holds no text, so the count at the start of the text after it is
@@ -174,20 +174,20 @@ test("a press at the start of the text after an atom that opens the words says t
     x: 1,
     y: 2,
     offset: 0,
-    next: true,
+    after: "text",
   });
 });
 
 test("a press at the end of the text before a break, inside an atom or at the words' start goes into no next text", () => {
   const end = pressIn(BROKEN, "Line one.", "Line one.".length);
   expect(end).toEqual({ x: 1, y: 2, offset: 9, word: ["Line ", "one.", "\nLine", 4] });
-  expect(end.next).toBeUndefined();
+  expect(end.after).not.toBe("text");
   const atom = withLines([AROUND_PRESS], () => pressIn(KEPT, "<name>", 2));
   expect(atom).toEqual({ x: 1, y: 2, offset: "Kept by ".length });
-  expect(atom.next).toBeUndefined();
+  expect(atom.after).not.toBe("text");
   const start = pressIn(BROKEN, "Line one.", 0);
   expect(start).toEqual({ x: 1, y: 2, offset: 0, word: ["", "Line", " one.", 0] });
-  expect(start.next).toBeUndefined();
+  expect(start.after).not.toBe("text");
 });
 
 const PICTURE = `data-dispatch-picture="dispatch://CORE-1/artifact/shot-png" data-picture-caption="shot.png" href="/CORE-1/artifact/shot-png"`;
@@ -246,7 +246,7 @@ test("a press past an atom that ends the words says the caret goes after it", ()
   for (const [atom] of ATOMS) {
     expect(pressAt(`<p>${NOTE}${atom}</p>`, paragraphEnd), atom).toEqual({
       ...AT_NOTE_END,
-      pastAtom: true,
+      after: "atoms",
     });
   }
   const past = pressAt(ENDS_IN_REFERENCE, paragraphEnd);
@@ -256,7 +256,7 @@ test("a press past an atom that ends the words says the caret goes after it", ()
     offset: "Read ".length + CITED.length,
     word: ["Read ", CITED, "", CITED.length],
   });
-  expect(past.next).toBeUndefined();
+  expect(past.after).not.toBe("text");
 });
 
 test("a press inside an atom that ends the words goes before it", () => {
@@ -267,7 +267,7 @@ test("a press inside an atom that ends the words goes before it", () => {
       )
     );
     expect(at, atom).toEqual(AT_NOTE_END);
-    expect(at.next, atom).toBeUndefined();
+    expect(at.after, atom).not.toBe("text");
   }
 });
 
@@ -283,7 +283,7 @@ test("a press inside an atom that ends the words goes before it", () => {
 // the text after an atom reads no line of the atom. happy-dom lays nothing out, so each case gives
 // the atom's lines, placed from the press at (1, 2).
 test("a press the browser answers inside an atom, past the end of its last line, says the caret goes after it", () => {
-  const after: CaretAt = { ...AT_NOTE_END, pastAtom: true };
+  const after: CaretAt = { ...AT_NOTE_END, after: "atoms" };
   // A press the browser answers at the end of the text of the last atom `paragraph` draws, as
   // Chromium answers a point past inline HTML that ends a line.
   const pressPast = (paragraph: string) => pressInLastMark(paragraph, "<name>".length);
@@ -306,7 +306,7 @@ test("a press the browser answers inside an atom, past the end of its last line,
         x: 1,
         y: 2,
         offset: "Kept by ".length,
-        next: true,
+        after: "text",
       });
     }
     // On the end of the atom's last line, inside the line, and on the atom's line before its last.
@@ -321,7 +321,7 @@ test("a press the browser answers inside an atom, past the end of its last line,
       const at = pressPast(NOTE_AND_HTML);
       const name = `line ${box.left} to ${box.right}, ${box.top} to ${box.bottom}`;
       expect(at, name).toEqual(AT_NOTE_END);
-      expect(at.next, name).toBeUndefined();
+      expect(at.after, name).not.toBe("text");
     }
     earlier = undefined;
     // A point past the end of the line a reference ends, which the browser answers inside the
@@ -372,7 +372,7 @@ test("a press the browser answers before a line's last space, with an empty atom
     x: 1,
     y: 2,
     offset: LINE_END.length,
-    pastAtom: true,
+    after: "atoms",
   });
 });
 
@@ -382,7 +382,7 @@ test("a press the browser answers before the words' last space, with an empty at
     x: 1,
     y: 2,
     offset: LINE_END.length,
-    pastAtom: true,
+    after: "atoms",
   });
 });
 
@@ -408,7 +408,7 @@ test("a press past a picture that names no artifact, which ends a paragraph, goe
     x: 1,
     y: 2,
     offset: LINE_END.length,
-    pastAtom: true,
+    after: "atoms",
   });
 });
 
@@ -433,13 +433,13 @@ test("a press past an atom or a reference and then a picture that names no artif
       x: 1,
       y: 2,
       offset: "Read ".length,
-      pastAtom: true,
+      after: "atoms",
     });
     const title = " The other issue";
     const reference = `<p>Read ${REFERENCE}${EMPTY_LINK}</p>`;
     expect(pressIn(reference, title, title.length), "past a reference").toEqual({
       ...afterWritten(CITED, 1, 2),
-      pastAtom: true,
+      after: "atoms",
     });
   } finally {
     boxes.mockRestore();
@@ -447,9 +447,9 @@ test("a press past an atom or a reference and then a picture that names no artif
 });
 
 /** The press at the end of `NOTE` at the point (`x`, `y`): it stays inside the atom after the
- *  note, at its start, or with `pastAtom`, goes after it. */
-function noteEnd(x: number, y: number, pastAtom?: true): CaretAt {
-  return pastAtom === undefined ? { ...AT_NOTE_END, x, y } : { ...AT_NOTE_END, pastAtom, x, y };
+ *  note, at its start, or, `past` it, goes after it (`after: "atoms"`). */
+function noteEnd(x: number, y: number, past?: true): CaretAt {
+  return past === undefined ? { ...AT_NOTE_END, x, y } : { ...AT_NOTE_END, after: "atoms", x, y };
 }
 
 /** A press past a reference or a mention that ends the words: after its words as written. */
@@ -565,6 +565,6 @@ test("a press around each inline kind is read by the line it is on, in the boxes
   for (const [name, boxes, press, caret] of rows) {
     const at = withLines(boxes, press);
     expect(at, name).toEqual(caret);
-    expect(at.pastAtom, name).toBe(caret.pastAtom);
+    expect(at.after, name).toBe(caret.after);
   }
 });

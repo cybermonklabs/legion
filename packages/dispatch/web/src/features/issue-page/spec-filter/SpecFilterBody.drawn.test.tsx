@@ -48,6 +48,7 @@ import {
 } from "../../refs/reference-names";
 import { KeymapProvider } from "../../shell/KeymapProvider";
 import { useKeymapScope } from "../../shell/keymap";
+import type { CaretAt } from "../caret-place";
 import { measureNearWords } from "../clamp-fixtures";
 import { artifact, issueTree, node, openAsk, READER } from "../decisions-filter/decisions-fixtures";
 import { conversationPath } from "../decisions-filter/decisions-parts";
@@ -57,7 +58,7 @@ import type { BriefCounts } from "../IssueThreeThings";
 import type { OutlineRequest } from "../IssueTree";
 import { presetPath } from "../issue-address";
 import { buildIssueTree, type TreeNode } from "../issue-tree";
-import { type CaretAt, caretInBlock, confineKey } from "../node-caret";
+import { caretInBlock, confineKey } from "../node-caret";
 import { shortDay } from "../node-time";
 import { TWO_THREADS } from "../outline-fixtures";
 import { NO_FAILED_READS } from "../outline-reads";
@@ -2920,11 +2921,11 @@ test("an uncounted inline kind still puts the caret in the pressed word", async 
 });
 
 // An atom that ends a statement's block holds no text, so the editor's text ends before it. A
-// press past the atom (`pressInWords`'s `pastAtom`) puts the caret after it, in its paragraph,
-// where the block ends, and a press inside it puts the caret before it, at the end of the text
-// before it. A plain editable stands in for the editor: each atom drawn `contenteditable="false"`,
-// then the separator and the break ProseMirror draws after an atom that ends a paragraph. The
-// picture has loaded, so it holds no text.
+// press past the atom (`pressInWords`'s `after: "atoms"`) puts the caret after it, in its
+// paragraph, where the block ends, and a press inside it puts the caret before it, at the end of
+// the text before it. A plain editable stands in for the editor: each atom drawn
+// `contenteditable="false"`, then the separator and the break ProseMirror draws after an atom that
+// ends a paragraph. The picture has loaded, so it holds no text.
 test("a press past an atom that ends a statement's block puts the caret after it, and one inside it before it", () => {
   const host = document.createElement("div");
   document.body.append(host);
@@ -2937,7 +2938,7 @@ test("a press past an atom that ends a statement's block puts the caret after it
     ]) {
       host.innerHTML = `<div contenteditable="true"><section data-block-id="r1"><p>Read the note${atom}<img class="ProseMirror-separator" alt=""><br class="ProseMirror-trailingBreak"></p></section></div>`;
       const paragraph = host.querySelector("p");
-      expect(caretInBlock(host, "r1", { ...at, pastAtom: true }), atom).toBe(true);
+      expect(caretInBlock(host, "r1", { ...at, after: "atoms" }), atom).toBe(true);
       expect(window.getSelection()?.anchorNode, atom).toBe(paragraph);
       expect(window.getSelection()?.anchorOffset, atom).toBe(2);
       expect(caretInBlock(host, "r1", at), atom).toBe(true);
@@ -3025,10 +3026,9 @@ async function pressOpeningAtom(text: string, pressed: "inside" | "after"): Prom
 }
 
 // Inline HTML that opens a statement's words holds no text, and nothing is counted before it, so
-// a press inside it counts as at the start of the words, with neither `next` nor `pastAtom`. The
-// caret goes before the atom, at the start of its paragraph, and not where the editor's first
-// text or hard break stands, after the atom: at the start of the text after it, or before the
-// break that follows it.
+// a press inside it counts as at the start of the words, with no `after`. The caret goes before
+// the atom, at the start of its paragraph, and not where the editor's first text or hard break
+// stands, after the atom: at the start of the text after it, or before the break that follows it.
 test("a press inside an atom that opens a statement puts the caret before it", async () => {
   await pressOpeningAtom("<name> later", "inside");
   await pressOpeningAtom("<name>\\\nSecond line.", "inside");
@@ -3043,7 +3043,8 @@ test("a press inside the one atom a statement holds puts the caret before it, in
 
 // A press at the start of the text after inline HTML that opens a statement's words counts as at
 // the words' start too, as a press inside the atom does, but it begins a drawn text after the
-// atom, so it says `next`, and the caret goes into that text, after the atom, where it was pressed.
+// atom, so it says `after: "text"`, and the caret goes into that text, after the atom, where it
+// was pressed.
 test("a press at the start of the text after an atom that opens a statement puts the caret after it", async () => {
   await pressOpeningAtom("<name> later", "after");
 });
@@ -3460,7 +3461,7 @@ test("Down from the caret after an atom that ends a statement's last line stays 
       x: 1,
       y: 2,
       offset: "One line, two lines, the note".length,
-      pastAtom: true,
+      after: "atoms",
     };
     expect(caretInBlock(host, "r1", at)).toBe(true);
     expect(window.getSelection()?.anchorNode).toBe(paragraph);

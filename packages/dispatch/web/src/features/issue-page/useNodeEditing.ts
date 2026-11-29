@@ -4,11 +4,11 @@ import { type RefObject, useCallback, useEffect, useRef, useState } from "react"
 import type { Artifact, DisplayTree } from "../../api/types";
 import { inputMethodKey } from "../../lib/input-method-key";
 import { focusOnDocument } from "../shell/roving";
+import type { CaretAt } from "./caret-place";
 import type { DocumentAdmissions } from "./document-admission";
 import { documentOfNode, type NodeDocument } from "./issue-artifacts";
 import type { TreeNode } from "./issue-tree";
 import {
-  type CaretAt,
   caretInBlock,
   caretOutOfBlock,
   confineKey,

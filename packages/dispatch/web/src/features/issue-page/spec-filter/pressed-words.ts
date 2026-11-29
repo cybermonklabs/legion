@@ -1,4 +1,4 @@
-import type { CaretAt } from "../node-caret";
+import type { CaretAt } from "../caret-place";
 import { FOCUSABLE } from "../RowText";
 import { ROW_WRITTEN } from "../row-references";
 
@@ -28,7 +28,7 @@ export function statementWordsAt(target: EventTarget): HTMLElement | null {
  *
  * Every other text counts as drawn: a hard break is a `br` in both and a paragraph a `p`, and each
  * reading counts a hard break and the start of each paragraph after the first as one character,
- * "\n", which neither holds as text (`node-caret.ts`'s `placeAt`); and what the editor draws as a
+ * "\n", which neither holds as text (`caret-place.ts`'s `placeAt`); and what the editor draws as a
  * widget - a reference's title, a collaborator's cursor - stands outside its editable text and is
  * not drawn by the view. A mark with no text is an atom: a press inside it counts as at its start,
  * and a press past it goes after it.
@@ -53,18 +53,18 @@ function isAtom(element: Element): boolean {
  * An atom holds no text, so the count at the start of the text after one is also the end of the
  * text before it, or the words' start where the atom opens them. A press at the start of a drawn
  * text with anything counted before it - text, a hard break, the start of a paragraph after the
- * first, or an atom, which counts as no character - says so (`CaretAt`'s `next`), and the editor
+ * first, or an atom, which counts as no character - says so (`after: "text"`), and the editor
  * puts the caret in that text, where the press was: after the atom, on the line after a hard
  * break, or in the paragraph after another. A hard break's "\n" keeps the count after the break
  * from the count before it, and so does a paragraph's: a statement's block can hold more than one
  * paragraph, and the end of each ends its last line as a hard break ends a line. A hard break, or
  * the start of a paragraph after the first, at or after the press's place, met before that place
  * is counted, ends the line the press was on: the count is the end of that line, before the "\n",
- * with no `next`, and the editor puts the caret there, before the break or at the end of the
- * paragraph before. A place inside a hard break stands at the break, and a place at a paragraph's
- * first place stands in that paragraph, after its start.
+ * with no `after: "text"`, and the editor puts the caret there, before the break or at the end of
+ * the paragraph before. A place inside a hard break stands at the break, and a place at a
+ * paragraph's first place stands in that paragraph, after its start.
  * Where an atom is the last thing counted before a press there, or before a press past everything
- * counted, the press says it fell past that atom (`CaretAt`'s `pastAtom`), and the editor puts the
+ * counted, the press says it fell past that atom (`after: "atoms"`), and the editor puts the
  * caret after the atom, on its line, rather than before it; a press inside the atom still counts
  * as at its start. The browser can answer a point past the end of the line a marked element ends
  * with a place inside it - Chromium answers the end of its text - so a place inside one reads as
@@ -108,10 +108,9 @@ export function pressInWords(words: HTMLElement, x: number, y: number): CaretAt 
   // The words as the editor holds them, and the press's place in them once it is passed.
   let held = "";
   let offset: number | undefined;
-  // Whether that place is the start of a drawn text with anything counted before it.
-  let next = false;
-  // Whether that place is past an atom, with no text counted after it.
-  let pastAtom = false;
+  // "text" where that place is the start of a drawn text with anything counted before it, and
+  // "atoms" where it is past an atom, with no text counted after it.
+  let after: CaretAt["after"];
   // The element drawn in place of the editor's text the last thing counted belongs to, whose
   // texts count nothing more.
   let counted: Element | null = null;
@@ -131,7 +130,7 @@ export function pressInWords(words: HTMLElement, x: number, y: number): CaretAt 
       if (opens || drawn.localName === "br") {
         if (offset === undefined && end.comparePoint(drawn, 0) >= (opens ? 1 : 0)) {
           offset = held.length;
-          pastAtom = counted !== null && isAtom(counted);
+          if (counted !== null && isAtom(counted)) after = "atoms";
         }
         counted = null;
         held += "\n";
@@ -149,7 +148,7 @@ export function pressInWords(words: HTMLElement, x: number, y: number): CaretAt 
         offset = held.length;
         // An atom counts as no character, so after one that opens the words `held` is still
         // empty, and `counted` is that atom.
-        next = other === null && (held !== "" || counted !== null);
+        if (other === null && (held !== "" || counted !== null)) after = "text";
       } else if (drawn === end.startContainer) offset = held.length + end.startOffset;
     }
     counted = other;
@@ -157,15 +156,14 @@ export function pressInWords(words: HTMLElement, x: number, y: number): CaretAt 
   }
   // A press past everything counted, after an atom - an element drawn in place of no text of the
   // editor's, as a reference is not - goes after that atom.
-  if (offset === undefined && counted !== null && isAtom(counted)) pastAtom = true;
+  if (offset === undefined && counted !== null && isAtom(counted)) after = "atoms";
   const at = offset ?? held.length;
   return {
     x,
     y,
     offset: at,
     word: pressedWord(held, at),
-    next: next || undefined,
-    pastAtom: pastAtom || undefined,
+    after,
   };
 }
 
