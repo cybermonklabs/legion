@@ -7,15 +7,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
 // A provider error's take-back whose write the store does not take, where the store goes on taking
-// every write of the claim alone, survives a restart: the probe this defect was reported with. The
-// result clears the task's confirmation in memory, the store owes that write (WriteOwed), and the
-// turn's end then writes the claim. That write carries the take-back (carryPending), so it fails
-// with it, and the store keeps the claim and the task as they stood before the take-back. After
-// the restart the Uncertain report retires nothing and the claim's deaths are what the store held.
+// every write of the claim alone, survives a restart. The result clears the task's confirmation in
+// memory, the store owes that write (WriteOwed), and the turn's end then writes the claim. That
+// write carries the take-back (carryPending), so it fails with it, and the store keeps the claim
+// and the task as they stood before the take-back. After the restart the Uncertain report retires
+// nothing and the claim's deaths are what the store held.
 // The restored rows are those from before the take-back, as a crash between a decision and its
 // write leaves them, so this row does not drive the turn's end the restored daemon asks about.
 //
@@ -48,11 +49,11 @@ func TestAProviderErrorsTakeBackTheStoreRefusedSurvivesARestart(t *testing.T) {
 	}
 }
 
-// The take-back holds while the daemon runs when its write fails owed, as it did before the
-// obligation to carry it: the turn's end retires nothing, the task stays pending and unconfirmed,
-// and it is sent again. The failed result returns before it arms the provider-error ladder, so the
-// sweep's Alive report sends the task once the store takes writes again; a second provider error,
-// its take-back written, then shows the ladder sending the task at its first step.
+// The take-back holds while the daemon runs when its write fails owed: the turn's end retires
+// nothing, the task stays pending and unconfirmed, and it is sent again. The failed result returns
+// before it arms the provider-error ladder, so the sweep's Alive report sends the task once the
+// store takes writes again; a second provider error, its take-back written, then shows the ladder
+// sending the task at its first step.
 //
 // The negative control is a take-back written before memory moves: the failed write would leave
 // the task confirmed, and the turn's end would retire it as served.
@@ -155,48 +156,95 @@ func TestAWrittenTakeBackSurvivesARestart(t *testing.T) {
 
 // A busy refusal's take-back of a confirmation (refused) whose write the store does not take, where
 // the store goes on taking every write of the claim alone, survives a restart, as a provider
-// error's take-back does: refused is the other caller of takeBackConfirmation that clears a
-// confirmation in memory before its write lands. The notice's turn confirms the task while its
-// send is in flight, the busy answer takes that confirmation back in memory, the store owes the
-// write (WriteOwed), and the notice's turn then ends. A claim write that landed alone there would
-// store the claim idle beside the task still confirmed, which the Uncertain report after a restart
-// retires as served.
+// error's take-back does: refused is a caller of takeBackConfirmation that clears a confirmation
+// in memory before its write lands. The claim has one counted death. The notice's turn confirms
+// the task while its send is in flight, the busy answer takes that confirmation back in memory,
+// the store owes the write (WriteOwed), and the notice's turn then ends. A claim write that landed
+// alone there would store the claim idle beside the task still confirmed, which the Uncertain
+// report after a restart retires as served, uncounting the death; with the take-back carried, the
+// task stays pending and the death stays counted.
 func TestABusyRefusalsTakeBackTheStoreRefusedSurvivesARestart(t *testing.T) {
-	h := newHarness(t)
-	h.reach(StateReady)
+	h := workingClaim(t)
+	task := h.pending().Task
+	h.observe(runtime.Gone)
+	h.wantState(StateLaunching)
 	gated := newGatedConn()
-	h.conns.Register(testToken, gated)
-	if err := h.m.Handle(h.ctx, RequestDeliver{Claim: testToken, Task: "the task", Generation: 7}); err != nil {
+	h.conns.Register(h.token, gated)
+	h.must(StreamHello{Claim: h.token, Generation: h.generation()})
+	h.register()
+	if err := h.m.Handle(h.ctx, RequestReady{Claim: h.token, Generation: h.generation(), Session: session}); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, "the send", gated.entered)
-	if err := h.m.Handle(h.ctx, StreamTurnStart{Claim: testToken}); err != nil { // the notice's turn
+	waitFor(t, "the re-send", gated.entered)
+	if err := h.m.Handle(h.ctx, StreamTurnStart{Claim: h.token}); err != nil { // the notice's turn
 		t.Fatal(err)
 	}
-	if before := h.store.load(testToken); before.State != StateWorking || before.Pending == nil || before.Pending.ConfirmedAt.IsZero() {
-		t.Fatalf("before the refusal, store has state %s and pending %+v, want working with the task confirmed", before.State, before.Pending)
+	if before := h.store.load(h.token); before.State != StateWorking || before.Pending == nil || before.Pending.ConfirmedAt.IsZero() || before.Budgets.Deaths != 1 {
+		t.Fatalf("before the refusal, store has state %s, pending %+v and deaths %d, want working with a confirmed task and one death",
+			before.State, before.Pending, before.Budgets.Deaths)
 	}
 	h.store.fail("PutDelivery", errBoom)
 	gated.FailPrompt(busyRefusal())
 	gated.release <- struct{}{}
 	h.m.Wait()
-	wantTakeBackPending(h, "the task")
+	wantTakeBackPending(h, task)
 	// No connection takes the send the turn's end makes, so the task waits for the next one.
-	h.conns.Remove(testToken)
-	if err := h.handleQuiet(StreamTurnEnd{Claim: testToken}); err != nil && !errors.Is(err, errBoom) {
+	h.conns.Remove(h.token)
+	if err := h.handleQuiet(StreamTurnEnd{Claim: h.token}); err != nil && !errors.Is(err, errBoom) {
 		t.Fatalf("turn end returned %v, want nil or %v", err, errBoom)
 	}
 
-	if stored := h.store.load(testToken); stored.State == StateIdle && stored.Pending != nil && !stored.Pending.ConfirmedAt.IsZero() {
+	if stored := h.store.load(h.token); stored.State == StateIdle && stored.Pending != nil && !stored.Pending.ConfirmedAt.IsZero() {
 		t.Errorf("claim-alone write before restart: store has the claim idle beside the task still confirmed, which a restart retires as served")
 	}
 	h.store.fail("PutDelivery", nil)
 	h.restart()
 	h.observe(runtime.Uncertain)
-	if got := h.claim(); got.Pending == nil || got.Pending.Task != "the task" {
-		t.Errorf("lost task %q after restart and Uncertain: pending = %+v, delivery log = %v", "the task", got.Pending, h.store.deliveryLog())
+	got := h.claim()
+	if got.Pending == nil || got.Pending.Task != task {
+		t.Errorf("lost task %q after restart and Uncertain: pending = %+v, delivery log = %v", task, got.Pending, h.store.deliveryLog())
 	}
 	wantNoTakeBackRetirement(h)
+	if got.Budgets.Deaths != 1 {
+		t.Errorf("deaths after restart and Uncertain = %d, want 1", got.Budgets.Deaths)
+	}
+}
+
+// A refused adoption finds the task unconfirmed. When its delivery write fails owed, the
+// operator's suspension can still write the claim alone and leave the task pending. There is no
+// confirmation in the store to take back. The negative control sets the carry anyway: the
+// suspension's write then carries the delivery and fails, leaving the stored claim ready.
+func TestARefusalsTakeBackOfAnUnconfirmedTaskCarriesNothing(t *testing.T) {
+	h := adoptingHarness(t)
+	h.rt.FailAdoptWorkingCopy(adoptRefusal(staleLockRefusal))
+	const task = "the task"
+	h.must(RequestDeliver{Claim: h.token, Task: task, Phase: phase.Implementing})
+	wantTakeBackPending(h, task)
+
+	// Block only the delivery writes, after the queue's own write lands.
+	h.store.fail("PutDelivery", errBoom)
+	h.observe(runtime.Alive)
+	if p := h.pending(); p.SendFailures != 2 || !p.ConfirmedAt.IsZero() {
+		t.Fatalf("after the re-send, pending = %+v, want two refused sends and no confirmation", p)
+	}
+	if p := h.store.load(h.token).Pending; p == nil || p.SendFailures != 1 {
+		t.Fatalf("after the re-send, stored pending = %+v, want only the first refusal recorded", p)
+	}
+	err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
+	stored := h.store.load(h.token)
+	if stored.State != StateSuspended || err != nil {
+		t.Errorf("suspension returned %v and stored state %s, want nil and %s", err, stored.State, StateSuspended)
+	}
+	h.m.mu.Lock()
+	carry := h.m.carriesPending()
+	h.m.mu.Unlock()
+	if carry {
+		t.Error("the claim still carries a delivery that was never confirmed")
+	}
+	if stored.Pending == nil || stored.Pending.Task != task || !stored.Pending.ConfirmedAt.IsZero() {
+		t.Errorf("stored pending = %+v, want task %q pending and unconfirmed", stored.Pending, task)
+	}
+	wantTakeBackPending(h, task)
 }
 
 // workingClaimBeforeTakeBack returns the working claim after one death and a relaunch. Its

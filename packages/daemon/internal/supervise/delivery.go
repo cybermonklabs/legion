@@ -2832,10 +2832,9 @@ func (m *Machine) turnNews() []byte {
 // wait for the prompts' results is over before that write, which is safe here, where interrupted
 // ends the wait after its own write: this clears ConfirmedAt in memory first, so the claim a
 // failed owed write leaves is one settle reads as a task still waiting rather than as a turn that
-// is over (turnOver, resultPending). A failed write with no prompt left outstanding makes later
-// claim writes carry the take-back (carryTakeBack). A telling that moved goes in the same write
-// as the delivery, the claim and the delivery together, so a restart never reads a record told
-// by a confirmation the delivery no longer holds.
+// is over (turnOver, resultPending). A telling that moved goes in the same write as the delivery,
+// the claim and the delivery together, so a restart never reads a record told by a confirmation
+// the delivery no longer holds.
 //
 // A confirmation taken back was never the worker's, so the claim's handshake gives back its own
 // too (takeBackConfirmation); a confirmation kept for an outstanding prompt keeps the handshake's
@@ -2849,14 +2848,14 @@ func (m *Machine) takeBackPending(ctx context.Context, read bool) error {
 	m.answeredBusy = ""
 	p := m.claim.Pending
 	id, kept := rotateTaskID(p.ID), m.awaitsResult()
-	var moved, handshakeMoved bool
+	var moved, cleared, handshakeMoved bool
 	if kept {
 		moved = m.moveTelling(p.ID, id)
 	} else {
 		// No prompt of the task is left whose turn can start, so no copy of the news a prompt
 		// carried stands either (Delivery.Carried); a confirmation it clears ends its credit with
 		// the write.
-		handshakeMoved = m.takeBackConfirmation(p)
+		cleared, handshakeMoved = m.takeBackConfirmation(p)
 		if !read {
 			m.clearReadMark(p)
 		}
@@ -2874,9 +2873,8 @@ func (m *Machine) takeBackPending(ctx context.Context, read bool) error {
 		err = m.putDelivery(ctx, next)
 	}
 	if m.saved(m.writeFailed(method, err)) != nil {
-		if !kept {
-			m.carryTakeBack()
-		} else if moved {
+		m.carryTakeBack(cleared)
+		if kept && moved {
 			// The confirmation stays under the id the write could not move it from.
 			m.moveTelling(id, p.ID)
 		}
@@ -2887,8 +2885,10 @@ func (m *Machine) takeBackPending(ctx context.Context, read bool) error {
 }
 
 // takeBackConfirmation clears the pending delivery p's confirmation, and the claim's handshake's
-// with it where that confirmation was p's own (EntryHandshake.unconfirmed). It answers whether the
-// handshake changed, which is whether the write that records the take-back must carry the claim.
+// with it where that confirmation was p's own (EntryHandshake.unconfirmed). It answers whether it
+// cleared a confirmation p held, which is what a failed write of the take-back hands carryTakeBack,
+// and whether the handshake changed, which is whether the write that records the take-back must
+// carry the claim.
 // A let-go's take-back of the task (interrupted) does not come here, since its task becomes the
 // claim's only once its write lands: it gives the handshake's confirmation back by the same
 // reading where the confirmation is in doubt (confirmationInDoubt), and keeps it where a turn of
@@ -2900,28 +2900,27 @@ func (m *Machine) takeBackPending(ctx context.Context, read bool) error {
 // any more, and the copy of that news goes with the confirmation (Delivery.Carried, copyTurnNews,
 // which writes none with no prompt outstanding): the write that records the take-back ends the
 // credit the copy held, and no other (the claim store's design_news_told_in).
-//
-// Each caller makes the next claim write carry the take-back if it has not landed (carryTakeBack).
-func (m *Machine) takeBackConfirmation(p *Delivery) bool {
-	handshake, moved := m.claim.Handshake.unconfirmed(*p)
+func (m *Machine) takeBackConfirmation(p *Delivery) (cleared, handshakeMoved bool) {
+	cleared = !p.ConfirmedAt.IsZero()
+	handshake, handshakeMoved := m.claim.Handshake.unconfirmed(*p)
 	p.ConfirmedAt = time.Time{}
 	m.copyTurnNews(p)
-	if !moved {
-		return false
+	if handshakeMoved {
+		m.claim.Handshake = handshake
 	}
-	m.claim.Handshake = handshake
-	return true
+	return cleared, handshakeMoved
 }
 
 // carryTakeBack marks that memory took back a confirmation the store's row still holds: every
 // claim write carries the pending delivery until a write of both lands (carriesPending). A claim
 // write that landed alone could store the claim's turn over beside the delivery still confirmed,
-// which a restart retires as served (settle, retirePending). letGo marks it before its caller's
-// write, takeBackPending after its write fails with no prompt left outstanding, and refused after
-// its write fails when it took the confirmation back. A refused write's rebuild drops the
-// obligation with the rest of memory (build).
-func (m *Machine) carryTakeBack() {
-	m.carryPending = true
+// which a restart retires as served (settle, retirePending). A task found unconfirmed has no
+// confirmation to retire, so the claim's writes stay free of the delivery's (putClaim). A refused
+// write's rebuild drops the obligation with the rest of memory (build).
+func (m *Machine) carryTakeBack(cleared bool) {
+	if cleared {
+		m.carryPending = true
+	}
 }
 
 // moveTelling hands what the confirmation of delivery from told (confirmCarrying) to to, the id

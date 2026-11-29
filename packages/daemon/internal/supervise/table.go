@@ -2004,13 +2004,12 @@ func refused(m *Machine, ctx context.Context, ev Event) error {
 	resend := m.helloDuringSend
 	m.helloDuringSend = false
 	p := m.claim.Pending
-	untold, handshakeMoved := false, false
-	tookBack := !m.awaitsResult()
-	if tookBack {
+	untold, cleared, handshakeMoved := false, false, false
+	if !m.awaitsResult() {
 		// No prompt of the task is outstanding, acknowledged or held, so no copy of its news
 		// stands, and the write below ends the credit of a confirmation it takes back
 		// (Delivery.Carried, takeBackConfirmation).
-		handshakeMoved = m.takeBackConfirmation(p)
+		cleared, handshakeMoved = m.takeBackConfirmation(p)
 		untold = m.moveTelling(p.ID, "")
 	}
 	// The split: the outcome the send's error carries, as the one rule of the refusal paths reads
@@ -2021,7 +2020,7 @@ func refused(m *Machine, ctx context.Context, ev Event) error {
 	switch outcome {
 	case runtime.OutcomeAgentBusy:
 		msg = "supervise: the agent refused the prompt; it is in a turn of its own, whose end sends the task again"
-		if !tookBack {
+		if m.awaitsResult() {
 			level, msg = slog.LevelInfo, "supervise: the agent refused the prompt; it is busy with the turn of an earlier prompt of this task, whose result settles the task"
 			args = append(args, "outstanding", m.outstanding)
 		}
@@ -2044,9 +2043,7 @@ func refused(m *Machine, ctx context.Context, ev Event) error {
 		err = m.putPending(ctx)
 	}
 	if err != nil {
-		if tookBack {
-			m.carryTakeBack()
-		}
+		m.carryTakeBack(cleared)
 		m.log.Warn("supervise: the failed send was not recorded on the delivery; settle writes it again and the charge goes on",
 			"delivery", r.DeliveryID, "error", err)
 	}

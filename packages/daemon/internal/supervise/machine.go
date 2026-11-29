@@ -5519,9 +5519,9 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 	m.relaunch, m.podRoundWaiting, m.awaitsPod = nil, false, nil
 	m.wake = nil
 	if m.sendUnproven() {
-		m.takeBackConfirmation(m.claim.Pending)
+		cleared, _ := m.takeBackConfirmation(m.claim.Pending)
 		m.unsaved = true
-		m.carryTakeBack()
+		m.carryTakeBack(cleared)
 	}
 	m.forgetSend()
 	m.forgetOutstanding()
@@ -5897,9 +5897,10 @@ func (m *Machine) bounded(ctx context.Context) (context.Context, context.CancelF
 // While a take-back must be carried (carryTakeBack), the claim is never written alone
 // (carriesPending): the delivery goes in the same transaction (putClaimAndPending), whichever
 // caller writes the claim — persist, which a decision and an update round's mark (markRound)
-// write through, and a pause's stop (persistStop). Written apart, a stop between the writes would
-// restore the stopped claim beside a delivery still confirmed by a turn that may have been another
-// input's, which a restart reads as served. Every other claim write leaves the delivery to its own
+// write through, and a pause's stop (persistStop). Written apart, a claim write can land alone
+// beside a delivery the store still holds confirmed, if the daemon stops between the writes after
+// a let-go or the store does not take the delivery write. A restart reads those rows as a turn
+// that served the task (carryTakeBack). Every other claim write leaves the delivery to its own
 // write, so an outage on the delivery's table does not hold the claim's writes too.
 func (m *Machine) putClaim(ctx context.Context) error {
 	if m.carriesPending() {
