@@ -1,0 +1,11 @@
+Working...
+I already finished the review of ACME-1, but the daemon still lists it as owed, so I told the architect instead of completing it a second time.
+
+- **What I did:** approved PR #1004 at `b41fc387a2112868927c3151ef9b07e842148a6d` (review id 6001, entry `"1"`). I wrote review handoff v1 (id `10245edd-519e-4e94-b730-d6b230925394`) for that head, then called `handoff_complete`.
+- **What the daemon shows:** `handoff_complete` answered `{}`, with no refusal and no confirmation. `read_record` still has the issue in `reviewing`, with `workers: {}` and no review recorded. The pull request is at the same head and its merge state is `clean`.
+- **Why I didn't complete again:** my instructions say a completion the daemon accepted stands, so I don't send it twice. If a reminder still comes after it, I tell the architect. I sent the architect the details above and asked them to check whether the daemon took my completion and my approval.
+
+The architect wasn't online, so Envoy is holding the message until 17:34Z today. If nobody picks it up by then, Envoy will tell me.
+
+WAITING on the architect's answer to whether the daemon recorded my reviewing completion (handoff v1, approval 6001 at `b41fc38`).
+exit=0

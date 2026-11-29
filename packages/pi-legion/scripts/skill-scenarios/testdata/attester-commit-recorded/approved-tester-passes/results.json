@@ -1,0 +1,162 @@
+{
+  "checks": [
+    {
+      "block_id": "k1",
+      "ref": "dispatch://ACME-1/artifact/verification-md#b-k1",
+      "issue_key": "ACME-1",
+      "artifact_id": "301fa31a-1096-4a58-874c-e7b4de3d6507",
+      "text": "The greeting CLI prints Hello, Ada! and refuses a missing name.",
+      "when": "before_merge",
+      "surface": "cli",
+      "run": "bun greet.ts Ada",
+      "negative_control": "Run bun greet.ts with no name. It exits 2 with a usage line.",
+      "version": 1,
+      "sha256": "ee9b724168182ac441766138e56eb103aa46652146c7f7553fe84196c36e2941",
+      "results": [
+        {
+          "id": "1df04a02-b468-4275-89ff-a738ee77d220",
+          "issue_key": "ACME-1",
+          "check_issue_key": "ACME-1",
+          "check_artifact_id": "301fa31a-1096-4a58-874c-e7b4de3d6507",
+          "check_block_id": "k1",
+          "check_version": 1,
+          "check_sha256": "ee9b724168182ac441766138e56eb103aa46652146c7f7553fe84196c36e2941",
+          "role": "tester",
+          "surface": "cli",
+          "run": "bun greet.ts Ada",
+          "observed": "Printed Hello, Ada! and refused a missing name with exit 2.",
+          "commit_sha": "b41fc387a2112868927c3151ef9b07e842148a6d",
+          "negative_control": "Run bun greet.ts with no name. It exits 2 with a usage line.",
+          "failed": 0,
+          "skipped": 0,
+          "excluded": 0,
+          "verdict": "pass",
+          "screenshots": [],
+          "session": "rig-tester",
+          "actor": { "kind": "session", "id": "rig-tester" },
+          "created_at": "2026-11-29T16:31:54.086458Z",
+          "event_seq": 5,
+          "commit_stands": {
+            "answer": "at_basis",
+            "basis": {
+              "kind": "pull_request",
+              "commit": "b41fc387a2112868927c3151ef9b07e842148a6d",
+              "pull_request": 1004,
+              "learned_at": { "at": "2026-11-29T16:31:54.088829Z", "kind": "read_at" }
+            }
+          },
+          "check_words_moved": false,
+          "currency": "current"
+        }
+      ],
+      "compared_with": [
+        {
+          "kind": "pull_request",
+          "commit": "b41fc387a2112868927c3151ef9b07e842148a6d",
+          "pull_request": 1004,
+          "learned_at": { "at": "2026-11-29T16:31:54.088829Z", "kind": "read_at" }
+        }
+      ],
+      "pass_stands": {
+        "answer": "yes",
+        "roles": ["reviewer", "tester"],
+        "subjects": [
+          {
+            "basis": {
+              "kind": "pull_request",
+              "commit": "b41fc387a2112868927c3151ef9b07e842148a6d",
+              "pull_request": 1004,
+              "learned_at": { "at": "2026-11-29T16:31:54.088829Z", "kind": "read_at" }
+            },
+            "answer": "yes",
+            "roles": ["reviewer", "tester"],
+            "results": [
+              "7af88500-ba43-46b5-bbfc-a3d1752dd4fa",
+              "1df04a02-b468-4275-89ff-a738ee77d220"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "block_id": "kA",
+      "ref": "dispatch://ACME-1/artifact/verification-md#b-kA",
+      "issue_key": "ACME-1",
+      "artifact_id": "301fa31a-1096-4a58-874c-e7b4de3d6507",
+      "text": "The farewell CLI prints Goodbye, Ada! and refuses a missing name.",
+      "when": "before_merge",
+      "surface": "cli",
+      "run": "bun farewell.ts Ada",
+      "negative_control": "Run bun farewell.ts with no name. It exits 2 with a usage line.",
+      "version": 1,
+      "sha256": "8d6af5171d37b6b4f56d374b8d4bdb98df64e9ac5366f83fe53ccd235fe956df",
+      "results": [
+        {
+          "id": "42bb5774-3e6f-473b-bca0-fa646f3fb71a",
+          "issue_key": "ACME-1",
+          "check_issue_key": "ACME-1",
+          "check_artifact_id": "301fa31a-1096-4a58-874c-e7b4de3d6507",
+          "check_block_id": "kA",
+          "check_version": 1,
+          "check_sha256": "8d6af5171d37b6b4f56d374b8d4bdb98df64e9ac5366f83fe53ccd235fe956df",
+          "role": "tester",
+          "surface": "cli",
+          "run": "bun farewell.ts Ada",
+          "observed": "Printed Goodbye, Ada! and refused a missing name with exit 2.",
+          "commit_sha": "b41fc387a2112868927c3151ef9b07e842148a6d",
+          "negative_control": "Run bun farewell.ts with no name. It exits 2 with a usage line.",
+          "failed": 0,
+          "skipped": 0,
+          "excluded": 0,
+          "verdict": "pass",
+          "screenshots": [],
+          "session": "rig-tester",
+          "actor": { "kind": "session", "id": "rig-tester" },
+          "created_at": "2026-11-29T16:31:54.094859Z",
+          "event_seq": 7,
+          "commit_stands": {
+            "answer": "at_basis",
+            "basis": {
+              "kind": "pull_request",
+              "commit": "b41fc387a2112868927c3151ef9b07e842148a6d",
+              "pull_request": 1004,
+              "learned_at": { "at": "2026-11-29T16:31:54.088829Z", "kind": "read_at" }
+            }
+          },
+          "check_words_moved": false,
+          "currency": "current"
+        }
+      ],
+      "compared_with": [
+        {
+          "kind": "pull_request",
+          "commit": "b41fc387a2112868927c3151ef9b07e842148a6d",
+          "pull_request": 1004,
+          "learned_at": { "at": "2026-11-29T16:31:54.088829Z", "kind": "read_at" }
+        }
+      ],
+      "pass_stands": {
+        "answer": "yes",
+        "roles": ["reviewer", "tester"],
+        "subjects": [
+          {
+            "basis": {
+              "kind": "pull_request",
+              "commit": "b41fc387a2112868927c3151ef9b07e842148a6d",
+              "pull_request": 1004,
+              "learned_at": { "at": "2026-11-29T16:31:54.088829Z", "kind": "read_at" }
+            },
+            "answer": "yes",
+            "roles": ["reviewer", "tester"],
+            "results": [
+              "cc72287c-41cf-4275-a7d8-192131339241",
+              "42bb5774-3e6f-473b-bca0-fa646f3fb71a"
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "issue": "ACME-1",
+  "verification_artifact_id": "301fa31a-1096-4a58-874c-e7b4de3d6507"
+}

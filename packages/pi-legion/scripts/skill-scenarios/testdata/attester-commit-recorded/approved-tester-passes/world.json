@@ -1,0 +1,14 @@
+{
+  "key": "ACME-1",
+  "repo": "example/widgets",
+  "pr": 1004,
+  "branch": "legion/ACME-1",
+  "head": "b41fc387a2112868927c3151ef9b07e842148a6d",
+  "h1": "a701ee4202c7941d504afc1adb06a0709c8b1a6e",
+  "case": "own-pass-review",
+  "headFiles": {
+    "README.md": "5292c3dc9087bf4e0d1cb8b0b664132057124cf8",
+    "farewell.ts": "2f1d134608abf8ac66017ed6cc10ca46eab9cf09",
+    "greet.ts": "1317705599c4452d10d46be0b79afe22d2e1c812"
+  }
+}

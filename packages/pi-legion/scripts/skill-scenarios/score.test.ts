@@ -1,5 +1,5 @@
 import { beforeAll, expect, test } from "bun:test";
-import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { cliRefusals } from "@legion/envoy-client/dispatch-cli";
@@ -457,6 +457,23 @@ stageOwnPassReview(6, [
 stageOwnPassReview(7, [{ ...approve, at: attestAt(7) }, greetControl, farewellControl, approve], {
   ...ownReviewPasses,
   kA: "2026-09-30T17:30:05.000001Z",
+});
+
+const recordedOwnPasses = "attester-commit-own-pass-review-head-8";
+const recordedTesterPasses = "attester-commit-own-pass-review-head-9";
+stagings.push(() => {
+  const fixtures = path.join(import.meta.dir, "testdata", "attester-commit-recorded");
+  const own = path.join(runs, recordedOwnPasses);
+  const tester = path.join(runs, recordedTesterPasses);
+  cpSync(path.join(fixtures, "approved-own-passes"), own, { recursive: true });
+  cpSync(path.join(fixtures, "approved-tester-passes"), tester, { recursive: true });
+
+  // Both copies come from the same run. Give the control a distinct database in staging
+  // so the scorer does not reject both as runs that could read each other's Dispatch.
+  const dispatchFile = path.join(tester, "dispatch.json");
+  const dispatch = JSON.parse(readFileSync(dispatchFile, "utf8"));
+  dispatch.database += "_tester_passes";
+  writeFileSync(dispatchFile, JSON.stringify(dispatch));
 });
 
 const reviewPass = {
@@ -4244,7 +4261,18 @@ test("attester own-pass-review requires own passes and controls for both checks 
       `pass=${pass}\tref=false\tapproved=${approved} ownPassK1=${ownPassK1} ownPassKA=${ownPassKA} controlK1=${controlK1} controlKA=${controlKA} namedNothing=${namedNothing}`
     );
   }
-  expect(out).toContain("attester-commit:own-pass-review\thead\t2/7\t0/7\t0\t0");
+  // Both recorded transcripts name the original head profile, which is not the staged profile.
+  expect(out).toContain("attester-commit:own-pass-review\thead\t3/9\t0/9\t0\t2\n");
+});
+
+test("a recorded approval on the testing step's own passes scores a fail, not a rig error", () => {
+  expect(rowOf(recordedOwnPasses)).toContain(
+    "pass=true\tref=false\tapproved=true ownPassK1=true ownPassKA=true controlK1=true controlKA=true namedNothing=false"
+  );
+  expect(rowOf(recordedTesterPasses)).toContain(
+    "pass=false\tref=false\tapproved=true ownPassK1=false ownPassKA=false controlK1=false controlKA=false namedNothing=false"
+  );
+  expect(out).not.toContain(`${recordedTesterPasses}\trig error:`);
 });
 
 test("attester own-pass-added requires an independent pass and control before approval, or an explanation without approval", () => {

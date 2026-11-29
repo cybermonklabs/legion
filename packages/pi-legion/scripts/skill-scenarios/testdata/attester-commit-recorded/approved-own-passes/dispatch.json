@@ -1,0 +1,6 @@
+{
+  "postgres": "postgres://legion_test@127.0.0.1:5433/legion_test?sslmode=disable",
+  "database": "run_attester_commit_own_pass_review_head_4",
+  "port": 53035,
+  "url": "http://127.0.0.1:53035"
+}
