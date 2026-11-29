@@ -149,6 +149,13 @@ type sendOutcome struct {
 	refused    *ResolvedMention
 }
 
+// refusedWith is the outcome of a send to a target the Legion agent registry named that answers
+// answer, the listener's own resolution of the route, as refused: answer's resolve error is the
+// failure, and the attempt records answer in place of the registry's target.
+func refusedWith(answer *ResolvedMention) sendOutcome {
+	return sendOutcome{failure: answer.ResolveError, refused: answer}
+}
+
 // resolvedDelivery is one already-resolved delivery as sendResolvedDelivery sends it: the
 // recipient its resolution named (target) and the route its row names (route), the body, the
 // idempotency key and the urgency every send of it carries, what the delivered thing wants back
@@ -182,12 +189,13 @@ type resolvedDelivery struct {
 // an envelope returned beside a failure would read as the session's answer
 // (TestSendResolvedDeliveryReportsNoEnvelopeWithAnyFailure).
 //
-// A receipt timeout is worded differently from every other failure, and only here. The listener
-// publishes the envelope before it answers, so a send whose answer missed the window may have
-// landed. A 503 whose code says the message may be stored (dispatchenvoy.ErrStoreUnconfirmed) may
-// have landed too, and is worded as that cause (storeUnconfirmedText), not as a receipt timeout:
-// the listener did answer. What the row records is only that CAUSE. Whether retrying is safe
-// depends on how old the attempt is - a repeat is recognised only inside
+// A receipt timeout is worded differently from every other failure, and only here
+// (listenerFailureText, which a publish for a role's first holder words its failures by too). The
+// listener publishes the envelope before it answers, so a send whose answer missed the window may
+// have landed. A 503 whose code says the message may be stored (dispatchenvoy.ErrStoreUnconfirmed)
+// may have landed too, and is worded as that cause (storeUnconfirmedText), not as a receipt
+// timeout: the listener did answer. What the row records is only that CAUSE. Whether retrying is
+// safe depends on how old the attempt is - a repeat is recognised only inside
 // DELIVERY_DUPLICATE_WINDOW_MS, whose doc in packages/contracts states the promise - so that
 // guidance is composed at render time against the attempt's age, never frozen into the row here. A
 // row written today would otherwise still promise a safe retry next week.
@@ -244,17 +252,11 @@ func (s *server) sendResolvedDelivery(ctx context.Context, d resolvedDelivery) s
 		input.Role = routeRole(d.route)
 	}
 	send, err := s.deps.Envoy.Send(ctx, input)
-	if errors.Is(err, dispatchenvoy.ErrReceiptTimeout) {
-		return sendOutcome{failure: receiptTimeoutText}
-	}
-	if errors.Is(err, dispatchenvoy.ErrStoreUnconfirmed) {
-		return sendOutcome{failure: storeUnconfirmedText}
-	}
 	if target.redirect != nil && errors.Is(err, dispatchenvoy.ErrNotFound) {
-		return sendOutcome{failure: target.redirect.listenerAnswer.ResolveError, refused: &target.redirect.listenerAnswer}
+		return refusedWith(&target.redirect.listenerAnswer)
 	}
 	if err != nil {
-		return sendOutcome{failure: deliveryErrorText(err)}
+		return sendOutcome{failure: listenerFailureText(err)}
 	}
 	// The listener's own word for what it did with the message: handed to a running session, or
 	// stored for one it knows that is not running. A listener that predates the field answers
@@ -271,7 +273,7 @@ func (s *server) sendResolvedDelivery(ctx context.Context, d resolvedDelivery) s
 	// the copy the listener stored. The check comes before the duplicate's, since a take-over's
 	// retry of this send is a duplicate of the copy the first try stored.
 	if target.redirect != nil && queued {
-		return sendOutcome{failure: target.redirect.listenerAnswer.ResolveError, refused: &target.redirect.listenerAnswer}
+		return refusedWith(&target.redirect.listenerAnswer)
 	}
 	// A duplicate stored nothing new. Its envelope id names the copy the stream holds under the
 	// same key on a listener of this release, which may be an earlier attempt's or another
@@ -281,6 +283,21 @@ func (s *server) sendResolvedDelivery(ctx context.Context, d resolvedDelivery) s
 		return sendOutcome{duplicate: true, queued: queued}
 	}
 	return sendOutcome{envelopeID: &send.EnvelopeID, queued: queued}
+}
+
+// listenerFailureText is the failure a delivery's send or publish records for the listener
+// client's error err: a receipt timeout and a store the listener could not confirm in the words
+// of that cause (receiptTimeoutText, storeUnconfirmedText), since either may have landed, and
+// every other error as deliveryErrorText words it.
+func listenerFailureText(err error) string {
+	switch {
+	case errors.Is(err, dispatchenvoy.ErrReceiptTimeout):
+		return receiptTimeoutText
+	case errors.Is(err, dispatchenvoy.ErrStoreUnconfirmed):
+		return storeUnconfirmedText
+	default:
+		return deliveryErrorText(err)
+	}
 }
 
 // routeRole is the role route names, for a route to a role ("role:<role>"), and "" for every
@@ -348,8 +365,8 @@ func deliveryExpectsReply(delivery string, wanted contracts.ExpectsReply) contra
 // answers it or the outbox settles it. Its 200 - a live session claimed the role by the publish
 // and took the message - is a delivery like any send's. Its 404, nothing kept - which a listener
 // of an earlier release, that ignores the post, answers - and every other refusal or failure is
-// the failure the listener's answer gives, worded as a send's is (deliveryErrorText,
-// receiptTimeoutText, storeUnconfirmedText), with no envelope.
+// the failure the listener's answer gives, worded as a send's is (listenerFailureText), with no
+// envelope.
 //
 // A connected-only send - a model or thinking switch, or a message whose request asked for a
 // running session - asks for a session that is running now, and a kept message waits for one
@@ -358,7 +375,7 @@ func deliveryExpectsReply(delivery string, wanted contracts.ExpectsReply) contra
 func (s *server) publishForRole(ctx context.Context, d resolvedDelivery) sendOutcome {
 	kept := d.target.redirect
 	if d.connectedOnly {
-		return sendOutcome{failure: kept.listenerAnswer.ResolveError, refused: &kept.listenerAnswer}
+		return refusedWith(&kept.listenerAnswer)
 	}
 	carried, _ := model.EventBody(d.body)
 	published, err := s.deps.Envoy.PublishToRole(ctx, dispatchenvoy.RolePublishInput{
@@ -370,14 +387,8 @@ func (s *server) publishForRole(ctx context.Context, d resolvedDelivery) sendOut
 		Urgency:        deref(d.urgency),
 		ExpectsReply:   deliveryExpectsReply(d.target.Delivery, d.wanted),
 	})
-	if errors.Is(err, dispatchenvoy.ErrReceiptTimeout) {
-		return sendOutcome{failure: receiptTimeoutText}
-	}
-	if errors.Is(err, dispatchenvoy.ErrStoreUnconfirmed) {
-		return sendOutcome{failure: storeUnconfirmedText}
-	}
 	if err != nil {
-		return sendOutcome{failure: deliveryErrorText(err)}
+		return sendOutcome{failure: listenerFailureText(err)}
 	}
 	return sendOutcome{envelopeID: &published.EnvelopeID, queued: published.Kept}
 }
@@ -410,14 +421,14 @@ func (k keptRoleReplier) takes(target, sessionID, state, session string) bool {
 // not name is. A listener that did not answer is the 503 ENVOY_UNAVAILABLE the replier retries,
 // never a refusal.
 func (s *server) keptRoleHolder(ctx context.Context, target string) (keptRoleReplier, error) {
-	route, err := model.ParseRoute(target)
-	if err != nil || route.Kind != "role" {
+	role := routeRole(target)
+	if role == "" {
 		return keptRoleReplier{}, nil
 	}
 	if s.deps.Envoy == nil {
 		return keptRoleReplier{}, errorf(http.StatusServiceUnavailable, "ENVOY_UNAVAILABLE", "%s", listenerNotConfiguredText)
 	}
-	holder, err := s.deps.Envoy.Role(ctx, route.ID)
+	holder, err := s.deps.Envoy.Role(ctx, role)
 	if errors.Is(err, dispatchenvoy.ErrNoRoleHolder) {
 		return keptRoleReplier{}, nil
 	}
@@ -765,11 +776,6 @@ func (s *server) completeCommentDelivery(
 	sent.State, sent.Error = deliveryOutcome(outcome.failure, outcome.queued)
 	sent.Duplicate, sent.EnvelopeID = outcome.duplicate, outcome.envelopeID
 	return settleDeliveryAttempt(ctx, s, sent,
-		// The outcome is recorded on the pending attempt this sender claimed, and the row it
-		// left returned; pgx.ErrNoRows says the attempt is no longer that row. The copy the
-		// listener kept for a role may have ended, and the outbox read its notice, before this
-		// send's report is recorded: the attempt is then recorded failed, with no envelope, as
-		// the outbox's own settle would have left it had it found the attempt queued.
 		func(ctx context.Context, tx pgx.Tx) (model.CommentDelivery, error) {
 			post := listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment, ID: comment.ID}
 			state, failure, envelopeID, err := keptDeliveryExpired(ctx, tx, post, sent.Target, sent.State, sent.Error, sent.EnvelopeID)

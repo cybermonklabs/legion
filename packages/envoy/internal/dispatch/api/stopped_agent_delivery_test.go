@@ -35,19 +35,19 @@ const (
 // and holds no entry for any other role token, such as legion-test-test-1-reviewer. Its registry
 // reads fail while registryDown is set, and its entries carry `answering: false` while
 // notAnswering is set, as the entries of a project whose daemon runs without `answers` do. While
-// released is set its entries carry `released: true`, as the listener of 043f9c67 answered the
-// entry its daemon wrote for a claim idle release suspended; the registry's entry no longer
-// declares that field, so this is where a TestReleased test writes it. Its role reads answer the
-// role token's project's flag beside the entries, an empty list's included (`answering`, true
-// unless notAnswering is set). It takes every send, as its hand-off does, and records the session
-// each one is for; while refuseSends is set it records each and refuses it as a listener with no
-// daemon answering for the agent does. It records every role publish's body too, and answers it
-// as the publish route answers a role no live session holds: 202 kept, or, while publishAnswer
-// names it, 200 for a live holder that claimed the role meanwhile or 404 for a publish it kept
-// nothing of. While storeSends is set it takes each send as main's listener takes a send to a
-// session Envoy still knows that no daemon answers for (#2643): 200, stored for that session,
-// state stopped. Its role lookup names roleHolder as the role's live holder while that is set, and
-// does not answer while rolesDown is set.
+// released is set its entries carry `released: true`, as an earlier listener answered the entry
+// its daemon wrote for a claim idle release suspended; the registry's entry no longer declares
+// that field, so this is where a TestReleased test writes it. Its role reads answer the role
+// token's project's flag beside the entries, an empty list's included (`answering`, true unless
+// notAnswering is set). It takes every send, as its hand-off does, and records the session each
+// one is for; while refuseSends is set it records each and refuses it as a listener with no daemon
+// answering for the agent does. It records every role publish's body too, and answers it as the
+// publish route answers a role no live session holds: 202 kept, or, while publishAnswer names it,
+// 200 for a live holder that claimed the role meanwhile or 404 for a publish it kept nothing of.
+// While storeSends is set it takes each send as the listener takes a send to a session Envoy still
+// knows that no daemon answers for: 200, stored for that session, state stopped. Its role lookup
+// names roleHolder as the role's live holder while that is set, and does not answer while
+// rolesDown is set.
 //
 // It records what the listener's own routes make of each send it took as handed off (handedOff):
 // the send is published on the hand-off subject of its session under the project test
@@ -81,8 +81,8 @@ func newStoppedAgentListener(t *testing.T) *stoppedAgentListener {
 			// false while the project has stated none.
 			"answering": !listener.notAnswering.Load(),
 		}
-		// The listener of 043f9c67 answered `released` for the entry its daemon wrote for a claim
-		// idle release suspended, and omitted it otherwise.
+		// An earlier listener answered `released` for the entry its daemon wrote for a claim idle
+		// release suspended, and omitted it otherwise.
 		if listener.released.Load() {
 			entry["released"] = true
 		}

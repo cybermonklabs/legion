@@ -1,9 +1,10 @@
 import { type ExpectsReply, ROLE_TOPIC_PREFIX } from "@legion/contracts";
 
 // The answers of the fake Envoy listener's publish route (`POST /v1/messages/publish` in
-// e2e/fake-envoy.ts) to a role publish. The route reads the role's holder from its own fixture and
-// hands it here as that file's `asAnswered` gives it, so this module imports nothing of that file,
-// which starts the listener when it is loaded.
+// e2e/fake-envoy.ts) to a role publish, and the no-holder refusal that route shares with the role
+// lookup. The route reads the role's holder from its own fixture and hands it here as that file's
+// `asAnswered` gives it, so this module imports nothing of that file, which starts the listener
+// when it is loaded.
 
 /** A publish through the listener's publish route (`POST /v1/messages/publish`), as Dispatch's
  *  listener client writes one for a role it keeps a message for (`PublishToRole`): the role's
@@ -90,28 +91,26 @@ export function dispatchPostRefusal(published: PublishedMessage): Response | und
   return Response.json({ error: message, expected: [DISPATCH_POST_FIELD] }, { status: 400 });
 }
 
-/** The real listener's 404 to a role publish whose keep would tell nobody, to a role with no live
- *  holder (`requestRecord.refuseRoleNoSourceSession`, `roleSend.keepTellsNobody` in
- *  packages/envoy/cmd/listener): the publish names no source session and delivers no Dispatch
- *  post, so a copy kept for the role would expire with no word to anyone, and nothing is kept. It
- *  is the role's no-holder refusal (`roleHolderRefusal`) - unclaimed, or holder_lapsed naming the
- *  holder whose claim stands - with `NO_SOURCE_SESSION_NOT_KEPT` ending its error. This listener
- *  models no claim revisions, so the lapsed answer carries none. */
-export function noSourceSessionRefusal(role: string, holder: AnsweredHolder | undefined): Response {
+/** The real listener's 404 of a role whose claim has no live holder (`roleHolderRefusal` in
+ *  packages/envoy/cmd/listener/role_holder.go), which its role lookup and its publish route both
+ *  answer: unclaimed for a role nobody holds, or holder_lapsed naming `holder`, whose claim
+ *  stands, with `suffix` ending its error. This listener models no claim revisions, so the lapsed
+ *  answer carries none. */
+export function roleHolderRefusal(
+  role: string,
+  holder: AnsweredHolder | undefined,
+  suffix = ""
+): Response {
   if (holder === undefined) {
     return Response.json(
-      {
-        claim_revision: 0,
-        error: `no holder for role ${role}${NO_SOURCE_SESSION_NOT_KEPT}`,
-        reason: "unclaimed",
-      },
+      { claim_revision: 0, error: `no holder for role ${role}${suffix}`, reason: "unclaimed" },
       { status: 404 }
     );
   }
   return Response.json(
     {
       claim_released: false,
-      error: `role ${role} holder ${holder.session_id} lapsed; claim retained (last seen ${holder.last_seen})${NO_SOURCE_SESSION_NOT_KEPT}`,
+      error: `role ${role} holder ${holder.session_id} lapsed; claim retained (last seen ${holder.last_seen})${suffix}`,
       holder: holder.session_id,
       holder_state: holder.state,
       last_seen: holder.last_seen,
@@ -119,6 +118,16 @@ export function noSourceSessionRefusal(role: string, holder: AnsweredHolder | un
     },
     { status: 404 }
   );
+}
+
+/** The real listener's 404 to a role publish whose keep would tell nobody, to a role with no live
+ *  holder (`requestRecord.refuseRoleNoSourceSession`, `roleSend.keepTellsNobody` in
+ *  packages/envoy/cmd/listener): the publish names no source session and delivers no Dispatch
+ *  post, so a copy kept for the role would expire with no word to anyone, and nothing is kept. It
+ *  is the role's no-holder refusal (`roleHolderRefusal`) with `NO_SOURCE_SESSION_NOT_KEPT` ending
+ *  its error. */
+export function noSourceSessionRefusal(role: string, holder: AnsweredHolder | undefined): Response {
+  return roleHolderRefusal(role, holder, NO_SOURCE_SESSION_NOT_KEPT);
 }
 
 /** The real listener's 202 to a role publish it keeps on the role's kept lane for the role's next

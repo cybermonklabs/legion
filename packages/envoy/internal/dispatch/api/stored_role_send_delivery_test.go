@@ -4,16 +4,12 @@ import "testing"
 
 // A person's message to a role nobody holds, whose newest registry entry is a finished agent's,
 // is redirected to that agent's session only so the agent's daemon can answer it. When no daemon
-// answers (the project's daemon runs without `answers`, or has stopped), main's listener takes the
+// answers (the project's daemon runs without `answers`, or has stopped), the listener takes the
 // redirected send as it takes any send to a session Envoy still knows: 200, stored for a session
-// that will not run again, state stopped (#2643). That is not an answer, so the message gets
-// what it got before the registry existed: the listener's own answer for the role, failed with no
-// holder, the same for a role message and a role mention. Recording it queued would tell the
-// person it reached the role while it sits on a dead session's subject until it expires.
-//
-// sjawhar/legion#2230's proof run 43920318131 (in the deployment repository) showed it under A13
-// with answers removed: the branch recorded the role message queued for the finished architect's
-// session, where the base commit recorded it failed, no holder for role.
+// that will not run again, state stopped. That is not an answer, so the message gets what it got
+// before the registry existed: the listener's own answer for the role, failed with no holder, the
+// same for a role message and a role mention. Recording it queued would tell the person it
+// reached the role while it sits on a dead session's subject until it expires.
 func TestARoleMessageTheListenerOnlyStoresForAFinishedSessionKeepsTheNoHolderFailure(t *testing.T) {
 	t.Parallel()
 	listener := newStoppedAgentListener(t)

@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"maps"
 	"net"
-	"net/url"
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -407,18 +405,8 @@ func TestHolderDiagnosisSaysAQueryItMayNotSeeIsNotVisible(t *testing.T) {
 // shows listener as idle with xact_start past the bound.
 func TestCensusDoesNotReportAnIdleSessionShowingAStaleTransactionStart(t *testing.T) {
 	t.Parallel()
-	raw := os.Getenv("DISPATCH_TEST_DATABASE_URL")
-	if raw == "" {
-		t.Skip("DISPATCH_TEST_DATABASE_URL must be set to run the census's database tests")
-	}
-	adminURL, err := url.Parse(raw)
-	if err != nil {
-		// url.Parse's own error quotes the URL, which carries a credential.
-		t.Fatal("DISPATCH_TEST_DATABASE_URL is not a URL")
-	}
-	adminURL.Path = "/postgres"
 	ctx := testwait.Context(t)
-	dbURL := testdb.DatabaseOn(t, adminURL.String(), "pgmigrate_idle_xact")
+	dbURL := testdb.DatabaseOn(t, fixtureServer(t, "DISPATCH_TEST_DATABASE_URL must be set to run the census's database tests"), "pgmigrate_idle_xact")
 
 	censusConn := connect(t, ctx, dbURL)
 	if _, err := censusConn.Exec(ctx, "create table schema_migrations (version integer primary key); insert into schema_migrations values (1)"); err != nil {
@@ -467,7 +455,18 @@ func TestCensusDoesNotReportAnIdleSessionShowingAStaleTransactionStart(t *testin
 	holderPID := holder.PgConn().PID()
 
 	const bound = 200 * time.Millisecond
-	time.Sleep(bound + 100*time.Millisecond)
+	// The holder began its transaction after the listener's last statement, so once the holder's
+	// transaction is open past the bound the listener has sat idle past it too.
+	testwait.Until(t, "the holder's transaction to be open past the bound", func() (string, bool) {
+		var age time.Duration
+		if err := censusConn.QueryRow(ctx,
+			"select clock_timestamp() - xact_start from pg_stat_activity where pid = $1",
+			holderPID,
+		).Scan(&age); err != nil {
+			t.Fatalf("read holder activity: %v", err)
+		}
+		return fmt.Sprintf("age=%v", age), age >= bound
+	})
 
 	var state string
 	var hasXactStart bool

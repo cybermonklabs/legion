@@ -74,10 +74,11 @@ test("a queued attempt is never offered a retry, and reads as stored for a stopp
   ]);
 });
 
-// sjawhar/legion#2230. A queued attempt that names no session was kept by the listener for the
-// role it was addressed to, whose Legion pod its daemon released: it waits on the role's kept
-// lane for one hour, for the role's next session. A queued attempt that names a session was
-// stored for that session, a role's holder included, and keeps the session wording.
+// A queued attempt that names no session was kept by the listener for a role's first holder: the
+// role it was addressed to, which no live session holds and the Legion agent registry holds no
+// entry for while its project answers (publishForRole). It waits on the role's kept lane for one
+// hour, for the role's next session. A queued attempt that names a session was stored for that
+// session, a role's holder included, and keeps the session wording.
 test("a queued role attempt with no session reads as kept for the role's next session", () => {
   const role = "role:legion-infra-infra-204-planner";
   expect(keptForRole(role, "")).toBe(true);

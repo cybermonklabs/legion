@@ -211,7 +211,7 @@ test("a kept copy whose forward to the role's holder was not confirmed is warned
         `Failed: ${KEPT_FORWARD_UNCONFIRMED_CAUSE} ${safeRetryGuidance("card", KEPT_FORWARD_UNCONFIRMED_CAUSE)}`
       )
     ).toBeTruthy();
-    expect(screen.getByText(/a forward to its holder was not confirmed/)).toBeTruthy();
+    expect(screen.queryByText(/didn't answer within the send window/)).not.toBeInTheDocument();
     expect(screen.getByText(/sending in a different mode delivers it again/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Use BTW instead" })).toBeTruthy();
@@ -306,10 +306,11 @@ test("a duplicate BTW still reads as waiting on an answer", () => {
   }
 });
 
-// sjawhar/legion#2230. A role-routed message to a role whose Legion pod its daemon released is
-// kept by the listener for the role's next session, for one hour. The card says so, rather than
-// calling the role a stopped session that gets it within 72 hours, and offers no Retry: the
-// listener took the message, and a repeat would keep a second copy for the same role.
+// A role-routed message to a role's first holder - a role no live session holds and the Legion
+// agent registry holds no entry for while its project answers (publishForRole) - is kept by the
+// listener for the role's next session, for one hour. The card says so, rather than calling the
+// role a stopped session that gets it within 72 hours, and offers no Retry: the listener took the
+// message, and a repeat would keep a second copy for the same role.
 test("a queued attempt kept for a role reads as kept for the role's next session, with no Retry", () => {
   const role = "role:legion-infra-infra-204-planner";
   const view = render(

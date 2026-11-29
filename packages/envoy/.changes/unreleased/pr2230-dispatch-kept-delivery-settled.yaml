@@ -1,7 +1,7 @@
 kind: Added
 body: |-
   Dispatch settles a delivery the listener kept for a role's first holder when no session takes
-  it. Its publish for such a role now names the comment or message it delivers (`dispatch_post`)
+  it. Its publish for such a role names the comment or message it delivers (`dispatch_post`)
   and is made on Dispatch's own identity alone (`ENVOY_ACCOUNT_TOKEN_FILE` or
   `ENVOY_ACCOUNT_GOOGLE_AUDIENCE`): a Dispatch with neither refuses it, and the attempt fails
   naming those settings, and an identity the listener refuses on two tries fails it naming the

@@ -1536,7 +1536,7 @@ func TestPublishToRoleAnswersEachStatus(t *testing.T) {
 // receipt timeout, as a send's is; a publish refused outright is not.
 func TestPublishToRoleDistinguishesAReceiptTimeoutFromARefusal(t *testing.T) {
 	identity, _ := identityTokenFile(t)
-	held := make(chan struct{})
+	held, reached := make(chan struct{}), make(chan struct{}, 1)
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var request struct {
 			IdempotencyKey string `json:"idempotency_key"`
@@ -1549,6 +1549,7 @@ func TestPublishToRoleDistinguishesAReceiptTimeoutFromARefusal(t *testing.T) {
 			_, _ = w.Write([]byte(`{"error":"message is required"}`))
 			return
 		}
+		reached <- struct{}{}
 		<-held
 	}))
 	defer func() {
@@ -1556,9 +1557,21 @@ func TestPublishToRoleDistinguishesAReceiptTimeoutFromARefusal(t *testing.T) {
 		listener.Close()
 	}()
 
-	_, err := New(listener.URL, WithTimeout(150*time.Millisecond), WithAccountTokenFile(identity)).PublishToRole(context.Background(), RolePublishInput{
-		Role: "legion-planner", Post: testPublishedPost, Message: "held past the window", IdempotencyKey: "held:steer",
-	})
+	start := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+	fake := clocktest.New(start)
+	answered := make(chan error, 1)
+	go func() {
+		_, err := New(listener.URL, WithClock(fake), WithAccountTokenFile(identity)).PublishToRole(context.Background(), RolePublishInput{
+			Role: "legion-planner", Post: testPublishedPost, Message: "held past the window", IdempotencyKey: "held:steer",
+		})
+		answered <- err
+	}()
+	testwait.Receive(t, "the held publish to reach the listener", reached)
+	if armed := fake.AwaitArmed(t, "the publish's window", 1); !armed[0].Equal(start.Add(CallWindow)) {
+		t.Fatalf("the publish's window ends at %v, want %v, the window every call gets", armed[0], start.Add(CallWindow))
+	}
+	fake.Advance(CallWindow)
+	err := testwait.Receive(t, "the held publish to end at its window", answered)
 	if !errors.Is(err, ErrReceiptTimeout) || !errors.Is(err, ErrUnreachable) {
 		t.Fatalf("publish that missed the window = %v, want ErrReceiptTimeout and ErrUnreachable", err)
 	}

@@ -19,9 +19,8 @@ import {
   endedByDeleteText,
   failureGuidance,
   isSafeRetry,
-  keptForRoleParts,
   MODE_LABELS,
-  queuedParts,
+  queuedAttemptParts,
   resendable,
   withGuidance,
 } from "./delivery";
@@ -134,7 +133,7 @@ function deliveryHeadline(
   // and that is the fact a person acts on, whatever mode it went in.
   if (delivery?.state === "queued") {
     return {
-      parts: delivery.keptForRole === true ? keptForRoleParts(targetName) : queuedParts(targetName),
+      parts: queuedAttemptParts(targetName, delivery.keptForRole === true),
       asking: false,
     };
   }
@@ -154,8 +153,7 @@ function deliveryHeadline(
 function attemptSummary(attempt: TargetedMessageAttempt, targetName: AgentPart): AgentPart[] {
   const reached = attempt.targetName ?? targetName;
   if (attempt.state === "failed") return [failedText(attempt)];
-  if (attempt.state === "queued")
-    return attempt.keptForRole === true ? keptForRoleParts(reached) : queuedParts(reached);
+  if (attempt.state === "queued") return queuedAttemptParts(reached, attempt.keptForRole === true);
   if (attempt.duplicate === true) return [duplicateText];
   const verb = attempt.state === "pending" ? "Sending" : "Sent";
   return [`${verb} to `, reached, ` (${MODE_LABELS[attempt.delivery]})`];

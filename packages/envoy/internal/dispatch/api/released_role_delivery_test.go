@@ -12,22 +12,22 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// sjawhar/legion#2230. A Legion agent whose issue pod the daemon released because it was idle has
-// stopped as any other stopped agent has, and its daemon decides what a message to it does: its
-// answer loop answers a question for it and wakes it for everything else. So Dispatch resolves a
-// released session, and a role whose newest entry is a released session, to that session while
-// its project answers, as it resolves any stopped agent the registry names (registeredTarget,
-// unheldRoleTarget): the attempt is sent there, the listener hands it to the agent's daemon on
+// A Legion agent whose issue pod the daemon released because it was idle has stopped as any other
+// stopped agent has, and its daemon decides what a message to it does: its answer loop answers a
+// question for it and wakes it for everything else. So Dispatch resolves a released session, and
+// a role whose newest entry is a released session, to that session while its project answers, as
+// it resolves any stopped agent the registry names (registeredTarget, unheldRoleTarget): the
+// attempt is sent there, the listener hands it to the agent's daemon on
 // notifications.legion.<project>.agents.<session> and raises no wake, and nothing is published on
 // the role's topic, whose keep would raise the role's wake. The control is the same agent of a
 // project that does not answer, whose loop is off: the listener's own answer stands, as with no
 // registry.
 //
 // The stand-in listener answers each entry with `released: true` (stoppedAgentListener.released),
-// as the listener of 043f9c67 answered the entry its daemon wrote for a claim idle release
-// suspended. Dispatch of 043f9c67 read that field: it queued a message to the session on the
-// session's own subject, failed a mention of it, and kept a message and a mention of the role for
-// its next holder, which is what these tests fail on with that code.
+// as an earlier listener answered the entry its daemon wrote for a claim idle release suspended.
+// Dispatch reads nothing of that field: one that read it - queueing a message to the session on
+// the session's own subject, failing a mention of it, keeping a message and a mention of the role
+// for its next holder - fails these tests.
 
 // requireHandedToTheDaemon fails unless the stand-in listener handed each of its sends to
 // sessionID's daemon, count in all, and published nothing for them.
@@ -275,9 +275,9 @@ func TestRoleMessageToARoleWithNoEntryIsKeptForItsFirstHolder(t *testing.T) {
 // the card shows, and every later reply is judged by the check every reply passes. A session that
 // does not hold the role is refused, and a listener that does not answer is a 503 the holder
 // retries. Once the holder has answered, a later live holder of the role may still answer the
-// attempt, as main's #4387 lets the live holder answer any attempt sent for its role
-// (roleHolderReply): it is answered with the stored answer, and nothing it sends is stored or
-// moves the attempt off the holder.
+// attempt, as the live holder may answer any attempt sent for its role (roleHolderReply): it is
+// answered with the stored answer, and nothing it sends is stored or moves the attempt off the
+// holder.
 func TestTheFirstHolderOfARoleWithNoEntryMayReplyToWhatWasKeptForIt(t *testing.T) {
 	t.Parallel()
 	const holder, intruder, successor = "first-reviewer", "intruder", "successor-reviewer"
@@ -377,7 +377,7 @@ func TestTheFirstHolderOfARoleWithNoEntryMayReplyToWhatWasKeptForIt(t *testing.T
 	}
 
 	// Pinned and answered, the attempt keeps its holder's answer. A later live holder of the role
-	// passes the reply check as #4387's role-holder rule lets it, and is answered with that stored
+	// passes the reply check as the role-holder rule lets it, and is answered with that stored
 	// answer, 200: its own reply is stored nowhere, and the attempt still names the holder.
 	listener.roleHolder.Store(new(successor))
 	for name, response := range map[string]*httptest.ResponseRecorder{

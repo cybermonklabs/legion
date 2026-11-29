@@ -12,6 +12,7 @@ import {
   keptAnswer,
   noSourceSessionRefusal,
   type PublishedMessage,
+  roleHolderRefusal,
 } from "./fake-envoy-publish";
 import { harnessPorts } from "./harness-ports";
 
@@ -412,14 +413,6 @@ function liveHolder(role: string): FakeSession | undefined {
   );
 }
 
-/** The real listener's unclaimed refusal: the answer for a role with no live holder. */
-function unclaimedRefusal(role: string): Response {
-  return Response.json(
-    { claim_revision: 0, error: `no holder for role ${role}`, reason: "unclaimed" },
-    { status: 404 }
-  );
-}
-
 /** The bus the harness's Dispatch server publishes through: DISPATCH_E2E_NATS_URLS, which
  *  e2e/run-server.sh hands that server as its NATS_URLS, and which this listener inherits from the
  *  harness that starts both. Empty for a run with no bus. */
@@ -489,7 +482,7 @@ const server = Bun.serve({
       const holder = liveHolder(role);
       // No holder is the real listener's unclaimed refusal, reason and claim revision included:
       // Dispatch reads a role lookup's 404 as no holder only where its body names a reason.
-      if (holder === undefined) return unclaimedRefusal(role);
+      if (holder === undefined) return roleHolderRefusal(role, undefined);
       const holderState = stateOf(holder.session_id);
       // An unresponsive holder keeps the role: the lookup refuses to answer with it unless the
       // caller asked for that state, and it releases nothing either way, as the real listener's
@@ -652,13 +645,14 @@ const server = Bun.serve({
     // role takes the message, answered 200 naming it; a role no live session holds - nobody claims
     // it, or its holder is unresponsive - keeps it on the role's kept lane for the role's next
     // holder, answered 202 `kept` with the end of the copy's hour, unless the publish asked
-    // `keep: false`, which keeps nothing and is answered with the role lookup's 404
-    // (roleSend.noHolder, roleSend.kept). A publish that names no source session keeps nothing
-    // either unless it delivers a Dispatch post (`dispatch_post`), since no dead letter could
-    // report its copy's end: it is the same 404, its error saying why (noSourceSessionRefusal). A
-    // post the route does not take is refused 400 before anything else is read
-    // (dispatchPostRefusal). Every publish is recorded, a refused one included; a topic other than
-    // a role's is refused, since nothing here publishes to one.
+    // `keep: false`, which keeps nothing and is answered with the role lookup's 404 - unclaimed,
+    // or holder_lapsed naming the holder whose claim stands (roleHolderRefusal; roleSend.noHolder,
+    // roleSend.kept). A publish that names no source session keeps nothing either unless it
+    // delivers a Dispatch post (`dispatch_post`), since no dead letter could report its copy's
+    // end: it is the same 404, its error saying why (noSourceSessionRefusal). A post the route
+    // does not take is refused 400 before anything else is read (dispatchPostRefusal). Every
+    // publish is recorded, a refused one included; a topic other than a role's is refused, since
+    // nothing here publishes to one.
     if (request.method === "POST" && url.pathname === "/v1/messages/publish") {
       const published = (await request.json()) as PublishedMessage;
       state.publishes.push(published);
@@ -672,9 +666,7 @@ const server = Bun.serve({
       }
       const role = published.topic.slice(ROLE_TOPIC_PREFIX.length);
       const eventID = `publish-${state.publishes.length}`;
-      const holder = state.sessions.find(
-        (session) => state.liveSessions.has(session.session_id) && session.roles?.includes(role)
-      );
+      const holder = liveHolder(role);
       const holderState = holder === undefined ? undefined : stateOf(holder.session_id);
       if (holder !== undefined && holderState === "live") {
         return Response.json({
@@ -684,10 +676,10 @@ const server = Bun.serve({
           topic: published.topic,
         });
       }
-      if (published.keep === false) {
-        return unclaimedRefusal(role);
-      }
       const answered = holder === undefined ? undefined : asAnswered(holder, Date.now());
+      if (published.keep === false) {
+        return roleHolderRefusal(role, answered);
+      }
       if (!published.source_session && published.dispatch_post === undefined) {
         return noSourceSessionRefusal(role, answered);
       }

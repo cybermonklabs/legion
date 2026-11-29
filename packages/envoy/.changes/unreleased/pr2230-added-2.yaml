@@ -35,9 +35,8 @@ body: |-
   stopped session, records the listener's own answer and session, as with no registry: a mention
   fails, and a targeted message to the session is queued by Dispatch, whose copy the listener
   hands to the agent's daemon after its one agent wait, in place of the wake, when that daemon
-  answers by then. The Dispatch Envoy client's `Role` reports the listener's 404 as an error
-  matching `ErrNoHolder`, and `Send`'s 404 as one matching `ErrNotFound`, each carrying the
-  listener's own text.
+  answers by then. The Dispatch Envoy client's `Send` reports the listener's 404 as an error
+  matching `ErrNotFound`, carrying the listener's own text.
 
   A role's newest entry names its session whether that entry's issue has left the workflow or
   not: a worker that failed, or that the workflow, an operator or the daemon's idle release

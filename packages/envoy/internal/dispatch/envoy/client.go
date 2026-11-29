@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -527,9 +528,7 @@ type markedCall struct {
 func (c *Client) do(route string, marked *markedCall, build func() (*http.Request, error), transport func(error) error) (*http.Response, error) {
 	if marked != nil && !c.presentsIdentity() {
 		err := fmt.Errorf("%w (%s)", ErrNoListenerIdentity, marked.detail)
-		attrs := make([]any, 0, len(marked.attrs)+2)
-		attrs = append(attrs, marked.attrs...)
-		c.logger.Error(marked.refusal, append(attrs, "error", err.Error())...)
+		c.logger.Error(marked.refusal, slices.Concat(marked.attrs, []any{"error", err.Error()})...)
 		return nil, err
 	}
 	try := func(shared bool) (*http.Response, error) {
@@ -557,7 +556,7 @@ func (c *Client) do(route string, marked *markedCall, build func() (*http.Reques
 	}
 	if marked != nil || c.apiToken == "" {
 		c.logger.Error("dispatch: the Envoy listener did not take Dispatch's identity token on two tries, so the call is not made on any other credential",
-			"route", route, "role_mark", marked != nil, "refusal", identityRefusal(response, err))
+			"route", route, "identity_only", marked != nil, "refusal", identityRefusal(response, err))
 		return response, err
 	}
 	closeBody(response)

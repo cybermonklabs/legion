@@ -89,9 +89,8 @@ import {
   failureGuidance,
   isSafeRetry,
   keptForRole,
-  keptForRoleParts,
   MODE_LABELS,
-  queuedParts,
+  queuedAttemptParts,
   resendable,
   withGuidance,
 } from "./delivery";
@@ -639,11 +638,10 @@ function CommentDeliveryList({
               <AgentParts parts={[recipient]} /> ·{" "}
               {delivery.state === "queued" ? (
                 <AgentParts
-                  parts={
+                  parts={queuedAttemptParts(
+                    recipient,
                     keptForRole(delivery.target, delivery.session_id)
-                      ? keptForRoleParts(recipient)
-                      : queuedParts(recipient)
-                  }
+                  )}
                 />
               ) : delivery.duplicate === true ? (
                 duplicateText

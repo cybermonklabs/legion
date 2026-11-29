@@ -749,11 +749,6 @@ func (s *server) completeMessageDelivery(
 		Duplicate: outcome.duplicate, Error: failure,
 	}
 	return settleDeliveryAttempt(ctx, s, reported,
-		// The outcome is recorded on the pending attempt this sender claimed, and the row it
-		// left returned; pgx.ErrNoRows says the attempt is no longer that row. The copy the
-		// listener kept for a role may have ended, and the outbox read its notice, before this
-		// send's report is recorded: the attempt is then recorded failed, with no envelope, as
-		// the outbox's own settle would have left it had it found the attempt queued.
 		func(ctx context.Context, tx pgx.Tx) (model.MessageDelivery, error) {
 			post := listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: message.ID}
 			written, writtenFailure, envelopeID, err := keptDeliveryExpired(ctx, tx, post, messageTarget(message.Target),

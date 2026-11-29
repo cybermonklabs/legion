@@ -129,7 +129,8 @@ func keptReceipts(kind, state, failure string) string {
 // cleared and its receipt saying the same, so the attempt ends settled in either order, for a
 // comment and for a message alike. A notice that names another role's copy, or another copy, is
 // no record of this attempt's, and the attempt is queued as ever. With the check taken away, every
-// row ends queued, and the first two fail.
+// row ends queued, and the two rows that expect the attempt failed - the notice that the copy
+// ended, and the notice that its forward may have reached the holder - fail.
 func TestAKeptDeliverysAttemptSettledAfterTheNoticeOfItsCopyWasReadEndsFailed(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})

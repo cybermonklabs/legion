@@ -513,10 +513,12 @@ const NOTHING_KEPT =
 // without one, no dead letter could tell anyone its copy's hour ended, so it keeps nothing and is
 // answered the no-holder 404 - unclaimed, or holder_lapsed for a holder that is not live - its
 // error saying why, which is what a Dispatch that stopped sending the post would be answered. A
-// publish naming its sender's session is kept as before. A post the route does not take - on a
-// topic that is not a role's, from a source other than dispatch, beside a source_session, or
-// naming no comment or message by its lower-case UUID - is refused 400 naming dispatch_post
-// (packages/envoy/cmd/listener/api.go refuseDispatchPost). Every publish is recorded.
+// publish naming its sender's session is kept as before. A publish that asks `keep: false` keeps
+// nothing whatever it delivers, and is answered the same no-holder 404 with no such ending. A post
+// the route does not take - on a topic that is not a role's, from a source other than dispatch,
+// beside a source_session, or naming no comment or message by its lower-case UUID - is refused
+// 400 naming dispatch_post (packages/envoy/cmd/listener/api.go refuseDispatchPost). Every publish
+// is recorded.
 test("a role publish naming no source session is kept only for a Dispatch post, and a post the route does not take is refused", async () => {
   const { origin, stop } = await startFakeEnvoy();
   try {
@@ -542,6 +544,16 @@ test("a role publish naming no source session is kept only for a Dispatch post, 
     expect(await lapsed.json()).toEqual({
       claim_released: false,
       error: `role ${reviewer} holder silent lapsed; claim retained (last seen ${lastSeen})${NOTHING_KEPT}`,
+      holder: "silent",
+      holder_state: "unresponsive",
+      last_seen: lastSeen,
+      reason: "holder_lapsed",
+    });
+    const notKept = await publish(origin, reviewer, { dispatch_post: DELIVERED_POST, keep: false });
+    expect(notKept.status).toBe(404);
+    expect(await notKept.json()).toEqual({
+      claim_released: false,
+      error: `role ${reviewer} holder silent lapsed; claim retained (last seen ${lastSeen})`,
       holder: "silent",
       holder_state: "unresponsive",
       last_seen: lastSeen,
@@ -594,7 +606,7 @@ test("a role publish naming no source session is kept only for a Dispatch post, 
     }
 
     const recorded = await Bun.fetch(`${origin}/__fixture/publishes`);
-    expect(await recorded.json()).toHaveLength(5 + refusals.length);
+    expect(await recorded.json()).toHaveLength(6 + refusals.length);
   } finally {
     await stop();
   }

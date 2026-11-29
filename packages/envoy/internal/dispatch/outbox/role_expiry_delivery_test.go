@@ -20,7 +20,7 @@ import (
 // keptDeliveryKind is one kind of post whose delivery Dispatch's API publishes for a role's first
 // holder (publishForRole, internal/dispatch/api): the post's kind as the copy's source event id
 // names it (listenerwire.DispatchPost), and what an attempt's session_id holds while it names no
-// session - null on comment_deliveries, ” on message_deliveries.
+// session - null on comment_deliveries, the empty string on message_deliveries.
 type keptDeliveryKind struct {
 	post     string
 	unpinned string
@@ -173,14 +173,14 @@ func roleAttempts(t *testing.T, database *store.Store, post listenerwire.Dispatc
 
 // keepDelivery stores on role's kept lane the copy of Dispatch's delivery of post that the
 // listener's publish route keeps for the role's first holder (cmd/listener/api.go, the publish
-// route, and bus.KeptCopyDispatchDelivery): source dispatch, no role mark, a dedupe key under the route's
-// publish. prefix, and post written into its source_event_id (bus.DispatchPostEventID). It answers
-// the copy as the stream holds it, whose envelope's event id is the envelope_id publishForRole
-// records on every attempt the copy carries.
+// route, and bus.KeptCopyDispatchDelivery): source dispatch, no role mark, a dedupe key under the
+// route's prefix (bus.PublishDedupePrefix), and post written into its source_event_id
+// (bus.DispatchPostEventID). It answers the copy as the stream holds it, whose envelope's event id
+// is the envelope_id publishForRole records on every attempt the copy carries.
 func keepDelivery(t *testing.T, rig *roleRig, role string, post listenerwire.DispatchPost) bus.StoredMessage {
 	t.Helper()
 	item := contracts.MessageEnvelope(contracts.Message{Source: "dispatch", Text: "For the role's first holder."},
-		contracts.RoleTopicPrefix+role, "publish."+uuid.NewString())
+		contracts.RoleTopicPrefix+role, bus.PublishDedupePrefix+uuid.NewString())
 	item.SourceEventID = bus.DispatchPostEventID(post)
 	return keepCopy(t, rig, role, item)
 }
@@ -496,9 +496,11 @@ func TestAKeptDeliverysExpiryLeavesAttemptsItsCopyDidNotCarryAsTheyAre(t *testin
 // receipt: two stores of it that fell outside the stream's duplicate window, here under two
 // message ids, read in one pass; a store under the copy's own message id (bus.KeptExpiryMsgID) by
 // a walk that took the first one's claim over, which the stream already holds; and both notices
-// read again from the stream's start once the cursor names a stream created again since
-// (keptExpiryStart). Each later read finds the attempt failed with its envelope cleared, and
-// settles nothing and appends nothing.
+// read again from the stream's start once the cursor names a stream created again since, at a
+// sequence past every notice this stream holds (keptExpiryStart). Each later read finds the
+// attempt failed with its envelope cleared, and settles nothing and appends nothing. With the
+// cursor's set back only naming this stream, the read starts past both notices and the cursor
+// stays where the other stream's left it.
 func TestAKeptDeliverysExpiryNoticeReadAgainSettlesNothingMore(t *testing.T) {
 	for _, kind := range keptDeliveryKinds {
 		t.Run(kind.post, func(t *testing.T) {
@@ -535,8 +537,10 @@ func TestAKeptDeliverysExpiryNoticeReadAgainSettlesNothingMore(t *testing.T) {
 				t.Fatalf("the stream holds %d notices of the copy after the walk that took the claim over stored it, want still two", notices)
 			}
 			passExpiries(t, outbox)
-			if _, err := rig.database.Pool.Exec(ctx, `update outbox_kept_expiry_cursor set stream_id = 'a-stream-before-this-one'`); err != nil {
-				t.Fatalf("name another stream in the cursor: %v", err)
+			if _, err := rig.database.Pool.Exec(ctx, `
+				update outbox_kept_expiry_cursor set stream_id = 'a-stream-before-this-one', sequence = sequence + 1000
+			`); err != nil {
+				t.Fatalf("name another stream in the cursor, past every notice this one holds: %v", err)
 			}
 			passExpiries(t, outbox)
 
@@ -598,6 +602,9 @@ func TestAKeptDeliverysExpiryOfAPostTheStoreDoesNotHoldIsPassedOver(t *testing.T
 			}
 			if expiries := copyExpiryCount(t, rig.database); expiries != 0 {
 				t.Fatalf("the outbox recorded %d copy expiries, want none", expiries)
+			}
+			if ends := keptDeliveryExpiryRows(t, rig.database); len(ends) != 0 {
+				t.Fatalf("the outbox recorded the ends %+v of copies, want none for a post the store does not hold", ends)
 			}
 		})
 	}
@@ -723,15 +730,17 @@ func keptDeliveryExpiryRows(t *testing.T, database *store.Store) []keptDeliveryE
 // and in their receipts, so a person who presses Retry knows a second copy may follow; a notice
 // that says no such thing settles them with the plain error. Either way every attempt ends
 // settled, and the end of the copy is recorded with the qualifier. With the qualifier taken away,
-// the two rows' attempts read alike, and the second fails its error.
+// the two rows' attempts read alike, and the first, whose forward may have reached the holder,
+// fails its error.
 func TestAKeptDeliverysNoticeSaysWhetherItsForwardMayHaveReachedAHolder(t *testing.T) {
 	for _, kind := range keptDeliveryKinds {
 		for _, tc := range []struct {
 			name    string
 			forward bool
+			failure string
 		}{
-			{"the forward may have reached the holder", true},
-			{"no forward was claimed", false},
+			{"the forward may have reached the holder", true, contracts.KeptForwardUnconfirmedCause},
+			{"no forward was claimed", false, "The Envoy listener kept this message for the role, and no session took it before the listener dropped it."},
 		} {
 			t.Run(kind.post+", "+tc.name, func(t *testing.T) {
 				rig := newRoleRig(t)
@@ -755,9 +764,8 @@ func TestAKeptDeliverysNoticeSaysWhetherItsForwardMayHaveReachedAHolder(t *testi
 
 				passExpiries(t, outbox)
 
-				failure := model.KeptDeliveryExpiredError(tc.forward)
 				checkKeptDeliverySettledWith(t, rig, subscription, post, role,
-					[]roleAttempt{expiredAttemptWith(carried, failure)}, []roleAttempt{carried}, failure)
+					[]roleAttempt{expiredAttemptWith(carried, tc.failure)}, []roleAttempt{carried}, tc.failure)
 				want := []keptDeliveryExpiryRow{{envelope: carried.envelope, role: role, kind: kind.post, post: post.ID, forward: tc.forward}}
 				if got := keptDeliveryExpiryRows(t, rig.database); !slices.Equal(got, want) {
 					t.Fatalf("the recorded ends of kept deliveries are %+v, want %+v", got, want)
