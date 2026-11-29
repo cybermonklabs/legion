@@ -123,8 +123,10 @@ func newQuietKnownSessionRig(t *testing.T) *knownSessionRig {
 	return rig
 }
 
-// openKnownSessionsOn opens the known-session store on conn with clock, and waits for its first
-// read of the bucket, as main's start waits for it.
+// openKnownSessionsOn opens the known-session store on conn with clock, and waits until the store
+// is open (Opened), its bucket open and its first read complete, as main's start waits for its
+// first read. WaitForCacheReady is not enough: it answers at once for a store whose first open
+// ended on its bound and left a repair armed, before any record can be read.
 func openKnownSessionsOn(t *testing.T, conn *natsgo.Conn, clock func() time.Time) *session.KnownSessions {
 	t.Helper()
 	known, err := session.OpenKnownSessions(t.Context(), conn,
@@ -134,9 +136,7 @@ func openKnownSessionsOn(t *testing.T, conn *natsgo.Conn, clock func() time.Time
 		t.Fatalf("open the known-session store: %v", err)
 	}
 	t.Cleanup(known.StopWatch)
-	if err := known.WaitForCacheReady(testwait.Context(t)); err != nil {
-		t.Fatalf("the known-session cache did not become ready: %v", err)
-	}
+	testwait.Eventually(t, "the known-session store to open its bucket and complete its first read", known.Opened)
 	return known
 }
 
