@@ -30,13 +30,15 @@ import (
 //
 // Which connections a fold holds is read from the rooms pool itself: the connections it has handed
 // out as the fold begins (beforeFold). pgxpool's health check takes every idle connection of a pool
-// for a moment (checkConnsHealth, AcquireAllIdle), on a timer of its own a minute apart from the
-// pool's opening, so a run slow enough to outlast that minute, as one beside other work is, could
-// read the check's connection as the fold's. Each mode reads through a store of its own whose pools
-// run that check an hour apart, past any run (withoutPoolHealthChecks), so the sample counts what
-// the mode's own load took and nothing else: a mode's rooms pool is its own, and the two modes run
-// side by side. A load writes nothing, so every fixture's folded log is stored once, before either
-// mode reads it.
+// for a moment (checkConnsHealth, AcquireAllIdle), on a ticker of its own a minute apart
+// (HealthCheckPeriod), so a run slow enough to outlast that minute, as one beside other work is,
+// could read the check's connection as the fold's. Each mode reads through a store of its own whose
+// pools tick that check an hour apart, past any run (withoutPoolHealthChecks), so its periodic pass
+// takes no connection while the mode samples: a mode's rooms pool is its own, and the two modes run
+// side by side. pgxpool also runs the check 500 ms after it destroys a connection released closed,
+// busy, inside a transaction or past its lifetime (pgxpool/conn.go, triggerHealthCheck), which the
+// period does not move. A load writes nothing, so every fixture's folded log is stored once, before
+// either mode reads it.
 func TestALoadReadsOneStateWhetherItFoldsTheLogInMemoryOrStreamed(t *testing.T) {
 	t.Parallel()
 	fixtures := readHistoryFixtures(t)
@@ -151,9 +153,10 @@ func TestALoadReadsOneStateWhetherItFoldsTheLogInMemoryOrStreamed(t *testing.T) 
 }
 
 // withoutPoolHealthChecks is a store on database's own database whose pools, and every pool it
-// opens later (store.Pool.Rooms copies the shared pool's configuration), run pgxpool's health check
-// an hour apart: past any run, so the check never takes a pool's idle connections while the test
-// reads which connections the code under test holds.
+// opens later (store.Pool.Rooms copies the shared pool's configuration), tick pgxpool's periodic
+// health check an hour apart: past any run, so that pass takes no idle connection while the test
+// reads which connections the code under test holds. The check pgxpool runs after it destroys a
+// released connection is not periodic, and the period leaves it as it is.
 func withoutPoolHealthChecks(t *testing.T, database *store.Store) *store.Store {
 	t.Helper()
 	return storetest.Reopened(t, database, func(config *pgxpool.Config) { config.HealthCheckPeriod = time.Hour })
