@@ -140,9 +140,9 @@ func (d *listenerDeps) registrationBudgetOr() time.Duration {
 	return d.registrationBudget
 }
 
-// clk is the clock d's own bounds are measured on: the one a test gave it, and clock.Real for a
-// deps built without one, which every production build and every test that does not drive time
-// is.
+// clk is the clock d's own bounds are measured on: the one a test gave it - a fake it moves past a
+// bound it asserts, or one whose bounds nothing moves (holdRouteBounds) - and clock.Real for a
+// deps built without one, which every production build is.
 func (d *listenerDeps) clk() clock.Clock {
 	if d.clock == nil {
 		return clock.Real()

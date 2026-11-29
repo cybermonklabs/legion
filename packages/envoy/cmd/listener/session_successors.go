@@ -70,7 +70,7 @@ func sessionSuccessorsHandler(d *listenerDeps) http.HandlerFunc {
 			writeJSONError(w, http.StatusBadRequest, "session_id is required", "session_id")
 			return
 		}
-		ctx, cancel := d.clk().WithTimeout(r.Context(), sendRequestBudget)
+		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), sendRequestBudget)
 		defer cancel()
 		principal, successors, err := handoverSuccessors(ctx, d.clk(), d.client, d.known, sessionID)
 		if err != nil {

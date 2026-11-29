@@ -652,20 +652,22 @@ func holdRouteBounds(d *listenerDeps) *listenerDeps {
 // (listenerDeliveryHandlerConfig.clock, holdDeliveryBounds). It is two clocks in one.
 //
 // Its deadline contexts (WithTimeout, WithTimeoutCause, WithDeadline) and its Now are those of
-// one clocktest.Held fake, which it embeds. Nothing moves that fake unless a row moves it, so no
-// bound the configuration's work arms on it ends by itself: the write window of a takeover or a
-// handover record (takeoverRecordWindow), the read bound of a role's claim and of a session's
-// record (roleHolderReadTimeout), a pass's read of a known-session record (handoverReadBound),
-// the relay's copy of a frame to the kept lane (roleKeepPublishWindow, relayCopyFrame), the
-// withdrawal of a late forward (roleForwardTimeout) and the agent delivery's session read
-// (deliverySessionReadTimeout). A takeover pass, a sweep, a handover, a keep and a relay's copy
-// are answered by the bus and the code under test, however long a loaded machine takes over
-// them, and never by a bound that machine outlasted. That is INFRA-3149 R4: each product timer a
-// test depends on reads the test's clock. The kept lane's own windows (roleKeepPublishWindow at
-// a keep, roleKeepHolderWindow, roleKeepDrainWindow, roleKeepHandoverWindow in role_keep.go) stay
-// on the machine's clock: no rig of these files holds them.
-// Held reads the wall clock, as the real clock does, so every moment the code stamps or judges
-// from Now is the machine's until a row moves the fake.
+// one clocktest.Held fake, which it embeds and which nothing moves, so no bound the
+// configuration's work arms on it ends by itself: the write window of a takeover or a handover
+// record (takeoverRecordWindow), the read bound of a role's claim and of a session's record
+// (roleHolderReadTimeout), a pass's read of a known-session record (handoverReadBound), the
+// relay's copy of a frame to the kept lane and a keep (roleKeepPublishWindow), the withdrawal of
+// a late forward (roleForwardTimeout), the agent delivery's session read
+// (deliverySessionReadTimeout), and the kept lane's holder resolutions and handovers
+// (roleKeepHolderWindow, roleKeepHandoverWindow). A takeover pass, a handover's resolution and a
+// keep are answered by the bus and the code under test, however long a loaded machine takes over
+// them, and never by one of those bounds that machine outlasted. That is INFRA-3149 R4: each
+// product timer a test depends on reads the test's clock. Two bounds read no clock of the
+// configuration: a kept-lane walk's and lane read's window (roleKeepDrainWindow), which runs on
+// the machine's clock as its claim's hold does (its doc says why), and the session relay's
+// receipt wait (relayReceiptWait), the relays' own, whose clock comes with INFRA-6371. Held reads
+// the wall clock, as the real clock does, so every moment the code stamps or judges from Now is
+// the machine's.
 //
 // Its pauses (Sleep) and its timers (After, NewTimer, AfterFunc) are clock.Real's. A pause of
 // the configuration's work delays a row and never decides it: a publish's wait while the stream
@@ -674,37 +676,37 @@ func holdRouteBounds(d *listenerDeps) *listenerDeps {
 // (bus.KeptRoleClaimWindow). On the fake such a pause would end only when a row moved it, so a
 // row that reaches one only on a loaded machine would wait until the test binary's deadline.
 //
-// A row whose verdict needs one of the bounds to end waits until the code has armed it
-// (AwaitArmed, AwaitArmedAt) and moves the fake past it (Advance, Set), as a row moves its route
-// clock. A row that asserts a pause puts a clocktest.Fake of its own in the configuration.
+// No row of these files moves the fake: a row whose verdict needs a bound to end puts a
+// clocktest.Fake of its own in the configuration and moves that
+// (TestATakeoverRecordWriteTheBusDidNotAnswerIsAnsweredAsTheBusUnanswered).
 type heldBounds struct {
 	*clocktest.Fake
-	pauses clock.Clock
 }
 
 var _ clock.Clock = (*heldBounds)(nil)
 
 // newHeldBounds is a heldBounds whose fake nothing has moved.
 func newHeldBounds() *heldBounds {
-	return &heldBounds{Fake: clocktest.Held(), pauses: clock.Real()}
+	return &heldBounds{Fake: clocktest.Held()}
 }
 
-func (c *heldBounds) Sleep(ctx context.Context, d time.Duration) error { return c.pauses.Sleep(ctx, d) }
+func (c *heldBounds) Sleep(ctx context.Context, d time.Duration) error {
+	return clock.Real().Sleep(ctx, d)
+}
 
-func (c *heldBounds) After(d time.Duration) <-chan time.Time { return c.pauses.After(d) }
+func (c *heldBounds) After(d time.Duration) <-chan time.Time { return clock.Real().After(d) }
 
-func (c *heldBounds) NewTimer(d time.Duration) clock.Timer { return c.pauses.NewTimer(d) }
+func (c *heldBounds) NewTimer(d time.Duration) clock.Timer { return clock.Real().NewTimer(d) }
 
 func (c *heldBounds) AfterFunc(d time.Duration, f func()) clock.Timer {
-	return c.pauses.AfterFunc(d, f)
+	return clock.Real().AfterFunc(d, f)
 }
 
 // holdDeliveryBounds puts cfg's own bounds on a heldBounds of its own (newHeldBounds) and
-// returns it, for a row that must end one of them. A configuration is copied by value - by the
-// role forwarder (wireRoleForwarder), the session relays (startSessionRelays), a delivery handler
-// (coreNATSDeliveryHandler) and every sweep, pass and handover handed one - so it is called
-// before each of those copies is taken, or the copy is built again after it
-// (holdHarnessDeliveryBounds).
+// returns it. A configuration is copied by value - by the role forwarder (wireRoleForwarder), the
+// session relays (startSessionRelays), a delivery handler (coreNATSDeliveryHandler) and every
+// sweep, pass and handover handed one - so it is called before each of those copies is taken, or
+// the copy is built again after it (holdHarnessDeliveryBounds).
 func holdDeliveryBounds(cfg *listenerDeliveryHandlerConfig) *heldBounds {
 	held := newHeldBounds()
 	cfg.clock = held

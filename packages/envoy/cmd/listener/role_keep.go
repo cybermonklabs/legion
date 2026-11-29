@@ -27,6 +27,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -140,7 +141,8 @@ const (
 // is left of its caller's, and that context is short: a bus that does not store the copy promptly
 // is a keep that failed, which its caller answers for. One link of the chain costs a publish and
 // two reads, a few milliseconds on the cluster's NATS, so the window holds hundreds of links, and
-// a chain that runs out of it is a keep that failed as well.
+// a chain that runs out of it is a keep that failed as well. It runs on the listener's clock
+// (listenerDeliveryHandlerConfig.clock): the real clock in production, the clock a test sets.
 const roleKeepPublishWindow = 2 * time.Second
 
 // roleKeepDrainWindow bounds one walk of a role's kept lane, which runs off the claim route, the
@@ -153,7 +155,11 @@ const roleKeepPublishWindow = 2 * time.Second
 // that lane a pass makes, which it hands to the walk it starts (walkKeptRole).
 //
 // It is bus.KeptRoleClaimWindow, whose doc says why a walk's life and its claim's hold are one
-// duration and what the window assumes of the two clocks it compares.
+// duration and what the window assumes of the two clocks it compares. So it runs on the machine's
+// clock (context.WithTimeout), as the claim's age is judged against the time the stream stored
+// the cursor, and not on the listener's clock (listenerDeliveryHandlerConfig.clock): a walk
+// window a test's clock held could outlive its own claim, and one a test's clock moved past a
+// lane-busy pause, which is the same span, would end a walk mid-forward.
 const roleKeepDrainWindow = bus.KeptRoleClaimWindow
 
 // roleKeepDrainRetryPause is how long a handover waits before its next walk when the one before it
@@ -191,7 +197,8 @@ const roleKeepDrainIdleRounds = 3
 // progress by roleKeepDrainIdleRounds and the walks that failed by their widening pauses, so this
 // is the last bound rather than the usual one - a handover ends when the lane is drained or when
 // its walk with no live holder stops at a copy still inside its hour - and it is wide enough for
-// the walks a lane of thousands of copies takes.
+// the walks a lane of thousands of copies takes. Each start of a handover arms it on the
+// listener's clock (listenerDeliveryHandlerConfig.clock).
 const roleKeepHandoverWindow = 10 * time.Minute
 
 // roleKeepHolderWindow bounds a handover's resolution of the role's holder: the claim read and the
@@ -199,7 +206,8 @@ const roleKeepHandoverWindow = 10 * time.Minute
 // all resolves within it, which is every pass whose lane holds copies to hand over
 // (handOverKeptRole). It answers no caller - the keep's own answer is written by
 // then - so it ends rather than waiting out a bus that is not answering, and what a resolution that
-// did not answer costs is the rule handOverKeptRole states.
+// did not answer costs is the rule handOverKeptRole states. It runs on the listener's clock
+// (listenerDeliveryHandlerConfig.clock).
 const roleKeepHolderWindow = 5 * time.Second
 
 // roleKeptDeliveryStatus is the delivery_status of a role message kept instead of delivered: the
@@ -522,7 +530,7 @@ type keptRolePublish func(ctx context.Context, subject string, item contracts.En
 // logged here, the one failure line both give-up paths write (the publish route's noHolder and the
 // role lane's keepRoleLaneMessage), so neither carries a copy of it.
 func keepRoleMessage(cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope) (keptRoleCopy, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), roleKeepPublishWindow)
+	ctx, cancel := clock.WithShownTimeout(cfg.clk(), context.Background(), roleKeepPublishWindow)
 	defer cancel()
 	kept, err := storeKeptRoleCopy(ctx, cfg, role, item, cfg.keepPublish)
 	if err != nil {
@@ -773,7 +781,7 @@ func keepRoleLaneMessage(cfg listenerDeliveryHandlerConfig, role string, item co
 // a stream read or a forward. The sweep starts its handovers itself, under the guard it already
 // took (sweepKeptRoleLanes). A copy's age is measured by the listener's clock (cfg.now).
 func runKeptRoleDrain(cfg listenerDeliveryHandlerConfig, role string) {
-	ctx, cancel := context.WithTimeout(context.Background(), roleKeepHandoverWindow)
+	ctx, cancel := clock.WithShownTimeout(cfg.clk(), context.Background(), roleKeepHandoverWindow)
 	defer cancel()
 	reportKeptRoleDrain(cfg, role, drainKeptRole(ctx, cfg, role, cfg.now))
 }
@@ -1071,7 +1079,7 @@ func handOverKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, ro
 		if !head.left {
 			return ended()
 		}
-		holderCtx, cancelHolder := context.WithTimeout(ctx, roleKeepHolderWindow)
+		holderCtx, cancelHolder := clock.WithShownTimeout(cfg.clk(), ctx, roleKeepHolderWindow)
 		resolved, holderErr := roles.ResolveHolder(holderCtx, leaderRoleClaims{cfg.registry}, cachedThenLeaderHolderSessions{cfg.sessions, cfg.clk()}, role)
 		cancelHolder()
 		// The walk forwards to a live holder alone, and walks with no holder for every other
