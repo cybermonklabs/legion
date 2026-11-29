@@ -204,7 +204,7 @@ func (r headRig) requireAsWalk(class, key string, logins ...string) {
 func (r headRig) compare(class, key, view, login string) (bool, int, int) {
 	r.t.Helper()
 	for attempt := 1; ; attempt++ {
-		before, clocked := r.seq(), r.clock()
+		before, clocked := r.seq(), twoCutsClock(r.t, r)
 		_, marked := r.mark(key)
 		headStatus, head, sent := r.read(key, view, login)
 		if marked {
@@ -933,18 +933,6 @@ func requireHeadProjectionStates(t *testing.T, observe func(r headRig, class, ke
 	r.after("read-cost corpus", corpus.treeIssue, readCostWriter, readCostReader)
 }
 
-// clock is the database's clock, clock_timestamp(), which the cut of a head read is dated by
-// (refs.HeadCut): read before and after a pair of reads, it bounds the time each read's cursor
-// names.
-func (r headRig) clock() time.Time {
-	r.t.Helper()
-	var at time.Time
-	if err := r.database.Pool.QueryRow(context.Background(), `select clock_timestamp()`).Scan(&at); err != nil {
-		r.t.Fatalf("read the database's clock: %v", err)
-	}
-	return at
-}
-
 // treeDifferenceWithin is treeDifference of a pair of reads, the head read's answer and the walk's,
 // which both began after the database's clock read clocked. A cursor is held by what it names: the
 // node, the seq and the documents' digest of the two cursors are held alike (sameCursorAs), and the
@@ -969,7 +957,7 @@ func (r headRig) treeDifferenceWithin(head, walk []byte, clocked time.Time) (nod
 	if named[0] == nil && named[1] == nil {
 		return treeDifference(head, walk)
 	}
-	ended := r.clock()
+	ended := twoCutsClock(r.t, r)
 	words := func(at *time.Time) string {
 		if at == nil {
 			return "no time"
@@ -1110,7 +1098,7 @@ func requireConversationHeadsInTheirTransaction(t *testing.T, database *store.St
 	for _, entry := range log {
 		comment := entry.address
 		if entry.kind == graphstore.KindCommentBlock {
-			comment = strings.TrimPrefix(strings.SplitN(entry.address, "#", 2)[0], graphstore.KindComment+"/")
+			_, comment, _, _ = refs.ParseItemBlockNode(entry.address)
 		}
 		if entry.table == "issue_head_nodes" || !inserted[comment] {
 			continue

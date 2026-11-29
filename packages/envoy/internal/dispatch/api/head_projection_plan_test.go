@@ -313,7 +313,7 @@ func (r headRig) requireEveryPageAsWalk(class, key string) {
 	for _, login := range []string{"alice", "bob"} {
 		for _, view := range append([]string{""}, issueTreeViews...) {
 			for attempt := 1; ; attempt++ {
-				before, clocked := r.seq(), r.clock()
+				before, clocked := r.seq(), twoCutsClock(r.t, r)
 				head := r.pages(key, view, login)
 				var walk []headPage
 				r.withoutMark(r.t, key, true, func() (int, []byte) {
