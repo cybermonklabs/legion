@@ -16,7 +16,7 @@ import (
 
 // Walk is the line of phases an issue's run walks, and where its task stands on it. A run with
 // plan rows (record.Store.Plan at the issue's generation) walks the line of its one task's steps
-// (plan.Line): each step runs as the phase of its role, then Legion's own retro, and its merge
+// (record.Line): each step runs as the phase of its role, then Legion's own retro, and its merge
 // where the issue has a pull request record (a task whose issue has none is done when its retro
 // ends, TableOf). A run
 // with none, which is every issue that ran before plan rows existed, walks today's line,
@@ -37,6 +37,9 @@ type Walk struct {
 	Text string
 	// Steps are the task's steps, by place from 1: todaysSteps where the run has no plan rows.
 	Steps []record.PlanStep
+	// Needs are the tasks the task needs, each by its id (record.PlanTask.Needs), which the run's
+	// plan node carries (planNode); nil where it needs none or the run has no plan rows.
+	Needs []string
 	// Line is the phases of the task's line: one for each step, then retro and merging, which a
 	// task whose issue has no pull request record does not walk: its retro moves it to done.
 	Line []phase.Phase
@@ -60,9 +63,9 @@ type Walk struct {
 // line, phase.Order: the default steps of a project that names none (config.Project.RunsByDefault),
 // never the configured project's, so such a run walks today's line whatever `default_steps` says,
 // and its places, and the ids of its records, stay where the release before put them. Each takes
-// the type of its role among Legion's own (plan.BuiltinRoles), whatever the deployment defines.
-// They are read once.
-var todaysSteps = planSteps(plan.BuiltinRoles(), "", 0, defaultTask, config.Project{}.RunsByDefault())
+// the type of its role among Legion's own (record.BuiltinDeployment), whatever the deployment
+// defines. They are read once.
+var todaysSteps = planSteps(record.BuiltinDeployment.Roles, "", 0, defaultTask, config.Project{}.RunsByDefault())
 
 // todaysWalk is the walk of a run with no plan rows: the task default walking todaysSteps on
 // today's line, phase.Order, with Stored false.
@@ -73,7 +76,21 @@ func todaysWalk() Walk { return Walk{Task: defaultTask, Steps: todaysSteps, Line
 // task or more than one (record.StoredPlan.Task, the one rule for the task a run is on) is an
 // error: no plan this release takes writes one (plan.Validate, plan.Supported).
 func (e *Engine) walk(ctx context.Context, tx pgx.Tx, issue record.Issue) (Walk, error) {
-	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	return readWalk(ctx, e.store, tx, issue)
+}
+
+// LineOf is the line of phases issue's run walks (Walk.Line), as store holds it in tx: the one
+// order a reader outside the engine names the task's steps in, such as the news of an approved
+// design, whose answer for an issue in accepting names the phases a move back reaches
+// (acceptingAnswer).
+func LineOf(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue) ([]phase.Phase, error) {
+	w, err := readWalk(ctx, store, tx, issue)
+	return w.Line, err
+}
+
+// readWalk is the walk of issue's run as store holds it in tx (walk).
+func readWalk(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue) (Walk, error) {
+	stored, err := store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil || stored == nil {
 		return todaysWalk(), err
 	}
@@ -82,19 +99,8 @@ func (e *Engine) walk(ctx context.Context, tx pgx.Tx, issue record.Issue) (Walk,
 		return Walk{}, fmt.Errorf("walk %s: %w", issue.Key, err)
 	}
 	steps := stored.Steps[task.Task]
-	return Walk{Stored: true, Task: task.Task, Text: task.BlockText, Steps: steps, Line: plan.Line(namedSteps(steps)), State: task.State,
+	return Walk{Stored: true, Task: task.Task, Text: task.BlockText, Steps: steps, Needs: task.Needs, Line: record.Line(steps), State: task.State,
 		Place: task.Place, StoppedReason: task.StoppedReason, Version: stored.Version, Roles: stored.Roles}, nil
-}
-
-// namedSteps is steps as a plan names them (plan.Step), each its role and the key of the agent it
-// names: what a walk's line is read from (plan.Line), what its plan node and a started worker's
-// task write (plan.Words) and what a later version is compared with (heldPlan).
-func namedSteps(steps []record.PlanStep) []plan.Step {
-	named := make([]plan.Step, len(steps))
-	for i, step := range steps {
-		named[i] = plan.Step{Role: step.Role, Key: step.AgentKey}
-	}
-	return named
 }
 
 // PlaceOf is the first place of w's line that runs as p: the step of the line that runs as p, at
@@ -251,16 +257,16 @@ func (w Walk) atImplementation(at phase.Phase) bool {
 }
 
 // placeIn is where w's task stands while its issue stands in p: for a stored walk, w.Place where
-// the phase it derives for a running task (issuePhaseOf) is p, and no place otherwise; for a walk
-// with no plan rows, and for a stored task at no act whose issue already stands in a step (plan
-// rows written while the issue stood there, before any move named a place), the place of p on the
-// line (PlaceOf), the first that runs as p. moveTask keeps w.Place with the issue's phase, so a
-// caller that reads the walk and the issue in one transaction finds one place.
+// the phase it derives for a running task (record.PhaseAt) is p, and no place otherwise; for a
+// walk with no plan rows, and for a stored task at no act whose issue already stands in a step
+// (plan rows written while the issue stood there, before any move named a place), the place of p
+// on the line (PlaceOf), the first that runs as p. moveTask keeps w.Place with the issue's phase,
+// so a caller that reads the walk and the issue in one transaction finds one place.
 func (w Walk) placeIn(p phase.Phase) (record.TaskPlace, bool) {
 	if !w.Stored || w.Place.Kind == "" {
 		return w.PlaceOf(p)
 	}
-	if issuePhaseOf(w, w.Place, record.TaskRunning) != p {
+	if record.PhaseAt(w.Line, w.Place, record.TaskRunning) != p {
 		return record.TaskPlace{}, false
 	}
 	return w.Place, true
@@ -316,12 +322,10 @@ func (w Walk) runPlace(row record.PhaseRow, reported phase.Phase) (record.TaskPl
 	return record.TaskPlace{Kind: record.PlaceStep, Position: place}, true
 }
 
-// steps is the part of the line each step runs: all of it but the retro and the merge.
+// steps is the part of the line each step runs: all of it but the retro and the merge
+// (record.LineSteps).
 func (w Walk) steps() []phase.Phase {
-	if len(w.Line) < 2 {
-		return nil
-	}
-	return w.Line[:len(w.Line)-2]
+	return record.LineSteps(w.Line)
 }
 
 // MovesBack says whether row moves w's task back by the task's own order. A stored walk compares
@@ -411,34 +415,10 @@ func (e *Engine) implementationReached(ctx context.Context, tx pgx.Tx, issue rec
 	}), nil
 }
 
-// issuePhaseOf is the phase an issue whose one task stands at place in state stands in: done
-// for a task that is done or left the workflow before it was done (record.TaskLeft), whatever its
-// place, which is the phase of an issue out of the workflow; the phase of the step at place, retro
-// or merging at the task's retro or merge; and admitted for a task at no act, which has not
-// started. A task stopped or held keeps its place, and the hold overlays this phase
-// (record.Hold.From). A step place the line does not hold derives no phase.
-func issuePhaseOf(w Walk, place record.TaskPlace, state record.TaskState) phase.Phase {
-	if state == record.TaskDone || state == record.TaskLeft {
-		return phase.Done
-	}
-	switch place.Kind {
-	case record.PlaceRetro:
-		return phase.Retro
-	case record.PlaceMerge:
-		return phase.Merging
-	case record.PlaceStep:
-		if steps := w.steps(); place.Position >= 1 && place.Position <= len(steps) {
-			return steps[place.Position-1]
-		}
-		return ""
-	}
-	return phase.Admitted
-}
-
 // moveTask is the one writer of where a task stands: it moves w's task to place in state
 // (record.Store.MoveTask), the place of the row that moves it: a move to done passes the place the
 // task keeps, and a move to admitted, where a task waits for its first step (waitForFirstStep), no
-// place, the task at no act. It sets issue.Phase to the phase that place derives (issuePhaseOf),
+// place, the task at no act. It sets issue.Phase to the phase that place derives (record.PhaseAt),
 // which must be to, issue.StepRole to the role of the step at that place ("" at the retro, the
 // merge or no act) and issue.PlaceRole to the role of the claim that works it (Walk.PlaceRole), in
 // the caller's transaction and before the caller's write of issue (WriteIssue), so a caller that
@@ -451,7 +431,7 @@ func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, issue *record.Issue, w
 		issue.Phase = to
 		return nil
 	}
-	if derived := issuePhaseOf(*w, place, state); derived != to {
+	if derived := record.PhaseAt(w.Line, place, state); derived != to {
 		return fmt.Errorf("move task %s of %s to %s at %+v: that place of its line %v runs as %q", w.Task, issue.Key, to, place, w.Line, derived)
 	}
 	if place != w.Place || state != w.State {
@@ -491,11 +471,14 @@ func (w Walk) PlaceRole(place record.TaskPlace) claim.Role {
 // and of admission: no other code of either package calls a store's PutIssue. issues.phase and the
 // place of the run's task are two records of where the issue stands, and WriteIssue refuses a
 // write in which they disagree: the issue stands in the phase its task's place and state derive
-// (issuePhaseOf), a hold overlays that phase and names it (record.StandsAt), and a root that
+// (record.PhaseAt), a hold overlays that phase and names it (record.StandsAt), and a root that
 // waits on a person
 // before its first step stands in awaiting_person over the admitted of a task at no act. That root
 // stands there itself: no hold is from awaiting_person, which the issues table refuses
-// (issues_held_from_check), so a hold that names it is refused here too. It reads
+// (issues_held_from_check), so a hold that names it is refused here too. A parent that waits on its
+// open Dispatch children stands in awaiting_children over the phase of the start it holds
+// (record.ChildrenWait.Start), where its task stands (awaitChildren), as a hold overlays the phase
+// it is from: no hold is from awaiting_children either (issues_children_wait_shape). It reads
 // the walk in the caller's transaction, after any move of the task (moveTask), so a write that
 // names its phase itself is checked against the store and not against the caller's copy: one read
 // of issue_plans for a run with no plan rows, which has only its phase and is not checked, and
@@ -517,12 +500,16 @@ func (e *Engine) WriteIssue(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 // write replaces the record it reads.
 func (e *Engine) writeIssueOn(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) error {
 	if w.Stored {
-		at, task := record.StandsAt(issue), issuePhaseOf(w, w.Place, w.State)
+		at, task := record.StandsAt(issue), record.PhaseAt(w.Line, w.Place, w.State)
+		stands := string(at)
+		switch {
+		case issue.Phase == phase.AwaitingChildren && issue.ChildrenWait != nil:
+			at = issue.ChildrenWait.Start
+			stands = "awaiting_children, holding the start of " + string(at)
+		case at != issue.Phase:
+			stands = "held from " + stands
+		}
 		if at != task && (issue.Phase != phase.AwaitingPerson || task != phase.Admitted) {
-			stands := string(at)
-			if at != issue.Phase {
-				stands = "held from " + stands
-			}
 			return fmt.Errorf("put %s at generation %d: it stands in %s, and its task %s is %s at %+v, which stands in %s",
 				issue.Key, issue.Generation, stands, w.Task, w.State, w.Place, task)
 		}
@@ -550,7 +537,7 @@ func (w Walk) row(from phase.Phase, trigger TriggerKind, target record.TaskPlace
 		if w.Stored && (row.FromPlace != w.Place || named && row.ToPlace != target) {
 			continue
 		}
-		if !w.Stored && named && row.To != issuePhaseOf(w, target, record.TaskRunning) {
+		if !w.Stored && named && row.To != record.PhaseAt(w.Line, target, record.TaskRunning) {
 			continue
 		}
 		return row, true
@@ -621,13 +608,15 @@ func (w Walk) returnOf(issue record.Issue, trigger TriggerKind, target record.Ta
 }
 
 // returnAct is what names a step to go back to: a failed step's report (failReport) or a move back
-// (backwardMove). This is the act as a refusal names it, Again what the caller sends again, and
-// Verb what the step at its place did.
-type returnAct struct{ This, Again, Verb string }
+// (backwardMove). This is the act as a refusal names it, Again what the caller sends again, Verb
+// what the step at its place did, and Left what the refusal says the act changed. A fail's
+// refusal is kept under its report's key (intake.ApplyFact, returnToOf), so it says the report
+// moved nothing rather than that nothing was recorded.
+type returnAct struct{ This, Again, Verb, Left string }
 
 var (
-	failReport   = returnAct{This: "this fail", Again: "the fail", Verb: "failed"}
-	backwardMove = returnAct{This: "this move", Again: "the move", Verb: "moves back"}
+	failReport   = returnAct{This: "this fail", Again: "the fail", Verb: "failed", Left: "this report moved nothing"}
+	backwardMove = returnAct{This: "this move", Again: "the move", Verb: "moves back", Left: "nothing was recorded"}
 )
 
 // returnStep is the one judge of a named place: the place of step n of w's task, which the report
@@ -642,22 +631,22 @@ var (
 // (leftItsPhase), and the route takes returnTo on every fail of a step's worker.
 func returnStep(issue record.Issue, w Walk, from stepSite, n int, act returnAct) (record.TaskPlace, string) {
 	if !w.Stored {
-		return record.TaskPlace{}, fmt.Sprintf("returnTo is %d, and %s has no plan of tasks in Legion's record, so it has no step to name; send %s again without returnTo; nothing was recorded",
-			n, issue.Key, act.Again)
+		return record.TaskPlace{}, fmt.Sprintf("returnTo is %d, and %s has no plan of tasks in Legion's record, so it has no step to name; send %s again without returnTo; %s",
+			n, issue.Key, act.Again, act.Left)
 	}
 	at, ok := w.resolveSite(from)
 	if _, step := w.planStepAt(at); !ok || !step {
-		return record.TaskPlace{}, fmt.Sprintf("returnTo is %d, and task %s of %s has no step that runs as %s now (its steps are %s), so %s names no step of the task to return to; send %s again without returnTo; nothing was recorded",
-			n, w.Task, issue.Key, from.at, strings.Join(plan.Words(namedSteps(w.Steps)), " "), act.This, act.Again)
+		return record.TaskPlace{}, fmt.Sprintf("returnTo is %d, and task %s of %s has no step that runs as %s now (its steps are %s), so %s names no step of the task to return to; send %s again without returnTo; %s",
+			n, w.Task, issue.Key, from.at, strings.Join(plan.Words(record.NamedSteps(w.Steps)), " "), act.This, act.Again, act.Left)
 	}
 	role := w.Steps[at.Position-1].Role
 	switch {
 	case n > len(w.Steps):
-		return record.TaskPlace{}, fmt.Sprintf("returnTo is %d, and task %s of %s has steps 1 to %d, so it names no step of the task whose step %d (%s) %s; send %s again naming an earlier step of that task, or without returnTo; nothing was recorded",
-			n, w.Task, issue.Key, len(w.Steps), at.Position, role, act.Verb, act.Again)
+		return record.TaskPlace{}, fmt.Sprintf("returnTo is %d, and task %s of %s has steps 1 to %d, so it names no step of the task whose step %d (%s) %s; send %s again naming an earlier step of that task, or without returnTo; %s",
+			n, w.Task, issue.Key, len(w.Steps), at.Position, role, act.Verb, act.Again, act.Left)
 	case n >= at.Position:
-		return record.TaskPlace{}, fmt.Sprintf("returnTo is %d, and step %d (%s) of task %s of %s is not before step %d (%s), the step that %s; send %s again naming an earlier step, or without returnTo; nothing was recorded",
-			n, n, w.Steps[n-1].Role, w.Task, issue.Key, at.Position, role, act.Verb, act.Again)
+		return record.TaskPlace{}, fmt.Sprintf("returnTo is %d, and step %d (%s) of task %s of %s is not before step %d (%s), the step that %s; send %s again naming an earlier step, or without returnTo; %s",
+			n, n, w.Steps[n-1].Role, w.Task, issue.Key, at.Position, role, act.Verb, act.Again, act.Left)
 	}
 	return record.TaskPlace{Kind: record.PlaceStep, Position: n}, ""
 }
@@ -716,27 +705,24 @@ func (w Walk) planRole(name string) *plan.PlanRole {
 	if i < 0 {
 		return nil
 	}
-	return &plan.PlanRole{Name: w.Roles[i].Role, Type: plan.Type(w.Roles[i].Type), Model: w.Roles[i].Model, Prompt: w.Roles[i].Prompt}
+	defined := w.Roles[i].PlanRole()
+	return &defined
 }
 
 // deployment is d as w's issue reads it: the roles d defines and each role the plan in force of
 // the issue defines (planDeployment), so a step of a role of the plan, and an agent named for one,
 // is no work the deployment lost (lostRole, lostAgent, lostSlot).
 func (w Walk) deployment(d plan.Deployment) plan.Deployment {
-	return planDeployment(w.Roles, d)
+	return planDeployment(record.PlanRoles(w.Roles), d)
 }
 
 // planDeployment is d with each role of roles, the roles a plan in force defines, as a role a step
 // can name (plan.RolesOf, which reads a role of the plan before the deployment's of its name).
-func planDeployment(roles []record.PlanRole, d plan.Deployment) plan.Deployment {
+func planDeployment(roles []plan.PlanRole, d plan.Deployment) plan.Deployment {
 	if len(roles) == 0 {
 		return d
 	}
-	p := plan.Plan{Roles: make([]plan.PlanRole, 0, len(roles))}
-	for _, role := range roles {
-		p.Roles = append(p.Roles, plan.PlanRole{Name: role.Role, Type: plan.Type(role.Type), Model: role.Model, Prompt: role.Prompt})
-	}
-	return plan.Deployment{Roles: plan.RolesOf(p, d), Models: d.Models}
+	return plan.Deployment{Roles: plan.RolesOf(plan.Plan{Roles: roles}, d), Models: d.Models}
 }
 
 // lostStep is the first work w's task still has to do that d lost (lostAt): the step it stands at
@@ -821,6 +807,19 @@ func (w Walk) endingRole(from phase.Phase) claim.Role {
 		return w.RoleAt(w.Place)
 	}
 	return phase.RoleFor(from)
+}
+
+// keyedAgent says whether agent, the name a claim of w's issue ends in (claim.Token.Cut), is the
+// agent of a key, whose later steps run in its claim and its session. It reads the plan alone: a
+// step of the task whose agent has that name (record.PlanStep.AgentName) carries a key, on any
+// step of that agent, the first among them included, whose role is the agent's name
+// (record.NameAgents). The key owner's steps are the tree's architect's and name no agent of the
+// issue. A run with no plan rows walks todaysSteps, whose one key is the owner's, so no claim of
+// it is a keyed agent's.
+func (w Walk) keyedAgent(agent claim.Agent) bool {
+	return slices.ContainsFunc(w.Steps, func(step record.PlanStep) bool {
+		return step.AgentKey != "" && step.AgentName() == agent
+	})
 }
 
 // backwardPlace is the place a move back of w's task to the phase to reaches, ok false where none

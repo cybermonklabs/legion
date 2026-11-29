@@ -222,10 +222,9 @@ func TestALastStartFailureCarriesItsTimeUntilReady(t *testing.T) {
 // implementer, so the band is read on a worker's view as well as the architect's (it narrows
 // each through withEachClaimView). The worker is given it here rather than in the golden state:
 // a worker's lastDeathCause there would be a key no record of a contract below this one holds.
-// The daemon's log names what the narrowed body lost: its first line is the cause times' band,
-// and the Dispatch credential's band (dispatchCredentialContract) and the roles of the
-// deployment's band (deploymentRolesContract), which stand above this one, write the two lines
-// after it, in the table's order (narrowingsExpected).
+// The daemon's log names what the narrowed body lost: one line for each band above the caller's
+// contract (narrowingsExpected), the cause times' first, since the table is applied lowest
+// contract first; a later band's own line is that band's test's to name.
 func TestAnOlderContractIsServedNoCauseTimes(t *testing.T) {
 	state := populatedState(t)
 	architect := state.Issues[recordGoldenIssue].Architect
@@ -293,20 +292,20 @@ func TestAnOlderContractIsServedNoCauseTimes(t *testing.T) {
 		})
 	}
 
-	// A caller below causeTimesContract is below dispatchCredentialContract, the frozen row above
-	// it, and below every entry's band too, so it is told of each of them, in the table's order:
-	// the cause times' line, the Dispatch credential's, then one line for each band of an entry
-	// that takes something off this state. It counts no entry (R4 of dispatch://INFRA-1569).
-	below := causeTimesContract - 1
-	_, narrowings := stateNarrowedStating(t, populatedState(t), statePodAddr+":41000", podClaims(0), below)
+	// A caller below causeTimesContract is below dispatchCredentialContract too, the one frozen row
+	// above it, so its log holds the cause times' line first and the Dispatch credential's second,
+	// then the line of each band above them (narrowingsExpected), which is that band's test's to
+	// name. It reads carriedState, as TestAnOlderPluginContractGetsTheStateWithoutIntakeGiveUps does.
+	carried := carriedState(t)
+	_, narrowings := stateNarrowedStating(t, carried, statePodAddr+":41000", podClaims(0), causeTimesContract-1)
 	const dropped = "the claim views' lastDeathAt and lastStartFailureAt"
 	if len(narrowings) < 2 || narrowings[0].Dropped != dropped || narrowings[1].Dropped != "dispatchCredential" {
-		t.Errorf("the daemon wrote the narrowing lines %+v for a caller stating %d, want the first one saying it dropped %q and the second %q",
-			narrowings, below, dropped, "dispatchCredential")
+		t.Errorf("the daemon wrote the narrowing lines %+v for a caller stating %d, want one that dropped %q and one that dropped %q first",
+			narrowings, causeTimesContract-1, dropped, "dispatchCredential")
 	}
-	want := narrowingsExpected(populatedState(t), below)
-	if len(want) < 2 || want[0] != dropped || want[1] != "dispatchCredential" {
-		t.Fatalf("a caller at %d expects the lines %v, want the cause times' row's and the Dispatch credential's row's first", below, want)
+	wantNarrowings(t, narrowings, causeTimesContract-1, narrowingsExpected(carried, causeTimesContract-1))
+	if len(narrowings) > 0 && narrowings[0].PluginContract != causeTimesContract-1 {
+		t.Errorf("the line that dropped %q names contract %d, want the caller's %d",
+			dropped, narrowings[0].PluginContract, causeTimesContract-1)
 	}
-	wantNarrowings(t, narrowings, below, want)
 }

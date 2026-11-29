@@ -29,7 +29,7 @@ import (
 func TestLingerHoursReachesTheEngineAsItsDuration(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "legion.yaml")
-	body := "project: demo\nstate_dir: /var/lib/legion\npostgres_dsn: postgres://legion@127.0.0.1:5432/legion\nlinger_hours: 0.3\nproduction_check_hours: 0.1\n"
+	body := "project: DEMO\nstate_dir: /var/lib/legion\npostgres_dsn: postgres://legion@127.0.0.1:5432/legion\nlinger_hours: 0.3\nproduction_check_hours: 0.1\n"
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -66,8 +66,8 @@ func TestTheProjectsDefaultStepsReachTheEngine(t *testing.T) {
 
 // The engine's deployment is the file's (config.Config.Deployment): Legion's own roles of a step
 // and each role of `roles`, each with its type, which a step of that role is stored with where the
-// plan defines no role of its name (the deployment also carries each role's model and harness, the
-// listed models and the owner's role, which this test does not read).
+// plan defines no role of its name (the deployment also carries each role's model and harness and
+// the listed models, which this test does not read).
 // The package names its resolved configuration plan, so the types are written as their words.
 func TestTheDeploymentReachesTheEngine(t *testing.T) {
 	t.Parallel()

@@ -177,11 +177,43 @@ a reload.
 Dragging a card across lanes sets its priority, in the same drop that a drag across columns sets
 its status. Keyboard roving (`j`/`k`, the arrow keys) stays within the focused lane.
 
+A card sits in the lane of the priority its issue works at: its own, or the one it inherits (see
+[Priority](#priority)). A drag within that lane keeps an inherited priority. A drag to another
+lane sets the issue's own priority. A card that inherits its priority does not move to
+**No priority**, because it has no priority of its own to clear.
+
 ### Priority
 
 Priority runs from P0, the highest, to P3. An issue with no priority shows a muted **Priority**
 tag. The badge is a picker wherever it appears: the issue header, a Board card, a List row, and an
 Inbox row. Choose it and pick a value. Closed issues cannot change priority.
+
+An issue with no priority of its own takes the priority of the nearest issue above it that has
+one, in any project. Its badge shows that priority and the issue it comes from, such as
+**P0 · from ACME-1**, and the key is a link to that issue. The picker sets the issue's own
+priority, so for an inherited priority it reads **Unset**. A pick of **Unset** clears the issue's
+own priority, and the issue then takes the priority of the nearest issue above it that has one.
+
+These use the priority an issue works at, its own or the inherited one:
+
+- the Board's lanes
+- the List's **Priority** column, its sort and its filter
+- the Inbox's grouping and its priority tag
+- the `dispatch` command, which prints an inherited priority as `P0 (from ACME-1)`
+
+Setting an issue's own priority to P0 needs the `p0` scope. A browser sign-in holds it. A personal
+token holds it only when its maker gave it. A write that needs `p0` and comes without it gets
+`403 OAUTH_SCOPE_REQUIRED`, and Dispatch writes nothing of it.
+
+Each of these writes needs `p0` too when the issue, or an issue under it that takes its priority
+from it, would then work at P0:
+
+- a move of an issue under another parent
+- a clear of an issue's own priority
+- a new child with no priority of its own under a P0 issue, unless the writer's session is the
+  parent's own architect
+
+A move or a clear that makes no issue P0 needs no scope. A move to no parent never needs `p0`.
 
 ### Assignee
 
@@ -248,27 +280,37 @@ shows that issue and offers **Create anyway**. A new issue opens as soon as it i
 
 ### The header
 
-The header holds the issue's key, title, and pin, then its controls:
+The header holds the issue's key, title, and pin, then its controls in groups. When the header is
+too narrow, a whole group moves to the next line:
 
-- **Status**, priority, and assignee.
-- An approval chip once someone has asked for the spec to be approved.
-- **Close issue**, or **Reopen** on a closed issue.
-- Whose turn it is: `Waiting on you (N)` or `Waiting on agents (N)`, counting the issue's open
-  asks.
+- **State**: status, priority, assignee, progress, and an approval chip once someone has asked for
+  the spec to be approved (or the steps of the project's approval gate).
+- **Attention**: whose turn it is (`Waiting on you (N)` or `Waiting on agents (N)`, counting the
+  issue's open asks), a warning when nobody holds the issue's message route, or its holder has
+  stopped answering, and the claim with **Release** beside it.
+- **Labels**, at most ten and then **+N**, which shows the rest.
+- **Close issue** and **Details**. A closed issue says so above its key, with **Reopen**.
 
-A line of details follows: labels, subscribers, the parent issue, linked GitHub issues and pull
-requests, and **Referenced by**. Choose the title, or press `e`, to edit it.
+Choose the title, or press `e`, to edit it. A title shows in full, wrapped at any width, rather
+than cut off after two lines. A list that still clamps a title shows the whole of it on hover.
 
-A title shows in full, wrapped at any width, rather than cut off after two lines. A list that
-still clamps a title shows the whole of it on hover.
+**Details** opens the issue's other properties, each a name and a value with the control that
+changes it. It stays open or closed as you left it, on every issue, in this browser:
 
+- **Advances**: the priorities the issue serves.
+- **Opened by**: who opened the issue.
+- **Message route**: where new asks, comments and messages on the issue go, with a line under it
+  that says what the route is for.
+- **Subscribers** lists the agent sessions subscribed to the issue. **Unsubscribe** stops delivery
+  to one and tells it so.
+- **Referenced by** lists every issue, document, ask, comment, and message that links here.
 - **Parent** shows the parent issue or **None**. You can edit it to move the issue under another.
-- **Subscribers: N** lists the agent sessions subscribed to the issue. **Unsubscribe** stops
-  delivery to one and tells it so.
-- **Referenced by (N)** lists every issue, document, ask, comment, and message that links here.
-- **Components** appears when the project has an architecture source. It shows which parts of the
-  architecture the issue belongs to, and lets you change them, picking from the components of
-  every source of the project.
+- **Repository**: the repository the issue's work lands in.
+- **Components** shows which parts of the project's architecture the issue belongs to. When the
+  project has an architecture source you can change them, picking from the components of every
+  source of the project.
+- **Pull requests** lists the GitHub pull requests linked to the issue, each with its state and
+  checks, and **Links** the other links. Each list shows ten and then **+N**.
 
 ### Changes Dispatch has not confirmed
 
@@ -343,15 +385,20 @@ agents using it stop working at once.
   retracted with its reason, and counts as no evidence.
 - **Plan** is the issue's plan document, the plan review's approval, and each plan task the
   document marks, with the requirements that task serves and the tasks it needs.
-- **Steps** lists each step Legion ran on the issue, one table per task: each run of a step with
-  its role, type, agent, model, attempt, start, end and result.
-  Where the records of the issue's newest run name an experiment, the tab shows
-  `Experiment <experiment>: variant <variant>` once above its tables. A step that ran twice, after a
-  review sent its task back, has a row for each run, and the second reads attempt 2; a run that
-  failed or stopped and sent its task back says which step it returned to. A run that has not
-  ended reads **running**, and a field Legion did not record reads `—`. Legion's daemon writes
-  these records, and the tab only reads them. An issue Legion never ran reads **No step of this
-  issue has run in Legion.**
+- **Steps** lists each task of the issue: first the tasks of the issue's newest plan, in the plan's
+  order, then each other task that ran, in the order each first ran. Where the records of the
+  issue's newest run name an experiment, the tab shows `Experiment <experiment>: variant <variant>`
+  once above its tasks. A task of the plan shows the tasks it needs, or **Needs not recorded**
+  where the plan Dispatch holds does not record them. It shows each step the plan gives it, with
+  where that step stands: **not started**, **running**, **passed**, **failed**, **stopped**, or
+  Dispatch's own word for a state this page does not know. Under that, each task has one table of
+  its runs: each run of a step with its role, type, agent, model, attempt, start, end and result.
+  A task none of whose steps has run says so in place of the table, for example **No step of task
+  b has run yet.** A step that ran twice, after a review sent its task back, has a row for each
+  run, and the second reads attempt 2; a run that failed or stopped and sent its task back says
+  which step it returned to. A run that has not ended reads **running**, and a field Legion did
+  not record reads `—`. Legion's daemon writes these records, and the tab only reads them. An
+  issue with no plan and no run reads **No step of this issue has run in Legion.**
 - **Conversation** is the issue's conversations, one card each: every ask with its replies and
   its answer, every comment thread with its replies, every message thread with its replies. The
   conversation with the newest reply is at the top, so a thread rises when someone answers it,

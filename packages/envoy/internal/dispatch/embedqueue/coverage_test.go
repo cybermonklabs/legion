@@ -25,6 +25,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 // The identities the coverage tests configure: one place's, and another's a row may carry from
@@ -277,9 +279,15 @@ func coverage(t *testing.T, database *store.Store, identity string) (items, curr
 // The server embeds content no trigger saw with no command: an issue written with its trigger
 // off has no row, and Run's pass at startup and its scan loop give it a vector. The items
 // written beside it hold no window, and the pass adds none: a window is the block index's to
-// write, not the queue's, so no kind but the issue has an item to cover here.
+// write, not the queue's, so no kind but the issue has an item to cover here. The items are
+// written once the counts are filled, under session_replication_role = replica, which fires no
+// counting trigger either, and the counts follow such a write at the counts loop's next recount,
+// not at once: they are read after one recount
+// (recountCoverage). Run's own writes fire their triggers, so the counts follow them at once.
 func TestRunEmbedsItemsNoTriggerSawWithNoCommand(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
+	fillCounts(t, database)
 	seeded := 1
 	withTriggersOff(t, database, func(q querier) { seedItems(t, q, "PRET") })
 	var rows int
@@ -289,34 +297,18 @@ func TestRunEmbedsItemsNoTriggerSawWithNoCommand(t *testing.T) {
 	if rows != 0 {
 		t.Fatalf("%d embeddings rows after writing with the triggers off, want 0", rows)
 	}
+	if err := recountCoverage(context.Background(), database); err != nil {
+		t.Fatalf("recount after writing with the triggers off: %v", err)
+	}
 	if items, current, lacking, _, oldest := coverage(t, database, configuredIdentity); items != int64(seeded) || current != 0 || lacking != int64(seeded) || oldest == nil {
-		t.Fatalf("coverage before Run: items %d current %d lacking %d oldest %v, want %d, 0, %d and an age", items, current, lacking, oldest, seeded, seeded)
+		t.Fatalf("coverage after one recount, before Run: items %d current %d lacking %d oldest %v, want %d, 0, %d and an age", items, current, lacking, oldest, seeded, seeded)
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		Run(ctx, Deps{Store: database, Embedder: newPlaceEmbedder(configuredIdentity)})
-	}()
-	deadline := time.Now().Add(30 * time.Second)
-	for {
+	runQueue(t, Deps{Store: database, Embedder: newPlaceEmbedder(configuredIdentity)})
+	testwait.UntilPolling(t, 100*time.Millisecond, "every item current under Run (items, current, lacking, failed, oldest)", func() (string, bool) {
 		items, current, lacking, failed, oldest := coverage(t, database, configuredIdentity)
-		if items == int64(seeded) && current == items && lacking == 0 && failed == 0 && oldest == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			cancel()
-			t.Fatalf("after 30s of Run: items %d current %d lacking %d failed %d oldest %v, want every item current", items, current, lacking, failed, oldest)
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	cancel()
-	select {
-	case <-done:
-	case <-time.After(10 * time.Second):
-		t.Fatal("Run did not return after its context ended")
-	}
+		return fmt.Sprint(items, current, lacking, failed, oldest), items == int64(seeded) && current == items && lacking == 0 && failed == 0 && oldest == nil
+	})
 }
 
 // The row the pass adds for an issue that has none carries that issue's project, as the row
@@ -329,6 +321,7 @@ func TestRunEmbedsItemsNoTriggerSawWithNoCommand(t *testing.T) {
 // pass is for - an issue the queue holds no row of - reached without the superuser setting
 // that turns triggers off (withTriggersOff).
 func TestCoverLabelsTheIssueRowItAddsWithTheIssuesProject(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	seedIssue(t, database, "PRJK", "PRJK-1", "An issue the queue holds no row of")
 	mustExec(t, database.Pool, `delete from embeddings where kind = 'issue' and id = 'PRJK-1'`)
@@ -346,6 +339,7 @@ func TestCoverLabelsTheIssueRowItAddsWithTheIssuesProject(t *testing.T) {
 
 // Run with no embedder starts nothing: no pass adds a row.
 func TestRunWithNoEmbedderDoesNothing(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	withTriggersOff(t, database, func(q querier) { seedItems(t, q, "NOEM") })
 	Run(context.Background(), Deps{Store: database})
@@ -363,8 +357,10 @@ func TestRunWithNoEmbedderDoesNothing(t *testing.T) {
 // and a rewrite of the windows of an owner nothing changed (as every index of unchanged blocks
 // makes) write no row, and nothing is embedded again.
 func TestCoverChangesNothingTheTriggersAlreadyEnqueued(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	seeded := seedEveryKind(t, database.Pool, "PARI")
+	fillCounts(t, database)
 	embedder := newPlaceEmbedder(configuredIdentity)
 	deps := Deps{Store: database, Embedder: embedder}
 	drain(t, deps)
@@ -402,6 +398,7 @@ func TestCoverChangesNothingTheTriggersAlreadyEnqueued(t *testing.T) {
 // A row whose text changed with the triggers off is repaired to the item's text with fresh
 // attempts, and then embedded at it.
 func TestCoverRepairsAStaleRow(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	seedIssue(t, database, "STLE", "STLE-1", "Old title")
 	embedder := newPlaceEmbedder(configuredIdentity)
@@ -414,6 +411,7 @@ func TestCoverRepairsAStaleRow(t *testing.T) {
 		update embeddings set dead = true, dead_model = $1, attempt_count = 4, confirmed_failures = 3,
 		       next_attempt_at = now() + interval '1 hour', pending_since = now() - interval '1 day'
 		where kind = 'issue' and id = 'STLE-1'`, configuredIdentity)
+	fillCounts(t, database)
 
 	started := time.Now()
 	cover(t, deps)
@@ -491,6 +489,7 @@ func embeddedTexts(e *placeEmbedder) map[string]bool {
 // again at the title, a blank line and that version's markdown, a title change keeps the spec,
 // and the coverage pass builds the same text, so it changes nothing the triggers wrote.
 func TestASpecEditRequeuesTheIssueWithItsTitleAndSpec(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	const title = "Ünïcödé title — 日本語 ✓"
 	seedIssue(t, database, "SPEC", "SPEC-1", title)
@@ -525,6 +524,7 @@ func TestASpecEditRequeuesTheIssueWithItsTitleAndSpec(t *testing.T) {
 // Only the issue's primary document is its spec: a version of another document on the issue
 // leaves the issue's row as it was.
 func TestAVersionOfAnotherDocumentLeavesTheIssuesTextAlone(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	seedIssue(t, database, "NPRI", "NPRI-1", "Title")
 	seedSpec(t, database.Pool, "NPRI", "NPRI-1", "The spec")
@@ -552,6 +552,7 @@ func TestAVersionOfAnotherDocumentLeavesTheIssuesTextAlone(t *testing.T) {
 // An issue whose row a release before 0140 embedded at its title alone is queued again by the
 // coverage pass at its title and spec, and then embedded at that text.
 func TestCoverRequeuesAnIssueEmbeddedWithItsTitleAlone(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	withTriggersOff(t, database, func(q querier) {
 		mustExec(t, q, `insert into projects (key, name, default_assignee) values ('OLDE', 'Test', 'alice')`)
@@ -560,6 +561,7 @@ func TestCoverRequeuesAnIssueEmbeddedWithItsTitleAlone(t *testing.T) {
 			values ('OLDE-1', 'OLDE', 1, 'Old title', '{"kind":"user","id":"alice"}', 'A')`)
 		seedSpec(t, q, "OLDE", "OLDE-1", "What the old issue's spec says")
 	})
+	fillCounts(t, database)
 	mustExec(t, database.Pool, `select embeddings_enqueue('issue', 'OLDE-1', 'Old title')`)
 	embedder := newPlaceEmbedder(configuredIdentity)
 	deps := Deps{Store: database, Embedder: embedder}
@@ -582,6 +584,7 @@ func TestCoverRequeuesAnIssueEmbeddedWithItsTitleAlone(t *testing.T) {
 // A spec that is empty or holds only white space adds nothing to the issue's text: the issue
 // embeds its title alone, and the coverage pass agrees.
 func TestAnIssueWhoseSpecIsBlankEmbedsItsTitleAlone(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	seedIssue(t, database, "BLNK", "BLNK-1", "Title")
 	spec := seedSpec(t, database.Pool, "BLNK", "BLNK-1", "")
@@ -610,6 +613,7 @@ func TestAnIssueWhoseSpecIsBlankEmbedsItsTitleAlone(t *testing.T) {
 // before it updated it wins, keeping the trigger's text, hash, claim and counters. The trigger's
 // transaction holds the row while the pass's update waits on it, so the interleaving is exact.
 func TestCoverKeepsATriggerWriteThatLandsBetweenItsReadAndItsUpdate(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	seedIssue(t, database, "CASW", "CASW-1", "First title")
@@ -662,6 +666,7 @@ func TestCoverKeepsATriggerWriteThatLandsBetweenItsReadAndItsUpdate(t *testing.T
 // pending now and is embedded again under the configured identity, a row already pending keeps its
 // claim, backoff and pending_since, and a second pass changes nothing.
 func TestCoverDropsAnotherIdentitysVectors(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	seedIssue(t, database, "FRGN", "FRGN-1", "Embedded elsewhere")
@@ -715,6 +720,7 @@ func TestCoverDropsAnotherIdentitysVectors(t *testing.T) {
 // confirmed dead during the roll), gets the configured identity's attempts once; a row dead under
 // the configured identity stays dead, and so does a re-admitted row once it dies again here.
 func TestCoverReadmitsARowDeadUnderAnotherIdentityOnce(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	for _, id := range []string{"DEDA-1", "DEDA-2", "DEDA-3"} {
@@ -760,6 +766,7 @@ func TestCoverReadmitsARowDeadUnderAnotherIdentityOnce(t *testing.T) {
 // its counters, and costs no call, on a deployment that keeps Bedrock: its other rows' vectors are
 // Bedrock's too, so the pass finds nothing foreign. A switch to Azure re-admits it once.
 func TestCoverLeavesARowDeadUnderBedrockDeadUntilAnotherIdentity(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	for _, id := range []string{"BDRK-1", "BDRK-2", "BDRK-3"} {
@@ -809,13 +816,15 @@ func seedForeignRows(t *testing.T, database *store.Store, project string) {
 
 // A misnamed Azure deployment answers every call 404 DeploymentNotFound, through the real
 // AzureClient. Until the configured embedder has answered, the pass leaves another identity's
-// vector and dead row exactly as they were, after one canary per pass and after Run for a while,
-// and the coverage report counts them lacking and failed as before; a throttled canary proves
-// nothing either. Once the deployment answers, a fresh process's first pass drops the vector and
-// re-admits the dead row, with one canary call.
+// vector and dead row exactly as they were, after one canary per pass and after a Run whose
+// boot pass sent its canary, and the coverage report counts them lacking and failed as before;
+// a throttled canary proves nothing either. Once the deployment answers, a fresh process's
+// first pass drops the vector and re-admits the dead row, with one canary call.
 func TestCoverLeavesAnotherIdentitysRowsUntilTheEmbedderAnswers(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	seedForeignRows(t, database, "MISN")
+	fillCounts(t, database)
 	fake := &azureFake{missing: true}
 	server := httptest.NewServer(fake)
 	defer server.Close()
@@ -855,9 +864,24 @@ func TestCoverLeavesAnotherIdentitysRowsUntilTheEmbedderAnswers(t *testing.T) {
 	requireUnchanged("a pass while the deployment is missing")
 	requireOneCanary("a pass while the deployment is missing")
 
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	Run(ctx, deps)
-	cancel()
+	// Run's boot pass sends its canary from a goroutine of its own, and the row reads what Run
+	// left behind only once that pass has read the 404 and its loop has parked on the embedder's
+	// first answer with that answer still to come (Deps.coverageParked, awaitingAnswer true). A
+	// loop that took a failed canary for proof never parks there: it runs the identity steps
+	// again at once and settles with nothing owed (awaitingAnswer false), which fails the row.
+	reported := make(chan bool, 1)
+	running := deps
+	running.coverageParked = func(awaitingAnswer bool) {
+		select {
+		case reported <- awaitingAnswer:
+		default:
+		}
+	}
+	stop := runQueue(t, running)
+	if !testwait.Receive(t, "Run's coverage loop to park after its boot pass", reported) {
+		t.Fatal("Run's coverage loop settled with nothing owed while the deployment is missing: it took the failed canary for proof")
+	}
+	stop()
 	requireUnchanged("Run while the deployment is missing")
 	requireOneCanary("Run while the deployment is missing")
 
@@ -890,6 +914,7 @@ func TestCoverLeavesAnotherIdentitysRowsUntilTheEmbedderAnswers(t *testing.T) {
 // An Embed this process's queue made that succeeded proves the configured embedder: the pass
 // then drops another identity's vector and re-admits its dead row with no canary call.
 func TestASuccessfulEmbedProvesTheEmbedderForThePass(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	seedForeignRows(t, database, "PRVN")
 	seedIssue(t, database, "PRVN", "PRVN-3", "Pending here")
@@ -953,6 +978,7 @@ func normalizedRows(t *testing.T, database *store.Store) map[string]rowState {
 
 // Two passes at once, in two processes, finish and leave the state one pass leaves.
 func TestTwoConcurrentPassesLeaveTheStateOnePassLeaves(t *testing.T) {
+	t.Parallel()
 	single := storetest.Open(t)
 	seedCoverageWork(t, single)
 	cover(t, Deps{Store: single, Embedder: newPlaceEmbedder(configuredIdentity)})
@@ -984,15 +1010,6 @@ func TestTwoConcurrentPassesLeaveTheStateOnePassLeaves(t *testing.T) {
 	}
 }
 
-// shortenIdentityRecheck sets identityRecheckInterval to d for the test. Register it before
-// runQueue, so the interval is restored only once Run has returned.
-func shortenIdentityRecheck(t *testing.T, d time.Duration) {
-	t.Helper()
-	old := identityRecheckInterval
-	identityRecheckInterval = d
-	t.Cleanup(func() { identityRecheckInterval = old })
-}
-
 // modelOf is the identity of the vector the row holds, empty when it holds none.
 func modelOf(t *testing.T, database *store.Store, id string) string {
 	t.Helper()
@@ -1017,20 +1034,27 @@ func commitForeignVector(t *testing.T, database *store.Store, id string) {
 // rows, so the coverage loop runs the identity steps again after identityRecheckInterval, and a
 // vector the old configuration's process commits after the boot pass is dropped by that run and
 // embedded again under the new identity.
+//
+// The recheck runs every 3 s here (Deps.identityRecheck), and nothing else drops the vector the
+// old configuration commits once the boot pass has ended, so the wait for it is
+// testwait.Eventually's minute.
 func TestTheIdentityRecheckDropsAVectorTheOldConfigurationCommitsAfterTheBootPass(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	seedIssue(t, database, "ROLL", "ROLL-1", "Rolling title")
 	seedIssue(t, database, "ROLL", "ROLL-2", "Embedded before the roll")
 	drain(t, Deps{Store: database, Embedder: newPlaceEmbedder(foreignIdentity)})
 	mustExec(t, database.Pool, `update embeddings set embedding = null, model = null, embedded_hash = null, next_attempt_at = now() where id = 'ROLL-1'`)
-	shortenIdentityRecheck(t, 3*time.Second)
-	runQueue(t, Deps{Store: database, Embedder: newSyncEmbedder(configuredIdentity)})
-	// The boot pass has dropped ROLL-2's vector, and the queue has embedded ROLL-1 here.
-	eventually(t, 10*time.Second, "the boot pass and the boot drain", func() bool {
+	parked := make(chan struct{})
+	runQueue(t, Deps{Store: database, Embedder: newSyncEmbedder(configuredIdentity), coverageParked: closeOnceSettled(parked), identityRecheck: 3 * time.Second})
+	// The boot pass has dropped ROLL-2's vector, and the queue has embedded ROLL-1 here. The boot
+	// pass has also ended (its loop parked), so no step of it can be what drops the vector below.
+	testwait.Eventually(t, "the boot pass and the boot drain", func() bool {
 		return modelOf(t, database, "ROLL-1") == configuredIdentity && modelOf(t, database, "ROLL-2") != foreignIdentity
 	})
+	testwait.Receive(t, "the coverage loop to park after its boot pass", parked)
 	commitForeignVector(t, database, "ROLL-1")
-	eventually(t, 15*time.Second, "ROLL-1 dropped by the recheck and embedded again here", func() bool {
+	testwait.Eventually(t, "ROLL-1 dropped by the recheck and embedded again here", func() bool {
 		return modelOf(t, database, "ROLL-1") == configuredIdentity
 	})
 }
@@ -1040,26 +1064,32 @@ func TestTheIdentityRecheckDropsAVectorTheOldConfigurationCommitsAfterTheBootPas
 // after it. Nothing but the identity steps would take it back - the scan selects only rows whose
 // embedded_hash is distinct from content_hash, which this row's is not, and search compares a
 // stored vector only with a query vector of its own identity - so without them the issue would
-// be matched by no meaning search for the life of the process.
+// be matched by no meaning search for the life of the process. The recheck runs every second here
+// (Deps.identityRecheck), so the wait for it is testwait.Eventually's minute.
 func TestTheIdentityRecheckDropsAVectorCommittedAfterAPassThatFoundNone(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	seedIssue(t, database, "CLEAN", "CLEAN-1", "Embedded here at boot")
-	shortenIdentityRecheck(t, time.Second)
-	runQueue(t, Deps{Store: database, Embedder: newSyncEmbedder(configuredIdentity)})
+	parked := make(chan struct{})
+	runQueue(t, Deps{Store: database, Embedder: newSyncEmbedder(configuredIdentity), coverageParked: closeOnceSettled(parked), identityRecheck: time.Second})
 	// The boot drain embeds the issue here, so the boot pass's look for rows of another identity
-	// finds none: the database holds one row and this process made its vector.
-	eventually(t, 15*time.Second, "the boot pass and the boot drain", func() bool {
+	// finds none: the database holds one row and this process made its vector. The boot pass has
+	// also ended (its loop parked), so only a recheck can drop the vector committed below.
+	testwait.Eventually(t, "the boot pass and the boot drain", func() bool {
 		return modelOf(t, database, "CLEAN-1") == configuredIdentity
 	})
+	testwait.Receive(t, "the coverage loop to park after its boot pass", parked)
 	commitForeignVector(t, database, "CLEAN-1")
-	eventually(t, 20*time.Second, "CLEAN-1's foreign vector dropped and embedded again here", func() bool {
+	testwait.Eventually(t, "CLEAN-1's foreign vector dropped and embedded again here", func() bool {
 		return modelOf(t, database, "CLEAN-1") == configuredIdentity
 	})
 }
 
 // A boot pass that skipped the identity steps because the embedder had not answered its canary
-// runs them as soon as the queue's first embed succeeds, not identityRecheckInterval later.
+// runs them as soon as the queue's first embed succeeds, not identityRecheckInterval later: the
+// wait is testwait.Eventually's minute, a tenth of the ten minutes the row tells apart.
 func TestTheIdentityStepsRunOnceTheQueueFirstEmbeds(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	seedIssue(t, database, "ANSR", "ANSR-1", "Pending here")
 	seedIssue(t, database, "ANSR", "ANSR-2", "Embedded elsewhere")
@@ -1069,12 +1099,12 @@ func TestTheIdentityStepsRunOnceTheQueueFirstEmbeds(t *testing.T) {
 	embedder.setErr(errors.New("simulated: the deployment does not answer yet"))
 	runQueue(t, Deps{Store: database, Embedder: embedder})
 	// Two canaries fail: the boot pass's, and the one confirming ANSR-1's own failed embed.
-	eventually(t, 10*time.Second, "the boot pass's canary", func() bool { return embedder.canaryCalls() >= 2 })
+	testwait.Eventually(t, "the boot pass's canary", func() bool { return embedder.canaryCalls() >= 2 })
 	if got := modelOf(t, database, "ANSR-2"); got != foreignIdentity {
 		t.Fatalf("ANSR-2 holds %q before the embedder answered, want the foreign vector left in place", got)
 	}
 	embedder.setErr(nil)
-	eventually(t, 20*time.Second, "ANSR-2's foreign vector dropped and embedded again here", func() bool {
+	testwait.Eventually(t, "ANSR-2's foreign vector dropped and embedded again here", func() bool {
 		return modelOf(t, database, "ANSR-2") == configuredIdentity
 	})
 }
@@ -1083,6 +1113,7 @@ func TestTheIdentityStepsRunOnceTheQueueFirstEmbeds(t *testing.T) {
 // hash, another identity's vector, no vector, dead, current; then with no embedder; then an empty
 // backlog.
 func TestCoverageCountsEveryStateAnItemCanBeIn(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	withTriggersOff(t, database, func(q querier) {
@@ -1098,6 +1129,7 @@ func TestCoverageCountsEveryStateAnItemCanBeIn(t *testing.T) {
 	withTriggersOff(t, database, func(q querier) {
 		mustExec(t, q, `update issues set title = 'Stale, restored' where key = 'CVRG-3'`)
 	})
+	fillCounts(t, database)
 	mustExec(t, database.Pool, `update embeddings set model = $1 where id = 'CVRG-4'`, foreignIdentity)
 	mustExec(t, database.Pool, `update embeddings set embedding = null where id = 'CVRG-5'`)
 	mustExec(t, database.Pool, `update embeddings set embedding = null, embedded_hash = null, dead = true, dead_model = $1 where id = 'CVRG-6'`, configuredIdentity)
@@ -1144,8 +1176,10 @@ func TestCoverageCountsEveryStateAnItemCanBeIn(t *testing.T) {
 }
 
 func TestCoverageOfAnEmptyBacklogHasNoOldestAge(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	seeded := seedEveryKind(t, database.Pool, "EMPT")
+	fillCounts(t, database)
 	drain(t, Deps{Store: database, Embedder: newPlaceEmbedder(foreignIdentity)})
 	report, err := Coverage(context.Background(), database, foreignIdentity)
 	if err != nil {
@@ -1197,8 +1231,10 @@ func notIndexedCountsOf(t *testing.T, report model.SearchCoverage) map[string]in
 // carrying the covered kinds alone cannot tell a kind nothing indexes from a covered kind with
 // nothing left to embed. None of them is in a total, and none changes a covered kind's counts.
 func TestCoverageNamesEveryKindItCoversNothingOfWithItsCount(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	seeded := seedEveryKind(t, database.Pool, "NIDX")
+	fillCounts(t, database)
 	drain(t, Deps{Store: database, Embedder: newPlaceEmbedder(configuredIdentity)})
 	ctx := context.Background()
 
@@ -1263,8 +1299,10 @@ func TestCoverageNamesEveryKindItCoversNothingOfWithItsCount(t *testing.T) {
 // items all hold windows reads as covered with the whole-text rows gone. Without this the pass
 // would re-insert every retired row at every boot and pay an embedder for each.
 func TestTheCoveragePassDoesNotRestoreRetiredWholeTextRows(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	seeded := seedEveryKind(t, database.Pool, "RTRD")
+	fillCounts(t, database)
 	// The rows the release before this one's triggers wrote, which its block index has retired
 	// now that every owner holds a window.
 	items := snapshotRows(t, database)
@@ -1367,6 +1405,9 @@ func (p *pausingProxy) serve(client net.Conn) {
 // changed with the triggers off - starts while the claim's cursor is still open, and the pass
 // must still reach that issue, which the scan then embeds.
 func TestRunsCoveragePassIsNotRefusedWhileTheScanLoopHoldsACursor(t *testing.T) {
+	// Not parallel: its interleaving is a 500 ms sleep: the pass's next statement must start
+	// inside it, while the claim's cursor is still open, and a parallel batch's load could hold
+	// the pass past it, which would pass the test without the interleaving it is for.
 	database := storetest.Open(t)
 	ctx := context.Background()
 	const blockedTitle = "Issue whose row an open transaction is inserting"
@@ -1387,6 +1428,7 @@ func TestRunsCoveragePassIsNotRefusedWhileTheScanLoopHoldsACursor(t *testing.T) 
 		mustExec(t, q, `update issues set title = 'Title changed with the triggers off' where key = 'SIDE-3'`)
 	})
 	seedIssue(t, database, "SIDE", "SIDE-2", longTitle)
+	fillCounts(t, database)
 
 	// Run reaches the database through the proxy, which holds the scan loop's claim open once
 	// the claim's row, the only message longer than the long title, reaches the client.
@@ -1445,7 +1487,7 @@ func TestRunsCoveragePassIsNotRefusedWhileTheScanLoopHoldsACursor(t *testing.T) 
 		var waiting int
 		if err := database.Pool.QueryRow(ctx, `
 			select count(*) from pg_stat_activity
-			where datname = current_database() and wait_event_type = 'Lock' and wait_event = 'transactionid'`).Scan(&waiting); err != nil {
+			where datname = current_database() and `+lockwaittest.WaitingOn("transactionid")).Scan(&waiting); err != nil {
 			t.Fatalf("count lock waiters: %v", err)
 		}
 		if waiting == 1 {

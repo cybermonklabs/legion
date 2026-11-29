@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -16,6 +17,7 @@ import (
 )
 
 func TestAStepWorkspaceDeclineReachesItsWorkerBesideAnOlderRoleClaim(t *testing.T) {
+	t.Parallel()
 	rig := newIdleRig(t)
 	ctx := context.Background()
 	worker := rig.implementerOfAnotherAgent(t, claim.Agent(claim.RoleTester), supervise.StateIdle, "").Claim().Token
@@ -43,6 +45,7 @@ func TestAStepWorkspaceDeclineReachesItsWorkerBesideAnOlderRoleClaim(t *testing.
 }
 
 func TestAWorkspaceCheckFallsBackOnlyWhenItsWorkerIsNotLive(t *testing.T) {
+	t.Parallel()
 	const issue = "LEGION-208"
 	older := mustClaimToken(t, issue, claim.RoleImplementer)
 	worker := mustClaimToken(t, issue, claim.RoleTester)
@@ -88,6 +91,7 @@ func TestAWorkspaceCheckFallsBackOnlyWhenItsWorkerIsNotLive(t *testing.T) {
 }
 
 func TestTheSameWorkspaceWorkIsNewsToAnotherClaimOfTheSameRole(t *testing.T) {
+	t.Parallel()
 	rig := newIdleRig(t)
 	ctx := context.Background()
 	worker := mustClaimToken(t, rig.issue.Key, claim.RoleTester)
@@ -101,7 +105,8 @@ func TestTheSameWorkspaceWorkIsNewsToAnotherClaimOfTheSameRole(t *testing.T) {
 		{worker, true},
 		{worker, false},
 	} {
-		decline, _, _, err := rig.runner.declineFor(rig.issue.Key, claim.RoleImplementer, test.token, at.Add(time.Duration(index)*time.Minute), work, nil)
+		decline, _, _, err := rig.runner.declineFor(ctx, rig.issue.Key, record.IssueWorkspaceCheck{Role: claim.RoleImplementer}, test.token,
+			at.Add(time.Duration(index)*time.Minute), work, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

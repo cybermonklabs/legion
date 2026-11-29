@@ -242,6 +242,11 @@ func (e *Engine) startStep(ctx context.Context, tx pgx.Tx, issue record.Issue, s
 	if err != nil {
 		return err
 	}
+	// The agent runs the step as the role that works the issue at the step's phase, the role a
+	// claim of a key takes for it (record.AgentLaunches.StartTotals).
+	if err := e.keepStartTotals(ctx, tx, issue.Key, step.place, issue.RoleAt(step.at), &write); err != nil {
+		return err
+	}
 	if err := e.enqueue(ctx, tx, issue.Key, write); err != nil {
 		return err
 	}
@@ -346,6 +351,7 @@ func (e *Engine) ownerSlotCredential(ctx context.Context, tx pgx.Tx, issue recor
 // and an end of a run already marked writes nothing and answers false. The end carries that
 // identity, the moment the start wrote, the moment now, end's fields, and the session and the model
 // of one read of the start's agent now, the only write that names either (startStep).
+// It also carries the set model and the answers the reads of the run's agent give (writeCounts).
 func (e *Engine) endRun(ctx context.Context, tx pgx.Tx, issue string, place record.StepPlace, end StepEnd, identity func(start record.StepStart) record.StepRecord) (bool, error) {
 	start, ended, err := e.store.EndStepStart(ctx, tx, issue, place)
 	if err != nil || !ended {
@@ -365,6 +371,9 @@ func (e *Engine) endRun(ctx context.Context, tx pgx.Tx, issue string, place reco
 	}
 	if read.Model != "" {
 		write.Model = new(read.Model)
+	}
+	if err := e.writeCounts(ctx, tx, issue, place, start, &write); err != nil {
+		return false, err
 	}
 	return true, e.enqueue(ctx, tx, issue, write)
 }
@@ -429,17 +438,17 @@ func (e *Engine) upgradedStart(ctx context.Context, tx pgx.Tx, issue record.Issu
 		agent, err := e.startAgent(ctx, tx, issue, at)
 		return agent, time.Time{}, err
 	}
-	row, err := e.phaseRow(ctx, tx, issue, worker)
+	w, err := e.walk(ctx, tx, issue)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	row, err := e.phaseRowOn(ctx, tx, issue, w, worker)
 	if err != nil {
 		return "", time.Time{}, err
 	}
 	if at == phase.Merging {
 		// The retro's completion is recorded on the row of the role that works the retro.
-		w, err := e.walk(ctx, tx, issue)
-		if err != nil {
-			return "", time.Time{}, err
-		}
-		retro, err := e.phaseRow(ctx, tx, issue, w.RoleAt(record.TaskPlace{Kind: record.PlaceRetro}))
+		retro, err := e.phaseRowOn(ctx, tx, issue, w, w.RoleAt(record.TaskPlace{Kind: record.PlaceRetro}))
 		if err != nil {
 			return "", time.Time{}, err
 		}
@@ -447,7 +456,7 @@ func (e *Engine) upgradedStart(ctx context.Context, tx pgx.Tx, issue record.Issu
 			return "", time.Time{}, nil
 		}
 	}
-	agent, err := e.placeToken(ctx, tx, issue, at, worker)
+	agent, err := e.walkToken(ctx, tx, issue, w, at, worker)
 	return agent, row.EntryRaisedAt.UTC(), err
 }
 
@@ -483,12 +492,12 @@ func (e *Engine) placeToken(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 }
 
 // walkToken is the claim token of the agent of the work issue stands in at, read on w, issue's
-// walk (stepToken), and role's own token where w holds no place for at.
+// walk, at the place w's task holds while issue stands in at (Walk.placeIn), by the one rule of
+// that token (stepToken). Where w holds no place for at, placeIn gives the zero place, at which w
+// holds no step, so the token is role's own. placeToken and upgradedStart read it, and stepReach
+// reads the same place and token beside that place's agent.
 func (e *Engine) walkToken(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, at phase.Phase, role claim.Role) (claim.Token, error) {
-	place, ok := w.placeIn(at)
-	if !ok {
-		return stepClaim(issue, issue.Key, role)
-	}
+	place, _ := w.placeIn(at)
 	return e.stepToken(ctx, tx, issue, w, place, at, role)
 }
 
@@ -584,17 +593,17 @@ func (e *Engine) ownerAgent(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 // ownArchitectStarting is whether issue's own architect, a child's, runs its owner's step at at by
 // a start the outbox will act on, which the owner walk does not see: the walk reads a claim as the
 // store records it, and a claim whose start is only queued does not hold its role yet
-// (record.HoldsRole). Two moves queue such a start in the transaction that starts the step: the
+// (supervise.HoldsRole). Two moves queue such a start in the transaction that starts the step: the
 // move into it, which starts a failed child architect again (reviveArchitect), and a re-admitted
 // tree's first run, which brings back a member's suspended architect (admit's
 // startMidPhaseMembers). Once that start runs, the child's own architect owns the child, and it
 // does the step. The start is one of no phase or of at (architectStartQueued).
 //
-// Two such starts do not count. One queued for a claim the operator suspended: that suspension is
-// woken by no start, queued or not, since each waits for the operator's resume
-// (supervise.Claim.RuleHolds). And one queued once the issue has left at, which the store's
-// record of the issue says: the start is then the next phase's (reviveArchitect at that phase's
-// start).
+// Two such starts do not count. One queued for a claim a suspension that holds is over (the
+// operator's or the controller's): that claim is woken by no start, queued or not,
+// since each waits for the resume of whoever suspended it (supervise.Claim.RuleHolds). And one
+// queued once the issue has left at, which the store's record of the issue says: the start
+// is then the next phase's (reviveArchitect at that phase's start).
 func (e *Engine) ownArchitectStarting(ctx context.Context, tx pgx.Tx, issue record.Issue, at phase.Phase) (bool, error) {
 	run, child, err := e.ownArchitectRun(ctx, tx, issue)
 	if err != nil || !child || !architectStartQueued(run, at) {
@@ -725,7 +734,7 @@ func (e *Engine) StartStepRecord(ctx context.Context, tx pgx.Tx, issue record.Is
 		}
 	}
 	if step.owner {
-		return e.startOwnersStep(ctx, tx, issue, w, func(at Standing) string { return resumeText(issue, at) }, false)
+		return e.startOwnersStep(ctx, tx, issue, w, func(at Standing) string { return resumeText(issue, at) }, "", false)
 	}
 	return e.startNamedStep(ctx, tx, issue, step)
 }

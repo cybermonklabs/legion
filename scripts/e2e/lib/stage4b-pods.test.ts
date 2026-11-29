@@ -321,6 +321,29 @@ describe("the pod shape's --connect rule", () => {
       'pod containers ["architect"], want only ["roles"]'
     );
   });
+
+  // The earlier layout ran workspace-fetch before workspace-init. A check that only asks for a
+  // workspace-init passes that layout, and one that asks only that no init container be another
+  // passes a pod with none, so each departs here and the golden pod stays quiet.
+  test("a pod whose init containers are not workspace-init alone departs, naming them", () => {
+    const withInits = (names: string[]) => {
+      const object = pod();
+      const [init] = object.spec.initContainers as Container[];
+      object.spec.initContainers = names.map((name) => ({ ...init, name }));
+      return object;
+    };
+    const initLines = (object: object) =>
+      shapeProblemLines(object).filter((line) => line.startsWith("pod init containers"));
+    expect(initLines(pod())).toEqual([]);
+    for (const names of [["workspace-fetch", "workspace-init"], ["workspace-fetch"], []]) {
+      expect(initLines(withInits(names)), JSON.stringify(names)).toEqual([
+        `pod init containers ${JSON.stringify(names)}, want only ["workspace-init"]`,
+      ]);
+    }
+    const without = pod();
+    delete without.spec.initContainers;
+    expect(initLines(without)).toEqual(['pod init containers [], want only ["workspace-init"]']);
+  });
 });
 
 // ghProblems is shape_problems' gh credential lines alone (LEGION-631): each role's gh-<role>
@@ -436,7 +459,7 @@ describe("the pod shape's reservation rule", () => {
     const departs = (name: string) =>
       `container ${name} reserves cpu 2, memory 8Gi, ephemeral-storage 6Gi of 80Gi, not the run's cpu 2950m, memory 16Gi, ephemeral-storage 6Gi of 80Gi for the issue pod`;
     expect(reservationProblems(pod(), { resources: overrides })).toEqual(
-      ["workspace-fetch", "workspace-init", "roles"].map(departs)
+      ["workspace-init", "roles"].map(departs)
     );
     const overridden = pod();
     for (const container of [
@@ -502,9 +525,9 @@ describe("the pod shape's reservation rule", () => {
     ]);
   });
 
-  test("an init container carries the issue pod's one reservation, whichever launch created the pod", () => {
-    expect(reservationProblems(reserving("workspace-fetch", reservation("1", "1Gi")))).toEqual([
-      "container workspace-fetch reserves cpu 1, memory 1Gi, ephemeral-storage 6Gi of 80Gi, not the run's cpu 2, memory 8Gi, ephemeral-storage 6Gi of 80Gi for the issue pod",
+  test("workspace-init carries the issue pod's one reservation, whichever launch created the pod", () => {
+    expect(reservationProblems(reserving("workspace-init", reservation("1", "1Gi")))).toEqual([
+      "container workspace-init reserves cpu 1, memory 1Gi, ephemeral-storage 6Gi of 80Gi, not the run's cpu 2, memory 8Gi, ephemeral-storage 6Gi of 80Gi for the issue pod",
     ]);
   });
 
@@ -518,7 +541,7 @@ describe("the pod shape's reservation rule", () => {
       },
     };
     expect(reservationProblems(pinned)).toEqual([
-      'affinity {"podAffinity":{"requiredDuringSchedulingIgnoredDuringExecution":[{"topologyKey":"kubernetes.io/hostname"}]}}: a Legion pod asks nothing of its placement beyond the pool',
+      'affinity {"podAffinity":{"requiredDuringSchedulingIgnoredDuringExecution":[{"topologyKey":"kubernetes.io/hostname"}]}}: a Legion pod asks nothing of its placement beyond the operator\'s scheduling',
     ]);
   });
 
@@ -935,14 +958,15 @@ pod_shape_verdict "$work/pod-watch-wrong-shape.json" | sed 's/^/control /'`);
 });
 
 // The pod-watch-verdict checkpoint's matching (pod_watch_verdict, never_scheduled_deaths): the
-// daemon names a dead process by its claim, whose last word is its agent's name, here the role the
-// agent is named for, since no step of this run is keyed, and its incarnation,
-// `<pod uid>/<generation>`; the driver records an action by pod uid, with the role for a kill
-// (driver_action). A `kill-role` accounts for a death of the role it killed, any generation, in
-// its pod and no other role's; a `delete-pod` or `close` for a death of any role in its pod. Neither
-// accounts for another pod, a pod whose uid it is a prefix of included; a death whose pod the
-// scheduler never placed is accounted for by that pod's own conditions; and a record line in any
-// other form is named.
+// daemon names a dead process by its claim, whose agent's name is read as the token's whole name
+// after the issue's number, so `…-1-implementer-2` names `implementer-2` (not the last word, `2`);
+// here it is the role the agent is named for, since no step of this run is keyed. It names the
+// process by its incarnation too, `<pod uid>/<generation>`; the driver records an action by pod
+// uid, with the role for a kill (driver_action). A `kill-role` accounts for a death of the role it
+// killed, any generation, in its pod and no other role's; a `delete-pod` or `close` for a death of
+// any role in its pod. Neither accounts for another pod, a pod whose uid it is a prefix of
+// included; a death whose pod the scheduler never placed is accounted for by that pod's own
+// conditions; and a record line in any other form is named.
 describe("the pod-watch-verdict checkpoint's matching", () => {
   const scheduled = (uid: string) => ({
     kind: "Pod",
@@ -1105,7 +1129,7 @@ sibling_death_line ${JSON.stringify(join(evidence, "driver-actions.txt"))}`);
     expect(out.exitCode).toBe(0);
     expect(JSON.parse(out.out)).toMatchObject({
       msg: "supervise: process died",
-      claim: "legion-e2e-control-planner",
+      claim: "legion-e2e-control-1-planner",
       incarnation: "uid-b/1",
     });
   });

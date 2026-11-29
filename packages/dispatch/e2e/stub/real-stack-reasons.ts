@@ -73,6 +73,8 @@ export const realStackReasons: Record<string, string> = {
   "architecture-sources.e2e.ts": "fake GitHub import, saves and a reload",
   "architecture.e2e.ts":
     "a status write must move the server-computed bar; the server's import refusal is the assertion",
+  "artifact-dry-run.e2e.ts":
+    "runs the real `dispatch artifact` with `--dry-run` and without against the server over every text an upload refuses for the text alone, and compares the two answers with what the server stored",
   "artifacts.e2e.ts": "uploads, version compare, document sockets and a 503 refetch",
   "ask-blocks.e2e.ts":
     "decision answers the server records, and pastes in the live document editor",
@@ -131,6 +133,8 @@ export const realStackReasons: Record<string, string> = {
   "doc-reload-line.e2e.ts": "the read-only admission is decided at socket open",
   "doc.e2e.ts": "every row lives in the live document room, its connections and versions",
   "document-and-comment-read-alike.e2e.ts": "each row asserts inside the live spec editor",
+  "document-table.e2e.ts":
+    "the table is drawn in the live spec editor, and its width is read off the page; a full-lane row, since the pull-request lane's budget is full",
   "document-way-back.e2e.ts":
     "a correction and two removals written and then re-read on the open page, the issue's list and its Activity; the refused removal is the server's judgement that the document holds writing, which only a settled version makes true",
   "document.e2e.ts": "collaboration, uploads, marks, and the live connection dot",
@@ -324,6 +328,8 @@ export const realStackReasons: Record<string, string> = {
   "signins.e2e.ts": "the broker's machine list and a Revoke decided there",
   "smoke.e2e.ts":
     "the reader nobody signed in, where the stubbed layer's page is always signed in because its recording answers /auth/whoami",
+  "spec-form.e2e.ts":
+    "the server's refusal of an approval for the form of The Spec is the assertion, read through the real `dispatch` command and the page",
   "spec-suggestion-decoration.e2e.ts": "reads the decoration's DOM inside the live editor",
   "steps.e2e.ts":
     "the attempt is the server's count of the daemon's writes, and a start written twice keeps the server's first",

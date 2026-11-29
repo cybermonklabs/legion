@@ -8,14 +8,19 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-var _ runtime.IssuePodReplacer = (*Runtime)(nil)
+var (
+	_ runtime.IssuePodReplacer = (*Runtime)(nil)
+	_ runtime.ActReader        = (*Runtime)(nil)
+)
 
 // A running issue pod whose configuration has drifted is not replaced where it is found: every
 // role of the issue runs in that one pod, and ending it ends each of their processes mid-turn and
@@ -24,7 +29,7 @@ var _ runtime.IssuePodReplacer = (*Runtime)(nil)
 // (supervise.UpdateTask) and answer (api's claims/ready-for-update), and replaces the pod once
 // every asked role has answered, no turn runs and no claim's activity report holds it
 // (internal/daemon's roundEnd.holding), or at the round's bound (pod_update_grace_minutes)
-// whatever the roles answered and whatever runs, an operator's suspension excepted. PodDrift is
+// whatever the roles answered and whatever runs, a holding suspension excepted. PodDrift is
 // what the round is opened on, and ReplacePod what ends the round, or ReplaceIssuePod where no
 // role process is left in the pod to name it through; the round itself, its ask and its sweep
 // are the daemon's (internal/daemon).
@@ -489,14 +494,68 @@ func (r *Runtime) PodDrift(_ context.Context, k runtime.Known) ([]string, error)
 	// sides go through serviceAccountOr, so a configured account left unset matches a pod on
 	// `default` rather than reading every pod of the deployment as drifted (accountDrift). The
 	// kind gate above (!roundCovers) is what keeps the controller's pod out of this reason, as
-	// it does of every other.
+	// it does of every other. Its reason opens on runtime.BreakingDrift, which is set here, where
+	// the account's drift is decided: no role can keep working in a pod on an account the operator
+	// replaced, so the round over it replaces the pod after the read of its workspace whatever the
+	// read finds (R7 of #5285, spec v23).
 	if account, accountDrifted := accountDrift(pod, r.pod.ServiceAccount); accountDrifted {
-		drifted = append(drifted, "account "+account+", now "+serviceAccountOr(r.pod.ServiceAccount))
+		drifted = append(drifted, runtime.BreakingDrift+"account "+account+", now "+serviceAccountOr(r.pod.ServiceAccount))
 	}
-	for _, moved := range r.driftedInPod(pod, launcherOf(slot)) {
-		drifted = append(drifted, moved.String())
+	// The exchange identity's reason (movedExchangeIdentity) opens on the mark only where a launch
+	// into this pod is refused until the pod's round replaces it (spec v26): the deployment sets
+	// dispatch_token_broker, names no dispatch_token_transition_file, and the pod carries no
+	// identity the exchange trades for the launcher of the claim's slot (awaitsPodRound over
+	// tradesIn of the live pod, the condition dispatchCredential refuses on). A round that kept such
+	// a pod for work on its disk would leave a claim that waits on the pod, where it is the issue's
+	// only claim, with no way to run again (runtime.ErrAwaitingPodRound). Any other drift of the
+	// exchange identity is one the roles can keep working under: a token of another lifetime still
+	// trades (carriesExchangeIdentity), and where the identity is missing and no launch is refused, a
+	// role keeps the credential it had or carries the transition token. No other reason carries the
+	// mark.
+	launcher := launcherOf(slot)
+	for _, moved := range r.driftedInPod(pod, launcher) {
+		reason := moved.String()
+		if moved.where == agentSecretsExchangeVolume && r.awaitsPodRound(r.tradesIn(&pod.Spec, launcher)) {
+			reason = runtime.BreakingDrift + reason
+		}
+		drifted = append(drifted, reason)
 	}
 	return drifted, nil
+}
+
+// PodRepository satisfies runtime.Runtime: the repository the pod k's process runs in was built
+// from, as that pod's own workspace fetch names it (fetchRepository, the `--repo` this runtime
+// wrote into the fetch container when it created the pod). A pod clones one repository into the
+// issue's workspace and is built with the gh owner directories and the token of that
+// repository's owner, and none of the three can be changed under a running pod, so this is the
+// repository every role in it works until the pod is replaced.
+//
+// It answers "" for a claim with no process, for a pod this runtime no longer holds, and for a
+// pod whose fetch names no repository — the project controller's, which clones none. Each of
+// those is an unknown rather than a statement, and the daemon adds no reason for an unknown
+// (internal/daemon's groupDrift). A pod that is not there is PodDrift's to report as
+// runtime.ErrPodGone, which is what ends the round open over it; read here it would say that
+// same pod twice, in two voices.
+//
+// It compares nothing. The repository an issue works now is the daemon's record, and the daemon
+// is what reads this against it: the pod's shape record (podShapeRecord) is computed once per
+// pod kind at this runtime's construction and holds nothing of any one issue, so the repository
+// cannot live there.
+func (r *Runtime) PodRepository(_ context.Context, k runtime.Known) (string, error) {
+	if err := k.Validate(); err != nil {
+		return "", fmt.Errorf("sandbox runtime: pod repository: %w", err)
+	}
+	if k.Locator == nil {
+		return "", nil
+	}
+	if err := r.checkLocator(*k.Locator); err != nil {
+		return "", err
+	}
+	pod := r.storedPod(k.Locator.Sandbox.Name)
+	if pod == nil || string(pod.UID) != k.Locator.Sandbox.PodUID {
+		return "", nil
+	}
+	return fetchRepositoryName(pod), nil
 }
 
 // ReplacePod satisfies runtime.Runtime: it ends the pod k's process runs in, once its update round
@@ -561,6 +620,108 @@ func (r *Runtime) ReplaceIssuePod(ctx context.Context, issue, podUID string, due
 	return r.replaceRoundPod(ctx, name, podUID, due, "issue", issue)
 }
 
+// ReadAct satisfies runtime.ActReader: whether a recorded act on issue's pod was made, read from
+// the API server under the pod's launch turn (GPT-6.1 Sol's point 2 on #5285 at fa9deb04,
+// the Legion reviewer's point A). The turn is taken without waiting (tryLockPod): a launch, a
+// replacement or a release that holds it may be making the act now, so ReadAct answers
+// runtime.ErrTurnBusy and reads nothing. Under the turn no act of this daemon on the pod runs, and
+// the Sandbox and its pod are read from the API server, never from the stores: a store whose feed
+// fails holds what it last heard, a Sandbox Running over a pod whose suspension landed among it.
+// decide runs under the turn. A Sandbox name no issue key builds, and a read that fails, are
+// errors, and decide is not called.
+//
+// An act that takes the pod (runtime.TakesPod, the pod's uid its target) is made where the pod is
+// taken (podTaken): the issue has no Sandbox, its Sandbox is Suspended — the suspension landed,
+// whether or not the pod is still there to see — or the Sandbox's own pod is another or none; it is
+// not made where the Sandbox runs the target as its own pod. ReplacePod writes its suspension before it waits for the
+// pod to go (replaceRoundPod), so a call whose wait ran out has taken the pod all the same.
+//
+// An act that takes the kept volume (runtime.TakesVolume, the uid of the Sandbox that owns it its
+// target) is made only where no Sandbox of that uid is left: the delete is foreground, so the
+// Sandbox's absence is the API server's confirmation that the volume it owned is gone
+// (deleteSandbox; GPT-6.1 Sol's point 4 on #5285 at fa9deb04). A Suspended Sandbox of that uid, or
+// one that runs no pod of its own, says only that the pod was taken, and the act reads uncertain.
+// A Sandbox of that uid Running with a live pod of its own, which is not being deleted, uses the
+// volume again: the act was not made.
+func (r *Runtime) ReadAct(ctx context.Context, issue string, act runtime.RecordedAct, decide func(context.Context, runtime.ActState) error) error {
+	name, err := issueSandboxName(r.project, issue)
+	if err != nil {
+		return fmt.Errorf("sandbox runtime: read an act on the pod of %s: %w", issue, err)
+	}
+	release, free := r.tryLockPod(name)
+	if !free {
+		return runtime.ErrTurnBusy
+	}
+	defer release()
+	state, err := r.actState(ctx, name, act)
+	if err != nil {
+		return fmt.Errorf("sandbox runtime: read an act on the pod of %s: %w", issue, err)
+	}
+	return decide(ctx, state)
+}
+
+// actState is what the API server holds now of act on the Sandbox named name (ReadAct).
+func (r *Runtime) actState(ctx context.Context, name string, act runtime.RecordedAct) (runtime.ActState, error) {
+	s, err := r.readSandbox(ctx, name)
+	if err != nil {
+		return runtime.ActUncertain, fmt.Errorf("read sandbox %s: %w", name, err)
+	}
+	if s == nil {
+		return runtime.ActMade, nil
+	}
+	switch act.Takes {
+	case runtime.TakesPod:
+		var pod *corev1.Pod
+		if s.mode() != modeSuspended {
+			if pod, err = r.apiPod(ctx, name); err != nil {
+				return runtime.ActUncertain, err
+			}
+		}
+		if podTaken(s, pod, act.Target) {
+			return runtime.ActMade, nil
+		}
+		return runtime.ActNotMade, nil
+	case runtime.TakesVolume:
+		if string(s.UID) != act.Target {
+			return runtime.ActMade, nil
+		}
+		if s.mode() == modeSuspended || s.DeletionTimestamp != nil {
+			return runtime.ActUncertain, nil
+		}
+		pod, err := r.apiPod(ctx, name)
+		if err != nil {
+			return runtime.ActUncertain, err
+		}
+		if ownedBy(pod, s.UID) && pod.DeletionTimestamp == nil {
+			return runtime.ActNotMade, nil
+		}
+		return runtime.ActUncertain, nil
+	}
+	return runtime.ActUncertain, fmt.Errorf("no act takes %q", act.Takes)
+}
+
+// podTaken is whether the pod of uid is taken from the issue's Sandbox s, read from the stores or
+// from the API server: there is no Sandbox, the Sandbox is Suspended — a suspension that landed
+// takes the pod, whether or not the pod is still there to see — or the pod the Sandbox owns is
+// another or none (pod, a same-named pod the Sandbox does not own being none). It is the one test of
+// a taken pod: a round's replacement makes nothing of a pod that is taken (replaceRoundPod), and a
+// recorded act that takes the pod is made once the pod is taken (actState).
+func podTaken(s *sandbox, pod *corev1.Pod, uid string) bool {
+	return s == nil || s.mode() == modeSuspended || !ownedBy(pod, s.UID) || string(pod.UID) != uid
+}
+
+// apiPod is the pod named name as the API server holds it now, nil where it holds none.
+func (r *Runtime) apiPod(ctx context.Context, name string) (*corev1.Pod, error) {
+	pod, err := r.kube.CoreV1().Pods(r.namespace).Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read pod %s: %w", name, err)
+	}
+	return pod, nil
+}
+
 // replaceRoundPod is the act ReplacePod and ReplaceIssuePod share: under the launch turn of the
 // Sandbox named name, it ends that Sandbox's pod podUID as a finished update round's own
 // replacement and waits until the cluster no longer has it. It answers nil having written nothing
@@ -578,13 +739,10 @@ func (r *Runtime) replaceRoundPod(ctx context.Context, name, podUID string, due 
 	if err != nil {
 		return fmt.Errorf("replace %s's pod: %w", of, err)
 	}
-	if s == nil || s.mode() == modeSuspended {
-		return nil
-	}
 	// The pod the Sandbox owns, as every other reader of the two together takes it (viewOf): a
 	// same-named pod it does not own is some earlier Sandbox's, and no pod of this round.
 	v := r.viewOf(name, s)
-	if v.pod == nil || string(v.pod.UID) != podUID {
+	if podTaken(s, v.pod, podUID) {
 		return nil
 	}
 	if err := due(ctx); err != nil {
@@ -620,8 +778,8 @@ func templateRoles(s *sandbox) []claim.Role {
 
 // templateLacks answers, for a role, whether the Sandbox s's template was built without it: a
 // template that holds roles (templateRoles) lacks each role it does not hold, and a template no
-// launcher of this layout wrote holds none and lacks nothing. It is the one rule both a launch into
-// a kept pod (runtime.PodLacks, in relaunch) and PodLacksRole judge a pod by.
+// launcher of this layout wrote holds none and lacks nothing. It is the one rule a launch into a
+// kept pod (runtime.PodLacks, in relaunch), PodLacksRole and slotsDrift judge a pod by.
 func templateLacks(s *sandbox) func(role claim.Role) bool {
 	held := templateRoles(s)
 	return func(role claim.Role) bool { return len(held) > 0 && !slices.Contains(held, role) }
@@ -658,14 +816,16 @@ func rolesDrift(s *sandbox, roles []claim.Role) []string {
 
 // PodSlotsDrift satisfies runtime.PlanSlotsDrift: why the pod k's process runs in drifts from the
 // slots its issue's plan in force names (slotsDrift), from one read of that plan's agents
-// (Store.PlanAgents). The daemon's sweep asks it once for each issue's pod, beside PodDrift of each
-// claim in it, so a sweep reads each issue's plan once rather than once for each claim. A read
-// that fails is returned, and the caller decides on the pod's other reasons alone. It answers
-// nothing for a claim with no process, for a pod no round covers, and for a Sandbox the informers
-// no longer hold, which PodDrift answers as gone. Nor does it for a Sandbox suspended, and it reads
-// no plan for one: its pod is on its way out, as PodDrift answers it — the round's own replacement
-// in flight, whose next launch builds the pod again from the plan in force, or a pod gone — and a
-// slot the ending pod lacks would open a round over a pod being deleted.
+// (Store.PlanAgents), and a read of the App of each agent's first step whose name no role has
+// (agentSlots). The daemon's sweep asks it once for each issue's pod, beside PodDrift of each
+// claim in it, so a sweep reads each issue's plan once for its pod rather than once for each
+// claim. A read that fails is returned, and the caller decides on the pod's other reasons alone.
+// It answers nothing for a claim with no process, for a pod no round covers, and for a Sandbox
+// the informers no longer hold, which PodDrift answers as gone. Nor does it for a Sandbox
+// suspended, and it reads no plan for one: its pod is on its way out, as PodDrift answers it —
+// the round's own replacement in flight, whose next launch builds the pod again from the plan in
+// force, or a pod gone — and a slot the ending pod lacks would open a round over a pod being
+// deleted.
 func (r *Runtime) PodSlotsDrift(ctx context.Context, k runtime.Known) ([]string, error) {
 	if err := k.Validate(); err != nil {
 		return nil, fmt.Errorf("sandbox runtime: pod slots drift: %w", err)
@@ -697,22 +857,28 @@ func (r *Runtime) PodSlotsDrift(ctx context.Context, k runtime.Known) ([]string,
 	if err != nil {
 		return nil, fmt.Errorf("sandbox runtime: pod slots drift %s: read the agents of its issue's plan: %w", k.Claim, err)
 	}
-	return r.slotsDrift(agents, u)
+	return r.slotsDrift(ctx, issue, agents, u)
 }
 
 // slotsDrift is the one reason a pod built before an agent of its issue's plan drifts by: where the
-// plan in force names agents (Store.PlanAgents) one of whose names no role of the runtime has
-// (agentSlots), and the template of the stored Sandbox u binds no slot of that name
-// (templateRoles), `slots <the template's>, now <the slots a launch of the issue binds now>`. So
+// plan in force of issue names agents (Store.PlanAgents) one of whose names no role of the runtime
+// has (agentSlots), and the template of the stored Sandbox u lacks a slot of that name
+// (templateLacks), `slots <the template's>, now <the slots a launch of the issue binds now>`. So
 // the update round opens over the pod, and a start of that agent, which waits while its pod lacks
 // its slot (runtime.PodLacks, in the launch and in the outbox's wait for its pod), waits for that
 // round alone. A slot
 // the template holds and the plan no longer names is no reason, since the pod still runs every
 // agent there is, and neither is a template no launcher of this layout wrote, which binds none.
 // Where the plan names no agent beside the runtime's roles, as a plan of roles alone does, it
-// decodes nothing.
-func (r *Runtime) slotsDrift(agents map[claim.Agent]claim.Role, u *unstructured.Unstructured) ([]string, error) {
-	slots := agentSlots(r.issueRoles, agents)
+// decodes nothing. Its slots are the ones a launch builds (agentSlots, as issueSlots takes them),
+// so an agent whose first step's role names no App on issue, which no build gives a slot, is no
+// reason either: a round over it would build the same pod again, and the next sweep would open
+// another. A read of the plan that fails there is returned, as PodSlotsDrift returns its own.
+func (r *Runtime) slotsDrift(ctx context.Context, issue string, agents map[claim.Agent]claim.Role, u *unstructured.Unstructured) ([]string, error) {
+	slots, err := r.agentSlots(ctx, issue, r.issueRoles, agents)
+	if err != nil {
+		return nil, err
+	}
 	if len(slots) == 0 {
 		return nil, nil
 	}
@@ -720,12 +886,11 @@ func (r *Runtime) slotsDrift(agents map[claim.Agent]claim.Role, u *unstructured.
 	if err != nil {
 		return nil, err
 	}
-	held := templateRoles(s)
-	if len(held) == 0 || !slices.ContainsFunc(slots, func(slot claim.Role) bool { return !slices.Contains(held, slot) }) {
+	if !slices.ContainsFunc(slots, templateLacks(s)) {
 		return nil, nil
 	}
 	now := append(slices.Clone(r.issueRoles), slots...)
-	return []string{"slots " + runtime.JoinRoles(held) + ", now " + runtime.JoinRoles(now)}, nil
+	return []string{"slots " + runtime.JoinRoles(templateRoles(s)) + ", now " + runtime.JoinRoles(now)}, nil
 }
 
 // PodLacksRole satisfies runtime.IssuePodRoles: the uid of the issue's live pod (livePod) whose

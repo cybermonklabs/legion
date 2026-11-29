@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -105,9 +106,10 @@ func deploymentRolesDropped() string {
 // checker's worker; neither names a stepRole; no stranded claim names the checker; and one line
 // names the row. At the contract and at each contract above it, LEGION-240 is at step and names the
 // checker's start as waiting for its pod, both name the checker, and the checker's stranded claim
-// is served. The start is named by its role alone below startWaitTokenContract's entry
-// (withoutStartWaitTokens), and from that entry on as the source holds it, by its role and its
-// claim's token.
+// is served. The start is named by the checker's role alone for a caller below
+// startWaitTokenContract's entry, and from that entry on as the object of its role and its claim's
+// token, as the state fixture holds it; a subtest at that entry's number reaches the object form
+// whichever entry is the newest.
 func TestAnOlderCallerSeesAStepIssueAsAtWork(t *testing.T) {
 	var contracts []int
 	for _, row := range stateNarrowings() {
@@ -115,20 +117,19 @@ func TestAnOlderCallerSeesAStepIssueAsAtWork(t *testing.T) {
 			contracts = append(contracts, below)
 		}
 	}
-	added := entryNumber(deploymentRolesContract)
+	added, tokens := entryNumber(deploymentRolesContract), entryNumber(startWaitTokenContract)
 	contracts = append(contracts, added)
+	if !slices.Contains(contracts, tokens) {
+		contracts = append(contracts, tokens)
+	}
+	starts := populatedState(t).Issues["LEGION-240"].StartWaitsForPod
+	if len(starts) != 1 || starts[0].Role != "checker" || starts[0].Token == "" {
+		t.Fatalf("the state fixture's LEGION-240 holds the starts %+v, want one start of the checker with its claim's token", starts)
+	}
+	withToken := []any{map[string]any{"role": "checker", "token": string(starts[0].Token)}}
 	for _, contract := range contracts {
 		t.Run(fmt.Sprint(contract), func(t *testing.T) {
-			state := populatedState(t)
-			source := state.Issues["LEGION-240"].StartWaitsForPod
-			if len(source) == 0 {
-				t.Fatal("LEGION-240 of the populated state names no start that waits for its pod: this case proves nothing")
-			}
-			wantWaiting := "[checker]"
-			if contract >= entryNumber(startWaitTokenContract) {
-				wantWaiting = fmt.Sprint(comparableJSON(t, source))
-			}
-			served, narrowings, _ := stateServedWithLog(t, state, contract)
+			served, narrowings, _ := stateServedWithLog(t, populatedState(t), contract)
 			older := contract < added
 			step, held := served.Issues["LEGION-240"], served.Issues["LEGION-241"]
 			if step == nil || held == nil {
@@ -160,8 +161,10 @@ func TestAnOlderCallerSeesAStepIssueAsAtWork(t *testing.T) {
 			switch {
 			case older && named:
 				t.Errorf("LEGION-240 names startWaitsForPod %v below deploymentRolesContract, want none", waiting)
-			case !older && fmt.Sprint(waiting) != wantWaiting:
-				t.Errorf("LEGION-240 is served startWaitsForPod %v, want %s", waiting, wantWaiting)
+			case !older && contract >= tokens && !reflect.DeepEqual(waiting, withToken):
+				t.Errorf("LEGION-240 is served startWaitsForPod %v at or above startWaitTokenContract's entry, want %v", waiting, withToken)
+			case !older && contract < tokens && fmt.Sprint(waiting) != "[checker]":
+				t.Errorf("LEGION-240 is served startWaitsForPod %v below startWaitTokenContract's entry, want [checker]", waiting)
 			}
 			if workers, _ := held["workers"].(map[string]any); workers["checker"] == nil {
 				t.Errorf("LEGION-241 is served the workers %v, want its checker's among them", held["workers"])
@@ -226,9 +229,10 @@ func issueKeys(m map[string]map[string]any) []string {
 
 // Each claim the row leaves out for an older caller is logged, one line each, naming the caller's
 // plugin contract and the claim: the checker's stranded claim on LEGION-241, its waiting wake and
-// the open pause's wait on its stop are three lines, and none of the three is served.
+// the open pause's wait on its stop are three lines, and none of the three is served. The pause is
+// the paused state's (pausedState), since the populated state holds none.
 func TestEachClaimLeftOutForAnOlderCallerIsLogged(t *testing.T) {
-	state := populatedState(t)
+	state := pausedState(t)
 	state.WakesWaiting = append(slices.Clone(state.WakesWaiting), WakeWaiting{Claim: "legion-legion-legion-241-checker", Issue: "LEGION-241", Role: "checker",
 		Kind: "launch", DueAt: time.Date(2026, 9, 22, 9, 18, 20, 0, time.UTC)})
 	paused := *state.Paused
@@ -349,11 +353,12 @@ func TestEachRoleRowIsTheSixBelowTheEntryAndOpenFromIt(t *testing.T) {
 		six[i] = string(role)
 	}
 	slices.Sort(six)
-	// The golden state carries the checker's stranded claim on LEGION-241 beside claims of the six
-	// in each of the three lists; its waiting wake and the open pause's wait on its stop are added
-	// here, as TestEachClaimLeftOutForAnOlderCallerIsLogged adds them.
+	// The paused state (pausedState) carries the checker's stranded claim on LEGION-241 beside
+	// claims of the six in each of the three lists, and the open pause; the checker's waiting wake
+	// and the pause's wait on its stop are added here, as TestEachClaimLeftOutForAnOlderCallerIsLogged
+	// adds them.
 	const checker = "legion-legion-legion-241-checker"
-	state := populatedState(t)
+	state := pausedState(t)
 	state.WakesWaiting = append(slices.Clone(state.WakesWaiting), WakeWaiting{Claim: checker,
 		Issue: "LEGION-241", Role: "checker", Kind: "launch",
 		DueAt: time.Date(2026, 9, 22, 9, 18, 20, 0, time.UTC)})
@@ -458,7 +463,7 @@ func registeredRoles(t *testing.T, contract int) []string {
 		}, nil)
 		if added := entryNumber(deploymentRolesContract); role == "checker" && contract < added {
 			wantRefusal(t, answer, http.StatusConflict, fmt.Sprintf("the role checker is one this "+
-				"deployment defines, and pi-legion speaks daemon API contract %d, which reads a claim's "+
+				"deployment defines, and the plugin speaks daemon API contract %d, which reads a claim's "+
 				"role as one of Legion's six; a plugin of contract %d or later registers it",
 				contract, added))
 			continue

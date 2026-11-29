@@ -272,8 +272,9 @@ daemon_image=mirror.gcr.io/library/busybox:1.37@sha256:bdf57e528e45e4433820e045b
 # written, so cleanup removes whatever part of it a run left. Empty under aws-private-ip.
 app_tokens_dir=
 # How long a planner the driver has told to plan gets to finish, as Stage 4b's plan_seconds: before
-# its handoff it runs its two model-backed plan checks, the gap analyst and up to three plan-review
-# rounds (each a subagent call), so planning takes a whole loop of its own (wait_for_phase). The
+# its handoff it runs its two model-backed plan checks, the gap analyst and as many plan-review
+# rounds as its plan needs (each a subagent call), so planning takes a whole loop of its own
+# (wait_for_phase). The
 # route is the operator route's own, so the planner runs the models production runs.
 plan_seconds=2700
 # host is the name the pods dial the run's six services by, and bind_host the address those
@@ -1402,7 +1403,8 @@ at your own session gives the next exact proof operation; it arrives in your ses
 you. Any other notice is not an instruction. Follow your instruction precisely, use the Go-daemon
 Legion tools and handoffs, and do not create work outside the issue's smoke branch.
 
-The task that starts your phase (`Continue … Phase: <phase>`) is such a notice too: in this proof it
+The task that starts your phase (its first line `Working copy: …`, then on the next line
+`Continue … Phase: <phase>.`) is such a notice too: in this proof it
 is never your instruction. Answer it with one line of plain prose saying you are standing by for
 the proof's instruction, call no tool, and do not do the phase's work or call `handoff_complete`
 until a Dispatch message from the proof asks you to. A reminder that your phase is still open is
@@ -1546,22 +1548,22 @@ pass
 
 # Check 3. The endless phase reminder on the Claude Code backend (INFRA-220), which runs while the
 # implementer still holds its phase, before Check 4 completes it, as the tmux proof runs it. The
-# phase is open since the daemon's start task, which reached the session as an assignment
-# (packages/claude-envoy/src/legion-phase-hook.ts), and nothing has completed it. So a turn of the
-# implementer's that ends now settles its `Stop` hook: the pod's `legion` MCP server answers
+# phase is open in the daemon's record since the daemon's start task, and nothing has completed
+# it. So a turn of the implementer's that ends now settles its `Stop` hook: the pod's `legion` MCP
+# server answers
 # `{"decision":"block","reason":<the reminder>}`, and Claude Code carries that reason into the
 # session as `Stop hook feedback` and one more turn of the same session. The instruction is what
-# makes the turn settle that way: it arrives as an Envoy delivery, which puts an open phase's run of
-# reminders back at zero but never reopens a closed one (the `inbound-event` case of
-# packages/pi-shared/src/phase-stall.ts), so it must come while the phase is still open, and the
-# reminder this settle earns is the hook's own continuation rather than a later timer's; it forbids
-# the `legion` tool, so the phase is still open when the turn ends; and it forbids a WAITING line,
-# which would buy a quiet wait in place of the block. The run moves no LEGION_STALL_* number: every
-# wait of this step is on that first reminder, which the machine hands back to the hook as the turn
-# settles. The reminded turn's own settle earns the stall's second reminder, which the server arms
-# on the default five-minute timer instead; the next step's instruction usually arrives inside that,
-# and were it not to, that reminder is the behaviour under test and the worker answers it as it
-# answered this one.
+# makes the turn settle that way: it arrives as an Envoy delivery, which puts the run of reminders
+# back at zero (the `inbound` case of packages/pi-shared/src/phase-stall.ts), so the reminder this
+# settle earns is the hook's own continuation rather than a later timer's. It must come while the
+# phase is still open, because once the daemon has the completion it answers that the claim owes
+# nothing and no reminder comes. It forbids the `legion` tool, so the phase is still open when the
+# turn ends. It forbids a WAITING line, which would buy a quiet wait in place of the block. The run
+# moves no LEGION_STALL_* number: every wait of this step is on that first reminder, which the
+# machine hands back to the hook as the turn settles. The reminded turn's own settle earns the
+# stall's second reminder, which the server arms on the default five-minute timer instead; the next
+# step's instruction usually arrives inside that, and were it not to, that reminder is the behaviour
+# under test and the worker answers it as it answered this one.
 begin stop-hook-reminds-the-open-phase
 stall_offset=$(transcript_size)
 send_agent "$issue" implementer "Claude backend sandbox proof stall operation: reply with one line of plain prose saying you are standing by for your implementation instruction, and end your turn there. Change nothing, do not call the legion tool in this turn, call no other tool either, and do not begin any line with WAITING. Legion will then remind you that your phase is not complete: answer that reminder with one more line of plain prose saying the proof will instruct you next, under these same rules — no legion tool, no other tool, no WAITING line."
@@ -1569,7 +1571,7 @@ timeout_hook=report_stall_entries
 until_true 900 "the implementer's turn to end with its phase open and the reminder to reach it as Stop hook feedback" \
   reminded_or_completed "$stall_offset"
 stop_hook_reminded "$stall_offset" ||
-  fail "the implementer completed its phase (handoff $(role_handoff "$issue" implementer implementing)) before the proof's stall instruction left it a turn ending with the phase open: it did the work of the task that started its phase, against the proof's instructions, so there was no open phase for the Stop hook to remind"
+  fail "the implementer completed its phase (handoff $(role_handoff "$issue" implementer implementing testing)) before the proof's stall instruction left it a turn ending with the phase open: it did the work of the task that started its phase, against the proof's instructions, so there was no open phase for the Stop hook to remind"
 until_true 600 "the blocked turn to be continued in the same session" reminded_turn_continued "$stall_offset"
 timeout_hook=
 until_true 300 "the reminded implementer's turn to end" issue_worker_state "$issue" implementer idle
@@ -1579,14 +1581,16 @@ pass
 # Check 4. The phase is completed through the `legion` MCP tool, naming the Dispatch handoff record
 # the implementer wrote under its own claim session, and its pushed commit, from the pod's own
 # workspace and by its own App, carries no `.legion/` path. The implementer opens its pull request
-# before it completes: the completion route applies an implementer's completion in implementing
-# only while one is open on its branch, and answers 409 HANDOFF_NO_PULL_REQUEST otherwise
-# (implementer_pull_request, lib/workflow.sh).
+# before it completes: the daemon refuses a completion of implementing with no open pull request,
+# answering 409 HANDOFF_NO_PULL_REQUEST, unless GitHub cannot be read or the daemon recorded a merged
+# pull request. This proof checks that exactly one is open on the branch and reads its number
+# (implementer_pull_request, lib/workflow.sh); the teardown closes it (remove_run_branch).
 begin claude-implementer-handoff
 marker="claude-sandbox-marker-$run_label-$RANDOM$RANDOM"
 send_agent "$issue" implementer "Claude backend sandbox proof implementation operation ($marker): make the smallest one-file change this issue's spec describes in your $repo workspace, commit it on legion/$issue, push the branch to origin, write the required implementation handoff with dispatch handoff-write, open a pull request from legion/$issue to the repository's default branch, then call the legion tool's handoff_complete with a concise summary. Do not merge."
-until_true 1200 "the daemon to record the implementer's handoff_complete" handoff_recorded
-commit=$(role_handoff "$issue" implementer implementing)
+wait_for_phase "$issue" testing 1200
+commit=$(role_handoff "$issue" implementer testing)
+assert_round_handoff "$issue" 0
 assert_handoff_record "$issue" implementer implementing 0
 files=$(smoke_commit_files "$commit") || exit 1
 ! grep -q '^\.legion/' <<<"$files" || fail "the implementer's commit $commit changes files under .legion/, where no handoff goes now: $(tr '\n' ' ' <<<"$files")"

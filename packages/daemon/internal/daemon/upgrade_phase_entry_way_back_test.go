@@ -57,7 +57,7 @@ const (
 	claimHandshakeMigrationFile          = "internal/store/migrations/20261114020537_claim_entry_handshake.up.sql"
 	entryVerbatimMigrationFile           = "internal/store/migrations/20261114061900_phase_entry_verbatim.up.sql"
 	reviewedHeadMigrationFile            = "internal/store/migrations/20261116234034_phase_reviewed_head.up.sql"
-	planStepAgentMigrationFile           = "internal/store/migrations/20261124213820_plan_step_agent.up.sql"
+	planStepAgentMigrationFile           = "internal/store/migrations/20261128145833_plan_step_agent.up.sql"
 	// wayBackExtract, the copy of the phase entry's block, and architectEntryWayBackExtract, the
 	// copy of contract 146's, are read from this package's own directory, where each file sits
 	// beside the code it is about and needs no declared read of its own.
@@ -69,7 +69,7 @@ const (
 	// wayBackHeredoc opens the block in every file and wayBackTerminator closes it. What stands
 	// between them is what psql reads on its standard input, which is the transaction
 	// upgradeRecoveryReadsAnswer sends in one exec.
-	wayBackHeredoc    = "psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1 <<'SQL'"
+	wayBackHeredoc    = "PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1 <<'SQL'"
 	wayBackTerminator = "SQL"
 	// wayBackRecoveryStatements is how many statements stand between the phase entry's block's
 	// begin and its commit. The header, the guide and this test all call them the eleven, so a
@@ -665,9 +665,9 @@ func upgradeRollForwardSweepsTheLostTask(t *testing.T, st *store.Store, w *workf
 // in the tree. Judging the payloads the strip leaves by this shape answers for 0b297211 too:
 // that release's decoder knows every key this struct knows and freshSession besides, so a
 // payload this one accepts it accepts. A row this branch's release queued can carry `claim`
-// besides, which the way back of 20261124213820_plan_step_agent takes off before this rollback
+// besides, which the way back of 20261128145833_plan_step_agent takes off before this rollback
 // runs (its header, and upgradeRecoveryReadsAnswer runs it), and `agent`, which the way back of
-// 20261125114600_claim_session_agent takes off first of all (its header); the rows this test
+// 20261128190001_claim_session_agent takes off first of all (its header); the rows this test
 // queues name no agent, so no payload this shape judges carries either.
 type preEntrySuperviseRequest struct {
 	Op            record.SuperviseOp    `json:"op"`

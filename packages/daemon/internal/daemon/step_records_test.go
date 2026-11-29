@@ -2,7 +2,7 @@
 // package's tests (startScratchDispatchOn), and a reader reads the records of the issue back with
 // GET /api/v1/issues/{key}/steps, the read `dispatch steps` and the tab Steps make.
 //
-// Each test boots the whole daemon (startDaemonWithin) over the package's broker, the real store,
+// Each test boots the whole daemon (startDaemonLogging) over the package's broker, the real store,
 // the real outbox and the real Dispatch client, and walks an issue, from planning to done or
 // through the part of the walk the records it reads need (planning alone, or a child of the walk's
 // issue from its review to its retro), through the transports production has: each role's agent
@@ -408,22 +408,40 @@ func (r *stepRecordsRig) rollBackStepKey() {
 }
 
 // rollBackOwnersPlans runs the way back of the migration that adds the plan rows
-// (inFlightPlanMigration) as an operator runs it with the daemon stopped: the statements its
-// header gives from `begin;` to `commit;`, with <PROJECT> the run's project. A rollback of the
+// (inFlightPlanMigration) as an operator runs it with the daemon stopped: the transaction that
+// ends its header (migrations.WayBack), with <PROJECT> the run's project. A rollback of the
 // release whose owner's plan picks the steps to any release before it takes that way back too
 // (docs/kubernetes.md, "Rolling back the release whose owner's plan picks the steps"), which drops
 // the plan's tables and columns, so the roll forward creates them again empty. The way back of the
 // key of a phases row by its step runs before it (rollBackStepKey), and so do those of two later
-// migrations, newest first, as the guide's list and their headers say. The name of each step's
-// agent (planStepAgentMigration) adds a column to plan_steps: left recorded, its version would
-// keep the roll forward from adding the column to the plan_steps it creates again, and every later
-// write of a plan would fail. The roles a plan defines (planRolesMigration) are a table whose
-// foreign key stands on issue_plans, and the drop of issue_plans is refused while that table
-// stands.
+// migrations, as the guide's list and their headers say. The name of each step's agent
+// (planStepAgentMigration) adds a column to plan_steps: left recorded, its version would keep the
+// roll forward from adding the column to the plan_steps it creates again, and every later write of
+// a plan would fail. The roles a plan defines (planRolesMigration) are a table whose foreign key
+// stands on issue_plans, and the drop of issue_plans is refused while that table stands. Each of
+// the two headers gives its way back as a psql heredoc, which headerTransaction reads. The way back
+// of the givers of a plan version, in the header of the migration whose name ends
+// _plan_earlier_givers.up.sql, runs too, before the plan rows' own (the guide allows either
+// order), so the roll forward adds its column again to the table it creates.
 func (r *stepRecordsRig) rollBackOwnersPlans() {
 	r.t.Helper()
-	for _, name := range []string{planStepAgentMigration, planRolesMigration, inFlightPlanMigration} {
+	for _, name := range []string{planStepAgentMigration, planRolesMigration} {
 		r.exec(strings.ReplaceAll(r.headerTransaction(name), "<PROJECT>", r.cfg.Project))
+	}
+	all, err := migrations.All()
+	if err != nil {
+		r.t.Fatalf("read the embedded migrations: %v", err)
+	}
+	for _, suffix := range []string{"_plan_earlier_givers.up.sql", inFlightPlanMigration} {
+		at := slices.IndexFunc(all, func(migration migrations.Migration) bool { return strings.HasSuffix(migration.Name, suffix) })
+		if at < 0 {
+			r.t.Fatalf("no embedded migration ends %s", suffix)
+		}
+		block, err := migrations.WayBack(all[at].Version)
+		if err != nil {
+			r.t.Fatalf("read the way back of %s: %v", all[at].Name, err)
+		}
+		r.exec(strings.ReplaceAll(block, "<PROJECT>", r.cfg.Project))
 	}
 }
 
@@ -682,30 +700,42 @@ func (r *stepRecordsRig) heldRequest(c *stepClaimant, model, path string, body a
 	}
 }
 
-// seedChildInReviewing records a child of the walk's root, created in Dispatch and held by the
-// daemon's store in reviewing at generation 1, on an open pull request of its own at
-// stepRecordsHead that GitHub reports clean, and answers its key and its pull request's number.
+// seedChildInReviewing records a child of the walk's root on the pull request after the walk's
+// (seedChildOn). It answers the child's key and its pull request's number.
 func (r *stepRecordsRig) seedChildInReviewing() (string, int) {
+	r.t.Helper()
+	number := r.number + 1
+	return r.seedChildOn(number, "A child in the walk's tree"), number
+}
+
+// seedChildOn records a child of the walk's root titled title, created in Dispatch and held by the
+// daemon's store in reviewing at generation 1. It stands on open pull request number at
+// stepRecordsHead, which GitHub reports clean, with its reviewer's round completed, so a person's
+// approval ends the round (workflow's reviewRound). It answers the child's key.
+func (r *stepRecordsRig) seedChildOn(number int, title string) string {
 	t := r.t
 	t.Helper()
 	var created createdIssue
-	r.person(http.MethodPost, "/api/v1/issues", map[string]string{"project": r.cfg.Project, "title": "A child in the walk's tree"}, http.StatusCreated, &created)
-	number := r.number + 1
+	r.person(http.MethodPost, "/api/v1/issues", map[string]string{"project": r.cfg.Project, "title": title}, http.StatusCreated, &created)
 	parent := r.key
 	ctx := context.Background()
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		if err := r.records.PutIssue(ctx, tx, record.Issue{
 			Key: created.Key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: r.key, Parent: &parent, Project: r.cfg.Project,
-			Title: "A child in the walk's tree", Phase: phase.Reviewing, Generation: 1, Status: "needs_review", DispatchStatus: "needs_review",
+			Title: title, Phase: phase.Reviewing, Generation: 1, Status: "needs_review", DispatchStatus: "needs_review",
 			Rank: created.Rank, LastDispatchSeq: created.LastSeq, HandedOver: true,
 		}); err != nil {
+			return err
+		}
+		if err := r.records.PutPhase(ctx, tx, record.PhaseRow{Issue: created.Key, Role: claim.RoleReviewer, Claim: "seeded-reviewer",
+			HandoffCommit: stepRecordsHead, HandoffRecord: "review-1", HandoffVersion: 1, Summary: "reviewed"}); err != nil {
 			return err
 		}
 		return r.records.PutPullRequest(ctx, tx, stepRecordsPullRequest(created.Key, number))
 	}); err != nil {
 		t.Fatalf("seed %s: %v", created.Key, err)
 	}
-	return created.Key, number
+	return created.Key
 }
 
 // A model whose name holds U+0000 is a name no store can hold: PostgreSQL's text and jsonb, the

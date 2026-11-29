@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -82,9 +84,10 @@ func (g Gates) Steps() []record.DesignStep {
 }
 
 // Project is a Dispatch project prefix's configuration: the Slack channels whose @-mentions reach
-// its controller, and whether a merge that closes one of its issues opens a production check at
-// all. It names no repository: the daemon takes each issue's repository from Dispatch, which
-// resolves it from the issue, its ancestors or the project, and never from this file.
+// its controller, the workflows whose runs on a default branch reach it, and whether a merge that
+// closes one of its issues opens a production check at all. It names no repository to work in: the
+// daemon takes each issue's repository from Dispatch, which resolves it from the issue, its
+// ancestors or the project, and never from this file.
 type Project struct {
 	// SlackChannels are `slack_channels`, the Slack channel ids whose app mentions the project's
 	// controller subscribes to, in the file's order; nil when the file names none.
@@ -95,6 +98,12 @@ type Project struct {
 	// each name's shape and refuses two names of one repository; nothing compares them with
 	// anything at boot, since a project works in each repository both role Apps reach.
 	CommitIssueTrailerRepos []ghrepo.Repository
+	// WatchedWorkflows are `watched_workflows`, the workflows whose completed runs on their
+	// repository's default branch reach the project's controller, each with the trigger events
+	// whose runs count, entries and events in the file's order; nil when the file names none. The
+	// load checks each entry's shape and events and refuses one workflow named twice; nothing
+	// compares an entry with GitHub, so the owner and the repository are as the file spells them.
+	WatchedWorkflows []WatchedWorkflow
 	// Memory is `memory`, the project's per-tree memory setting; its zero value is off, which a
 	// file that names no block leaves.
 	Memory Memory
@@ -115,6 +124,17 @@ type Project struct {
 	// DefaultSteps is `default_steps` as the file names it, nil when it names none. Every reader
 	// asks RunsByDefault, which resolves the unset field.
 	DefaultSteps []plan.Step
+	// place is the project's place among `projects` in the file's order, `[n]`, where its key holds
+	// a token's run in any case (tokenShapedInAnyCase), since the project key's grammar takes
+	// capitals and a key such as DEADBEEF fits it; "" where a refusal names the project by its key.
+	// readProjects sets it, and every refusal names the project through projectField.
+	place string
+}
+
+// projectField is the path a refusal names the project of key by (memberField): `projects.<KEY>`,
+// or `projects[n]` for a project readProjects read whose key holds a token's run in any case.
+func projectField(key string, project Project) string {
+	return memberField("projects", key, project.place)
 }
 
 // defaultStepWords is `default_steps` for a project that names none, as the file would write it:
@@ -188,44 +208,81 @@ type GitHubApps struct {
 const missingDispatchTokenFile = "dispatch_token_file is required when dispatch_url is configured"
 
 var (
-	projectKeyPattern = regexp.MustCompile(`^[A-Z][A-Z0-9]*$`)
 	// slackChannelPattern is a Slack channel id: C for a public channel, G for a private one, then
 	// capital letters and digits. It is one NATS subject token of the mention topic the controller
 	// subscribes to (notifications.slack.<team>.<channel>.mention), so nothing else is taken.
 	slackChannelPattern = regexp.MustCompile(`^[CG][A-Z0-9]+$`)
 )
 
+// CheckProjectKey refuses a `project` that is no Dispatch project key in the one shape the
+// contract takes for one (claim.IsProjectKey, claim.ProjectKeyPattern), naming the key, and the
+// value only where it has a key's shape (wordNamed), as readProjects names a key of `projects`.
+// The daemon's project is the key its state events, its Dispatch writes and its role topics are
+// named by, so a key the contract refuses would let the daemon migrate its store and mint its App
+// tokens and then fail at its first state event; the loader refuses it first (resolve), and so
+// does the boot's own first read of a configuration it was handed (internal/daemon's readBoot).
+func CheckProjectKey(project string) error {
+	if claim.IsProjectKey(project) {
+		return nil
+	}
+	return fmt.Errorf("%s is no Dispatch project key: it must match %s, a capital letter and then one to nine capital letters or digits", wordNamed("project", project), claim.ProjectKeyPattern)
+}
+
 // readProjects is `projects`, and the warnings its projects raise (Config.Warnings), in file
 // order: a key a project still sets that the daemon no longer reads is warned about, never
-// refused.
+// refused. A project whose key holds a token's run in any case (tokenShapedInAnyCase) is named by
+// its place among the projects (`projects[1]`, Project.place) in every refusal and warning of it,
+// and so is a channel two projects name that holds one, by the two entries' places.
 func readProjects(value *yaml.Node, key string) (map[string]Project, []string, error) {
 	if value.Tag == "!!null" || value.Kind != yaml.MappingNode {
 		return nil, nil, fmt.Errorf("%s must be a mapping", key)
 	}
 	projects := make(map[string]Project, len(value.Content)/2)
 	var warnings []string
-	// channelOwner is the project whose slack_channels named a channel first, in file order.
-	channelOwner := map[string]string{}
+	// channelOwner is the entry of the project whose slack_channels named a channel first, in
+	// file order: that project's path and the channel's index in its list.
+	type channelEntry struct {
+		field string
+		index int
+	}
+	channelOwner := map[string]channelEntry{}
 	for index := 0; index+1 < len(value.Content); index += 2 {
 		keyNode, entryNode := value.Content[index], value.Content[index+1]
 		name := keyNode.Value
-		if keyNode.Kind != yaml.ScalarNode || !projectKeyPattern.MatchString(name) {
-			return nil, nil, fmt.Errorf(`%s key %q must match ^[A-Z][A-Z0-9]*$`, key, name)
+		if keyNode.Kind != yaml.ScalarNode || !claim.IsProjectKey(name) {
+			if keyNode.Kind != yaml.ScalarNode || !keyShape(name) {
+				return nil, nil, fmt.Errorf("%s: a project's key must match %s", unknownKeyAt(keyNode, key), claim.ProjectKeyPattern)
+			}
+			return nil, nil, fmt.Errorf(`%s key %q must match %s`, key, name, claim.ProjectKeyPattern)
 		}
-		if _, exists := projects[name]; exists {
+		place := ""
+		if tokenShapedInAnyCase(name) {
+			place = fmt.Sprintf("[%d]", index/2)
+		}
+		if earlier, exists := projects[name]; exists {
+			if place != "" {
+				return nil, nil, fmt.Errorf("%s%s names the project %s%s names: a project's key is written once", key, place, key, earlier.place)
+			}
 			return nil, nil, fmt.Errorf("%s names %s twice", key, name)
 		}
-		project, raised, err := readProject(entryNode, key+"."+name)
+		field := memberField(key, name, place)
+		project, raised, err := readProject(entryNode, field)
 		if err != nil {
 			return nil, nil, err
 		}
+		project.place = place
 		warnings = append(warnings, raised...)
-		for _, channel := range project.SlackChannels {
-			if owner, taken := channelOwner[channel]; taken {
-				return nil, nil, fmt.Errorf("%s.%s.slack_channels names %q, which %s.%s.slack_channels already names: a channel's mentions reach one project's controller",
-					key, name, channel, key, owner)
+		for entry, channel := range project.SlackChannels {
+			owner, taken := channelOwner[channel]
+			switch {
+			case taken && tokenShapedInAnyCase(channel):
+				return nil, nil, fmt.Errorf("%s.slack_channels entry %d names the channel %s.slack_channels entry %d names: a channel's mentions reach one project's controller",
+					field, entry+1, owner.field, owner.index+1)
+			case taken:
+				return nil, nil, fmt.Errorf("%s.slack_channels names %q, which %s.slack_channels already names: a channel's mentions reach one project's controller",
+					field, channel, owner.field)
 			}
-			channelOwner[channel] = name
+			channelOwner[channel] = channelEntry{field: field, index: entry}
 		}
 		projects[name] = project
 	}
@@ -248,11 +305,14 @@ func readProject(value *yaml.Node, key string) (Project, []string, error) {
 	fields, err := describedMembers(value, key, "projects.<KEY>")
 	var unknown unknownKeyError
 	if errors.As(err, &unknown) {
-		if unknown.name == "repo" {
+		if unknown.node.Value == "repo" {
 			return Project{}, nil, fmt.Errorf(`Unknown key %q: the daemon takes each issue's repository from Dispatch, which resolves it from the issue, its ancestors or the project`, key+".repo")
 		}
+		if !keyShape(unknown.node.Value) {
+			return Project{}, nil, unknown
+		}
 		// The shipped loader's own words (validateProjectEntry, config.ts).
-		return Project{}, nil, fmt.Errorf(`Unknown key %q`, key+"."+unknown.name)
+		return Project{}, nil, fmt.Errorf(`Unknown key %q`, key+"."+unknown.node.Value)
 	}
 	if err != nil {
 		return Project{}, nil, err
@@ -270,6 +330,11 @@ func readProject(value *yaml.Node, key string) (Project, []string, error) {
 	}
 	if repos := fields["commit_issue_trailer_repos"]; repos != nil {
 		if project.CommitIssueTrailerRepos, err = readCommitIssueTrailerRepos(repos, key+".commit_issue_trailer_repos"); err != nil {
+			return Project{}, nil, err
+		}
+	}
+	if workflows := fields["watched_workflows"]; workflows != nil {
+		if project.WatchedWorkflows, err = readWatchedWorkflows(workflows, key+".watched_workflows"); err != nil {
 			return Project{}, nil, err
 		}
 	}
@@ -296,18 +361,22 @@ func readProject(value *yaml.Node, key string) (Project, []string, error) {
 	}
 	// production_check is read by the key's presence rather than by its value: a project that
 	// names no key gets the tester, and the one word that takes the check away, `off`, is the
-	// empty role. A bare `off` reaches the reader as the string, as `memory.mode`'s does.
+	// empty role. A bare `off` reaches the reader as the string, as `memory.mode`'s does. Any other
+	// word is refused naming it only when it has a key's shape (keyShape); one of no key's shape,
+	// which can be a token pasted where the word goes, is refused by its line alone (shapelessWord).
 	project.ProductionCheck = claim.RoleTester
 	if check := fields["production_check"]; check != nil {
 		word, err := stringOf(check, key+".production_check")
 		if err != nil {
 			return Project{}, nil, err
 		}
-		switch word {
-		case ProductionCheckOff:
+		switch {
+		case word == ProductionCheckOff:
 			project.ProductionCheck = ""
-		case string(claim.RoleTester):
+		case word == string(claim.RoleTester):
 			project.ProductionCheck = claim.RoleTester
+		case !keyShape(word):
+			return Project{}, nil, shapelessWord(lineOf(key+".production_check", check), ProductionCheckOff+" or "+string(claim.RoleTester))
 		default:
 			return Project{}, nil, fmt.Errorf("%s.production_check must be %s or %s (got %q)", key, ProductionCheckOff, claim.RoleTester, word)
 		}
@@ -321,10 +390,16 @@ func readProject(value *yaml.Node, key string) (Project, []string, error) {
 }
 
 // readDefaultSteps is a project's `default_steps`: a list of steps, each entry one step in the
-// plan's grammar (plan.ParseSteps). It refuses an empty list and an entry that is not one step,
-// and judges nothing of the steps themselves: the roles and types they may name are the
-// deployment's (`roles`, `role_types`), read in any order beside this key, so
-// checkDeploymentRoleKeys judges them once the whole file is read.
+// plan's grammar (plan.ParseSteps), a role or role:key. An entry is split at white space as
+// plan.ParseSteps splits a plan's steps (strings.Fields), so white space around a step is no part
+// of it (`"implementer "` is the step implementer). It refuses an empty list, and by its place
+// alone (roleEntryAt) an entry that holds no step or more than one, or whose role or key is no
+// word of the role grammar (roleWordShape): a token pasted where a step goes is no word of the
+// grammar, and plan.ParseSteps' own refusal quotes the word, so the entry is never handed to it.
+// A step whose role and key fit the grammar fits the plan's word for each (plan's nameWord), so
+// the entry is the one step it names. It judges nothing else of the steps: the roles and types
+// they may name are the deployment's (`roles`, `role_types`), read in any order beside this key,
+// so checkDeploymentRoleKeys judges them once the whole file is read.
 func readDefaultSteps(value *yaml.Node, key string) ([]plan.Step, error) {
 	words, err := readStrings(value, key)
 	if err != nil {
@@ -334,21 +409,23 @@ func readDefaultSteps(value *yaml.Node, key string) ([]plan.Step, error) {
 		return nil, fmt.Errorf("%s names no step", key)
 	}
 	steps := make([]plan.Step, 0, len(words))
-	for _, word := range words {
-		parsed, err := plan.ParseSteps(word)
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", key, err)
+	for index, word := range words {
+		fields := strings.Fields(word)
+		if len(fields) != 1 {
+			return nil, roleEntryAt(key, index, "an entry is one step, a role or role:key, each")
 		}
-		if len(parsed) != 1 {
-			return nil, fmt.Errorf("%s names %q, which is not one step: each entry of the list is one step", key, word)
+		role, stepKey, keyed := strings.Cut(fields[0], ":")
+		if !roleWordShape(role) || keyed && !roleWordShape(stepKey) {
+			return nil, roleEntryAt(key, index, "an entry is one step, a role or role:key, each")
 		}
-		steps = append(steps, parsed[0])
+		steps = append(steps, plan.Step{Role: role, Key: stepKey})
 	}
 	return steps, nil
 }
 
 // readSlackChannels is a project's `slack_channels`: Slack channel ids, each named once. An empty
-// list is no channel, as an absent key is.
+// list is no channel, as an absent key is. An entry that is no channel id is named as written only
+// where it has a key's shape, and by its number otherwise (entryNamed).
 func readSlackChannels(value *yaml.Node, key string) ([]string, error) {
 	channels, err := readStrings(value, key)
 	if err != nil || len(channels) == 0 {
@@ -356,9 +433,12 @@ func readSlackChannels(value *yaml.Node, key string) ([]string, error) {
 	}
 	for index, channel := range channels {
 		if !slackChannelPattern.MatchString(channel) {
-			return nil, fmt.Errorf("%s entry %q is not a Slack channel id (C or G, then capital letters and digits, such as C0123ABCD)", key, channel)
+			return nil, fmt.Errorf("%s is not a Slack channel id (C or G, then capital letters and digits, such as C0123ABCD)", entryNamed(key, index, channel))
 		}
-		if slices.Contains(channels[:index], channel) {
+		if earlier := slices.Index(channels[:index], channel); earlier >= 0 {
+			if tokenShapedInAnyCase(channel) {
+				return nil, fmt.Errorf("%s entry %d names the channel entry %d names: a channel is named once", key, index+1, earlier+1)
+			}
 			return nil, fmt.Errorf("%s names %q twice", key, channel)
 		}
 	}
@@ -366,10 +446,12 @@ func readSlackChannels(value *yaml.Node, key string) ([]string, error) {
 }
 
 // readCommitIssueTrailerRepos is a project's `commit_issue_trailer_repos`: a list of strings, each
-// exactly a repository Parse takes, whose commits a pane stamps with the issue key. One repository
-// is named once, compared as GitHub compares names, without case: a second entry stamps the same
-// commits the first does, so it is the file saying one thing twice rather than a second rule. An
-// empty list is no repository, as an absent key is.
+// exactly a repository Parse takes (parseRepository), whose commits a pane stamps with the issue
+// key. One repository is named once, compared as GitHub compares names, without case: a second
+// entry stamps the same commits the first does, so it is the file saying one thing twice rather
+// than a second rule; its refusal names the repository only where a refusal may name it
+// (repositoryNamed), and the two entries' places otherwise. An empty list is no repository, as an
+// absent key is.
 func readCommitIssueTrailerRepos(value *yaml.Node, key string) ([]ghrepo.Repository, error) {
 	names, err := readStrings(value, key)
 	if err != nil || len(names) == 0 {
@@ -377,13 +459,17 @@ func readCommitIssueTrailerRepos(value *yaml.Node, key string) ([]ghrepo.Reposit
 	}
 	repos := make([]ghrepo.Repository, 0, len(names))
 	for index, name := range names {
-		repo, err := ghrepo.Parse(fmt.Sprintf("%s[%d]", key, index), name)
+		repo, err := parseRepository(fmt.Sprintf("%s[%d]", key, index), name)
 		if err != nil {
 			return nil, err
 		}
-		if slices.ContainsFunc(repos, func(named ghrepo.Repository) bool {
+		earlier := slices.IndexFunc(repos, func(named ghrepo.Repository) bool {
 			return strings.EqualFold(named.String(), repo.String())
-		}) {
+		})
+		switch {
+		case earlier >= 0 && !repositoryNamed(repo.String()):
+			return nil, fmt.Errorf("%s[%d] names the repository %s[%d] names: one repository is named once, compared without case", key, index, key, earlier)
+		case earlier >= 0:
 			return nil, fmt.Errorf("%s names %s twice", key, repo)
 		}
 		repos = append(repos, repo)
@@ -607,18 +693,25 @@ func resolveGitHubApp(app GitHubApp, field string) (GitHubApp, error) {
 }
 
 // executePrivateKeyCommand runs command and returns its trimmed stdout. Its stderr goes to the
-// daemon's own stderr as it is written, so an operator sees what `agent-secrets` prints while it
-// waits for a person's grant (the request's id), and is kept for the failure's message.
+// daemon's own stderr a line at a time as it is written, so an operator sees what `agent-secrets`
+// prints while it waits for a person's grant (the request's id), and is kept for the failure's
+// message. Both print it by providerkeys.go's rule (keyCommandShown): a word of the command that
+// can be a secret's name, or the secret pasted in its place, stands as keyCommandWordShown, and a
+// line, or the whole stderr in the refusal, that still holds part of one, or a PEM block's first
+// line, is not printed, its length printed instead.
 func executePrivateKeyCommand(command, field string) (string, error) {
 	keyCommand := exec.Command("sh", "-c", command)
 	keyCommand.Env = runtime.WithoutNATSSeeds(os.Environ())
+	words := keyCommandWords(command)
 	var stderr strings.Builder
-	keyCommand.Stderr = io.MultiWriter(os.Stderr, &stderr)
+	live := &keyCommandLines{out: os.Stderr, field: field, words: words}
+	keyCommand.Stderr = io.MultiWriter(live, &stderr)
 	result, err := keyCommand.Output()
+	live.flush()
 	if err != nil {
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {
-			exit.Stderr = []byte(stderr.String())
+			exit.Stderr = []byte(keyCommandStderr(stderr.String(), words))
 		}
 		return "", commandError(field, err)
 	}
@@ -629,6 +722,96 @@ func executePrivateKeyCommand(command, field string) (string, error) {
 	return key, nil
 }
 
+// keyCommandWordShown stands for a word of private_key_command in what its stderr prints.
+const keyCommandWordShown = "[a word of the command]"
+
+// keyCommandWords are the words of command, the first included, of redact.HeldRun characters or
+// more, with any quote around them taken off, each shown as keyCommandWordShown: where an operator
+// names the secret the command reads (a secretsd key, a variable), where the key itself lands when
+// it is pasted into the command in its name's place, and the whole command when the key is pasted
+// in the command's place (`sh: 1: <key>: not found`).
+func keyCommandWords(command string) []redact.Word {
+	var words []redact.Word
+	for _, field := range strings.Fields(command) {
+		if word := strings.Trim(field, `'"`); len(word) >= redact.HeldRun {
+			words = append(words, redact.Word{Text: word, Shown: keyCommandWordShown})
+		}
+	}
+	return words
+}
+
+// keyCommandShown is text, private_key_command's stderr or a line of it, as the daemon prints it:
+// redact.Withheld's rule over words, the rule stderrShown prints a `secrets` command's stderr by,
+// and ok false, nothing of it to be printed, when what is left still holds a run of a word or a PEM
+// block's first line, which is the private key itself.
+func keyCommandShown(text string, words []redact.Word) (shown string, ok bool) {
+	if strings.Contains(text, "-----BEGIN") {
+		return "", false
+	}
+	return redact.Withheld(text, words)
+}
+
+// keyCommandStderr is private_key_command's whole stderr as its refusal quotes it
+// (keyCommandShown), or the words that say it is withheld.
+func keyCommandStderr(stderr string, words []redact.Word) string {
+	text := strings.TrimSpace(stderr)
+	if shown, ok := keyCommandShown(text, words); ok {
+		return shown
+	}
+	return fmt.Sprintf("its stderr (%d bytes) holds part of the command or a private key, so it is not printed", len(text))
+}
+
+// keyCommandLines writes private_key_command's stderr to out a line at a time, each line as
+// keyCommandShown prints it, or the words that say it is withheld; every line of a PEM block, its
+// first line to its last (`-----END`), is withheld, since only its first line says it is one. flush
+// writes what is left of a line the command did not end.
+type keyCommandLines struct {
+	out     io.Writer
+	field   string
+	words   []redact.Word
+	partial []byte
+	inPEM   bool
+}
+
+func (l *keyCommandLines) Write(p []byte) (int, error) {
+	l.partial = append(l.partial, p...)
+	for {
+		end := bytes.IndexByte(l.partial, '\n')
+		if end < 0 {
+			return len(p), nil
+		}
+		l.line(string(l.partial[:end]))
+		l.partial = l.partial[end+1:]
+	}
+}
+
+func (l *keyCommandLines) flush() {
+	if len(l.partial) > 0 {
+		l.line(string(l.partial))
+		l.partial = nil
+	}
+}
+
+func (l *keyCommandLines) line(text string) {
+	if strings.Contains(text, "-----BEGIN") {
+		l.inPEM = true
+	}
+	shown, ok := keyCommandShown(text, l.words)
+	if l.inPEM {
+		ok = false
+		l.inPEM = !strings.Contains(text, "-----END")
+	}
+	if ok {
+		fmt.Fprintln(l.out, shown)
+		return
+	}
+	fmt.Fprintf(l.out, "%s: a line of its stderr (%d bytes) holds part of the command or a private key, so it is not printed\n", l.field, len(text))
+}
+
+// resolvePrivateKeySecret is an App's private key read from the secretsd key name names. No refusal
+// names the key: it stands as keyNameShown, as provider_keys' do, since a key made only of letters,
+// digits and underscores passes as a name, so the name can be the key itself pasted where its name
+// goes. field names the setting.
 func resolvePrivateKeySecret(name, field string) (string, error) {
 	statusText, err := runAppSecretsGet(name, "--no-request", field)
 	if err != nil {
@@ -639,10 +822,10 @@ func resolvePrivateKeySecret(name, field string) (string, error) {
 		Tier string `json:"tier"`
 	}
 	if err := json.Unmarshal([]byte(strings.TrimSpace(statusText)), &status); err != nil || status.Key != name || status.Tier == "" {
-		return "", fmt.Errorf("%s: secrets get %s --no-request printed an unparsable status (expected {\"key\",\"tier\"})", field, name)
+		return "", fmt.Errorf(`%s: %s printed an unparsable status (expected {"key","tier"})`, field, shownCommand("--no-request"))
 	}
 	if status.Tier != "human" {
-		return "", fmt.Errorf("App private key %s is readable by agent-tier callers; move it to a daemon-only store", name)
+		return "", fmt.Errorf("%s: the App private key it names is readable by agent-tier callers; move it to a daemon-only store", field)
 	}
 	encoded, err := runAppSecretsGet(name, "--value", field)
 	if err != nil {
@@ -650,7 +833,7 @@ func resolvePrivateKeySecret(name, field string) (string, error) {
 	}
 	key, err := DecodePrivateKey(encoded)
 	if err != nil {
-		return "", fmt.Errorf("%s: %s did not decode to a PEM private key (expected base64 of a -----BEGIN block)", field, name)
+		return "", fmt.Errorf("%s: the secretsd key it names did not decode to a PEM private key (expected base64 of a -----BEGIN block)", field)
 	}
 	return key, nil
 }
@@ -694,19 +877,31 @@ func decodeBase64LikeNode(encoded string) ([]byte, error) {
 	return base64.StdEncoding.DecodeString(value)
 }
 
+// runAppSecretsGet runs `secrets get <name> <flag>`, returning its stdout. A failure names field
+// and the command with keyNameShown in place of name, and the child's stderr as stderrShown
+// prints it.
 func runAppSecretsGet(name, flag, field string) (string, error) {
 	args := []string{"get", name, flag}
 	environment := daemonEnvironment()
 	binary, ok := lookpath.On(pathValue(environment), "secrets")
 	if !ok {
-		return "", fmt.Errorf("%s: the secrets command is not on PATH, so %s cannot be read", field, name)
+		return "", fmt.Errorf("%s: the secrets command is not on PATH, so the secretsd key it names cannot be read", field)
 	}
 	command := exec.Command(binary, args...)
 	command.Env = environment
 	command.Stdin = os.Stdin
 	output, err := command.Output()
 	if err != nil {
-		return "", commandError(field+": secrets get "+name+" "+flag, err)
+		end := procgroup.Ended(err)
+		if !end.Ran() {
+			return "", fmt.Errorf("%s: could not run %s: %w", field, shownCommand(flag), err)
+		}
+		var exit *exec.ExitError
+		stderr := ""
+		if errors.As(err, &exit) {
+			stderr = string(exit.Stderr)
+		}
+		return "", fmt.Errorf("%s: %s failed (%s)%s", field, shownCommand(flag), end, stderrShown(stderr, name))
 	}
 	return string(output), nil
 }
@@ -809,6 +1004,9 @@ func resolveStage3(file fileConfig, configDir string, cfg *Config) error {
 		case len(cfg.NatsURLs) == 0:
 			return errors.New("nats_urls is required when dispatch_url is configured: the workflow's intake reads Envoy's notification stream")
 		case !ok:
+			if tokenShapedInAnyCase(cfg.Project) {
+				return errors.New("projects must configure the project the key project names, the daemon's own")
+			}
 			return fmt.Errorf("projects must configure %s, the daemon's own project", cfg.Project)
 		}
 	}

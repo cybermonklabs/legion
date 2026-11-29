@@ -13,16 +13,20 @@ import (
 // list, an entry that is not a string, an empty entry, an entry holding white space and a model
 // named twice are each refused naming the key and the entry: a model's name is the one word a
 // launch passes to its harness, so a list that names one twice, or a name that is two words, is
-// an operator's mistake rather than a model. A file that names no models lists none. None of them
-// is taken with a warning first: the release before refuses the key `models` itself, so no file an
-// earlier release took holds one, and a load that left a bad entry out would list fewer models, so
-// the boot would stop each task whose plan role names one (workflow's stopLostRoles).
+// an operator's mistake rather than a model. A file that names no models, or an empty list, lists
+// none (nil). None of them is taken with a warning first: the release before refuses the key
+// `models` itself, so no file an earlier release took holds one, and a load that left a bad entry
+// out would list fewer models, so the boot would stop each task whose plan role names one
+// (workflow's stopLostRoles).
 func readModels(value *yaml.Node, key string) ([]string, error) {
 	if value.Tag == "!!null" {
 		return nil, nil
 	}
 	if value.Kind != yaml.SequenceNode {
 		return nil, fmt.Errorf("%s must be a list of model names, e.g. [anthropic/claude-sonnet-4]", key)
+	}
+	if len(value.Content) == 0 {
+		return nil, nil
 	}
 	models := make([]string, 0, len(value.Content))
 	for index, entry := range value.Content {

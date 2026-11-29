@@ -4,6 +4,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
@@ -39,6 +40,7 @@ func podBuiltBeforeChecker(t *testing.T, g *rig) runtime.Locator {
 // did not push, and only the pod's update round or its release replaces it. The runtime answers
 // which issue's pod lacks which name.
 func TestALaunchOfARoleItsPodWasBuiltWithoutWritesNothingAndWaits(t *testing.T) {
+	t.Parallel()
 	g := newRig(t, nil)
 	loc := podBuiltBeforeChecker(t, g)
 	g.clearActions()
@@ -69,6 +71,7 @@ func TestALaunchOfARoleItsPodWasBuiltWithoutWritesNothingAndWaits(t *testing.T) 
 // the deployment: the pod is judged by the slots and roles it was built with, so the missing
 // Secret of the deployment's role is no reason to replace it.
 func TestABuiltinRoleLaunchesIntoAPodBuiltBeforeADeploymentRole(t *testing.T) {
+	t.Parallel()
 	g := newRig(t, nil)
 	loc := podBuiltBeforeChecker(t, g)
 
@@ -82,6 +85,7 @@ func TestABuiltinRoleLaunchesIntoAPodBuiltBeforeADeploymentRole(t *testing.T) {
 // records the configuration it was built from, so the update round opens over it; a pod built
 // with that role names no such reason.
 func TestAPodBuiltBeforeARoleDriftsOnItsRoles(t *testing.T) {
+	t.Parallel()
 	want := []string{"roles architect, planner, implementer, tester, reviewer, merger, now architect, planner, implementer, tester, reviewer, merger, checker"}
 	g := newRig(t, nil)
 	loc := g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
@@ -108,6 +112,7 @@ func TestAPodBuiltBeforeARoleDriftsOnItsRoles(t *testing.T) {
 // Resume, and its text names the pod and the role, so the operator who reads the claim's last
 // start failure can tell which pod holds the role back.
 func TestALaunchTheSupervisorMakesIntoAPodBuiltWithoutItsRoleIsRefusedNamingThePodAndTheRole(t *testing.T) {
+	t.Parallel()
 	g := newRig(t, nil)
 	loc := podBuiltBeforeChecker(t, g)
 	g.clearActions()
@@ -136,6 +141,7 @@ func TestALaunchTheSupervisorMakesIntoAPodBuiltWithoutItsRoleIsRefusedNamingTheP
 // before a role of the deployment waits where the pod lacks either, its text naming the one it
 // lacks, and goes on where it holds both.
 func TestALaunchIntoAKeptPodWaitsForTheSlotOfItsClaimAndTheRoleOfItsStep(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		token claim.Token
@@ -175,10 +181,52 @@ func TestALaunchIntoAKeptPodWaitsForTheSlotOfItsClaimAndTheRoleOfItsStep(t *test
 	}
 }
 
+// A role the issue's plan defines has no pod resources of its own: its launch names none of the
+// overlays role_config_files names for its name (launch.overlays, runtime.SpawnSpec.PlanRole), and
+// it acts as the App of its type in the slot it runs in. So a launch of it into a kept pod needs
+// that slot alone: the plan's coder, of the type implementation, keyed with the implementer (plan
+// `implementer:a coder:a`), runs in the implementer's slot, which the pod holds, and launches into
+// that pod though the pod has no slot named coder, which no build or drift ever gives it. The
+// control is the same launch of a coder no plan defines (PlanRole false), whose own resources the
+// pod lacks: it waits for the pod's update round, naming coder as the role of its step.
+//
+// Before the fix the plan's coder waited as the control does, and no round ever came.
+func TestALaunchOfARoleOfThePlanIntoAKeptPodNeedsItsSlotAlone(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		planRole bool
+	}{
+		{"the plan's coder", true},
+		{"the control: a coder no plan defines", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newRig(t, nil, withProjectTokensOf(refusingOwnerTokens{refuse: new(atomic.Bool)}, planOfTheRigsIssue))
+			loc := g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
+			spec := testSpec(t, deploymentImplementer, "coder", testTree)
+			spec.PlanRole = tc.planRole
+			spec.Generation, spec.BootToken, spec.ResumeSessionFile = 2, "boot-coder-g2", resumeSession
+			kept, err := g.r.Resume(g.ctx, &loc, spec)
+			if !tc.planRole {
+				if !errors.Is(err, runtime.ErrAwaitsPodUpdate) || !strings.Contains(err.Error(), "coder, the role of its step") {
+					t.Errorf("the launch = %v, want a wait that is runtime.ErrAwaitsPodUpdate naming coder as the role of its step", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("the launch of the plan's coder into the kept pod = %v, want it launched", err)
+			}
+			if kept.Sandbox.PodUID != loc.Sandbox.PodUID {
+				t.Errorf("the launch went into the pod %s, want the kept pod %s", kept.Sandbox.PodUID, loc.Sandbox.PodUID)
+			}
+		})
+	}
+}
+
 // The gh refresh of a pod built before a role of the deployment reads the Secrets of the roles the
 // pod was built with, its own --role values, and never the Secret the pod has no role of: that
 // read would fail at every tick and log a failed refresh for a role no process of the pod runs.
 func TestTheRefreshOfAPodBuiltBeforeARoleReadsNoSecretOfThatRole(t *testing.T) {
+	t.Parallel()
 	g := newRig(t, nil)
 	loc := g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
 	restarted := secondRuntime(t, g, withChecker)()
@@ -205,6 +253,7 @@ func TestTheRefreshOfAPodBuiltBeforeARoleReadsNoSecretOfThatRole(t *testing.T) {
 // the pod. The control is the binding that asked for every role of the runtime now, the checker's
 // among them, which failed on that Secret at every hello.
 func TestAPodRecreatedFromATemplateBuiltBeforeARoleIsBoundAtItsLaunchersHello(t *testing.T) {
+	t.Parallel()
 	g := newRig(t, nil)
 	first := g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
 	secondRuntime(t, g, withChecker)()

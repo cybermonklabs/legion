@@ -2,19 +2,19 @@
 //
 // `dispatch api` (`dispatch_api` in `@legion/contracts`): one request of a route under `/api/v1`
 // that no named command sends, a GET or the method `--method` names, sent through the client
-// every command uses, so it presents the credential every command presents (a set bearer, the
-// token files' broker token, else a token traded at the secrets broker, with a new DPoP proof for
-// the request), and the answer's body printed: Dispatch's JSON indented, as every command prints
-// it, for `jq` to read, and any other body of a 2xx as it came, byte for byte. An attachment (a
-// file version, a document version read with `?download=true`) is stored content whatever its
-// type, JSON included, so it is never parsed. A 2xx whose body holds a credential the command
-// presented is not printed: it is refused (`DispatchCredentialEchoError`). The contract's rule
-// refused a path that could leave `/api/v1` (`apiPathProblem`), and a body with no method
-// (`apiCallProblem`), before this runs. The request goes once (`DispatchClient.readRoute` and
-// `sendRoute`), and once more only after Dispatch answers that the token it presented is not
-// live (Dispatch authenticated nothing, so nothing ran), with no redirect followed and no
-// `Idempotency-Key`. A refusal is thrown as the client throws it, Dispatch's own error among
-// them, which the command prints and exits 1 on.
+// the spec commands use, so it presents the credential every spec command presents (a set
+// bearer, the token files' broker token, else a token traded at the secrets broker, with a new
+// DPoP proof for the request), and the answer's body printed: Dispatch's JSON indented, as every
+// spec command prints it, for `jq` to read, and any other body of a 2xx as it came, byte for
+// byte. An attachment (a file version, a document version read with `?download=true`) is stored
+// content whatever its type, JSON included, so it is never parsed. A 2xx whose body holds a
+// credential the command presented is not printed: it is refused (`DispatchCredentialEchoError`).
+// The contract's rule refused a path that could leave `/api/v1` (`apiPathProblem`), and a body
+// with no method (`apiCallProblem`), before this runs. The request goes once
+// (`DispatchClient.readRoute` and `sendRoute`), and once more only after Dispatch answers that
+// the token it presented is not live (Dispatch authenticated nothing, so nothing ran), with no
+// redirect followed and no `Idempotency-Key`. A refusal is thrown as the client throws it,
+// Dispatch's own error among them, which the command prints and exits 1 on.
 //
 // A script and a job send it too: a broker token is bound to a key, so no script can send it as a
 // bearer. Where no host is found, as in a GitHub Actions job, the CLI reads Dispatch from the
@@ -28,6 +28,7 @@ import { type AskgateState, askgateState } from "../askgate-marker";
 import type { DispatchClient } from "../dispatch-http";
 import { SESSION_VARIABLES, sessionDirectory } from "../dispatch-session-directory";
 import { ToolInputError } from "../tool-input-errors";
+import { ReadCut } from "./as-of";
 import {
   type DispatchToolResult,
   defined,
@@ -55,11 +56,13 @@ export interface WriteRoute {
 
 /**
  * Each write route a `dispatch` command sends, with the commands that send it, which the refusal
- * of a gated session names. A route that writes nothing (`markdown/round-trip`, `related`,
- * `results/dry-run`) names the command that sends it, since the gate refuses it all the same. A
- * write method of `DispatchClient` that no command calls has no row, and neither has `sendRoute`,
- * which sends the route its caller names: `dispatch-api-routes.test.ts` names each in its
- * `NO_COMMAND`, and holds the table to every write `DispatchClient` sends.
+ * of a gated session names, and the first of which `dispatch proxy`'s 405 for that write names
+ * (dispatch-proxy.ts, `methodRefusal`). A route that writes nothing (`markdown/round-trip`,
+ * `markdown/file-round-trip`, `related`, `results/dry-run`) names the command that sends it,
+ * since the gate refuses it all the same. A write method of `DispatchClient` that no command calls
+ * has no row, and neither has `sendRoute`, which sends the route its caller names:
+ * `dispatch-api-routes.test.ts` names each in its `NO_COMMAND`, and holds the table to every write
+ * `DispatchClient` sends.
  */
 export const WRITE_ROUTES: readonly WriteRoute[] = [
   { method: "POST", pattern: "/api/v1/issues", commands: ["issue"] },
@@ -106,12 +109,16 @@ export const WRITE_ROUTES: readonly WriteRoute[] = [
   { method: "POST", pattern: "/api/v1/issues/{key}/results", commands: ["result"] },
   { method: "POST", pattern: "/api/v1/issues/{key}/results/dry-run", commands: ["result"] },
   { method: "POST", pattern: "/api/v1/results/{id}/retract", commands: ["result"] },
+  // A CI job's result of a check of the spec files (`dispatch result --project`).
+  { method: "POST", pattern: "/api/v1/projects/{key}/results", commands: ["result"] },
+  { method: "POST", pattern: "/api/v1/deploys", commands: ["deploy"] },
   { method: "POST", pattern: "/api/v1/issues/{key}/handoffs/{phase}", commands: ["handoff-write"] },
   // The first two also carry the pictures of a comment, an ask or a message (`postWithPictures`,
   // command-context.ts).
   { method: "POST", pattern: "/api/v1/issues/{key}/artifacts", commands: ["artifact"] },
   { method: "POST", pattern: "/api/v1/projects/{key}/artifacts", commands: ["artifact"] },
   { method: "POST", pattern: "/api/v1/markdown/round-trip", commands: ["artifact"] },
+  { method: "POST", pattern: "/api/v1/markdown/file-round-trip", commands: ["artifact"] },
   { method: "POST", pattern: "/api/v1/projects", commands: ["project"] },
   {
     method: "PUT",
@@ -141,21 +148,22 @@ export const WRITE_ROUTES: readonly WriteRoute[] = [
   },
 ];
 
+/** Each row of {@link WRITE_ROUTES} in its order, with its pattern split at `/` once, here. */
+const WRITE_ROUTE_SEGMENTS = WRITE_ROUTES.map((row) => ({ row, segments: row.pattern.split("/") }));
+
 /** The row of {@link WRITE_ROUTES} that `method` on `path` (a route, without its query) matches,
  *  or undefined: each segment of the row's pattern as written, and each `{name}` one segment that
  *  is not empty. */
 export function writeRoute(method: string, path: string): WriteRoute | undefined {
   const segments = path.split("/");
-  return WRITE_ROUTES.find((row) => {
-    const pattern = row.pattern.split("/");
-    return (
-      row.method === method &&
-      pattern.length === segments.length &&
-      pattern.every((part, at) =>
+  return WRITE_ROUTE_SEGMENTS.find(
+    (route) =>
+      route.row.method === method &&
+      route.segments.length === segments.length &&
+      route.segments.every((part, at) =>
         part.startsWith("{") ? segments[at] !== "" : part === segments[at]
       )
-    );
-  });
+  )?.row;
 }
 
 /**
@@ -232,6 +240,12 @@ function gatedWriteRefusal(
  * Dispatch's JSON, printed for `jq` as every command prints it, or any other 2xx's body as
  * `body`, the bytes that came (an attachment, a body that is not JSON, a bodiless 204's none),
  * which its details record by their Content-Type and their count alone.
+ *
+ * An answer at a cut, under a token that carries one or with `as_of` in the path, leaves fields
+ * out, and its body alone does not tell a field left out from a field that does not exist. So a
+ * read adds the `Left out at <cut>:` line that every read at a cut prints (`ReadCut.line`) to the
+ * result's warnings, which the CLI writes to stderr: stdout stays the body alone. An answer that
+ * names no cut adds no warning.
  */
 export async function sendApiCall(
   args: ToolArguments,
@@ -244,20 +258,29 @@ export async function sendApiCall(
     const refusal = gatedWriteRefusal(method, path, env);
     if (refusal !== undefined) throw refusal;
   }
+  const cuts: ReadCut[] = [];
   const answer =
     method === undefined
-      ? await client.readRoute(path)
+      ? await client.readRoute(path, {
+          answeredAt: (cut) => {
+            cuts.push(new ReadCut(cut));
+          },
+          absent: (pointers) => cuts[0]?.absent(pointers),
+        })
       : await client.sendRoute(method, path, optionalString(args, "body"));
+  const warnings = cuts.map((cut) => cut.line());
   const details = { path, ...defined("method", method) };
+  const warned = warnings.length === 0 ? {} : { warnings };
   if ("body" in answer) {
     const { body, type } = answer;
     return {
       text: `the answer's body as it came: ${body.byteLength} bytes (${type ?? "no Content-Type"})`,
       body,
       details: { ...details, ...defined("content_type", type), bytes: body.byteLength },
+      ...warned,
     };
   }
-  return { text: JSON.stringify(answer.payload, null, 2), details };
+  return { text: JSON.stringify(answer.payload, null, 2), details, ...warned };
 }
 
 /**

@@ -72,13 +72,14 @@ type RoleApps struct {
 // every role that is none of Legion's (plan.IsLegionName), a role of the deployment's too, since
 // the plan wins over the deployment for a name it defines. A role of a plan is its issue's alone,
 // since two issues can define one name with two types, so a reader names the claim's issue. A
-// claim of no issue ("") reads no plan.
+// claim of no issue ("") reads no plan. A read that fails is Plan's error as it is: the daemon's
+// reader names the role and the issue already (internal/daemon's planRoleIn).
 func (a RoleApps) Of(ctx context.Context, issue string, role claim.Role) (AppRole, error) {
 	var planned Planned
 	if a.Plan != nil && issue != "" && !plan.IsLegionName(string(role)) {
 		var err error
 		if planned, err = a.Plan(ctx, issue, role); err != nil {
-			return "", fmt.Errorf("the plan of %s for the role %s: %w", issue, role, err)
+			return "", err
 		}
 	}
 	return AppRoleFor(role, a.Deployed, planned)

@@ -735,15 +735,22 @@ func TestPodDriftReadsTheFacetsThatAreNoLongerStaleAddresses(t *testing.T) {
 // under a configuration naming none has drifted, with `default` read into the configured half of
 // its reason. The account is the only thing each case changes, so it is the only reason PodDrift
 // has to give: a pod drifted in the account alone is named for the account and for nothing else.
+//
+// The reason opens on runtime.BreakingDrift, the runtime's mark of a drift that breaks the pod
+// (R7 of #5285, spec v23: the spec's architect ruled at 04:00Z on 2026-11-24 that
+// a pod's account is such a drift). The mark is set here, where the account's drift is decided, so
+// the daemon's update round over it replaces the pod after the read of its workspace, whatever the
+// read finds, and tells the issue's architect what it took (runtime.Breaks).
 func TestPodDriftNamesTheServiceAccountThePodRunsAs(t *testing.T) {
 	t.Parallel()
-	// The phrase drift.go's PodDrift builds, "account "+<the account the pod runs as>+", now "+
-	// <the configured account>, pinned whole and spelled out: it is what an operator reads of
-	// the round, so a change of it there is read beside this test of what it means. Its two
-	// halves here are defaultServiceAccount, which the rig's pods run as, and otherAccount; the
-	// row that configures no account pins those two halves the other way round, and reads
-	// `default` in the configured one, which is what serviceAccountOr makes of an unset account.
-	const says = "account default, now legion-worker"
+	// The phrase drift.go's PodDrift builds, runtime.BreakingDrift+"account "+<the account the
+	// pod runs as>+", now "+<the configured account>, pinned whole and spelled out: it is what an
+	// operator reads of the round, so a change of it there is read beside this test of what it
+	// means. Its two halves here are defaultServiceAccount, which the rig's pods run as, and
+	// otherAccount; the row that configures no account pins those two halves the other way round,
+	// and reads `default` in the configured one, which is what serviceAccountOr makes of an unset
+	// account.
+	const says = runtime.BreakingDrift + "account default, now legion-worker"
 	for name, tc := range map[string]struct {
 		account string            // what the restarted daemon is configured with
 		stored  func(*corev1.Pod) // what the pod is edited to run as before the reading
@@ -752,7 +759,7 @@ func TestPodDriftNamesTheServiceAccountThePodRunsAs(t *testing.T) {
 		"a pod on default under a configuration naming another account": {otherAccount, nil, says},
 		"a pod already on the configured account":                       {otherAccount, onAccount(otherAccount), ""},
 		"no configured account and a pod on default":                    {"", onAccount(defaultServiceAccount), ""},
-		"no configured account and a pod on a named one":                {"", onAccount(otherAccount), "account legion-worker, now default"},
+		"no configured account and a pod on a named one":                {"", onAccount(otherAccount), runtime.BreakingDrift + "account legion-worker, now default"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			g := newRig(t, nil)
@@ -794,6 +801,39 @@ func TestPodDriftIsNothingForTheControllersPod(t *testing.T) {
 	})()
 	if drifted := driftOf(t, g, r2, loc); len(drifted) > 0 {
 		t.Errorf("PodDrift = %q of the controller's pod, want nothing", drifted)
+	}
+}
+
+// PodRepository is the repository the pod's own workspace fetch clones, which is the repository
+// its launch named: the one every role in that pod works, and the owner whose gh directories and
+// token the pod holds, until the pod is replaced. The daemon reads it against the issue's record
+// and replaces a pod the record has moved away from (internal/daemon's groupDrift), so what is
+// read here is the pod's statement and nothing else.
+//
+// The controller's pod clones no repository and answers "", as does a claim that records no
+// process: an unknown, which says nothing about what anything was built from.
+func TestPodRepositoryIsWhatThePodsWorkspaceFetchClones(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	worker := workerSpec(t)
+	loc := g.spawn(worker)
+	repositoryOf := func(k runtime.Known) string {
+		t.Helper()
+		repo, err := g.r.PodRepository(g.ctx, k)
+		if err != nil {
+			t.Fatalf("PodRepository %s: %v", k.Claim, err)
+		}
+		return repo
+	}
+	if got, want := repositoryOf(runtime.Known{Claim: loc.Claim, Locator: &loc}), worker.Repository.String(); got != want {
+		t.Errorf("PodRepository = %q, want %q: the pod was built from the repository its launch named", got, want)
+	}
+	if got := repositoryOf(runtime.Known{Claim: workerToken}); got != "" {
+		t.Errorf("PodRepository of a claim running nowhere = %q, want nothing", got)
+	}
+	controller := g.spawn(controllerSpec(t))
+	if got := repositoryOf(runtime.Known{Claim: controller.Claim, Locator: &controller}); got != "" {
+		t.Errorf("PodRepository of the controller's pod = %q, want nothing: it clones no repository", got)
 	}
 }
 
@@ -1361,6 +1401,7 @@ func slotsDriftOf(t *testing.T, ctx context.Context, r *Runtime, loc runtime.Loc
 // the start of that agent, which waits for a pod with its slot, is not left to wait for ever. A pod
 // that holds a slot the plan no longer names does not drift for it: it runs every agent there is.
 func TestAPodThatLacksASlotOfItsPlanDrifts(t *testing.T) {
+	t.Parallel()
 	want := "slots architect, planner, implementer, tester, reviewer, merger, now architect, planner, implementer, tester, reviewer, merger, implementer-2"
 	g := newRig(t, nil, withPlanAgents(map[claim.Agent]claim.Role{"implementer": claim.RoleImplementer, "reviewer": claim.RoleReviewer}))
 	loc := g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
@@ -1390,6 +1431,7 @@ func TestAPodThatLacksASlotOfItsPlanDrifts(t *testing.T) {
 // came back as a reason, and a sweep with no round open could open a new round over a pod being
 // deleted.
 func TestAPodUnderASuspendedSandboxDoesNotDriftOnItsSlots(t *testing.T) {
+	t.Parallel()
 	g := newRig(t, nil, withPlanAgents(map[claim.Agent]claim.Role{"implementer": claim.RoleImplementer, "reviewer": claim.RoleReviewer}))
 	// The pod of a suspended Sandbox stays terminating, which is the window the reading below is
 	// taken in: the suspension has landed and the pod has not ended.
@@ -1427,6 +1469,7 @@ func TestAPodUnderASuspendedSandboxDoesNotDriftOnItsSlots(t *testing.T) {
 // round builds after the plan named the slot is the pod the round was for, and it is not replaced
 // again. The fault: every sweep replaces a pod that holds every slot its plan names.
 func TestAPodBuiltWithTheSlotsOfItsPlanDoesNotDrift(t *testing.T) {
+	t.Parallel()
 	agents := map[claim.Agent]claim.Role{"implementer": claim.RoleImplementer, "reviewer": claim.RoleReviewer, "implementer-2": claim.RoleImplementer}
 	g := newRig(t, nil, withPlanAgents(agents))
 	loc := g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))

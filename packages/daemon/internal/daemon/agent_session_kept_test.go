@@ -24,6 +24,7 @@ import (
 // claim's last row, place 2, where version 2 has the reviewer, and key a's own session was left
 // behind as another agent's.
 func TestAKeyedAgentKeepsItsSessionAcrossAVersionThatMovesItsStep(t *testing.T) {
+	t.Parallel()
 	r := newAgentsRig(t)
 	artifact := r.givePlan("implementer:a", "tester:a", "reviewer")
 	r.openGate(phase.Implementing)

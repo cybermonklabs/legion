@@ -9,12 +9,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
-// `models` lists the models a role may name, in the file's order, and the file that names none
-// lists none; each value the key cannot take is refused naming the key and the entry at fault,
-// by the daemon's load and the check's alike, and warns nothing: the release before refuses the
-// key itself, so no file an earlier release took holds one. A typo that a load leaving the entry
-// out would take, `[m-a m-b]` for `[m-a, m-b]`, would list no model, and the boot would stop each
-// task whose plan role names one (workflow's TestATypoInModelsRefusesTheLoadAndStopsNoTask).
+// `models` lists the models a role may name, in the file's order, and the file that names none, or
+// names an empty list, lists none (nil); each value the key cannot take is refused naming the key
+// and the entry at fault, by the daemon's load and the check's alike, and warns nothing: the
+// release before refuses the key itself, so no file an earlier release took holds one. A typo that
+// a load leaving the entry out would take, `[m-a m-b]` for `[m-a, m-b]`, would list no model, and
+// the boot would stop each task whose plan role names one (workflow's
+// TestATypoInModelsRefusesTheLoadAndStopsNoTask).
 func TestTheModelsKeyIsReadAndRefused(t *testing.T) {
 	for _, tc := range []struct {
 		name, key string
@@ -23,6 +24,7 @@ func TestTheModelsKeyIsReadAndRefused(t *testing.T) {
 	}{
 		{name: "two models", key: "models: [m-one, m-two]\n", want: []string{"m-one", "m-two"}},
 		{name: "no key"},
+		{name: "an empty list", key: "models: []\n"},
 		{name: "a scalar", key: "models: m-one\n", refusal: "models must be a list of model names, e.g. [anthropic/claude-sonnet-4]"},
 		{name: "a number", key: "models: [7]\n", refusal: "models[0] must be a model's name"},
 		{name: "a mapping entry", key: "models: [m-one, {name: m-two}]\n", refusal: "models[1] must be a model's name"},
@@ -54,9 +56,8 @@ func TestTheModelsKeyIsReadAndRefused(t *testing.T) {
 // The deployment a plan is judged against lists its models, `models` then each model a role of
 // `roles` names that `models` lacks, so a deployment that set a role's model before `models`
 // existed lists that model; it gives each role the harness `worker_backends` names, Oh My Pi where
-// it names none, and each role of `roles` its model; and the owner's role is the architect's, on
-// the default model and the architect's harness. The names no role of the deployment takes are the
-// one list a role of a plan cannot take either (plan.LegionNames), and `owner` is in neither.
+// it names none, and each role of `roles` its model. The names no role of the deployment takes are
+// the one list a role of a plan cannot take either (plan.LegionNames), and `owner` is in neither.
 func TestTheDeploymentListsItsModelsAndHarnesses(t *testing.T) {
 	const checker = "roles: {checker: {type: testing, prompt_file: checker.md, model: m-two}}\n"
 	cfg, err := Load(rolesFile(t, "models: [m-one]\n"+checker+"worker_backends: {implementer: claude}\n", "checker.md"), noEnv)

@@ -50,7 +50,11 @@ func TestAHookPromptToADeploymentRoleAtTheOwnersStepReachesTheOwnerWhateverItsRo
 			engine := returnEngine()
 			hook := Hook{Name: "critic-loop", On: HookEventWorkBack, Every: 1, Roles: []claim.Role{critic}, Prompt: "Say what the round missed."}
 			onStored(t, pool, engine, "LEGION-209", func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-				return engine.fireHook(ctx, tx, issue, hook, phase.Accepting, phase.Step, 1, map[string]int{phase.Pair(phase.Accepting, phase.Step): 1}, nil)
+				w, err := engine.walk(ctx, tx, issue)
+				if err != nil {
+					return err
+				}
+				return engine.fireHook(ctx, tx, issue, w, hook, phase.Accepting, phase.Step, 1, map[string]int{phase.Pair(phase.Accepting, phase.Step): 1}, nil)
 			})
 			prompts := hookPrompts(t, pool)
 			if len(prompts) != 1 || prompts[0].Role != critic || prompts[0].Claim != tc.want {

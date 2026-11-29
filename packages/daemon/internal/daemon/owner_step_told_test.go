@@ -143,7 +143,7 @@ func (r *ownerHoldRig) tellQueued(t *testing.T, want int) {
 //   - a relaunch into a fresh session while the owner-step is published, the listener forwarding
 //     it to the fresh session the outbox's read of the claim did not yet name, is told nothing
 //     more at that launch's ready: the mark names the session the listener named
-//     (notify.HTTPPublisher.PublishTo);
+//     (notify.Publisher.Publish);
 //   - a fresh session in the launch told the step, one the launch started after its resume of the
 //     session told failed, is told the step once: a mark that names a session is decided by it.
 //
@@ -247,13 +247,14 @@ func TestALaunchTellsTheOwnersStepAgainOnlyToASessionNotToldIt(t *testing.T) {
 }
 
 // namingPublisher is the outbox's publisher with the listener naming holder as the session it
-// forwarded each publish to (notify.HTTPPublisher.PublishTo), whatever the claim records: a
-// session that took the role while the publish was made.
+// stored each publish for (notify.Publisher.Publish), whatever the claim records: a session that
+// took the role while the publish was made.
 type namingPublisher struct {
 	*holderPublisher
 	holder string
 }
 
-func (p *namingPublisher) PublishTo(ctx context.Context, topic, message string, payload any, key string) (string, error) {
-	return p.holder, p.Publish(ctx, topic, message, payload, key)
+func (p *namingPublisher) Publish(ctx context.Context, topic, message string, payload any, key string) (string, error) {
+	_, err := p.holderPublisher.Publish(ctx, topic, message, payload, key)
+	return p.holder, err
 }

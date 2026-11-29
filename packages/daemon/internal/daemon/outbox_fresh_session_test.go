@@ -119,6 +119,7 @@ func (r *agentStartRig) launches() (spawns, resumes int) {
 // session. The control, a start of the agent whose session it holds, resumes that session. The
 // fault: a new agent on a held name continues the session of the agent that held it before.
 func TestAStartForAnotherAgentStartsTheClaimInANewSession(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name      string
 		agent     stepplan.AgentID
@@ -164,6 +165,7 @@ func TestAStartForAnotherAgentStartsTheClaimInANewSession(t *testing.T) {
 // run that read only the row's own ask for a fresh session suspended the new agent and forgot its
 // session, so a third session started.
 func TestAStartRunAgainAfterItsFreshLaunchKeepsTheNewSession(t *testing.T) {
+	t.Parallel()
 	r := newAgentStartRig(t, true)
 	start := r.start(81, laterAgent, 1)
 	if err := r.runner.execute(r.ctx, start); err != nil {
@@ -192,6 +194,7 @@ func TestAStartRunAgainAfterItsFreshLaunchKeepsTheNewSession(t *testing.T) {
 // step starts it in a new session. The fault: the record of whose session the claim holds moved
 // at a start that started nothing, so the next start resumed the other agent's session.
 func TestAFreshStartThatFinishedWithoutActingLeavesTheNextStartFresh(t *testing.T) {
+	t.Parallel()
 	r := newAgentStartRig(t, true)
 	spawns, resumes := r.launches()
 
@@ -226,6 +229,7 @@ func TestAFreshStartThatFinishedWithoutActingLeavesTheNextStartFresh(t *testing.
 // start reached it shared its session. The control: the second start of the first agent keeps the
 // session.
 func TestAClaimThatRecordsNoAgentTakesTheFirstStartsAgent(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		agent stepplan.AgentID
@@ -284,6 +288,7 @@ func TestAClaimThatRecordsNoAgentTakesTheFirstStartsAgent(t *testing.T) {
 // started its agent in a new one. The control, with no entry written by the hook: the start records
 // its agent, so the judgment refuses no start whose step stands.
 func TestAStaleStartRecordsNoAgentOnARunningClaimThatRecordsNone(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		moves bool

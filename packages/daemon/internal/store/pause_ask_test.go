@@ -175,6 +175,7 @@ func TestAPauseAsksTheStopOfALiveClaimOfAnotherProjectsIssueUnderItsProjectsKey(
 // `pause_stop` row, which names it, and leaves the other's row waiting for that claim's own turn.
 // A row the release before wrote names no claim, and is made due for each claim of its role.
 func TestTheExpediteOfAClaimsStopMovesThatClaimsRowsAlone(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	seedPauseClaims(t, st)
@@ -324,7 +325,7 @@ func TestAPauseStopRecordRefusesTheBackstopOfAnotherRole(t *testing.T) {
 	err := Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := RecordPauseStopTx(ctx, tx, PauseStopRecord{Pause: pause, Stop: implementer, At: pausedAt.Add(time.Minute),
 			HoldPod: true, Backstop: &PodWakeBackstop{Project: "legion", Issue: implementer.Issue, Claim: implementer.Claim, Role: claim.RoleTester,
-				DueAt: pausedAt.Add(time.Hour)}})
+				ArmedAt: pausedAt.Add(time.Minute), DueAt: pausedAt.Add(time.Hour)}})
 		return err
 	})
 	if err == nil {

@@ -79,41 +79,6 @@ export function isStepRole(role: string): boolean {
   return role !== "controller" && STEP_ROLE.test(role);
 }
 
-/**
- * The role that works a phase, the TypeScript mirror of the daemon's own table
- * (`packages/daemon/internal/phase/phase.go`, `RoleFor`). A phase no role works —
- * `awaiting_person`, `done`, `held`, `unrecorded` — has none, and so has any value that is not
- * a phase; `admitted` and `accepting` are the architect's, and `retro` is the implementer's, in
- * that table. `step` has none either, since the role at work there is the issue's `stepRole`, the
- * role of its running step, which no phase names. The agent that works a place of an issue's task
- * can be another, which the issue's `placeRole` names: the fresh agent of acceptance at
- * `accepting`, and at `retro` the agent of the task's last step of the type implementation, or the
- * architect where it has none or that step is its own. The one reader here, the phase reminder,
- * reads it only where the issue's record names no `placeRole`, and runs for a phase worker alone,
- * so `admitted` reminds no one, and `accepting` only a fresh agent of acceptance, which
- * `placeRole` names.
- */
-export function roleForPhase(phase: string): LegionRole | undefined {
-  switch (phase) {
-    case "planning":
-      return "planner";
-    case "implementing":
-    case "retro":
-      return "implementer";
-    case "testing":
-      return "tester";
-    case "reviewing":
-      return "reviewer";
-    case "admitted":
-    case "accepting":
-      return "architect";
-    case "merging":
-      return "merger";
-    default:
-      return undefined;
-  }
-}
-
 export function isLegionProjectToken(project: string): boolean {
   return PROJECT_TOKEN.test(project);
 }

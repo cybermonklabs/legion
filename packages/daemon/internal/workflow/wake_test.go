@@ -36,6 +36,8 @@ type wakeRig struct {
 	engine *Engine
 	logged *bytes.Buffer
 	apply  func(id string, fact intake.Fact) intake.Result
+	// clock is the engine's clock, at wakeAt until a row moves it.
+	clock *checkClock
 }
 
 func newWakeRig(t *testing.T) wakeRig {
@@ -52,7 +54,7 @@ func newWakeRig(t *testing.T) wakeRig {
 		Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head1", Failing: []string{}})
 	seedReleasedClaim(t, pool, claim.RoleImplementer, "session-implementer")
 	seedReleasedClaim(t, pool, claim.RoleArchitect, "session-architect")
-	return wakeRig{pool: pool, engine: engine, logged: logged, apply: applyFacts(t, pool, engine)}
+	return wakeRig{pool: pool, engine: engine, logged: logged, apply: applyFacts(t, pool, engine), clock: clock}
 }
 
 // wakePods is the project's pod records as the daemon hands them to the engine
@@ -601,16 +603,110 @@ func TestABackstopReadTwiceFiresOnce(t *testing.T) {
 	}
 }
 
+// armBackstopArmedAt arms one backstop of LEGION-208's claim token, which holds role, as a release
+// arms it, armed at armed and due at due (store.Store.ArmPodBackstop), and answers its row id.
+func armBackstopArmedAt(t *testing.T, pool *pgxpool.Pool, token claim.Token, role claim.Role, armed, due time.Time) int64 {
+	t.Helper()
+	var id int64
+	if err := pool.QueryRow(context.Background(), `insert into pod_wake_backstops (project, issue, claim, role, release_id, armed_at, due_at)
+		values ($5, 'LEGION-208', $1, $2, 0, $3, $4) returning id`, string(token), string(role), armed, due, wakeProjectToken(t)).Scan(&id); err != nil {
+		t.Fatalf("arm the %s backstop of %s: %v", role, token, err)
+	}
+	return id
+}
+
+// rearmBackstopAt moves backstop id's arm time to armed, which is the clock a waiting issue's
+// backstop is measured on (podBackstopDue).
+func rearmBackstopAt(t *testing.T, pool *pgxpool.Pool, id int64, armed time.Time) {
+	t.Helper()
+	if _, err := pool.Exec(context.Background(), `update pod_wake_backstops set armed_at = $2 where id = $1`, id, armed); err != nil {
+		t.Fatalf("move the arm time of backstop %d: %v", id, err)
+	}
+}
+
+// backstopFired is whether backstop id is marked fired.
+func backstopFired(t *testing.T, pool *pgxpool.Pool, id int64) bool {
+	t.Helper()
+	var fired bool
+	if err := pool.QueryRow(context.Background(), `select fired from pod_wake_backstops where id = $1`, id).Scan(&fired); err != nil {
+		t.Fatalf("read backstop %d: %v", id, err)
+	}
+	return fired
+}
+
+// R9 of dispatch://INFRA-2746, the backstop handler's half. A due backstop of a released role of
+// an issue the daemon records as waiting on another issue (record.Issue.ReleasedForWaitAt) wakes
+// nothing while it was armed less than WaitSilenceBound ago: the fact leaves the row unfired and
+// is not spent, so the next wake tick reads the row again. Armed more than a day ago, it wakes
+// the pod. With the mark cleared, as admission clears it when the issue takes a slot again, it
+// wakes the pod at the next application. The control, an issue with no mark, wakes at its due
+// time, from a row inserted with no armed_at, which takes the column's default.
+func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherGetsNoBackstopWakeUnderADay(t *testing.T) {
+	t.Parallel()
+	implementer := wakeToken(t, claim.RoleImplementer)
+	fact := func(id int64) intake.PodBackstopDue {
+		return intake.PodBackstopDue{ID: id, Issue: "LEGION-208", Claim: implementer, Role: claim.RoleImplementer}
+	}
+	// heldUnderADay applies the backstop and fails the test unless it woke nothing, left the row
+	// unfired and left the fact unspent.
+	heldUnderADay := func(t *testing.T, rig wakeRig, id int64) {
+		t.Helper()
+		if result := rig.apply("backstop", fact(id)); !result.Unspent {
+			t.Errorf("the backstop of a waiting issue armed under a day ago was spent, want it unspent: the next tick reads the row again")
+		}
+		if starts := wakeStarts(t, rig.pool); len(starts) != 0 {
+			t.Fatalf("supervise start rows = %+v, want none: the backstop of an issue waiting on another issue wakes its pod a day after the release armed it", starts)
+		}
+		if resumes := wakeResumes(t, rig.pool); len(resumes) != 0 {
+			t.Fatalf("pod resumes = %v, want none", resumes)
+		}
+		if backstopFired(t, rig.pool, id) {
+			t.Fatalf("the backstop is marked fired, want it open: a fired row is never read again, and the pod would never come back")
+		}
+	}
+
+	t.Run("armed under a day ago, then more than a day ago", func(t *testing.T) {
+		rig := newWakeRig(t)
+		releaseSlotForAWait(t, rig.pool, "LEGION-208", wakeAt.Add(-3*time.Hour))
+		id := armBackstopArmedAt(t, rig.pool, implementer, claim.RoleImplementer, wakeAt.Add(-2*time.Hour), wakeAt.Add(-time.Minute))
+
+		heldUnderADay(t, rig, id)
+
+		rearmBackstopAt(t, rig.pool, id, wakeAt.Add(-WaitSilenceBound-time.Minute))
+		rig.apply("backstop", fact(id))
+		oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeBackstop, "backstop")
+	})
+
+	t.Run("the mark cleared", func(t *testing.T) {
+		rig := newWakeRig(t)
+		releaseSlotForAWait(t, rig.pool, "LEGION-208", wakeAt.Add(-3*time.Hour))
+		id := armBackstopArmedAt(t, rig.pool, implementer, claim.RoleImplementer, wakeAt.Add(-2*time.Hour), wakeAt.Add(-time.Minute))
+
+		heldUnderADay(t, rig, id)
+
+		giveTheSlotBack(t, rig.pool, "LEGION-208", wakeAt)
+		rig.apply("backstop", fact(id))
+		oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeBackstop, "backstop")
+	})
+
+	t.Run("the control: an issue with no mark", func(t *testing.T) {
+		rig := newWakeRig(t)
+		rig.apply("backstop", armBackstop(t, rig.pool, implementer, claim.RoleImplementer, wakeAt.Add(-time.Minute)))
+		oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeBackstop, "backstop")
+	})
+}
+
 // R5: an architect gets no backstop as the worker of an open phase. OpenRoleAt is OpenRoleOf of an
 // issue at a phase whose running step's role is given, and OpenRoleOf is the one statement of "the
 // worker of the open phase" — which role a CI settlement wakes, which live claim has a phase
-// reminder armed in it and which role a release arms a backstop for — and it answers none where
-// the architect works the issue's place and none for a phase no role works (the owner's own
-// backstop at its own place is TestTheBackstopWakesTheReleasedOwnerAtItsOwnStep's). By the phase
-// alone (OpenRoleAt, an issue with no role of a plan), as for an issue with no plan rows, admitted
-// and accepting are the two the architect works, and at step the running step's role; with plan
-// rows a step or a retro the owner does is the architect's too, and a step acceptance with no key
-// is the fresh agent's (record.Issue.RoleAt).
+// reminder armed in it and which role a release or pause's stop may arm a backstop for (which each
+// then asks getsBackstop about, internal/daemon) — and it answers none where the architect works
+// the issue's place and none for a phase no role works (the owner's own backstop at its own place
+// is TestTheBackstopWakesTheReleasedOwnerAtItsOwnStep's). By the phase alone (OpenRoleAt, an issue
+// with no role of a plan), as for an issue with no plan rows, admitted and accepting are the two
+// the architect works, and at step the running step's role; with plan rows a step or a retro the
+// owner does is the architect's too, and a step acceptance with no key is the fresh agent's
+// (record.Issue.RoleAt).
 func TestAnArchitectGetsNoBackstop(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -624,6 +720,7 @@ func TestAnArchitectGetsNoBackstop(t *testing.T) {
 		{name: "admitted is the architect's", p: phase.Admitted},
 		{name: "accepting, by the phase alone, is the architect's", p: phase.Accepting},
 		{name: "awaiting a person", p: phase.AwaitingPerson},
+		{name: "awaiting its children, which no role works", p: phase.AwaitingChildren},
 		{name: "done", p: phase.Done},
 		{name: "step is its running step's role", p: phase.Step, step: "checker", want: "checker"},
 	} {
@@ -692,56 +789,6 @@ func TestAWakeDoesNothingOnceTheDaemonTookTheClaimOver(t *testing.T) {
 	rig.apply("settled", settlement("head1", "build"))
 	if starts := wakeStarts(t, rig.pool); len(starts) != 0 {
 		t.Fatalf("supervise start rows after a daemon suspend = %+v, want none", starts)
-	}
-}
-
-// R6: every wake's task names the wake, so the woken agent's first turn reads why its pod came
-// back without reading anything else.
-func TestWakeTaskNamesItsWake(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		kind, detail, want string
-	}{
-		{kind: pods.WakeChecks, detail: "head1 failed build", want: "head1 failed build"},
-		{kind: pods.WakeRoleMessage, detail: "legion-LEGION-208-implementer", want: "role topic"},
-		{kind: pods.WakeAgentMessage, detail: "session-1", want: "sent to your session"},
-		{kind: pods.WakeBackstop, detail: "the backstop came due", want: "backstop"},
-	} {
-		t.Run(tc.kind, func(t *testing.T) {
-			task := WakeTask(tc.kind, tc.detail, StoppedByRelease)
-			if !strings.Contains(task, tc.want) || !strings.Contains(task, "released") {
-				t.Fatalf("WakeTask(%s) = %q, want it to name the release and %q", tc.kind, task, tc.want)
-			}
-		})
-	}
-}
-
-// Decision 16 of dispatch://INFRA-3759: a wake of a session a project's pause stopped says so.
-// The project was paused, its pause stopped the session, and the pod, the workspace and the
-// unpushed work are as the session left them; the pod was never released. The lines about the
-// message that woke it stay.
-func TestTheWakeTaskOfASessionAPauseStoppedSaysThePauseStoppedIt(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		kind, detail, want string
-	}{
-		{kind: pods.WakeChecks, detail: "head1 failed build", want: "head1 failed build"},
-		{kind: pods.WakeRoleMessage, detail: "legion-LEGION-208-implementer", want: "role topic (legion-LEGION-208-implementer) while your session was stopped. Envoy keeps a role message for one hour"},
-		{kind: pods.WakeAgentMessage, detail: "session-1", want: "sent to your session (session-1) while your session was stopped. A message that Envoy or Dispatch stored for your session reaches you in this session."},
-		{kind: pods.WakeBackstop, detail: "the backstop came due", want: "your backstop running out"},
-	} {
-		t.Run(tc.kind, func(t *testing.T) {
-			task := WakeTask(tc.kind, tc.detail, StoppedByPause)
-			for _, want := range []string{"Your project was paused, and its pause stopped your session.",
-				"Your pod, your workspace and any work you had not pushed are as you left them.", tc.want} {
-				if !strings.Contains(task, want) {
-					t.Fatalf("WakeTask(%s) after a pause = %q, want it to say %q", tc.kind, task, want)
-				}
-			}
-			if strings.Contains(task, "released") || strings.Contains(task, "pod was gone") {
-				t.Fatalf("WakeTask(%s) after a pause = %q, want no word of a release: the pause kept the pod", tc.kind, task)
-			}
-		})
 	}
 }
 
@@ -881,37 +928,6 @@ func TestAWakeOfARoleThePauseStoppedLastIsToldThePauseStoppedIt(t *testing.T) {
 	}
 }
 
-// A role message wake tells the woken role what Envoy kept for it (dispatch://INFRA-2846/spec
-// R7): a message kept for the role reaches the woken session as an Envoy card that shows kept_at,
-// possibly before the wake's task, unless its hour ended first; Envoy keeps a role message for one
-// hour and tells its sender when it drops one; and a message sent with keep: false is not kept, so
-// its sender sends it again. Each clause is matched on its own, so a sentence that drops one fails
-// and names it. The task says the same whether an idle release or a project's pause stopped the
-// session.
-func TestTheRoleMessageWakeTaskSaysWhatWasKept(t *testing.T) {
-	t.Parallel()
-	for _, stop := range []WakeStop{StoppedByRelease, StoppedByPause} {
-		task := WakeTask(pods.WakeRoleMessage, "legion-LEGION-208-implementer", stop)
-		for _, clause := range []struct{ rule, want string }{
-			{rule: "a message kept for the role reaches the woken session as a card", want: "a message kept for your role reaches this session as an Envoy card"},
-			{rule: "the card shows kept_at", want: "shows kept_at"},
-			{rule: "the card can arrive before the task", want: "possibly before this task"},
-			{rule: "a copy whose hour ended before the role came back does not reach it", want: "unless its hour ended before you came back"},
-			{rule: "Envoy keeps a role message for one hour", want: "Envoy keeps a role message for one hour"},
-			{rule: "Envoy tells the sender when it drops one", want: "Envoy tells its sender when it drops one"},
-			{rule: "a message sent with keep: false is not kept", want: "A message sent with keep: false is not kept"},
-			{rule: "the sender of such a message sends it again", want: "its sender sends it again"},
-		} {
-			if !strings.Contains(task, clause.want) {
-				t.Errorf("WakeTask(%s, stop %d) = %q, want it to say %s (%q)", pods.WakeRoleMessage, stop, task, clause.rule, clause.want)
-			}
-		}
-		if strings.Contains(task, "which nothing kept") {
-			t.Errorf("WakeTask(%s, stop %d) = %q, want no %q: Envoy keeps a role message for the role's next holder", pods.WakeRoleMessage, stop, task, "which nothing kept")
-		}
-	}
-}
-
 // A settlement that wakes a released worker also tells the roles what it says (tellChecks), and
 // one of those roles is the very worker it woke. Its message's listener report then arrives while
 // the claim is still released, and the mark's key, the wake's own identity, does not hold it: a
@@ -919,26 +935,44 @@ func TestTheRoleMessageWakeTaskSaysWhatWasKept(t *testing.T) {
 // message of the settlement that woke it, and a release takes one resume whatever else reaches it
 // — so the record names the cause that brought the pod back, `checks`, rather than describing the
 // daemon's own settlement to the worker as a message somebody published to its topic. The
-// architect is told as before, since no settlement wakes it.
+// architect is told as before, since no settlement wakes it. The claim the settlement woke is told
+// nothing whichever role names it (dispatch://INFRA-4112 R5): in the plan `implementer:a tester:a`
+// key a's agent, `…-implementer`, ran the implementer's step and runs the tester's, so the
+// settlement in testing wakes that claim as the tester, and the implementer, whose code the checks
+// ran on and who is that same claim, is told nothing either.
 func TestASettlementTellsTheRoleItWokeNoMessageOfItself(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		phase phase.Phase
 		woken claim.Role
+		// agent is the role whose own token is the claim the settlement wakes: woken itself, or
+		// the role of a key's first step, whose claim works woken's step.
+		agent claim.Role
 		// told is every role the settlement must still reach, each exactly once: the roles
-		// tellChecks addresses less the one this settlement woke.
+		// tellChecks addresses less the claim this settlement woke.
 		told []claim.Role
 	}{
-		{"the implementer holds the phase", phase.Implementing, claim.RoleImplementer,
+		{"the implementer holds the phase", phase.Implementing, claim.RoleImplementer, claim.RoleImplementer,
 			[]claim.Role{claim.RoleArchitect}},
-		{"the tester holds it, and the implementer is told", phase.Testing, claim.RoleTester,
+		{"the tester holds it, and the implementer is told", phase.Testing, claim.RoleTester, claim.RoleTester,
 			[]claim.Role{claim.RoleArchitect, claim.RoleImplementer}},
+		{"key a's agent holds the tester's step and the implementer's, and the implementer is that claim", phase.Testing, claim.RoleTester,
+			claim.RoleImplementer, []claim.Role{claim.RoleArchitect}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newWakeRig(t)
 			setWakeIssuePhase(t, rig.pool, tc.phase)
-			if tc.woken != claim.RoleImplementer {
+			switch {
+			case tc.agent != tc.woken:
+				// The agent's claim took the role of the step it works now (supervise's re-role), and
+				// that step's phases row names it.
+				agent := wakeToken(t, tc.agent)
+				if _, err := rig.pool.Exec(context.Background(), `update claims set role = $2 where token = $1`, string(agent), string(tc.woken)); err != nil {
+					t.Fatalf("give the %s claim the %s's role: %v", tc.agent, tc.woken, err)
+				}
+				seedPhase(t, rig.pool, record.PhaseRow{Issue: "LEGION-208", Role: tc.woken, Claim: agent, StepTask: "a", StepPlace: 2, Entry: 1})
+			case tc.woken != claim.RoleImplementer:
 				seedReleasedClaim(t, rig.pool, tc.woken, "session-"+string(tc.woken))
 			}
 			rig.apply("settled", settlement("head1", "build"))
@@ -951,13 +985,13 @@ func TestASettlementTellsTheRoleItWokeNoMessageOfItself(t *testing.T) {
 			slices.Sort(told)
 			slices.Sort(want)
 			if !slices.Equal(told, want) {
-				t.Errorf("the settlement's role messages = %v, want %v: the %s it woke is told by its wake task alone",
-					told, want, tc.woken)
+				t.Errorf("the settlement's role messages = %v, want %v: the claim %s it woke is told by its wake task alone",
+					told, want, wakeToken(t, tc.agent))
 			}
 
 			// The listener reports that very message, which is the sequence the defect was in.
 			rig.apply("role-message", intake.ListenerWake{Kind: intake.ListenerWakeRole,
-				Role: string(wakeToken(t, tc.woken)), At: wakeAt, Report: "report-1"})
+				Role: string(wakeToken(t, tc.agent)), At: wakeAt, Report: "report-1"})
 			oneWake(t, rig.pool, tc.woken, pods.WakeChecks, "head1", "build")
 		})
 	}
@@ -1051,4 +1085,57 @@ func roleMessageTokens(t *testing.T, pool *pgxpool.Pool) []string {
 		t.Fatalf("read the role messages: %v", err)
 	}
 	return tokens
+}
+
+// Every wake reads the start the outbox already holds for its claim (wakeReleased,
+// Pods.StartQueued). A cancelled release queues a start for each claim it suspended, and the claim
+// reads `released` until that start runs; the pod never went away. So a CI settlement and a
+// backstop of such a role take no wake, record no resume and queue no second start, as a
+// listener's report does. The settlement still reaches the role: a settlement that woke nobody is
+// told to the phase's worker by a role message (tellChecks). A backstop owes the role only its
+// return, which the queued start brings. The start here is the cancel's resume, written as the
+// daemon's builder writes it (a start of the role's claim, named by its token, at the issue's
+// generation, with no task).
+func TestAWakeOfARoleWhoseStartIsQueuedTakesNothing(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		wake func(t *testing.T, rig wakeRig)
+		// told is whether the role is sent a role message in place of the wake's task.
+		told bool
+	}{
+		{name: "a CI settlement", told: true, wake: func(t *testing.T, rig wakeRig) {
+			rig.apply("settled", settlement("head1", "build"))
+		}},
+		{name: "a backstop", wake: func(t *testing.T, rig wakeRig) {
+			rig.apply("backstop", armBackstop(t, rig.pool, wakeToken(t, claim.RoleImplementer), claim.RoleImplementer, wakeAt.Add(-time.Minute)))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newWakeRig(t)
+			resume, err := record.NewOutboxRow("LEGION-208", record.SuperviseRequest{Op: "start", Tree: "LEGION-208",
+				Role: claim.RoleImplementer, Claim: wakeToken(t, claim.RoleImplementer), Generation: wakeIssueGeneration}, wakeAt)
+			if err != nil {
+				t.Fatalf("encode the cancel's resume: %v", err)
+			}
+			if _, err := rig.pool.Exec(context.Background(), `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token)
+				values ($1, 'LEGION-208', $2, 0, now(), '', '')`, string(resume.Kind), string(resume.Payload)); err != nil {
+				t.Fatalf("queue the cancel's resume: %v", err)
+			}
+			tc.wake(t, rig)
+
+			if starts := wakeStarts(t, rig.pool); len(starts) != 1 || starts[0] != (wakeStart{Role: claim.RoleImplementer}) {
+				t.Fatalf("supervise start rows = %+v, want the cancel's one start of the implementer: the wake queues no second one", starts)
+			}
+			if resumes := wakeResumes(t, rig.pool); len(resumes) != 0 {
+				t.Fatalf("pod resumes = %v, want none: the pod never went away", resumes)
+			}
+			implementer := string(wakeToken(t, claim.RoleImplementer))
+			if told := slices.ContainsFunc(roleMessageTokens(t, rig.pool), func(token string) bool {
+				return strings.HasSuffix(token, implementer)
+			}); told != tc.told {
+				t.Fatalf("a role message to the implementer was queued = %t, want %t (role messages to %v)", told, tc.told, roleMessageTokens(t, rig.pool))
+			}
+		})
+	}
 }

@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -16,18 +17,21 @@ import (
 const staleTestBound = 2 * time.Second
 
 // The boot's stale-plugin pass holds the API's start until it returns, so it is bounded as a
-// whole (staleBootBound). Over a store that takes each read and never answers, two stale claims
-// of a role that is none of Legion's hold the boot for the one bound, not for a bound each, and
-// one line names the two claims left to the next sweep. No line of a failed read is written for a
-// read the pass's own bound ended. The two bounds are the test's own and equal, as the daemon's
-// are (stalePluginReadBound, stalePluginBootBound), so it waits out its own bound and not the
-// daemon's half minute.
-//
-// The control is the pass without its own bound, run by hand: each read then ends at its own
-// bound, one after the other, and the pass holds the boot for twice the bound.
+// whole (stalePluginBootBound, or staleBootBound where a test sets it). Over a store that takes
+// each read and never answers, the pass's own bound ends its first read of two stale claims of a
+// role that is none of Legion's, long before that read's own bound (staleReadBound /
+// stalePluginReadBound), and the pass reads no more: one line names the two claims left to the next
+// sweep. No line of a failed read is written for a read the pass's own bound ended. The test hands
+// the pass a bound far below the read's own and reads what the pass did, so a pass bounded only
+// read by read fails it: its first read would end at the read's own bound and the pass would go on
+// to the second.
 func TestTheBootsStalePluginPassHoldsTheBootForOneBoundWhateverTheFleet(t *testing.T) {
+	t.Parallel()
+	const bound = 100 * time.Millisecond
+	var ended []error
 	hung := func(ctx context.Context, issue string, role claim.Role) (runtime.Backend, error) {
 		<-ctx.Done()
+		ended = append(ended, ctx.Err())
 		return "", fmt.Errorf("the role %s of the plan of %s: %w", role, issue, ctx.Err())
 	}
 	logs := &syncBuffer{}
@@ -35,12 +39,10 @@ func TestTheBootsStalePluginPassHoldsTheBootForOneBoundWhateverTheFleet(t *testi
 	s.staleReadBound, s.staleBootBound = staleTestBound, staleTestBound
 	s.claims = staleProbers(t, 2)
 
-	began := time.Now()
-	s.bootStalePlugins(s.claims)
-	held := time.Since(began)
+	s.bootStalePlugins(s.claims, bound)
 
-	if held >= staleTestBound+staleTestBound/2 {
-		t.Fatalf("the boot's pass held the boot %s over a store that never answers, want its one bound, %s", held, staleTestBound)
+	if len(ended) != 1 || !errors.Is(ended[0], context.DeadlineExceeded) {
+		t.Fatalf("the pass made %d reads, which ended %v; want one, ended by the pass's own bound", len(ended), ended)
 	}
 	lines := loggedLines(t, logs.String(), "supervise: the stale-plugin pass's bound ended before it read every claim")
 	if len(lines) != 1 || lines[0]["claims"] != float64(2) {

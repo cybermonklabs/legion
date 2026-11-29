@@ -118,7 +118,7 @@ func TestTheBootsReplayOfAppliedTerminalFactsWaitsBehindNoLiveFact(t *testing.T)
 		t.Fatalf("the replay with one claim's fact unapplied applied %d, want exactly that one", len(facts)-len(claims))
 	}
 	last := next[len(next)-1]
-	if want := (intake.ClaimReady{Issue: last.Issue, Role: last.Role, Launch: last.Generation}); facts[len(facts)-1] != want {
+	if want := (intake.ClaimReady{Issue: last.Issue, Role: last.Role, Claim: last.Token, Launch: last.Generation}); facts[len(facts)-1] != want {
 		t.Fatalf("the replay applied %#v, want %#v", facts[len(facts)-1], want)
 	}
 }
@@ -254,7 +254,7 @@ func TestAReplayOfHundredsOfUnappliedFactsBesideLiveFailuresOutlastsItsBudget(t 
 	default:
 	}
 	for _, c := range replayed {
-		var fact intake.Fact = intake.ClaimReady{Issue: c.Issue, Role: c.Role, Launch: c.Generation}
+		var fact intake.Fact = intake.ClaimReady{Issue: c.Issue, Role: c.Role, Claim: c.Token, Launch: c.Generation}
 		if c.State == supervise.StateFailed {
 			fact = intake.ClaimFailed{Issue: c.Issue, Role: c.Role, Claim: c.Token, Reason: c.Failure, Cause: c.FailureCause, Budgets: c.Budgets, Limits: replayLimits}
 		}
@@ -373,7 +373,7 @@ func TestABootReplaysEveryTerminalFactBeforeItAdmitsAnyHello(t *testing.T) {
 		var address string
 		for deadline := time.Now().Add(60 * time.Second); address == ""; time.Sleep(5 * time.Millisecond) {
 			if time.Now().After(deadline) {
-				// The daemon never built its runtime; startDaemonWithin fails the test.
+				// The daemon never built its runtime; startDaemonLogging fails the test.
 				return
 			}
 			record.mu.Lock()
@@ -388,7 +388,7 @@ func TestABootReplaysEveryTerminalFactBeforeItAdmitsAnyHello(t *testing.T) {
 		}
 	}()
 
-	startDaemonWithin(t, cfg, o, quietLogger(), 60*time.Second)
+	startDaemonLogging(t, cfg, o, quietLogger())
 
 	var conns []net.Conn
 	t.Cleanup(func() {

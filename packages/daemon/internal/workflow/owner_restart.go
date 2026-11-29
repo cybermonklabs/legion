@@ -47,7 +47,7 @@ func ownerAlone(issue record.Issue) bool {
 // start, the stranded list does not name the claim, and the controller is not told. So the reason
 // asks the architect above to sign_off for the child or to move it back.
 func (e *Engine) restartFailedOwner(ctx context.Context, tx pgx.Tx, issue record.Issue) (reason string, tellController bool, err error) {
-	next := fmt.Sprintf("%s's own architect failed, and its notices come to you until it runs again. The daemon starts it again at %s's next phase start. "+
+	next := fmt.Sprintf("%s's own architect failed; its notices come to you until it runs again, and the daemon starts it again at %s's next phase start. "+
 		"At an acceptance that architect does, no phase start comes until %s moves: sign_off for %s, or move it back with request_backward_move",
 		issue.Key, issue.Key, issue.Key, issue.Key)
 	if !ownerAlone(issue) {

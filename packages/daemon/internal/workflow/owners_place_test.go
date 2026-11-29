@@ -81,7 +81,7 @@ func catchUpNames(t *testing.T, pool *pgxpool.Pool, key string) ([]string, strin
 	var ownStep string
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		var err error
-		_, awaiting, ownStep, err = treeCatchUp(t.Context(), tx, record.NewStore(), nil, issue)
+		_, awaiting, ownStep, _, err = treeCatchUp(t.Context(), tx, record.NewStore(), nil, issue)
 		return err
 	})
 	return awaiting, ownStep

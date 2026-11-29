@@ -5,7 +5,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -63,7 +62,7 @@ func TestAStartForAnotherAgentLeavesTheClaimsSessionBehind(t *testing.T) {
 		{
 			name: "the retry of a retired claim",
 			stop: func(h *harness) {
-				h.must(RequestStop{Claim: h.token})
+				h.must(RequestStop{Claim: h.token, By: SuspendedByOperator})
 				h.wantState(StateRetired)
 			},
 			start: func(agent plan.AgentID) Event { return RequestRetry{Claim: testToken, Start: StartWork{Agent: agent}} },
@@ -133,7 +132,7 @@ func TestTheFirstTaskOfANewAgentOnAHeldNameSaysItIsNewOnTheStep(t *testing.T) {
 			h.must(RequestRuleResume{Claim: testToken, Reason: "start row 9", Start: StartWork{Agent: keyAgentB}})
 		}},
 		{name: "control: the operator's fresh session", leave: func(h *harness) {
-			h.must(RequestStop{Claim: h.token})
+			h.must(RequestStop{Claim: h.token, By: SuspendedByOperator})
 			h.must(RequestRetry{Claim: testToken, FreshSession: true})
 		}},
 	} {
@@ -240,12 +239,12 @@ func TestARefusedAdmissionLeavesTheClaimsSessionWhereItWas(t *testing.T) {
 		},
 		{
 			name:  "the retry for another agent",
-			stop:  func(h *harness) { h.must(RequestStop{Claim: h.token}) },
+			stop:  func(h *harness) { h.must(RequestStop{Claim: h.token, By: SuspendedByOperator}) },
 			start: RequestRetry{Claim: testToken, Start: StartWork{Agent: keyAgentB}},
 		},
 		{
 			name:  "the retry that asks for a new session",
-			stop:  func(h *harness) { h.must(RequestStop{Claim: h.token}) },
+			stop:  func(h *harness) { h.must(RequestStop{Claim: h.token, By: SuspendedByOperator}) },
 			start: RequestRetry{Claim: testToken, FreshSession: true},
 		},
 	} {
@@ -313,7 +312,7 @@ func TestReviveLeavesAnotherAgentsSessionWhoeverCallsIt(t *testing.T) {
 			spawns, resumes := len(h.calls("Spawn")), len(h.calls("Resume"))
 
 			if err := h.insideDecision(h.m, func() error {
-				return h.m.revive(h.ctx, "a decision that runs nothing at the admission", false, time.Time{}, StartWork{Agent: tc.agent}, nil)
+				return h.m.revive(h.ctx, "a decision that runs nothing at the admission", false, nil, StartWork{Agent: tc.agent}, nil)
 			}); err != nil {
 				t.Fatalf("revive for %s = %v, want the claim brought back", tc.agent, err)
 			}

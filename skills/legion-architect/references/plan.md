@@ -2,7 +2,7 @@
 
 Part of `skill://legion-architect`, sections 1 and 2.
 Read it before you write or give an issue's plan.
-Stopping a task, a later version of a plan Legion runs, and the `task-stopped`, `retro-held` and `plan-not-taken` notices:
+Stopping a task, a later version of a plan Legion runs and the reasons it gets for where its task stands, and the `task-stopped`, `retro-held` and `plan-not-taken` notices:
 `skill://legion-architect/references/plan-changes.md`.
 
 ## The task block
@@ -22,19 +22,19 @@ writes it for them. For each step, a fresh agent or the agent of an earlier step
 - Give the block `serves` naming the spec's `requirement` blocks, so the issue's coverage counts it.
   A change of `serves` alone changes no task.
 
-- Steps that share a key, `<role>:<key>`, are one agent in one session, and a step with no key has an agent of its own.
-  Your role prompt gives the rules of keys and of a role at two steps.
-  The key `owner` makes a step yours to do on your own model, so its role must name no `model` (`skill://legion-architect/references/own-steps.md`).
-  The agent of the step whose role your `Production check` line names keeps its session past the close, for that check, and where two steps of the task have that role, the agent of the one that ran last; where no step of the task has that role, the check starts a fresh agent of it.
-  Write in the task's text whether each step needs a fresh agent or an earlier one, and why.
-  Retro rates the plan's steps, and the agent that worked each, against that choice.
-  A later version's agent names: `skill://legion-architect/references/plan-changes.md`.
+- To have one agent work several steps, give each the same key after its role, as `steps="implementer:a tester:a reviewer"`.
+  Legion runs the steps of one key as one agent, in one claim and one session, whatever their roles; a step with no key is an agent of its own.
+  The key `owner`, on any role, makes a step yours to do on your own model, so its role must name no `model` (`skill://legion-architect/references/own-steps.md`).
+  A role may stand at two steps, of one agent where both steps carry one key, or of two.
+  Each agent is named for the role of its first step, and an agent whose role's name another agent of the plan holds takes a numbered name of its own:
+  `steps="implementer reviewer implementer"` runs step 3 as a fresh agent, `implementer-2`.
+  Under `runtime: kubernetes` it runs in a pod slot named for it, and where the pod has none, step 3 waits for the pod's update round or release.
+  The pod holds one slot per role of the deployment and one per agent name of the plan in force, over every task, stopped ones too, and each slot shares the pod's reservation (2 CPU and 8Gi at the defaults).
 
 ## The roles
 
 Name the steps in `steps` in the order they run.
-A step names one of Legion's roles in the table below, a role this deployment defines, or a role your plan defines (`skill://legion-architect/references/plan-roles.md`): your `Legion addressing` line lists the first two, each with the type of its step.
-Any step may stand at any place, and a role at two steps, as step 3 of `implementer:a reviewer implementer:a` does.
+A step names one of Legion's roles in the table below, or a role this deployment defines: your `Legion addressing` line lists both ("The roles of this deployment"), each with the type of its step.
 A role this deployment defines runs where its step stands, at the phase `step`, and reports pass or fail.
 The table lists Legion's steps in the default steps' order:
 
@@ -54,25 +54,23 @@ Do not send back a `ci_check` whose run has not concluded or cannot be read, who
 Send a whole-suite `run` to the architect as a finding, not a move back, because the implementer runs no whole suite.
 Send an `absent` name as a finding too, unless GitHub is holding the job back until its label is on.
 A `ci_check` that reads `no_head`, on an issue with no pull request, can never pass: it holds the retro until you rewrite the check.
-On a task with no reviewer, `acceptance:owner` or `acceptance` step, such a check holds the merge only where it is among the checks the base branch requires.
+On a task with no reviewer or acceptance step, such a check holds the merge only where it is among the checks the base branch requires.
 A step of a role of this deployment runs and holds the checks only as its prompt file asks.
 
 ## What Legion refuses
 
-`register_plan` answers `409 PLAN_REFUSED` with `reasons: [{task, reason}]`, one reason for each cause, its `task` empty for a cause of the whole plan.
-The refusals of a role block your plan defines: `skill://legion-architect/references/plan-roles.md`.
-A step that names a role neither the deployment nor the plan defines is refused (`step <n> of task <t> names the role <role>, which neither the deployment nor the plan defines.`), and no release takes it.
-The steps of one key, `<role>:<key>`, are one agent.
-So a key whose steps name roles of two models is refused (`… one agent runs on one model.`), and so is one whose steps name roles of two harnesses (`… one agent runs on one harness.`).
-Fix each reason and give a new version.
+`register_plan` answers `409 PLAN_REFUSED` with `reasons: [{task, reason}]`, a reason for each cause, its `task` empty for a cause of the whole plan.
+Past the first reasons of one kind, it counts the rest of that kind in one more reason, of the whole plan.
+Give each task block an id of lowercase letters, digits and hyphens, starting with a letter or a digit, at most 64 bytes: Legion refuses any other id, since Dispatch records no step of such a task.
+Fix each reason and give a new version; the next refusal names what is left.
 A reason ending `This release of Legion does not carry it out yet.` names what a later release takes: more than one task or a task block's attribute `needs`, `owner`, `part_of` or `merges`.
 Write the plan again as one task without them; a step's key `owner` is no such attribute.
+A step that names a role neither Legion nor this deployment defines is refused `step <i> of task <id> names the role <role>, which neither the deployment nor the plan defines.`, and no release takes it.
 
 An issue whose experiment's group runs the project's default steps takes no plan: give it none, and it runs the default steps.
 Once the daemon records such an issue, `register_plan` on it answers `409 PLAN_NOT_TAKEN`, which is no fault of the plan.
+The one exception is a version that changes only the text of its running task `default`, which Legion takes as for any issue.
 `read_record` shows such an issue: one of its `assignments` has `plan` `default`.
-
-Your role prompt gives the reasons a version gets for where its task stands.
 
 ## When to give it
 
@@ -80,7 +78,7 @@ Your role prompt gives the reasons a version gets for where its task stands.
 
 - **A child:** before `release_children` releases it, since its first step can start in the same admission pass.
   The daemon has not recorded the child yet, so Legion keeps the plan until the release;
-  the answer is the plan's `version` and each task with its `steps`.
+  the answer is the plan's `version` and each task with its `steps`, and `running` for a task that runs.
   A project's experiment draws the child when the daemon records it.
   If the child's group runs the project's default steps, its first step passes your plan over (`plan-not-taken`).
   A child the daemon has not recorded is refused once its Dispatch status is none of `triage`, `backlog`, `icebox` and `todo` (`ISSUE_ALREADY_RELEASED`).

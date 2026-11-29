@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -271,8 +272,18 @@ func (s *server) answerAsk(w http.ResponseWriter, r *http.Request) {
 	// takes first and which the transaction holds until Commit writes the queued answer, so the
 	// kind checked is the kind answered; the refusal is the gate's own (missingScopeError), which
 	// writeHandlerError gives the challenge header.
+	//
+	// An approve-only token (model.Credential.ApproveOnly) reaches this route because the approve
+	// list names it for the answer of an approval request, and for nothing else: an answer of any
+	// other ask, a question's free text among them, is no approval, so it is refused here, under
+	// the same lock and for the same reason, with the approve-only gate's own code.
+	approveOnly := approveOnlyRequest(r)
 	recordAnswer := transition.Apply
 	transition.Apply = func(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, ask model.Ask) (model.Ask, error) {
+		if ask.Kind != "approval" && approveOnly {
+			return model.Ask{}, errorf(http.StatusForbidden, contracts.DispatchApproveOnlyToken,
+				"this request's credential is an approve-only token, which answers an approval request and no other ask, and this ask is a %s: nothing was recorded", ask.Kind)
+		}
 		if ask.Kind == "approval" && !actor.Act.Holds(model.ScopeApprove) {
 			return model.Ask{}, missingScopeError(model.ScopeApprove,
 				"this request's credential does not hold the approve scope, which answering an approval request requires")
@@ -282,10 +293,10 @@ func (s *server) answerAsk(w http.ResponseWriter, r *http.Request) {
 	// An approval ask's answer is a review of every document it names, each pinned to the version
 	// its question named: that document's latest settled one, which every version write moves the
 	// request to, and the one the human reviewed (revision). A request naming a spec and its
-	// issue's Verification document writes one review on each. The reviews are queued on the
-	// ledger in the order the request names the documents (queueApprovalReviews), as the document
-	// header's review is, so the write phase writes the rows and appends their events in that
-	// order and this route publishes them.
+	// issue's Verification document writes one review on each (approvalDocuments). The reviews are
+	// queued on the ledger in the order the request names the documents (queueApprovalReviews), as
+	// the document header's review is, so the write phase writes the rows and appends their events
+	// in that order and this route publishes them.
 	transition.After = func(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, ask model.Ask) ([]*model.Event, error) {
 		if ask.Kind != "approval" {
 			return nil, nil
@@ -298,7 +309,11 @@ func (s *server) answerAsk(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return nil, err
 		}
-		_, reviewEvents, err := s.queueApprovalReviews(ctx, tx, ledger, artifact, ask.Approval.Documents, state, actor, reason, new(ask.ID))
+		lead := ask.Approval.Document(artifact.ID)
+		if lead == nil {
+			return nil, fmt.Errorf("the approval request %s names no entry for the document %s it was opened on", ask.ID, artifact.ID)
+		}
+		_, reviewEvents, err := s.queueApprovalReviews(ctx, tx, ledger, artifact, ask.Approval, *lead, state, actor, reason, new(ask.ID))
 		if err != nil {
 			return nil, err
 		}

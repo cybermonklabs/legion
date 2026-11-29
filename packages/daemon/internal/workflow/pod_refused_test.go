@@ -102,6 +102,7 @@ func wantOwedEntryStart(t *testing.T, start record.SuperviseRequest, pod string)
 // an earlier run of the issue, which finishes without acting. The report an hour later, while the
 // start the first one queued stands, queues none.
 func TestALaunchItsPodRefusedQueuesAStartWhereNoQueuedStartBringsTheClaimBack(t *testing.T) {
+	t.Parallel()
 	token := claim.Token("legion-legion-legion-209-tester")
 	for _, tc := range []struct {
 		name   string
@@ -150,7 +151,7 @@ func TestALaunchItsPodRefusedQueuesAStartWhereNoQueuedStartBringsTheClaimBack(t 
 			if posted := messageBodies(t, pool); len(posted) != 2 || !strings.Contains(posted[0], "pod-1") {
 				t.Fatalf("the issue was told %v, want one message per report, naming the pod", posted)
 			}
-			if kinds := controllerNoticeKinds(t, pool); len(kinds) != 2 || kinds[0] != string(record.PodWaitHeldNotice) || kinds[1] != string(record.PodWaitHeldNotice) {
+			if kinds := controllerNoticesOn(t, pool, "LEGION-209"); len(kinds) != 2 || kinds[0] != string(record.PodWaitHeldNotice) || kinds[1] != string(record.PodWaitHeldNotice) {
 				t.Fatalf("the controller was told %v, want one %s notice per report", kinds, record.PodWaitHeldNotice)
 			}
 		})
@@ -164,6 +165,7 @@ func TestALaunchItsPodRefusedQueuesAStartWhereNoQueuedStartBringsTheClaimBack(t 
 // the pod refused. So that claim is sent the owed entry's start, the entry and the task the row
 // holds, as a resend.
 func TestARefusedLaunchOfTheRolesWorkerIsSentTheOwedEntryWhateverClaimItsRowNames(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	seedTestingIssue(t, pool, "LEGION-209")
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-209", Role: claim.RoleTester, Claim: "legion-legion-legion-209-implementer", Entry: 3,
@@ -184,6 +186,7 @@ func TestARefusedLaunchOfTheRolesWorkerIsSentTheOwedEntryWhateverClaimItsRowName
 // slot, and the start would wait for one for ever. The issue and the controller are still told.
 // The engine's deployment is Legion's own roles, which define no checker.
 func TestARefusedLaunchInTheSlotOfARoleTheDeploymentLostQueuesNoStart(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		role  claim.Role
@@ -205,7 +208,7 @@ func TestARefusedLaunchInTheSlotOfARoleTheDeploymentLostQueuesNoStart(t *testing
 			if got := queuedStarts(t, pool); len(got) != 0 {
 				t.Fatalf("the report queued %+v, want no start", got)
 			}
-			if kinds := controllerNoticeKinds(t, pool); len(kinds) != 1 || kinds[0] != string(record.PodWaitHeldNotice) {
+			if kinds := controllerNoticesOn(t, pool, "LEGION-209"); len(kinds) != 1 || kinds[0] != string(record.PodWaitHeldNotice) {
 				t.Fatalf("the controller was told %v, want one %s notice", kinds, record.PodWaitHeldNotice)
 			}
 		})
@@ -220,6 +223,7 @@ func TestARefusedLaunchInTheSlotOfARoleTheDeploymentLostQueuesNoStart(t *testing
 // phase reaches the tester, and the same child under a root that does not linger, whose tester is
 // sent its owed entry.
 func TestARefusedLaunchIsQueuedNoStartTheOutboxWouldFinishWithoutActing(t *testing.T) {
+	t.Parallel()
 	token := claim.Token("legion-legion-legion-209-tester")
 	until := time.Date(2026, 9, 26, 13, 0, 0, 0, time.UTC)
 	stopped := func(from phase.Phase) func(t *testing.T, pool *pgxpool.Pool) {
@@ -278,7 +282,7 @@ func TestARefusedLaunchIsQueuedNoStartTheOutboxWouldFinishWithoutActing(t *testi
 			} else {
 				tc.want(t, got)
 			}
-			if kinds := controllerNoticeKinds(t, pool); len(kinds) != 1 || kinds[0] != string(record.PodWaitHeldNotice) {
+			if kinds := controllerNoticesOn(t, pool, "LEGION-209"); len(kinds) != 1 || kinds[0] != string(record.PodWaitHeldNotice) {
 				t.Fatalf("the controller was told %v, want one %s notice", kinds, record.PodWaitHeldNotice)
 			}
 		})
@@ -291,6 +295,7 @@ func TestARefusedLaunchIsQueuedNoStartTheOutboxWouldFinishWithoutActing(t *testi
 // of key a's claim, which works no step the task stands at, queues a start of no phase naming key
 // a, which resumes it with whatever it holds.
 func TestARefusedLaunchQueuesTheStartOfTheClaimItIsOf(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	engine := textEngine()
 	root := stepRoot(t, pool, phase.Admitted)
@@ -337,6 +342,7 @@ func TestARefusedLaunchQueuesTheStartOfTheClaimItIsOf(t *testing.T) {
 // again only once that pod no longer refuses the claim (the daemon outbox's startRowEnded). It
 // tells nobody: the refusal's own report did.
 func TestAStartTheEndOfARowQueuesIsMarkedWithThePodThatRefusesTheClaim(t *testing.T) {
+	t.Parallel()
 	token := claim.Token("legion-legion-legion-209-tester")
 	pool := migratedPool(t)
 	seedTestingIssue(t, pool, "LEGION-209")
@@ -352,7 +358,7 @@ func TestAStartTheEndOfARowQueuesIsMarkedWithThePodThatRefusesTheClaim(t *testin
 		t.Fatalf("the end of the start row queued %+v, want one start", got)
 	}
 	wantOwedEntryStart(t, got[0], "pod-2")
-	if posted, kinds := messageBodies(t, pool), controllerNoticeKinds(t, pool); len(posted) != 0 || len(kinds) != 0 {
+	if posted, kinds := messageBodies(t, pool), controllerNoticesOn(t, pool, "LEGION-209"); len(posted) != 0 || len(kinds) != 0 {
 		t.Fatalf("the end of the start row told the issue %v and the controller %v, want nobody told", posted, kinds)
 	}
 }
@@ -381,6 +387,7 @@ func seedRefusedClaim(t *testing.T, pool *pgxpool.Pool, token claim.Token, gener
 // The claim's row is read for update, so a launch whose write comes after the fact's read waits for
 // the fact's commit, and the fact's effects stand for a claim that had not launched.
 func TestAFactOfARefusedLaunchAfterItsClaimLaunchedTellsNothingAndQueuesNothing(t *testing.T) {
+	t.Parallel()
 	token := claim.Token("legion-legion-legion-209-tester")
 	for _, tc := range []struct {
 		name   string
@@ -408,7 +415,7 @@ func TestAFactOfARefusedLaunchAfterItsClaimLaunchedTellsNothingAndQueuesNothing(
 			if _, err := intake.ApplyFact(t.Context(), pool, "supervise", "refusal:1", fact, engine, admissionStub{}); err != nil {
 				t.Fatalf("apply the fact: %v", err)
 			}
-			starts, kinds, posted := queuedStarts(t, pool), controllerNoticeKinds(t, pool), messageBodies(t, pool)
+			starts, kinds, posted := queuedStarts(t, pool), controllerNoticesOn(t, pool, "LEGION-209"), messageBodies(t, pool)
 			if !tc.acts {
 				if len(starts) != 0 || len(kinds) != 0 || len(posted) != 0 {
 					t.Fatalf("the fact applied after the claim launched queued %+v, told the controller %v and the issue %v, want nothing", starts, kinds, posted)
@@ -432,6 +439,7 @@ func TestAFactOfARefusedLaunchAfterItsClaimLaunchedTellsNothingAndQueuesNothing(
 // start and queues none of its own. Read by the tester's run alone, it queued a start of no phase,
 // which would have launched the claim with no task.
 func TestAQueuedStartOfAnotherRoleOfTheClaimBringsItBack(t *testing.T) {
+	t.Parallel()
 	token := claim.Token("legion-legion-legion-209-tester")
 	pool := migratedPool(t)
 	seedTestingIssue(t, pool, "LEGION-209")

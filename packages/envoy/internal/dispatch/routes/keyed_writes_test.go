@@ -56,6 +56,7 @@ func mounted(t *testing.T) *recordingMux {
 // (the api package's TestAKeyedWriteNeverRunsUnkeyed), or one of browserWrites. A write mounted
 // later beside them fails here, as the control's does.
 func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
+	t.Parallel()
 	t.Run("control", func(t *testing.T) {
 		mux := mounted(t)
 		const planted = "POST /api/v1/planted-outside-the-table"
@@ -89,7 +90,7 @@ func newKeyedCensusContext(t *testing.T) *AppContext {
 	ctx, err := BuildAppContext(withDocuments(t, AppContextOptions{
 		SigningKey:       testSigningKey,
 		People:           people,
-		Identity:         identity.HeaderIdentity{Header: "X-Dispatch-User", People: people},
+		Identity:         identity.HeaderIdentity{People: people},
 		Lifetime:         t.Context(),
 		TestHooksEnabled: true,
 	}))

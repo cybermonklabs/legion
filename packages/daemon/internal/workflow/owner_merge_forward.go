@@ -88,7 +88,7 @@ func (e *Engine) issueWritten(ctx context.Context, tx pgx.Tx, after record.Issue
 	return e.ownersMergeForwardWritten(ctx, tx, *before, after, pr, pr)
 }
 
-// clearGeneration clears the facts of issue's run (record.Store.ClearGeneration) before the issue
+// clearGeneration clears the facts of issue's run (Engine.ClearGeneration) before the issue
 // takes its next generation: a re-entry of a child set back to todo (ReenterChild) and an adoption
 // into a tree (moveIntoTree). The clear drops the merge forward of the issue's pull request with
 // the run, so it is a write of that pull request (ownersMergeForwardWritten), which ends a merge
@@ -98,7 +98,7 @@ func (e *Engine) clearGeneration(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err != nil {
 		return err
 	}
-	if err := e.store.ClearGeneration(ctx, tx, issue.Key, e.now()); err != nil {
+	if err := e.ClearGeneration(ctx, tx, issue, e.now()); err != nil {
 		return err
 	}
 	if before == nil {

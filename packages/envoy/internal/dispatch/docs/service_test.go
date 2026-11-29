@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -38,9 +39,13 @@ import (
 // testSigningKey is the one-key set the package's people stores seal refresh tokens under.
 var testSigningKey = auth.SingleSigningKey("signing-key")
 
+// testOrigins is the server's origins the package's document services read dashboard links with:
+// one canonical origin, https://dispatch.example.
+var testOrigins = text.NewOrigins("https://dispatch.example")
+
 // headerIdentity is the test header identity that records each named person in the database.
 func headerIdentity(database *store.Store) identity.HeaderIdentity {
-	return identity.HeaderIdentity{Header: "X-Dispatch-User", People: store.NewPgPeopleStore(database.Pool, testSigningKey, nil)}
+	return identity.HeaderIdentity{People: store.NewPgPeopleStore(database.Pool, testSigningKey, nil)}
 }
 
 // testServiceDeps are the dependencies every document service of this package's tests is built
@@ -50,15 +55,16 @@ func headerIdentity(database *store.Store) identity.HeaderIdentity {
 // directly.
 func testServiceDeps(database *store.Store) Deps {
 	return Deps{
-		Store:     database,
-		Events:    events.NewBroker(),
-		Identity:  headerIdentity(database),
-		ServerURL: "https://dispatch.example",
-		Settle:    20 * time.Millisecond,
+		Store:    database,
+		Events:   events.NewBroker(),
+		Identity: headerIdentity(database),
+		Origins:  testOrigins,
+		Settle:   20 * time.Millisecond,
 	}
 }
 
 // newTestServiceOn builds a document service on database and shuts it down when the test ends.
+// Its form gate finds no break (formKept), so its carry decides by the carry's rules alone.
 // Where that shutdown runs among the test's other cleanups matters to a test that swaps the
 // schema manifest: pmdoc's readers do not lock it, so the swap's restore must run after this
 // shutdown has stopped the service's room, settlement and flush goroutines, which read it.
@@ -66,6 +72,7 @@ func testServiceDeps(database *store.Store) Deps {
 func newTestServiceOn(t *testing.T, database *store.Store) *Service {
 	t.Helper()
 	service := New(testServiceDeps(database))
+	service.SetFormGate(formKept)
 	testcleanup.Add(t, func() {
 		if err := service.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown document service: %v", err)
@@ -431,6 +438,92 @@ func contentRowsPastLatestVersion(t *testing.T, database *store.Store, artifactI
 		t.Fatalf("count content updates past the latest version: %v", err)
 	}
 	return rows
+}
+
+// looseList is a loose list as this build writes it, and respelledLooseList the same tree as no
+// renderer version writes it, its first two items standing together: a stored version holds its
+// renderer's spelling of a document, and a test that stores one this build does not write holds
+// at every renderer version, this one and the next.
+const (
+	looseList          = "- first\n\n- second\n\n- third\n"
+	respelledLooseList = "- first\n- second\n\n- third\n"
+)
+
+// respellLatestVersion stores markdown as artifactID's latest version, stamped with a renderer
+// version other than this build's, as a build of that renderer version would have stored its
+// spelling of the document, and returns the version's number.
+func respellLatestVersion(t *testing.T, database *store.Store, artifactID, markdown string) int {
+	t.Helper()
+	var number int
+	if err := database.Pool.QueryRow(context.Background(), `
+		update artifact_versions set markdown = $2, renderer_version = $3
+		where artifact_id = $1 and number = (select max(number) from artifact_versions where artifact_id = $1)
+		returning number
+	`, artifactID, markdown, pmdoc.RendererVersion-1).Scan(&number); err != nil {
+		t.Fatalf("store another renderer version's spelling as the latest version: %v", err)
+	}
+	return number
+}
+
+// typeAndUndo has a browser type into artifactID's first item and take it out again: updates that
+// change the content and leave the tree as it was. It waits until they are stored past the latest
+// version's cursor, where contentChangedSinceVersion reads them.
+func typeAndUndo(t *testing.T, service *Service, artifactID string) {
+	t.Helper()
+	editLiveTree(t, service, artifactID, replaceRun("first", "first typed"))
+	editLiveTree(t, service, artifactID, replaceRun("first typed", "first"))
+	awaitRoomAppends(t, service, artifactID, "reach persistence", service.waitForPendingUpdates)
+	awaitRoomAppends(t, service, artifactID, "become durable", service.waitForDurableAppends)
+	if rows := contentRowsPastLatestVersion(t, service.store, artifactID); rows == 0 {
+		t.Fatal("the typed and undone edit left no content-class row past the latest version's cursor")
+	}
+}
+
+// requireApprovedAt fails unless artifactID's newest review approves version number and that
+// version is still the latest, so the approval reads approved rather than stale.
+func requireApprovedAt(t *testing.T, service *Service, artifactID string, number int) {
+	t.Helper()
+	review, err := NewestReview(context.Background(), service.store.Pool, artifactID)
+	if err != nil {
+		t.Fatalf("read the newest review: %v", err)
+	}
+	if review == nil || review.State != "approved" || review.Version != number {
+		t.Fatalf("newest review = %+v, want an approval of version %d", review, number)
+	}
+	if latest := latestVersionNumber(t, service, artifactID); latest != number {
+		t.Fatalf("the document is at version %d, so the approval of version %d reads stale", latest, number)
+	}
+}
+
+// A renderer change leaves every version stored before it in its renderer's spelling, and an edit
+// typed and undone since changes the content and changes it back. Settlement then renders the same
+// tree in this build's spelling, which the version holds in another: it writes no version, so an
+// approval of that version still reads approved. An edit that stays is still versioned.
+func TestSettlementWritesNoVersionForAnotherRendererVersionsSpellingOfTheSameTree(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, looseList)
+	settleCurrentGeneration(t, service, artifactID)
+	approved := respellLatestVersion(t, service.store, artifactID, respelledLooseList)
+	approveStoredVersion(t, service.store, artifactID, approved, "alice")
+	typeAndUndo(t, service, artifactID)
+
+	settleCurrentGeneration(t, service, artifactID)
+
+	if latest := latestVersionNumber(t, service, artifactID); latest != approved {
+		t.Fatalf("settling an edit typed and undone wrote version %d, want none past version %d, which holds the same tree in another renderer version's spelling", latest, approved)
+	}
+	if stored := latestVersionMarkdown(t, service, artifactID); stored != respelledLooseList {
+		t.Fatalf("the latest version holds %q, want %q as it was stored", stored, respelledLooseList)
+	}
+	requireApprovedAt(t, service, artifactID, approved)
+
+	editLiveTree(t, service, artifactID, replaceRun("third", "third, edited"))
+	settleCurrentGeneration(t, service, artifactID)
+	if latest := latestVersionNumber(t, service, artifactID); latest != approved+1 {
+		t.Fatalf("settling an edit that stays left the document at version %d, want %d", latest, approved+1)
+	}
 }
 
 // A settlement that writes no version leaves the document at the version it found, and the
@@ -3833,6 +3926,9 @@ func TestReplaceCarriesAnAskTheBrowserLeftUnreadable(t *testing.T) {
 // whose spans took the render's whole budget would make some 400,000, and their upload is refused
 // when it is parsed, before any ask is checked.
 func TestAnUploadOfTheDocumentsOwnMarkdownKeepsAsksOverSpannedTables(t *testing.T) {
+	// Not parallel: it holds what the whole process allocates across the asks' check
+	// (runtime.MemStats TotalAlloc) to 512 MiB, which the allocations of the tests beside it would
+	// add to.
 	var source strings.Builder
 	for index := range 20 {
 		fmt.Fprintf(&source, ":::ask{#ask-%d urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich %d?\n\n- A\n- B\n:::\n\n", index, index)
@@ -5685,14 +5781,13 @@ func waitForDatabaseLock(t *testing.T, database *store.Store) {
 
 // databaseLockWaiters reads how many backends of database's own database wait on a lock, as the
 // reading of a wait for one: the tests beside this one hold the same tables and lock keys in
-// databases cloned from one template, so the predicate names this database (docs/testing.md).
+// databases cloned from one template, so the predicate names this database (docs/testing.md). It
+// reads the wait through lockwaittest (storetest.CountLockWaits), as every lock wait of the three
+// modules is read.
 func databaseLockWaiters(t *testing.T, database *store.Store) (string, bool) {
 	t.Helper()
-	var waiting int
-	if err := database.Pool.QueryRow(context.Background(), `
-		select count(*) from pg_stat_activity
-		where datname = current_database() and wait_event_type = 'Lock'
-	`).Scan(&waiting); err != nil {
+	waiting, err := storetest.CountLockWaits(context.Background(), database, "%")
+	if err != nil {
 		t.Fatalf("inspect database locks: %v", err)
 	}
 	return fmt.Sprintf("%d transactions wait on a lock", waiting), waiting > 0

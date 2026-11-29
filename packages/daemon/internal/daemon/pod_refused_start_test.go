@@ -211,7 +211,7 @@ func TestALaunchItsPodRefusesAfterItsStartRowFinishedQueuesAStartOfTheClaim(t *t
 		{
 			name: "the turn of a resume the wake pacing held",
 			deps: func(d *supervise.Deps) {
-				d.WakePace = supervise.WakePace{Rate: 1, Burst: 1, Reserve: func(now time.Time) time.Time { return now.Add(parkedTurn) }}
+				d.WakePace = parkedFor(d.Clock, parkedTurn)
 			},
 			launchingAfterItsRow: func(t *testing.T, r *podRefusalRig) time.Duration {
 				drainAt(t, r.runner, 0, "the start row's attempt")
@@ -377,6 +377,24 @@ func TestARefusalWhileItsParkedStartRowIsStillFinishingQueuesAStartOnceTheRowEnd
 	r.outboxSettles()
 }
 
+// A rig that boots the daemon again gives its outbox the booted daemon's supervisor
+// (newsPathRig.restartDaemon, olderLauncherRig.restart). The finish of a start row the outbox ran
+// before that asks the supervisor that ran the row, read as the row ends, and reads no field of
+// the outbox beside the later write of it: such a read is a data race, which failed
+// TestARestartNeverConfirmsANewsTaskWhoseSendFailedBeforeItsPrompt in daemon-go-race. The booted
+// supervisor here holds no claim, so a finish that read it would find no machine of the tester,
+// ask the workflow nothing, and leave the tester with no start; under the race detector the read
+// fails the test as well.
+func TestAStartRowsFinishAsksTheSupervisorThatRanTheRow(t *testing.T) {
+	t.Parallel()
+	r := newPodRefusalRig(t, engineAnswers, pacedTurn)
+	row := r.refusedWhileItsRowFinishes()
+	booted, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	r.runner.settle(context.Background(), row, nil)
+	r.runner.supervisor = booted
+	r.owedEntryQueued()
+}
+
 // A start a refusal queued that ends at a fence while the refusal stands asks the workflow nothing,
 // and the workflow queues a refused claim no start that the outbox would finish without acting. The
 // tester's launch is refused and its owed entry queued, marked with pod-1, whose refusal queued it
@@ -467,9 +485,10 @@ func (r *podRefusalRig) outboxSettles() {
 	}
 }
 
-// pacedTurn is the wake pacing that gives every launch its turn parkedTurn on.
+// pacedTurn is the wake pacing that lets the first launch out parkedTurn after the rig's clock
+// reads now (parkedFor). Each later launch waits one more interval behind the launch before it.
 func pacedTurn(d *supervise.Deps) {
-	d.WakePace = supervise.WakePace{Rate: 1, Burst: 1, Reserve: func(now time.Time) time.Time { return now.Add(parkedTurn) }}
+	d.WakePace = parkedFor(d.Clock, parkedTurn)
 }
 
 // refusedWhileItsRowFinishes drives the rig, under pacedTurn, to the moment a start row's attempt
@@ -854,11 +873,14 @@ func TestAStartAnEarlierRefusalQueuedAsksAgainWhenAnotherPodRefusesItsLaunch(t *
 	if err := r.runner.execute(ctx, row); err != nil {
 		t.Fatalf("the owed entry's attempt once pod-2 stands: %v", err)
 	}
-	if held := r.machine.View(); held.State != supervise.StateLaunching || held.WakeWaiting == nil {
+	held := r.machine.View()
+	if held.State != supervise.StateLaunching || held.WakeWaiting == nil {
 		t.Fatalf("after the owed entry's attempt the tester is %s with wake %+v, want it launching under the resume the pacing parked", held.State, held.WakeWaiting)
 	}
-	if fired := r.clock.fire(parkedTurn); fired != 1 {
-		t.Fatalf("fired %d timers for the wake's turn, want the one the pacing armed", fired)
+	// The pacing lets this second launch out one interval behind the first (pacedTurn). So the
+	// test fires the turn that the claim's view names.
+	if fired := r.clock.fireAt(held.WakeWaiting.At); fired != 1 {
+		t.Fatalf("fired %d timers for the wake's turn at %s, want the one the pacing armed", fired, held.WakeWaiting.At)
 	}
 	r.toldTheControllerTimes(2)
 	if got := r.starts(); len(got) != 1 {

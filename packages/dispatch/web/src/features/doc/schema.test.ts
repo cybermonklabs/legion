@@ -26,32 +26,65 @@ function withFutureBlock(creatable: boolean): BlockSchema {
   };
 }
 
+/** The manifest with its version raised by one and nothing else changed: the next release's
+ *  build, which creates each element this one reads and creates only from that version. */
+function raisedByOne(schema: BlockSchema): BlockSchema {
+  return { ...schema, version: schema.version + 1 };
+}
+
 // The page presents the manifest it was built with: its version V, and R, the highest `since`
 // among the elements it may create (`creatable_since` V or less), as Go's `pmdoc.SchemaCreatable`
-// computes it. Today's manifest creates every element it reads, the newest of them included, so
-// its R is its version, whatever version that is: the numbers come from the manifest, never from
-// a literal here, so raising the manifest does not break this row.
-test("the compiled manifest is the page's own, and it creates everything it reads", () => {
+// computes it. The manifest stages the `plan_role` block: it reads it from its version and creates
+// it only from the next, so the page writes no such block. So it leaves R where the same manifest
+// without it has it, below V, and it counts toward R in the manifest at the next version. The task
+// block's `parent`, which the manifest before this one staged, the page creates. The numbers come
+// from the manifest, never from a literal here.
+test("the compiled manifest is the page's own, and it reads plan_role without creating it", () => {
   expect(compiledBlockSchema.nodes?.map(({ name }) => name)).toContain("paragraph");
   expect(compiledBlockSchema.types.map(({ name }) => name)).toEqual([
     "callout",
     "ask",
     "requirement",
     "plan_task",
-    "plan_role",
     "check",
+    "plan_role",
   ]);
-  expect(schemaCreatable(compiledBlockSchema)).toBe(compiledBlockSchema.version);
+  const version = compiledBlockSchema.version;
+  const task = compiledBlockSchema.types.find(({ name }) => name === "plan_task");
+  const parent = task?.attributes.parent;
+  if (task === undefined || parent === undefined) {
+    throw new Error("the compiled manifest declares the plan_task block's parent");
+  }
+  expect(parent).toMatchObject({ kind: "block[]" });
+  expect(parent.creatable_since ?? 1).toBeLessThanOrEqual(version);
+  const planRole = compiledBlockSchema.types.find(({ name }) => name === "plan_role");
+  if (planRole === undefined) {
+    throw new Error("the compiled manifest declares the plan_role block");
+  }
+  expect(planRole).toMatchObject({ creatable_since: version + 1, since: version });
+  const withoutIt = (schema: BlockSchema): BlockSchema => ({
+    ...schema,
+    types: schema.types.filter((type) => type.name !== "plan_role"),
+  });
+
+  expect(schemaCreatable(compiledBlockSchema)).toBe(
+    schemaCreatable(withoutIt(compiledBlockSchema))
+  );
+  expect(schemaCreatable(compiledBlockSchema)).toBeLessThan(version);
+  expect(schemaCreatable(raisedByOne(compiledBlockSchema))).toBe(version);
+  expect(schemaCreatable(withoutIt(raisedByOne(compiledBlockSchema)))).toBeLessThan(version);
 });
 
 test("an element the page creates counts toward its creatable version, one it only reads does not", () => {
   expect(schemaCreatable(withFutureBlock(true))).toBe(compiledBlockSchema.version + 1);
-  expect(schemaCreatable(withFutureBlock(false))).toBe(compiledBlockSchema.version);
+  expect(schemaCreatable(withFutureBlock(false))).toBe(
+    schemaCreatable(raisedByOne(compiledBlockSchema))
+  );
 });
 
 test("nodes, marks, attributes and enum choices each count toward the creatable version", () => {
   const version = compiledBlockSchema.version + 1;
-  const shipped = schemaCreatable(compiledBlockSchema);
+  const raised = schemaCreatable(raisedByOne(compiledBlockSchema));
   const ask = compiledBlockSchema.types.find(({ name }) => name === "ask");
   const urgency = ask?.attributes.urgency;
   if (ask === undefined || urgency === undefined) {
@@ -84,7 +117,7 @@ test("nodes, marks, attributes and enum choices each count toward the creatable 
       ],
       version,
     })
-  ).toBe(shipped);
+  ).toBe(raised);
   expect(
     schemaCreatable(
       withAsk({ due: { creatable_since: version, kind: "timestamp", since: version } })

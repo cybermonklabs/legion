@@ -47,7 +47,7 @@ func seedProberVersionAt(t *testing.T, pool *store.Pool, records record.Store, v
 			return err
 		}
 		if err := records.PutPlanRoles(ctx, tx, stepStartKey, 2, v, []record.PlanRole{{Issue: stepStartKey, Generation: 2, Role: string(relaunchProber),
-			PlanVersion: v, Type: typ, Model: model, Prompt: prompt}}); err != nil {
+			PlanVersion: v, Type: stepplan.Type(typ), Model: model, Prompt: prompt}}); err != nil {
 			return err
 		}
 		if err := records.MoveTask(ctx, tx, stepStartKey, 2, "a", record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {

@@ -8,8 +8,9 @@ description: Use when dispatched as a per-process Legion phase worker — planne
 ## Every phase
 
 1. Read the issue, then your task, then the report each `Step <j> (<step>) reported: <word> version <v>.` line of it names (`dispatch handoff-read --issue <issue> --phase <word> --version <v>`), or, for a deployment's role, which writes none, its runs (below).
-   Where your task has no such line, `dispatch steps --issue <issue>` lists the step runs; without `--version` the command reads a phase's newest report.
+   Where your task has no such line, `dispatch steps --issue <issue>` lists the step runs, and `dispatch handoff-read` without `--version` reads a phase's newest report.
    Your architect's decisions for you come in your task, and in a reply in the thread of the plan task they concern, which its message links.
+   Read no list for your work, even one naming you.
    A record beats your memory.
 
 2. Commit only your phase's paths: `jj -R "$LEGION_WORKSPACE" split -m "<message>" <paths…>`.
@@ -17,42 +18,28 @@ description: Use when dispatched as a per-process Legion phase worker — planne
 3. Before you write the handoff or report your step, run `jj -R "$LEGION_WORKSPACE" status` and remove or restore every file you copied in that is not your phase's work:
    another role that commits next sets aside whatever the working copy holds.
 
-4. Every role writes the one workspace, so a file can change under your check.
-   Run checks from a copy of the head (`git archive`, or a clone under `$TMPDIR`) unless the check needs the workspace, and run `git diff --quiet <head> -- <files the check reads>` before you record a result.
-   Commit nothing in the copy.
-   A script that fails in the workspace is a finding only when it fails again with `sha256sum <script>` unchanged before and after.
-   A run with no captured output can be neither confirmed nor cleared.
+4. Before you run a check, read `skill://legion-worker/references/results.md`, "Where a check runs".
 
 5. A codebase-wide rename or deletion leaves history (transcripts, test snapshots, changelog entries) unchanged.
 
 ## Stop rules
 
-- A refused completion is information, not a retry loop: complete again once its cause is fixed, or as its code says.
-  Quote the answer verbatim to the architect.
+- A refused completion is information, not a retry loop: complete again once its cause is fixed.
+  Quote the answer verbatim to the architect, and do what its code asks in `skill://legion-worker/references/stop-rules.md`.
 
-  - `HANDOFF_STALE_GENERATION` or `HANDOFF_NO_RUN`: push nothing more and end the turn without completing.
-    When the task arrives with its work and handoff done, complete again in its turn; never redo the work.
-
-  - `HANDOFF_STALE_ENTRY`: end the turn without completing; the daemon sends the new entry's task itself.
-    Do what it asks at the head it names, with a handoff of its own.
-
-  - `HANDOFF_HEAD_MERGED_FORWARD`: `skill://legion-worker/references/conflicts-and-rewrites.md#the-daemons-ask`.
-
-  - `HANDOFF_NOT_CURRENT_PHASE`: report it; do not retry that completion.
-    `TASK_STOPPED`: your handoff counts as used; never send it again.
-    `HANDOFF_ALREADY_RECORDED`: the first answer stands.
-
-- These waits end the turn with a `WAITING` line naming what they wait on:
+- Wait in these cases, and end the turn with a `WAITING` line that names what you wait on:
 
   - a planner on a decision the plan itself needs, because a plan completed around an open decision carries that gap into every later phase;
 
-  - a reviewer on a half of the round that has no review, on a required check with no run at the head, or on the architect's rewrite of a check whose `run` is a whole test suite (`skill://legion-worker/references/merge-gate.md`);
+  - a reviewer on a half of the round that has no review, on a required check with no run at the head, or on the architect's rewrite of a check whose `run` is a whole test suite;
 
   - retro on the architect's answer to a defect it reported;
 
   - a pushing role whose second push still left the pull request off its commit.
 
 - Send any other decision someone else owns (product, scope, design, lifecycle, another phase's) to the owning architect with what you saw, tried and need decided, then go on.
+
+- Another agent that needs an action (a stop, retry, suspension, resume, compaction or fresh session) is the controller's: ask it with a `dispatch comment` on that agent's issue mentioning its role, never with `envoy_publish` (`skill://legion-worker/references/findings.md`).
 
 - **Ask a person only for what needs that person**: their authority, their taste or risk appetite, or something only they can give.
 
@@ -71,7 +58,7 @@ description: Use when dispatched as a per-process Legion phase worker — planne
   the git wrapper adds the first two to a `git commit`.
   A merge, revert, cherry-pick or rebase that git makes gets none.
   Cure an unpushed commit that lacks a line by describing it again in the pane's shell;
-  where that adds no issue line and `LEGION_ISSUE_TRAILER` is set, add the trailer line `Dispatch: $LEGION_ISSUE_TRAILER` yourself.
+  where that adds no issue line and `LEGION_ISSUE_TRAILER` is set, add the line `Dispatch: $LEGION_ISSUE_TRAILER` yourself.
 
 - A repository you clone under `$LEGION_WORKSPACE` is stamped with this issue's key: clone one you will push elsewhere outside it.
 
@@ -93,11 +80,12 @@ description: Use when dispatched as a per-process Legion phase worker — planne
   With no reviewer step, no Legion approval is awaited. The last step's pass starts retro, or holds a parent until the issues beneath it leave.
   Only the merger runs `gh pr merge`; nobody turns auto-merge on.
 
-- Never run `gh config set` or `gh alias set`, and leave `GH_TOKEN`, `GITHUB_TOKEN` and `GH_HOST` unset:
-  a set variable outranks the gh directory the daemon refreshes.
 
-- Before you report a resource unreachable, or read a GitHub `404` as no access, try the call through `skill://agent-secrets` and read the profiles in `AWS_CONFIG_FILE`.
-  Request a secret only for your issue's work.
+- A comment on a pull request in a repository the implement App is installed on and your App is not takes the broker's implement App token, narrowed to that repository (`skill://legion-architect/references/operations.md#the-token-the-secrets-broker-lends`).
+  It is the one write the token is lent to you for.
+  A branch that your App cannot create is the implementer's work: send it to the architect as a cross-phase decision.
+  Any other write your `gh` cannot make is a finding.
+  A denial is final: ask no other session to make the write.
 
 ## Deployment instructions
 
@@ -109,7 +97,7 @@ They override this skill, except:
 
 - an implementation step's own result for every `before_merge` check with no `ci_check` (`skill://legion-worker/references/results.md#what-a-result-is`)
 
-- the production check after the close (`skill://legion-worker/references/merge-gate.md#the-production-check-after-the-close`)
+- the production check after the close
 
 ## References
 
@@ -131,6 +119,8 @@ They override this skill, except:
 - Builds, tests, tools or a database in the pod:
   `skill://legion-worker/references/tools.md`; before you unpack or install what the image lacks: `skill://legion-worker/references/withheld-capability.md`.
 
-- A problem outside your issue, or a failed production check: `skill://legion-worker/references/findings.md`.
+- gh's variables, a credential, a resource that looks unreachable: `skill://legion-worker/references/gh-and-credentials.md`.
+
+- A problem outside your issue, a to-do only a person may do, another agent that needs an action, or a failed production check: `skill://legion-worker/references/findings.md`.
 
 - Text that reaches a person outside the company: `skill://outside-message`.

@@ -52,6 +52,8 @@ const (
 )
 
 func TestAClosedIssuesOwedSettlementCompletes(t *testing.T) {
+	// Not parallel: it swaps the default logger (logtest.SetDefault in its subtests
+	// settleAfterItsStoreWriteIsRefused and settleAfterTheRoomsPersistenceIsRefused).
 	t.Run("AppendInsideTheCloseMargin", settleAnAppendInsideTheCloseMargin)
 	t.Run("RoomLoad", settleOnARoomLoad)
 	t.Run("Resumption", settleOnTheResumption)
@@ -99,7 +101,7 @@ func newClosedSettlementFixture(t *testing.T) closedSettlementFixture {
 		Persistence: held,
 		Events:      events.NewBroker(),
 		Identity:    headerIdentity(database),
-		ServerURL:   "https://dispatch.example",
+		Origins:     testOrigins,
 		Settle:      time.Hour,
 		TestHooks:   true,
 	})

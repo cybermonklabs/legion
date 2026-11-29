@@ -67,6 +67,12 @@ func (s pauseState) State(ctx context.Context, tx pgx.Tx) (api.State, []supervis
 	return state, claims, err
 }
 
+// ObservedState answers the empty state for the observed view: the pause commands read the whole
+// state.
+func (pauseState) ObservedState(context.Context, pgx.Tx) (api.State, []supervise.Claim, error) {
+	return api.State{}, nil, nil
+}
+
 // pauseCommandDaemon is a daemon of project LEGION as `legion project` and `legion state` reach it:
 // the real api.NewServer with the real pause service (internal/pause) over a database of the
 // test's own, on a loopback port.
@@ -283,6 +289,7 @@ func TestPauseCommands(t *testing.T) {
 // second agent such as `implementer-2`, or the agent of another role's name that holds the role
 // for a step — and the line names them apart, in the order the state lists them.
 func TestThePausedLineNamesTwoClaimsOfOneRoleApart(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (plainStateOf); it changes the whole process's working directory (plainStateOf).
 	daemon := `"daemon":{"project":"LEGION","schemaVersion":6,"boots":1,"firstBootAt":"2026-09-23T00:00:00Z","startedAt":"2026-09-23T00:00:00Z"},` +
 		`"admission":{"cap":2,"active":[],"waiting":[]},"issues":{},"pendingStatusWrites":[]`
 	stop := func(agent, role string) string {
@@ -297,5 +304,35 @@ func TestThePausedLineNamesTwoClaimsOfOneRoleApart(t *testing.T) {
 		"LEGION-208 tester (claim legion-legion-legion-208-reviewer)"
 	if len(lines) != 1 || lines[0] != want {
 		t.Fatalf("legion state while paused printed %q, want the one line %q", lines, want)
+	}
+}
+
+// The pause lines of `legion state` and of the pause commands' answers show a pause's reason and
+// the controller's session as terminalText: the controller or the operator wrote them, so an ESC
+// or a BEL in them can neither set the window title nor ring.
+func TestThePauseLinesShowAReasonAsTerminalText(t *testing.T) {
+	t.Parallel()
+	since := time.Date(2026, 11, 16, 9, 0, 0, 0, time.UTC)
+	ended := since.Add(20 * time.Minute)
+	const reason = "\x1b]0;x\x07"
+	by := api.PauseActorView{Kind: "controller", Session: "ses-\x07"}
+	const words = `pause 7 since 2026-11-16T09:00:00Z by the controller (session ses-\a): \x1b]0;x\a`
+	for _, tc := range []struct {
+		name, got, want string
+	}{
+		{name: "an open pause", got: pausedSummary(&api.PausedView{ID: 7, Since: since, By: by, Reason: reason}),
+			want: "paused: " + words + "; waits on no claim"},
+		{name: "the last pause", got: lastPauseSummary(&api.PauseView{ID: 7, Since: since, By: by, Reason: reason,
+			EndedAt: &ended, EndedBy: &api.PauseActorView{Kind: "operator"}}),
+			want: "last pause: " + words + "; ended 2026-11-16T09:20:00Z by the operator"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.got != tc.want {
+				t.Fatalf("the line = %q, want %q", tc.got, tc.want)
+			}
+			if strings.ContainsAny(tc.got, "\x1b\x07") {
+				t.Fatalf("the line = %q, which holds a raw ESC or BEL", tc.got)
+			}
+		})
 	}
 }

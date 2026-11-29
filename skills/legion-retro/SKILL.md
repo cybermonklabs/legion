@@ -5,16 +5,16 @@ description: "Use when Legion gives you a task's retro, as `Phase: retro` in you
 
 # Legion retro
 
-Retro runs between the task's last step and before the merger's merge.
+Retro runs after the task's last step and before the merger's merge.
 With no pull request, its end closes the issue.
 The architect's acceptance precedes it only where the task names `acceptance:owner`.
 `<issue>` is your `LEGION_ISSUE`.
-The agent of the task's last step of the type implementation does it, as that step's role.
-Where there is none, or it is the owner's, the owner does it and completes with `complete_step`, `step: 0`, where this skill says `handoff_complete`.
+The agent of the task's last implementation step does it, as that step's role.
+Where there is none, or it is the owner's, the owner does it, with `complete_step` `step: 0` where this skill says `handoff_complete`.
 Where the retro is yours, what this skill sends the architect is yours to act on.
 Run every step, even on a mechanical change.
 
-For push and review rules, read `skill://legion-retro/references/pr-body-content.md`, "Merge and review".
+Push and review rules: `skill://legion-retro/references/pr-body-content.md`, "Merge and review".
 Never rebase the branch or make another branch or bookmark.
 Retro writes no handoff.
 In the workspace retro itself changes nothing.
@@ -39,8 +39,7 @@ End each turn of that hold with a WAITING line naming the defect and the answer 
 
    - A check carrying `ci_check` is CI's: its derived result is the pass it needs (`skill://legion-worker/references/ci-checks.md`).
      A `ci_check` check has no pass standing at that head when its derived result is a fail, its run concluded `skipped`, `neutral` or `cancelled`, or it names a job held back without its label, whose run is `absent` or `skipped` until the label is on.
-     A run that has not concluded, or one GitHub could not be read for, is neither a pass nor a fail yet.
-     Never wait for, watch or poll it, as your role prompt says of CI.
+     A run that has not concluded, or one GitHub could not be read for, is neither a pass nor a fail yet: never wait for, watch or poll it, as your role prompt says of CI.
      Name each run not concluded, with the time you read it, in step 5's `Runs still going` line, and go on.
      When CI settles, the daemon tells the architect and the worker of the phase the issue then stands in.
      Send any other name no run answers (`absent`) to the architect as a finding: the check's words are wrong.
@@ -52,8 +51,8 @@ End each turn of that hold with a WAITING line naming the defect and the answer 
 
    - A check whose `run` is a whole test suite has wrong words: send it to the architect as a finding, not the work back.
 
-   - Any other check with no pass standing: `request_backward_move` it.
-     Use `to: implementing` for the implementer's result or `to: testing` for the tester's, where the task has that step, else send it to the architect.
+   - Any other check with no pass standing, or a check with no `ci_check` whose only evidence is a unit test: `request_backward_move` it.
+     Send it `to: implementing` for the implementer's result or `to: testing` for the tester's, where the task has that step, else to the architect.
      Name the check's block id in the reason.
 
    - With no reviewer step and a pull request, list the unresolved bot threads and answer the ones you find, as `skill://legion-worker/references/review-threads.md` says.
@@ -69,7 +68,7 @@ End each turn of that hold with a WAITING line naming the defect and the answer 
 
 4. **Update the PR body**, where the issue has a pull request, per `skill://legion-retro/references/pr-body-content.md`:
    the lines the repository derives from changed paths, where it derives any.
-   With no reviewer step, record step 1's bot threads in `Threads` at the head you found, and bring `Not proven / risk` up to date from each tester step's handoff where the task has one, naming each check whose run has not concluded (`skill://legion-worker/references/pr-body.md`, "The brief for the human").
+   With no reviewer step, record step 1's bot threads in `Threads` at the head you found, and bring `Not proven / risk` up to date from each tester step's handoff, if any, naming each check whose run has not concluded (`skill://legion-worker/references/pr-body.md`, "The brief for the human").
 
 5. **Post one Dispatch message on the issue**, at most 32,000 characters (never a `gh issue` write):
 

@@ -117,11 +117,12 @@ func TestACarriedPlanHoldsEveryColumnOfItsVersionsAndTasks(t *testing.T) {
 			st := migratedStore(t)
 			inTx(t, st, func(tx pgx.Tx) {
 				for _, statement := range []string{
-					`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
-						values ('LEGION-208', 1, 2, 'owner', 'artifact-plan', 'legion-legion-legion-207-architect', now() - interval '1 hour')`,
-					`insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, part_of, owner_role, merges, steps_by_default,
+					`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at, earlier_givers)
+						values ('LEGION-208', 1, 2, 'owner', 'artifact-plan', 'legion-legion-legion-207-architect', now() - interval '1 hour',
+						'{legion-legion-legion-206-architect}')`,
+					`insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, part_of, parent_ref, owner_role, merges, steps_by_default,
 						state, stopped_reason, running_kind, position, pass, rounds, conflict_rounds, backward_moves, cap_told)
-						values ('LEGION-208', 1, 'b', 2, 'Build the widget.', '{a}', 'a', 'architect', true, true,
+						values ('LEGION-208', 1, 'b', 2, 'Build the widget.', '{a}', 'a', 'dispatch://LEGION-208/plan#a', 'architect', true, true,
 						'stopped', 'the owner stopped it', 'step', 1, 2, 1, 1, '{"reviewing-implementing": 1}', 1)`,
 					`insert into plan_steps (issue, generation, task, position, role, type)
 						values ('LEGION-208', 1, 'b', 1, 'implementer', 'implementation')`,

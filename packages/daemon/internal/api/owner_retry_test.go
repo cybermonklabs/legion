@@ -60,7 +60,8 @@ func ownerStepsOf(t *testing.T, h *harness, issue string) int {
 // answers.
 //
 // The control is the owner's retry where its issue stands at admitted, which is no step of its
-// own: the claim is relaunched through its machine alone, 200, and no owner-step is queued.
+// own: the claim is relaunched through its machine alone, answered 202 once its start is written
+// launching (startUnderWay), and no owner-step is queued.
 func TestTheOperatorsRetryOfAFailedOwnerAtItsStepTellsItTheStepAgain(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
@@ -74,7 +75,7 @@ func TestTheOperatorsRetryOfAFailedOwnerAtItsStepTellsItTheStepAgain(t *testing.
 		}, status: http.StatusAccepted, ownerSteps: 1},
 		{name: "at admitted", at: func(h *harness) {
 			seedIssueAt(t, h, "LEGION-208", phase.Admitted)
-		}, status: http.StatusOK},
+		}, status: http.StatusAccepted},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := failedOwner(t, tc.at)

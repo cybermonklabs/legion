@@ -62,10 +62,11 @@ func byKey(members []Issue) map[string]Issue {
 // pass of an acceptance step, the owner's sign-off or the verdict of the agent of a step
 // `acceptance` (signOffRefusal), and the architect's close of a tree that never started a phase
 // (closeRoot) are refused while it is not empty, a parent whose task's last step is not an
-// acceptance is held before its retro until it empties (workflow's beneathRetro), and a root
-// whose pull request merged waits in merging until it empties (closeMerged). A parent's work is
-// proved by its children's, by a head that carries their merges where they have pull requests, so
-// a parent that is accepted or closed first would close without work it is meant to carry.
+// acceptance is held before its retro until it empties (workflow's retroHeld), and a root whose
+// pull request merged waits in merging until it empties (closeMerged). A parent's work is proved by
+// its children's: it is accepted once its checks pass on a base commit that carries their merges
+// where they have pull requests, so a parent that is accepted or closed first would close with no
+// check of it run on its children's work.
 //
 // One kind of issue beneath is left out: one the daemon is itself holding at phase.Admitted,
 // because an ancestor of it has already been accepted (HeldUnderAccepted). Without that

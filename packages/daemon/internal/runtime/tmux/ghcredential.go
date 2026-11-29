@@ -67,6 +67,15 @@ func (r *Runtime) refreshGitHubCredentialsEvery(ctx context.Context, interval ti
 // (Options.GitHubCredential nil: a daemon with no GitHub Apps) wrote no pane any gh files, so it
 // has nothing to refresh.
 //
+// A pane whose role names no App on its claim's issue — a role that neither Legion, the deployment
+// nor that issue's plan defines, such as one the deployment no longer defines, of a claim whose
+// pane still runs — is passed over without a word too, and its lease expires without another
+// mint, as the sandbox runtime leaves such a slot's (its refreshGitHubCredential). The walk's
+// memo reads the pane's App on that issue (appauth.RoleApps.Of, over Options.RoleApps, the reader
+// the daemon's credential function reads too) and refuses that role (appauth.ErrRoleNotDefined)
+// before it asks GitHub for anything; logged, the refusal would recur at every tick for the
+// pane's life. A pane of a role that issue's plan defines names the App of its type there.
+//
 // The walk builds each bundle once (appauth.Bundles), held by the App role the pane works as on
 // its issue (paneRole, runtime.SlotRole: its claim's role, or the role the architect acts as, the
 // implementer while a merge forward asked of it has not ended, whatever step it does then, else the
@@ -89,6 +98,9 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 		token := entry.locator.Claim
 		written, err := r.writePaneCredential(ctx, bundles, entry)
 		if written.role == claim.RoleController && errors.Is(err, runtime.ErrNoGitHubOwner) {
+			continue
+		}
+		if errors.Is(err, appauth.ErrRoleNotDefined) {
 			continue
 		}
 		if err != nil {
@@ -129,7 +141,9 @@ type paneWrite struct {
 // refusal of the claim's earlier process, which lets that process go (refuseLiveIncarnation),
 // through its own write of the claim's bundle to its watch of the new pane (launch), so a pane the
 // caller's snapshot held and a relaunch has since let go is passed over, the relaunch having
-// written the bundle of the role its new pane runs as.
+// written the bundle of the role its new pane runs as. A role that names no App on the pane's
+// issue is refused by the render (appauth.ErrRoleNotDefined), before anything is minted, and
+// the refresh passes over that pane without a word.
 func (r *Runtime) writePaneCredential(ctx context.Context, bundles *appauth.Bundles, entry trackedProcess) (paneWrite, error) {
 	role, known, err := r.paneRole(ctx, entry)
 	if err != nil || !known {

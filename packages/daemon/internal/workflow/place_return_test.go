@@ -43,6 +43,7 @@ func issueAndWalkOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string
 // name step 3, which the fail then returns the work to, while step 4 itself is not before the
 // step that failed. In `implementer checker linter`, the linter at step 3 may name step 2.
 func TestAFailedStepReturnsToThePlaceItNames(t *testing.T) {
+	t.Parallel()
 	types := map[string]string{"checker": "testing", "linter": "review", "critic": "review"}
 
 	t.Run("the critic at step 4", func(t *testing.T) {
@@ -58,7 +59,7 @@ func TestAFailedStepReturnsToThePlaceItNames(t *testing.T) {
 			t.Fatalf("returnStep(3) at step 4 = %+v, %q; want step 3 and no refusal", got, why)
 		}
 		const refusal = "returnTo is 4, and step 4 (critic) of task a of LEGION-208 is not before step 4 (critic), the step that failed; " +
-			"send the fail again naming an earlier step, or without returnTo; nothing was recorded"
+			"send the fail again naming an earlier step, or without returnTo; this report moved nothing"
 		if got, why := returnStep(issue, w, from, 4, failReport); why != refusal || got != (record.TaskPlace{}) {
 			t.Fatalf("returnStep(4) at step 4 = %+v, %q; want the refusal %q", got, why, refusal)
 		}
@@ -93,6 +94,7 @@ func TestAFailedStepReturnsToThePlaceItNames(t *testing.T) {
 // told once, in a notice that names the linter. The critic itself, at step 1, has no step before
 // it at all, and its fail stops the task the same way.
 func TestAStepWithNoImplementationBeforeItStopsNamingItsPlace(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		at   int

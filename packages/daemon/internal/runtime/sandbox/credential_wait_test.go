@@ -24,6 +24,7 @@ import (
 // slot with no launcher connected, or one whose connection closed, answers true, since the launch
 // then builds or waits for a pod of this release.
 func TestASlotsLauncherSaysWhetherItWaitsForTheCredential(t *testing.T) {
+	t.Parallel()
 	launchers := testLaunchers()
 	if pod, waits := launchers.credentialWaits(workerToken); pod != "" || !waits {
 		t.Fatalf("with no launcher connected = %q, %t; want none, waits", pod, waits)
@@ -55,6 +56,7 @@ func TestASlotsLauncherSaysWhetherItWaitsForTheCredential(t *testing.T) {
 // controls are the same launch with a launcher that waits, and a launch as the merger, a role of
 // the implement App the slot already holds, with a launcher that does not wait: both start.
 func TestALaunchOfAnotherAppIntoASlotWhoseLauncherDoesNotWaitIsRefused(t *testing.T) {
+	t.Parallel()
 	keyed := claim.Token("legion-legion-legion-208-implementer")
 	for _, tc := range []struct {
 		name    string
@@ -119,6 +121,7 @@ func TestALaunchOfAnotherAppIntoASlotWhoseLauncherDoesNotWaitIsRefused(t *testin
 // that failed, sends no start, and is not runtime.ErrAwaitsPodUpdate. The control: with reads that
 // never fail, the same launch starts.
 func TestAFailedActsAsAskInALaunchIsRetriedNotHeldForThePodsRound(t *testing.T) {
+	t.Parallel()
 	keyed := claim.Token("legion-legion-legion-208-implementer")
 	failed := errors.New("the record could not be read")
 	for _, tc := range []struct {
@@ -261,6 +264,7 @@ func TestALaunchOfAnActingClaimChangesNoAppAndReadsNoSecret(t *testing.T) {
 // (the daemon's reroleWaitsForCredential). The control: the slot of an agent's name with no
 // launcher connected still answers that the launch waits.
 func TestASlotNoTokenCarriesIsRefusedRatherThanLetThrough(t *testing.T) {
+	t.Parallel()
 	r, err := configure(testOptions())
 	if err != nil {
 		t.Fatal(err)

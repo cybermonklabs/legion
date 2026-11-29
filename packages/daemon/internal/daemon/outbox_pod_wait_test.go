@@ -7,13 +7,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/wait"
@@ -164,6 +168,78 @@ func TestAKeyedAgentsStartWaitsWhereThePodLacksItsSlotOrTheRoleOfItsStep(t *test
 					start)
 			}
 		})
+	}
+}
+
+// A role the issue's plan defines has no pod resources of its own: it takes none of the settings
+// the deployment keys by its name (runtime.SpawnSpec.PlanRole), and it acts as the App of its type
+// in the slot it runs in. So the start of its step, run by a keyed agent in the slot of another
+// role (plan `implementer:a prober:a`), judges the pod by that slot alone: no pod of the issue is
+// built with a slot named for the plan's role, and no drift adds one, so a wait for it would never
+// end. Where the pod lacks the slot, the start still waits, naming the slot.
+//
+// Before the fix the start waited for the pod's update round, naming prober as the role of its
+// step.
+func TestAKeyedStartOfARoleOfThePlanJudgesThePodByItsSlotAlone(t *testing.T) {
+	t.Parallel()
+	implementer, err := claim.NewToken("legion", "LEGION-208", claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name  string
+		lacks map[claim.Role]string
+		// names is what the wait's text names that the pod lacks, "" for a start that goes on.
+		names string
+	}{
+		{"the pod holds the slot", map[claim.Role]string{"prober": "pod-1"}, ""},
+		{"the pod lacks the slot", map[claim.Role]string{"prober": "pod-1", claim.RoleImplementer: "pod-1"}, "without implementer"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runner, sup, rt, issue := podWaitRunner(t, tc.lacks)
+			seedKeyedPlanRole(t, runner, issue)
+			row := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: "prober", Claim: implementer, Task: "Probe it.", Generation: issue.Generation}, time.Now())
+			row.ID = 96
+
+			err := runner.execute(context.Background(), row)
+			_, found := sup.Machine(implementer)
+			if tc.names == "" {
+				if err != nil || !found {
+					t.Fatalf("the start = %v (claim made %t), want it to create the claim %s", err, found, implementer)
+				}
+				testwait.WithinPolling(t, 5*time.Second, 10*time.Millisecond, "the prober's spawn", func() bool { return len(rt.CallsOf("Spawn")) == 1 })
+				return
+			}
+			if !errors.Is(err, runtime.ErrAwaitsPodUpdate) || !strings.Contains(err.Error(), tc.names) || strings.Contains(err.Error(), "prober, the role of its step") {
+				t.Errorf("the start = %v, want a wait that is runtime.ErrAwaitsPodUpdate naming %q and not the prober", err, tc.names)
+			}
+			if found {
+				t.Errorf("the start made the claim %s, want none while it waits", implementer)
+			}
+		})
+	}
+}
+
+// seedKeyedPlanRole gives issue, at its generation, version 1 of a plan whose one task is
+// `implementer:a prober:a`, and whose role block defines prober, of the type testing.
+func seedKeyedPlanRole(t *testing.T, runner *outbox, issue record.Issue) {
+	t.Helper()
+	ctx := context.Background()
+	if err := store.Transact(ctx, runner.pool, func(ctx context.Context, tx pgx.Tx) error {
+		version := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+			GivenBy: mustClaimToken(t, issue.Key, claim.RoleArchitect), GivenAt: time.Now().UTC()}
+		task := record.PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Build and probe the widget.", State: record.TaskWaiting}
+		steps := []record.PlanStep{
+			{Issue: issue.Key, Generation: issue.Generation, Task: "a", Position: 1, Role: string(claim.RoleImplementer), Type: stepplan.TypeImplementation, AgentKey: "a", Agent: "implementer"},
+			{Issue: issue.Key, Generation: issue.Generation, Task: "a", Position: 2, Role: "prober", Type: stepplan.TypeTesting, AgentKey: "a", Agent: "implementer"},
+		}
+		if err := runner.records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps); err != nil {
+			return err
+		}
+		return runner.records.PutPlanRoles(ctx, tx, issue.Key, issue.Generation, 1, []record.PlanRole{{Issue: issue.Key, Generation: issue.Generation, Role: "prober",
+			PlanVersion: 1, Type: stepplan.TypeTesting, Prompt: "# Prober\n\nProbe the change."}})
+	}); err != nil {
+		t.Fatalf("seed the plan of %s: %v", issue.Key, err)
 	}
 }
 

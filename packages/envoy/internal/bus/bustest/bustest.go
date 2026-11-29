@@ -1,18 +1,18 @@
 // Package bustest holds the deployed stream the start tests of envoy-listener and envoy-dispatch
 // both begin from, the check each makes of what a start left of it, the drift table each start
-// corrects, the fill loop the full-stream tests begin from, and the narrowing of a hub move's
-// quiesce with its restore (narrow.go). The bus's own tests cannot import it (it imports the bus)
-// and keep their own copies: the fixture deployedClusterStream, the drift table in
-// internal/bus/stream_replicas_test.go, the fill loops in that file and in
-// internal/bus/publish_not_stored_test.go, and narrowedAsTheQuiesce in
-// internal/bus/adhoc_topic_test.go. Every test outside package bus takes them from here.
+// corrects, the fill the full-stream tests begin from, the narrowing of a hub move's quiesce with
+// its restore (narrow.go), and the close of a client through the shared wait. The bus's own tests
+// cannot import it (it imports the bus) and keep their own copies: the fixture
+// deployedClusterStream, the drift table in internal/bus/stream_replicas_test.go,
+// narrowedAsTheQuiesce in internal/bus/adhoc_topic_test.go, and closeClient in
+// internal/bus/keeper_test.go. Their full-stream tests use testnats.FillStream, except
+// TestAFullStreamRefusesAPublishAndKeepsEveryStoredMessage: it fills a single-server stream, where
+// nats-server checks the store with no clustered in-flight count, and it reads back every envelope
+// it filled by stream sequence. Every test outside package bus takes these from here.
 package bustest
 
 import (
-	"errors"
-	"fmt"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -127,7 +128,7 @@ func RequireFirstStartAtOneCopyAndNoSecondWrite(t testing.TB, url string, stream
 	}
 	conn := testnats.Connect(t, url)
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
@@ -147,37 +148,24 @@ func RequireFirstStartAtOneCopyAndNoSecondWrite(t testing.TB, url string, stream
 	}
 }
 
-// FillStream publishes messages of a kibibyte each through client, on subjects the stream captures
-// (notifications.github.fill.<n>), until the stream refuses one because it is full
-// (bus.ErrStreamFull). The test must start the client on a stream whose byte limit is small
-// (bus.WithStreamMaxBytes), or the fill never ends: most bounds the publishes, and a run that
-// reaches it fails the test. A publish that fails for any other reason fails the test too.
-//
-// internal/webhook's two full-stream tests call it: the one whose delivery is answered 503
-// (TestADeliveryToAFullStreamIsAnswered503) and the one whose delivery is stored on a redelivery
-// once the stream has room (TestAGitHubDeliveryTheFullStreamRefusedIsStoredOnARedeliveryOnceTheStreamHasRoom).
-// The bus's own tests keep their copies of this loop, because package bus cannot import this
-// package.
-func FillStream(t testing.TB, client *bus.Client, most int) {
+// FillSubject is the subject below which FillStream publishes, one the stream captures.
+const FillSubject = "notifications.github.fill"
+
+// FillStream fills the stream client owns until it holds too much to store one more message of one
+// byte (testnats.FillStream), on subjects below FillSubject. The test must start the client on a
+// stream whose byte limit is small (bus.WithStreamMaxBytes): a stream with none fails the test.
+// The stream then refuses every message no smaller than a one-byte fill message, any envelope
+// among them.
+func FillStream(t *testing.T, client *bus.Client) {
 	t.Helper()
-	payload := strings.Repeat("x", 1<<10)
-	for filled := 0; ; filled++ {
-		if filled == most {
-			t.Fatalf("the stream took %d messages of a kibibyte, want it full within %d", filled, most)
-		}
-		err := client.Publish(contracts.Envelope{
-			EventID:        fmt.Sprintf("fill-%d", filled),
-			Source:         "github",
-			Topic:          fmt.Sprintf("notifications.github.fill.%d", filled),
-			DedupeKey:      fmt.Sprintf("fill.%d", filled),
-			PayloadSummary: payload,
-		})
-		if err == nil {
-			continue
-		}
-		if !errors.Is(err, bus.ErrStreamFull) {
-			t.Fatalf("fill publish %d = %v, want nil or bus.ErrStreamFull", filled, err)
-		}
-		return
-	}
+	testnats.FillStream(t, client.JS(), bus.Stream, FillSubject)
+}
+
+// Close closes client, as a test's cleanup does once the test is over. bus.Client.Close stops the
+// client, closes its connection and returns once its stream keeper has ended (awaitKeeper), which
+// it waits for on no context, so the call runs through the shared wait: a keeper that never ends
+// fails the test naming the close rather than hanging the binary to its timeout.
+func Close(t testing.TB, client *bus.Client) {
+	t.Helper()
+	testwait.Returns(t, "the NATS client to close and its stream keeper to end", client.Close)
 }

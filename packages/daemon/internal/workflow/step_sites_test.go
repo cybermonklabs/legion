@@ -770,9 +770,9 @@ func TestAnUpgradedMergeNamesOnlyAMergerOfItsOwnVisit(t *testing.T) {
 // task's first step comes after it, planning on today's line, which this root walks. So an end and
 // a start of the step an issue at admitted stands in
 // write nothing, and the opening of its gate (StartFirstPhase) writes the start of planning and no
-// end. It is what the three readers of phase.RoleFor in steps.go answer for admitted
-// (internal/textcheck's roleForReaders): startAgent and upgradedStart are never asked there, and
-// endOfTransition's answer is read by no end.
+// end. It is what the four readers of phase.RoleFor in steps.go answer for admitted
+// (internal/textcheck's roleForReaders): startAgent, upgradedStart and startStep are never asked
+// there, and endOfTransition's answer is read by no end.
 func TestAnIssueAtAdmittedRunsNoStep(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

@@ -25,6 +25,7 @@ import (
 // nothing, and the agent `…-implementer`, whose slot the pod holds, runs on. Once the pod holds the
 // slot (its update round replaced it), the same row creates the claim and spawns it.
 func TestAStartOfAnAgentWhosePodLacksItsSlotWaits(t *testing.T) {
+	t.Parallel()
 	lacks := map[claim.Role]string{"implementer-2": "pod-1"}
 	runner, sup, rt, issue := podWaitRunner(t, lacks)
 	implementer, second := agentClaimToken(t, issue.Key, "implementer"), agentClaimToken(t, issue.Key, "implementer-2")
@@ -102,6 +103,7 @@ func seedSlotWaitPlan(t *testing.T, runner *outbox, issue record.Issue, second b
 // task, a step's work, waits whatever the plan names. The fault: the start of an agent the plan
 // no longer names waited for a round that never opens.
 func TestAStartWithNoTaskOfAnAgentThePlanNoLongerNamesFinishesWithoutAWait(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		second bool

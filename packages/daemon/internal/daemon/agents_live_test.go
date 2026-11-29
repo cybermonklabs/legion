@@ -39,6 +39,7 @@ import (
 // whose step 3 is a second agent of the role implementer; the fifth walks `implementer reviewer
 // implementer`, a second agent of one role with no key anywhere.
 func TestAgentsLive(t *testing.T) {
+	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newOwnerStepsLive).
 	l := newOwnerStepsLive(t, "scripts/e2e/agents.sh", 5)
 	keyed, control, twice, unkeyed, second := l.issues[0].key, l.issues[1].key, l.issues[2].key, l.issues[3].key, l.issues[4].key
 	l.note("Dispatch %s (database of its own), project %s mapped to %s, issues %s, %s, %s, %s and %s; daemon at dispatch_url %s",

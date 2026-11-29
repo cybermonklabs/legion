@@ -11,7 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 )
 
 // Current is the live policy. The first load must succeed; a later load that fails keeps the
@@ -63,7 +63,7 @@ type Current struct {
 }
 
 // valueKey is what a type secret's value is decoded under: the version of the value the listing
-// names (secrets.Listing.Version), and the type tag that says how it is read, which a
+// names (secretstore.Listing.Version), and the type tag that says how it is read, which a
 // retag changes and leaves the version as it was.
 type valueKey struct{ version, secretType string }
 
@@ -226,12 +226,21 @@ func (c *Current) reload(ctx context.Context) (reads []valueRead, first bool, er
 				c.recent[name] = c.now()
 			}
 		}
-		set = setOf(set.Secrets, set.Refused, set.Pending, set.versions)
+		set = setOf(c.loader.Profiles, set.Secrets, set.Refused, set.Pending, set.versions)
 	}
 	first = c.base == nil
 	c.base = set
 	reads = c.list()
 	c.publish(c.withhold(), first)
+	// Each profile the live set serves behind its own proxy string whose source's proxy tag names
+	// the same kind is a string the file can drop now: one line for each, at each full load, so
+	// it stands out until the file drops it, and no reread repeats it. The loop goes with the
+	// proxy string, once every source a profile names carries its own proxy tag.
+	live := c.Get()
+	for _, name := range live.redundantProxy {
+		served := live.Secrets[name]
+		slog.Warn(ProxyKindRedundantMessage, "profile", name, "source", served.Profile.Source, "kind", served.Proxy)
+	}
 	// A full load, and only a full load, names its groups to the reader: a group it names for
 	// the first time is read at once, and a reread's new group (RefreshOne) waits for the next
 	// load, admitting nobody until then. The groups are those of the stored secrets with the
@@ -407,7 +416,7 @@ func (c *Current) reread(ctx context.Context, name string) (Lookup, []valueRead,
 	if changed {
 		merged := &Set{Secrets: maps.Clone(c.base.Secrets), Refused: maps.Clone(c.base.Refused), Pending: maps.Clone(c.base.Pending), versions: maps.Clone(c.base.versions)}
 		merge(merged, name, id, lk)
-		c.base = setOf(merged.Secrets, merged.Refused, merged.Pending, merged.versions)
+		c.base = setOf(c.loader.Profiles, merged.Secrets, merged.Refused, merged.Pending, merged.versions)
 		c.recent[name] = c.now()
 	}
 	read, unread := c.listOne(name)
@@ -544,7 +553,7 @@ func (c *Current) listOne(name string) (valueRead, bool) {
 // another reads that itself):
 //
 //   - the decoder refuses the value, or the store answers a value that is not text
-//     (secrets.ErrValueNotText), which no mint could use either: the secret's value is refused at
+//     (secretstore.ErrValueNotText), which no mint could use either: the secret's value is refused at
 //     that version, and the set made live leaves the secret out under ReasonValueMalformed
 //     (withhold), which publish writes as one RefusedMessage line, marked first_load when first;
 //   - the value decodes: any refusal of the value ends, which publish writes as one
@@ -571,10 +580,10 @@ func (c *Current) readValues(ctx, wait context.Context, reads []valueRead, first
 		}
 		outcome := valueOutcome{valueRead: read}
 		switch {
-		case errors.Is(err, secrets.ErrValueNotText):
+		case errors.Is(err, secretstore.ErrValueNotText):
 			// The sentinel's own words: the store's error around it names the call and the
 			// secret, which the refusal's line names already.
-			outcome.refused, outcome.why = true, secrets.ErrValueNotText.Error()
+			outcome.refused, outcome.why = true, secretstore.ErrValueNotText.Error()
 		case err != nil:
 			outcome.err = err
 		default:
@@ -684,7 +693,7 @@ func (c *Current) withhold() *Set {
 		refused[c.storeID(name)] = Refusal{Reason: ReasonValueMalformed, Owner: secret.Owner, Detail: state.why, SupersededBy: secret.SupersededBy}
 	}
 	if served != nil {
-		set = setOf(served, refused, c.base.Pending, c.base.versions)
+		set = setOf(c.loader.Profiles, served, refused, c.base.Pending, c.base.versions)
 	}
 	return c.loader.Profiles.apply(set, c.loader.Prefix)
 }

@@ -14,9 +14,17 @@ import (
 // an agent is named for a role.
 const roleGrammar = `[a-z][a-z0-9-]{0,31}`
 
+// ProjectKeyPattern is a Dispatch project key, the contract's PROJECT_KEY_PATTERN
+// (packages/contracts/src/dispatch-tools.ts): a capital letter, then one to nine capitals or
+// digits. IsProjectKey is the one test of it, and a refusal that names the rule quotes this.
+// TestTheProjectKeyPatternIsTheContractsOwn holds it to the contract's own.
+const ProjectKeyPattern = `^[A-Z][A-Z0-9]{1,9}$`
+
 var (
 	// issueKey is a Dispatch issue key, the one shape an issue has (legion-roles.ts:30).
 	issueKey = regexp.MustCompile(`^([A-Z][A-Z0-9]*)-([0-9]+)$`)
+	// projectKey is ProjectKeyPattern compiled.
+	projectKey = regexp.MustCompile(ProjectKeyPattern)
 	// projectToken is a project as a token spells it (legion-roles.ts:28).
 	projectToken = regexp.MustCompile(`^[a-z0-9]+$`)
 	// roleName is a role's name alone (IsRole), and an agent's (AgentToken).
@@ -49,6 +57,9 @@ func ProjectToken(project string) (string, error) {
 // IsIssueKey reports whether key is a Dispatch issue key (`LEGION-208`).
 func IsIssueKey(key string) bool { return issueKey.MatchString(key) }
 
+// IsProjectKey reports whether key is a Dispatch project key (`LEGION`), as the contract reads one.
+func IsProjectKey(key string) bool { return projectKey.MatchString(key) }
+
 // KeyOfProject reports whether an outbox row keyed key belongs to project: the key's part before
 // its first `-` — the whole key where it has none, as a row keyed by a project itself is (a pause's
 // stop of a claim of another project's issue, a controller notice, the gated-steps publish) — is
@@ -80,6 +91,11 @@ var ErrKeyOfAnotherProject = errors.New("the outbox row is keyed by another proj
 func IsRole(role Role) bool {
 	return role != RoleController && roleName.MatchString(string(role))
 }
+
+// IsRoleName reports whether name is of the role grammar, `^[a-z][a-z0-9-]{0,31}$`, the one form
+// Dispatch's step record takes for a role's name and a role's type. The controller's name is of it,
+// and is no role of a claim (IsRole).
+func IsRoleName(name string) bool { return roleName.MatchString(name) }
 
 // IsBuiltin reports whether role is one of Legion's six (Roles), and no role of the deployment.
 func IsBuiltin(role Role) bool { return slices.Contains(Roles, role) }

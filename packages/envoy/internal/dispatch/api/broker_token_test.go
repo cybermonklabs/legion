@@ -45,7 +45,7 @@ const (
 	// brokerTestReader is the service a read-only token names: the one a read entry of the
 	// broker's configuration names for the account its token is exchanged from.
 	brokerTestReader = "example-reader"
-	// brokerTestProject is the one project a named-scope token may write.
+	// brokerTestProject is the project a named-scope token names.
 	brokerTestProject = "BRK"
 	// brokerTestAddress is the source address the verifier's per-address bucket is keyed on.
 	brokerTestAddress = "203.0.113.9:40001"
@@ -74,6 +74,18 @@ func liveNamedToken(jkt string) ciphertoken.Introspection {
 func personScopedTokenAnswer(jkt string) ciphertoken.Introspection {
 	answer := liveNamedToken(jkt)
 	answer.ProjectScope, answer.Projects = ciphertoken.ProjectScopePerson, nil
+	return answer
+}
+
+// consentedSignIn is the launcher credential of the Dispatch sign-in consentedToken's answers name.
+const consentedSignIn = "6f1f9d5e-3c2a-4b7e-9d1a-0b5e2a9c7d11"
+
+// consentedToken is the broker's answer for a Dispatch sign-in's traded token bound to jkt: the
+// person-scoped answer with the project scope consented, scope, the space-separated scopes its
+// person approved, as its OAuth scope, and the sign-in it was traded from (consentedSignIn).
+func consentedToken(jkt, scope string) ciphertoken.Introspection {
+	answer := personScopedTokenAnswer(jkt)
+	answer.ProjectScope, answer.Scope, answer.SignIn = ciphertoken.ProjectScopeConsented, scope, consentedSignIn
 	return answer
 }
 
@@ -274,15 +286,18 @@ func newBrokerTokenRigOn(t *testing.T, serving testServerOptions, options ...fun
 	serving.brokerTokens = func(database *store.Store) *ciphertoken.Verifier {
 		opts := ciphertoken.Options{
 			BrokerURL: broker.Server.URL,
-			Account:   ciphertoken.NewAccountToken(accountTokenFile(t, credentialTestAccountToken)),
+			Account:   ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", accountTokenFile(t, credentialTestAccountToken)),
 			Origins:   []string{testServerURL},
 			Replay:    store.NewDPoPProofs(database.Pool),
 			// What Dispatch itself passes: the check keys its bucket on the address
 			// Dispatch's own proxy-trust rule reads, never one of its own, and serves a
-			// read-only token on the reads of its read class (cmd/dispatch,
-			// brokerTokenVerifier).
-			Address:        auth.ForwardedAddress,
-			ServesReadOnly: true,
+			// read-only token on the reads of its read class, a results token on the routes its
+			// results list names and an approve-only token on the routes its approve list names
+			// (cmd/dispatch, brokerTokenVerifier).
+			Address:           auth.ForwardedAddress,
+			ServesReadOnly:    true,
+			ServesResults:     true,
+			ServesApproveOnly: true,
 		}
 		for _, option := range options {
 			option(&opts)
@@ -501,14 +516,7 @@ func TestABrokerPersonIsStoredCanonicalOnASessionsRow(t *testing.T) {
 		ID string `json:"id"`
 	}](t, commented).ID
 
-	var raw []byte
-	if err := rig.database.Pool.QueryRow(t.Context(), `select author from comments where id = $1`, commentID).Scan(&raw); err != nil {
-		t.Fatalf("read the comment's author: %v", err)
-	}
-	var author model.Actor
-	if err := json.Unmarshal(raw, &author); err != nil {
-		t.Fatalf("decode the comment's author %s: %v", raw, err)
-	}
+	author := storedAuthor(t, rig.database, commentID)
 	requireSessionProven(t, "the comment's author", author, true)
 	stored := "none"
 	if author.Owner != nil {
@@ -682,8 +690,8 @@ func requireSessionProven(t *testing.T, what string, actor model.Actor, want boo
 }
 
 // TestANamedBrokerTokenNamingTwoProjectsWritesNothing: no exchange mints a named token naming two
-// projects, and Dispatch writes its project limit only for one; such an answer is refused before
-// any write rather than read as a caller no project limits.
+// projects, and Dispatch reads a named token's project only where it names one. Such an answer is
+// refused before any write rather than read as a caller that names no project.
 func TestANamedBrokerTokenNamingTwoProjectsWritesNothing(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -725,9 +733,10 @@ func TestAnOlderBrokersNamedAnswerWritesNothing(t *testing.T) {
 	}
 }
 
-// TestANamedBrokerTokenLimitsWritesToItsProject: a token an operator's entry mapped to one
-// project writes that project and no other, as it always has.
-func TestANamedBrokerTokenLimitsWritesToItsProject(t *testing.T) {
+// TestANamedBrokerTokenWritesAnotherProject: a token an operator's entry mapped to one project
+// writes that project, and writes another project as a credential that names no project does
+// (INFRA-4799): an issue made in either is made in the project its body names.
+func TestANamedBrokerTokenWritesAnotherProject(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
 	caller := newBrokerCaller(t)
@@ -745,8 +754,11 @@ func TestANamedBrokerTokenLimitsWritesToItsProject(t *testing.T) {
 	other := rig.serve(caller.presenting(t, http.MethodPost, "/api/v1/issues", token, map[string]any{
 		"project": "OTHER", "title": "Written into another project", "spec": "# Spec",
 	}))
-	if refusal := decodeBody[refusalAnswer](t, other); other.Code != http.StatusForbidden || refusal.Code != codeProjectScope {
-		t.Fatalf("a named token's write into another project: status=%d body=%s, want 403 %s", other.Code, other.Body.String(), codeProjectScope)
+	if other.Code != http.StatusCreated {
+		t.Fatalf("a named token's write into another project: status=%d body=%s, want 201", other.Code, other.Body.String())
+	}
+	if issue := decodeBody[model.Issue](t, other); issue.Project != "OTHER" {
+		t.Fatalf("the issue written into another project is %s of project %q, want OTHER", issue.Key, issue.Project)
 	}
 }
 
@@ -1158,8 +1170,8 @@ func TestAServiceOnlyBrokerTokenIsRefusedEveryWrite(t *testing.T) {
 	}
 	for name, write := range writes {
 		t.Run(name, func(t *testing.T) {
-			if got := writeClasses[write.method+" "+write.pattern]; got != write.class {
-				t.Fatalf("%s %s is classed %q, want %q", write.method, write.pattern, got, write.class)
+			if route, _ := declaredRoute(write.method + " " + write.pattern); route.WriteClass != write.class {
+				t.Fatalf("%s %s is classed %q, want %q", write.method, write.pattern, route.WriteClass, write.class)
 			}
 			response := rig.serve(caller.presenting(t, write.method, write.path, token, write.body))
 			refusal := decodeBody[refusalAnswer](t, response)
@@ -1196,6 +1208,7 @@ func TestAServiceOnlyBrokerTokenIsRefusedEveryWrite(t *testing.T) {
 // (TestAServiceOnlyBrokerTokenIsRefusedEveryWrite), and so does a route that needs the person
 // scope, which such a token does not hold.
 func TestAPersonlessTokenWritesAsItsAccount(t *testing.T) {
+	t.Parallel()
 	rig := newBrokerTokenRig(t)
 	caller := newBrokerCaller(t)
 	const token = "a-token-of-an-account-entry-naming-no-person"
@@ -1323,6 +1336,7 @@ func TestAPersonlessTokenWritesAsItsAccount(t *testing.T) {
 // service and no person are tested elsewhere: a machine's answers true, and an account's and a
 // job's answer false (TestAPersonlessTokenWritesAsItsAccount, TestAJobBrokerTokenIsNamedByWhoami).
 func TestWhoamiSaysNoSignInForEveryCredentialThatMayWrite(t *testing.T) {
+	t.Parallel()
 	issuer := newServiceTokenIssuer(t)
 	rig := newBrokerTokenRigOn(t, testServerOptions{oidc: issuer.verifier(t)})
 	caller := newBrokerCaller(t)
@@ -1396,6 +1410,7 @@ func TestAServiceOnlyBrokerTokenWithNoProofIsRefused(t *testing.T) {
 // access-log line names that session as its caller and the broker token as its credential, with
 // the identity under the `service:` prefix. It captures the default logger, so it runs alone.
 func TestAJobBrokerTokenWritesAsItsSessionForItsService(t *testing.T) {
+	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	rig := newBrokerTokenRig(t)
 	caller := newBrokerCaller(t)
 	const token = "a-job-token-naming-one-project"
@@ -1511,8 +1526,8 @@ func TestAJobBrokerTokenWritesEveryClass(t *testing.T) {
 	}
 	for name, write := range writes {
 		t.Run(name, func(t *testing.T) {
-			if got := writeClasses[write.method+" "+write.pattern]; got != write.class {
-				t.Fatalf("%s %s is classed %q, want %q", write.method, write.pattern, got, write.class)
+			if route, _ := declaredRoute(write.method + " " + write.pattern); route.WriteClass != write.class {
+				t.Fatalf("%s %s is classed %q, want %q", write.method, write.pattern, route.WriteClass, write.class)
 			}
 			response := rig.serve(write.request(t))
 			if response.Code < 200 || response.Code > 299 {
@@ -1522,17 +1537,18 @@ func TestAJobBrokerTokenWritesEveryClass(t *testing.T) {
 	}
 }
 
-// TestAJobsNamedTokenIsHeldToItsProject: a job's token whose entry names one project is held to
-// the rule that holds a person's named token for that project. Each write below (one whose body
-// names another project, one to another project's object, and the deployment's own project
-// create) is sent under the job's token and under a person's named token for the same project,
-// and the job's answer has the status and the refusal code of the person's. At this release that
-// answer is 403 PROJECT_SCOPE for the first two and 403 PROJECT_SCOPE_DEPLOYMENT for the third
-// (dispatch://INFRA-264), and dispatch://INFRA-4799 changes it for the two tokens alike, so the
-// test pins no answer of its own. Where the person's answer is a refusal, the job's refused write
-// lands nothing. The job's writes into its own project are
-// TestAJobBrokerTokenWritesAsItsSessionForItsService's.
-func TestAJobsNamedTokenIsHeldToItsProject(t *testing.T) {
+// TestAJobsNamedTokenIsJudgedAsAPersonsNamedTokenForTheSameProject: a job's token whose entry
+// names one project is judged by the rule that judges a person's named token for that project.
+// Each write below (one whose body names another project, one to another project's object, and
+// the deployment's own project create) is sent under the job's token and under a person's named
+// token for the same project, and the job's answer has the status and the refusal code of the
+// person's. That answer is 201 for the issue made in the other project and for the comment on
+// the other project's issue, since a token that names one project writes a public project's
+// objects as a credential that names none does, and 403 PROJECT_SCOPE_DEPLOYMENT for the project
+// create (dispatch://INFRA-264). A person reads each write back: the job's write lands where the
+// answer is 201, and lands nothing where it is a refusal. The job's writes into its own project
+// are TestAJobBrokerTokenWritesAsItsSessionForItsService's.
+func TestAJobsNamedTokenIsJudgedAsAPersonsNamedTokenForTheSameProject(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
 	caller := newBrokerCaller(t)
@@ -1547,44 +1563,54 @@ func TestAJobsNamedTokenIsHeldToItsProject(t *testing.T) {
 		// job and person are the write's body under each token, each with a text of its own, so
 		// the job's write is told from the person's where both land.
 		job, person any
-		// read is where a person reads the job's write back, and written the text it would show.
+		// read is where a person reads the job's write back, and written the text it shows where
+		// the write landed, and must not show where it was refused.
 		read, written string
+		// status and code are the answer both tokens get: its status, and its refusal code, which
+		// is empty for a write that lands.
+		status int
+		code   string
 	}{
 		"an issue whose body names another project": {
 			method: http.MethodPost, path: "/api/v1/issues",
 			job:    map[string]any{"project": "OTHER", "title": "Filed by a job elsewhere", "spec": "# Spec"},
 			person: map[string]any{"project": "OTHER", "title": "Filed by a person elsewhere", "spec": "# Spec"},
 			read:   "/api/v1/issues?project=OTHER", written: "Filed by a job elsewhere",
+			status: http.StatusCreated,
 		},
 		"a comment on another project's issue": {
 			method: http.MethodPost, path: "/api/v1/issues/" + other.issue + "/comments",
 			job:    map[string]any{"body": "Written by a job elsewhere."},
 			person: map[string]any{"body": "Written by a person elsewhere."},
 			read:   "/api/v1/issues/" + other.issue + "/comments", written: "Written by a job elsewhere.",
+			status: http.StatusCreated,
 		},
 		"a project of the deployment's own": {
 			method: http.MethodPost, path: "/api/v1/projects",
 			job:    map[string]any{"key": "JOB", "name": "Job", "default_assignee": brokerTestPerson},
 			person: map[string]any{"key": "PERSON", "name": "Person", "default_assignee": brokerTestPerson},
 			read:   "/api/v1/projects", written: `"JOB"`,
+			status: http.StatusForbidden, code: codeProjectScopeDeployment,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			persons := rig.serve(caller.presenting(t, write.method, write.path, personToken, write.person))
 			jobs := rig.serve(caller.presenting(t, write.method, write.path, jobToken, write.job))
-			if decodeBody[refusalAnswer](t, jobs).Code != decodeBody[refusalAnswer](t, persons).Code || jobs.Code != persons.Code {
+			personCode := decodeBody[refusalAnswer](t, persons).Code
+			if persons.Code != write.status || personCode != write.code {
+				t.Fatalf("the person's named token for the same project: status=%d code=%q body=%s, want status=%d code=%q",
+					persons.Code, personCode, persons.Body.String(), write.status, write.code)
+			}
+			if decodeBody[refusalAnswer](t, jobs).Code != personCode || jobs.Code != persons.Code {
 				t.Fatalf("the job's token: status=%d body=%s, want the answer of the person's named token for the same project: status=%d body=%s",
 					jobs.Code, jobs.Body.String(), persons.Code, persons.Body.String())
-			}
-			if persons.Code < http.StatusBadRequest {
-				return
 			}
 			read := rig.asPerson(t, http.MethodGet, write.read, nil)
 			if read.Code != http.StatusOK {
 				t.Fatalf("read %s back: status=%d body=%s", write.read, read.Code, read.Body.String())
 			}
-			if strings.Contains(read.Body.String(), write.written) {
-				t.Fatalf("the job's refused write landed: %s", read.Body.String())
+			if landed, want := strings.Contains(read.Body.String(), write.written), write.status < http.StatusBadRequest; landed != want {
+				t.Fatalf("the job's write landed: %t, want %t: %s", landed, want, read.Body.String())
 			}
 		})
 	}

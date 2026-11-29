@@ -51,7 +51,7 @@ func ownerStepsWayBack(t *testing.T) string {
 // foreign key on issue_plans. A rollback undoes its newest migration first, so a rollback past
 // this release runs that migration's way back before ownerStepsWayBack, as its header and
 // docs/kubernetes.md say: the drop of issue_plans is refused while plan_roles stands.
-const planRolesMigration = "20261125114700_plan_roles.up.sql"
+const planRolesMigration = "20261128210001_plan_roles.up.sql"
 
 // runPlanRolesWayBack runs the way back the header of planRolesMigration carries, its psql block
 // (headerWayBackOf), on store, as an operator runs it before this release's block.
@@ -65,10 +65,12 @@ func runPlanRolesWayBack(t *testing.T, store *Store) {
 // noticeKindsBeforeOwnerSteps is the list of the notice kinds an architect is told in the release
 // this rollback goes back to (its validNoticeKinds): every kind of the tree's list but the five
 // that the release whose owner's plan picks the steps and the release whose owner does a step add:
-// task-stopped, plan-not-taken and retro-held, and owner-step and merge-forward-lost.
-// superviseOpsBeforeOwnerSteps is that release's list of supervise ops, which has neither step_stop
-// nor slot_credential. Both are copies because that release's code is not in the tree. Its list of
-// the kinds for the controller alone is this release's (controllerOnlyNoticeKind), unchanged.
+// task-stopped, plan-not-taken and retro-held, and owner-step and merge-forward-lost; and the two
+// #4065 adds, merge-holds-changed and provider-errors. superviseOpsBeforeOwnerSteps is that
+// release's list of supervise ops, which has neither step_stop nor slot_credential. Both are copies
+// because that release's code is not in the tree, and so is its list of the kinds for the
+// controller alone (controllerKindsBeforeOwnerSteps): it names unslotted and awaiting-person by
+// their words, since that release reads both and this one no longer sends either.
 var (
 	noticeKindsBeforeOwnerSteps = []record.NoticeKind{
 		"phase-finished", "worker-died", "worker-stalled", "worker-silent", "worker-background-stalled", "held",
@@ -79,8 +81,8 @@ var (
 		"session-lost", "session-forgotten", "session-store-fault",
 	}
 	controllerKindsBeforeOwnerSteps = []record.NoticeKind{
-		record.TriageNotice, record.SlotFreeNotice, record.TodoNotice, record.TickNotice, record.UnslottedNotice,
-		record.AwaitingPersonNotice, record.ParkedDecisionNotice, record.UpdateStalledNotice, record.ProviderErrorsNotice,
+		record.TriageNotice, record.SlotFreeNotice, record.TodoNotice, record.TickNotice, "unslotted",
+		"awaiting-person", record.ParkedDecisionNotice, record.UpdateStalledNotice, record.ProviderErrorsNotice,
 		record.TreeStalledNotice, record.ArchitectStalledNotice,
 	}
 	superviseOpsBeforeOwnerSteps = []record.SuperviseOp{"start", "suspend", "release", "tree_close", "issue_close", "pause_stop"}

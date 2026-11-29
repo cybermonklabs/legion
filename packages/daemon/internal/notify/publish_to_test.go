@@ -7,10 +7,12 @@ import (
 	"testing"
 )
 
-// PublishTo answers the session the listener's 200 names as the holder it forwarded the message
-// to, and "" for a 200 that names none, as a listener older than the field answers; neither is an
-// error, since the listener took the publish. A refusal is the error Publish makes of it.
-func TestPublishToAnswersTheHolderTheListenerForwardedTo(t *testing.T) {
+// Publish answers the session the listener's 200 names as the holder it forwarded the message to,
+// and "" for a 200 that names none, as a listener older than the field answers; neither is an
+// error, since the listener took the publish. A refusal is the error Publish makes of it. The
+// owner-step's executor reads that holder for the session its run records (the daemon's
+// ownerStepTold).
+func TestPublishAnswersTheHolderTheListenerForwardedTo(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		status int
@@ -29,9 +31,9 @@ func TestPublishToAnswersTheHolderTheListenerForwardedTo(t *testing.T) {
 				_, _ = w.Write([]byte(tc.body))
 			}))
 			defer server.Close()
-			holder, err := New(server.URL, "").PublishTo(context.Background(), "notifications.role.owner", "an owner-step", map[string]string{"kind": "owner-step"}, "key-1")
+			holder, err := New(server.URL, "").Publish(context.Background(), "notifications.role.owner", "an owner-step", map[string]string{"kind": "owner-step"}, "key-1")
 			if (err != nil) != tc.fails || holder != tc.holder {
-				t.Fatalf("PublishTo = %q, %v; want %q and an error %t", holder, err, tc.holder, tc.fails)
+				t.Fatalf("Publish = %q, %v; want %q and an error %t", holder, err, tc.holder, tc.fails)
 			}
 		})
 	}

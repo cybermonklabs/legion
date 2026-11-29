@@ -29,7 +29,7 @@ import (
 // A hook whose Every is not positive fires never. The loader refuses such a hook
 // (config's readHookEvery), so this is the guard that keeps a hook written by any other route
 // from dividing by nothing rather than a rule of its own.
-func (e *Engine) fireWorkBackHooks(ctx context.Context, tx pgx.Tx, issue record.Issue, from, to phase.Phase, counts map[string]int, pr *record.PullRequest) error {
+func (e *Engine) fireWorkBackHooks(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, from, to phase.Phase, counts map[string]int, pr *record.PullRequest) error {
 	pair := phase.Pair(from, to)
 	for _, hook := range e.cfg.Hooks {
 		if hook.On != HookEventWorkBack || hook.Every <= 0 || !hookSelects(hook, pair) {
@@ -39,7 +39,7 @@ func (e *Engine) fireWorkBackHooks(ctx context.Context, tx pgx.Tx, issue record.
 		if count <= 0 || count%hook.Every != 0 {
 			continue
 		}
-		if err := e.fireHook(ctx, tx, issue, hook, from, to, count, counts, pr); err != nil {
+		if err := e.fireHook(ctx, tx, issue, w, hook, from, to, count, counts, pr); err != nil {
 			return err
 		}
 	}
@@ -82,8 +82,9 @@ func hookCount(hook Hook, counts map[string]int) int {
 // A hook names roles of the deployment. A role the plan in force of the issue defines is the
 // plan's role, even where the deployment defines a role of that name (plan.Overrides, of the one
 // rule every reader of a role asks), and it takes none of the settings the deployment keys by that
-// name, a hook's prompt among them, so the firing passes it over on that issue
-// (record.Store.PlanRoleOf). Legion's names are no plan's and read no plan.
+// name, a hook's prompt among them, so the firing passes it over on that issue: w, the walk of the
+// issue's run the move read, holds the roles of that plan (Walk.planRole). Legion's names are no
+// plan's and read no plan.
 //
 // Each prompt names the claim of the agent that does its role's work in the round the move opened,
 // read once the move's start has written that agent, and the outbox publishes on that claim's
@@ -95,16 +96,19 @@ func hookCount(hook Hook, counts map[string]int) int {
 // called, so a task whose step of the type testing is a checker's prompts the checker for the
 // tester, the owner where that step's key is owner, and nobody for a role whose work no step of
 // the task does. The claim is the one the start of that step names, whether or not the step has
-// run, and whether a role has a session is not read here: a claim no session holds is ended
-// undelivered by the outbox with a log line, as any role message is. Every other role a hook names,
-// a role of the deployment or the merger, names the claim of the worker on its role's step
-// (roleRowWorker): the claim its phases row names, and the owner's own claim where that row runs a
-// step the owner works, whatever claim the row names there.
+// run, and whether a role has a session is not read here: for a claim no session holds, the
+// outbox's row waits an hour for a session to hold the role (internal/daemon's
+// publishKeptToRole), holding no pod while the role has no claim (internal/store's
+// idleWaitingRow), then ends undelivered with a message on the issue that names the hook's
+// prompt (keptRoleMessageEnded). Every other role a hook names, a role of the deployment or the
+// merger, names the claim of the worker on its role's step (roleRowWorker): the claim its phases
+// row names, and the owner's own claim where that row runs a step the owner works, whatever claim
+// the row names there.
 //
 // The counts map is the task's own (recordPass) and is handed to each row as it stands: the outbox
 // row encodes it at once (record.NewOutboxRow), and nothing writes to it after the move that
 // raised it, so the firing copies nothing.
-func (e *Engine) fireHook(ctx context.Context, tx pgx.Tx, issue record.Issue, hook Hook, from, to phase.Phase, count int, counts map[string]int, pr *record.PullRequest) error {
+func (e *Engine) fireHook(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, hook Hook, from, to phase.Phase, count int, counts map[string]int, pr *record.PullRequest) error {
 	// The pull request is named as GitHub names it, owner/name#n, and is left out for an issue
 	// whose record holds none: a hook can fire on a move made before the pull request exists.
 	pull := ""
@@ -112,24 +116,15 @@ func (e *Engine) fireHook(ctx context.Context, tx pgx.Tx, issue record.Issue, ho
 		pull = fmt.Sprintf("%s#%d", pr.Repo, pr.Number)
 	}
 	prompted := make([]string, 0, len(hook.Roles))
-	w, err := e.walk(ctx, tx, issue)
-	if err != nil {
-		return err
-	}
 	for _, role := range hook.Roles {
 		if slices.Contains(prompted, string(role)) {
 			continue
 		}
-		if !plan.IsLegionName(string(role)) {
-			_, planned, err := e.store.PlanRoleOf(ctx, tx, issue.Key, string(role))
-			if err != nil {
-				return err
-			}
-			if plan.Overrides(string(role), planned) {
-				continue
-			}
+		if !plan.IsLegionName(string(role)) && plan.Overrides(string(role), w.planRole(string(role)) != nil) {
+			continue
 		}
 		var worker claim.Token
+		var err error
 		if _, step := plan.BuiltinRole(string(role)); step && claim.IsBuiltin(role) {
 			// A role of Legion's that does a step's work is the agent of the task's step that does
 			// that work where the move left it (workAgent), as a merge forward's ask and a

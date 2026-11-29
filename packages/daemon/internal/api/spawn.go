@@ -37,7 +37,7 @@ type SpawnRequest struct {
 func (s *server) refuseMovedSpawn(w http.ResponseWriter, r *http.Request, issue string, role claim.Role, token claim.Token) {
 	now, err := s.workerToken(r.Context(), issue, role)
 	if err != nil {
-		s.operatorFailure(w, r, "spawn", token, err)
+		s.operationFailure(w, r, supervise.SuspendedByOperator, "spawn", token, err)
 		return
 	}
 	s.refuse(w, r, http.StatusConflict, fmt.Sprintf(
@@ -76,14 +76,14 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	role := string(req.Role)
-	if !claim.IsBuiltin(req.Role) && (plan.RunsAs(role) != phase.Step || !s.deployment.Defines(role)) {
+	if !claim.IsBuiltin(req.Role) && !s.spawnableDeploymentRole(role) {
 		s.refuse(w, r, http.StatusBadRequest, fmt.Sprintf("role %q is not a spawnable role; deployment-defined roles: %s",
 			req.Role, s.deploymentRoleNames()))
 		return
 	}
 	token, err := s.workerToken(r.Context(), req.Issue, req.Role)
 	if err != nil {
-		s.operatorFailure(w, r, "spawn", token, err)
+		s.operationFailure(w, r, supervise.SuspendedByOperator, "spawn", token, err)
 		return
 	}
 	ctx, decided := s.decision(r, token)
@@ -97,18 +97,18 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 	if s.refusedWhilePaused(w, r, "spawn", c) {
 		return
 	}
-	if req.Tree == req.Issue && req.Role == claim.RoleArchitect {
+	if claim.IsTreeArchitect(req.Role, req.Issue, req.Tree) {
 		if _, err := s.trees.OpenOperatorTreeLifecycle(ctx, s.project, req.Tree, s.drawExperiments(req.Tree)); errors.Is(err, treelifecycle.ErrCleanupReserved) {
 			s.refuse(w, r, http.StatusConflict, fmt.Sprintf("operator tree %s is waiting for durable cleanup: %v", req.Tree, err))
 			return
 		} else if err != nil {
-			s.operatorFailure(w, r, "spawn", token, err)
+			s.operationFailure(w, r, supervise.SuspendedByOperator, "spawn", token, err)
 			return
 		}
 	}
 	m, created, err := s.supervisor.Create(ctx, c, req.Prompt)
 	if err != nil {
-		s.operatorFailure(w, r, "spawn", token, err)
+		s.operationFailure(w, r, supervise.SuspendedByOperator, "spawn", token, err)
 		return
 	}
 	// The operator is waiting on this answer, so the wake pacing never holds this launch
@@ -125,12 +125,12 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 			s.refuseMovedSpawn(w, r, req.Issue, req.Role, token)
 			return
 		}
-		s.operatorFailure(w, r, "spawn", token, err)
+		s.operationFailure(w, r, supervise.SuspendedByOperator, "spawn", token, err)
 		return
 	}
 	if req.Task != "" {
 		if err := m.Handle(judged, supervise.RequestDeliver{Claim: token, Task: req.Task}); err != nil {
-			s.operatorFailure(w, r, "deliver", token, err)
+			s.operationFailure(w, r, supervise.SuspendedByOperator, "deliver", token, err)
 			return
 		}
 	}
@@ -142,12 +142,18 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 	s.writeUnparsedAnswer(w, r, status, s.operatorAnswer(ctx, m.Claim()))
 }
 
+// spawnableDeploymentRole says whether role is a role of the deployment the operator may start: one
+// the deployment's settings define that runs as the phase step and is none of Legion's six. The
+// plan's built-in steps, including owner acceptance, are not deployment roles.
+func (s *server) spawnableDeploymentRole(role string) bool {
+	return plan.RunsAs(role) == phase.Step && !claim.IsBuiltin(claim.Role(role)) && s.deployment.Defines(role)
+}
+
 // deploymentRoleNames lists the spawnable roles configured in addition to Legion's six.
 func (s *server) deploymentRoleNames() string {
 	var names []string
 	for role := range s.deployment.Roles {
-		// The plan's built-in steps, including owner acceptance, are not deployment roles.
-		if plan.RunsAs(role) == phase.Step && !claim.IsBuiltin(claim.Role(role)) {
+		if s.spawnableDeploymentRole(role) {
 			names = append(names, role)
 		}
 	}

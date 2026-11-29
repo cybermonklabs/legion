@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -14,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -108,5 +110,56 @@ func TestATickBuildsARoleOfTheDeploymentOnceForEveryIssuePod(t *testing.T) {
 	defer mu.Unlock()
 	if got := built["checker"]; len(got) != 1 {
 		t.Errorf("the tick built the checker's bundle for the issues %q, want one build for both pods of the repository", got)
+	}
+}
+
+// A read of the plan that fails while a launch judges the App its slot holds (slotAppChanges) is an
+// error the launch retries, never a slot read as starting another App: that answer would hold the
+// launch for the pod's update round, which a read that failed for a moment must not cost. The
+// agent coder's slot holds the App of the plan's coder, read on the slot's own name; its claim,
+// launched again as the implementer (a name of Legion's, whose App reads no plan), meets a plan
+// that cannot be read for the slot's name. The control is the same launch with the plan readable,
+// which starts in the kept pod: the implementer and the coder act as one App.
+//
+// Before the fix the failed read answered that the slot changes App, and the launch waited for
+// the pod's update round.
+func TestAFailedPlanReadOfTheAppASlotHoldsIsAnErrorAndNoWaitForTheRound(t *testing.T) {
+	coder := claim.Token("legion-legion-legion-208-coder")
+	for _, tc := range []struct {
+		name  string
+		fails bool
+	}{
+		{"the plan cannot be read", true},
+		{"the control: the plan reads", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			failing := new(atomic.Bool)
+			planned := func(ctx context.Context, issue string, role claim.Role) (appauth.Planned, error) {
+				if failing.Load() {
+					return appauth.Planned{}, errors.New("the store is down")
+				}
+				return planOfTheRigsIssue(ctx, issue, role)
+			}
+			g := newRig(t, nil, withPlanAgents(map[claim.Agent]claim.Role{"coder": "coder"}),
+				withProjectTokensOf(refusingOwnerTokens{refuse: new(atomic.Bool)}, planned))
+			first := testSpec(t, coder, "coder", testTree)
+			first.PlanRole = true
+			loc := g.spawn(first)
+			launcher := redialWaiting(t, g, coder, 0, false, false)
+			failing.Store(tc.fails)
+			again, err := g.r.Spawn(g.ctx, nextGeneration(testSpec(t, coder, claim.RoleImplementer, testTree), 2))
+			if !tc.fails {
+				if err != nil || again.Sandbox == nil || again.Sandbox.PodUID != loc.Sandbox.PodUID {
+					t.Fatalf("Spawn of generation 2 as the implementer = %+v, %v, want it started in the kept pod %s", again.Sandbox, err, loc.Sandbox.PodUID)
+				}
+				return
+			}
+			if errors.Is(err, runtime.ErrAwaitsPodUpdate) || err == nil || !strings.Contains(err.Error(), "the store is down") {
+				t.Fatalf("Spawn of generation 2 as the implementer = %v, want the failed read's error, which is not runtime.ErrAwaitsPodUpdate", err)
+			}
+			if got := launcher.commands(); got != "" {
+				t.Errorf("the failed launch sent the coder's launcher %q, want nothing", got)
+			}
+		})
 	}
 }
