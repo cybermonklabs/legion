@@ -265,9 +265,11 @@ var statusLabelsOrParentWriters = []struct{ path, reason string }{
 	{judgedIssueWriter, "the PATCH's write core, whose every write R26 judges: it calls " + issueWritePlanCheck + ", which opens with " + legionStatusGuard + ", before its first write"},
 	{"internal/dispatch/api/issue_create.go", "the creation of an issue, which R26 never refuses: it writes the new issue's parent and labels, and no status"},
 	{"cmd/dispatch-seed/", "the seeding tool, which fills an empty database before a server runs on it, and which no request reaches"},
-	{"internal/dispatch/delivery/deliveryseed/deliveryseed.go", "the delivery history fixture: it seeds synthetic issues, with their statuses, into a database that tests (through deliverytest.Seed) write for a check to count over, " +
+	{"internal/dispatch/delivery/deliveryseed/deliveryseed.go", "the delivery history fixture: it seeds synthetic issues, with their statuses, into a database that tests (through deliverytest.Seed) and the eval fixture loader (evals/evalfixture) write for a check to count over, " +
 		serverImportsNone},
-	{"internal/dispatch/legion/legionseed/legionseed.go", "the Legion history fixture: it seeds synthetic issues, with their statuses and parents, into a database that tests (through legiontest.Seed) write for a check to count over, " +
+	{"internal/dispatch/evals/evalfixture/attribution.go", "the eval checks' fixture loader's attribution case: it seeds a synthetic issue, with its status, into a database that tests, its command (cmd) and the bench loader (evals/evalbench) load for a check to read, " +
+		serverImportsNone},
+	{"internal/dispatch/legion/legionseed/legionseed.go", "the Legion history fixture: it seeds synthetic issues, with their statuses and parents, into a database that tests (through legiontest.Seed) and the two eval loaders (evals/evalfixture, evals/evalbench) write for a check to count over, " +
 		serverImportsNone},
 }
 
@@ -276,7 +278,7 @@ var statusLabelsOrParentWriters = []struct{ path, reason string }{
 // TestNoServerPackageImportsTheFixtureWriters holds to the server's own packages.
 const serverImportsNone = "and which no request reaches: no package of the server imports it"
 
-// TestNoServerPackageImportsTheFixtureWriters holds the claim the two writers of
+// TestNoServerPackageImportsTheFixtureWriters holds the claim three writers of
 // statusLabelsOrParentWriters are exempt on, that no package of the server imports them: no
 // function of the server's call graph (copyLockGraph, every package of the module that `go list
 // -deps ./cmd/dispatch` lists, read from its source) is declared in the directory of any of their
@@ -299,8 +301,8 @@ func TestNoServerPackageImportsTheFixtureWriters(t *testing.T) {
 			}
 		}
 	}
-	if exempt != 2 {
-		t.Fatalf("statusLabelsOrParentWriters names %d writers as imported by no package of the server, want the two fixtures", exempt)
+	if exempt != 3 {
+		t.Fatalf("statusLabelsOrParentWriters names %d writers as imported by no package of the server, want the three fixtures", exempt)
 	}
 }
 
@@ -694,8 +696,10 @@ func TestTheJudgedWriterGuardSeesAPlantedWriter(t *testing.T) {
 		want bool
 	}{
 		{"internal/dispatch/delivery/deliveryseed/deliveryseed.go", true},
+		{"internal/dispatch/evals/evalfixture/attribution.go", true},
 		{"internal/dispatch/legion/legionseed/legionseed.go", true},
 		{"internal/dispatch/delivery/deliveryseed/other.go", false},
+		{"internal/dispatch/evals/evalfixture/other.go", false},
 		{"internal/dispatch/legion/legionseed/other.go", false},
 		{"internal/dispatch/delivery/deliveryseed/", false},
 		{"internal/dispatch/legion/legionseed/legionseed_test.go", false},

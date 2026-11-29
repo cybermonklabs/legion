@@ -71,21 +71,26 @@ const anchoredWriteExemption = "an anchored comment, ask or suggestion writes a 
 // to describe the opposite of what the handler does. No test hook reaches a document write today:
 // a hook that does goes in with the reason "a test hook, mounted only with TestHooksEnabled".
 var specWriterExempt = map[string]string{
-	"POST /api/v1/issues/{key}/comments":   anchoredWriteExemption,
-	"POST /api/v1/artifacts/{id}/comments": anchoredWriteExemption,
-	"POST /api/v1/issues/{key}/asks":       anchoredWriteExemption,
-	"POST /api/v1/artifacts/{id}/asks":     anchoredWriteExemption,
-	"POST /api/v1/projects":                evalsDocumentExemption,
-	"POST /api/v2/issues/{key}/comments":   anchoredWriteExemption,
-	"POST /api/v2/artifacts/{id}/comments": anchoredWriteExemption,
-	"POST /api/v2/issues/{key}/asks":       anchoredWriteExemption,
-	"POST /api/v2/artifacts/{id}/asks":     anchoredWriteExemption,
-	"POST /api/v2/projects":                evalsDocumentExemption,
+	"POST /api/v1/issues/{key}/comments":                anchoredWriteExemption,
+	"POST /api/v1/artifacts/{id}/comments":              anchoredWriteExemption,
+	"POST /api/v1/issues/{key}/asks":                    anchoredWriteExemption,
+	"POST /api/v1/artifacts/{id}/asks":                  anchoredWriteExemption,
+	"POST /api/v1/projects":                             evalsDocumentExemption,
+	"POST /api/v1/projects/{key}/evals":                 evalsDocumentExemption,
+	"POST /api/v1/projects/{key}/evals/{slug}/readings": evalsDocumentExemption,
+	"POST /api/v2/issues/{key}/comments":                anchoredWriteExemption,
+	"POST /api/v2/artifacts/{id}/comments":              anchoredWriteExemption,
+	"POST /api/v2/issues/{key}/asks":                    anchoredWriteExemption,
+	"POST /api/v2/artifacts/{id}/asks":                  anchoredWriteExemption,
+	"POST /api/v2/projects":                             evalsDocumentExemption,
+	"POST /api/v2/projects/{key}/evals":                 evalsDocumentExemption,
+	"POST /api/v2/projects/{key}/evals/{slug}/readings": evalsDocumentExemption,
 }
 
 // evalsDocumentExemption is why specWriterExempt leaves unchecked the routes that write a document
-// only through the eval registry (specWriterRegistryPkg): a project's create, which seeds its
-// evals-md.
+// only through the eval registry (specWriterRegistryPkg), at each version: a project's create,
+// which seeds its evals-md, and the register and readings writes, which write an eval's section
+// into it.
 const evalsDocumentExemption = "it writes only the project's evals-md (dispatch://INFRA-2916, R5), a document of the project " +
 	"that the eval registry creates and edits (evals' createDocument and editDocument), never an issue's spec or " +
 	"Verification document, the two documents the check judges the writer of (spec_writer.go)"

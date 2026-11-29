@@ -30,9 +30,8 @@ const storeStepWait = 20 * time.Second
 // TestEveryApiStoreWriterTakesTheStoreLockOrder is this package's half of the check
 // c-lock-order. graphstore's TestEveryStoreWriteCallSiteIsListed lists every call site of the node
 // and tuple store's writers, beside the test that drives each site's lock steps. Twelve of them
-// live here, and two outside it, docs' QueueNewArtifact, which this package's upload reaches, and
-// evals' queueDocumentEvent, which this test reaches by calling the eval registry's write
-// (evals.Store.Register), and this test drives them all:
+// live here, and two outside it that this package's routes reach, docs' QueueNewArtifact and
+// evals' queueDocumentEvent, and this test drives them all:
 //
 //   - the comment path (createCommentFor, through queueCommentRow, which queues the node through
 //     graphstore.QueueNodes before the row, and queueCommentCreated, which queues the tuples
@@ -57,11 +56,10 @@ const storeStepWait = 20 * time.Second
 //     that recorded the version: an upload creating an issue's document (storeArtifact), an edit
 //     of a project document (editArtifact, through commitArtifactVersionEvent), an issue's
 //     create with its spec (createIssue), and two register writes of a new eval, whose method the
-//     registry writes into the project's evals-md (evals' queueDocumentEvent), each a call of the
-//     registry's write on the one connection the routes' server runs on: one edits the document
-//     the test's first register write created (createEvalsDocument), which has its node
-//     already, and one, in a project made by SQL, which holds no evals-md, creates the document
-//     holding the eval's section (evals' createDocument, through docs.QueueNewArtifact). The
+//     registry writes into the project's evals-md (evals' queueDocumentEvent): one edits the
+//     document the project's create seeded, which has its node already, and one, in a project
+//     made by SQL, which holds no evals-md, creates the document holding the eval's section
+//     (evals' createDocument, through docs.QueueNewArtifact), as a project's create does. The
 //     upload, the issue's create and the registry's create also write the node of what they
 //     create - the document's, and the issue's and its spec's - before the row that names it, and
 //     so before the version whose insert writes the fence row, which names that row; the
@@ -89,14 +87,12 @@ const storeStepWait = 20 * time.Second
 // None of them locks the event's project row, and every run is held to locking no projects row,
 // with two exceptions. The issue's create writes an issue that does not exist before it, so its
 // owner is its project, whose row it numbers the issue with (projectOwner). A new document's row
-// and an eval's rows name their project, whose foreign key takes the project row `for key share`,
-// and that conflicts with no lock an event's project is taken with (projectKeyShare).
+// names its project, whose foreign key takes the project row `for key share`, and that conflicts
+// with no lock an event's project is taken with (projectKeyShare).
 func TestEveryApiStoreWriterTakesTheStoreLockOrder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	rig := newStoreWriterRig(t)
-	// The eval paths edit the project's evals-md, which a project's create does not make.
-	rig.createEvalsDocument(t)
 	for _, writer := range []storeWriter{
 		rig.commentCreate("createCommentFor on an issue", "/api/v1/issues/"+rig.issue+"/comments",
 			ownerLockStep(store.IssueOwner(rig.issue))),
@@ -639,16 +635,15 @@ func (r *storeWriterRig) documentEdit() storeWriter {
 	}
 }
 
-// evalRegister is a register write of a new eval of the project, called on the registry directly
-// (evals.Store.Register, registerEval), whose method the registry adds to the project's evals-md
-// as a section: one batch of edits (writeMethod, editDocument), then the version it reached and
-// that version's artifact.version event, and right after the event what the version's block index
-// stated under it (evals' queueDocumentEvent, graphstore.QueueCaused). It takes the eval's own
-// lock first, which no store writer takes, then the document's owner lock (lockDocument), and then
-// writes as an edit of the document does. The test's first register write created the document, so
-// its fence row is there and is held as a row; the new section's nodes and rows are held as their
-// tables. The eval's own rows name the project, so the write holds that project's row
-// `for key share` (projectKeyShare).
+// evalRegister is a register write of a new eval of the project through the register route
+// (evals.Store.Register), whose method the registry adds to the project's evals-md as a section:
+// one batch of edits (writeMethod, editDocument), then the version it reached and that version's
+// artifact.version event, and right after the event what the version's block index stated under
+// it (evals' queueDocumentEvent, graphstore.QueueCaused). It takes the eval's own lock first, which
+// no store writer takes, then the document's owner lock (lockDocument), and then writes as an edit
+// of the document does. The project's create seeded the document, so its fence row is there and
+// is held as a row; the new section's nodes and rows are held as their tables. The eval's own rows
+// name the project, so the write holds that project's row `for key share` (projectKeyShare).
 func (r *storeWriterRig) evalRegister() storeWriter {
 	return storeWriter{
 		name: "queueDocumentEvent after an eval's register write", projectKeyShare: true,
@@ -670,25 +665,27 @@ func (r *storeWriterRig) evalRegister() storeWriter {
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
 			slug := r.fresh("lock-steps-eval")
 			return storeWriterRun{write: func() error {
-				return r.registerEval(ctx, r.project, slug, "What the lock steps' register write "+slug+" counts.")
+				return statusOrError(evalRequest(t, r.call, http.MethodPost, "/api/v1/projects/"+r.project+"/evals", map[string]any{
+					"slug": slug, "doc_text": "What the lock steps' register write " + slug + " counts.",
+				}, slug), http.StatusCreated)
 			}}
 		},
 	}
 }
 
 // evalRegisterCreatingTheDocument is a register write of a new eval of a project that holds no
-// evals-md, called on the registry directly as evalRegister is: the registry creates the document
-// holding the eval's section (evals' createDocument, through docs.CreateDocument and
-// QueueNewArtifact), then appends its artifact.created and, under it, what the document's node
-// write and its block index stated (queueDocumentEvent, graphstore.QueueCaused). It takes the
-// eval's own lock first, which no store writer takes, then the project's documents' lock, under
-// which it finds no document (lockDocument); the document does not exist yet, so the write takes
-// no owner lock of it before its event's append. From there it writes as an upload creating a
-// document does (documentUpload): the document's node, then its row, its version with the fence
-// row, the block nodes, held by the run's held block, a callout the method holds, and the block
-// rows, then the event and the tuples. Each run makes a project of its own by SQL, which holds no
-// evals-md, so each run's write creates the document. The eval's rows and the document's row name
-// that project, so the write holds its row `for key share` (projectKeyShare).
+// evals-md, as a project made by SQL holds none: the registry creates the document holding the
+// eval's section (evals' createDocument, through docs.CreateDocument and QueueNewArtifact), the
+// branch every project's create runs (evals.Store.EnsureTx), then appends its artifact.created
+// and, under it, what the document's node write and its block index stated (queueDocumentEvent,
+// graphstore.QueueCaused). It takes the eval's own lock first, which no store writer takes, then
+// the project's documents' lock, under which it finds no document (lockDocument); the document
+// does not exist yet, so the write takes no owner lock of it before its event's append. From there
+// it writes as an upload creating a document does (documentUpload): the document's node, then its
+// row, its version with the fence row, the block nodes, held by the run's held block, a callout
+// the method holds, and the block rows, then the event and the tuples. Each run makes a project
+// of its own by SQL, so each run's write creates the document. The eval's rows and the document's
+// row name that project, so the write holds its row `for key share` (projectKeyShare).
 func (r *storeWriterRig) evalRegisterCreatingTheDocument() storeWriter {
 	return storeWriter{
 		name: "queueDocumentEvent after an eval's register write creating the evals-md", projectKeyShare: true,
@@ -713,35 +710,12 @@ func (r *storeWriterRig) evalRegisterCreatingTheDocument() storeWriter {
 			return storeWriterRun{
 				made: made, project: project,
 				write: func() error {
-					return r.registerEval(ctx, project, slug, "What the lock steps' register write "+slug+" counts.\n\n"+heldBlockMarkdown("Why it counts it."))
+					return statusOrError(evalRequest(t, r.call, http.MethodPost, "/api/v1/projects/"+project+"/evals", map[string]any{
+						"slug": slug, "doc_text": "What the lock steps' register write " + slug + " counts.\n\n" + heldBlockMarkdown("Why it counts it."),
+					}, slug), http.StatusCreated)
 				},
 			}
 		},
-	}
-}
-
-// registerEval is the register write of the new eval slug of project, its method docText, as
-// alice, called on the registry over the rig's one connection (storeWriterRig's registry), and
-// answers how it ended.
-func (r *storeWriterRig) registerEval(ctx context.Context, project, slug, docText string) error {
-	_, err := r.registry.Register(ctx, evals.Registration{
-		Project: project, Slug: slug, Caller: model.Actor{Kind: "user", ID: "alice"}, DocText: evals.Set(docText),
-	})
-	return err
-}
-
-// createEvalsDocument is the first register write of an eval of the rig's project, before any
-// write under test holds anything: a project's create makes no evals-md, so this write creates
-// the one evalRegister edits, and the rig keeps its id (storeWriterRig's evals).
-func (r *storeWriterRig) createEvalsDocument(t *testing.T) {
-	t.Helper()
-	if err := r.registerEval(t.Context(), r.project, "lock-steps-first", "What the lock steps' first register write counts."); err != nil {
-		t.Fatalf("register the first eval of project %s, which creates its %s: %v", r.project, evals.DocumentSlug, err)
-	}
-	if err := r.database.Pool.QueryRow(t.Context(), `
-		select id::text from artifacts where project_key = $1 and issue_key is null and slug = $2
-	`, r.project, evals.DocumentSlug).Scan(&r.evals); err != nil {
-		t.Fatalf("read the %s the first register write of project %s created: %v", evals.DocumentSlug, r.project, err)
 	}
 }
 
@@ -1155,8 +1129,9 @@ func firstTakers(steps []storeStep) map[tableLock]int {
 
 // --- the rig ------------------------------------------------------------------------------
 
-// storeWriterRig is the database the paths write: an issue with its spec and a project document,
-// on one project, a comment on the issue mentioning the session s1 and a message to s1, each
+// storeWriterRig is the database the paths write: an issue with its spec, a project document and
+// the evals-md the project's create seeded, on one project, a comment on the issue mentioning the
+// session s1 and a message to s1, each
 // delivered, an ask alice opened on the issue, and an approval request of the spec, waiting on
 // the person. Every write under test runs on a second server over the same dependencies whose
 // store is one connection of its own, so the backend a write runs on is known before it starts
@@ -1172,13 +1147,8 @@ type storeWriterRig struct {
 	issue     string
 	spec      string
 	document  string
-	// evals is the project's evals-md, which createEvalsDocument's register write of a first eval
-	// created (evals.Store.Register); it is empty until a test calls that.
+	// evals is the project's evals-md, which the project's create seeded (evals.Store.EnsureTx).
 	evals string
-	// registry is the eval registry over callStore's one connection, with the call server's
-	// document service and broker: no route reaches the registry's write, so the eval paths call
-	// it here (registerEval).
-	registry *evals.Store
 	// mentioned is the comment whose mention attempt the comment delivery's settle settles, and
 	// message the message whose attempt the message delivery's settle settles.
 	mentioned string
@@ -1215,6 +1185,11 @@ func newStoreWriterRig(t *testing.T) *storeWriterRig {
 		handler: handler, database: database,
 		project: "LOCK", issue: issue.Key, spec: issue.PrimaryArtifactID, document: document.ID,
 	}
+	if err := database.Pool.QueryRow(context.Background(), `
+		select id::text from artifacts where project_key = $1 and issue_key is null and slug = $2
+	`, rig.project, evals.DocumentSlug).Scan(&rig.evals); err != nil {
+		t.Fatalf("read the %s the create of project %s seeded: %v", evals.DocumentSlug, rig.project, err)
+	}
 
 	rig.callStore = storetest.SingleConnection(t, database)
 	callDeps := deps
@@ -1225,7 +1200,6 @@ func newStoreWriterRig(t *testing.T) *storeWriterRig {
 	t.Cleanup(Register(call, t.Context(), callDeps).Wait)
 	rig.call = call
 	rig.direct = directServer(callDeps)
-	rig.registry = evals.New(rig.callStore, callDeps.Docs, callDeps.Events, callDeps.Attributor)
 
 	mentioned := decodeMentionedComment(t, postMentionedComment(t, handler, rig.issue, map[string]any{
 		"body": "Can this ship, @s1?", "mentions": []map[string]any{{"target": "session:s1"}},

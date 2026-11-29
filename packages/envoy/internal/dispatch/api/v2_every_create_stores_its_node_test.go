@@ -75,7 +75,11 @@ func TestEveryV2CreateStoresItsNode(t *testing.T) {
 		if call.id != nil {
 			pattern = strings.Replace(pattern, "{id}", call.id(fixture), 1)
 		}
-		response := call.sendAs(t, rig.handler, method, fixture.path(pattern))
+		target := fixture
+		if call.project != "" {
+			target.project = call.project
+		}
+		response := call.sendAs(t, rig.handler, method, target.path(pattern))
 		if call.succeeds && (response.Code < 200 || response.Code > 299) {
 			t.Errorf("%s answered %d %s, want a 2xx", name, response.Code, response.Body.String())
 			continue
@@ -125,11 +129,14 @@ func (c v2CreateCall) sendAs(t *testing.T, handler http.Handler, method, path st
 // suggestion, which /api/v2 writes as the comment's state. The /api/v1 edits and the
 // named versions answer to one /api/v2 route each, which takes the document by its id. The accept
 // takes the fixture's suggestion and the rebuild its unloadable document, as their /api/v1 rows
-// do (everyKindFixture.path).
+// do (everyKindFixture.path). The project create takes the /api/v1 body, whose seed creates the
+// project's evals-md. The register and readings writes are one row each, served at both
+// versions, so each /api/v2 mount is called as its /api/v1 mount is, on the same project.
 var v2CreateCalls = map[string]v2CreateCall{
 	"POST /api/v2/issues":                           {postCall: postCalls["POST /api/v1/issues"]},
 	"POST /api/v2/issues/{key}/artifacts":           {postCall: postCalls["POST /api/v1/issues/{key}/artifacts"]},
 	"POST /api/v2/projects/{key}/artifacts":         {postCall: postCalls["POST /api/v1/projects/{key}/artifacts"]},
+	"POST /api/v2/projects":                         {postCall: postCalls["POST /api/v1/projects"]},
 	"POST /api/v2/issues/{key}/asks":                {postCall: postCalls["POST /api/v1/issues/{key}/asks"]},
 	"POST /api/v2/artifacts/{id}/asks":              {postCall: postCalls["POST /api/v1/artifacts/{id}/asks"]},
 	"POST /api/v2/issues/{key}/comments":            {postCall: postCalls["POST /api/v1/issues/{key}/comments"]},
@@ -144,6 +151,10 @@ var v2CreateCalls = map[string]v2CreateCall{
 	"POST /api/v2/agents/{session_id}/artifacts":    {postCall: postCalls["POST /api/v1/agents/{session_id}/artifacts"]},
 	"POST /api/v2/artifacts/{id}/edits":             {postCall: postCalls["POST /api/v1/artifacts/{id}/edits"]},
 	"POST /api/v2/artifacts/{id}/versions":          {postCall: postCalls["POST /api/v1/artifacts/{id}/versions"]},
+	"POST /api/v2/projects/{key}/evals":             {postCall: postCalls["POST /api/v1/projects/{key}/evals"]},
+	"POST /api/v2/projects/{key}/evals/{slug}/readings": {
+		postCall: postCalls["POST /api/v1/projects/{key}/evals/{slug}/readings"],
+	},
 	"POST /api/v2/artifacts/{id}/rebuilds": {
 		postCall: postCalls["POST /api/v1/artifacts/{id}/rebuild"],
 		id:       func(f everyKindFixture) string { return f.unloadable },

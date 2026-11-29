@@ -90,8 +90,13 @@ const postHistoryStatement = `\bleft\s+join\s+lateral\s*\(\s*select\s+id,\s*body
 const evalWindowNow = "the default window ends at the moment the read was answered, which each read takes from its own clock"
 
 // evalWindowVolatile is the window of an eval read's answer, which ends at the moment it was
-// answered.
-var evalWindowVolatile = []volatileMember{{"window.from", evalWindowNow}, {"window.to", evalWindowNow}}
+// answered; evalReadVolatile is that and the refresher's age the list and detail reads state,
+// counted to that moment (evals.RefresherAgeIn).
+var (
+	evalWindowVolatile = []volatileMember{{"window.from", evalWindowNow}, {"window.to", evalWindowNow}}
+	evalReadVolatile   = slices.Concat(evalWindowVolatile,
+		[]volatileMember{{"freshness.refresher_age_seconds", "the refresher's age, counted to the moment the read was answered"}})
+)
 
 // readRowDrives is the drive of every read row of the table (readWritesNothing), keyed
 // "GET <pattern>", as a route names itself: the request that shows the row writes nothing a read may
@@ -109,10 +114,18 @@ var readRowDrives = map[string]rowDrive{
 		statement: statementOf(`\btext_lexemes\s+as\s*\(`),
 	},
 	// Every project the seed makes holds its evals (the project write seeds them, evals.Store's
-	// EnsureTx); the items read counts the readings of one.
+	// EnsureTx); each read counts the page of them, or the versions or the readings of one.
+	"GET /api/v1/projects/{key}/evals": {target: "/api/v1/projects/$project/evals",
+		statement: statementOf(`\bselect\s+count\(\*\)\s+from\s+evals_current\s+where\s+project_key\s*=\s*any\(\$1::text\[\]\)`),
+		volatile:  evalReadVolatile},
+	"GET /api/v1/projects/{key}/evals/{slug}": {target: "/api/v1/projects/$project/evals/" + evals.SlugDeployFrequency,
+		statement: statementOf(`\bfrom\s+eval_versions\s+where\s+eval_id\s*=\s*\$1\s+order\s+by\s+version\s+desc\b`),
+		volatile:  evalReadVolatile},
 	"GET /api/v1/projects/{key}/evals/{slug}/items": {target: "/api/v1/projects/$project/evals/" + evals.SlugDeployFrequency + "/items",
 		statement: statementOf(`\bselect\s+count\(\*\)\s+from\s+eval_readings\s+where\s+eval_id\s*=\s*\$1\s+and\s+superseded_at\s+is\s+null\b`),
 		volatile:  evalWindowVolatile},
+	"GET /api/v1/evals": {target: "/api/v1/evals?project=$project", statement: statementOf(`\bselect\s+key\s+from\s+projects\s+order\s+by\s+key\b`),
+		volatile: evalReadVolatile},
 	"GET /api/v1/settings/repo-projects": {target: "/api/v1/settings/repo-projects", statement: statementOf(`\bfrom\s+repo_projects\s+order\s+by\s+repo\b`)},
 	// The handler asks GitHub; its one statement is the GitHub client's read of the rate limit
 	// GitHub last answered, which it reads before it asks.

@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
-	"github.com/sjawhar/envoy/internal/dispatch/evals"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -64,10 +63,6 @@ type writersRig struct {
 	// comment whose held send the settle settles, the ask the follower follows, the targeted message
 	// the session's reply answers, and the untouched document the removal removes.
 	issue, spec, notes, notesSlug, mentioned, ask, message, removable string
-	// registry is the eval registry over the database, as the API's dependencies would build it
-	// (evals.New of their store, document service, broker and attributor): no route reaches the
-	// registry's write, so its drive calls it here (registerEval).
-	registry *evals.Store
 }
 
 func newWritersRig(t *testing.T) *writersRig {
@@ -174,7 +169,6 @@ func newWritersRig(t *testing.T) *writersRig {
 	t.Cleanup(api.Register(mux, t.Context(), deps).Wait)
 	t.Cleanup(rig.release)
 	rig.handler = mux
-	rig.registry = evals.New(deps.Store, deps.Docs, deps.Events, deps.Attributor)
 	rig.request(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": "SIZE", "name": "Sizing"}, "alice", http.StatusCreated)
 	return rig
 }
@@ -201,17 +195,6 @@ func (r *writersRig) request(t *testing.T, method, target string, body any, logi
 		t.Fatalf("%s %s: status=%d body=%s, want %d", method, target, response.Code, response.Body.String(), want)
 	}
 	return response.Body.Bytes()
-}
-
-// registerEval registers the new eval slug of project SIZE, its method docText, as alice, calling
-// the registry's write directly (evals.Store.Register), and fails the test where it is refused.
-func (r *writersRig) registerEval(t *testing.T, slug, docText string) {
-	t.Helper()
-	if _, err := r.registry.Register(context.Background(), evals.Registration{
-		Project: "SIZE", Slug: slug, Caller: model.Actor{Kind: "user", ID: "alice"}, DocText: evals.Set(docText),
-	}); err != nil {
-		t.Fatalf("register the eval %s of project SIZE: %v", slug, err)
-	}
 }
 
 // uploadBase is the token an upload replacing the document artifact names, the one it carries
@@ -271,12 +254,11 @@ func (r *writersRig) settledAttempts(t *testing.T, comment, state string) {
 
 // importedDrives are the drives of every site the register of the store's writers lists in api,
 // docs, evals and asks, each the real site reached as its own lock-step driver reaches it: the
-// API's through its HTTP routes, the eval registry's through a direct call of its write, the
-// settle of a delivery through the send the stand-in listener answers, and the settlement and the
-// block-index tick through the document service. They run in this order over one database, each
-// needing what the ones before it wrote: an issue with its spec, an upload and an edit of a
-// document, a register write that adds a section to the project's evals-md, a comment on the
-// issue and one anchored to the
+// API's and the eval registry's through the HTTP routes, the settle of a delivery through the send
+// the stand-in listener answers, and the settlement and the block-index tick through the document
+// service. They run in this order over one database, each needing what the ones before it wrote:
+// an issue with its spec, an upload and an edit of a document, a register write that adds a
+// section to the project's evals-md, a comment on the issue and one anchored to the
 // document mentioning a session whose send is held, that send's settle, a reply to a mention whose
 // send was refused, a targeted message's delivery, an ask a session opens, a follow of it, the
 // spec's approval request renewed on a retry and handed back, a settlement opening an ask a
@@ -332,7 +314,9 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		Name: "evals/document.go#queueDocumentEvent", Database: r.database,
 		Sites: []string{"evals/document.go#queueDocumentEvent", "refs/blocks.go#Queue"},
 		Drive: func(t *testing.T) {
-			r.registerEval(t, "sizing-register", "What the sizing's register write counts.")
+			r.request(t, http.MethodPost, "/api/v1/projects/SIZE/evals", map[string]any{
+				"slug": "sizing-register", "doc_text": "What the sizing's register write counts.",
+			}, "alice", http.StatusCreated)
 		},
 		Counts: newBlockCounted,
 	}, {

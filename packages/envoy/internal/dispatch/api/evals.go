@@ -573,18 +573,19 @@ func evalRangeDays(days evals.Range) []string {
 }
 
 // parseEvalRanges reads an eval read's window and compare range: from and to as every delivery
-// route reads them (parseDeliveryWindow: RFC3339 in the UTC years 1 to 9999, the last 7 days by
-// default, at most 84 days), and compare_from and compare_to, both or neither, read the same way
-// and held to the same bound, though the two ranges need not be of one length. A range whose days
-// end past the year 9999 is refused too (R18): its answer states the midnight after its last day,
-// so a to on 9999-12-31 would end it at 10000-01-01, which no JSON answer can write.
+// route reads them (parseDeliveryWindow: RFC3339, the last 7 days by default, at most 84 days),
+// and compare_from and compare_to, both or neither, read the same way and held to the same bound,
+// though the two ranges need not be of one length. A range whose days begin before the year 1 or
+// end past the year 9999 is refused too (R18, evalDaysAnswerable): its answer states its first
+// day and the midnight after its last, so a from in the year 0 or a to on 9999-12-31 would state
+// a day no JSON answer can write.
 func parseEvalRanges(query url.Values) (evalRanges, error) {
 	from, to, err := parseDeliveryWindow(query)
 	if err != nil {
 		return evalRanges{}, err
 	}
 	ranges := evalRanges{window: evalDaysOf(from, to), from: from.UTC(), to: to.UTC()}
-	if err := evalDaysAnswerable("to", ranges.window); err != nil {
+	if err := evalDaysAnswerable("from", "to", ranges.window); err != nil {
 		return evalRanges{}, err
 	}
 	if query.Has("compare_from") != query.Has("compare_to") {
@@ -608,19 +609,24 @@ func parseEvalRanges(query url.Values) (evalRanges, error) {
 		return evalRanges{}, errors.New("compare_from..compare_to must not span more than 84 days")
 	}
 	ranges.compare = new(evalDaysOf(compareFrom, compareTo))
-	if err := evalDaysAnswerable("compare_to", *ranges.compare); err != nil {
+	if err := evalDaysAnswerable("compare_from", "compare_to", *ranges.compare); err != nil {
 		return evalRanges{}, err
 	}
 	ranges.compareFrom, ranges.compareTo = compareFrom.UTC(), compareTo.UTC()
 	return ranges, nil
 }
 
-// evalDaysAnswerable refuses days whose end, the midnight after their last day, is past the year
-// 9999, naming the key, to or compare_to, that ends them there.
-func evalDaysAnswerable(key string, days evals.Range) error {
+// evalDaysAnswerable refuses days that begin before the year 1, naming the key that begins them
+// there, from or compare_from, and days whose end, the midnight after their last day, is past the
+// year 9999, naming the key that ends them there, to or compare_to.
+func evalDaysAnswerable(start, end string, days evals.Range) error {
+	if days.From.Year() < 1 {
+		return fmt.Errorf("%s begins its days at %s, before the year 1, which no answer can write: the first day a window may cover is 0001-01-01",
+			start, days.From.Format(time.RFC3339))
+	}
 	if days.To.Year() > 9999 {
 		return fmt.Errorf("%s ends its days at %s, past the year 9999, which no answer can write: the last day a window may cover is 9999-12-30",
-			key, days.To.Format(time.RFC3339))
+			end, days.To.Format(time.RFC3339))
 	}
 	return nil
 }
