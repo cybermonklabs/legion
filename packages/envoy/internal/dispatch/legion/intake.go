@@ -80,8 +80,9 @@ const (
 // consumerConfig is the policy a take-over creates the durable with: one push consumer over every
 // state lane, acknowledged by hand, delivering new messages at its first creation, since a whole
 // read of each configured project is the starting point and a message older than the durable says
-// nothing that read does not. A take-over of a durable that exists creates it again at its ack
-// floor (delivery's takeOverStart), so a stopped process's messages are replayed.
+// nothing that read does not. A take-over of a durable that exists delivers again what a stopped
+// process left unacknowledged (delivery's takeOverStart): it creates the durable again at its ack
+// floor, or keeps it and moves only its delivery.
 //
 // Three settings hold the rule of an owed read (cursor.readFor), by which the message that holds
 // the read goes back to the stream unacknowledged (delivery.HeldMessage.HandBackAfter) until the
@@ -97,9 +98,12 @@ const (
 //     each project that owes a read holds one message of the window, and every other project's
 //     messages go on being delivered.
 //
-// While the message waits, the durable's ack floor stays below it, so a take-over, which creates
-// the durable again at that floor, delivers the message again and replays every message of every
-// project after it, for as long as stateMaxHolds bounds the hold.
+// While the message waits, the durable's ack floor stays below it. A take-over that keeps the
+// durable, as one does once the durable has delivered more than delivery's in-flight window past
+// that floor and no holder is bound to it, delivers again only the messages still unacknowledged,
+// the held one among them. A take-over that creates the durable again at that floor delivers the
+// message again and replays every message of every project after it, for as long as stateMaxHolds
+// bounds the hold.
 func consumerConfig() natsgo.ConsumerConfig {
 	return natsgo.ConsumerConfig{
 		Durable:        bus.DispatchLegionStateDurable,

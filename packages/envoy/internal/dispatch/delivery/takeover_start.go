@@ -2,17 +2,20 @@ package delivery
 
 import (
 	"context"
+	"slices"
 
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-// A take-over's start: where an intake creates its durable, the rules that decide it
-// (takeOverStart for a durable that exists, createStart for one that does not, withinStream for
-// both) and the one read of the stream they need (readStreamEnds). The rules are pure functions of
-// what the server reported, so TestATakeOverStartsAtTheFloorRuleOrTheTip holds each row of them
-// without a server, and the read is the one place a take-over learns the stream's ends, so
+// A take-over's start: where an intake creates its durable, or whether it keeps it instead, the
+// rules that decide it (takeOverStart for a durable that exists, createStart for one that does not,
+// withinStream for both), the config a durable it keeps is updated to (keptConfig) and the one read
+// of the stream they need (readStreamEnds). The rules are pure functions of what the server
+// reported, so TestATakeOverStartsAtTheFloorRuleOrTheTip holds each row of the starts without a
+// server, TestATakeOverAfterAFirstDeliveryLeftUnsettledDeliversAtMostTheInFlightWindowAgain holds
+// the keep on one, and the read is the one place a take-over learns the stream's ends, so
 // TestATakeOverOfADurableThatDeliveredNothingStartsAfterTheStreamsLastMessage fails when that read
 // answers nothing.
 
@@ -43,9 +46,12 @@ func (d *heldDurable) readStreamEnds(ctx context.Context) (streamEnds, bool) {
 
 // startPlan is the stream sequence a take-over creates the durable at, and pastEnd the start the
 // rules first read when that one lay past the stream's end and was moved back (withinStream), 0
-// when none was. finishTakeOver logs that move at ERROR once the create has succeeded.
+// when none was. finishTakeOver logs that move at ERROR once the create has succeeded. keep says
+// the take-over keeps the durable rather than creating it again (takeOverStart); start is then
+// the sequence after the kept durable's ack floor, where it is created again if it is lost.
 type startPlan struct {
 	start, pastEnd uint64
+	keep           bool
 }
 
 // takeOverConfig is the config a take-over recreates the durable deployed describes with: the
@@ -66,21 +72,56 @@ func takeOverConfig(deployed *natsgo.ConsumerInfo, wanted natsgo.ConsumerConfig,
 	return startingAt(config, start)
 }
 
-// takeOverStart is where a take-over starts the durable deployed, ends being the stream's. With
-// createStart, for a durable that does not exist, it is where the intakes' start rules are
-// written.
+// keptConfig is the config a take-over that keeps the durable deployed (takeOverStart) updates it
+// to: takeOverConfig's choice between the deployed config, when a newer build stamped it with a
+// higher generation, and this build's (wanted), on a fresh deliver subject, with the deployed
+// durable's own DeliverPolicy, OptStartSeq and OptStartTime, which nats-server refuses to change in
+// an update (checkNewConsumerConfig, server/consumer.go v2.15.1). ok is false unless deployed is a
+// push durable and the config agrees with it on every other field an update cannot change --
+// AckPolicy, ReplayPolicy, Heartbeat, FlowControl, MaxWaiting, MemoryStorage -- and on the ones
+// that change what the durable delivers: DeliverGroup, FilterSubject and FilterSubjects. A durable
+// for which it is false is created again at its floor (takeOver).
+func keptConfig(deployed *natsgo.ConsumerInfo, wanted natsgo.ConsumerConfig) (natsgo.ConsumerConfig, bool) {
+	was := deployed.Config
+	config := takeOverConfig(deployed, wanted, 0)
+	config.DeliverPolicy, config.OptStartSeq, config.OptStartTime = was.DeliverPolicy, was.OptStartSeq, was.OptStartTime
+	return config, was.DeliverSubject != "" &&
+		config.AckPolicy == was.AckPolicy && config.ReplayPolicy == was.ReplayPolicy &&
+		config.Heartbeat == was.Heartbeat && config.FlowControl == was.FlowControl &&
+		config.MaxWaiting == was.MaxWaiting && config.MemoryStorage == was.MemoryStorage &&
+		config.DeliverGroup == was.DeliverGroup && config.FilterSubject == was.FilterSubject &&
+		slices.Equal(config.FilterSubjects, was.FilterSubjects)
+}
+
+// takeOverStart is where a take-over starts the durable deployed, ends being the stream's, and
+// whether it keeps the durable rather than creating it again there (keep). With createStart, for a
+// durable that does not exist, it is where the intakes' start rules are written.
+//
+// The bound it keeps: a take-over delivers to the new holder again at most intakeMaxAckPending of
+// the messages the durable had delivered to the holder before it, for a durable whose MaxAckPending
+// is at most that, as the two intakes' durables are. The floor rule below holds it where the
+// durable was delivered at most intakeMaxAckPending stream sequences past its floor, and keeping
+// the durable holds it everywhere else. It does not hold where the take-over cannot keep a durable
+// this rule keeps -- one still bound to a cut-off holder's subject, or one whose config an update
+// cannot move, is created again at its floor (takeOver, keptConfig) -- nor where the stream was cut
+// or created again below what the durable was delivered (below).
 //
 // A durable with an ack floor starts right after it, the floor the session consumers read
-// (bus.AckFloor, over consumerPosition): the recreated durable redelivers at once every message
-// the durable had not acknowledged -- what a dead holder had been handed, what a stopped one
-// handed back, what a handler handed back with a delay (intakeDelivery.handBackOwn) -- and skips
-// nothing (TestAnAbandonedHoldersMessagesReachTheStandbyWithinTheHoldsLapse, and
+// (bus.AckFloor, over consumerPosition): created again there, the durable redelivers at once every
+// message the durable had not acknowledged -- what a dead holder had been handed, what a stopped
+// one handed back, what a handler handed back with a delay (intakeDelivery.handBackOwn) -- and
+// skips nothing (TestAnAbandonedHoldersMessagesReachTheStandbyWithinTheHoldsLapse, and
 // TestATakeOverWhoseCreateFailsCreatesTheDurableAtItsFloorOnTheNextAttempt for a create retried).
-// The ack floor stays below the oldest message not acknowledged, so the recreated durable also
-// replays every message after that one that the durable had acknowledged. A message handed back
-// with a delay holds the floor there for a bounded time: an envelope whose head row was not stored
-// for headWriteMaxDeliveries deliveries, and a Legion state message that holds its project's owed
-// read for the time legion's stateMaxHolds bounds, past which that bound names one case.
+// The ack floor stays below the oldest message not acknowledged, since the server moves it only in
+// delivery order, so a durable created again at it also delivers again every message after that
+// one that the durable had acknowledged: what it was delivered past its floor, at most
+// intakeMaxAckPending where this rule is kept. One message left unsettled holds the floor for as
+// long as it is -- a message a handler still works on, and one handed back with a delay, for a
+// bounded time: an envelope whose head row was not stored for headWriteMaxDeliveries deliveries,
+// and a Legion state message that holds its project's owed read for the time legion's
+// stateMaxHolds bounds, past which that bound names one case -- while the durable goes on
+// delivering the messages after it, up to its MaxAckPending at a time, and having them
+// acknowledged.
 // That rule reads the floor the server reports as it is, even below the durable's own start after
 // a one-copy stream lost data, so the messages the stream stores after the loss are delivered.
 // And it reads nats-server v2.10.29's fresh consumer, which reports both ack floors as 0 until its
@@ -107,13 +148,32 @@ func takeOverConfig(deployed *natsgo.ConsumerInfo, wanted natsgo.ConsumerConfig,
 // delivered, so the floor rule starts it there again, and the job events stored since its create,
 // which those builds deliver, are delivered.
 //
+// A durable delivered more than intakeMaxAckPending stream sequences past its floor is kept: the
+// take-over moves it to a fresh deliver subject and changes nothing of its state (takeOver,
+// keptConfig). The server then delivers again only what the durable still owes, the messages it
+// delivered and has not had acknowledged -- at most its MaxAckPending, and never more than a create
+// at its floor would deliver again, since each lies past the floor -- and nothing it had
+// acknowledged (TestATakeOverAfterAFirstDeliveryLeftUnsettledDeliversAtMostTheInFlightWindowAgain).
+// start is still the sequence after its floor: where the durable is created again if it is lost
+// (heldDurable.resumeAt). A durable that starts at the tip is never kept, nor one whose start lies
+// past the stream's end, nor one whose delivered stream sequence lies past the stream's last, which
+// a stream cut or created again below it leaves where the server has not reconciled the durable
+// with it: kept, it would deliver nothing the stream stores until the stream passed that sequence,
+// as one created past the end would (withinStream), where one created again at its floor, moved
+// back to the stream's first message when the floor lies past the end too, is delivered what the
+// stream holds.
+//
 // A start past the stream's end is moved back to the first message the stream holds
 // (withinStream).
 func takeOverStart(deployed *natsgo.ConsumerInfo, ends streamEnds) startPlan {
 	if startsAtTheTip(deployed) {
 		return startPlan{start: ends.last + 1}
 	}
-	return withinStream(bus.AckFloor(consumerPosition(deployed))+1, ends)
+	floor := bus.AckFloor(consumerPosition(deployed))
+	plan := withinStream(floor+1, ends)
+	delivered := deployed.Delivered.Stream
+	plan.keep = plan.pastEnd == 0 && delivered > floor+intakeMaxAckPending && delivered <= ends.last
+	return plan
 }
 
 // createStart is where a take-over creates a durable that does not exist, recorded being the start

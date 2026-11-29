@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  A take-over of a Dispatch delivery intake by another process delivered to the new holder again
+  every message after the oldest one the old holder had not settled, the ones the old holder had
+  handled and acknowledged among them, so a handler that held one message for its whole term had
+  a rolling release replay every message after it. A take-over now keeps a durable that has
+  delivered more than the GitHub intake's in-flight window (4) past its ack floor and that no
+  holder is bound to, and moves only its delivery to the new holder, which is then delivered again
+  only the messages the durable had not had acknowledged. A stop that releases its hold now also
+  flushes its NATS connection first when it handed nothing back, so the acknowledgements its
+  handlers published reach NATS before a standby reads the durable.
+time: 2026-11-29T12:07:05Z
+custom:
+  Issue: INFRA-6328

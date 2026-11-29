@@ -454,8 +454,8 @@ func delivering(durable *heldDurable) *intakeDelivery {
 // A hand-back an earlier delivery has admitted keeps the hold at the stop before its publish begins.
 //
 // The stop's release waits for the latest delivery's own hand-backs, and for an earlier delivery
-// under the same hold it reads only the connection's marks (bus.Client.CarriesUnconfirmed,
-// ConfirmMarked). A subscription callback the earlier delivery's unsubscribe went on without can be
+// under the same hold it reads only the connection's marks (bus.Client.ConfirmMarked). A
+// subscription callback the earlier delivery's unsubscribe went on without can be
 // admitted for a hand-back just before that delivery's seal (admitHandBack). When the connection was
 // marked only after the admission, outside the delivery's lock, a callback descheduled between the
 // two let a later stop read no mark and release the hold, and its -NAK was written after the release.
