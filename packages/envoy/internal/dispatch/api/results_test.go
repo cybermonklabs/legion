@@ -792,13 +792,12 @@ type gitHubRoute struct {
 	handler http.HandlerFunc
 }
 
-// fixtureAppKey is the App key of every results stand-in (resultsGitHubOptions) and of every rig
-// of spec_results_test.go: the PEM text of an RSA-2048 key in the PKCS1 form githubapptest.Key
-// writes, generated once per test binary rather than once per server, since generating one costs
-// more under -race than many of the tests that build such a server. No server needs a key of its
-// own: each stand-in GitHub mints an installation token for any request to its token route and
-// checks no signature (resultsGitHubOptions, specGitHub.serve), so the key need only be one the
-// App client parses and signs with. The servers only read the text, and each parses it into a key
+// fixtureAppKey is the App key the test servers share: the PEM text of an RSA-2048 key in the
+// PKCS1 form githubapptest.Key writes, generated once per test binary rather than once per server,
+// since generating one costs more under -race than many of the tests that build such a server. No
+// server needs a key of its own: no stand-in GitHub checks a signature, each minting an
+// installation token for any request to its token route, so the key need only be one the App
+// client parses and signs with. The servers only read the text, and each parses it into a key
 // of its own (githubappjwt.ParseKey); signing with one crypto/rsa key from many goroutines at once
 // is safe as well. A failed generation's error is kept and reported by each caller that asks for
 // the key.
@@ -3247,14 +3246,9 @@ func TestACheckComparingWithNothingNamesWhichKindOfNothing(t *testing.T) {
 
 	t.Run("4 an issue that merged into a branch and resolves to no repository now", func(t *testing.T) {
 		t.Parallel()
-		// The issue resolved to a repository, merged into a branch, and resolves to none now,
-		// its project's default cleared after the merge — the issue whose project's default
-		// was removed, and the issue whose parent moved. This pins the deep review's finding on
-		// #3530: the merged row delivery.Attributor.MergeOfIssue reads by issue key alone keeps
-		// naming `integration/x`, so a branch walk chosen before anything tests the repository
-		// reached onNamedBranch with none and answered `unknown`/`read_failed` for every result,
-		// against what the surface's own rule says — an issue that resolves to no repository is
-		// never unknown, and a retry settles nothing here.
+		// The issue resolved to a repository and merged into a branch, and its project's default
+		// was cleared after the merge, so it resolves to no repository now. An issue that resolves
+		// to no repository is never unknown, also after it merged into a branch.
 		adopted := issueInRepository(t, handler, "NON4", "acme/widgets", "Default cleared after the merge")
 		uploadDocument(t, handler, "/api/v1/issues/"+adopted.Key, "verification.md", twoChecks)
 		recordMerge(t, database, "acme/widgets", 41, adopted.Key, "integration/x")

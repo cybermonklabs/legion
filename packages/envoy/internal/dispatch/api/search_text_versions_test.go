@@ -316,26 +316,21 @@ func TestTheKeywordFillWritesWhileTheServerAnswers(t *testing.T) {
 	if cursor := textversionstest.Cursor(t, filled.database); cursor >= last {
 		t.Fatalf("the fill's first batch took the cursor to %d, the backlog's last event %d: nothing is left to catch up beside the requests", cursor, last)
 	}
-	before := len(fill.Lines(t, keywordBatchLine))
-	// The rounds run until the fill has caught up the backlog. A round usually outlasts a batch and
-	// its rest, so the cursor moves while it runs and the next round begins at once; after a round
-	// in which the cursor stood, the row waits for it to move before the next. Each round thus
-	// begins with the cursor past where the one before began, and a fill that writes no more of
-	// the backlog fails naming where its cursor stands, at the shared wait's give-up.
+	// The rounds run back to back, each one read of a shared wait at its pace, until the fill's
+	// cursor reaches the backlog's last event. Only the batches the fill logs inside a round's own
+	// span count, so a fill that writes only between rounds, while no request runs, counts none. A
+	// fill that writes no more of the backlog fails at the shared wait's give-up, which names where
+	// its cursor stands.
 	var rounds [][]keywordAnswer
-	for cursor := textversionstest.Cursor(t, filled.database); cursor < last; {
+	during := 0
+	testwait.Until(t, fmt.Sprintf("the keyword fill's cursor to reach the backlog's last event %d while rounds of requests run", last), func() (int64, bool) {
+		before := len(fill.Lines(t, keywordBatchLine))
 		rounds = append(rounds, keywordRound(t, filled, len(rounds)+1, fill.Wake))
-		stood := cursor
-		cursor = testwait.Until(t, fmt.Sprintf("the keyword fill's cursor to move past event %d, where it stood as round %d of requests began, toward the backlog's last event %d", stood, len(rounds), last), func() (int64, bool) {
-			now := textversionstest.Cursor(t, filled.database)
-			if now > stood {
-				return now, true
-			}
-			fill.Wake()
-			return now, false
-		})
-	}
-	if during := len(fill.Lines(t, keywordBatchLine)) - before; during < 2 {
+		during += len(fill.Lines(t, keywordBatchLine)) - before
+		cursor := textversionstest.Cursor(t, filled.database)
+		return cursor, cursor >= last
+	})
+	if during < 2 {
 		t.Fatalf("the fill wrote %d batches while %d rounds of requests ran, want at least two", during, len(rounds))
 	}
 

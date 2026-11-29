@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A Record runs in a parallel test, which a Measure refuses
@@ -16,13 +17,12 @@ import (
 // while its operation runs, GOMAXPROCS, the GC percent and the memory limit are what they were
 // before it, where a Measure adds idle Ps and holds the collector off (runWithIdlePs,
 // runWithoutCollector); the marked transaction's BEGIN locks no thread
-// (XidTracer.lockTransaction); and no statement is read off a thread's clocks. Its report holds
-// the marked transaction's statements as they ran - BEGIN, the write, COMMIT, in that order -
-// judged off their own results alone and with no rig problem: the write's result says it wrote,
-// so the transaction is a window from it. A transaction of the same pool on an unmarked context is
-// in no part of the report. A second Record on the tracer while the first records stops before it
-// records, and leaves the first's capture whole. This test runs in both builds: a Record does the
-// same in each.
+// (XidTracer.lockTransaction); and no statement is read off a thread's clocks. It answers the
+// marked transaction, committed, with its statements as they ran - BEGIN, the write, COMMIT, in
+// that order - and the write's own result says it wrote. A transaction of the same pool on an
+// unmarked context is not among what it answers. A second Record on the tracer while the first
+// records stops before it records, and leaves the first's capture whole. This test runs in both
+// builds: a Record does the same in each.
 func TestARecordInAParallelTestHoldsTheMarkedTransactionsStatements(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -60,7 +60,7 @@ func TestARecordInAParallelTestHoldsTheMarkedTransactionsStatements(t *testing.T
 
 	before := read()
 	var during settings
-	report := tracer.Record(t, func() {
+	transactions := tracer.Record(t, func() {
 		during = read()
 		transaction(MarkXid(ctx), write, func() {
 			tracer.mu.Lock()
@@ -79,7 +79,7 @@ func TestARecordInAParallelTestHoldsTheMarkedTransactionsStatements(t *testing.T
 			defer func() { nested <- ran }()
 			tracer.Record(stopping, func() { ran = true })
 		}()
-		if <-nested {
+		if testwait.Receive(t, "the second Record to stop", nested) {
 			t.Error("a second Record on the tracer while the first records ran its operation, want it stopped before it records")
 		}
 		if stopped := stopping.stop(); !strings.Contains(stopped, "already recording") {
@@ -91,15 +91,20 @@ func TestARecordInAParallelTestHoldsTheMarkedTransactionsStatements(t *testing.T
 			during.procs, during.percent, during.limit, before.procs, before.percent, before.limit)
 	}
 
-	if len(report.Problems) > 0 {
-		t.Errorf("the Record's report names rig problems, want none from a capture that judges no gap: %s", strings.Join(report.Problems, "; "))
+	var answered strings.Builder
+	for _, transaction := range transactions {
+		answered.WriteString("\n ")
+		for _, statement := range transaction.Statements {
+			answered.WriteString(" " + statement.SQL + ";")
+		}
 	}
-	if len(report.Windows) != 1 || len(report.Unsighted) != 0 || len(report.Unjudged) != 0 {
-		t.Fatalf("the Record's report holds %d window(s), %d unsighted and %d unjudged transaction(s), want the one marked transaction as one window",
-			len(report.Windows), len(report.Unsighted), len(report.Unjudged))
+	if len(transactions) != 1 {
+		t.Fatalf("the Record answered %d transaction(s), want the one committed marked transaction:%s", len(transactions), answered.String())
 	}
-	window := report.Windows[0]
-	statements := window.Transaction.Statements
+	if !transactions[0].Committed {
+		t.Errorf("the Record answered a transaction that did not commit, want only committed ones:%s", answered.String())
+	}
+	statements := transactions[0].Statements
 	var listing strings.Builder
 	for _, statement := range statements {
 		listing.WriteString("\n  " + statement.SQL)
@@ -128,8 +133,5 @@ func TestARecordInAParallelTestHoldsTheMarkedTransactionsStatements(t *testing.T
 			t.Errorf("statement %d (%s) was read off a thread's clocks (locked to %d, started on %d, ended on %d), want a Record to read none",
 				i, statement.SQL, statement.locked, statement.started.thread, statement.ended.thread)
 		}
-	}
-	if len(window.Statements) != 2 || window.Statements[0].SQL != write || xidVerb(window.Statements[1].SQL) != "commit" {
-		t.Errorf("the marked transaction's window holds %d statements, want the write and the COMMIT:%s", len(window.Statements), listing.String())
 	}
 }

@@ -107,13 +107,8 @@ import (
 // (settlement timers, the outbox, listeners) runs under contexts of its own, so it shares the pool
 // but never the verdict.
 //
-// What the rig holds to judge gaps - the poller, the locked and held thread, its clocks, the
-// memory hold, the collector held off and the execution trace - is Measure's, and it is why a
-// Measure needs its test to run alone in the process (requireMeasuredAlone). A test that judges
-// no window, only which statements a transaction ran and in which round trips, records them with
-// XidTracer.Record instead, which holds none of it: a Record polls nothing, reads no thread's
-// clocks, locks no thread, holds no memory, takes no trace and leaves the collector and GOMAXPROCS
-// as they are, so its test runs beside other tests.
+// A test that judges no window, only which statements a transaction ran and in which round trips,
+// records them with XidTracer.Record in place of a Measure.
 
 // XidMaxGap is the longest statement-free gap D6 allows the code to make inside an xid window
 // (XidGap.Made), in a build that judges a window's time at all (XidJudgesGaps), beside the time a
@@ -160,9 +155,8 @@ const XidFaultGap = 20 * time.Millisecond
 // a pull request: it runs on a merge group (its first attempt only), on a manual dispatch, and on
 // a pull request only while it carries the `full-ci` or `lane:envoy_go` label, and only when its
 // filter (envoy_go) selects the change. So the gap bound is judged in the merge queue before
-// every merge, not on every pull-request push. A test that judges no window, only the statements
-// a transaction ran, records them (XidTracer.Record), which needs neither gap judgment nor the
-// process to itself, so such a test runs in either build and beside other tests.
+// every merge, not on every pull-request push. XidTracer.Record judges no gap, so it runs in either
+// build.
 func XidJudgesGaps() bool { return XidNoGapJudgment() == "" }
 
 // xidPollInterval is how often the poller reads pg_stat_activity: the plan's 0.5 ms. A poll's own
@@ -716,7 +710,7 @@ func (w XidWindow) Detail() string {
 	return b.String()
 }
 
-// XidReport is what one Measure saw, or what one Record recorded, which judges no gap (Record).
+// XidReport is what one Measure saw.
 type XidReport struct {
 	// Windows are the operation's committed transactions that held an xid, in commit order: each
 	// one a poll saw hold it, or whose own statements show it wrote (XidStatement.Wrote).
@@ -783,27 +777,11 @@ func xidAssigned(sql string, tag pgconn.CommandTag) bool {
 	return false
 }
 
-// analyzeXidWindows splits statements into the operation's transactions and judges their windows,
-// their gaps too where the build judges them (XidJudgesGaps, xidReportOf).
-func analyzeXidWindows(statements []XidStatement, polls []xidPoll, duration time.Duration, reading *xidTraceReading) *XidReport {
-	return xidReportOf(statements, polls, duration, reading, XidJudgesGaps())
-}
-
-// xidReportOf splits statements into the operation's transactions and judges their windows.
-// Where judgeGaps is set, a window gap not read off its transaction's locked thread
-// (XidGap.Read) or off the execution trace (XidGap.Traced) is a rig problem, and so is such a
-// statement of a window that has a gap: rule 2 would weigh the gaps against that statement's time
-// on the clock, or with the runtime's wait inside it, both of which a loaded machine stretches. A
-// window whose transaction's BEGIN could not hold the process's memory (XidStatement.unheldMemory)
-// has its thread not held, so its gaps and statements are unread for that one reason: the window is
-// UNKNOWN, one problem naming it in place of theirs. A Record passes judgeGaps false: its
-// statements carry no thread's clocks, and it never runs the thread-clock probe (XidJudgesGaps),
-// which locks a thread and holds the process's memory.
-func xidReportOf(statements []XidStatement, polls []xidPoll, duration time.Duration, reading *xidTraceReading, judgeGaps bool) *XidReport {
-	report := &XidReport{Duration: duration, Polls: len(polls)}
-	for i := 1; i < len(polls); i++ {
-		report.LongestPoll = max(report.LongestPoll, polls[i].sent.Sub(polls[i-1].sent))
-	}
+// xidTransactionsOf splits statements into the transactions their backends ran: each backend's
+// statements in the order they started, a transaction from each BEGIN through its COMMIT or
+// ROLLBACK, and one still open when the statements end as it stands. The transactions come in
+// the order their last statements ended.
+func xidTransactionsOf(statements []XidStatement) []XidTransaction {
 	byBackend := map[uint32][]XidStatement{}
 	for _, statement := range statements {
 		byBackend[statement.PID] = append(byBackend[statement.PID], statement)
@@ -840,7 +818,23 @@ func xidReportOf(statements []XidStatement, polls []xidPoll, duration time.Durat
 	slices.SortFunc(transactions, func(a, b XidTransaction) int {
 		return a.Statements[len(a.Statements)-1].End.Compare(b.Statements[len(b.Statements)-1].End)
 	})
-	for _, transaction := range transactions {
+	return transactions
+}
+
+// analyzeXidWindows splits statements into the operation's transactions (xidTransactionsOf) and
+// judges their windows. Where the build judges gaps, a window gap not read off its transaction's
+// locked thread (XidGap.Read) or off the execution trace (XidGap.Traced) is a rig problem, and so
+// is such a statement of a window that has a gap: rule 2 would weigh the gaps against that
+// statement's time on the clock, or with the runtime's wait inside it, both of which a loaded
+// machine stretches. A window whose transaction's BEGIN could not hold the process's memory
+// (XidStatement.unheldMemory) has its thread not held, so its gaps and statements are unread for
+// that one reason: the window is UNKNOWN, one problem naming it in place of theirs.
+func analyzeXidWindows(statements []XidStatement, polls []xidPoll, duration time.Duration, reading *xidTraceReading) *XidReport {
+	report := &XidReport{Duration: duration, Polls: len(polls)}
+	for i := 1; i < len(polls); i++ {
+		report.LongestPoll = max(report.LongestPoll, polls[i].sent.Sub(polls[i-1].sent))
+	}
+	for _, transaction := range xidTransactionsOf(statements) {
 		if !slices.ContainsFunc(transaction.Statements, func(s XidStatement) bool { return s.Marked }) {
 			continue
 		}
@@ -870,7 +864,7 @@ func xidReportOf(statements []XidStatement, polls []xidPoll, duration time.Durat
 			continue
 		}
 		window := xidWindowOf(transaction, reading)
-		if judgeGaps {
+		if XidJudgesGaps() {
 			unheld := transaction.Statements[0].unheldMemory
 			if unheld != "" && len(window.Gaps) > 0 {
 				report.Problems = append(report.Problems, fmt.Sprintf(

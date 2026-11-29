@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"runtime/debug"
 	"runtime/trace"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -201,25 +202,22 @@ func (x *XidTracer) Measure(t testing.TB, pool *store.Pool, operation func()) *X
 }
 
 // Record runs operation while it records every statement the traced pool's backends run, and
-// answers the transactions operation's marked context ran (MarkXid), read off those statements
-// alone: a committed one whose own statements show it wrote (XidStatement.Wrote) is a window
-// from that statement on, any other committed one is Unsighted, and one that rolled back or was
-// still open when operation returned is Unjudged. It is for a test that reads which statements a
-// transaction ran, in what order and in which round trips, and judges no window's time; it claims
-// nothing of the process. Unlike Measure it does not require its test to run alone, polls no
-// pg_stat_activity, changes neither GOMAXPROCS nor the collector, takes no execution trace, and
-// its statements lock no thread, read no thread's clocks and hold no memory (beginRecordOnly). So
-// it runs in a parallel test, and Records on different tracers may run at once.
-//
-// Its report judges no gap and names no rig problem of one (xidReportOf): AssertXidWindows and
-// Err judge a Measure's report, not a Record's. A transaction that wrote only through a trigger
-// shows no write of its own and is Unsighted, where a Measure's poller may see it hold an xid.
+// answers the committed transactions operation's marked context ran (MarkXid): each one that holds
+// a marked statement and committed, with every statement its backend ran from BEGIN through
+// COMMIT, in the order their COMMITs ended (xidTransactionsOf). A transaction that rolled back, or
+// was still open when operation returned, is not among them. It is for a test that reads which
+// statements a transaction ran, in what order and in which round trips, and judges no window, so
+// it builds no XidReport. It leaves the process alone: unlike Measure it does not require its test
+// to run alone, runs no poller of pg_stat_activity, locks no thread and reads no thread's clocks
+// (beginRecordOnly), holds no memory, takes no execution trace, and leaves GOMAXPROCS and the
+// collector as they are. So it runs in a parallel test, and Records on different tracers may run
+// at once.
 //
 // A tracer records one capture at a time: a Record on a tracer that already records, through
 // another Record or a Measure, fails before it records. A Measure must not start on a tracer
 // while a Record runs on it either; a Measure runs alone in the process, so no test that keeps
 // that rule meets one.
-func (x *XidTracer) Record(t testing.TB, operation func()) *XidReport {
+func (x *XidTracer) Record(t testing.TB, operation func()) []XidTransaction {
 	t.Helper()
 	x.mu.Lock()
 	busy := x.recording.Load() || x.recordOnly.Load()
@@ -235,13 +233,17 @@ func (x *XidTracer) Record(t testing.TB, operation func()) *XidReport {
 	// call alone, and a tracer left recording would go on recording every statement of its pool.
 	endCapture := sync.OnceFunc(func() { x.recordOnly.Store(false) })
 	defer endCapture()
-	started := time.Now()
 	operation()
-	finished := time.Now()
-	// A statement still in flight when the capture ends is left out, and its transaction
-	// unjudged, as in a Measure (doneStatements).
+	// A statement still in flight when the capture ends is left out, and its transaction open, as
+	// in a Measure (doneStatements).
 	endCapture()
-	return xidReportOf(x.doneStatements(), nil, finished.Sub(started), nil, false)
+	var committed []XidTransaction
+	for _, transaction := range xidTransactionsOf(x.doneStatements()) {
+		if transaction.Committed && slices.ContainsFunc(transaction.Statements, func(s XidStatement) bool { return s.Marked }) {
+			committed = append(committed, transaction)
+		}
+	}
+	return committed
 }
 
 // doneStatements takes the capture's spans and answers the statements of those done by now: end

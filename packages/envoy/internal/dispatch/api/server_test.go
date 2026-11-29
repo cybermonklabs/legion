@@ -157,12 +157,9 @@ type testServerOptions struct {
 	// that same lock.
 	settle time.Duration
 	// documentClock is the document service's docs.Deps.Clock. Nil uses the real clock.
-	// It runs the settle timer, a room query's wait (500 ms), a mark's wait (1 s), a cold read's
-	// fold (60 s), the published-loss check (10 s), the compaction queue's checks (first after
-	// 2 min, backoff from 1 s), an issue close's settlement budget (3 s) and retry pause (20 ms),
-	// a room sync's send (2 s), and Shutdown's drain budget (9 s). Timers owned by ygo, such
+	// It runs the service's own timers, the settle timer among them; timers owned by ygo, such
 	// as its idle room sweep, stay on the real clock.
-	// When documentClock is set, settle must be zero: the service runs docs.DefaultSettle (2 s).
+	// When documentClock is set, settle must be zero: the service runs docs.DefaultSettle.
 	// A test passes its own clocktest.Fake, for example clocktest.New(time.Now()), and moves it
 	// through awaitSettledOn; awaitSettledDocuments and awaitQuietDatabase do not move it. To keep
 	// the settle timer from firing, pass a fake and never move it.
@@ -2544,11 +2541,8 @@ func TestUnauthenticatedLargeIssueBodyIsRejectedBeforeDecoding(t *testing.T) {
 	}
 }
 
-// documentSettleReach reaches production's settle delay, including a deadline exactly at it.
-// A move fires earlier deadlines first, including a room query's 500 ms wait, a mark's 1 s wait,
-// an issue close's 20 ms retry pause and a room sync's 2 s send. When first armed, the compaction
-// queue's first check (2 min), the cold read's fold (60 s), the published-loss check (10 s) and
-// Shutdown's drain budget (9 s) are outside the reach.
+// documentSettleReach reaches production's settle delay, a deadline exactly at it included, so a
+// move fires every earlier deadline too and none past it.
 const documentSettleReach = docs.DefaultSettle
 
 // settleReading holds the last value read and the distance to every deadline armed on each fake
@@ -2592,8 +2586,7 @@ func awaitSettledOn[T any](t testing.TB, what string, read func() (T, bool), clo
 }
 
 // The two waits below live here, in a file every build compiles, because tests built with and
-// without -race both call them: the xid-window tests (built without -race only), and the
-// read-only results and drive tests (built with it too).
+// without -race both call them.
 
 // awaitSettledDocuments waits until no document owes a settlement and no backend has held an xid
 // for a quiet spell, so a test that needed settlement to run first measures its request alone.
