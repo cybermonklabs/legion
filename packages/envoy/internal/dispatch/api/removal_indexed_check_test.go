@@ -1,10 +1,14 @@
 package api
 
+//ci:reads packages/envoy/internal/dispatch/store/migrations/* requireRemovalIndexMigrations reads the migration set through pgmigrate.Load, for TestEachForeignKeyCheckOfARemovalProbesAnIndex
+
 import (
 	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -14,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -162,6 +167,42 @@ func removalIndexedLeads(t *testing.T, database *store.Store, table string) map[
 	return leads
 }
 
+// requireRemovalIndexMigrations reads the migration set through pgmigrate.Load, which admits a
+// migration marked non-transactional only as one idempotent, non-unique CREATE INDEX
+// CONCURRENTLY (concurrentIndex), and fails unless each column of removalIndexedColumns has a
+// migration of its own, <version>_issue_tree_<table>_<column>_index.up.sql, marked
+// non-transactional, whose one statement builds a plain index of the table on that column alone,
+// concurrently: no partial index, no expression and no second column. A build of the same index
+// inside a transaction, or the five builds in one file, leaves the plans below as they are and
+// fails here.
+func requireRemovalIndexMigrations(t *testing.T) {
+	t.Helper()
+	migrations, err := pgmigrate.Load(os.DirFS("../store"), "migrations")
+	if err != nil {
+		t.Fatalf("load the store's migrations: %v", err)
+	}
+	for _, want := range removalIndexedColumns {
+		suffix := "_issue_tree_" + want.table + "_" + want.column + "_index.up.sql"
+		var own []pgmigrate.Migration
+		for _, migration := range migrations {
+			if strings.HasSuffix(migration.Name, suffix) {
+				own = append(own, migration)
+			}
+		}
+		if len(own) != 1 {
+			t.Errorf("%d migrations are named <version>%s, want one of its own building the index on %s", len(own), suffix, want)
+			continue
+		}
+		build := regexp.MustCompile(`(?i)^create index concurrently if not exists \S+ on (only )?(public\.)?` +
+			regexp.QuoteMeta(want.table) + ` ?\( ?` + regexp.QuoteMeta(want.column) + ` ?\)$`)
+		statements := pgmigrate.CensusStatements(own[0].SQL)
+		if !own[0].NonTransactional || len(statements) != 1 || !build.MatchString(statements[0]) {
+			t.Errorf("the migration %s, marked non-transactional %t, runs %q, want it marked non-transactional and its one statement a concurrent build of a plain index on %s, the one concurrent index build pgmigrate admits in a migration (concurrentIndex)",
+				own[0].Name, own[0].NonTransactional, statements, want)
+		}
+	}
+}
+
 // Each foreign-key check of a document's removal probes an index, and the removal's transaction
 // sets a lock_timeout (c-removal-indexed; R7 of the issue-tree spec).
 //
@@ -171,7 +212,10 @@ func removalIndexedLeads(t *testing.T, database *store.Store, table string) map[
 // (explain (generic_plan)) and sequential scans off: the plan holds an Index Scan, an Index Only
 // Scan or a Bitmap Index Scan on an index whose first key column (pg_index.indkey[0]) is the key's
 // column, and no Seq Scan. An index that serves the probe through a later column, as
-// user_document_reads_pkey (login, artifact_id) does, does not count.
+// user_document_reads_pkey (login, artifact_id) does, does not count. Each of the five columns'
+// indexes is built by a migration of its own, marked non-transactional, whose one statement builds
+// it concurrently (requireRemovalIndexMigrations): pgmigrate admits one concurrent index build in
+// a migration (concurrentIndex).
 //
 // Then a document made by typing a title (POST /api/v1/issues/{key}/artifacts) is removed
 // (DELETE /api/v1/artifacts/{id}) while a second transaction holds user_document_reads in access
@@ -192,6 +236,7 @@ func TestEachForeignKeyCheckOfARemovalProbesAnIndex(t *testing.T) {
 			t.Errorf("no foreign key on %s", want)
 		}
 	}
+	requireRemovalIndexMigrations(t)
 	scans := []string{"Index Scan", "Index Only Scan", "Bitmap Index Scan"}
 	for _, key := range keys {
 		statement := key.statement()
