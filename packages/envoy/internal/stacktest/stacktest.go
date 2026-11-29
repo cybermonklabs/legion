@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"regexp"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -33,24 +34,27 @@ const maxStackEnv = "ENVOY_TEST_MAX_STACK_BYTES"
 // ignores it.
 const raceOptionsEnv = "GORACE"
 
-// childWaitDelay is how long Under's wait for a child, once the child has exited or been killed,
-// gives a process the child started, which still holds the child's output, before it closes that
-// output itself and returns what was read (exec.Cmd.WaitDelay). It decides no verdict: after a
-// child that exited on its own and wrote its PASS line, Under takes the exec.ErrWaitDelay it can
-// cause as that pass (dispatch://INFRA-3149/comment/df2452c5-2ef9-4092-a953-25981d077abb).
-const childWaitDelay = 10 * time.Second
+// childAlarmLead is how long before t's waits give up (testwait.GiveUpAt) Under's child reaches
+// its own -test.timeout. A child that hangs outside any testwait wait, as a deadlock in its body
+// does, then runs into go test's alarm, which prints every goroutine's stack, and has the rest of
+// the lead to print them and exit before the parent's context ends and testwait.RunChild kills it
+// with only what it wrote so far. It decides no verdict of a correct run: it is go test's own hang
+// guard, and fires only on a child still running that long before the parent's give-up, by which
+// time a correct child's own waits, which give up testwait's margin before the child's deadline,
+// have given up by name.
+const childAlarmLead = 10 * time.Second
 
 // Under runs body with every goroutine's stack capped at maxStackBytes.
 //
-// In the parent it starts the test binary again for this one test, with the cap and env added to
-// the environment it inherits, and mirrors the child's result: a skipped child skips the parent, a
-// passing child passes, and any failure shows the child's whole output - a stack overflow's fatal
-// error among it. In the child, where the cap is set, it runs body under that cap.
+// In the parent it runs the test binary again for this one test (testwait.RunChild), with the cap
+// and env added to the environment it inherits, and mirrors the child's result: a skipped child
+// skips the parent, a passing child passes, and every other outcome fails the parent with what the
+// child wrote to stdout and to stderr, where a stack overflow's fatal error goes. In the child,
+// where the cap is set, it runs body under that cap.
 //
-// The child runs on t's Context (testwait.Context), under a -test.timeout of what is left to the
-// moment t's waits give up (testwait.GiveUpAt), and none under -timeout 0: the child's own waits
-// give up by name with the margin to report in before that moment, and a child still running at
-// it is killed, and Under fails t naming it, with what it wrote.
+// The child's -test.timeout ends childAlarmLead before t's waits give up, so a child stuck outside
+// any wait reports its goroutines' stacks before RunChild kills it. Under -timeout 0 the child,
+// like t, has no alarm, and RunChild no moment to kill it at.
 //
 // The child's GORACE is the parent's with atexit_sleep_ms=0 after it (childRaceOptions). A
 // process built with -race otherwise sleeps atexit_sleep_ms, 1000 by default, as it exits, so a
@@ -69,30 +73,26 @@ func Under(t *testing.T, maxStackBytes int, body func(t *testing.T), env ...stri
 		body(t)
 		return
 	}
-	ctx := testwait.Context(t)
 	var guard time.Duration
 	if end, bounded := testwait.GiveUpAt(t); bounded {
-		guard = time.Until(end)
+		// -test.timeout takes zero or less as no alarm at all, so a parent this close to its
+		// give-up still gives the child one.
+		guard = max(time.Until(end)-childAlarmLead, time.Second)
 	}
-	child := exec.CommandContext(ctx, os.Args[0], "-test.run", runPattern(t.Name()), "-test.v", "-test.count=1", "-test.timeout="+guard.String())
-	child.Env = append(append(os.Environ(), env...), maxStackEnv+"="+strconv.Itoa(maxStackBytes), childRaceOptions())
-	child.WaitDelay = childWaitDelay
-	output, err := child.CombinedOutput()
-	if ctx.Err() != nil {
-		t.Fatalf("under a %d-byte stack cap, the child running %s under -timeout %s was still running where this test's waits give up, so it was killed (%v):\n%s",
-			maxStackBytes, t.Name(), guard, err, output)
+	stdout, stderr, err := testwait.RunChild(t, os.Args[0], guard, runPattern(t.Name()),
+		slices.Concat(env, []string{maxStackEnv + "=" + strconv.Itoa(maxStackBytes), childRaceOptions()})...)
+	if err == nil && hasVerdict(stdout, "SKIP", t.Name()) {
+		t.Skipf("under a %d-byte stack cap, %s skipped:\n%s", maxStackBytes, t.Name(), stdout)
 	}
-	if err == nil && hasVerdict(string(output), "SKIP", t.Name()) {
-		t.Skipf("under a %d-byte stack cap, %s skipped:\n%s", maxStackBytes, t.Name(), output)
-	}
-	ran := hasVerdict(string(output), "PASS", t.Name())
+	ran := hasVerdict(stdout, "PASS", t.Name())
 	if errors.Is(err, exec.ErrWaitDelay) && ran {
-		// The child exited on its own (the context had not ended), with status 0 and its PASS
-		// line written: only a process it started still held its output past childWaitDelay.
+		// RunChild returned, so its context had not ended: the child exited on its own, with
+		// status 0 and its PASS line written, and only a process it started still held its output
+		// past RunChild's wait delay.
 		err = nil
 	}
 	if err != nil || !ran {
-		t.Fatalf("under a %d-byte stack cap, %s: %v\n%s", maxStackBytes, t.Name(), err, output)
+		t.Fatalf("under a %d-byte stack cap, %s: %v\n%s\nstderr:\n%s", maxStackBytes, t.Name(), err, stdout, stderr)
 	}
 }
 
