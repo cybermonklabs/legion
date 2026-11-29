@@ -103,6 +103,11 @@ jobs:
       - name: Read the service's settings back
         timeout-minutes: 2
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
+      # Keep password authentication but make each API test connection cheaper.
+      # why: .github/ci-notes/ci-job-envoy-go-race-api.md#why-the-test-login-uses-one-scram-iteration
+      - name: Store the test login's password with one SCRAM iteration
+        timeout-minutes: 2
+        run: .github/scripts/postgres-scram-one-iteration.sh "${{ job.services.postgres.id }}"
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
       # The package's tests run 8 at once (apiTestParallelism, server_test.go), each with a

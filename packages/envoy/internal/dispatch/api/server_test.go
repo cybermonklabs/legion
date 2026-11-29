@@ -104,7 +104,10 @@ func withDocumentService(t testing.TB, input DepsInput) DepsInput {
 		input.Events = events.NewBroker()
 	}
 	origins := text.ServerOrigins(input.ServerURL, input.ServedOrigins, input.FormerOrigins)
-	documents := docs.New(docs.Deps{Store: input.Store, Events: input.Events, Identity: input.Identity, Origins: origins})
+	documents := docs.New(docs.Deps{
+		Store: input.Store, Events: input.Events, Identity: input.Identity, Origins: origins,
+		ShutdownLeavesOwedSettlements: true,
+	})
 	t.Cleanup(func() {
 		if err := docstest.Shutdown(t, testwait.Context(t), documents); err != nil {
 			t.Errorf("shut the document service down: %v", err)
@@ -388,7 +391,7 @@ func newTestServer(t testing.TB, options testServerOptions) (http.Handler, *stor
 // delivery hub and open sockets a socket test reads.
 func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Handler, *store.Store, Deps, *server) {
 	t.Helper()
-	return buildTestServer(t, options, t.Cleanup)
+	return buildTestServer(t, options, t.Cleanup, true)
 }
 
 // newStoppableTestServer is newRegisteredTestServer for a server that has to stop before its test
@@ -407,7 +410,7 @@ func newStoppableTestServer(t testing.TB, options testServerOptions) (handler ht
 	lifetime, end := context.WithCancel(options.lifetime)
 	options.lifetime = lifetime
 	var steps []func()
-	handler, _, deps, _ = buildTestServer(t, options, func(step func()) { steps = append(steps, step) })
+	handler, _, deps, _ = buildTestServer(t, options, func(step func()) { steps = append(steps, step) }, false)
 	// A sync.Once, not sync.OnceFunc: a step that ends its test (testwait's Fatalf at the deadline)
 	// leaves through runtime.Goexit, which sync.OnceFunc turns into panic(nil).
 	var once sync.Once
@@ -424,7 +427,8 @@ func newStoppableTestServer(t testing.TB, options testServerOptions) (handler ht
 // buildTestServer builds the server newRegisteredTestServer and newStoppableTestServer answer,
 // handing each step that has to run once the server is done to atEnd, in the order they register:
 // t.Cleanup for newRegisteredTestServer, which runs them last first.
-func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())) (http.Handler, *store.Store, Deps, *server) {
+// The stoppable server keeps shutdown settlements because its template outlives it.
+func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func()), shutdownLeavesOwedSettlements bool) (http.Handler, *store.Store, Deps, *server) {
 	t.Helper()
 	if options.documentClock != nil && options.settle != 0 {
 		t.Fatalf("testServerOptions: settle (%v) and documentClock are both set: a document service on documentClock runs production's settle (docs.DefaultSettle), so leave settle zero", options.settle)
@@ -461,6 +465,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	documentService := docs.New(docs.Deps{
 		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Identity: socketIdentity,
 		Origins: origins, Clock: options.documentClock,
+		ShutdownLeavesOwedSettlements: shutdownLeavesOwedSettlements,
 	})
 	atEnd(func() {
 		if err := docstest.Shutdown(t, testwait.Context(t), documentService); err != nil {
@@ -731,10 +736,10 @@ func multipartRequest(t *testing.T, handler http.Handler, target string, fields 
 	return response
 }
 
-// databaseFingerprint hashes every row of every table, so a test can tell a request wrote nothing
-// anywhere: no row inserted, updated or deleted. A test whose earlier requests left writes running
-// waits them out before its first fingerprint (awaitBackgroundWrites): one that commits between two
-// fingerprints reads as the write of the request between them.
+// databaseFingerprint hashes every row of every table in one statement and one snapshot, so a
+// test can tell whether a request inserted, updated or deleted any row. A test whose earlier
+// requests left writes running waits them out before its first fingerprint (awaitBackgroundWrites):
+// a write that commits between two fingerprints looks like a write by the request between them.
 func databaseFingerprint(t *testing.T, database *store.Store) map[string]string {
 	t.Helper()
 	ctx := context.Background()
@@ -749,18 +754,92 @@ func databaseFingerprint(t *testing.T, database *store.Store) map[string]string 
 	if len(tables) == 0 {
 		t.Fatal("the schema has no tables; a fingerprint of it proves nothing")
 	}
+	var query strings.Builder
+	args := make([]any, len(tables)+1)
+	args[0] = pgx.QueryExecModeExec // Send the statement without a separate prepare round trip.
+	for i, table := range tables {
+		if i > 0 {
+			query.WriteString(" union all ")
+		}
+		fmt.Fprintf(&query,
+			`select $%d::text, count(*) || ':' || coalesce(md5(string_agg(t::text, ',' order by t::text)), '') from %s t`,
+			i+1, pgx.Identifier{table}.Sanitize(),
+		)
+		args[i+1] = table
+	}
+	rows, err = database.Pool.Query(ctx, query.String(), args...)
+	if err != nil {
+		t.Fatalf("query table fingerprints: %v", err)
+	}
+	type tableDigest struct {
+		table  string
+		digest string
+	}
+	digests, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (tableDigest, error) {
+		var digest tableDigest
+		err := row.Scan(&digest.table, &digest.digest)
+		return digest, err
+	})
+	if err != nil {
+		t.Fatalf("read table fingerprints: %v", err)
+	}
 	fingerprint := make(map[string]string, len(tables))
+	for _, digest := range digests {
+		fingerprint[digest.table] = digest.digest
+	}
+	return fingerprint
+}
+
+// TestADatabaseFingerprintHashesEveryTableAndTellsAWriteApart: the one statement of
+// databaseFingerprint covers every public table, gives each the digest the one-table statement
+// gives it, and a row inserted into one table changes that table's digest and no other's.
+func TestADatabaseFingerprintHashesEveryTableAndTellsAWriteApart(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := t.Context()
+	before := databaseFingerprint(t, database)
+
+	rows, err := database.Pool.Query(ctx, `select tablename from pg_tables where schemaname = 'public'`)
+	if err != nil {
+		t.Fatalf("list public tables: %v", err)
+	}
+	tables, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read public table names: %v", err)
+	}
+	slices.Sort(tables)
+	if got := slices.Sorted(maps.Keys(before)); !slices.Equal(got, tables) {
+		t.Fatalf("fingerprinted tables = %q, want %q", got, tables)
+	}
 	for _, table := range tables {
-		var digest string
+		var want string
 		if err := database.Pool.QueryRow(ctx, fmt.Sprintf(
 			`select count(*) || ':' || coalesce(md5(string_agg(t::text, ',' order by t::text)), '') from %s t`,
 			pgx.Identifier{table}.Sanitize(),
-		)).Scan(&digest); err != nil {
-			t.Fatalf("fingerprint %s: %v", table, err)
+		)).Scan(&want); err != nil {
+			t.Fatalf("compute the per-table fingerprint of %s: %v", table, err)
 		}
-		fingerprint[table] = digest
+		if got := before[table]; got != want {
+			t.Errorf("fingerprint of %s = %q, want %q", table, got, want)
+		}
 	}
-	return fingerprint
+
+	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('HASH', 'Fingerprint test', 'alice')`); err != nil {
+		t.Fatalf("insert a project: %v", err)
+	}
+	after := databaseFingerprint(t, database)
+	if got := slices.Sorted(maps.Keys(after)); !slices.Equal(got, tables) {
+		t.Fatalf("fingerprinted tables after the insert = %q, want %q", got, tables)
+	}
+	for _, table := range tables {
+		if table == "projects" {
+			if after[table] == before[table] {
+				t.Errorf("fingerprint of %s did not change after the insert: %q", table, after[table])
+			}
+		} else if after[table] != before[table] {
+			t.Errorf("fingerprint of %s changed from %q to %q after the insert into projects", table, before[table], after[table])
+		}
+	}
 }
 
 // assertUnchanged fails for each table whose rows differ between two fingerprints of one database.
@@ -2602,16 +2681,12 @@ type settleReading[T any] struct {
 }
 
 // awaitSettledOn reads until read holds and no clock has a deadline within documentSettleReach.
+// With no clocks, it just waits for read to hold. The quiet wait can call it with its own testing.TB.
 // After each read, it moves each fake to its earliest deadline if that deadline is within reach.
-// A move waits for each AfterFunc it fires to return, so the next read sees what settlement did.
+// A move waits for each AfterFunc it fires to return, so the next read sees what those callbacks did.
 // The wait returns the last value read. Its only bound is testwait.Until's, which reports the
 // last reading and every armed deadline's distance on each clock.
-func awaitSettledOn[T any](t *testing.T, what string, read func() (T, bool), clocks ...*clocktest.Fake) T {
-	t.Helper()
-	return awaitSettledOnTB(t, what, read, clocks...)
-}
-
-func awaitSettledOnTB[T any](t testing.TB, what string, read func() (T, bool), clocks ...*clocktest.Fake) T {
+func awaitSettledOn[T any](t testing.TB, what string, read func() (T, bool), clocks ...*clocktest.Fake) T {
 	t.Helper()
 	if len(clocks) == 0 {
 		return testwait.Until(t, what, read)
@@ -2666,7 +2741,7 @@ func awaitSettledDocuments(t *testing.T, database *store.Store) {
 // (docs.Service.IdleForTest). It then reads the database once: another backend's xid and, where
 // settled, a pending settlement. A read that finds work says which, and the wait reads again at
 // testwait's pace, so a writer that starts while it waits is waited for too. In either mode the wait
-// moves the fake document clocks registered on database when it begins (awaitSettledOnTB).
+// moves the fake document clocks registered on database when it begins (awaitSettledOn).
 // Its one bound is the shared wait's, whose failure names what the last read found busy and any
 // deadlines on those clocks. A database with no registered server fails at once, naming it.
 func awaitQuietDatabase(t *testing.T, database *store.Store, settled bool) {
@@ -2706,7 +2781,7 @@ func awaitQuiet(t testing.TB, database *store.Store, settled bool, heard func(qu
 	if settled {
 		what = "every document to settle, " + what
 	}
-	awaitSettledOnTB(t, what, func() (string, bool) {
+	awaitSettledOn(t, what, func() (string, bool) {
 		busy := quietBusy(t, ctx, database, name, settled, heard)
 		heard(quietRead{busy: busy})
 		return busy, busy == ""
