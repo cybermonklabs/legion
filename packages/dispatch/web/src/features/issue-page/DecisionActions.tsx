@@ -134,18 +134,21 @@ export function ChangeDraftsProvider({ children }: { children: ReactNode }): Rea
  * Change at a time, on the decision in front of the reader.
  *
  * Both writes are the ones that tab made, unchanged: Keep is
- * `POST /artifacts/{id}/blocks/{block}/keep` carrying the sum of the text this node drew, so a
+ * `POST /artifacts/{id}/blocks/{block}/keep` carrying the sum of the words the row draws, so a
  * decision the agent changed since is refused rather than agreed with, and Change is a comment
  * anchored to the words of the decision's first block (`anchorQuote`). They are read from the
  * entries of the decisions read the tree is already built from (`["decisions", <key>]`), so the
- * node makes no read of its own. A decision whose entry names no block (`decisionBlockId`) takes
- * neither.
+ * node makes no read of its own, but for that sum, which is the drawn node's own
+ * (`TreeNode.textSum`): the decisions read and the tree read the row's words come from are read
+ * apart, so the entry can hold words newer than the row's. A decision whose entry names no block
+ * (`decisionBlockId`) takes neither.
  */
 export function DecisionActions({
   document,
   isClosed,
   nodeReference,
   tabStops = false,
+  textSum,
 }: {
   /** The document this node's `decision` block stands in - the spec, or another document of the
    *  issue - which the Keep writes against and the Change is anchored in; `undefined` for a
@@ -157,6 +160,9 @@ export function DecisionActions({
   /** Whether Keep and Change keep their place in the tab order: false in a tree whose keys press
    *  them (`useTreeKeymap.ts`), true in a view that no tree's keys reach (R9). */
   tabStops?: boolean;
+  /** The sum of the words the row draws the decision in, the node's own (`TreeNode.textSum`),
+   *  which Keep posts; the entry's where the node holds none. */
+  textSum?: string;
 }): ReactNode {
   const issueKey = document?.issue_key ?? "";
   const decisions = useQuery({ ...issueDecisionsQuery(issueKey, issueKey !== ""), ...EVENT_FRESH });
@@ -171,6 +177,7 @@ export function DecisionActions({
       decision={decision}
       documentId={document.id}
       issueKey={issueKey}
+      sum={textSum ?? decision.text_sha256}
       tabStops={tabStops}
     />
   );
@@ -181,6 +188,7 @@ function DecisionControls({
   decision,
   documentId,
   issueKey,
+  sum,
   tabStops,
 }: {
   /** The block of the document the decision is, which the Keep is written against. */
@@ -188,6 +196,8 @@ function DecisionControls({
   decision: DecisionEntry;
   documentId: string;
   issueKey: string;
+  /** The sum of the words the row draws, which Keep posts (`DecisionActions`' `textSum`). */
+  sum: string;
   tabStops: boolean;
 }): ReactNode {
   const queryClient = useQueryClient();
@@ -221,9 +231,9 @@ function DecisionControls({
     // A write's label holds no markup: the reading list's `decision-heading-words`.
     label: () => `${CONTROL_LABELS.keep_decision} ${name}`,
     method: "POST",
-    // The sum of the text this node showed: a decision the agent changed since is refused
+    // The sum of the words this row draws: a decision the agent changed since is refused
     // (`409 DECISION_CHANGED`), so a Keep never stands over words the reader did not see.
-    write: (id: string, bounds) => api.keepDecision(id, blockId, decision.text_sha256, bounds),
+    write: (id: string, bounds) => api.keepDecision(id, blockId, sum, bounds),
     onSuccess: (kept) => {
       if (kept === null) {
         void queryClient.invalidateQueries({ exact: true, queryKey: ["decisions", issueKey] });
@@ -234,10 +244,10 @@ function DecisionControls({
           ? view
           : {
               ...view,
-              // The Keep is of the text this node showed, which the server took, so it applies
-              // to the entry of this node that still holds that text.
+              // The Keep is of the words this row drew, which the server took, so it applies to
+              // the entry of this node that holds the sum it posted.
               entries: (view.entries ?? []).map((row) =>
-                row.ref === decision.ref && row.text_sha256 === decision.text_sha256
+                row.ref === decision.ref && row.text_sha256 === sum
                   ? { ...row, kept, kept_by: kept.kept_by, waiting_review: false }
                   : row
               ),

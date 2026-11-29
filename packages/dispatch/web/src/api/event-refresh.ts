@@ -3,6 +3,7 @@ import { hashKey, type Query, type QueryCache, type QueryClient } from "@tanstac
 
 import { askProject } from "../features/inbox/list-row";
 import {
+  indexedDecisionsTarget,
   indexedMarksNow,
   indexedTreeTarget,
 } from "../features/issue-page/tree-read/indexed-refresh";
@@ -1988,14 +1989,24 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   ];
   // The issue page's tree read, and each view of it under its key: the tree answers what an event
   // of its issue may have moved, so it is told of each one, read once by the scheduler where
-  // something draws it and marked stale where nothing does. A person's edit notice and a record
-  // digest are not among them: neither moves a node the tree or a view draws (their branches
-  // below), and a digest, which an index pass sends right after its `artifact.indexed` and the
-  // feed refreshes with it, would read the tree at once, past that event's burst
-  // (`indexedTreeTarget`).
+  // something draws it and marked stale where nothing does, but for the events this guard lists,
+  // the one list of the events of an issue that refresh no tree: a person's edit notice
+  // (`artifact.human_edited`) and a record digest (`artifact.digest`). Neither moves a node the
+  // tree or a view draws (their branches below), and a digest, which an index pass sends right
+  // after its `artifact.indexed` and the feed refreshes with it, would read the tree at once, past
+  // that event's burst (`indexedTreeTarget`). The digest's exemption relies on every pass that
+  // restates a version sending `artifact.indexed` for it, as the block index's passes do. The
+  // server's mismatch repair at the base's `77e66b71` does not yet (`version_render.go`'s
+  // `repairDocumentMismatch` and `repairRoomMismatch` restate nodes and send a digest alone), so
+  // the tree misses what a repair restated until the issue's next event: the model's to fix. An
+  // approval (`artifact.approved`), which the first pass over an approved deferred version sends
+  // right after its `artifact.indexed`, takes that event's burst, so a pass that carries both
+  // reads the tree once.
   if (event.type !== "artifact.human_edited" && event.type !== "artifact.digest") {
     targets.push(
-      event.type === "artifact.indexed" ? indexedTreeTarget(key) : { queryKey: issueTreeKey(key) }
+      event.type === "artifact.indexed" || event.type === "artifact.approved"
+        ? indexedTreeTarget(key)
+        : { queryKey: issueTreeKey(key) }
     );
   }
   // A tree holds nodes of other issues as well, and is told of their events the same way: every
@@ -2093,12 +2104,14 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     // from the index: the coverage read, which drew a "still being indexed" line in place of every
     // missing check and plan task (`owed_documents`), the Decisions view, the Verification tab's
     // indexed checks, and the blocks of each document the event names - the reads the issue's tree
-    // is built from (`useIssueTree`). No document's text, name or version moves, so its own read,
+    // is built from (`useIssueTree`). The Decisions view, a read of every page of its view, waits
+    // for the pass's burst where the page holds the issue's tree, and is read at its end beside the
+    // tree (`indexedDecisionsTarget`). No document's text, name or version moves, so its own read,
     // the issue's document list, its comments and its summary stand.
     targets.push(
       { exact: true, queryKey: ["issue", key, "coverage"] },
       { exact: true, queryKey: ["issue", key, "results"] },
-      { exact: true, queryKey: ["decisions", key] },
+      indexedDecisionsTarget(key),
       ...event.payload.artifact_ids.map((id) => ({ queryKey: artifactBlocksQuery(id).queryKey }))
     );
     return targets;
@@ -2133,7 +2146,9 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
       targets.push({ queryKey: ["artifact", event.payload.artifact_id] });
       // The Decisions view reads every document of the issue - each one's decision blocks and
       // the spec nodes they shaped - and the event names its document by name alone, so every
-      // version of the issue refreshes it. The query exists only while that tab is open.
+      // version of the issue refreshes it. A page holds the query wherever it draws decisions:
+      // today's Decisions tab and the margin and marks beside its spec, and the new issue page for
+      // as long as it is open (`useIssueTree`).
       targets.push({ exact: true, queryKey: ["decisions", key] });
     } else {
       // An uploaded document is an `attached_to` edge into its issue.

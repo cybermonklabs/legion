@@ -153,6 +153,8 @@ export interface Draft {
    *  `draftRequirement`). Absent on every other draft. */
   statement?: true;
   text: string;
+  /** The sum of a decision's words as the draft's read holds them (`TreeNode.textSum`). */
+  textSum?: string;
   /** The server's reading of `text`, where the draft's read sends one (`TreeNode.tree`). */
   tree?: DisplayTree;
   type: NodeType;
@@ -680,9 +682,10 @@ function stableDecisionContent(decision: DecisionEntry): DecisionContent {
  * (`DecisionEntry.shaped`), since that edge places nothing, and each whole document its words
  * cite (`addDocumentChips`). It draws the decision's own content as the read answers it
  * (`decisionContent`), whose references resolve against the document its block stands in
- * (`decisionDocumentId`), and its author is the decider its entry names, a person or an agent
- * (`deciderOf`), and none where no entry names a decider, so its row says nobody was recorded
- * (R9).
+ * (`decisionDocumentId`), and carries the sum of those words as the read holds them
+ * (`TreeNode.textSum`), which a Keep on its row posts. Its author is the decider its entry names,
+ * a person or an agent (`deciderOf`), and none where no entry names a decider, so its row says
+ * nobody was recorded (R9).
  *
  * Its Change is a comment of the issue whose quote its words hold, where they are the first
  * decision's words to hold it, with no block of its document read
@@ -773,6 +776,7 @@ export function addDecisions(
       context.key
     );
     draft.text = own.text;
+    draft.textSum = decision.text_sha256;
     draft.tree = own.tree;
     // How the decision stands with the reader, drawn as this node's own state word and shape
     // the way every other state is (R21).

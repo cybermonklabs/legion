@@ -282,13 +282,15 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
   // again, though nothing it holds had changed.
   //
   // Of the feed's rules (`api/event-refresh.ts`), these refresh the reads the tree is built from:
-  // the tree read and its views on every event of the issue but a person's edit notice and a
-  // record digest (`ownerTargets`), a comment's among them;
+  // the tree read and its views on every event of the issue but those `ownerTargets` lists at its
+  // guard, a comment's among them;
   // `["asks", key]` on an ask event, a reply on an ask, a review of a document and a block
   // repaired or found invalid; `["decisions", key]` on an ask event, a Keep, a document's new
   // version and the block index catching up on documents a write left owing it
-  // (`artifact.indexed`); `["issue-messages", key]` on a message event;
-  // `["issue", key, "coverage"]` on a document's upload or new version and on `artifact.indexed`;
+  // (`artifact.indexed`), which reads it at the end of its burst beside the tree
+  // (`indexed-refresh.ts`' `indexedDecisionsTarget`); `["issue-messages", key]` on a message
+  // event; `["issue", key, "coverage"]` on a document's upload or new version and on
+  // `artifact.indexed`;
   // `["issue", key, "results"]` on those too, on a result recorded or retracted and on a pull
   // request moved to another issue; and a names read (`["reference-targets", …]`) on an event
   // that changes the words or the name under an address its key holds, on the issue or project

@@ -15,13 +15,14 @@ import { refreshQueries, trackQueryFetches } from "./query-refresh";
 import type { DispatchEvent, IssueTreeParent } from "./types";
 
 /**
- * The issue page's tree read is told of every event of its issue but a person's edit notice and a
- * record digest: each one names the tree's key (`issueTreeKey`), by prefix, so the views under it
- * (`["issue-tree", key, view]`) are reached too. An event of another issue reaches a tree or a
- * view where its answer holds a node of that issue, or a node standing under one, of a kind the
- * event can move - for an ask's event, one the ask is on - and an issue write that may have moved
- * its issue's parent each ancestor's tree it names, every tree where the issue is not new; an
- * event of no issue reaches none, but a change of who may see a project reaches every tree.
+ * The issue page's tree read is told of every event of its issue but those `event-refresh.ts`'
+ * `ownerTargets` lists at its guard: each one names the tree's key (`issueTreeKey`), by prefix,
+ * so the views under it (`["issue-tree", key, view]`) are reached too. An event of another issue
+ * reaches a tree or a view where its answer holds a node of that issue, or a node standing under
+ * one, of a kind the event can move - for an ask's event, one the ask is on - and an issue write
+ * that may have moved its issue's parent each ancestor's tree it names, every tree where the issue
+ * is not new; an event of no issue reaches none, but a change of who may see a project reaches
+ * every tree.
  */
 
 /** An event of `type`, with the payload its reader reads; the feed's union is wider than this
@@ -1390,6 +1391,152 @@ test("a catch-up of an issue's block index passes, each with its record digest i
     });
   } finally {
     stop();
+    client.clear();
+    realClock();
+  }
+});
+
+/** Observes the read `queryKey` names, which holds `data`, as the page observes a read it draws:
+ *  when each read of it began, and the observer's end. */
+function observedReads(
+  client: QueryClient,
+  queryKey: readonly unknown[],
+  data: unknown
+): { readonly begun: readonly number[]; readonly stop: () => void } {
+  client.setQueryData(queryKey, data);
+  const begun: number[] = [];
+  const stop = new QueryObserver(client, {
+    queryFn: async () => {
+      begun.push(Date.now());
+      return data;
+    },
+    queryKey,
+    staleTime: Number.POSITIVE_INFINITY,
+  }).subscribe(() => undefined);
+  return { begun, stop };
+}
+
+/** The issue CORE-1's decisions read (`issueDecisionsQuery`), holding no entry. */
+const DECISIONS_KEY = ["decisions", "CORE-1"] as const;
+const NO_DECISIONS = { decisions: [], document: null, entries: [], open_questions: [] };
+
+/** Moves the fake clock `ms` on and lets a read begun then answer. */
+async function advance(ms: number): Promise<void> {
+  jest.advanceTimersByTime(ms);
+  await settle();
+}
+
+// The Decisions read walks every page of its view, and a block index pass moves it as it moves
+// the outline the page draws beside it. Where the page holds the issue's tree, a pass's read of
+// the Decisions read waits for the pass's burst as the tree's does (`indexed-refresh.ts`'
+// `indexedDecisionsTarget`): three passes a second apart read it once, `INDEX_REFRESH_QUIET_MS`
+// after the last pass, with the outline, where a read at each pass would walk its pages three
+// times.
+test("with the issue's tree held, a catch-up of its block index passes reads the decisions read once, at the end of the burst, with the outline", async () => {
+  jest.useFakeTimers();
+  const client = new QueryClient();
+  trackQueryFetches(client);
+  const outline = observedReads(
+    client,
+    issueTreeKey("CORE-1"),
+    treeAnswer([treeNode("CORE-1", "issue", null)])
+  );
+  const decisions = observedReads(client, DECISIONS_KEY, NO_DECISIONS);
+  try {
+    for (let pass = 1; pass <= 3; pass += 1) {
+      if (pass > 1) await advance(1_000);
+      const indexed = eventOf("artifact.indexed", { artifact_ids: [`artifact-${pass}`] }, "CORE-1");
+      refreshQueries(client, eventRefreshTargets(indexed, "alice"));
+      await settle();
+    }
+    // The last pass came at this instant.
+    const last = Date.now();
+    await advance(INDEX_REFRESH_QUIET_MS - 1);
+    const before = decisions.begun.length + outline.begun.length;
+    await advance(1);
+    expect({
+      before,
+      decisions: decisions.begun.map((at) => at - last),
+      outline: outline.begun.map((at) => at - last),
+    }).toEqual({
+      before: 0,
+      decisions: [INDEX_REFRESH_QUIET_MS],
+      outline: [INDEX_REFRESH_QUIET_MS],
+    });
+  } finally {
+    outline.stop();
+    decisions.stop();
+    client.clear();
+    realClock();
+  }
+});
+
+// Today's issue page reads no tree, and reads the Decisions read where it draws decisions: where
+// the cache holds no query under the issue's tree key - another issue's tree says nothing of it -
+// a block index pass reads the Decisions read at once, as it did before the burst.
+test("with no tree of the issue held, a block index pass reads the decisions read at once", async () => {
+  jest.useFakeTimers();
+  const client = new QueryClient();
+  trackQueryFetches(client);
+  client.setQueryData(
+    issueTreeKey("CORE-2"),
+    treeAnswer([treeNode("CORE-2", "issue", null)], [], { issue: "CORE-2" })
+  );
+  const decisions = observedReads(client, DECISIONS_KEY, NO_DECISIONS);
+  try {
+    const at = Date.now();
+    const indexed = eventOf("artifact.indexed", { artifact_ids: ["artifact-1"] }, "CORE-1");
+    refreshQueries(client, eventRefreshTargets(indexed, "alice"));
+    await settle();
+    expect(
+      decisions.begun.map((begun) => begun - at),
+      "the decisions read began other than at once"
+    ).toEqual([0]);
+  } finally {
+    decisions.stop();
+    client.clear();
+    realClock();
+  }
+});
+
+// The first pass over an approved deferred version sends the version's `artifact.approved` right
+// after its `artifact.indexed` (`docs/approval_carry.go`, `version_render.go`), and the feed
+// refreshes the two in one refresh. The approval names the issue's tree through the pass's burst
+// as the pass does (`indexedTreeTarget`), so the pass reads the open outline once,
+// `INDEX_REFRESH_QUIET_MS` after it, where an approval that named the tree by prefix alone would
+// read it at once.
+test("a block index pass and the approval it carries, in one refresh, read the issue's open outline once, at the end of the burst", async () => {
+  jest.useFakeTimers();
+  const client = new QueryClient();
+  trackQueryFetches(client);
+  const outline = observedReads(
+    client,
+    issueTreeKey("CORE-1"),
+    treeAnswer([treeNode("CORE-1", "issue", null)])
+  );
+  try {
+    const at = Date.now();
+    const indexed = eventOf("artifact.indexed", { artifact_ids: ["artifact-1"] }, "CORE-1");
+    const approved = eventOf(
+      "artifact.approved",
+      { artifact_id: "artifact-1", ask_id: null, name: "spec.md", version: 2 },
+      "CORE-1"
+    );
+    // The pass's two events in one refresh, as the feed's batch hands them (`event-feed.ts`).
+    refreshQueries(client, [
+      ...eventRefreshTargets(indexed, "alice"),
+      ...eventRefreshTargets(approved, "alice"),
+    ]);
+    await settle();
+    await advance(INDEX_REFRESH_QUIET_MS - 1);
+    const before = outline.begun.length;
+    await advance(1);
+    expect({ before, reads: outline.begun.map((begun) => begun - at) }).toEqual({
+      before: 0,
+      reads: [INDEX_REFRESH_QUIET_MS],
+    });
+  } finally {
+    outline.stop();
     client.clear();
     realClock();
   }

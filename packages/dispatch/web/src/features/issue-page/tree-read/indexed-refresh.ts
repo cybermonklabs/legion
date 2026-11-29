@@ -7,7 +7,8 @@ import { type RefreshTarget, refreshQueries } from "../../../api/query-refresh";
  * How the issue page's trees are told of the block index catching up (`artifact.indexed`): once
  * for each burst of such events that reach one issue's trees (`indexedMarksNow`), which reads at
  * its end what the burst's events reached and nothing else: the tree of the event's own issue and
- * every view under its key (`indexedTreeTarget`), and each tree or view of another issue whose
+ * every view under its key (`indexedTreeTarget`), with the issue's decisions read where the page
+ * holds the tree (`indexedDecisionsTarget`), and each tree or view of another issue whose
  * answer holds what the event moves, each issue above it among them (`api/event-refresh.ts`'
  * `treesHolding`), by its own key alone. So a parent's pass reads its child's view that holds the
  * parent's requirement, and not the child's Conversation read beside it, which holds nothing of
@@ -57,9 +58,9 @@ export const INDEX_REFRESH_SPACING_MS = 10_000;
 
 /** The open burst of `artifact.indexed` events that reach one issue's trees: when its first event
  *  came, the timer that reads them at its end, and what that read asks for (`reached`): the
- *  issue's tree and every view under its key, by prefix, once an event of the issue itself reached
- *  them (`"every"`), which covers the rest; until then each tree or view of the issue that an event
- *  of another issue reached, by its key exactly (by the query's hash). */
+ *  issue's tree and every view under its key, by prefix, with its decisions read, once an event of
+ *  the issue itself reached them (`"every"`), which covers the rest; until then each tree or view
+ *  of the issue that an event of another issue reached, by its key exactly (by the query's hash). */
 interface IndexBurst {
   readonly first: number;
   reached: "every" | Map<string, QueryKey>;
@@ -81,10 +82,11 @@ const indexReads = new WeakMap<QueryClient, IndexReads>();
  * would. Otherwise it marks none, holds them on `client` for the issue's index read, and answers
  * false. That read asks once, at the end of the burst the event is one of (`refreshQueries`),
  * under the scheduler's rules and the hold of the issue's writes, for what the burst's events
- * reached: the issue's tree and every view under its key, by prefix, where an event of the issue
- * itself reached them (`"every"`, `indexedTreeTarget`), which covers the rest; else each tree or
- * view an event of another issue reached (`reached`, `api/event-refresh.ts`' `treesHolding`), by
- * its key exactly, and no other query under the issue's key. The burst ends
+ * reached: the issue's tree and every view under its key, by prefix, and its decisions read, by
+ * its key exactly, where an event of the issue itself reached them (`"every"`,
+ * `indexedTreeTarget`, `indexedDecisionsTarget`), which covers the rest; else each tree or view
+ * an event of another issue reached (`reached`, `api/event-refresh.ts`' `treesHolding`), by its
+ * key exactly, and no other query under the issue's key. The burst ends
  * `INDEX_REFRESH_QUIET_MS` after its last event, or `INDEX_REFRESH_SPACING_MS` after its first,
  * whichever is sooner, but no sooner than `INDEX_REFRESH_SPACING_MS` after the previous index read
  * of `key`, and the next event starts another burst. No wait is longer than
@@ -122,7 +124,7 @@ export function indexedMarksNow(
       refreshQueries(
         client,
         burst.reached === "every"
-          ? [{ queryKey: issueTreeKey(key) }]
+          ? [{ queryKey: issueTreeKey(key) }, decisionsTarget(key)]
           : [...burst.reached.values()].map((queryKey) => ({ exact: true, queryKey }))
       );
     },
@@ -132,13 +134,16 @@ export function indexedMarksNow(
 }
 
 /**
- * The target an `artifact.indexed` event of issue `key` names its tree by (`event-refresh.ts`):
- * the tree's key, by prefix, as every event of the issue but a person's edit notice and a record
- * digest names it (`ownerTargets`), with a check that reads nothing
- * now and holds the tree and every view under its key for the issue's index read
- * (`indexedMarksNow`), which reads them all once at the burst's end. Any other event of the issue
- * refreshes them as it did. A query whose read is out as the event comes is judged as that read
- * lands (`refreshQueries`), and counts as an event of then. A check handed no client, apart from a
+ * The target an `artifact.indexed` event of issue `key` names its tree by, and so does a
+ * document's approval (`artifact.approved`), which the first pass over an approved deferred
+ * version sends right after its `artifact.indexed`: the tree's key, by prefix, as every event of
+ * the issue names it but those `api/event-refresh.ts`' `ownerTargets` lists at its guard, with a
+ * check that reads nothing now and holds the tree and every view under its key for the issue's
+ * index read (`indexedMarksNow`), which reads them all once at the burst's end. So a pass that
+ * sends both reads the tree once, and an approval no pass sent, a person's, opens a burst of its
+ * own and is read at its end, as a lone pass is. Any other event of the issue refreshes them as it
+ * did. A query whose read is out as the event comes is judged as that read lands
+ * (`refreshQueries`), and counts as an event of then. A check handed no client, apart from a
  * refresh, reads the tree as another event's would.
  */
 export function indexedTreeTarget(key: string): RefreshTarget {
@@ -146,4 +151,29 @@ export function indexedTreeTarget(key: string): RefreshTarget {
     queryKey: issueTreeKey(key),
     when: (_data, _query, client) => indexedMarksNow(client, key, "every"),
   };
+}
+
+/**
+ * The target an `artifact.indexed` event of issue `key` names the issue's decisions read by
+ * (`api/event-refresh.ts`), a read that walks every page of the decisions view: while the cache
+ * the check is handed holds a query under the tree's key (`issueTreeKey`), which the new issue
+ * page holds, the check reads nothing now and holds the decisions read for the issue's index read
+ * (`indexedMarksNow`), which reads it once at the burst's end beside the tree, so a catch-up
+ * reads it once, with the outline it is drawn beside. Where the cache holds none - today's issue
+ * page, which reads no tree - the event reads it at once, as every other event of the issue that
+ * names it does, and so does a check handed no client, apart from a refresh.
+ */
+export function indexedDecisionsTarget(key: string): RefreshTarget {
+  return {
+    ...decisionsTarget(key),
+    when: (_data, _query, client) =>
+      client?.getQueryCache().find({ exact: false, queryKey: issueTreeKey(key) }) === undefined ||
+      indexedMarksNow(client, key, "every"),
+  };
+}
+
+/** The issue's decisions read (`features/doc/spec-marks.ts`' `issueDecisionsQuery`), by its key
+ *  exactly, as every event that reads it names it. */
+function decisionsTarget(key: string): RefreshTarget {
+  return { exact: true, queryKey: ["decisions", key] };
 }

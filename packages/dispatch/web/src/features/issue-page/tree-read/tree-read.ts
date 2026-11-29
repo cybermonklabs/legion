@@ -69,8 +69,8 @@ export type TreeAnswerNode = IssueTreeNode;
 export type TreeTuple = IssueTreeTuple;
 
 /** One view's key: under the tree's (`issueTreeKey`), so every event of the issue that names the
- *  tree's key reaches it too: each one but a person's edit notice and a record digest
- *  (`event-refresh.ts`' `ownerTargets`). */
+ *  tree's key reaches it too: each one but those `event-refresh.ts`' `ownerTargets` lists at its
+ *  guard. */
 export function viewKey(
   key: string,
   filter: TreeFilter
@@ -98,7 +98,7 @@ export function resetViews(queryClient: QueryClient, key: string): void {
  *  read with `kind` repeated for `CONVERSATION_KINDS` - and Graph, which draws the tree read with
  *  no view. Each outline's read stands under a key of its own, both under the tree's
  *  (`issueTreeKey`), so every event of the issue that names the tree's key reaches both: each one
- *  but a person's edit notice and a record digest (`event-refresh.ts`' `ownerTargets`). */
+ *  but those `event-refresh.ts`' `ownerTargets` lists at its guard. */
 type Outline = "conversation" | "graph";
 
 /** The tree route's query as the page writes it: the route's own (`view`, `kind`, `v`, `cursor`,
@@ -293,12 +293,12 @@ function mayReadNow(query: Pick<Query, "state">): boolean {
 /** How the tree read and its views are kept fresh: as `EVENT_FRESH`, except that none of
  *  TanStack's own reads asks again for a read Dispatch refused, and none is sent for a refresh
  *  while a write of the issue holds it (`mayReadNow`). A refused read, whether it holds an answer
- *  or not, stays refused until the reader's Retry, an event of the issue, the live feed coming
- *  back, or a window focus while the feed is down: every event of the issue but a person's edit
- *  notice and a record digest names the tree's key (`event-refresh.ts`' `ownerTargets`), and the
- *  page's one subscription asks for it on the other two
- *  (`subscribeTreeFreshness`). So no window focus reads one of TanStack's own accord, nor does the
- *  browser saying the network is back, which it may say while the feed never went; and a new
+ *  or not, stays refused until the reader's Retry, an event of the issue that names the tree's
+ *  key - each one but those `event-refresh.ts`' `ownerTargets` lists at its guard - the live feed
+ *  coming back, or a window focus while the feed is down: the page's one subscription asks for it
+ *  on the last two (`subscribeTreeFreshness`). So no window focus reads one of TanStack's own
+ *  accord, nor does the browser saying the network is back, which it may say while the feed never
+ *  went; and a new
  *  observer - a slot drawn, a surface opened, a filter pressed, the reader coming back to the
  *  issue - reads a refused one only where it was asked for again since its refusal
  *  (`mayReadOnMount`, as both `retryOnMount`, for a read that holds no answer, and
@@ -1081,14 +1081,16 @@ function byRole<Value>(make: (role: TreeFilter) => Value): (role: TreeFilter) =>
  * holds, each read again with the pages and the older comment pages it had loaded (`readTree`). Two
  * signals tell it what can change them, and nothing is judged from the issue's other reads:
  *
- * - every event of the issue but a person's edit notice and a record digest names the tree's key,
- *   and with it each view's (`event-refresh.ts`' `ownerTargets`): the app's refresh scheduler
- *   reads the tree and each open view once for it (`refreshQueries`),
- *   which never cancels a read in flight - a walk of many pages is not started over by each event
- *   of a burst - reads a query that is out once more when it settles, and starts one at most once
- *   a second, and marks stale a view no filter has on, which is read when its filter is next on;
- *   but the events of the block index catching up (`artifact.indexed`) of one issue are read once
- *   for each burst they come in (`indexed-refresh.ts`' `indexedTreeTarget`);
+ * - every event of the issue names the tree's key, and with it each view's, but those
+ *   `event-refresh.ts`' `ownerTargets` lists at its guard: the app's refresh scheduler reads the
+ *   tree and each open view once for it (`refreshQueries`), which never cancels a read in
+ *   flight - a walk of many pages is not started over by each event of a burst - reads a query
+ *   that is out once more when it settles, and starts one at most once a second, and marks stale
+ *   a view no filter has on, which is read when its filter is next on; but the events of the
+ *   block index catching up (`artifact.indexed`) of one issue are read once for each burst they
+ *   come in, and so is a document's approval (`artifact.approved`), which the first pass over an
+ *   approved deferred version sends right after its `artifact.indexed` (`indexed-refresh.ts`'
+ *   `indexedTreeTarget`);
  * - every write of the issue the write store makes - one whose request's path names the issue,
  *   or whose surface names it (`WriteSpec.issue`) - holds the tree and its views from going out to
  *   landing or refusal (`onIssueWrite`). A write of another issue, or one naming none, holds
@@ -1111,8 +1113,9 @@ function byRole<Value>(make: (role: TreeFilter) => Value): (role: TreeFilter) =>
  * runs after the hold ended.
  *
  * A refused tree or view read, its retries spent, with or without an answer held, stays refused
- * until the reader's Retry, an event of the issue, the live feed coming back or a window focus
- * while the feed is down. TanStack marks a refused read stale, and tells of no stale mark put on a
+ * until the reader's Retry, an event of the issue that names the tree's key (each one but those
+ * `ownerTargets` lists at its guard), the live feed coming back or a window focus while the feed
+ * is down. TanStack marks a refused read stale, and tells of no stale mark put on a
  * query already stale, so the subscription marks each refused read valid once it is refused
  * (`markValid`): the next ask marks it stale again, heard, which is what lets a new observer read
  * it (`mayReadOnMount`) and what a hold owes. A window focus asks for each refused one only while

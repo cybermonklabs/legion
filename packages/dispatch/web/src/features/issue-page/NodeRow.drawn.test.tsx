@@ -20,6 +20,7 @@ import { conversationTreeKey } from "../../api/queries";
 import type {
   Actor,
   Agent,
+  Artifact,
   Decision,
   DisplayTree,
   IssueChild,
@@ -49,9 +50,11 @@ import {
   decisionsRead,
   issueDetails,
   KEY,
+  READER,
   SPEC_DOCUMENT,
   SPEC_SLUG,
   shaped,
+  specRef,
 } from "./decisions-filter/decisions-fixtures";
 import { FIRST_LINE_LIMIT } from "./first-line";
 import {
@@ -347,8 +350,9 @@ test("a decision whose Change may stand on an unread comment page draws + after 
 });
 
 /** One row of the tree as `ConversationRows` draws it: the node as the tree model built it, its
- *  author named by the page's one rule for naming one (`AgentText.author`). */
-function TreeRow({ node: drawn }: { node: TreeNode }): ReactNode {
+ *  author named by the page's one rule for naming one (`AgentText.author`), and the document a
+ *  decision's block stands in where the case gives it, which its Keep writes against. */
+function TreeRow({ document, node: drawn }: { document?: Artifact; node: TreeNode }): ReactNode {
   const agentText = useAgentText();
   return (
     <NodeRow
@@ -358,6 +362,7 @@ function TreeRow({ node: drawn }: { node: TreeNode }): ReactNode {
         reader: isReader(drawn.author, undefined),
       }}
       context={false}
+      document={document}
       focused={false}
       isClosed={false}
       level={1}
@@ -473,6 +478,95 @@ test("an agent's decision draws the session its entry names as its decider, by t
     title: storedTitle,
     type: "decision",
   });
+});
+
+// R7: Keep posts the sum of the words its row draws, which are the tree read's, and never the
+// decisions read's, which is read apart from it: after an index pass, and while a write of the
+// issue is out, the decisions read can hold words newer than the row's. Here the tree read is from
+// before a pass (the decision's words and sum A) and the decisions read from after it (its words
+// and sum B): the row draws A's words and its Keep posts A, so where the decision is B now the
+// server refuses the Keep rather than record agreement with words the reader was not shown.
+test("Keep posts the sum of the words its row draws from the tree read, not the newer decisions read's", async () => {
+  const before = decision("d1", {
+    links: [shaped(specRef("r1"))],
+    text: ":::decision{#d1}\nThe decision d1, as it stood before the pass.\n:::\n",
+    text_sha256: "sha256:before-the-pass",
+  });
+  const after = {
+    ...before,
+    text: ":::decision{#d1}\nThe decision d1, as the pass restated it.\n:::\n",
+    text_sha256: "sha256:after-the-pass",
+  };
+  const decisions = decisionsRead([after]);
+  const root = buildIssueTree({
+    coverage: {
+      gaps: [],
+      has_plan: true,
+      issue: KEY,
+      requirements: [
+        {
+          block_id: "r1",
+          checks: 1,
+          gaps: [],
+          plan_tasks: 1,
+          ref: specRef("r1"),
+          text: "The page draws r1.",
+        },
+      ],
+      spec_artifact_id: SPEC_DOCUMENT.id,
+    },
+    decisions,
+    issue: issueDetails(),
+    tree: treeAnswer([
+      treeNode("d1", "decision", KEY, {
+        decision: {
+          links: before.links,
+          ref: before.ref,
+          text_sha256: before.text_sha256,
+          waiting_review: true,
+        },
+        document: { artifact_id: SPEC_DOCUMENT.id, position: 0, slug: SPEC_SLUG },
+        text: "The decision d1, as it stood before the pass.",
+      }),
+    ]),
+    viewer: READER,
+  });
+  const shown = root.children.find((child) => child.id === blockNodeId(SPEC_SLUG, "d1"));
+  if (shown === undefined) throw new Error("the tree draws no decision d1");
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  queryClient.setQueryData(["decisions", KEY], decisions);
+  const read = spyOn(api, "getIssueDecisions").mockResolvedValue(decisions);
+  const keep = spyOn(api, "keepDecision").mockReturnValue(Promise.withResolvers<never>().promise);
+  const user = userEvent.setup();
+  const view = render(
+    <QueryClientProvider client={queryClient}>
+      <MemoryRouter>
+        <NoTooltips>
+          <TreeRow document={SPEC_DOCUMENT} node={shown} />
+        </NoTooltips>
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+  try {
+    await waitFor(() =>
+      expect(view.container.querySelector("[data-node-words]")?.textContent).toBe(
+        "The decision d1, as it stood before the pass."
+      )
+    );
+    await user.click(await view.findByRole("button", { name: CONTROL_LABELS.keep_decision }));
+    await waitFor(() => expect(keep).toHaveBeenCalledTimes(1));
+    expect(keep.mock.calls[0]?.slice(0, 3), "the sum Keep posted").toEqual([
+      SPEC_DOCUMENT.id,
+      "d1",
+      "sha256:before-the-pass",
+    ]);
+  } finally {
+    view.unmount();
+    read.mockRestore();
+    keep.mockRestore();
+  }
 });
 
 /** A session nobody named, which the page calls by its word for an agent. */

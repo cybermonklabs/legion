@@ -354,6 +354,13 @@ export interface TreeNode {
    *  body (`deletedAt`); the issue's title for the issue itself, its key being its id
    *  (`assemble`). `""` where the model holds none. */
   readonly text: string;
+  /** The sum of a decision's words as the read this node was drawn from holds them
+   *  (`text_sha256`): the tree read's, on the node's `decision` (`tree-read/tree-nodes.ts`'
+   *  `draftDecision`), and the decisions read's entry's for a decision that read alone draws
+   *  (`tree-drafts.ts`' `addDecisions`). So it is the sum of the words the row draws, which a Keep
+   *  on the row posts (`DecisionActions.tsx`), and a Keep agrees with those words and no others.
+   *  Absent on every other node, and on a decision node whose read answers no `decision`. */
+  readonly textSum?: string;
   /** The server's reading of `text`, where the read that carried the text sends one: the tree
    *  read's `text_tree` for every node it answers, and a decision's own content (its entry's
    *  `text_tree` with its block's content at the top level) for a decision of the decisions read.
@@ -770,6 +777,7 @@ export function assemble(
       ...(draft.state === undefined ? {} : { state: draft.state }),
       ...(draft.statement === undefined ? {} : { statement: draft.statement }),
       text: draft.text,
+      ...(draft.textSum === undefined ? {} : { textSum: draft.textSum }),
       transcluded: parents.indexOf(parent) > 0,
       ...(draft.tree === undefined ? {} : { tree: draft.tree }),
       type: draft.type,
