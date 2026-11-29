@@ -42,8 +42,9 @@ var storeWriteCallSites = map[string]string{
 	// tick and the seed's documents. A settlement's version states it right after its event
 	// (appendEvents, above). The API's test drives the registry's write by calling it
 	// (evals.Store.Register) on the rig's one connection, which the test can watch, on both of its
-	// branches: the create of the evals-md, holding the eval's section, in a project that holds
-	// none (QueueNewArtifact), and an edit of it.
+	// branches: an edit of the evals-md a project's create seeded, and the create of one, holding
+	// the eval's section, in a project made by SQL, which holds none (QueueNewArtifact), the branch
+	// every project's create runs.
 	"api/artifacts.go#commitArtifactVersionEvent":   "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"api/artifacts.go#storeArtifact":                "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"docs/new_document.go#QueueNewArtifact":         "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
