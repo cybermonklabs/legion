@@ -168,6 +168,17 @@ func answerRepositoryReads(fake *fakeGitHub, canonical, oldName http.HandlerFunc
 	return reads
 }
 
+// answerGadgetsRenamed makes fake answer gadgetsOldRepo as GitHub answers a renamed repository's
+// old name, with a 301 to the id of gadgetsRepo, and answers how many reads of the old name it
+// has taken.
+func answerGadgetsRenamed(t *testing.T, fake *fakeGitHub) *atomic.Int64 {
+	reads := answerRepositoryReads(fake, repositoryAnswer(t, gadgetsRepoID, gadgetsRepo), func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, fmt.Sprintf("/repositories/%d", gadgetsRepoID), http.StatusMovedPermanently)
+	})
+	fake.handle(fmt.Sprintf("GET /repositories/%d", gadgetsRepoID), repositoryAnswer(t, gadgetsRepoID, gadgetsRepo))
+	return reads
+}
+
 // oldNameHeadEvent is the `opened` event of pull request number of a repository GitHub named
 // gadgetsOldRepo, with its head in that same repository and its title naming issue.
 func oldNameHeadEvent(issue string, number int) map[string]string {
@@ -192,10 +203,7 @@ func TestAHeadUnderARenamedRepositorysOldNameIsItsOwnRepositorysHead(t *testing.
 	issue := seedGadgetsIssue(t, ctx, pool, 30)
 	seedRenamedGadgets(t, ctx, pool)
 	fake := renamedGadgetsFake(t)
-	reads := answerRepositoryReads(fake, repositoryAnswer(t, gadgetsRepoID, gadgetsRepo), func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, fmt.Sprintf("/repositories/%d", gadgetsRepoID), http.StatusMovedPermanently)
-	})
-	fake.handle(fmt.Sprintf("GET /repositories/%d", gadgetsRepoID), repositoryAnswer(t, gadgetsRepoID, gadgetsRepo))
+	reads := answerGadgetsRenamed(t, fake)
 	in := newIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), events.NewBroker(), nil, NewAttributor(renamesOf(t, ctx, pool)))
 
 	for range 2 {
