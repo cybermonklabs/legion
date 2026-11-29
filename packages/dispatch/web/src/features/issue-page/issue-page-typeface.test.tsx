@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render } from "@testing-library/react";
+import { act, render } from "@testing-library/react";
 import { Suspense } from "react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 
@@ -35,8 +35,8 @@ function fontsAsked(): string[] {
 
 /** Draws `IssuePage` in a route, as the app does, for alice, signed in, with `choice` stored as
  *  her page, at an address that names no issue: today's page draws its not-found page there, and
- *  the new page's lazy chunk is still loading when the first render ends. The case unmounts it
- *  before that chunk arrives. */
+ *  the new page's lazy chunk is still loading when the first render ends. The case unmounts it,
+ *  then lets that chunk arrive inside `act` (`settleOutlineChunk`), whenever it lands. */
 function drawnFor(choice: "outline" | "tabs") {
   window.localStorage.setItem(ALICE_KEY, choice);
   const client = new QueryClient({
@@ -56,7 +56,19 @@ function drawnFor(choice: "outline" | "tabs") {
   );
 }
 
-test("row 1: where the setting selects the new page, its render requests Dispatch Inter while the lazy page is still loading", () => {
+/** The new page's lazy chunk, `IssueOutlinePage`, arriving inside `act`: the import `IssuePage`'s
+ *  `lazy` began is the one awaited here, so its own `then` runs first, inside the act scope. Where
+ *  the runner has loaded the chunk already it resolves straight after the render, and outside
+ *  `act` React would print that a suspended resource finished loading. The import is dynamic on
+ *  purpose: a static one would load the chunk before the row renders, and the row could not draw
+ *  the page while its chunk is still loading. */
+async function settleOutlineChunk(): Promise<void> {
+  await act(async () => {
+    await import("./IssueOutlinePage");
+  });
+}
+
+test("row 1: where the setting selects the new page, its render requests Dispatch Inter while the lazy page is still loading", async () => {
   const asked = fontsAsked();
   const view = drawnFor("outline");
   try {
@@ -68,6 +80,7 @@ test("row 1: where the setting selects the new page, its render requests Dispatc
     ]);
   } finally {
     view.unmount();
+    await settleOutlineChunk();
   }
 });
 
