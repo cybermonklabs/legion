@@ -913,7 +913,8 @@ type startMarks struct {
 	reasserts bool
 	// startAt is where the working copy of a next change starts before the task reaches its
 	// worker (record.SuperviseRequest.StartAt): the first start of that change's generation alone
-	// carries it (startFrom), nil for every other start.
+	// carries it (startFrom), nil for every other start. A start that replaces that first start in
+	// the outbox before it runs takes it over there (record.Store.EnqueueStart).
 	startAt *record.StartAt
 }
 

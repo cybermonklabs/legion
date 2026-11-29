@@ -4082,6 +4082,13 @@ const pendingPhaseStart = `issue = $1 and kind = 'supervise'
 // and the error it last recorded — so a row backing off keeps its backoff and carries the later
 // task into it.
 //
+// Where the replaced row starts its working copy (SuperviseRequest.StartAt) rides over too, onto
+// a row of the same generation whose payload names no place: a row of the outbox has not reached
+// its worker, so the start at the branch it names has not run, and that start is part of the wait
+// the replaced row held, which the row written takes over. It rides over whatever role the row
+// written starts, since every role of the issue works the one working copy. A row that names a
+// place of its own keeps it, and a replaced row of another generation gives none.
+//
 // A partial unique index on the pending start would be the other way to keep one row, and is not
 // available: Enqueue allows one `on conflict` target per statement and already spends it on
 // ready_merge (readyMergeConflict).
@@ -4100,9 +4107,14 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 					and (lease_until is null or lease_until <= $3)
 				order by created_at, id limit 1)
 				and (lease_until is null or lease_until <= $3)
-			returning attempts, next_at, last_error, created_at)
+			returning attempts, next_at, last_error, created_at, payload)
 		insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until)
-		select 'supervise', $1, $2, coalesce(owed.attempts, $4), coalesce(owed.next_at, $3), coalesce(owed.last_error, $5),
+		select 'supervise', $1,
+			case when owed.payload ? 'startAt' and not (($2::jsonb) ? 'startAt')
+					and owed.payload->'generation' = ($2::jsonb)->'generation'
+				then jsonb_set($2::jsonb, '{startAt}', owed.payload->'startAt')
+				else $2::jsonb end,
+			coalesce(owed.attempts, $4), coalesce(owed.next_at, $3), coalesce(owed.last_error, $5),
 			coalesce(owed.created_at, now()), '', null
 		from (values (1)) as caller(one) left join owed on true`,
 		row.Issue, string(row.Payload), row.NextAt, row.Attempts, row.LastError); err != nil {
