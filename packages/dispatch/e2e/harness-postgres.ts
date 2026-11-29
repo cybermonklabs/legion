@@ -70,6 +70,9 @@ export const pgConnectionsVariable = "DISPATCH_E2E_PG_CONNECTIONS";
 /** The absolute directory each stack's server writes its statement log under, for `evalbench
  *  measure items` (the header says what it holds and why it is off by default). */
 export const pgStatementLogVariable = "DISPATCH_E2E_PG_STATEMENT_LOG";
+/** The directory under a stack's directory of the run, and the template's, that holds its
+ *  server's data directory. */
+export const pgDataDirectory = "pgdata";
 
 /** The database every stack's server holds, named the same in each: the stacks are separate
  *  clusters, and nothing outside a stack reads it. */
@@ -349,23 +352,22 @@ async function ready(
 }
 
 /** Starts the cluster in `data`, with its log and its unix socket in `dir` and no TCP address
- *  (`listen_addresses` empty): its databases are `socketUrl(…, dir)`'s. Returns or throws with no
- *  postmaster of `data` left running. `server` is the environment pg_ctl, and so the postmaster,
- *  runs with; `logged` the statement log's settings, for a stack that writes one. */
+ *  (`listen_addresses` empty), and each of `settings` (`serverSettings`, and a stack's statement
+ *  log): its databases are `socketUrl(…, dir)`'s. Returns or throws with no postmaster of `data`
+ *  left running. `server` is the environment pg_ctl, and so the postmaster, runs with. */
 async function startCluster(
   bin: string,
   data: string,
   dir: string,
   what: string,
-  env: NodeJS.ProcessEnv,
-  server: NodeJS.ProcessEnv,
-  logged: readonly string[] = []
+  settings: readonly string[],
+  server: NodeJS.ProcessEnv
 ): Promise<void> {
   const options = [
     `-p ${socketPort}`,
     "-c listen_addresses=",
     `-k ${dir}`,
-    ...[...(await serverSettings(env)), ...logged].map((s) => `-c ${s}`),
+    ...settings.map((s) => `-c ${s}`),
   ];
   try {
     await execFileAsync(
@@ -435,7 +437,7 @@ function binariesProvider(
   let template: Promise<string> | undefined;
   const makeTemplate = async (signal?: AbortSignal): Promise<string> => {
     const templateDir = join(dir, "template");
-    const data = join(templateDir, "pgdata");
+    const data = join(templateDir, pgDataDirectory);
     mkdirSync(templateDir, { recursive: true });
     await execFileAsync(join(bin, "initdb"), [
       "-D",
@@ -448,7 +450,14 @@ function binariesProvider(
       "UTF8",
     ]);
     await stall?.built();
-    await startCluster(bin, data, templateDir, "the stacks' Postgres template", env, server);
+    await startCluster(
+      bin,
+      data,
+      templateDir,
+      "the stacks' Postgres template",
+      await serverSettings(env),
+      server
+    );
     try {
       const admin = socketUrl("postgres", "postgres", templateDir);
       await ready(admin, "the stacks' Postgres template", signal);
@@ -472,17 +481,18 @@ function binariesProvider(
       stackOf(signal, async (): Promise<StackDatabase> => {
         template ??= makeTemplate(signal);
         const stackDir = join(dir, `worker-${index}`);
-        const data = join(stackDir, "pgdata");
+        const data = join(stackDir, pgDataDirectory);
         mkdirSync(stackDir, { recursive: true });
         // `cp -a` keeps the 0700 a data directory's server refuses to start without.
         await execFileAsync("cp", ["-a", await template, data]);
         const what = `stack ${index}'s Postgres`;
-        // The logging collector makes its own directory, and not the directories above it.
+        const settings = await serverSettings(env);
         if (statementLog !== undefined) {
+          // The logging collector makes its own directory, and not the directories above it.
           mkdirSync(dirname(statementLogFile(statementLog, index)), { recursive: true });
+          settings.push(...statementLogSettings(statementLog, index));
         }
-        const logged = statementLog === undefined ? [] : statementLogSettings(statementLog, index);
-        await startCluster(bin, data, stackDir, what, env, server, logged);
+        await startCluster(bin, data, stackDir, what, settings, server);
         const stop = async (): Promise<void> => {
           await execFileAsync(join(bin, "pg_ctl"), ["-D", data, "-m", "immediate", "-w", "stop"]);
         };

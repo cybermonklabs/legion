@@ -221,7 +221,7 @@ test("rename, add, remove and delete each write their one change", async () => {
 // timeline) hear of it from Dispatch, as a delta, so the save refreshes the tab's reads of ACME
 // that are not live (an eval's detail) and leaves the views; another project's reads and the
 // cross-project read, which no open tab of ACME draws, it leaves too.
-test("a save invalidates the Evals tab's views", async () => {
+test("a save invalidates the Evals tab's reads that are not live and leaves its live views", async () => {
   const user = userEvent.setup();
   const remove = spyOn(api, "deleteDeliverySessionGroup").mockResolvedValue(undefined);
   const { queryClient } = renderEditor([crew]);

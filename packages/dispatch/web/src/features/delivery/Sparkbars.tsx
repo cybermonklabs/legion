@@ -221,6 +221,9 @@ export function Sparkbars({ points, judged, max, write, marks, compare, drawn = 
       if (set === undefined) paths.set(key, { d, fill, partial: p.partial });
       else set.d += d;
     });
+  // The compare values at the window's places: one past its last day is drawn nowhere, so it is
+  // named nowhere either.
+  const drawnCompare = compare?.slice(0, points.length);
   return (
     <svg
       viewBox={`0 0 ${points.length * BAR} ${HEIGHT}`}
@@ -234,12 +237,11 @@ export function Sparkbars({ points, judged, max, write, marks, compare, drawn = 
       {!drawn ? null : (
         <>
           {hover.place === null ? null : <title>{titleOf(hover.place)}</title>}
-          {compare === undefined ? null : (
-            <g data-series-range="compare" {...valueList(marks, compare, "compare")}>
+          {drawnCompare === undefined ? null : (
+            <g data-series-range="compare" {...valueList(marks, drawnCompare, "compare")}>
               <path
                 className={chartBar.compare}
-                d={compare
-                  .slice(0, points.length)
+                d={drawnCompare
                   .map((value, i) =>
                     value === null
                       ? ""

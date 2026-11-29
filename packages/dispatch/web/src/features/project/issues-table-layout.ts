@@ -181,6 +181,16 @@ const NOTHING_MEASURED: Measured = { fitted: {}, headerFloors: {} };
 /** No header measured yet (`TableLayoutModel.measureHeader`). */
 const NO_HEADER_WIDTHS: Readonly<Record<string, number>> = {};
 
+/** The width a cell's padding and borders add to what it holds, read off its computed `style`. */
+export function cellEdges(style: CSSStyleDeclaration): number {
+  return [
+    style.paddingLeft,
+    style.paddingRight,
+    style.borderLeftWidth,
+    style.borderRightWidth,
+  ].reduce((sum, value) => sum + (Number.parseFloat(value) || 0), 0);
+}
+
 /** What each cell of `cells` needs (`CellNeed`), its min-content width read only where
  *  `narrowest` asks for it. Each is read off a copy of what the cell holds, put inside the cell at
  *  that width and hidden, so the copy takes the cell's own type; every copy is put in before any
@@ -198,13 +208,7 @@ function cellNeeds(cells: readonly { readonly cell: Element; readonly narrowest:
     return { cell, line: copy("max-content"), narrowest: narrowest ? copy("min-content") : null };
   });
   const needs = copies.map(({ cell, line, narrowest }): CellNeed => {
-    const style = getComputedStyle(cell);
-    const edges = [
-      style.paddingLeft,
-      style.paddingRight,
-      style.borderLeftWidth,
-      style.borderRightWidth,
-    ].reduce((sum, value) => sum + (Number.parseFloat(value) || 0), 0);
+    const edges = cellEdges(getComputedStyle(cell));
     const oneLine = line.getBoundingClientRect().width + edges;
     return {
       line: oneLine,

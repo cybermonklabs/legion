@@ -30,7 +30,7 @@ import { useVirtualizer, type Virtualizer } from "@tanstack/react-virtual";
 import { Fragment, memo, type ReactNode, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ColumnFilter, IssueTablePager } from "../features/project/issues-table-controls";
 import { useRowKeymap } from "../features/project/issues-table-keys";
-import type { TableLayoutModel } from "../features/project/issues-table-layout";
+import { cellEdges, type TableLayoutModel } from "../features/project/issues-table-layout";
 import { reorder } from "../features/project/issues-table-model";
 import { ViewportAnchor } from "../features/shell/ViewportAnchor";
 import {
@@ -49,7 +49,6 @@ import { TruncatedText } from "./TruncatedText";
 const EMPTY_COUNTS: ReadonlyMap<string, number> = new Map();
 const NO_SELECTION: RowSelectionState = {};
 const NONE_UNLOADED: readonly string[] = [];
-const NO_MARKS: Readonly<Record<`data-${string}`, string | boolean>> = {};
 
 /** The width of the slot a sorted column's header draws its sort mark in, ▲ or ▼, beside its
  *  label. The column's minimum counts it while the table is sorted by the column
@@ -302,12 +301,16 @@ export function useDataTable<Row>({
   useLayoutEffect(() => {
     setPageRows(pageRowIds === "" ? [] : pageRowIds.split("\n"));
   }, [pageRowIds, setPageRows]);
+  // A box that draws every row builds no virtual one: its virtualizer watches no size or scroll.
   const virtualizer = useVirtualizer({
     count: virtual ? displayRows.length : 0,
+    enabled: virtual,
     getScrollElement: () => layout.scrollRef.current,
     estimateSize: (index) => (displayRows[index]?.row.getIsGrouped() ? 48 : 64),
-    getItemKey: (index) =>
-      `${displayRows[index]?.continued ? "continued-" : ""}${displayRows[index]?.row.id}`,
+    getItemKey: (index) => {
+      const entry = displayRows[index];
+      return entry === undefined ? index : lineKey(entry);
+    },
     initialRect: { width: 1000, height: 600 },
     overscan: 12,
   });
@@ -464,15 +467,30 @@ interface EveryLineProps<Row> {
   readonly renderRow: DataTableProps<Row>["renderRow"];
 }
 
+/** The key of a line of the box: its row's id, a group's continued heading apart from its own. */
+function lineKey<Row>(entry: DisplayRow<Row>): string {
+  return `${entry.continued ? "continued-" : ""}${entry.row.id}`;
+}
+
+/** One line of the box: a group's heading or a row, as the caller draws each. */
+function drawLine<Row>(
+  entry: DisplayRow<Row>,
+  line: LineProps,
+  renderGroup: DataTableProps<Row>["renderGroup"],
+  renderRow: DataTableProps<Row>["renderRow"]
+): ReactNode {
+  return entry.row.getIsGrouped()
+    ? renderGroup({ ...line, entry })
+    : renderRow({ ...line, row: entry.row });
+}
+
 /** Every line of a box that draws all its rows, drawn again only when the lines, the columns'
  *  definitions, the columns shown or how a line is drawn change: a render of the table for
  *  anything else, its box or a header measured, draws none of its rows again. */
 function EveryLineOf<Row>({ displayRows, renderGroup, renderRow }: EveryLineProps<Row>): ReactNode {
   return displayRows.map((entry, index) => (
-    <Fragment key={`${entry.continued ? "continued-" : ""}${entry.row.id}`}>
-      {entry.row.getIsGrouped()
-        ? renderGroup({ entry, index, measure: NO_MEASURE })
-        : renderRow({ index, measure: NO_MEASURE, row: entry.row })}
+    <Fragment key={lineKey(entry)}>
+      {drawLine(entry, { index, measure: NO_MEASURE }, renderGroup, renderRow)}
     </Fragment>
   ));
 }
@@ -492,7 +510,7 @@ export function DataTable<Row>({
   filterUnloaded,
   fitRows = false,
   label,
-  marks = NO_MARKS,
+  marks,
   model,
   onOpenFilterChange,
   openFilter,
@@ -514,15 +532,6 @@ export function DataTable<Row>({
   // The space the rows above and below the drawn window would take.
   const first = virtualRows[0];
   const last = virtualRows.at(-1);
-  // Every line the box draws: the virtual ones. A box that draws every row draws them through
-  // `EveryLine`.
-  const lines = model.virtual
-    ? virtualRows.map((row) => ({
-        index: row.index,
-        key: row.key,
-        measure: virtualizer.measureElement,
-      }))
-    : [];
 
   return (
     <>
@@ -610,15 +619,17 @@ export function DataTable<Row>({
             <tbody>
               {first ? <tr aria-hidden style={{ height: first.start }} /> : null}
               {model.virtual ? (
-                lines.map(({ index, key, measure }) => {
+                virtualRows.map(({ index, key }) => {
                   const entry = displayRows[index];
                   if (entry === undefined) return null;
-                  const line = { index, measure };
                   return (
                     <Fragment key={key}>
-                      {entry.row.getIsGrouped()
-                        ? renderGroup({ ...line, entry })
-                        : renderRow({ ...line, row: entry.row })}
+                      {drawLine(
+                        entry,
+                        { index, measure: virtualizer.measureElement },
+                        renderGroup,
+                        renderRow
+                      )}
                     </Fragment>
                   );
                 })
@@ -731,7 +742,7 @@ function TableHeaderCell<TData>({
         className={`shrink-0 ${textMutedOnCanvas}`}
         style={isSorted ? { width: SORT_MARK_WIDTH } : undefined}
       >
-        {{ asc: "▲", desc: "▼" }[sorted as string] ?? ""}
+        {sorted === false ? "" : { asc: "▲", desc: "▼" }[sorted]}
       </span>
     );
   const sortable = !plain && column.getCanSort();
@@ -889,14 +900,7 @@ function headerWidth({
       : stacked
         ? Math.max(named, drawn(filter))
         : named + px(getComputedStyle(parts).columnGap) + drawn(filter);
-  const edges = getComputedStyle(cell);
-  return Math.ceil(
-    px(edges.paddingLeft) +
-      px(edges.paddingRight) +
-      px(edges.borderLeftWidth) +
-      px(edges.borderRightWidth) +
-      content
-  );
+  return Math.ceil(cellEdges(getComputedStyle(cell)) + content);
 }
 
 export interface DataTableGroupRowProps {

@@ -21,9 +21,10 @@ import {
   syncArchitectureSource,
   uploadAgentPicture,
 } from "./api";
-import { seedDeliveryFixture } from "./delivery-seed";
+import { seedDeliveryFixture, TIMELINE_FIXTURE_QUERY } from "./delivery-seed";
 import { connectedDot, documentEditor } from "./editor";
 import { logReadings, type ReadingInput, windowQuery } from "./evals-seed";
+import { evalsSection } from "./evals-tab";
 import { seedFakeGithub } from "./fake-github-helpers";
 import {
   type DispatchProcess,
@@ -327,11 +328,6 @@ function evalsTab(page: Page): Locator {
   return page.getByRole("tab", { name: "Evals", selected: true });
 }
 
-/** The Evals tab's merge timeline section, open or closed. */
-function mergeTimeline(page: Page): Locator {
-  return page.locator('[data-section="timeline"]');
-}
-
 /** CORE's declared eval as its Evals tab's Logged section draws it, once its declared charts'
  *  code has drawn them (`DeclaredEval`). */
 function declaredBox(page: Page): Locator {
@@ -352,7 +348,7 @@ function openDocument(page: Page, text: string): readonly Locator[] {
 }
 
 /** The timeline fixture's day (`seedDeliveryFixture`). */
-const deliveryWindow = "from=2024-06-01T00%3A00%3A00Z&to=2024-06-02T00%3A00%3A00Z";
+const deliveryWindow = TIMELINE_FIXTURE_QUERY;
 
 function visits(seed: Seeded): readonly Visit[] {
   const issue = `/issues/${seed.issue}`;
@@ -623,14 +619,14 @@ function visits(seed: Seeded): readonly Visit[] {
     // ECharts on a canvas it creates inside the chart's host.
     {
       act: (page) =>
-        mergeTimeline(page)
+        evalsSection(page, "timeline")
           .getByRole("button", { exact: true, name: "Show the merge timeline" })
           .click(),
       loads: ["merge-timeline"],
       route: "/delivery",
       shows: (page) => [
         evalsTab(page),
-        mergeTimeline(page).getByTestId("delivery-chart").locator("canvas").first(),
+        evalsSection(page, "timeline").getByTestId("delivery-chart").locator("canvas").first(),
       ],
       url: `/delivery?${deliveryWindow}`,
     },

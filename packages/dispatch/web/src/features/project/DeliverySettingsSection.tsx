@@ -6,11 +6,10 @@ import { agentSession } from "../../api/agent-session";
 import { api, apiErrorMessage } from "../../api/client";
 import {
   evalsAcrossProjectsQueryKey,
-  evalsProjectKey,
+  evalsReadsNotLive,
   projectDeliverySettingsQuery,
   whoAmIQuery,
 } from "../../api/queries";
-import { isLiveQuery } from "../../api/query-refresh";
 import type {
   AuthenticatedUser,
   ProjectDeliverySettings,
@@ -20,7 +19,8 @@ import type {
 } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
-import { compareTimestamps } from "../../lib/timestamps";
+import { sameAddressValue } from "../../lib/page-address";
+import { laterVersion } from "../../lib/timestamps";
 import {
   borderDefault,
   dangerText,
@@ -243,7 +243,7 @@ function laterRecord(
 ): ProjectDeliverySettings | null {
   if (other == null) return held ?? null;
   if (held == null) return other;
-  return compareTimestamps(other.updated_at, held.updated_at) >= 0 ? other : held;
+  return laterVersion(held, other);
 }
 
 /** A deploy source's fields as typed, each a leaf of the draft of its own (`leavesOf`). */
@@ -268,11 +268,14 @@ type Leaf = boolean | string | readonly string[];
 /** A draft's leaves by name (`leavesOf`). */
 type Leaves = Readonly<Record<string, Leaf>>;
 
-function sameLeaf(left: Leaf | undefined, right: Leaf | undefined): boolean {
-  if (Array.isArray(left) && Array.isArray(right)) {
-    return left.length === right.length && left.every((entry, at) => entry === right[at]);
-  }
-  return left === right;
+/** The leaf of target `slug`'s box. */
+function targetLeaf(slug: string): string {
+  return `target:${slug}`;
+}
+
+/** The leaf of `field` of the deploy source keyed `key`. */
+function sourceLeaf(key: string, field: string): string {
+  return `source:${key}:${field}`;
 }
 
 /** `draft` as its leaves. */
@@ -285,9 +288,9 @@ function leavesOf(draft: Draft): Leaves {
     population_authors: draft.population_authors,
     sources: draft.sources.map((source) => source.key),
   };
-  for (const slug of TARGET_SLUGS) leaves[`target:${slug}`] = draft.targets[slug];
+  for (const slug of TARGET_SLUGS) leaves[targetLeaf(slug)] = draft.targets[slug];
   for (const source of draft.sources) {
-    for (const field of SOURCE_FIELDS) leaves[`source:${source.key}:${field}`] = source[field];
+    for (const field of SOURCE_FIELDS) leaves[sourceLeaf(source.key, field)] = source[field];
   }
   return leaves;
 }
@@ -296,7 +299,7 @@ function leavesOf(draft: Draft): Leaves {
 function draftOfLeaves(leaves: Leaves): Draft {
   const text = (name: string) => leaves[name] as string;
   const targets = {} as Record<TargetSlug, string>;
-  for (const slug of TARGET_SLUGS) targets[slug] = text(`target:${slug}`);
+  for (const slug of TARGET_SLUGS) targets[slug] = text(targetLeaf(slug));
   return {
     delivery: leaves.delivery as boolean,
     excluded_repos: text("excluded_repos"),
@@ -308,7 +311,7 @@ function draftOfLeaves(leaves: Leaves): Draft {
         ({
           key,
           ...Object.fromEntries(
-            SOURCE_FIELDS.map((field) => [field, leaves[`source:${key}:${field}`]])
+            SOURCE_FIELDS.map((field) => [field, leaves[sourceLeaf(key, field)]])
           ),
         }) as SourceDraft
     ),
@@ -320,7 +323,7 @@ function draftOfLeaves(leaves: Leaves): Draft {
 function changedLeaves(next: Leaves, stored: Leaves): Leaves {
   const changed: Record<string, Leaf> = {};
   for (const [name, leaf] of Object.entries(next)) {
-    if (!sameLeaf(leaf, stored[name])) changed[name] = leaf;
+    if (!sameAddressValue(leaf, stored[name])) changed[name] = leaf;
   }
   return changed;
 }
@@ -330,7 +333,7 @@ function changedLeaves(next: Leaves, stored: Leaves): Leaves {
 function stillSent(sent: Leaves, edited: Leaves): Leaves {
   const kept: Record<string, Leaf> = {};
   for (const [name, leaf] of Object.entries(sent)) {
-    if (sameLeaf(edited[name], leaf)) kept[name] = leaf;
+    if (sameAddressValue(edited[name], leaf)) kept[name] = leaf;
   }
   return kept;
 }
@@ -583,10 +586,7 @@ export function DeliverySettingsSection({
       // Dispatch, as a delta, or as the snapshot a view that had none (DELIVERY_NOT_CONFIGURED) is
       // answered once a project has delivery on; an open run's drill-down is read again when the
       // timeline's delta changes its run.
-      void queryClient.invalidateQueries({
-        queryKey: evalsProjectKey(project),
-        predicate: (query) => !isLiveQuery(query),
-      });
+      void queryClient.invalidateQueries(evalsReadsNotLive(project));
       void queryClient.invalidateQueries({ queryKey: evalsAcrossProjectsQueryKey });
     },
   });
@@ -712,10 +712,13 @@ function DeliverySettingsFields({
   // change as typed.
   const [changes, setChanges] = useState<Changes>(NO_CHANGES);
   const { edited, sent } = changes;
+  /** `edited` as the reader's changes, and of the newest Save's fields the ones it still holds. */
+  const withEdited = (next: Leaves): Changes => ({
+    edited: next,
+    sent: sent && { ...sent, fields: stillSent(sent.fields, next) },
+  });
   const kept = changedLeaves(edited, stored);
-  if (Object.keys(kept).length !== Object.keys(edited).length) {
-    setChanges({ edited: kept, sent: sent && { ...sent, fields: stillSent(sent.fields, kept) } });
-  }
+  if (Object.keys(kept).length !== Object.keys(edited).length) setChanges(withEdited(kept));
   // The leaves the fields drew last: a source the reader's changed list still holds once another
   // writer's save has removed it from the record keeps its fields as they were drawn.
   const drawn = useRef<Leaves>(stored);
@@ -723,11 +726,7 @@ function DeliverySettingsFields({
   drawn.current = leavesOf(draft);
   const [refusal, setRefusal] = useState<Refusal | null>(null);
   const update = (next: Draft) => {
-    const changed = changedLeaves(leavesOf(next), stored);
-    setChanges({
-      edited: changed,
-      sent: sent && { ...sent, fields: stillSent(sent.fields, changed) },
-    });
+    setChanges(withEdited(changedLeaves(leavesOf(next), stored)));
     setRefusal(null);
   };
   const updateSource = (index: number, patch: Partial<SourceDraft>) =>

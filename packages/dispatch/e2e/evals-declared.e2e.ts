@@ -12,6 +12,7 @@ import type { EvalDetailResponse } from "../web/src/api/types";
 import { baseUrl, createProject, registerEval, userHeaders } from "./api";
 import {
   chartFigure,
+  DECLARED,
   evalsViews,
   getJson,
   logReadings,
@@ -21,6 +22,7 @@ import {
   type ReadingInput,
   readEvalDetail,
   recordLive,
+  seedDeclared,
   snapshotsOf,
   subscribedViews,
   windowQuery,
@@ -30,9 +32,6 @@ import { fakeBrokerToken } from "./fake-broker-token";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
 import { expect, test } from "./test";
-
-/** The project every declared eval of these rows is written to. */
-const DECLARED = "EVALK";
 
 // ---------------------------------------------------------------------------------------------
 // The other kinds, from synthetic fixtures of this file's own.
@@ -219,7 +218,7 @@ const EVERY_KIND_WINDOW = { from: "2026-11-01T00:00:00Z", to: "2026-11-04T00:00:
 test("every other declared kind draws from synthetic readings, read after the first paint @evals k21", async ({
   page,
 }) => {
-  await createProject({ key: DECLARED, name: "Evals declared charts" });
+  await seedDeclared();
   await logReadings(DECLARED, EVERY_KIND.slug, EVERY_KIND_READINGS);
   await registerEval(DECLARED, {
     charts: EVERY_KIND.charts.map((chart) => ({ ...chart })),
@@ -277,7 +276,7 @@ test("a second version of charts and answer stands beside the first @evals k21",
     answer: "The second answer.",
     charts: [{ id: "v-chart", kind: "xy", title: "Second chart", y: { series: "wait" } }],
   };
-  await createProject({ key: DECLARED, name: "Evals declared charts" });
+  await seedDeclared();
   await logReadings(
     DECLARED,
     slug,
@@ -309,13 +308,18 @@ test("a second version of charts and answer stands beside the first @evals k21",
   );
 });
 
-/** A register write sent as alice with no check of its answer: its status and body. */
+/** A register write of DECLARED's with no check of its answer, sent as alice or, given, with
+ *  `headers`' credential: its status and body. */
 async function postRegister(
-  body: object
+  body: object,
+  headers: Readonly<Record<string, string>> = {}
 ): Promise<{ status: number; body: { code?: string; field?: string } }> {
   const written = await fetch(new URL(`/api/v1/projects/${DECLARED}/evals`, baseUrl), {
     body: JSON.stringify(body),
-    headers: { "Content-Type": "application/json", ...(await userHeaders("alice")) },
+    headers: {
+      "Content-Type": "application/json",
+      ...(Object.keys(headers).length === 0 ? await userHeaders("alice") : headers),
+    },
     method: "POST",
   });
   // Dispatch's refusal body (ErrorBody, with the field a chart refusal names), or its answer.
@@ -358,7 +362,7 @@ const BAD_SPECS = [
 test("a spec the platform's rules refuse is refused naming its field, and nothing is written @evals k21", async ({
   page,
 }) => {
-  await createProject({ key: DECLARED, name: "Evals declared charts" });
+  await seedDeclared();
   const standing = "e2e-standing";
   await logReadings(
     DECLARED,
@@ -451,7 +455,7 @@ test("a write with another project's token is refused PROJECT_SCOPE and writes n
 }) => {
   const slug = "e2e-scoped-widgets";
   await createProject({ key: NO_DAEMON, name: "Evals without a daemon" });
-  await createProject({ key: DECLARED, name: "Evals declared charts" });
+  await seedDeclared();
   // A named token's project narrows the private projects it does not name (project_scope.go).
   await sql(`UPDATE projects SET visibility = 'private' WHERE key = ${sqlLiteral(DECLARED)}`);
   const present = await projectToken(NO_DAEMON);
@@ -478,22 +482,20 @@ test("a write with another project's token is refused PROJECT_SCOPE and writes n
   );
   expect(refused.status, refused.body).toBe(403);
   expect(JSON.parse(refused.body)).toMatchObject({ code: "PROJECT_SCOPE" });
-  const registerUrl = new URL(`/api/v1/projects/${DECLARED}/evals`, baseUrl);
-  const register = await fetch(registerUrl, {
-    body: JSON.stringify({ name: "Scoped widgets", slug }),
-    headers: { "Content-Type": "application/json", ...(await present("POST", registerUrl)) },
-    method: "POST",
-  });
+  const register = await postRegister(
+    { name: "Scoped widgets", slug },
+    await present("POST", new URL(`/api/v1/projects/${DECLARED}/evals`, baseUrl))
+  );
   expect(register.status).toBe(403);
-  expect(await register.json()).toMatchObject({ code: "PROJECT_SCOPE" });
+  expect(register.body).toMatchObject({ code: "PROJECT_SCOPE" });
   const evalId = sqlLiteral(`${DECLARED}/${slug}`);
   expect(await sql(`SELECT count(*) FROM eval_versions WHERE eval_id = ${evalId}`)).toBe("0");
   expect(await sql(`SELECT count(*) FROM eval_readings WHERE eval_id = ${evalId}`)).toBe("0");
 
-  // The private project's tab holds no such eval; its own project's does.
+  // Its own project's tab and detail route hold the eval.
   await openTab(page, NO_DAEMON, `${windowQuery(EVERY_KIND_WINDOW)}&compare=off`);
   await expect(
     (await paintedSection(page, "logged")).locator(`[data-eval="${slug}"]`)
   ).toBeVisible();
-  expect(await getJson<object>(`/api/v1/projects/${NO_DAEMON}/evals/${slug}`)).toBeDefined();
+  await getJson<EvalDetailResponse>(`/api/v1/projects/${NO_DAEMON}/evals/${slug}`);
 });

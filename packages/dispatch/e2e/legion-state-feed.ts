@@ -52,7 +52,7 @@ const STREAM = "ENVOY_NOTIFICATIONS";
 const INTAKE_DURABLE = "legion-state-events";
 
 /** The most entries one message carries. */
-export const ENTRIES_PER_MESSAGE = 500;
+const ENTRIES_PER_MESSAGE = 500;
 
 /** The most messages the feed keeps ahead of what the intake has applied: under the 16 one
  *  project's runner keeps waiting (`stateMaxWaiting`). */
@@ -90,8 +90,6 @@ export interface FeedStart {
 
 /** A state lane being fed. */
 export interface StateFeed {
-  /** The subject it publishes on. */
-  readonly subject: string;
   /** The sequence of the newest event it published (the start's, before the first). */
   seq(): number;
   /** Publishes one message of one admission event reporting `records`, committed at `at`: the next
@@ -122,33 +120,48 @@ function entryTime(entry: CapChange | SignalChange): number {
   return Date.parse("setAt" in entry ? entry.setAt : entry.at);
 }
 
+/** Whether `entry` is a change of the cap: only those carry `setAt`. */
+function isCapChange(entry: CapChange | SignalChange): entry is CapChange {
+  return "setAt" in entry;
+}
+
+/** Newest first, as the daemon lists a batch's entries: by their time, then by their id. */
+function newestFirst(a: CapChange | SignalChange, b: CapChange | SignalChange): number {
+  return entryTime(b) - entryTime(a) || b.id - a.id;
+}
+
 /** Opens a feed of `start.project`'s state lane: connects to the harness's NATS, holds that the
  *  stream Dispatch's server created carries the lane, and waits for the intake's durable on it. */
 export async function openStateFeed(start: FeedStart): Promise<StateFeed> {
   const servers = requireNats();
   const subject = legionStateSubject(legionProjectToken(start.project, "project"));
   const connection = await connect({ name: "e2e-legion-state-feed", servers });
-  const manager = await connection.jetstreamManager();
-  const carrying = await manager.streams.find(subject).catch(() => "");
-  if (carrying !== STREAM) {
+  try {
+    const manager = await connection.jetstreamManager();
+    const carrying = await manager.streams.find(subject).catch(() => "");
+    if (carrying !== STREAM) {
+      throw new Error(
+        `no stream ${STREAM} carries ${subject} on ${servers.join(",")} (found "${carrying}"): Dispatch's server creates it at its start, so the server named in ${natsUrlsVariable} is not this run's`
+      );
+    }
+    await expect
+      .poll(
+        () =>
+          manager.consumers.info(STREAM, INTAKE_DURABLE).then(
+            () => true,
+            () => false
+          ),
+        {
+          message: `the Legion intake's durable ${INTAKE_DURABLE} on ${STREAM}`,
+          timeout: INTAKE_WAIT_MS,
+        }
+      )
+      .toBe(true);
+  } catch (error) {
+    // The feed is never returned, so nothing else would close its connection.
     await connection.close();
-    throw new Error(
-      `no stream ${STREAM} carries ${subject} on ${servers.join(",")} (found "${carrying}"): Dispatch's server creates it at its start, so the server named in DISPATCH_E2E_NATS_URLS is not this run's`
-    );
+    throw error;
   }
-  await expect
-    .poll(
-      () =>
-        manager.consumers.info(STREAM, INTAKE_DURABLE).then(
-          () => true,
-          () => false
-        ),
-      {
-        message: `the Legion intake's durable ${INTAKE_DURABLE} on ${STREAM}`,
-        timeout: INTAKE_WAIT_MS,
-      }
-    )
-    .toBe(true);
   const stream = connection.jetstream();
   const codec = StringCodec();
   let last = start.seq;
@@ -208,17 +221,13 @@ export async function openStateFeed(start: FeedStart): Promise<StateFeed> {
         const batch = all.slice(from, from + ENTRIES_PER_MESSAGE);
         const next = last + 1;
         await waitApplied(next - IN_FLIGHT, `sequence ${next - IN_FLIGHT}`);
-        const newestFirst = (a: CapChange | SignalChange, b: CapChange | SignalChange) =>
-          entryTime(b) - entryTime(a) || b.id - a.id;
         await publish(
           new Date(Math.max(...batch.map(entryTime))).toISOString(),
           {
             cap,
-            capChanges: batch
-              .filter((entry): entry is CapChange => "setAt" in entry)
-              .sort(newestFirst),
+            capChanges: batch.filter(isCapChange).sort(newestFirst),
             signalChanges: batch
-              .filter((entry): entry is SignalChange => !("setAt" in entry))
+              .filter((entry): entry is SignalChange => !isCapChange(entry))
               .sort(newestFirst),
           },
           next
@@ -229,6 +238,5 @@ export async function openStateFeed(start: FeedStart): Promise<StateFeed> {
     },
     seq: () => last,
     settled: () => waitApplied(last, `sequence ${last}`),
-    subject,
   };
 }

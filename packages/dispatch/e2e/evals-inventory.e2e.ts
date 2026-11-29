@@ -1,10 +1,8 @@
-// The Evals tab's inventory rows (dispatch://INFRA-2918/artifact/plan-md, "Inventory tests,
-// written first and failing"): each names every member of a class the tab must hold, so a member
-// the tab leaves out fails its row rather than passing unseen. T1 wrote them before the tab drew
-// its sections, marked to fail; T28 turned them passing, each over `e2e/evals-seed.ts`'s project
-// with every source live, and each reads the tab by the locators its components draw
-// (`web/src/features/evals/`). Each is tagged `@evals`, which the browser suite's Job selects them
-// by (`bun run e2e -- --grep @evals`).
+// The Evals tab's inventory rows (dispatch://INFRA-2918/artifact/plan-md, "Inventory tests"): each
+// names every member of a class the tab must hold, so a member the tab leaves out fails its row
+// rather than passing unseen. Each runs over `e2e/evals-seed.ts`'s project with every source live,
+// and reads the tab by the locators its components draw (`web/src/features/evals/`). Each is
+// tagged `@evals`, which the browser suite's Job selects them by (`bun run e2e -- --grep @evals`).
 //
 // acme/widgets-shaped placeholders throughout (AGENTS.md: "This repository is public").
 import {
@@ -25,7 +23,7 @@ import {
   showP0Link,
   TAB_QUERY,
 } from "./evals-seed";
-import { graphValues, openMergeTimeline, paintedSection } from "./evals-tab";
+import { graphValues, openMergeTimeline, paintedSection, tableValues } from "./evals-tab";
 import { expect, type Locator, test } from "./test";
 
 /** A brush window inside the tab's window, which the timeline's address carries as the Delivery
@@ -152,10 +150,7 @@ test("every chart of the tab has both controls @evals", async ({ page }) => {
     await expect
       .poll(
         async () => {
-          const tabled = await chart
-            .getByRole("table")
-            .locator("[data-value]")
-            .evaluateAll((values) => values.map((value) => value.getAttribute("data-value")));
+          const tabled = await tableValues(chart.getByRole("table"));
           return graphed.filter((value) => !tabled.includes(value));
         },
         { message: every[index] }
@@ -223,8 +218,9 @@ test("every group number opens a view with its count @evals", async ({ page }) =
   // over the default window.
   const phaseBars = links.filter((link) => link.selector.includes('"legion-phase-time"'));
   expect(phaseBars.length).toBeGreaterThan(0);
-  for (const link of links) {
-    await showGroupLinks(page);
+  for (const [index, link] of links.entries()) {
+    // The first link opens from the tab the read above stood on: nothing has left it.
+    if (index > 0) await showGroupLinks(page);
     await openGroupLink(page, link);
   }
   // The P0 card's one link, over the days from its input's first day (`showP0Link`).

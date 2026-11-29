@@ -176,6 +176,5 @@ test("a project-timeline view is keyed by its window, facets and search, never i
   } as const;
   const key = [...projectTimelineViewQuery(params).queryKey];
   expect(key).toEqual(["evals", "ACME", "timeline", params]);
-  expect(JSON.stringify(key)).not.toContain("limit");
   expect(PROJECT_TIMELINE_PAGE).toBe(200);
 });

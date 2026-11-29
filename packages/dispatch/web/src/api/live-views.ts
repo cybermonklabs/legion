@@ -1,9 +1,10 @@
 // The Evals tab's live views as a subscribe frame names them (packages/contracts DeliveryLiveView):
 // one function a kind, which imports nothing of React or the query cache, so the queries that
 // subscribe them (`queries.ts`) and the page's head, which subscribes the tab's first views before
-// the page's code has loaded (`live-boot.ts`, dispatch://INFRA-2918, T33), build each view one way,
-// and the page's live socket can give a query the subscription the head made of the same view.
-import type { EvalsViewParams, ItemsViewParams } from "./queries";
+// the page's code has loaded (`live-boot.ts`, dispatch://INFRA-2918), build each view one way, and
+// the page's live socket can give a query the subscription the head made of the same view.
+import { queryString } from "./paths";
+import type { EvalsViewParams, ItemsViewParams, ProjectTimelineViewParams } from "./queries";
 
 /** How many evals one evals view answers: the eval list's most (`evalPageMax`, api/evals.go). A
  *  kind with more is read by a second view at the next offset. */
@@ -35,29 +36,38 @@ export function evalsLiveView(params: EvalsViewParams) {
 }
 
 /** The items view of `params`: the window, sent as the view's window, and the rest of
- *  `GET /api/v1/projects/{key}/evals/{slug}/items`' query, sent as the view's query. */
+ *  `GET /api/v1/projects/{key}/evals/{slug}/items`' query, sent as the view's query: the group
+ *  only beside the buckets, and the offset only past the first row. */
 export function itemsLiveView(params: ItemsViewParams) {
-  const query = new URLSearchParams();
-  if (params.compare !== null) {
-    query.set("compare_from", params.compare.from);
-    query.set("compare_to", params.compare.to);
-  }
-  if (params.series !== undefined) query.set("series", params.series);
-  if (params.rowKind !== undefined) query.set("row_kind", params.rowKind);
-  if (params.row !== undefined) query.set("row", params.row);
-  for (const repo of params.repos) query.append("repo", repo);
-  if (params.sort !== undefined) query.set("sort", params.sort);
-  for (const source of params.sources ?? []) query.append("source", source);
-  if (params.buckets !== undefined) {
-    query.set("buckets", String(params.buckets));
-    if (params.group !== undefined) query.set("group", params.group);
-  }
-  if (params.limit !== undefined) query.set("limit", String(params.limit));
-  if (params.offset !== undefined && params.offset > 0) query.set("offset", String(params.offset));
   return {
     kind: "items",
     project: params.project,
     slug: params.slug,
+    window: params.window,
+    query: queryString({
+      compare_from: params.compare?.from,
+      compare_to: params.compare?.to,
+      series: params.series,
+      row_kind: params.rowKind,
+      row: params.row,
+      repo: params.repos,
+      sort: params.sort,
+      source: params.sources,
+      buckets: params.buckets,
+      group: params.buckets === undefined ? undefined : params.group,
+      limit: params.limit,
+      offset: params.offset !== undefined && params.offset > 0 ? params.offset : undefined,
+    }),
+  } as const;
+}
+
+/** The project-timeline view of `params` that holds its `limit` newest rows. */
+export function projectTimelineLiveView(params: ProjectTimelineViewParams, limit: number) {
+  const query = new URLSearchParams(params.query);
+  query.set("limit", String(limit));
+  return {
+    kind: "project-timeline",
+    project: params.project,
     window: params.window,
     query: query.toString(),
   } as const;

@@ -26,11 +26,10 @@
  *  A caller's own `DISPATCH_E2E_NATS_URLS` is one server: a run of one stack uses it as it always
  *  has and starts none, and a run of more than one refuses it (`refuseStackConflicts`,
  *  `e2e/harness-ports.ts`). */
-import { createWriteStream, existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
-import type { Readable } from "node:stream";
 
-import { Interrupted, Supervisor } from "./local-instance-support";
+import { pipeOutput, Supervisor, untilAborted } from "./local-instance-support";
 
 /** A nats-server binary, which the pool starts once per stack. */
 export const natsBinVariable = "DISPATCH_E2E_NATS_BIN";
@@ -115,40 +114,19 @@ async function startServer(
   );
 
   const log = logDir === undefined ? undefined : join(logDir, "nats.log");
-  const file = log === undefined ? undefined : createWriteStream(log);
   const tail: string[] = [];
   let port: number | undefined;
   const ready = Promise.withResolvers<number>();
-  const see = (line: string): void => {
+  // The server's own bytes reach the log file or this process's stderr unchanged, and each line
+  // of them is read for its start's two lines (`pipeOutput`).
+  const drained = pipeOutput(running, log, (line) => {
     tail.push(line);
     if (tail.length > tailLines) tail.shift();
     const listening = port === undefined ? listeningLine.exec(line) : null;
     if (listening !== null) port = Number(listening[1]);
     else if (port !== undefined && readyLine.test(line)) ready.resolve(port);
-  };
-  // The server's own bytes reach the log file or this process's stderr unchanged, and the same
-  // bytes are cut into lines for `see`, as `e2e/harness-start.ts` reads a listener's.
-  const pump = async (stream: Readable): Promise<void> => {
-    const decoder = new TextDecoder();
-    let partial = "";
-    for await (const chunk of stream as AsyncIterable<Uint8Array>) {
-      if (file === undefined) process.stderr.write(chunk);
-      else file.write(chunk);
-      const lines = (partial + decoder.decode(chunk, { stream: true })).split("\n");
-      partial = lines.pop() ?? "";
-      for (const line of lines) see(line);
-    }
-    partial += decoder.decode();
-    if (partial !== "") see(partial);
-  };
-  const { child } = running;
-  // Both streams write the one file, so it ends only once the server has closed both.
-  const drained = Promise.allSettled([pump(child.stdout), pump(child.stderr)]).then(() => {
-    if (file === undefined) return;
-    const closed = Promise.withResolvers<void>();
-    file.end(closed.resolve);
-    return closed.promise;
   });
+  const { child } = running;
   const stop = async (): Promise<void> => {
     await supervisor.stop();
     await drained;
@@ -160,7 +138,7 @@ async function startServer(
     );
 
   // What ends the wait first: the start's last line, the server's exit or a failed spawn, the
-  // deadline, or the pool's stop.
+  // deadline, or the pool's stop (`untilAborted`).
   const ended = running.exited.then(
     async (code): Promise<never> => {
       // The last lines are the reason, so they reach the tail first.
@@ -176,13 +154,9 @@ async function startServer(
     () => late.reject(refusal(`did not end its start within ${readyMs / 1000} s`)),
     readyMs
   );
-  const stopped = Promise.withResolvers<never>();
-  const onAbort = (): void => stopped.reject(new Interrupted("interrupted"));
-  signal?.addEventListener("abort", onAbort, { once: true });
-  if (signal?.aborted === true) onAbort();
-  for (const loser of [ended, late.promise, stopped.promise]) loser.catch(() => {});
+  for (const loser of [ended, late.promise]) loser.catch(() => {});
   try {
-    const served = await Promise.race([ready.promise, ended, late.promise, stopped.promise]);
+    const served = await untilAborted(Promise.race([ready.promise, ended, late.promise]), signal);
     return {
       firstExit: () => supervisor.firstExit(),
       stop,
@@ -193,6 +167,5 @@ async function startServer(
     throw error;
   } finally {
     clearTimeout(deadline);
-    signal?.removeEventListener("abort", onAbort);
   }
 }

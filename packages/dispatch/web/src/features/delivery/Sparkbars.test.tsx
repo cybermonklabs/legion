@@ -542,6 +542,32 @@ test("an 84-day chart with a compare range draws one path a fill, and names each
   expect(svg.querySelectorAll("title")).toHaveLength(0);
 });
 
+// The compare range names only the values it draws: a value past the window's last day is drawn
+// nowhere, so it is named nowhere either, as SpreadBars names its own.
+test("a compare range longer than the window names only the values it draws", () => {
+  render(
+    <Sparkbars
+      compare={[4, 5, 6]}
+      marks={{
+        chart: "deploy-frequency",
+        series: "deploys",
+        statistic: "per_day",
+        x: ["2026-07-01", "2026-07-02"],
+      }}
+      points={[
+        { label: "2026-07-01", partial: false, value: 1 },
+        { label: "2026-07-02", partial: false, value: 2 },
+      ]}
+      write={asNumber}
+    />
+  );
+  const compare = screen
+    .getByRole("img", { name: "per-day trend" })
+    .querySelector('[data-series-range="compare"]');
+  expect(compare?.getAttribute("data-values")).toBe("4 5");
+  expect(compare?.getAttribute("data-xs")).toBe("2026-07-01 2026-07-02");
+});
+
 test("an 84-day spread with a compare range draws one path a fill and names each statistic's values", () => {
   render(
     <SpreadBars

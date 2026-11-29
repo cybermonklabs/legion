@@ -94,7 +94,6 @@ test("the modules that read EVALS_K21_DIR are the specs k21SpecNames lists, each
       "unset variable; write each such spec's name there, and only those, and read the variable " +
       "in the spec itself rather than in a module it imports."
   ).toEqual(k21SpecNames.map((name) => `${name}.e2e.ts`).sort());
-  expect(new Set(k21SpecNames).size).toBe(k21SpecNames.length);
 });
 
 test("the pattern selects each listed spec and no other spec", () => {

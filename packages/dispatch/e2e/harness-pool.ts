@@ -36,6 +36,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { natsStoreDirectory, natsUrlsVariable, type StackNats, stackNats } from "./harness-nats";
 import {
   pgBinVariable,
+  pgDataDirectory,
   pgImageVariable,
   type StackDatabase,
   stackPostgres,
@@ -253,7 +254,7 @@ function clearRunDir(keepLogs: boolean): void {
   // entry among them, and those copies are the bulk this branch is here to lose.
   const removed = keep
     ? readdirSync(root).flatMap((entry) => [
-        join(root, entry, "pgdata"),
+        join(root, entry, pgDataDirectory),
         join(root, entry, natsStoreDirectory),
       ])
     : [root];

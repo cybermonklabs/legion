@@ -2,12 +2,11 @@ import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useId, useRef, useState } from "react";
 
 import { api, type WriteBounds, type WriteMethod } from "../../api/client";
-import { evalsProjectKey } from "../../api/queries";
-import { isLiveQuery } from "../../api/query-refresh";
+import { evalsReadsNotLive, projectTimelineKey } from "../../api/queries";
 import type { DeliverySessionGroup, ProjectTimelineResponse } from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
 import { QueryError } from "../../components/QueryError";
-import { compareTimestamps } from "../../lib/timestamps";
+import { laterVersion } from "../../lib/timestamps";
 import {
   borderDefault,
   borderStrong,
@@ -53,28 +52,16 @@ const NO_RENAME: RenameDraft = { draft: null, sent: null };
 /** The Evals tab's reads of `project` that hold the groups: its merge timeline, an entry per view
  *  (`projectTimelineViewQuery`). */
 function groupReads(project: string) {
-  return { queryKey: [...evalsProjectKey(project), "timeline"] };
+  return { queryKey: projectTimelineKey(project) };
 }
 
-/** The later of two versions of a group, by when Dispatch wrote each (`updated_at`): `held`, as
- *  the editor was handed it or a read holds it, and `other`, which may be newer - a Rename's
- *  answer, or the group as another read holds it - and wins a tie.
- *
- *  The order is exact: Dispatch's `UpdateSessionGroup`
- *  (`packages/envoy/internal/dispatch/delivery/groups.go`) writes `updated_at` under the groups'
- *  lock, as the later of the stored value and the statement's own clock time, one microsecond
- *  past the stored value, so a group's versions carry their commit times in order and no two of
- *  them tie (cybermonklabs/legion#5868, merged b5f564a9ab6a). A server from before that change
- *  writes the transaction's start instead, and against one of those a version that committed
- *  last can carry the older time. */
-function laterGroup(
-  held: DeliverySessionGroup,
-  other: DeliverySessionGroup | undefined
-): DeliverySessionGroup {
-  return other !== undefined && compareTimestamps(other.updated_at, held.updated_at) >= 0
-    ? other
-    : held;
-}
+// A group's versions are ordered by when Dispatch wrote each (`laterVersion`), and the order is
+// exact: Dispatch's `UpdateSessionGroup` (`packages/envoy/internal/dispatch/delivery/groups.go`)
+// writes `updated_at` under the groups' lock, as the later of the stored value and the statement's
+// own clock time, one microsecond past the stored value, so a group's versions carry their commit
+// times in order and no two of them tie (cybermonklabs/legion#5868, merged b5f564a9ab6a). A server
+// from before that change writes the transaction's start instead, and against one of those a
+// version that committed last can carry the older time.
 
 /** Writes `group`, a Rename's answer, into each of `project`'s groups reads that holds an older
  *  version of it, as Dispatch's delta for the rename will (`applyDelta`): in that one's place, in
@@ -82,7 +69,7 @@ function laterGroup(
 function writeGroup(queryClient: QueryClient, project: string, group: DeliverySessionGroup): void {
   queryClient.setQueriesData<ProjectTimelineResponse>(groupReads(project), (body) => {
     const held = body?.session_groups?.find((each) => each.id === group.id);
-    if (body === undefined || held === undefined || laterGroup(held, group) === held) return body;
+    if (body === undefined || held === undefined || laterVersion(held, group) === held) return body;
     // The delta as `applyDelta` reads it: the list's change alone. Its place in the change log
     // (`sub`, `seq`, `revs`) is the socket's own, and Dispatch's delta for the rename brings it.
     return applyDelta(body, {
@@ -154,7 +141,7 @@ function GroupCard({
   // and keeps the draft as typed.
   const [rename, setRename] = useState<RenameDraft>(NO_RENAME);
   const [landed, setLanded] = useState<DeliverySessionGroup | undefined>(undefined);
-  const current = laterGroup(group, landed);
+  const current = laterVersion(group, landed);
   // The version this render draws, which a landing with no answer reads as the one in effect then.
   const currentRef = useRef(current);
   currentRef.current = current;
@@ -169,7 +156,7 @@ function GroupCard({
   /** Rename `press` landed with `renamed` as its answer: that group stands until the editor is
    *  handed a newer one, and the draft goes where it is still as that Rename sent it. */
   const land = (press: object, renamed: DeliverySessionGroup) => {
-    setLanded((before) => (before === undefined ? renamed : laterGroup(before, renamed)));
+    setLanded((before) => (before === undefined ? renamed : laterVersion(before, renamed)));
     setRename((now) => (now.sent?.press === press ? NO_RENAME : now));
   };
   const addable = selected.filter((session) => !(group.sessions ?? []).includes(session));
@@ -346,10 +333,7 @@ export function SessionGroupsEditor({
     label: (change: GroupChange) => `Session groups: ${change.what}`,
     onSuccess: () => {
       setSelected([]);
-      void queryClient.invalidateQueries({
-        queryKey: evalsProjectKey(project),
-        predicate: (query) => !isLiveQuery(query),
-      });
+      void queryClient.invalidateQueries(evalsReadsNotLive(project));
     },
     method: (change) => change.method,
     write: (change, bounds) => change.run(bounds),

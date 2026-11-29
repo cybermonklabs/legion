@@ -9,28 +9,24 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import type { EvalItemRow } from "../web/src/api/types";
-import { createProject, registerEval } from "./api";
+import { DAY_MS, MAX_WINDOW_DAYS } from "../web/src/features/delivery/lib/window";
+import { stepReads } from "../web/src/features/evals/charts/plot";
+import { compareTimestamps } from "../web/src/lib/timestamps";
+import { registerEval } from "./api";
 import {
+  boundedView,
+  DECLARED,
   listReadings,
   logReadings,
   openTab,
   type ReadingInput,
   recordLive,
+  seedDeclared,
   showChart,
-  subscribedViews,
   windowQuery,
 } from "./evals-seed";
-import { graphValues, paintedSection } from "./evals-tab";
-import { expect, type Locator, test } from "./test";
-
-/** The project the four evals are written to. */
-const DECLARED = "EVALK";
-
-/** A whole UTC day in milliseconds. */
-const DAY_MS = 24 * 60 * 60 * 1000;
-
-/** The most days one window holds (`MAX_WINDOW_DAYS`, web/src/features/delivery/lib/window.ts). */
-const MAX_DAYS = 84;
+import { graphValues, paintedSection, tableValues } from "./evals-tab";
+import { expect, test } from "./test";
 
 // ---------------------------------------------------------------------------------------------
 // The documents k21 reads at run time.
@@ -109,9 +105,14 @@ function linkOf(link: unknown): { href: string; label?: string; rel: string }[] 
   return [{ href, label, rel }];
 }
 
-/** A staged reading as the readings write takes it, and the id it was recorded under and the id
- *  it replaces, where it names them. */
-function readingOf(row: unknown): { input: ReadingInput; id: string; replaces: string } {
+/** A staged reading as the readings write takes it, the id it was recorded under and the id it
+ *  replaces, where it names them, and whether it is recorded as superseded. */
+function readingOf(row: unknown): {
+  input: ReadingInput;
+  id: string;
+  replaces: string;
+  superseded: boolean;
+} {
   const fields = fieldsOf(row);
   // The fields are the staged reading's own, unread here: the readings write reads each and
   // refuses the batch naming the first it cannot take, which fails the row with its reason.
@@ -136,6 +137,7 @@ function readingOf(row: unknown): { input: ReadingInput; id: string; replaces: s
       links: Array.isArray(fields.links) ? fields.links.flatMap(linkOf) : undefined,
     },
     replaces: typeof fields.replaces === "string" ? fields.replaces : "",
+    superseded: fields.superseded_at !== undefined && fields.superseded_at !== null,
   };
 }
 
@@ -158,12 +160,9 @@ function standingReadings(document: unknown, file: string): ReadingInput[] {
   if (rows === undefined) throw new Error(`${file} holds no list of readings`);
   const readings = rows.map(readingOf);
   const replaced = new Set(readings.map((reading) => reading.replaces).filter((id) => id !== ""));
-  return rows.flatMap((row, index) => {
-    const reading = readings[index];
-    const superseded = fieldsOf(row).superseded_at;
-    if (reading === undefined || (superseded !== undefined && superseded !== null)) return [];
-    return replaced.has(reading.id) ? [] : [reading.input];
-  });
+  return readings.flatMap((reading) =>
+    reading.superseded || replaced.has(reading.id) ? [] : [reading.input]
+  );
 }
 
 /** The four evals of EVALS_K21_DIR, each named by its files, `charts-<slug>.json` and
@@ -205,13 +204,16 @@ function stagedEvals(): StagedEval[] {
   });
 }
 
-/** The window of whole UTC days that holds `readings`, at most MAX_DAYS ending the day after the
- *  newest. */
+/** The window of whole UTC days that holds `readings`, at most MAX_WINDOW_DAYS ending the day
+ *  after the newest. */
 function windowOf(readings: readonly ReadingInput[]): { from: string; to: string } {
   const times = readings.map((reading) => Date.parse(reading.measured_at));
   const newest = Math.max(...times);
   const to = Math.floor(newest / DAY_MS) * DAY_MS + DAY_MS;
-  const from = Math.max(Math.floor(Math.min(...times) / DAY_MS) * DAY_MS, to - MAX_DAYS * DAY_MS);
+  const from = Math.max(
+    Math.floor(Math.min(...times) / DAY_MS) * DAY_MS,
+    to - MAX_WINDOW_DAYS * DAY_MS
+  );
   return { from: new Date(from).toISOString(), to: new Date(to).toISOString() };
 }
 
@@ -273,16 +275,20 @@ function numbersOf(rows: readonly EvalItemRow[]): Set<string> {
   return numbers;
 }
 
-/** The group of a step chart's reading (plan D20 (a)): its `col`, its row or its row's group. */
+/** The group of a step chart's reading (plan D20 (a)), as the bounded read partitions it
+ *  (`evals_items.go`): its `col`, and with `row` or `row_group` its row or its row's group too. */
 function groupOf(row: EvalItemRow, group: string): string {
-  if (group === "row") return row.row_key;
+  const col = String(row.cols?.col ?? "");
+  if (group === "row") return `${col}\n${row.row_key}`;
   if (group === "row_group") {
     const attributes: unknown = row.cols?.attributes;
-    return typeof attributes === "object" && attributes !== null
-      ? String(Reflect.get(attributes, "row_group") ?? "")
-      : "";
+    const rowGroup =
+      typeof attributes === "object" && attributes !== null
+        ? String(Reflect.get(attributes, "row_group") ?? "")
+        : "";
+    return `${col}\n${rowGroup}`;
   }
-  return String(row.cols?.col ?? "");
+  return col;
 }
 
 /** The values the read rule keeps of a step series' window readings (plan D21, M4): the window
@@ -304,12 +310,18 @@ function keptValues(
     if (row.before_window === true) continue;
     const span = Math.min(buckets - 1, Math.floor((Date.parse(row.measured_at) - from) / width));
     const key = `${groupOf(row, group)}\n${span}`;
-    spans.set(key, [...(spans.get(key) ?? []), row]);
+    const held = spans.get(key);
+    if (held === undefined) spans.set(key, [row]);
+    else held.push(row);
   }
   const kept = new Set<EvalItemRow>(rows.filter((row) => row.before_window === true));
-  const order = (a: EvalItemRow, b: EvalItemRow) =>
-    Date.parse(a.measured_at) - Date.parse(b.measured_at) ||
-    String(a.cols?.id ?? "").localeCompare(String(b.cols?.id ?? ""));
+  // As the server orders them (`order by measured_at, id`): to the microsecond, then by id's code
+  // points.
+  const order = (a: EvalItemRow, b: EvalItemRow) => {
+    const aId = String(a.cols?.id ?? "");
+    const bId = String(b.cols?.id ?? "");
+    return compareTimestamps(a.measured_at, b.measured_at) || (aId < bId ? -1 : aId > bId ? 1 : 0);
+  };
   const extreme = (span: readonly EvalItemRow[], column: string, sign: 1 | -1) =>
     span
       .filter((row) => numberOf(row, column) !== null)
@@ -343,36 +355,6 @@ function keptValues(
   ].sort();
 }
 
-/** The series a declaration reads by the step rule (`stepReads`, web/src/features/evals/charts/
- *  plot.ts): an `xy` or a `band` with `curve: "step"` over measured time (no `x.series`), and not
- *  points alone; none for any other. */
-function stepSeries(spec: ChartSpec): string[] {
-  const xSeries: unknown =
-    typeof spec.x === "object" && spec.x !== null ? Reflect.get(spec.x, "series") : undefined;
-  if (
-    (spec.kind !== "xy" && spec.kind !== "band") ||
-    spec.curve !== "step" ||
-    typeof xSeries === "string" ||
-    spec.points === "only"
-  ) {
-    return [];
-  }
-  const seriesOf = (part: unknown): unknown =>
-    typeof part === "object" && part !== null ? Reflect.get(part, "series") : undefined;
-  const options: unknown[] = Array.isArray(spec.y_options) ? spec.y_options : [];
-  return [seriesOf(spec.y), ...options.map(seriesOf)].filter(
-    (series): series is string => typeof series === "string"
-  );
-}
-
-/** The numbers `figure` draws, in its graph (`graphValues`) or in its table's window columns. */
-function drawnValues(figure: Locator, scope: "graph" | "table"): Promise<string[]> {
-  if (scope === "graph") return graphValues(figure);
-  return figure
-    .locator('table [data-range="window"][data-value]')
-    .evaluateAll((values) => values.map((value) => value.getAttribute("data-value") ?? ""));
-}
-
 // SLOW(>=2s): writes four evals' charts and readings and compares every chart with its readings.
 test("each declared chart of the four evals draws what their readings hold @evals k21", async ({
   page,
@@ -380,7 +362,7 @@ test("each declared chart of the four evals draws what their readings hold @eval
   // Four evals' readings are written and every chart of each is read in its graph and its table.
   test.setTimeout(300_000);
   const evals = stagedEvals();
-  await createProject({ key: DECLARED, name: "Evals declared charts" });
+  await seedDeclared();
   for (const staged of evals) {
     await writeReadings(staged.slug, staged.readings);
     await registerEval(DECLARED, { ...staged.register, slug: staged.slug });
@@ -389,85 +371,104 @@ test("each declared chart of the four evals draws what their readings hold @eval
   for (const staged of evals) {
     const window = windowOf(staged.readings);
     const record = recordLive(page);
-    await openTab(page, DECLARED, `${windowQuery(window)}&compare=off`);
-    const logged = await paintedSection(page, "logged");
-    const declared = logged.locator(`[data-declared="${staged.slug}"]`);
-    await expect(declared, staged.slug).toBeVisible();
-    const every = numbersOf(await readingsOf(staged.slug, window, ""));
-    // The eval's answer, the read's `answer_so_far` the Job stages with its charts, draws above
-    // its charts (k21): the paragraph holds it, and comes before the first chart in the page.
-    const answer = staged.register.answer;
-    expect(answer, `${staged.slug} is staged with its answer`).toBeDefined();
-    const answerText = declared.locator("[data-answer]");
-    await expect(answerText, `${staged.slug}'s answer`).toHaveText(answer ?? "");
-    const firstChart = declared.locator("section[data-declared-chart]").first();
-    expect(
-      await answerText.evaluate(
-        (paragraph, chart) =>
-          chart !== null &&
-          (paragraph.compareDocumentPosition(chart) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
-        await firstChart.elementHandle()
-      ),
-      `${staged.slug}'s answer comes before its first chart`
-    ).toBe(true);
+    try {
+      await openTab(page, DECLARED, `${windowQuery(window)}&compare=off`);
+      const logged = await paintedSection(page, "logged");
+      const declared = logged.locator(`[data-declared="${staged.slug}"]`);
+      await expect(declared, staged.slug).toBeVisible();
+      const every = numbersOf(await readingsOf(staged.slug, window, ""));
+      // The eval's answer, the read's `answer_so_far` the Job stages with its charts, draws above
+      // its charts (k21): the paragraph holds it, and comes before the first chart in the page.
+      const answer = staged.register.answer;
+      expect(answer, `${staged.slug} is staged with its answer`).toBeDefined();
+      const answerText = declared.locator("[data-answer]");
+      await expect(answerText, `${staged.slug}'s answer`).toHaveText(answer ?? "");
+      const firstChart = declared.locator("section[data-declared-chart]").first();
+      expect(
+        await answerText.evaluate(
+          (paragraph, chart) =>
+            chart !== null &&
+            (paragraph.compareDocumentPosition(chart) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
+          await firstChart.elementHandle()
+        ),
+        `${staged.slug}'s answer comes before its first chart`
+      ).toBe(true);
 
-    for (const spec of staged.register.charts) {
-      const id = String(spec.id ?? "");
-      const what = `${staged.slug}/${id}`;
-      const section = declared.locator(`section[data-declared-chart="${id}"]`);
-      await expect(section, `${what} is drawn by its kind`).toBeVisible();
-      await expect(section.getByRole("status"), what).toHaveCount(0);
-      const figure = section.locator("figure[data-chart]").first();
-      await expect(figure, what).toBeVisible();
-      const graph = await drawnValues(figure, "graph");
-      expect(
-        graph.filter((value) => !every.has(value)),
-        `${what}: drawn, held by no reading`
-      ).toEqual([]);
-      await showChart(figure, "Table");
-      const table = await drawnValues(figure, "table");
-      expect(
-        table.filter((value) => !every.has(value)),
-        `${what}: tabled, held by no reading`
-      ).toEqual([]);
-      expect(
-        graph.filter((value) => !table.includes(value)),
-        `${what}: drawn, not tabled`
-      ).toEqual([]);
-      await showChart(figure, "Graph");
+      for (const spec of staged.register.charts) {
+        const id = String(spec.id ?? "");
+        const what = `${staged.slug}/${id}`;
+        const section = declared.locator(`section[data-declared-chart="${id}"]`);
+        await expect(section, `${what} is drawn by its kind`).toBeVisible();
+        await expect(section.getByRole("status"), what).toHaveCount(0);
+        const figure = section.locator("figure[data-chart]").first();
+        await expect(figure, what).toBeVisible();
+        const graph = await graphValues(figure);
+        // A chart that draws no value passes every check of what it draws below.
+        expect(graph.length, `${what}: draws a value`).toBeGreaterThan(0);
+        expect(
+          graph.filter((value) => !every.has(value)),
+          `${what}: drawn, held by no reading`
+        ).toEqual([]);
+        await showChart(figure, "Table");
+        const table = await tableValues(figure.locator("table"), "window");
+        expect(
+          table.filter((value) => !every.has(value)),
+          `${what}: tabled, held by no reading`
+        ).toEqual([]);
+        expect(
+          graph.filter((value) => !table.includes(value)),
+          `${what}: drawn, not tabled`
+        ).toEqual([]);
+        await showChart(figure, "Graph");
 
-      // A step chart draws, of each series, the readings its one bounded view keeps, at the
-      // `buckets` its drawn width names, and each group's reading before the window (plan D21).
-      const stepped = stepSeries(spec);
-      if (stepped.length === 0) continue;
-      const expected = new Set<string>();
-      for (const series of stepped) {
-        const bounded = () =>
-          subscribedViews(record.sent)
-            .filter(
-              (view) =>
-                view.kind === "items" &&
-                view.slug === staged.slug &&
-                view.query.get("series") === series &&
-                view.query.has("buckets")
-            )
-            .at(-1);
-        await expect
-          .poll(() => bounded() !== undefined, `${what}: ${series}'s bounded view`)
-          .toBe(true);
-        const view = bounded();
-        const kept = keptValues(
-          await readingsOf(staged.slug, window, series),
-          window,
-          Number(view?.query.get("buckets")),
-          view?.query.get("group") ?? "col",
-          spec.kind === "band"
-        );
-        for (const value of kept) expected.add(value);
+        // A step chart draws, of each series, the readings its one bounded view keeps, at the
+        // `buckets` its drawn width names, and each group's reading before the window (plan
+        // D21). With `y_options` it draws one option's series at a time, the one its button picks
+        // (`PlotRenderer`); else its `y`'s.
+        if (stepReads(spec).length === 0) continue;
+        const options = Array.isArray(spec.y_options) ? spec.y_options : [];
+        const views = options.length === 0 ? [spec.y] : options;
+        for (const [index, view] of views.entries()) {
+          const series: unknown =
+            typeof view === "object" && view !== null ? Reflect.get(view, "series") : undefined;
+          let drawn = graph;
+          if (options.length > 0) {
+            const button = figure
+              .getByRole("group", { name: "Value on y" })
+              .getByRole("button")
+              .nth(index);
+            await button.click();
+            await expect(button, `${what}: option ${index + 1}`).toHaveAttribute(
+              "aria-pressed",
+              "true"
+            );
+            drawn = await graphValues(figure);
+          }
+          let kept: string[] = [];
+          if (typeof series === "string") {
+            await expect
+              .poll(
+                () => boundedView(record, staged.slug, series) !== undefined,
+                `${what}: ${series}'s bounded view`
+              )
+              .toBe(true);
+            const bounded = boundedView(record, staged.slug, series);
+            kept = keptValues(
+              await readingsOf(staged.slug, window, series),
+              window,
+              Number(bounded?.query.get("buckets")),
+              bounded?.query.get("group") ?? "col",
+              spec.kind === "band"
+            );
+          }
+          expect(
+            [...new Set(drawn)].sort(),
+            `${what}: ${String(series)}: the step rule's values`
+          ).toEqual(kept);
+        }
       }
-      expect([...new Set(graph)].sort(), `${what}: the step rule's values`).toEqual(
-        [...expected].sort()
-      );
+    } finally {
+      record.stop();
     }
   }
 });

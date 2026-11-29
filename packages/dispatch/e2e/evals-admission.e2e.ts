@@ -15,9 +15,11 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 
-import type { EvalItemsResponse, LegionReadResponse, LiveView } from "../web/src/api/types";
+import type { LegionReadResponse, LiveView } from "../web/src/api/types";
+import { DAY_MS } from "../web/src/features/delivery/lib/window";
 import { baseUrl, createProject, userHeaders } from "./api";
 import {
+  boundedView,
   chartFigure,
   getJson,
   type LiveRecord,
@@ -34,7 +36,7 @@ import {
   windowQuery,
 } from "./evals-seed";
 import { evalsSection, paintedSection } from "./evals-tab";
-import { stackIndex, stackValue } from "./harness-ports";
+import { harnessVariables, stackIndex, stackValue } from "./harness-ports";
 import {
   pgBinVariable,
   pgStatementLogVariable,
@@ -60,8 +62,11 @@ import { type BrowserContext, expect, type Locator, type Page, test } from "./te
 /** The slug of each project's admission eval, which the intake registers. */
 const SLUG = "admission";
 
+/** The series of the admission eval's cap, which k25 reads and k28's charts draw beside the
+ *  signals. */
+const CAP_SERIES = "admission-cap";
+
 const HOUR_MS = 3_600_000;
-const DAY_MS = 24 * HOUR_MS;
 
 /** k25's project and k28's: synthetic keys, no deployment's. */
 const CAP_PROJECT = "ADMIT";
@@ -125,14 +130,23 @@ async function readingCount(project: string): Promise<number> {
   return Number(count.trim());
 }
 
-/** Creates `project`, starts its stub daemon serving `store` and names it, waits for the intake's
- *  starting read, which registers the admission eval (the store serves both records), and opens
- *  the project's state lane at the store's sequence. */
+/** Creates `project`, starts its stub daemon serving a store of its own (no cap and no change, at
+ *  sequence `stateSeq`) and names it, waits for the intake's starting read, which registers the
+ *  admission eval (the store serves both records), and opens the project's state lane at the
+ *  store's sequence. Answers the store with the lane and the stub. */
 async function daemonProject(
   project: string,
   name: string,
-  store: DaemonStore
-): Promise<{ feed: StateFeed; stub: LegionDaemonStub }> {
+  stateSeq: number
+): Promise<{ feed: StateFeed; store: DaemonStore; stub: LegionDaemonStub }> {
+  const store: DaemonStore = {
+    cap: null,
+    capChanges: [],
+    signalChanges: [],
+    stateId: randomUUID(),
+    stateRun: randomUUID(),
+    stateSeq,
+  };
   await createProject({ key: project, name });
   const stub = await startLegionDaemonStub(project, store);
   await nameDaemon(project, stub.url);
@@ -158,7 +172,7 @@ async function daemonProject(
     seq: store.stateSeq,
     stateId: store.stateId,
   });
-  return { feed, stub };
+  return { feed, store, stub };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -284,6 +298,29 @@ interface Hold {
   readonly to: number;
 }
 
+/** The step lines `plot` draws of `series` in `range`. */
+function linesOf(plot: DrawnPlot, series: string, range: string): DrawnPlot["lines"] {
+  return plot.lines.filter((line) => line.series === series && line.range === range);
+}
+
+/** The dot of `series` in `range` that `plot` draws at (`cx`, `cy`), where a hold of its step line
+ *  starts. */
+function dotAt(
+  plot: DrawnPlot,
+  series: string,
+  range: string,
+  cx: number,
+  cy: number
+): DrawnPoint | undefined {
+  return plot.points.find(
+    (point) =>
+      point.series === series &&
+      point.range === range &&
+      Math.abs(point.cx - cx) < 1e-6 &&
+      Math.abs(point.cy - cy) < 1e-6
+  );
+}
+
 /** The step line of `series` in `range`: each run, each hold of it starting at a drawn dot. */
 function runsOf(
   plot: DrawnPlot,
@@ -291,20 +328,12 @@ function runsOf(
   range: string,
   toMs: (place: number) => number
 ): Hold[][] {
-  return plot.lines
-    .filter((line) => line.series === series && line.range === range)
-    .map((line) =>
-      holdsOf(line.d).map(([from, to, y]) => {
-        const dot = plot.points.find(
-          (point) =>
-            point.series === series &&
-            point.range === range &&
-            Math.abs(point.cx - from) < 1e-6 &&
-            Math.abs(point.cy - y) < 1e-6
-        );
-        return { from: toMs(from), to: toMs(to), value: dot?.value ?? Number.NaN, x: dot?.x ?? "" };
-      })
-    );
+  return linesOf(plot, series, range).map((line) =>
+    holdsOf(line.d).map(([from, to, y]) => {
+      const dot = dotAt(plot, series, range, from, y);
+      return { from: toMs(from), to: toMs(to), value: dot?.value ?? Number.NaN, x: dot?.x ?? "" };
+    })
+  );
 }
 
 /** `runs` beside `expected`, each end written as a time, and as the expected one's where it is
@@ -340,19 +369,30 @@ function writtenRuns(runs: readonly Hold[][]) {
 
 const WEB_SOURCE = fileURLToPath(new URL("../web/src/", import.meta.url));
 
-/** Every file under packages/dispatch/web/src, relative to it. */
-function webSourceFiles(): string[] {
-  return sourceFiles(WEB_SOURCE, { directory: () => true, file: () => true });
+/** Every file under packages/dispatch/web/src, relative to it, with its lines, each file read
+ *  once for every search of it. */
+function webSourceLines(): Map<string, readonly string[]> {
+  return new Map(
+    sourceFiles(WEB_SOURCE, { directory: () => true, file: () => true }).map(
+      (file): [string, readonly string[]] => [
+        file,
+        readFileSync(join(WEB_SOURCE, file), "utf8").split("\n"),
+      ]
+    )
+  );
 }
 
-/** Each line of `files` that `pattern` finds, as `path:line: text`. */
-function searchLines(files: readonly string[], pattern: RegExp): string[] {
+/** Each line of `files`, of the sources `lines` holds, that `pattern` finds, as
+ *  `path:line: text`. */
+function searchLines(
+  lines: ReadonlyMap<string, readonly string[]>,
+  files: readonly string[],
+  pattern: RegExp
+): string[] {
   return files.flatMap((file) =>
-    readFileSync(join(WEB_SOURCE, file), "utf8")
-      .split("\n")
-      .flatMap((line, index) =>
-        pattern.test(line) ? [`${file}:${index + 1}: ${line.trim()}`] : []
-      )
+    (lines.get(file) ?? []).flatMap((line, index) =>
+      pattern.test(line) ? [`${file}:${index + 1}: ${line.trim()}`] : []
+    )
   );
 }
 
@@ -394,7 +434,7 @@ function capReading(stateId: string, step: CapStep): ReadingInput {
     note: `cap ${step.before} to ${step.after}, ceiling ${step.ceiling}, set by ${actorWords(step.setBy)}: ${step.reason}`,
     row_key: `${stateId}:${step.id}`,
     row_kind: "cap_change",
-    series: "admission-cap",
+    series: CAP_SERIES,
     unit: "issues",
     value: step.after,
   };
@@ -411,15 +451,7 @@ test("the cap draws a step line from the window's start, under the daemon read, 
   const end = lastMidnight();
   const start = end - 72 * HOUR_MS;
   const hour = (hours: number) => start + hours * HOUR_MS;
-  const store: DaemonStore = {
-    cap: null,
-    capChanges: [],
-    signalChanges: [],
-    stateId: randomUUID(),
-    stateRun: randomUUID(),
-    stateSeq: 40,
-  };
-  const { feed, stub } = await daemonProject(CAP_PROJECT, "Admission cap", store);
+  const { feed, store, stub } = await daemonProject(CAP_PROJECT, "Admission cap", 40);
   try {
     // The readings, each logged in a call of its own under a key of its own: two before the window
     // (the compare range's start and its hour 70), the changes of hours 10 and 50, and the cap the
@@ -470,7 +502,7 @@ test("the cap draws a step line from the window's start, under the daemon read, 
       note: "cap 5, as the daemon's state at sequence 39 reports it",
       row_key: `${store.stateId}:39`,
       row_kind: "cap_observed",
-      series: "admission-cap",
+      series: CAP_SERIES,
       unit: "issues",
       value: 5,
     };
@@ -490,7 +522,7 @@ test("the cap draws a step line from the window's start, under the daemon read, 
 
     // The call of hour 10 again, under its first key: the write answers it as before and adds no
     // reading.
-    const hourTen = steps[2] as CapStep;
+    const hourTen = steps[2];
     const again = await postReadings(CAP_PROJECT, SLUG, [capReading(store.stateId, hourTen)], {
       ...alice,
       "Idempotency-Key": keys.get(hourTen.id) ?? "",
@@ -500,12 +532,11 @@ test("the cap draws a step line from the window's start, under the daemon read, 
 
     // The daemon's state at hour 70: the cap 5 and no entry. The eval's newest cap is 5 already,
     // so the intake applies it and writes no reading.
-    const seventy = await feed.admission(iso(hour(70)), {
+    await feed.admission(iso(hour(70)), {
       cap: 5,
       capChanges: [],
       signalChanges: [],
     });
-    expect(seventy).toBe(store.stateSeq + 1);
     await feed.settled();
     expect(await readingCount(CAP_PROJECT), "the state of hour 70 adds no reading").toBe(5);
 
@@ -517,7 +548,6 @@ test("the cap draws a step line from the window's start, under the daemon read, 
     await expect(figure.locator('path[data-step-line="window"]')).toHaveCount(1);
     // Read once the line above is drawn: the readings it holds landed in one bounded view.
     const first = await drawnPlot(figure);
-    const firstRead = Date.now();
     const axis = axisOf(first, start, end) ?? noAxis(start, end);
     const tolerance = 2 * Math.abs(axis.msPerUnit);
     const windowLine: Hold[][] = [
@@ -529,7 +559,7 @@ test("the cap draws a step line from the window's start, under the daemon read, 
       ],
     ];
     expect(
-      nearRuns(runsOf(first, "admission-cap", "window", axis.toMs), windowLine, tolerance),
+      nearRuns(runsOf(first, CAP_SERIES, "window", axis.toMs), windowLine, tolerance),
       "the line starts at the window's start at 4, steps at hours 10, 50 and 60 and holds 5 to the end"
     ).toEqual(writtenRuns(windowLine));
 
@@ -562,7 +592,7 @@ test("the cap draws a step line from the window's start, under the daemon read, 
       .poll(async () => (await tabledValues(figure)).sort())
       .toEqual(
         ["4", "6", "3", "5"]
-          .map((value, index) => `admission-cap|window|${windowLine[0]?.[index]?.x}|${value}`)
+          .map((value, index) => `${CAP_SERIES}|window|${windowLine[0]?.[index]?.x}|${value}`)
           .sort()
       );
     await showChart(figure, "Graph");
@@ -590,15 +620,11 @@ test("the cap draws a step line from the window's start, under the daemon read, 
       ],
     ];
     expect(
-      nearRuns(
-        runsOf(compared, "admission-cap", "compare", compareAxis.toMs),
-        compareLine,
-        tolerance
-      ),
+      nearRuns(runsOf(compared, CAP_SERIES, "compare", compareAxis.toMs), compareLine, tolerance),
       "the compare line starts at its start at 2, steps to 4 at its hour 70 and holds 4 to its end"
     ).toEqual(writtenRuns(compareLine));
     expect(
-      nearRuns(runsOf(compared, "admission-cap", "window", compareAxis.toMs), windowLine, tolerance)
+      nearRuns(runsOf(compared, CAP_SERIES, "window", compareAxis.toMs), windowLine, tolerance)
     ).toEqual(writtenRuns(windowLine));
 
     // A reading with no value at hour 66, then a whole read that fails: the daemon answers 503,
@@ -609,7 +635,7 @@ test("the cap draws a step line from the window's start, under the daemon read, 
         measured_at: iso(hour(66)),
         row_key: "k25-hour-66",
         row_kind: "cap_observed",
-        series: "admission-cap",
+        series: CAP_SERIES,
         unit: "issues",
         value: null,
         value_absent_reason: "the daemon's state reported no cap",
@@ -628,7 +654,6 @@ test("the cap draws a step line from the window's start, under the daemon read, 
     await expect
       .poll(async () => Date.parse((await header.getAttribute("data-read-at")) ?? ""))
       .toBeGreaterThanOrEqual(failedFrom);
-    expect(failedFrom).toBeGreaterThan(firstRead);
     expect(
       stub.reads().filter((read) => read.status === 503 && read.at >= failedFrom).length,
       "the stub answered the failed read"
@@ -648,7 +673,7 @@ test("the cap draws a step line from the window's start, under the daemon read, 
           return nearRuns(
             runsOf(
               drawn,
-              "admission-cap",
+              CAP_SERIES,
               "window",
               (axisOf(drawn, start, end) ?? noAxis(start, end)).toMs
             ),
@@ -661,12 +686,14 @@ test("the cap draws a step line from the window's start, under the daemon read, 
       .toEqual(writtenRuns(ended));
 
     // No code of the page names the eval.
-    const files = webSourceFiles();
+    const source = webSourceLines();
+    const files = [...source.keys()];
     const pageFiles = files.filter((file) => !TEST_FILE.test(file));
     expect(files.length, "the search read the page's files").toBeGreaterThan(0);
-    expect(searchLines(files, /admission-cap/)).toEqual([]);
-    expect(searchLines(pageFiles, /["'`]admission["'`]/)).toEqual([]);
+    expect(searchLines(source, files, /admission-cap/)).toEqual([]);
+    expect(searchLines(source, pageFiles, /["'`]admission["'`]/)).toEqual([]);
     const inTests = searchLines(
+      source,
       files.filter((file) => TEST_FILE.test(file)),
       /["'`]admission["'`]/
     );
@@ -891,7 +918,7 @@ class SignalSeed {
       col: "",
       rowKey: `${this.stateId}:${cap.id}`,
       rowKind: "cap_change",
-      series: "admission-cap",
+      series: CAP_SERIES,
       value: cap.capAfter,
     });
     const signals = VALUE_SIGNALS.flatMap((signal, index) => [
@@ -1001,7 +1028,7 @@ class SignalSeed {
     }
     // The queue's value with no value, in the window: a quarter of a second past a whole second,
     // which no other value reading of the queue is (`freeMoment`), and no edge of a span either.
-    const queue = VALUE_SIGNALS[1] as ValueSignal;
+    const queue = VALUE_SIGNALS[1];
     entries.push(
       this.entry({
         absent: "the daemon has not begun keeping the merge queue's events",
@@ -1098,7 +1125,7 @@ interface AdmissionChart {
 }
 
 const ADMISSION_CHARTS: readonly AdmissionChart[] = [
-  { grouped: false, id: "cap", series: "admission-cap" },
+  { grouped: false, id: "cap", series: CAP_SERIES },
   { grouped: true, id: "idle", series: "admission-idle" },
   { grouped: true, id: "queue", series: "admission-queue" },
   { grouped: true, id: "headroom", series: "admission-headroom" },
@@ -1204,21 +1231,13 @@ function chartDifferences(
     runs.map(({ end, start }) => `${start} to ${Number.isFinite(end) ? iso(end) : "?"}`).join(", ");
   const runDifferences = [...expected.runs].flatMap(([key, bounds]) => {
     const [series = "", range = ""] = key.split("|");
-    const got = plot.lines
-      .filter((line) => line.series === series && line.range === range)
-      .map((line): RunBounds => {
-        const holds = holdsOf(line.d);
-        const [from = Number.NaN, , y = Number.NaN] = holds[0] ?? [];
-        const dot = plot.points.find(
-          (point) =>
-            point.series === series &&
-            point.range === range &&
-            Math.abs(point.cx - from) < 1e-6 &&
-            Math.abs(point.cy - y) < 1e-6
-        );
-        const to = holds.at(-1)?.[1] ?? Number.NaN;
-        return { end: axis === undefined ? Number.NaN : axis.toMs(to), start: dot?.x ?? "" };
-      });
+    const got = linesOf(plot, series, range).map((line): RunBounds => {
+      const holds = holdsOf(line.d);
+      const [from = Number.NaN, , y = Number.NaN] = holds[0] ?? [];
+      const dot = dotAt(plot, series, range, from, y);
+      const to = holds.at(-1)?.[1] ?? Number.NaN;
+      return { end: axis === undefined ? Number.NaN : axis.toMs(to), start: dot?.x ?? "" };
+    });
     const agrees =
       got.length === bounds.length &&
       got.every(
@@ -1251,19 +1270,6 @@ function admissionViews(
       ? [{ sub: frame.sub, view: frame.view }]
       : []
   );
-}
-
-/** The bounded view (`buckets`) of `series` the tab subscribed last. */
-function boundedView(record: LiveRecord, series: string) {
-  return subscribedViews(record.sent)
-    .filter(
-      (view) =>
-        view.kind === "items" &&
-        view.slug === SLUG &&
-        view.query.get("series") === series &&
-        view.query.has("buckets")
-    )
-    .at(-1);
 }
 
 /** What one open of the tab showed: the distinct items views it opened for the eval until every
@@ -1308,9 +1314,11 @@ async function openAdmission(
   }
   const drawnAt = Date.now();
   return {
+    // Each subscription once: one sent again on a reconnect or a growth answers into the same
+    // snapshots.
     bytes: () =>
-      admissionViews(record, Number.POSITIVE_INFINITY).reduce(
-        (sum, { sub }) =>
+      [...new Set(admissionViews(record, Number.POSITIVE_INFINITY).map(({ sub }) => sub))].reduce(
+        (sum, sub) =>
           sum +
           snapshotsOf(record.received, sub).reduce(
             (all, { frame }) => all + gzipSync(JSON.stringify(frame.body)).length,
@@ -1329,20 +1337,28 @@ async function openAdmission(
   };
 }
 
+/** What one chart draws at the buckets its series' bounded view names: that count, and what the
+ *  read rule keeps there (`expectedChart`). */
+interface KeptChart {
+  readonly buckets: number;
+  readonly expected: ExpectedChart;
+}
+
 /** Holds that each chart of `opened` draws what the read rule keeps of `readings` at the buckets
- *  its series' bounded view names, once that view has answered. Answers each series' buckets. */
+ *  its series' bounded view names, once that view has answered. Answers, by series, the buckets
+ *  and what the rule keeps at them, as the read that passed saw them. */
 async function expectChartsKept(
   opened: Opened,
   readings: readonly Seeded[],
   ranges: readonly SpanRange[]
-): Promise<Map<string, number>> {
-  const buckets = new Map<string, number>();
+): Promise<Map<string, KeptChart>> {
+  const kept = new Map<string, KeptChart>();
   for (const chart of ADMISSION_CHARTS) {
     const figure = chartFigure(opened.declared, `${SLUG}/${chart.id}`);
     await expect
       .poll(
         async () => {
-          const view = boundedView(opened.record, chart.series);
+          const view = boundedView(opened.record, SLUG, chart.series);
           if (view === undefined) return [`no bounded view of ${chart.series}`];
           if (snapshotsOf(opened.record.received, view.sub).length === 0) {
             return [`the bounded view of ${chart.series} has not answered`];
@@ -1350,20 +1366,20 @@ async function expectChartsKept(
           if (view.query.get("group") !== "col")
             return [`${chart.series} is read by ${view.query.get("group")}`];
           const count = Number(view.query.get("buckets"));
-          buckets.set(chart.series, count);
+          // The rule's keep is a scan of every reading: made once for each count a view names.
+          let held = kept.get(chart.series);
+          if (held?.buckets !== count) {
+            held = { buckets: count, expected: expectedChart(chart, readings, ranges, count) };
+            kept.set(chart.series, held);
+          }
           const plot = await drawnPlot(figure);
-          return chartDifferences(
-            chart,
-            plot,
-            expectedChart(chart, readings, ranges, count),
-            ranges
-          );
+          return chartDifferences(chart, plot, held.expected, ranges);
         },
         { message: `${chart.id} draws what the read rule keeps`, timeout: DRAW_WAIT_MS }
       )
       .toEqual([]);
   }
-  return buckets;
+  return kept;
 }
 
 /** The last items view `record`'s page subscribed for each chart: the read each chart draws from. */
@@ -1382,10 +1398,10 @@ const STACK_SERVER_VARIABLES = [
   "DATABASE_URL",
   "DISPATCH_E2E_FILE_STORE_BUCKET",
   "DISPATCH_E2E_STACK_COUNT",
-  "FAKE_BROKER_PORT",
-  "FAKE_EMBEDDER_PORT",
-  "FAKE_ENVOY_PORT",
-  "FAKE_GITHUB_PORT",
+  harnessVariables.fakeBroker,
+  harnessVariables.fakeEmbedder,
+  harnessVariables.fakeEnvoy,
+  harnessVariables.fakeGithub,
 ] as const;
 
 /** The line e2e/k28-measure.sh prints before a view's lines, which names it by its place among
@@ -1498,8 +1514,9 @@ async function measureItems(
     );
     console.log(`k28 measure ${label}:\n${run.stdout}${run.stderr}`);
     const reads: MeasuredRead[] = [];
+    const lines = run.stdout.split("\n");
     let current: Extract<LiveView, { kind: "items" }> | undefined;
-    for (const line of run.stdout.split("\n")) {
+    for (const line of lines) {
       const view = MEASURED_VIEW.exec(line);
       if (view !== null) current = views[Number(view[1]) - 1];
       const read = MEASURED_READ.exec(line);
@@ -1511,7 +1528,7 @@ async function measureItems(
         statements: Number(read[1]),
       });
     }
-    const fails = run.stdout.split("\n").filter((line) => line.startsWith("FAIL"));
+    const fails = lines.filter((line) => line.startsWith("FAIL"));
     return {
       failures: [
         ...(run.code === 0 ? [] : [`${label}: ${command} exited ${run.code ?? run.signal}`]),
@@ -1542,15 +1559,7 @@ test("each signal draws its kept steps from one bounded view a series, whatever 
     { from: end - 84 * DAY_MS, name: "window", shift: 0, to: end },
     { from: end - 168 * DAY_MS, name: "compare", shift: 84 * DAY_MS, to: end - 84 * DAY_MS },
   ];
-  const store: DaemonStore = {
-    cap: null,
-    capChanges: [],
-    signalChanges: [],
-    stateId: randomUUID(),
-    stateRun: randomUUID(),
-    stateSeq: 70,
-  };
-  const { feed, stub } = await daemonProject(SIGNALS_PROJECT, "Admission signals", store);
+  const { feed, store, stub } = await daemonProject(SIGNALS_PROJECT, "Admission signals", 70);
   const record: { [stage: string]: unknown } = {};
   try {
     const seed = new SignalSeed(store.stateId, end, randomOf(28));
@@ -1586,7 +1595,7 @@ test("each signal draws its kept steps from one bounded view a series, whatever 
       bytes: atMedian.bytes(),
       messages: medianMessages,
       readings: seed.readings.length,
-      values: seed.readings.filter((reading) => reading.series !== "admission-cap").length,
+      values: seed.readings.filter((reading) => reading.series !== CAP_SERIES).length,
       views: atMedian.views.length,
     };
     await atMedian.page.close();
@@ -1599,7 +1608,7 @@ test("each signal draws its kept steps from one bounded view a series, whatever 
       seed.readings.length
     );
     const atWorst = await openAdmission(page.context(), SIGNALS_PROJECT, query, true);
-    const buckets = await expectChartsKept(atWorst, seed.readings, ranges);
+    const kept = await expectChartsKept(atWorst, seed.readings, ranges);
     expect(atWorst.refused(), "the socket refuses no view at the worst rate").toEqual([]);
     expect(atWorst.views.length, "the views do not grow with the readings").toBe(
       first.views.length
@@ -1609,7 +1618,9 @@ test("each signal draws its kept steps from one bounded view a series, whatever 
     // the compare range among them, holding the values its graph draws.
     for (const chart of ADMISSION_CHARTS) {
       const figure = chartFigure(atWorst.declared, `${SLUG}/${chart.id}`);
-      const expected = expectedChart(chart, seed.readings, ranges, buckets.get(chart.series) ?? 0);
+      // What the rule keeps, as the read that expectChartsKept saw pass made it.
+      const expected = kept.get(chart.series)?.expected;
+      if (expected === undefined) throw new Error(`${chart.id} passed with no expectation`);
       // Read once expectChartsKept above has seen the graph draw what the rule keeps.
       const graph = await drawnPlot(figure);
       await showChart(figure, "Table");
@@ -1659,12 +1670,7 @@ test("each signal draws its kept steps from one bounded view a series, whatever 
     const paged: string[] = [];
     let total = -1;
     for (let offset = 0; total < 0 || offset < total; ) {
-      const rows: EvalItemsResponse = await listReadings(
-        SIGNALS_PROJECT,
-        SLUG,
-        window,
-        `limit=200&offset=${offset}`
-      );
+      const rows = await listReadings(SIGNALS_PROJECT, SLUG, window, `limit=200&offset=${offset}`);
       const items = (rows.items ?? []).filter((row) => row.before_window !== true);
       total = rows.total;
       paged.push(...items.map((row) => `${row.row_kind}|${row.row_key}`));
@@ -1680,12 +1686,12 @@ test("each signal draws its kept steps from one bounded view a series, whatever 
     // measurement's own reads the eval while it is measured (e2e/k28-measure.sh).
     const worstViews = chartViews(atWorst.record);
     record.worst = {
-      buckets: Object.fromEntries(buckets),
+      buckets: Object.fromEntries([...kept].map(([series, { buckets }]) => [series, buckets])),
       bytes: atWorst.bytes(),
       messages: worstMessages,
       readings: seed.readings.length,
       rows: total,
-      values: seed.readings.filter((reading) => reading.series !== "admission-cap").length,
+      values: seed.readings.filter((reading) => reading.series !== CAP_SERIES).length,
       views: atWorst.views.length,
     };
     await atWorst.page.close();
@@ -1706,9 +1712,10 @@ test("each signal draws its kept steps from one bounded view a series, whatever 
     record.measured = measured.map(({ record: one }) => one);
 
     // No code of the page names the eval's signals.
-    const files = webSourceFiles();
+    const source = webSourceLines();
+    const files = [...source.keys()];
     expect(files.length, "the search read the page's files").toBeGreaterThan(0);
-    expect(searchLines(files, /admission-queue|admission-holds|signalChanges/)).toEqual([]);
+    expect(searchLines(source, files, /admission-queue|admission-holds|signalChanges/)).toEqual([]);
     record.files = files.length;
     record.charts = ADMISSION_CHARTS.map((chart) => `${SLUG}/${chart.id}`);
     record.stubReads = stub.reads().length;

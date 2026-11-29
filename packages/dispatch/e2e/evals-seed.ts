@@ -23,6 +23,7 @@
 // acme/widgets-shaped placeholders throughout (AGENTS.md: "This repository is public").
 import { randomUUID } from "node:crypto";
 
+import type { EvalReadingInput } from "@legion/contracts";
 import type {
   DeliveryLiveDelta,
   DeliveryLiveSnapshot,
@@ -34,15 +35,16 @@ import type {
   LiveView,
   ProjectTimelineResponse,
 } from "../web/src/api/types";
+import { DAY_MS, DEFAULT_WINDOW_PRESET, windowDays } from "../web/src/features/delivery/lib/window";
 import { baseUrl, createIssue, createProject, registerEval, userHeaders } from "./api";
-import { commitSha, seedMeasuresFixture, seedPipelineRows } from "./delivery-seed";
+import { commitSha, PIPELINE_AT, seedMeasuresFixture, seedPipelineRows } from "./delivery-seed";
 import { DELIVERY_PROJECT, evalsTabPath, expectEvalsTab, paintedSection } from "./evals-tab";
 import { expectTimeout } from "./expect-timeout";
 import { seedDeliveryReconcileGithub } from "./fake-github-helpers";
 import { seedLegionDaemon } from "./legion-seed";
 import { sql } from "./psql";
 import { sqlLiteral as lit } from "./seed";
-import { expect, type Locator, type Page } from "./test";
+import { expect, type Locator, type Page, type Request, type WebSocket } from "./test";
 
 // ---------------------------------------------------------------------------------------------
 // The projects and their windows.
@@ -61,9 +63,14 @@ export const DEPLOY_RECORD = "EVALE";
 export const DEFAULT_REPO = "EVALF";
 /** The project of more merges than one page of the merge timeline holds (k22). */
 export const PAGED = "EVALG";
+/** The project the declared evals of k21's rows are written to (e2e/evals-declared.e2e.ts and
+ *  e2e/evals-declared-k21.e2e.ts). */
+export const DECLARED = "EVALK";
 
-/** A whole UTC day in milliseconds. */
-const DAY_MS = 24 * 60 * 60 * 1000;
+/** Creates DECLARED, which holds nothing until a row writes its evals. */
+export function seedDeclared() {
+  return createProject({ key: DECLARED, name: "Evals declared charts" });
+}
 
 /** `from` and `to` as a tab's address names a custom window, without the leading "?". */
 export function windowQuery(window: { readonly from: string; readonly to: string }): string {
@@ -74,6 +81,18 @@ export function windowQuery(window: { readonly from: string; readonly to: string
  *  and the Pipeline fixture's (to 2026-10-02), and the logged eval below. */
 export const TAB_WINDOW = { from: "2026-08-30T00:00:00Z", to: "2026-10-03T00:00:00Z" } as const;
 export const TAB_QUERY = windowQuery(TAB_WINDOW);
+
+/** The tab's custom window of the Pipeline fixture's pinned day (`PIPELINE_AT`) alone, as its
+ *  address names it. Every deploy run and merge of that fixture is of that day, so it is the first
+ *  day of the deploy stages' and the lead times' input: a window that starts before it reads "no
+ *  data" and names that day (spec R18), and this one reads what the fixture holds of them. */
+export function deploysWindow(): string {
+  const from = Date.parse(`${PIPELINE_AT.slice(0, 10)}T00:00:00Z`);
+  return windowQuery({
+    from: new Date(from).toISOString(),
+    to: new Date(from + DAY_MS).toISOString(),
+  });
+}
 
 /** The address the Legion daemon of a seeded project is named at: nothing answers it, so the
  *  sampler records a failed read and the header says so. */
@@ -255,7 +274,7 @@ const FIRST_LEGION_WORK_DAYS_AGO = 35;
  *  so a window that ends today holds those six, beside the unowned P0 card, whose issue is
  *  today's, and each day's row of a Legion chart links to its own (k8); each closed nine hours
  *  after its planner began. */
-export const LEGION_WORK = [
+const LEGION_WORK = [
   {
     day: dayAfter(new Date().toISOString().slice(0, 10), -FIRST_LEGION_WORK_DAYS_AGO),
     number: 200,
@@ -321,30 +340,8 @@ function legionWorkSql(project: string): string[] {
 // ---------------------------------------------------------------------------------------------
 // The evals the rows write through the routes.
 
-/** One reading as the readings write takes it. */
-export interface ReadingInput {
-  readonly series: string;
-  readonly row_kind: string;
-  readonly measured_at: string;
-  readonly value?: number | null;
-  readonly value_absent_reason?: string;
-  readonly row_key?: string;
-  readonly col?: string;
-  readonly unit?: string;
-  readonly n?: number | null;
-  readonly n_unit?: string;
-  readonly ci_low?: number | null;
-  readonly ci_high?: number | null;
-  readonly ci_level?: number | null;
-  readonly attributes?: Readonly<Record<string, unknown>> | null;
-  readonly links?: readonly {
-    readonly href: string;
-    readonly label?: string;
-    readonly rel: string;
-  }[];
-  readonly note?: string;
-  readonly source?: string;
-}
+/** One reading as the readings write takes it: the route's own body member. */
+export type ReadingInput = EvalReadingInput;
 
 /** The address of one of `project`'s eval routes under `slug`. */
 function evalPath(project: string, slug: string, rest = ""): URL {
@@ -487,7 +484,7 @@ export const DECLARED_EVAL = {
 } as const;
 
 /** The declared eval's readings, one a day in TAB_WINDOW. */
-export const DECLARED_READINGS: readonly ReadingInput[] = [120, 135, 110, 140, 125].map(
+const DECLARED_READINGS: readonly ReadingInput[] = [120, 135, 110, 140, 125].map(
   (value, index) => ({
     measured_at: at(dayAfter("2026-09-10", index), 12),
     row_kind: "point",
@@ -521,8 +518,8 @@ async function seedDeclaredEval(project: string): Promise<void> {
 export const RELATIONS_EVAL = { name: "Widget relations", slug: "e2e-widget-relations" } as const;
 
 /** The four relations the tab draws apart from a plain link (spec R10), and two it draws plain. */
-export const SPECIAL_RELATIONS = ["via", "describedby", "enclosure", "source-rule"] as const;
-export const PLAIN_RELATIONS = ["related", "alternate"] as const;
+const SPECIAL_RELATIONS = ["via", "describedby", "enclosure", "source-rule"] as const;
+const PLAIN_RELATIONS = ["related", "alternate"] as const;
 
 /** A link whose target is gone: the tab draws it as any other, since nothing fetches a target
  *  (plan D12). `.invalid` is reserved (RFC 2606), so no host ever answers it. */
@@ -620,7 +617,7 @@ export async function seedNoDaemon(): Promise<void> {
 }
 
 /** DELIVERY_OFF: a Legion daemon, and a delivery settings row with delivery off and no source. */
-export async function seedDeliveryOff(): Promise<void> {
+async function seedDeliveryOff(): Promise<void> {
   await createProject({ key: DELIVERY_OFF, name: "Evals with delivery off" });
   await sql(
     "BEGIN",
@@ -643,7 +640,7 @@ export async function dropDeliverySettings(project: string): Promise<void> {
 }
 
 /** NO_SOURCE: the project alone. */
-export async function seedNoSource(): Promise<void> {
+async function seedNoSource(): Promise<void> {
   await createProject({ key: NO_SOURCE, name: "Evals with no source" });
 }
 
@@ -823,29 +820,44 @@ export function liveFrame<T extends { readonly type: string }>(payload: string |
 }
 
 /** What the page sent and was sent on its live socket, and every request it made, each stamped
- *  with when the row saw it. */
+ *  with when the row saw it, until `stop`. */
 export interface LiveRecord {
   readonly sent: { readonly at: number; readonly frame: LiveClientFrame }[];
   readonly received: { readonly at: number; readonly frame: LiveServerFrame }[];
   readonly requests: { readonly at: number; readonly method: string; readonly url: URL }[];
+  /** Takes the record's listeners off the page, so a later record of the same page is the only
+   *  one its requests and sockets are read into. */
+  readonly stop: () => void;
 }
 
 /** Watches `page`'s live socket and its requests from before its first navigation. */
 export function recordLive(page: Page): LiveRecord {
-  const record: LiveRecord = { received: [], requests: [], sent: [] };
-  page.on("request", (request) => {
-    record.requests.push({ at: Date.now(), method: request.method(), url: new URL(request.url()) });
-  });
-  page.on("websocket", (socket) => {
+  const sent: LiveRecord["sent"] = [];
+  const received: LiveRecord["received"] = [];
+  const requests: LiveRecord["requests"] = [];
+  const onRequest = (request: Request) => {
+    requests.push({ at: Date.now(), method: request.method(), url: new URL(request.url()) });
+  };
+  const onSocket = (socket: WebSocket) => {
     if (new URL(socket.url()).pathname !== "/ws/live") return;
     socket.on("framesent", (event) => {
-      record.sent.push({ at: Date.now(), frame: liveFrame<LiveClientFrame>(event.payload) });
+      sent.push({ at: Date.now(), frame: liveFrame<LiveClientFrame>(event.payload) });
     });
     socket.on("framereceived", (event) => {
-      record.received.push({ at: Date.now(), frame: liveFrame<LiveServerFrame>(event.payload) });
+      received.push({ at: Date.now(), frame: liveFrame<LiveServerFrame>(event.payload) });
     });
-  });
-  return record;
+  };
+  page.on("request", onRequest);
+  page.on("websocket", onSocket);
+  return {
+    received,
+    requests,
+    sent,
+    stop: () => {
+      page.off("request", onRequest);
+      page.off("websocket", onSocket);
+    },
+  };
 }
 
 /** One view the page subscribed: its subscription, its kind, the project and eval it names, its
@@ -885,6 +897,24 @@ export function evalsViews(record: LiveRecord, project: string): SubscribedView[
   return subscribedViews(record.sent).filter(
     (view) => view.kind === "evals" && view.project === project
   );
+}
+
+/** The newest bounded items view (one naming `buckets`) of `slug`'s `series` the page subscribed:
+ *  the one view a step chart reads that series through (plan D21), undefined before it. */
+export function boundedView(
+  record: LiveRecord,
+  slug: string,
+  series: string
+): SubscribedView | undefined {
+  return subscribedViews(record.sent)
+    .filter(
+      (view) =>
+        view.kind === "items" &&
+        view.slug === slug &&
+        view.query.get("series") === series &&
+        view.query.has("buckets")
+    )
+    .at(-1);
 }
 
 /** The snapshots `frames` holds for `sub`, in order. */
@@ -1019,12 +1049,12 @@ export async function expectLegionWork(): Promise<void> {
       }
     )
     .toBe(String(new Set(LEGION_WORK.map(({ day }) => day)).size));
-  // The tab's default window, the 28 UTC days ending today, which showGroupLinks opens: each phase
-  // bar's issue count stands there once the Legion walk has built its days.
-  const today = new Date().toISOString().slice(0, 10);
+  // The tab's default window, the whole UTC days its 28-day preset covers now (`windowDays`): 29
+  // days, from 28 days before today through today, which showGroupLinks opens. Each phase bar's
+  // issue count stands there once the Legion walk has built its days.
   await expectNumberStands(
     EVERY_SOURCE,
-    { from: `${dayAfter(today, -27)}T00:00:00Z`, to: `${dayAfter(today, 1)}T00:00:00Z` },
+    windowDays({ kind: "preset", preset: DEFAULT_WINDOW_PRESET }, Date.now()),
     "legion",
     "legion-phase-time",
     "implementer",
@@ -1061,7 +1091,7 @@ export async function groupLinks(page: Page, minimum: number): Promise<GroupLink
 }
 
 /** Presses `link` on the tab `showGroupLinks` (or, for the P0 card's, `showP0Link`) drew, and holds
- *  that the issue table it opens lists exactly the issues the link counted (`only=`, plan D13). */
+ *  that the issue table it opens lists as many issues as the link counted (`only=`, plan D13). */
 export async function openGroupLink(page: Page, link: GroupLink): Promise<void> {
   await page.locator(link.selector).click();
   await expect(page).toHaveURL(/\/issues\?(.*&)?only=/);
@@ -1071,26 +1101,29 @@ export async function openGroupLink(page: Page, link: GroupLink): Promise<void> 
 /** The P0 card's group link, drawn on EVERY_SOURCE's tab over the days from unowned-p0's first day
  *  to today, once that tab shows exactly one. unowned-p0 counts the P0 issues open with no owner
  *  now, so the refresher writes its row for the day it runs, and on a freshly reset database its
- *  input begins today: over the tab's default window, which starts 27 days before, the card reads
- *  "no data before <that day>" and draws no link, as spec R18 says it must. The first day is the
- *  one the evals answer names (`data_since`), read once the refresher has written it. */
+ *  input begins today: over the tab's default window, which starts 28 days before (`windowDays`),
+ *  the card reads "no data before <that day>" and draws no link, as spec R18 says it must. The
+ *  first day is the one the evals answer names (`data_since`), read once the refresher has
+ *  written it. */
 export async function showP0Link(page: Page): Promise<GroupLink> {
-  const today = new Date().toISOString().slice(0, 10);
-  const to = `${dayAfter(today, 1)}T00:00:00Z`;
+  const window = windowDays({ kind: "preset", preset: DEFAULT_WINDOW_PRESET }, Date.now());
   const firstDay = async () => {
-    const listed = await listEvals(
-      EVERY_SOURCE,
-      { from: `${dayAfter(today, -27)}T00:00:00Z`, to },
-      "&kind=delivery"
-    );
+    const listed = await listEvals(EVERY_SOURCE, window, "&kind=delivery");
     const item = (listed.items ?? []).find((one) => one.definition.slug === "unowned-p0");
     return item?.series?.find((one) => one.series === "issues")?.data_since ?? null;
   };
+  // The read that passes is the one whose first day the tab opens on: no second read of it.
+  let since: string | null = null;
   await expect
-    .poll(firstDay, { message: "the refresher wrote unowned-p0's first day", timeout: 30_000 })
+    .poll(
+      async () => {
+        since = await firstDay();
+        return since;
+      },
+      { message: "the refresher wrote unowned-p0's first day", timeout: 30_000 }
+    )
     .not.toBeNull();
-  const since = await firstDay();
-  await openTab(page, EVERY_SOURCE, windowQuery({ from: `${since}T00:00:00Z`, to }));
+  await openTab(page, EVERY_SOURCE, windowQuery({ from: `${since}T00:00:00Z`, to: window.to }));
   const cards = await paintedSection(page, "cards");
   await expect(cards.locator('[data-card="unowned-p0"] button[data-group-count]')).toHaveCount(1);
   // Read after the P0 card's link is drawn above, so groupLinks finds it.
@@ -1186,7 +1219,7 @@ export function headersCutEachSort(table: Locator): Promise<CutHeader[]> {
 
 /** The share of a desktop box the issue table's pinned columns stay within
  *  (`ISSUE_TABLE_COLUMNS.pins.wide.share`, web/src/features/project/issues-table-model.ts). */
-export const PINNED_SHARE = 0.6;
+const PINNED_SHARE = 0.6;
 
 /** Each table of the page whose pinned columns (a header the layout pins draws at a `left` of its
  *  own) are more than one and cover more than PINNED_SHARE of the box they scroll in, measured as

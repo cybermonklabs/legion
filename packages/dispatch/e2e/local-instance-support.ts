@@ -1,13 +1,15 @@
 /** What `e2e/local-instance.ts` and `e2e/harness-start.ts` run on: the processes they start and
- *  stop, the refusal of a database the command must not truncate, the quoting of the commands it
- *  prints and the hand-over it prints (`handOverMessage`); and the waits the command and the seed
- *  (`e2e/workspace.ts`) make for the fact they read next, each until a bound its caller sets:
- *  PostgreSQL's answer (`awaitPostgres`), the spec's decision block (`awaitDecisionBlock`) and the
- *  Inbox rows the seed declares (`awaitSeededInbox`), each a read repeated until a deadline
- *  (`awaitFact`), and the live view's first frame (`agentViewRefusal`). Nothing here runs on
- *  import, and of the other e2e modules only e2e/pg-url.ts is imported, which imports nothing and
- *  opens nothing, so `e2e/__tests__/local-instance-support.test.ts` drives it without a server. */
+ *  stop, the copy of a process's output to its log (`pipeOutput`), the refusal of a database the
+ *  command must not truncate, the quoting of the commands it prints and the hand-over it prints
+ *  (`handOverMessage`); and the waits the command and the seed (`e2e/workspace.ts`) make for the
+ *  fact they read next, each until a bound its caller sets: PostgreSQL's answer
+ *  (`awaitPostgres`), the spec's decision block (`awaitDecisionBlock`) and the Inbox rows the seed
+ *  declares (`awaitSeededInbox`), each a read repeated until a deadline (`awaitFact`), and the
+ *  live view's first frame (`agentViewRefusal`). Nothing here runs on import, and of the other e2e
+ *  modules only e2e/pg-url.ts is imported, which imports nothing and opens nothing, so
+ *  `e2e/__tests__/local-instance-support.test.ts` drives it without a server. */
 import { type ChildProcess, spawn } from "node:child_process";
+import { createWriteStream } from "node:fs";
 import type { Readable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Ask, InboxRow } from "../web/src/api/types";
@@ -18,7 +20,7 @@ export class Interrupted extends Error {}
 /** `step`, or Interrupted as soon as `signal` aborts; `step` itself with no signal. `step`'s own
  *  outcome is always handled, so a step the abort outruns settles later into nothing rather than
  *  an unhandled rejection. */
-function untilAborted<T>(step: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+export function untilAborted<T>(step: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
   if (signal === undefined) return step;
   const { promise, resolve, reject } = Promise.withResolvers<T>();
   const onAbort = () => reject(new Interrupted("interrupted"));
@@ -41,6 +43,39 @@ interface Running {
 /** A process started by `startPiped`: its output is the caller's to read. */
 export interface PipedRunning extends Running {
   readonly child: ChildProcess & { readonly stdout: Readable; readonly stderr: Readable };
+}
+
+/** Copies `running`'s output, both its streams, byte for byte to the file `log` or, with none, to
+ *  this process's stderr, and hands each line of it to `see`. Settles once the process has closed
+ *  both streams and every byte is written: both write the one file, so it ends only then. The
+ *  streams are `node:child_process`'s, so they are iterated rather than read through a web
+ *  reader; their chunks are Buffers, which `write` and `TextDecoder` both take as they are. */
+export function pipeOutput(
+  running: PipedRunning,
+  log: string | undefined,
+  see: (line: string) => void
+): Promise<void> {
+  const file = log === undefined ? undefined : createWriteStream(log);
+  const pump = async (stream: Readable): Promise<void> => {
+    const decoder = new TextDecoder();
+    let partial = "";
+    for await (const chunk of stream as AsyncIterable<Uint8Array>) {
+      if (file === undefined) process.stderr.write(chunk);
+      else file.write(chunk);
+      const lines = (partial + decoder.decode(chunk, { stream: true })).split("\n");
+      partial = lines.pop() ?? "";
+      for (const line of lines) see(line);
+    }
+    partial += decoder.decode();
+    if (partial !== "") see(partial);
+  };
+  const { child } = running;
+  return Promise.allSettled([pump(child.stdout), pump(child.stderr)]).then(() => {
+    if (file === undefined) return;
+    const closed = Promise.withResolvers<void>();
+    file.end(closed.resolve);
+    return closed.promise;
+  });
 }
 
 /** Every process the command starts, as the leader of a process group of its own, and the one

@@ -8,7 +8,7 @@ export type ListedLink = Pick<EvalLink, "href" | "label" | "rel">;
 
 /** How a link is drawn: one of the four relations that each draw with an icon and words of their
  *  own (dispatch://INFRA-2918/spec R10), or a plain link. */
-export type LinkKind = "via" | "describedby" | "enclosure" | "source-rule" | "plain";
+type LinkKind = "via" | "describedby" | "enclosure" | "source-rule" | "plain";
 
 /** A small line icon, drawn in the text's own colour beside a link's label. */
 function icon(children: ReactNode): ReactNode {
@@ -65,14 +65,14 @@ const RELATIONS: Readonly<Record<Exclude<LinkKind, "plain">, { icon: ReactNode; 
 
 /** How a link of relation `rel` is drawn. A relation is matched without regard to case, as link
  *  relations are (RFC 8288). */
-export function linkKind(rel: string): LinkKind {
+function linkKind(rel: string): LinkKind {
   const name = rel.toLowerCase();
   return Object.hasOwn(RELATIONS, name) ? (name as LinkKind) : "plain";
 }
 
 /** The host a link goes to, "" where its address names none. Read from the address alone:
  *  nothing is fetched. */
-export function hostOf(href: string): string {
+function hostOf(href: string): string {
   try {
     return new URL(href).host;
   } catch {

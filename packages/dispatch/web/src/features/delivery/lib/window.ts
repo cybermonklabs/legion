@@ -1,4 +1,4 @@
-// The Delivery page's window: a rolling preset (the URL keeps `window=7d`, so a shared link always
+// The Evals tab's window: a rolling preset (the URL keeps `window=7d`, so a shared link always
 // shows the latest days) or a custom range of whole UTC days (the URL keeps `from` and `to`). A
 // preset is subscribed by its days, so Dispatch keeps its end at the present; the page reads the
 // range it resolved from the answer's `window`. The server refuses a window over 84 days

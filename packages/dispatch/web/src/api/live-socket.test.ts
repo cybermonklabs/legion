@@ -31,6 +31,7 @@ import {
   liveFeedUp,
   liveSocketFor,
   onLiveFeedBack,
+  projectDeployRunKey,
   RECONNECT_SPREAD_MS,
   reconnectDelayMs,
   releaseLiveBoot,
@@ -697,7 +698,7 @@ test("for each run row a project-timeline delta upserts, an open drill-down's ru
   const { unsubscribe } = observe(timeline, ["evals", "timeline", "ACME"]);
   let runReads = 0;
   const run = new QueryObserver(queryClient, {
-    queryKey: ["project-deploy-run", "ACME", "acme/deploys", 42],
+    queryKey: projectDeployRunKey("ACME", "acme/deploys", 42),
     queryFn: async () => {
       runReads += 1;
       return { deploy: null, failures: [], id: 42, jobs: [], url: "" };
@@ -2043,7 +2044,7 @@ test("the connection pill holds its value through a delta with a new change time
 });
 
 // The page's head subscribes its route's first views before the page's code has loaded
-// (dispatch://INFRA-2918, T33; live-boot.ts). The page's socket takes the head's socket over as the
+// (dispatch://INFRA-2918; live-boot.ts). The page's socket takes the head's socket over as the
 // page starts, and the query of each view the head subscribed takes the head's subscription of it,
 // with what Dispatch has sent of it, so nothing is subscribed twice and no frame is lost.
 

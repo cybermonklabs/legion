@@ -80,8 +80,14 @@ test("each stack gets a NATS server of its own, with its own store, port and log
   const servers = stackNats({ dir, env: { [natsBinVariable]: bin } });
   if (servers === undefined) throw new Error("a binary that exists started no provider");
   const logDirs = [0, 1].map((index) => join(dir, `worker-${index}`, "log"));
-  const started = await Promise.all(logDirs.map((logDir, index) => servers.start(index, logDir)));
+  // Each start settles before the row goes on, so a start that fails leaves no server that did
+  // start running: the finally below stops every one that started.
+  const starts = await Promise.allSettled(
+    logDirs.map((logDir, index) => servers.start(index, logDir))
+  );
+  const started = starts.flatMap((start) => (start.status === "fulfilled" ? [start.value] : []));
   try {
+    for (const start of starts) if (start.status === "rejected") throw start.reason;
     expect(started[0].url).not.toBe(started[1].url);
     for (const [index, stack] of started.entries()) {
       expect(stack.url).toMatch(/^nats:\/\/127\.0\.0\.1:\d+$/);

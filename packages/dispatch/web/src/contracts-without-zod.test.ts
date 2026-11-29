@@ -1,6 +1,7 @@
-import { expect, test } from "bun:test";
-import { readdirSync, readFileSync } from "node:fs";
+import { describe, expect, test } from "bun:test";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import * as ts from "typescript";
 
 // The dashboard parses nothing with a contracts schema, so its bundle carries no zod. Building the
@@ -30,6 +31,8 @@ interface ContractsModule {
   passesOn: string[];
   /** Each value it imports from another module of the package. */
   imports: { file: string; name: string }[];
+  /** The modules of the package it imports whole (`import * as`), which reads every export. */
+  importsWhole: string[];
 }
 
 const contractsModules = new Map<string, ContractsModule>();
@@ -58,6 +61,7 @@ function contractsModule(file: string): ContractsModule {
     exports: new Map(),
     passesOn: [],
     imports: [],
+    importsWhole: [],
   };
   contractsModules.set(file, parsed);
   const imported = new Map<string, { file: string; name: string }>();
@@ -65,16 +69,23 @@ function contractsModule(file: string): ContractsModule {
     if (ts.isImportDeclaration(statement)) {
       const from = (statement.moduleSpecifier as ts.StringLiteral).text;
       const clause = statement.importClause;
-      if (clause === undefined || clause.isTypeOnly) continue;
+      // `import "zod"` binds nothing, and still loads zod.
+      if (clause === undefined) {
+        if (from === "zod") parsed.importsZod = true;
+        continue;
+      }
+      if (clause.isTypeOnly) continue;
       const named = clause.namedBindings;
+      const whole = named !== undefined && ts.isNamespaceImport(named);
       const values =
         named !== undefined && ts.isNamedImports(named)
           ? named.elements.filter((element) => !element.isTypeOnly)
           : [];
-      if (from === "zod" && (values.length > 0 || clause.name !== undefined)) {
+      if (from === "zod" && (values.length > 0 || clause.name !== undefined || whole)) {
         parsed.importsZod = true;
       }
       if (!from.startsWith(".")) continue;
+      if (whole) parsed.importsWhole.push(relativeFile(file, from));
       for (const element of values) {
         const one = {
           file: relativeFile(file, from),
@@ -129,6 +140,55 @@ function definingModule(file: string, name: string): string | undefined {
     if (found !== undefined) return found;
   }
   return undefined;
+}
+
+/** The modules whose values a namespace import of `file` reads: `file`, each module that declares
+ *  a value it passes on by name, and, through each `export *`, every module that one passes on. */
+function exportingModules(file: string, seen = new Set<string>()): string[] {
+  if (seen.has(file)) return [];
+  seen.add(file);
+  const parsed = contractsModule(file);
+  return [
+    file,
+    ...[...parsed.exports.values()].flatMap((exported) =>
+      exported === "here" ? [] : [definingModule(exported.file, exported.name) ?? exported.file]
+    ),
+    ...parsed.passesOn.flatMap((next) => exportingModules(next, seen)),
+  ];
+}
+
+/** Each chain of reads from the value `name` that `file` declares to a module of the package that
+ *  imports zod, as the names it passes through, each with its module; none where no read reaches
+ *  one. */
+function zodChains(file: string, name: string): string[][] {
+  const chains: string[][] = [];
+  const seen = new Set<string>();
+  const queue = [{ file, path: [`${name} (${relative(contractsSource, file)})`] }];
+  for (let next = queue.shift(); next !== undefined; next = queue.shift()) {
+    if (seen.has(next.file) || !next.file.endsWith(".ts")) continue;
+    seen.add(next.file);
+    const parsed = contractsModule(next.file);
+    if (parsed.importsZod) {
+      chains.push(next.path);
+      continue;
+    }
+    for (const one of parsed.imports) {
+      const defining = definingModule(one.file, one.name) ?? one.file;
+      queue.push({
+        file: defining,
+        path: [...next.path, `${one.name} (${relative(contractsSource, defining)})`],
+      });
+    }
+    for (const whole of parsed.importsWhole) {
+      for (const exporting of exportingModules(whole)) {
+        queue.push({
+          file: exporting,
+          path: [...next.path, `* (${relative(contractsSource, exporting)})`],
+        });
+      }
+    }
+  }
+  return chains;
 }
 
 /** The source file each specifier of the package resolves to, from its `exports` map. */
@@ -190,26 +250,38 @@ test("the dashboard reads no value of a contracts module that imports zod", () =
       refused.push(`${read.reader} imports ${read.name}, which keeps every module of the package`);
       continue;
     }
-    const seen = new Set<string>();
-    const queue = [
-      { file: read.file, path: [`${read.name} (${relative(contractsSource, read.file)})`] },
-    ];
-    for (let next = queue.shift(); next !== undefined; next = queue.shift()) {
-      if (seen.has(next.file) || !next.file.endsWith(".ts")) continue;
-      seen.add(next.file);
-      const parsed = contractsModule(next.file);
-      if (parsed.importsZod) {
-        refused.push(`${read.reader} reads ${next.path.join(", which reads ")}, which imports zod`);
-        continue;
-      }
-      for (const one of parsed.imports) {
-        const file = definingModule(one.file, one.name) ?? one.file;
-        queue.push({
-          file,
-          path: [...next.path, `${one.name} (${relative(contractsSource, file)})`],
-        });
-      }
+    for (const chain of zodChains(read.file, read.name)) {
+      refused.push(`${read.reader} reads ${chain.join(", which reads ")}, which imports zod`);
     }
   }
   expect(refused).toEqual([]);
+});
+
+describe("the walk of a module's imports", () => {
+  const fixtures = temporaryDirectory("contracts-without-zod-");
+
+  /** Writes `text` as the fixture module `name`, and returns its path. */
+  function fixture(name: string, text: string): string {
+    const path = join(fixtures, name);
+    writeFileSync(path, text);
+    return path;
+  }
+
+  test("a namespace or a bare import of zod is an import of zod", () => {
+    const namespace = fixture("namespace.ts", 'import * as z from "zod";\nexport const a = z;\n');
+    const bare = fixture("bare.ts", 'import "zod";\nexport const b = 1;\n');
+    const typed = fixture("typed.ts", 'import type { z } from "zod";\nexport const c = 1;\n');
+    expect(contractsModule(namespace).importsZod).toBe(true);
+    expect(contractsModule(bare).importsZod).toBe(true);
+    expect(contractsModule(typed).importsZod).toBe(false);
+  });
+
+  test("a namespace import of a module reads every value it exports or passes on", () => {
+    fixture("schemas.ts", 'import { z } from "zod";\nexport const schema = z.string();\n');
+    fixture("passes.ts", 'export * from "./schemas";\n');
+    const whole = fixture("whole.ts", 'import * as m from "./passes";\nexport const d = m;\n');
+    const chains = zodChains(whole, "d");
+    expect(chains).toHaveLength(1);
+    expect(chains[0]?.at(-1)).toEndWith("schemas.ts)");
+  });
 });

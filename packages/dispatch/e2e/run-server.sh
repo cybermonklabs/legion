@@ -383,9 +383,10 @@ if [ "$stacks" -gt 1 ]; then
   gomaxprocs_env=(GOMAXPROCS="$gomaxprocs")
 fi
 
-# The events outbox publishes through NATS, and this rig has none, so the server runs with
-# DISPATCH_NATS_DISABLED=1 by default: no spec here wants a bus, and a server that kept trying to
-# reach one would log a reconnect loop for every run. The publisher is the only writer of what a
+# The events outbox publishes through NATS, and a run starts none unless it names one, so the
+# server runs with DISPATCH_NATS_DISABLED=1 by default: only the `chromium-nats` project's rows
+# need a bus (`natsSpecNames`, e2e/configurations.ts), and a server that kept trying to reach one
+# would log a reconnect loop for every run. The publisher is the only writer of what a
 # delivery states in the node and tuple store - `delivered_to`, a role's `held_by`, a session's
 # and a page's `part_of`, and the role, session and page nodes themselves (outbox.recordBatch) -
 # so a driver that proves those writes starts a NATS of its own (`go build

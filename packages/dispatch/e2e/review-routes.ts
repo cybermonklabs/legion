@@ -524,18 +524,18 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     name: "project-evals",
     pattern: "/projects/:key/evals",
     reason:
-      "Its sections are drawn by later tasks of dispatch://INFRA-2918 (T8 to T17), and the " +
-      "tab's own browser rows (e2e/evals-inventory.e2e.ts, and the plan's T28) read it; a " +
-      "baseline of the slots it draws now would only be thrown away.",
+      "The tab's own browser rows read every section it draws (e2e/evals-tab.e2e.ts, " +
+      "e2e/evals-inventory.e2e.ts), and the project-evals layout row reads its boxes " +
+      "(e2e/layout-routes.ts).",
   },
   {
     kind: "excluded",
     name: "evals",
     pattern: "/evals",
     reason:
-      "It draws every project's evals with the Evals tab's chart, and its own browser row is " +
-      "the plan's T28 (dispatch://INFRA-2918, @evals k11), which seeds the two projects it " +
-      "compares; a baseline taken before that seed would only be thrown away.",
+      "It draws every project's evals with the Evals tab's chart: its own browser row reads it on " +
+      "the two projects it seeds (e2e/evals-tab.e2e.ts, @evals k11), and the evals layout row " +
+      "reads its boxes (e2e/layout-routes.ts).",
   },
   {
     kind: "excluded",
@@ -543,7 +543,7 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     pattern: "/delivery",
     reason:
       "It redirects to the default project's Evals tab, which the project-evals entry stands " +
-      "for; the Delivery page it drew is that tab's now (dispatch://INFRA-2918, R1).",
+      "for.",
   },
   {
     kind: "excluded",
@@ -551,7 +551,7 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     pattern: "/pipeline",
     reason:
       "It redirects to the default project's Evals tab, which the project-evals entry stands " +
-      "for; the Pipeline page it drew is that tab's now (dispatch://INFRA-2918, R1).",
+      "for.",
   },
   {
     kind: "excluded",

@@ -69,7 +69,8 @@ function compareText(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
-/** A window pull request always has a merge time; null sorts last, should one ever arrive. */
+/** A window pull request always has a merge time; should a null one arrive, it sorts after every
+ *  timestamp: last ascending, and first in `compareItems`' newest-first order. */
 function compareNullableTimestamps(a: string | null, b: string | null): number {
   if (a === null || b === null) return a === b ? 0 : a === null ? 1 : -1;
   return compareTimestamps(a, b);

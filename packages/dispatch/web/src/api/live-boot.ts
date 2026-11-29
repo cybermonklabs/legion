@@ -1,19 +1,21 @@
-// The live socket the page's head opens (dispatch://INFRA-2918, T33). A page of a route whose first
+// The live socket the page's head opens (dispatch://INFRA-2918). A page of a route whose first
 // screen reads live views (the Evals tab's, `features/evals/firstPaintViews.ts`) opens its live
 // socket and subscribes those views from a script in its head, which runs as the document is
 // parsed, so Dispatch reads them while the page's scripts load rather than once its shell has
 // mounted. The head keeps each frame Dispatch sends until the page's own live socket starts
 // (`adoptLiveBoot`, `live-socket.ts`), which takes the socket, the subscriptions and those frames
 // over, so the page asks for nothing twice and loses no frame. Nothing here imports React, the query
-// cache or the page's code: `web/vite.config.ts` writes this module and the few it imports into the
-// head whole.
+// cache or the page's code: the head script, `src/head.ts`, reaches this module through
+// `features/evals/firstPaintViews.ts`, and `web/vite.config.ts` (`headScript`) bundles it with
+// every module it imports and writes it into the head whole.
 import type { DeliveryLiveView, LiveSubscribe } from "./types";
 
 /** WebSocket's OPEN state: a socket past it is closing or closed. Named here rather than read off
  *  `WebSocket`, which a unit test's stand-in socket does not carry. */
 const OPEN = 1;
 
-/** The live route on this page's own origin, as the document socket builds its own. */
+/** The live route on this page's own origin, as `features/doc/connection.ts`'s `wsUrl` builds the
+ *  document socket's. */
 export function liveSocketUrl(): string {
   const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
   return `${protocol}//${window.location.host}/ws/live`;
@@ -21,7 +23,7 @@ export function liveSocketUrl(): string {
 
 /** One subscription the head sent: its sub, which the page's own socket never gives one (`s<n>`),
  *  and its view. */
-export interface BootSubscription {
+interface BootSubscription {
   readonly sub: string;
   readonly view: DeliveryLiveView;
 }

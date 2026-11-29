@@ -125,7 +125,6 @@ test("the specs that call requireNats are natsSpecNames, each once", () => {
       "spec has. A spec missing there stays in `chromium`, whose CI legs start no NATS, and its " +
       "rows fail by requireNats's message; write each such spec's name there, and only those."
   ).toEqual([...natsSpecNames].sort());
-  expect(new Set(natsSpecNames).size).toBe(natsSpecNames.length);
 });
 
 test("the pattern selects each listed spec and no other spec", () => {

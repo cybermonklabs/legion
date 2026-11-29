@@ -1343,7 +1343,7 @@ project of their own, which no CI leg names, and the rest of k21's rows, in
 Job staged the documents in: `EVALS_K21_DIR=<directory> bun run e2e -- --project=chromium-k21`.
 It is in the default selection, as `chromium-nats` is, where its rows fail naming the unset
 variable.
-The last three projects run the rows whose claim is a wall-clock time, with the machine to
+The three `-alone` projects run the rows whose claim is a wall-clock time, with the machine to
 themselves: `chromium-alone` runs `e2e/heavy-bodies.e2e.ts` and `e2e/nested-directive.e2e.ts`
 (a card draws without holding the main thread for a second)
 and `e2e/agent-workspace-timing.e2e.ts` (a sleeping live view of an ordinary conversation comes

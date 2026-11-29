@@ -22,6 +22,7 @@ import {
   chartFigure,
   DECLARED_EVAL,
   DEFAULT_REPO,
+  DEFAULT_REPO_DAYS,
   DELIVERY_OFF,
   DEPLOY_RECORD,
   deltasOf,
@@ -73,6 +74,7 @@ import {
   openEvalsTimeline,
   openMergeTimeline,
   paintedSection,
+  tableValues,
 } from "./evals-tab";
 import { sql } from "./psql";
 import { expect, type Locator, type Page, test, type WebSocketRoute } from "./test";
@@ -202,7 +204,7 @@ test("the first paint opens every view at once and each section paints from its 
     server.onMessage((message) => {
       const frame = liveFrame<LiveServerFrame>(message);
       received.push({ at: Date.now(), frame });
-      if (hold.active && "sub" in frame && frame.sub !== undefined && frame.sub === hold.sub) {
+      if (hold.active && "sub" in frame && frame.sub === hold.sub) {
         hold.messages.push(message);
         return;
       }
@@ -255,7 +257,7 @@ test("the first paint opens every view at once and each section paints from its 
     const kind = view.query.get("kind") ?? "";
     const snapshot = snapshotsOf(received, view.sub)[0]?.frame.body as EvalListResponse;
     const listed = await getJson<EvalListResponse>(
-      `/api/v1/projects/${EVERY_SOURCE}/evals?${windowQuery(TAB_WINDOW)}&${view.query.toString()}`
+      `/api/v1/projects/${EVERY_SOURCE}/evals?${TAB_QUERY}&${view.query.toString()}`
     );
     expect(Object.keys(listed).sort(), kind).toEqual(Object.keys(snapshot).sort());
     expect((listed.items ?? []).map((item) => item.id).sort(), kind).toEqual(
@@ -364,9 +366,7 @@ test("what the Delivery and Pipeline pages drew stands on the tab @evals k6", as
   const timeline = await openMergeTimeline(page);
   await expect(timeline.getByTestId("delivery-chart")).toBeVisible();
   await timeline.getByRole("button", { exact: true, name: "List" }).click();
-  await timeline.getByRole("button", { name: "Open deploy run #501" }).first().click();
-  const details = page.getByRole("dialog", { name: "Details" });
-  await expect(details.getByRole("heading", { name: "Deploy: run #501" })).toBeVisible();
+  const details = await openDeployRun(timeline, page, 501);
   await expect(details.getByText("widgets-release / widgets-release").first()).toBeVisible();
 });
 
@@ -387,9 +387,7 @@ test("every chart takes Graph or Table and Compare, and its table holds what it 
     const drawn = await graphValues(figure);
     await showChart(figure, "Table");
     const table = figure.getByRole("table");
-    const tabled = await table
-      .locator("[data-value]")
-      .evaluateAll((values) => values.map((value) => value.getAttribute("data-value")));
+    const tabled = await tableValues(table);
     expect(drawn.filter((value) => !tabled.includes(value))).toEqual([]);
     expect(await headersCut(table), "unsorted").toEqual([]);
     // Read after the table's headers were measured above, so its sortable columns are drawn.
@@ -426,10 +424,11 @@ test("the tab lists no issue, and each group number opens the issues it counts @
     links.find((link) => link.selector.startsWith('[data-eval="legion-rework"] tr')),
     links.find((link) => link.selector.startsWith('[data-eval="legion-phase-time"] tr')),
   ];
-  for (const link of kinds) {
+  for (const [index, link] of kinds.entries()) {
     if (link === undefined)
       throw new Error(`a kind of group link is missing among ${links.length}`);
-    await showGroupLinks(page);
+    // The first link opens from the tab the read above stood on: nothing has left it.
+    if (index > 0) await showGroupLinks(page);
     await openGroupLink(page, link);
   }
   // The P0 card's link, over the days from its input's first day (`showP0Link`).
@@ -531,10 +530,10 @@ test("the tab reads no old delivery route or view, which still answer @evals k13
   const cards = await paintedSection(page, "cards");
   for (const id of ["legion", "ci", "deploys", "logged"]) await paintedSection(page, id);
   await cards
-    .locator('[data-card="deploy-frequency"]')
+    .locator(`[data-card="${DELIVERY_CARD}"]`)
     .getByRole("button", { exact: true, name: "Deploys a day" })
     .click();
-  await expect(page.locator('[data-eval-panel="deploy-frequency"]')).toBeVisible();
+  await expect(page.locator(`[data-eval-panel="${DELIVERY_CARD}"]`)).toBeVisible();
   await page.getByRole("button", { name: "Close the panel" }).click();
   const timeline = await openMergeTimeline(page);
   await timeline.getByRole("button", { exact: true, name: "List" }).click();
@@ -574,7 +573,7 @@ test("the tab reads no old delivery route or view, which still answer @evals k13
   await getJson<object>("/api/v1/delivery/runs/501");
 });
 
-/** A logged eval the live rows write to (k14, k16): its readings' window is TAB_WINDOW's. */
+/** A logged eval the live rows write to (k14, k15, k16): its readings' window is TAB_WINDOW's. */
 const LIVE_EVAL = {
   name: "Widget throughput",
   series: "throughput",
@@ -589,6 +588,17 @@ function liveReadings(values: readonly number[], firstDay = 10) {
     series: LIVE_EVAL.series,
     value,
   }));
+}
+
+/** Seeds every source and LIVE_EVAL's three first readings. */
+async function seedLiveEval(): Promise<void> {
+  await seedEverySource();
+  await logReadings(EVERY_SOURCE, LIVE_EVAL.slug, liveReadings([12, 14, 13]));
+}
+
+/** LIVE_EVAL's box, once the Logged section has painted. */
+async function liveEvalBox(page: Page): Promise<Locator> {
+  return (await paintedSection(page, "logged")).locator(`[data-eval="${LIVE_EVAL.slug}"]`);
 }
 
 /** Marks the page's document, so a later read of the mark says the page has not been loaded
@@ -608,11 +618,10 @@ function documentMark(page: Page): Promise<string | undefined> {
 test("a reading and a register write reach the open tab within 2 s on one subscription @evals k14", async ({
   page,
 }) => {
-  await seedEverySource();
-  await logReadings(EVERY_SOURCE, LIVE_EVAL.slug, liveReadings([12, 14, 13]));
+  await seedLiveEval();
   const record = recordLive(page);
   await openTab(page, EVERY_SOURCE, TAB_QUERY);
-  const box = (await paintedSection(page, "logged")).locator(`[data-eval="${LIVE_EVAL.slug}"]`);
+  const box = await liveEvalBox(page);
   // A day's value as the chart's table holds it: a series of agg `last` that no step chart draws
   // answers no value over a window (plan D20 (b)), while each day holds its newest reading.
   const figure = chartFigure(box, LIVE_EVAL.slug);
@@ -647,8 +656,7 @@ const NEW_METHOD = "Count the widgets each minute and take the day's mean of the
 test("the panel's method is the eval's evals-md section, and a write of it reaches the panel @evals k15", async ({
   page,
 }) => {
-  await seedEverySource();
-  await logReadings(EVERY_SOURCE, LIVE_EVAL.slug, liveReadings([12, 14, 13]));
+  await seedLiveEval();
   await registerEval(EVERY_SOURCE, {
     doc_text: METHOD,
     name: LIVE_EVAL.name,
@@ -658,7 +666,7 @@ test("the panel's method is the eval's evals-md section, and a write of it reach
   expect((await getArtifactText(document.id)).markdown).toContain(METHOD);
 
   await openTab(page, EVERY_SOURCE, TAB_QUERY);
-  const box = (await paintedSection(page, "logged")).locator(`[data-eval="${LIVE_EVAL.slug}"]`);
+  const box = await liveEvalBox(page);
   await box.getByRole("button", { exact: true, name: LIVE_EVAL.name }).click();
   const panel = page.getByRole("dialog", { name: LIVE_EVAL.name });
   await expect(panel.locator("[data-method-text]")).toHaveText(METHOD);
@@ -674,11 +682,9 @@ test("the panel's method is the eval's evals-md section, and a write of it reach
 test("a logged eval shows with no code of its own, before and after its register write @evals k16", async ({
   page,
 }) => {
-  await seedEverySource();
-  await logReadings(EVERY_SOURCE, LIVE_EVAL.slug, liveReadings([12, 14, 13]));
+  await seedLiveEval();
   await openTab(page, EVERY_SOURCE, TAB_QUERY);
-  const logged = await paintedSection(page, "logged");
-  const box = logged.locator(`[data-eval="${LIVE_EVAL.slug}"]`);
+  const box = await liveEvalBox(page);
 
   /** The eval's chart, its table's values and its opened rows, under `name`. */
   const expectDrawn = async (name: string) => {
@@ -818,7 +824,7 @@ test("a number that counts rows by the default repository says how many @evals k
   page,
 }) => {
   await seedDefaultRepository();
-  const [first, second] = ["2026-10-20", "2026-10-21"];
+  const [first, second] = DEFAULT_REPO_DAYS;
   const note = "2 by default repository";
 
   // Both days: the two pull requests of no issue, on every number that counts them.
@@ -956,6 +962,18 @@ interface Narrowed {
   readonly reworkShare: number | null;
 }
 
+/** Narrowed's numbers, each compared on its own. */
+const NARROWED_KEYS = ["mergeToProduction", "openToMerge", "reworkShare"] as const;
+
+/** The three numbers of the delivery evals `items` holds by id. */
+function narrowedOf(items: ReadonlyMap<string, EvalListItem>): Narrowed {
+  return {
+    mergeToProduction: windowFigure(items, "merge-to-production", "minutes", "median"),
+    openToMerge: windowFigure(items, "pr-open-to-merge", "minutes", "median"),
+    reworkShare: windowFigure(items, "rework-share", "prs", "rate"),
+  };
+}
+
 /** Where k24 reads the base's measures: the base server a Job names (`EVALS_K24_BASE_URL`, with
  *  `EVALS_K24_BASE_TOKEN` naming the file of its bearer), else this server's own old route, which
  *  answers as the base's did (decision 1). The base server reads the database this row seeds. */
@@ -964,7 +982,7 @@ const BASE_URL = process.env.EVALS_K24_BASE_URL ?? "";
 /** The window k24 compares the numbers over: from the first day of EVERY_SOURCE's pull-request
  *  input, 2026-09-05 (the measures fixture's first merge), to TAB_WINDOW's end. A number reads "no
  *  data before <day>" over a window that starts before its input began (spec R18), which the base's
- *  measures route does not, so over TAB_WINDOW, five days earlier, every narrowed number of the
+ *  measures route does not, so over TAB_WINDOW, six days earlier, every narrowed number of the
  *  tab reads no value where the base's reads one. */
 const K24_WINDOW = { from: "2026-09-05T00:00:00Z", to: TAB_WINDOW.to } as const;
 const K24_QUERY = windowQuery(K24_WINDOW);
@@ -1020,12 +1038,7 @@ async function narrowedOnTheTab(
           snapshotsOf(record.received, view.sub).length > 0
       );
     await expect.poll(() => landed() !== undefined, what).toBe(true);
-    const items = evalsViewItems(record, landed()?.sub ?? "");
-    return {
-      mergeToProduction: windowFigure(items, "merge-to-production", "minutes", "median"),
-      openToMerge: windowFigure(items, "pr-open-to-merge", "minutes", "median"),
-      reworkShare: windowFigure(items, "rework-share", "prs", "rate"),
-    };
+    return narrowedOf(evalsViewItems(record, landed()?.sub ?? ""));
   } finally {
     await tab.close();
   }
@@ -1067,11 +1080,7 @@ test("a facet narrows the pull-request numbers as the base's measures do, and a 
     let chosen: { value: string; base: Narrowed } | null = null;
     for (const value of candidates) {
       const base = await baseMeasures(token, `&${facet.param}=${encodeURIComponent(value)}`);
-      if (
-        base.mergeToProduction !== unfiltered.mergeToProduction ||
-        base.openToMerge !== unfiltered.openToMerge ||
-        base.reworkShare !== unfiltered.reworkShare
-      ) {
+      if (NARROWED_KEYS.some((key) => base[key] !== unfiltered[key])) {
         chosen = { base, value };
         break;
       }
@@ -1089,13 +1098,8 @@ test("a facet narrows the pull-request numbers as the base's measures do, and a 
       K24_WINDOW,
       `&kind=delivery&${facet.param}=${encodeURIComponent(chosen.value)}`
     );
-    const route = new Map((listed.items ?? []).map((item) => [item.id, item]));
-    const routed: Narrowed = {
-      mergeToProduction: windowFigure(route, "merge-to-production", "minutes", "median"),
-      openToMerge: windowFigure(route, "pr-open-to-merge", "minutes", "median"),
-      reworkShare: windowFigure(route, "rework-share", "prs", "rate"),
-    };
-    for (const key of ["mergeToProduction", "openToMerge", "reworkShare"] as const) {
+    const routed = narrowedOf(new Map((listed.items ?? []).map((item) => [item.id, item])));
+    for (const key of NARROWED_KEYS) {
       const what = `${facet.param}=${chosen.value} ${key} (the list route answers ${routed[key]}, the base ${chosen.base[key]})`;
       // Soft, so every facet's numbers are read and every one that differs is named.
       expect.soft(drawn[key] === null, `the tab's view: ${what}`).toBe(chosen.base[key] === null);

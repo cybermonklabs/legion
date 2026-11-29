@@ -1,6 +1,7 @@
 import { INBOX_THREAD_KINDS } from "@legion/contracts";
 
 import {
+  type InvalidateQueryFilters,
   infiniteQueryOptions,
   keepPreviousData,
   type QueryClient,
@@ -15,8 +16,16 @@ import type { AdvancesListing } from "../features/project/issues-table-data";
 import { compareTimestamps, isTimestamp } from "../lib/timestamps";
 
 import { api, REFERENCE_TARGETS_MAX, REFERENCE_TARGETS_MAX_QUERY_CHARS } from "./client";
-import { liveSocketFor } from "./live-socket";
-import { EVALS_VIEW_LIMIT, evalsLiveView, itemsLiveView, legionReadLiveView } from "./live-views";
+import { liveSocketFor, projectDeployRunKey } from "./live-socket";
+import {
+  EVALS_VIEW_LIMIT,
+  evalsLiveView,
+  itemsLiveView,
+  legionReadLiveView,
+  projectTimelineLiveView,
+} from "./live-views";
+import type { Query } from "./paths";
+import { isLiveQuery } from "./query-refresh";
 import type {
   DeliveryLiveView,
   DeliveryLiveWindow,
@@ -544,7 +553,7 @@ export { LIVE, subscribeLive };
  *  drill-down reads it again, as each write of its record does. */
 export const projectDeployRunQuery = (project: string, repo: string, id: number) =>
   queryOptions({
-    queryKey: ["project-deploy-run", project, repo, id],
+    queryKey: projectDeployRunKey(project, repo, id),
     queryFn: () => api.getProjectDeployRun(project, id, repo),
   });
 
@@ -562,8 +571,11 @@ export const legionReadViewQuery = (project: string) =>
     queryFn: (context) => subscribeLive(context, legionReadLiveView(project)),
   });
 
-/** The kinds of eval, each read by a view of its own on the Evals tab. */
-export type EvalKind = "delivery" | "legion" | "ci" | "experiment";
+/** The kinds of eval, each read by a view of its own on the Evals tab: the eval list's `kind`. */
+export type EvalKind = NonNullable<Query<"/api/v1/projects/{key}/evals", "get">["kind"]>;
+
+/** The items route's query, whose `sort`, `source` and `group` an items view names. */
+type ItemsQuery = Query<"/api/v1/projects/{key}/evals/{slug}/items", "get">;
 
 /** One evals view of a project's Evals tab: its window, the compare range (null for none), the
  *  repositories whose day rows every number folds (none: the project's own), the merge timeline's
@@ -588,6 +600,13 @@ export interface EvalsViewParams {
  *  invalidates: a delivery settings save writes each target it changes as a new version of that
  *  project's eval. */
 export const evalsProjectKey = (project: string) => ["evals", project] as const;
+
+/** The reads of one project's evals that are not live (its evals' detail reads), which a write of
+ *  the project's eval rows or of its session groups invalidates: its live views hear of the
+ *  write from Dispatch, as a delta. */
+export function evalsReadsNotLive(project: string): InvalidateQueryFilters {
+  return { predicate: (query) => !isLiveQuery(query), queryKey: evalsProjectKey(project) };
+}
 
 /** One project's evals of one kind, live (dispatch://INFRA-2918/artifact/plan-md, D3): the body of
  *  `GET /api/v1/projects/{key}/evals` for the window, sent as the view's window, and the rest of
@@ -620,12 +639,12 @@ export interface ItemsViewParams {
   readonly series?: string;
   readonly rowKind?: string;
   readonly row?: string;
-  readonly sort?: "median" | "failures";
-  readonly sources?: readonly ("computed" | "readings" | "days")[];
+  readonly sort?: NonNullable<ItemsQuery["sort"]>;
+  readonly sources?: readonly NonNullable<ItemsQuery["source"]>[number][];
   readonly limit?: number;
   readonly offset?: number;
   readonly buckets?: number;
-  readonly group?: "col" | "row" | "row_group";
+  readonly group?: NonNullable<ItemsQuery["group"]>;
 }
 
 /** The rows behind one eval's numbers, live (dispatch://INFRA-2918/artifact/plan-md, D9): the body
@@ -654,31 +673,23 @@ export interface ProjectTimelineViewParams {
   readonly query: string;
 }
 
-/** The project-timeline view of `params` that holds its `limit` newest rows. */
-function projectTimelineView(params: ProjectTimelineViewParams, limit: number) {
-  const query = new URLSearchParams(params.query);
-  query.set("limit", String(limit));
-  return {
-    kind: "project-timeline",
-    project: params.project,
-    window: params.window,
-    query: query.toString(),
-  } as const;
-}
+/** The prefix of every project-timeline view of one project's Evals tab, an entry per view
+ *  (`projectTimelineViewQuery`), which a session-group write writes its group into. */
+export const projectTimelineKey = (project: string) =>
+  [...evalsProjectKey(project), "timeline"] as const;
 
 /** A project's merge timeline, live (plan D8): the body of `GET /api/v1/projects/{key}/timeline`
  *  for the window, its facets and search, holding the PROJECT_TIMELINE_PAGE newest rows when it
  *  opens. Keyed under the project's evals by the view without its limit, so a growth
  *  (`growProjectTimelineView`) keeps the one entry and its rows, and a change of the window, a
- *  facet or the search subscribes its own; the rows on screen stay while its snapshot is out, as
- *  the Delivery page's timeline kept them. */
+ *  facet or the search subscribes its own; the rows on screen stay while its snapshot is out. */
 export const projectTimelineViewQuery = (params: ProjectTimelineViewParams) =>
   queryOptions({
     ...LIVE,
     placeholderData: keepPreviousData,
-    queryKey: [...evalsProjectKey(params.project), "timeline", params],
+    queryKey: [...projectTimelineKey(params.project), params],
     queryFn: (context) =>
-      subscribeLive(context, projectTimelineView(params, PROJECT_TIMELINE_PAGE)),
+      subscribeLive(context, projectTimelineLiveView(params, PROJECT_TIMELINE_PAGE)),
   });
 
 /** Grows the project-timeline view of `params` to its `limit` newest rows: its one subscription
@@ -691,7 +702,7 @@ export function growProjectTimelineView(
 ): boolean {
   return liveSocketFor(client).grow(
     projectTimelineViewQuery(params).queryKey,
-    projectTimelineView(params, limit)
+    projectTimelineLiveView(params, limit)
   );
 }
 
@@ -707,7 +718,7 @@ export const evalDetailQuery = (project: string, slug: string, version: number) 
 
 /** One page of the cross-project read: its window and compare range (null for none) as whole UTC
  *  days, the repositories, and the offset of its page. */
-export interface EvalsAcrossProjectsParams {
+interface EvalsAcrossProjectsParams {
   readonly window: { readonly from: string; readonly to: string };
   readonly compare: { readonly from: string; readonly to: string } | null;
   readonly repos: readonly string[];

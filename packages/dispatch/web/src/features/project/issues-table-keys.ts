@@ -3,6 +3,9 @@ import { type RefObject, useLayoutEffect, useRef } from "react";
 import { type KeyBinding, useKeymap } from "../shell/keymap";
 import { closestMatching } from "../shell/roving";
 
+/** The bindings of a table whose rows are no issues: none. */
+const NO_BINDINGS: readonly KeyBinding[] = [];
+
 /**
  * The keys a reader walks the table's rows with, the same ids and palette rows the list they
  * replace had: `j` and `k` move between rows, `o` and Enter open the row in hand, `x` selects
@@ -57,50 +60,54 @@ export function useRowKeymap<TData>({
   });
   const openFocusedRow = () =>
     focusedRow()?.querySelector<HTMLElement>("[data-issue-link]")?.click();
-  const bindings: readonly KeyBinding[] = [
-    {
-      id: "list-next",
-      keys: "j",
-      label: "Next issue",
-      palette: false,
-      run: () => moveFocus(1),
-      when: () => displayRows.some(({ row }) => !row.getIsGrouped()),
-    },
-    {
-      id: "list-previous",
-      keys: "k",
-      label: "Previous issue",
-      palette: false,
-      run: () => moveFocus(-1),
-      when: () => displayRows.some(({ row }) => !row.getIsGrouped()),
-    },
-    {
-      id: "list-open",
-      keys: "o",
-      label: "Open issue",
-      run: openFocusedRow,
-      when: () => focusedRow() !== null,
-    },
-    {
-      id: "list-open-enter",
-      keys: "Enter",
-      label: "Open the focused issue",
-      palette: false,
-      run: openFocusedRow,
-      when: () => document.activeElement?.matches("[data-issue-row]") === true,
-    },
-    {
-      // Selecting walks the list with the row in hand, as `j`/`k` do, so it is no palette row.
-      id: "list-select",
-      keys: "x",
-      label: "Select or deselect the focused issue",
-      palette: false,
-      run: () => {
-        const key = focusedRow()?.getAttribute("data-issue-row");
-        if (key !== null && key !== undefined) rowsById[key]?.toggleSelected();
-      },
-      when: () => focusedRow() !== null,
-    },
-  ];
-  useKeymap("project", enabled ? bindings : []);
+  useKeymap(
+    "project",
+    enabled
+      ? [
+          {
+            id: "list-next",
+            keys: "j",
+            label: "Next issue",
+            palette: false,
+            run: () => moveFocus(1),
+            when: () => displayRows.some(({ row }) => !row.getIsGrouped()),
+          },
+          {
+            id: "list-previous",
+            keys: "k",
+            label: "Previous issue",
+            palette: false,
+            run: () => moveFocus(-1),
+            when: () => displayRows.some(({ row }) => !row.getIsGrouped()),
+          },
+          {
+            id: "list-open",
+            keys: "o",
+            label: "Open issue",
+            run: openFocusedRow,
+            when: () => focusedRow() !== null,
+          },
+          {
+            id: "list-open-enter",
+            keys: "Enter",
+            label: "Open the focused issue",
+            palette: false,
+            run: openFocusedRow,
+            when: () => document.activeElement?.matches("[data-issue-row]") === true,
+          },
+          {
+            // Selecting walks the list with the row in hand, as `j`/`k` do, so it is no palette row.
+            id: "list-select",
+            keys: "x",
+            label: "Select or deselect the focused issue",
+            palette: false,
+            run: () => {
+              const key = focusedRow()?.getAttribute("data-issue-row");
+              if (key !== null && key !== undefined) rowsById[key]?.toggleSelected();
+            },
+            when: () => focusedRow() !== null,
+          },
+        ]
+      : NO_BINDINGS
+  );
 }

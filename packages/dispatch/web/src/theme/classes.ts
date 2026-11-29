@@ -1247,7 +1247,7 @@ export const brushBand = "border-sky-400/70 bg-sky-400/15";
 /** The delivery charts' bar fills: neutral where no target exists, met/missed against one, the
  *  faint p90 behind a median, the stub drawn on a day with nothing to measure, the dashed
  *  target line, and the compare range's muted bar behind a day's (the Evals tab's charts). One
- *  token per role so the panel and the Pipeline page share one scale. */
+ *  token per role so every chart that draws them shares one scale. */
 export const chartBar = {
   neutral: "fill-sky-500 dark:fill-sky-400",
   met: "fill-emerald-500 dark:fill-emerald-400",

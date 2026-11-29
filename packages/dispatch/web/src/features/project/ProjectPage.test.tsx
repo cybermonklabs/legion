@@ -352,6 +352,9 @@ test("the Evals tab shows on a project with no source, and /evals selects it", a
     } finally {
       issues.restore();
     }
+    // The click above mounted the tab and read both already: the direct load reads them again.
+    getLegionDaemon.mockClear();
+    getProjectDeliverySettings.mockClear();
 
     const evals = renderPage("/projects/CORE/evals");
     try {
@@ -396,7 +399,6 @@ test("the five tabs wrap inside the header's width rather than widening the page
     ).toEqual(["Architecture", "Issues", "Documents", "Evals", "Settings"]);
     expect(tablist).toHaveClass("flex-wrap", "min-w-0");
     const strip = tablist.closest("header > *");
-    expect(strip?.parentElement?.tagName).toBe("HEADER");
     expect(strip).toHaveClass("max-w-full");
   } finally {
     page.restore();

@@ -49,6 +49,22 @@ export function graphValues(scope: Locator): Promise<string[]> {
     );
 }
 
+/** Every value `table` names in a cell's `data-value`, as the chart's table draws it; with
+ *  `range`, only that range's cells (`data-range`). */
+export function tableValues(table: Locator, range?: "window" | "compare"): Promise<string[]> {
+  return table
+    .locator(range === undefined ? "[data-value]" : `[data-range="${range}"][data-value]`)
+    .evaluateAll((values) => values.map((value) => value.getAttribute("data-value") ?? ""));
+}
+
+/** One CI eval's figure over the window (`EvalChart.tsx`'s `data-window-statistic`) on its
+ *  timing chart (`data-eval`, the eval's slug), in the CI health section `ci`. */
+export function ciFigure(ci: Locator, slug: string, statistic: string): Locator {
+  return ci.locator(
+    `[data-eval="${slug}"] [data-window-series="minutes"] [data-window-statistic="${statistic}"]`
+  );
+}
+
 /** Opens the merge timeline, which the tab keeps closed on its first paint (spec R13), and waits
  *  for its project-timeline view's first snapshot to paint it. */
 export async function openMergeTimeline(page: Page): Promise<Locator> {

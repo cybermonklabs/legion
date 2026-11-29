@@ -138,6 +138,11 @@ function setupsOf(suite: Suite): Set<string> {
   return dependencyProjects(suite.suites.map((projectSuite) => projectSuite.project() ?? {}));
 }
 
+/** The project suites of `suite`, a run's root suite, but its setup projects (`setups`). */
+function placedProjects(suite: Suite, setups: ReadonlySet<string>): Suite[] {
+  return suite.suites.filter((projectSuite) => !setups.has(projectOf(projectSuite)));
+}
+
 /** Every unit the rows of `suite`, a run's root suite, are placed in, outside its setup projects
  *  (`setupsOf`): one for each holder `groupOf` names, in the order Playwright collected them, each
  *  carrying its own rows as `rowOf` builds them and the cases they are, so the rows a leg keeps are
@@ -145,11 +150,12 @@ function setupsOf(suite: Suite): Set<string> {
  *  `preprocess` places these. e2e/__tests__/shard-split.test.ts places the units of a whole
  *  listing as `fixtures/shard-units.reporter.ts` writes them from this, so what that test places
  *  is what `preprocess` places and no copy of it. */
-export function unitsOf(suite: Suite): (Unit & { rows: Row[]; tests: TestCase[] })[] {
-  const setups = setupsOf(suite);
+export function unitsOf(
+  suite: Suite,
+  setups: ReadonlySet<string> = setupsOf(suite)
+): (Unit & { rows: Row[]; tests: TestCase[] })[] {
   const units = new Map<TestCase | Suite, Unit & { rows: Row[]; tests: TestCase[] }>();
-  for (const projectSuite of suite.suites) {
-    if (setups.has(projectOf(projectSuite))) continue;
+  for (const projectSuite of placedProjects(suite, setups)) {
     for (const fileSuite of projectSuite.suites) {
       for (const test of fileSuite.allTests()) {
         const row = rowOf(projectSuite, fileSuite, test);
@@ -244,10 +250,8 @@ export default class ShardReporter implements Reporter {
       this.lists = { dir, leg: `shard-${shard.current}`, setups };
       this.writeList("selection", suite);
     }
-    const fileSuites = suite.suites
-      .filter((projectSuite) => !setups.has(projectOf(projectSuite)))
-      .flatMap((projectSuite) => projectSuite.suites);
-    const { loads, placed } = placeUnits(unitsOf(suite), weights, shard.total);
+    const fileSuites = placedProjects(suite, setups).flatMap((projectSuite) => projectSuite.suites);
+    const { loads, placed } = placeUnits(unitsOf(suite, setups), weights, shard.total);
     const mine = placed.filter((unit) => unit.shard === shard.current);
     const kept = new Set(mine.flatMap((unit) => unit.tests));
     const isMine = (test: TestCase) => kept.has(test);
@@ -290,8 +294,7 @@ export default class ShardReporter implements Reporter {
   private writeList(kind: "selection" | "ran", suite: Suite): void {
     if (!this.lists) return;
     const { dir, leg, setups } = this.lists;
-    const rows = suite.suites
-      .filter((projectSuite) => !setups.has(projectOf(projectSuite)))
+    const rows = placedProjects(suite, setups)
       .flatMap((projectSuite) => projectSuite.allTests().map((test) => rowId(test.titlePath())))
       .sort();
     writeFileSync(join(dir, `${leg}.${kind}.jsonl`), rows.length > 0 ? `${rows.join("\n")}\n` : "");

@@ -332,12 +332,18 @@ export const natsProjectName = "chromium-nats";
  *  `clockSpecNames` is, so a spec that starts to call `requireNats` is one edit of this list. */
 export const natsSpecNames: readonly string[] = ["evals-admission"];
 
+/** The files of the specs `names` lists, each by the part of its file name that is its own:
+ *  anchored at a path separator, so a file whose name only ends in one of these is not selected
+ *  with it. */
+function anchoredSpecPattern(names: readonly string[]): RegExp {
+  return new RegExp(`(^|/)(${names.join("|")})\\.e2e\\.ts$`);
+}
+
 /** The files the NATS project selects, which is its `testMatch` in `e2e/playwright.config.ts` and
  *  the `testIgnore` of the four parallel projects that would otherwise see them - `chromium`,
  *  `iphone`, `webkit` and `firefox` - built from `natsSpecNames` as `clockSpecPattern` is built
- *  from its list. Anchored at a path separator, so a file whose name only ends in one of these is
- *  not selected with it. */
-export const natsSpecPattern = new RegExp(`(^|/)(${natsSpecNames.join("|")})\\.e2e\\.ts$`);
+ *  from its list (`anchoredSpecPattern`). */
+export const natsSpecPattern = anchoredSpecPattern(natsSpecNames);
 
 /** The project whose rows read the documents of check k21 that a build-farm Job stages in
  *  `EVALS_K21_DIR`: four evals' chart declarations and readings, which are private, so this public
@@ -356,8 +362,8 @@ export const k21SpecNames: readonly string[] = ["evals-declared-k21"];
 /** The files the k21 project selects, which is its `testMatch` in `e2e/playwright.config.ts` and
  *  the `testIgnore` of the four parallel projects that would otherwise see them - `chromium`,
  *  `iphone`, `webkit` and `firefox` - built from `k21SpecNames` as `natsSpecPattern` is built
- *  from its list, and anchored at a path separator as that one is. */
-export const k21SpecPattern = new RegExp(`(^|/)(${k21SpecNames.join("|")})\\.e2e\\.ts$`);
+ *  from its list (`anchoredSpecPattern`). */
+export const k21SpecPattern = anchoredSpecPattern(k21SpecNames);
 
 /** The wall-clock spec file a Playwright command names as a positional filter while naming no
  *  project, or `undefined` for every other command line. The configuration throws on an answer:

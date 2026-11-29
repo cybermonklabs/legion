@@ -1,7 +1,8 @@
 // The page's one live socket: one websocket to `GET /ws/live` per query client, over which every
 // live subscription of the page runs. The live-owned queries (`meta.live`: `api/queries.ts`'s
-// three delivery reads and the Evals tab's evals, items and timeline views) subscribe to their
-// views (LEGION-690): Dispatch answers each with a snapshot, the matching GET route's body, and
+// legion-read view and the Evals tab's evals, items and project-timeline views, and
+// `api/legion-issue.ts`'s legion_issue view) subscribe to their views (LEGION-690): Dispatch
+// answers each with a snapshot, the matching GET route's body, and
 // from then on sends only what changed, and this client writes both into the query cache with
 // `setQueryData`, so the page renders them as any read. A view that grows (the Evals tab's
 // timeline, by its limit) sends its subscription again with the view that holds more and a resume,
@@ -258,6 +259,13 @@ type Subscription =
 /** The key a view is found by, whatever order its members were written in. */
 const viewKey = (view: DeliveryLiveView): string => hashKey([view]);
 
+/** The key of one deploy run's drill-down read (`projectDeployRunQuery`, `api/queries.ts`), which
+ *  a project-timeline delta of the run's row reads again. Here, as `queries.ts` imports this
+ *  module and the reverse would be a cycle. */
+export function projectDeployRunKey(project: string, repo: string, id: number) {
+  return ["project-deploy-run", project, repo, id] as const;
+}
+
 /** The performance mark a delivery subscription's snapshot sets once its frame is parsed
  *  (`onSnapshot`), which a browser measurement of the page reads (packages/envoy's
  *  evalbench/tab/paint.ts observes every `dispatch:` mark); nothing else does. Each snapshot
@@ -437,15 +445,16 @@ export function createLiveSocket(
     sub.revs = applyRevs(sub.revs, frame.revs);
     noteChange(frame.seq, frame.changed_at);
     // A project-timeline run row that changed may be one whose drill-down is open
-    // (`projectDeployRunQuery`'s key, by the row's repository); only an open one reads again.
+    // (`projectDeployRunQuery`'s key, by the row's repository); only an open one reads again. A
+    // key no query holds is asked of the cache alone, not of an invalidation's walks of it.
     const { view } = sub;
     if (view.kind !== "project-timeline") return;
     for (const row of frame.items.items?.upsert ?? []) {
       if ("kind" in row && (row.kind === "deploy" || row.kind === "failed_run")) {
-        void queryClient.invalidateQueries({
-          exact: true,
-          queryKey: ["project-deploy-run", view.project, row.repo, row.id],
-        });
+        const queryKey = projectDeployRunKey(view.project, row.repo, row.id);
+        if (cache.get(hashKey(queryKey)) !== undefined) {
+          void queryClient.invalidateQueries({ exact: true, queryKey });
+        }
       }
     }
   };
@@ -632,7 +641,7 @@ export function createLiveSocket(
     for (const sub of subs.values()) if (sub.kind === "events") sub.started = false;
     // A view the head subscribed that no query has taken over goes with the socket it was sent on:
     // a query of it subscribes it on the next.
-    for (const sub of [...subs.values()]) if (sub.kind === "unclaimed") remove(sub, false);
+    dropUnclaimed(false);
     stopSilenceCheck?.();
     stopSilenceCheck = undefined;
     return detached;
@@ -779,12 +788,13 @@ export function createLiveSocket(
   };
   reportAgentSubscriptions();
 
-  /** Listens for the page's visibility and its network, from the first socket since nothing was
-   *  subscribed until the page lets the socket go (`shutDown`). */
-  const watchPage = () => {
+  /** Starts the first socket since nothing was subscribed: says it is connecting, and listens for
+   *  the page's visibility and its network until the page lets the socket go (`shutDown`). */
+  const startConnecting = () => {
     document.addEventListener("visibilitychange", onVisibility);
     window.addEventListener("offline", onOffline);
     window.addEventListener("online", onOnline);
+    update({ since: null, state: "connecting", stuck: false });
   };
 
   const add = (sub: Subscription) => {
@@ -793,8 +803,7 @@ export function createLiveSocket(
     if (socket !== null) {
       sendSubscribe(sub);
     } else if (cancelReconnect === undefined) {
-      watchPage();
-      update({ since: null, state: "connecting", stuck: false });
+      startConnecting();
       open();
     }
   };
@@ -823,6 +832,12 @@ export function createLiveSocket(
       idleClose = false;
       if (subs.size === 0) shutDown();
     });
+  };
+
+  /** Drops every view the head subscribed that no query has taken over, telling Dispatch when
+   *  `unsubscribe`. */
+  const dropUnclaimed = (unsubscribe: boolean) => {
+    for (const sub of [...subs.values()]) if (sub.kind === "unclaimed") remove(sub, unsubscribe);
   };
 
   const newId = () => {
@@ -859,7 +874,7 @@ export function createLiveSocket(
    *  open sends them here, with every other subscription. */
   const adopt = (head: LiveBoot) => {
     for (const { sub, view } of head.subs) {
-      const held: UnclaimedSubscription = {
+      const fromHead: UnclaimedSubscription = {
         body: undefined,
         id: sub,
         key: viewKey(view),
@@ -869,11 +884,10 @@ export function createLiveSocket(
         seq: null,
         view,
       };
-      subs.set(held.id, held);
-      unclaimed.set(held.key, held);
+      subs.set(fromHead.id, fromHead);
+      unclaimed.set(fromHead.key, fromHead);
     }
-    watchPage();
-    update({ since: null, state: "connecting", stuck: false });
+    startConnecting();
     attach(head.socket);
     if (head.sent) opened();
     for (const data of head.frames) receive(data);
@@ -942,7 +956,7 @@ export function createLiveSocket(
       return () => remove(sub, true);
     },
     releaseUnclaimed() {
-      for (const sub of [...subs.values()]) if (sub.kind === "unclaimed") remove(sub, true);
+      dropUnclaimed(true);
     },
     state: () => current,
     eventsUp() {

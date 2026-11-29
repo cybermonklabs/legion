@@ -108,7 +108,7 @@ type DeliveryServerFrame = Extract<
 >;
 
 /** The views the probe watches: the Evals tab's own. */
-export type ProbeView = Extract<
+type ProbeView = Extract<
   DeliveryLiveView,
   { readonly kind: "evals" | "items" | "project-timeline" | "legion-read" }
 >;
@@ -313,6 +313,18 @@ const SERVER_FRAME_TYPES: Readonly<Record<DeliveryServerFrame["type"], true>> = 
   snapshot: true,
 };
 
+/** The kinds of view `--view` may name: those of ProbeView, each once. */
+const PROBE_KINDS: Readonly<Record<ProbeView["kind"], true>> = {
+  evals: true,
+  items: true,
+  "project-timeline": true,
+  "legion-read": true,
+};
+
+function isProbeKind(kind: unknown): kind is ProbeView["kind"] {
+  return typeof kind === "string" && Object.hasOwn(PROBE_KINDS, kind);
+}
+
 // Bun's WebSocket client accepts request headers; the repository's DOM WebSocket type does not.
 const BunWebSocket = WebSocket as unknown as new (
   url: string,
@@ -439,14 +451,10 @@ function parseView(text: string): ProbeView {
     throw new UsageError("--view is a JSON object");
   }
   const kind = "kind" in value ? value.kind : undefined;
-  if (
-    kind !== "evals" &&
-    kind !== "items" &&
-    kind !== "project-timeline" &&
-    kind !== "legion-read"
-  ) {
+  if (!isProbeKind(kind)) {
+    const kinds = Object.keys(PROBE_KINDS);
     throw new UsageError(
-      `--view's "kind" is evals, items, project-timeline or legion-read, not ${String(kind)}`
+      `--view's "kind" is ${kinds.slice(0, -1).join(", ")} or ${kinds.at(-1)}, not ${String(kind)}`
     );
   }
   const named =
@@ -1076,8 +1084,7 @@ async function main(argv: readonly string[]): Promise<number> {
   }
 }
 
-// The test imports `reconnectWaitMs` and `MAX_TIMER_DELAY_MS` from this file: the command line
-// runs only when bun runs the probe itself.
+// The test imports from this file: the command line runs only when bun runs the probe itself.
 if (import.meta.main) {
   process.exit(await main(Bun.argv.slice(2)));
 }

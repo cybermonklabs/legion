@@ -46,9 +46,15 @@ generated.
   method reads its own shapes **out of** the generated document; each is a projection of
   `paths`, and none declares a field.
 - **`live-socket.ts`** — `LiveSocketConnection`, `LiveSocketState`, `DeliveryLiveVerdict`,
-  `EventsHandlers`, `AgentHandlers`, `LiveSocket`, `PendingLoad`, the three `*Subscription`s,
+  `EventsHandlers`, `AgentHandlers`, `LiveSocket`, `PendingLoad`, the four `*Subscription`s,
   `Subscription`, `LiveSocketPill`. The socket's own state machine, not a wire shape. The frames
   it carries are hand-written too, in `@legion/contracts`, for the reason below.
+- **`live-boot.ts`** — `BootSubscription`, `LiveBoot` and its `Window` member: what the page's
+  head hands its live socket, the subscriptions it sent and the frames it kept.
+- **`queries.ts`'s view parameters** — `EvalsViewParams`, `ItemsViewParams`,
+  `ProjectTimelineViewParams` and `EvalsAcrossProjectsParams`: what the page keys and subscribes
+  each Evals tab read by, which `live-views.ts` and the client turn into the view or the query
+  the generated document types.
 - **`event-feed.ts`'s `EventPages`, `query-refresh.ts`'s `RefreshTarget`, `RefreshCheck`,
   `DeferredCheck` and `SchedulerState`, `queries.ts`'s `DeliveryLiveBodies`, and
   `reachability.ts`'s `Reachable`** — the page's cache, its refresh scheduler and its

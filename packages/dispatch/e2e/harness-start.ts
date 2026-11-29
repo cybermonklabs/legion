@@ -27,24 +27,16 @@
  *  (`e2e/harness-listeners.ts`). */
 
 import type { ChildProcess } from "node:child_process";
-import {
-  createWriteStream,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-} from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Readable } from "node:stream";
 import { text } from "node:stream/consumers";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 import { type HarnessListener, targetedListeners } from "./harness-listeners";
 import { harnessPorts, harnessVariables } from "./harness-ports";
-import { type PipedRunning, Supervisor } from "./local-instance-support";
+import { type PipedRunning, pipeOutput, Supervisor } from "./local-instance-support";
 
 const dispatchPackage = fileURLToPath(new URL("..", import.meta.url));
 const heldPortScript = fileURLToPath(
@@ -103,41 +95,19 @@ interface Watched extends HarnessProcess {
 }
 
 /** Copies the process's output to `logDir` or this process's stderr, and reads each line for the
- *  listener's report. */
+ *  listener's report (`pipeOutput`). */
 function watch(running: PipedRunning, listener: HarnessListener, logDir?: string): Watched {
   const log = logDir === undefined ? undefined : join(logDir, `${listener.id}.log`);
-  const file = log === undefined ? undefined : createWriteStream(log);
   const tail: string[] = [];
   let port: number | undefined;
-  const see = (line: string) => {
+  // Each line is read for the listener's reported port.
+  const drained = pipeOutput(running, log, (line) => {
     tail.push(line);
     if (tail.length > tailLines) tail.shift();
     const match = port === undefined ? listener.report.exec(line) : null;
     if (match !== null) port = Number(match[1]);
-  };
-  // The process's own bytes reach the log file or this process's stderr unchanged, and the same
-  // bytes are cut into lines for `see`, which is what finds the listener's reported port. The
-  // stream is `node:child_process`'s, so it is iterated rather than read through a web reader;
-  // its chunks are Buffers, which `write` and `TextDecoder` both take as they are.
-  const pump = async (stream: Readable) => {
-    const decoder = new TextDecoder();
-    let partial = "";
-    for await (const chunk of stream as AsyncIterable<Uint8Array>) {
-      if (file === undefined) process.stderr.write(chunk);
-      else file.write(chunk);
-      const lines = (partial + decoder.decode(chunk, { stream: true })).split("\n");
-      partial = lines.pop() ?? "";
-      for (const line of lines) see(line);
-    }
-    partial += decoder.decode();
-    if (partial !== "") see(partial);
-  };
-  const { child } = running;
-  // Both streams write the one file, so it ends only once the process has closed both.
-  const drained = Promise.allSettled([pump(child.stdout), pump(child.stderr)]).then(
-    () => new Promise<void>((resolve) => (file === undefined ? resolve() : file.end(resolve)))
-  );
-  return { child, drained, listener, log, reported: () => port, tail };
+  });
+  return { child: running.child, drained, listener, log, reported: () => port, tail };
 }
 
 /** The refusal for a listener that did not come up, quoting its last lines. An explicitly set port

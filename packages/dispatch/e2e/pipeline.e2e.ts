@@ -3,9 +3,12 @@
 // lists (`web/src/features/evals/CiHealth.tsx`), over the tab's window, here the seven UTC days
 // ending on the fixture's pinned day (`PIPELINE_AT`), and the two lead-time cards the page showed
 // beside them, now target cards (`TargetCards.tsx`).
+import { DAY_MS } from "../web/src/features/delivery/lib/window";
 import { createProject, mintAgentToken, registerEval } from "./api";
 import { PIPELINE_AT, seedPipelineFixture } from "./delivery-seed";
+import { deploysWindow, windowQuery } from "./evals-seed";
 import {
+  ciFigure,
   DELIVERY_PROJECT,
   evalsSection,
   evalsTabPath,
@@ -20,23 +23,15 @@ import { asUser } from "./users";
  *  2026-10-02, the days the Pipeline page showed at `?at=PIPELINE_AT`. */
 function pipelineWindow(): string {
   const day = new Date(PIPELINE_AT);
-  const to = new Date(Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate() + 1));
-  const from = new Date(to.getTime() - 7 * 24 * 60 * 60 * 1000);
-  return `from=${encodeURIComponent(from.toISOString())}&to=${encodeURIComponent(to.toISOString())}`;
+  const to = Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate() + 1);
+  return windowQuery({
+    from: new Date(to - 7 * DAY_MS).toISOString(),
+    to: new Date(to).toISOString(),
+  });
 }
 
 /** The first UTC day of the fixture's deploys and merges, `PIPELINE_AT`'s, as YYYY-MM-DD. */
 const DEPLOYS_DAY = PIPELINE_AT.slice(0, 10);
-
-/** The tab's custom window of `DEPLOYS_DAY` alone. Every deploy run and merge of the fixture is of
- *  that day, so it is the first day of the deploy stages' and the lead times' input: a window that
- *  starts before it reads "no data" and names that day (spec R18), as the seven days do, and this
- *  one reads what the seven days hold of them. */
-function deploysWindow(): string {
-  const from = new Date(`${DEPLOYS_DAY}T00:00:00Z`);
-  const to = new Date(from.getTime() + 24 * 60 * 60 * 1000);
-  return `from=${encodeURIComponent(from.toISOString())}&to=${encodeURIComponent(to.toISOString())}`;
-}
 
 /** Opens `project`'s Evals tab on `window` (the Pipeline fixture's seven days unless named), once
  *  its CI health section has painted. */
@@ -48,14 +43,6 @@ async function openCiHealth(
   await page.goto(evalsTabPath(window, project));
   await expectEvalsTab(page);
   return paintedSection(page, "ci");
-}
-
-/** One CI eval's figure over the window (`EvalChart.tsx`'s `data-window-statistic`) on its
- *  timing chart (`data-eval`, the eval's slug). */
-function ciFigure(ci: Locator, slug: string, statistic: string): Locator {
-  return ci.locator(
-    `[data-eval="${slug}"] [data-window-series="minutes"] [data-window-statistic="${statistic}"]`
-  );
 }
 
 /** One of pr-ci's two job lists (`data-job-list`: `slowest-jobs` or `failing-jobs`), once its

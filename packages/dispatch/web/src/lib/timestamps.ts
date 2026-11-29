@@ -70,3 +70,15 @@ export function newestTimeFirst(first: string, second: string): number {
   if (firstRead && secondRead) return compareTimestamps(second, first);
   return Number(secondRead) - Number(firstRead);
 }
+
+/** The later of two versions of one record, by when Dispatch wrote each (`updated_at`): `held`, as
+ *  its reader has it, or `other`, which may be newer and wins a tie; `held` where there is no
+ *  other. */
+export function laterVersion<T extends { readonly updated_at: string }>(
+  held: T,
+  other: T | undefined
+): T {
+  return other !== undefined && compareTimestamps(other.updated_at, held.updated_at) >= 0
+    ? other
+    : held;
+}

@@ -14,8 +14,9 @@ import {
   getIssueArtifactText,
   listComments,
 } from "./api";
-import { seedDeliveryFixture } from "./delivery-seed";
+import { seedDeliveryFixture, TIMELINE_FIXTURE_QUERY } from "./delivery-seed";
 import { connectedDot, documentEditor, typeAtEnd } from "./editor";
+import { evalsSection, evalsTabPath, expectEvalsTab } from "./evals-tab";
 import { firstRolloutCommit, firstRolloutRefusal, type LiveFleet } from "./first-rollout";
 import {
   apiPinCookie,
@@ -151,20 +152,32 @@ function pageCarriesManifest(process: DispatchProcess): boolean {
  *    `change_failure_rate.per_pr` and `.per_deploy` and `time_to_restore.median_minutes` with no
  *    guard on the containers, and writes "no value" for a null rate;
  *  - `legacy`: an earlier panel, which formats each of those leaves where it finds it.
- *  No build names its panel, so a previous build's is told from the strings its bundle holds,
- *  read from the dist beside its binary (`webDistOf`). This tree's page, and either page of a run
- *  with no previous build, are `current`. */
+ *  No build names its panel, so a previous build's is told from the strings its bundle holds
+ *  (`bundleOf`). Only a previous build's page draws the panel: this tree's has the Evals tab. */
 type MeasuresPanel = "current" | "guarded-legacy" | "legacy";
+
+/** Every script of `process`'s build, read once a run from the dist beside its binary
+ *  (`webDistOf`): the dist does not change while the run lasts. */
+const bundles = new Map<DispatchProcess, string>();
+
+function bundleOf(process: DispatchProcess): string {
+  let bundle = bundles.get(process);
+  if (bundle === undefined) {
+    const assets = resolve(webDistOf(process), "assets");
+    bundle = readdirSync(assets)
+      .filter((file) => file.endsWith(".js"))
+      .map((file) => readFileSync(resolve(assets, file), "utf8"))
+      .join("\n");
+    bundles.set(process, bundle);
+  }
+  return bundle;
+}
 
 function measuresPanelOf(process: DispatchProcess): MeasuresPanel {
   if (process === "a" || binaryB === undefined) {
     return "current";
   }
-  const assets = resolve(webDistOf(process), "assets");
-  const bundle = readdirSync(assets)
-    .filter((file) => file.endsWith(".js"))
-    .map((file) => readFileSync(resolve(assets, file), "utf8"))
-    .join("\n");
+  const bundle = bundleOf(process);
   if (bundle.includes("No data for this window")) {
     return "current";
   }
@@ -174,18 +187,13 @@ function measuresPanelOf(process: DispatchProcess): MeasuresPanel {
 /** Whether a process's build has the Evals tab (dispatch://INFRA-2918): its page opens a project's
  *  tab and its server answers the tab's live views, where a build before it has the Delivery page
  *  and refuses those views as frames it cannot read. This tree has it, and so does either process
- *  of a run with no previous build; a previous build is told by its bundle, read from the dist
- *  beside its binary (`webDistOf`), which holds the tab's merge timeline control. */
+ *  of a run with no previous build; a previous build is told by its bundle (`bundleOf`), which
+ *  holds the tab's merge timeline control. */
 function buildHasEvalsTab(process: DispatchProcess): boolean {
   if (process === "a" || binaryB === undefined) {
     return true;
   }
-  const assets = resolve(webDistOf(process), "assets");
-  return readdirSync(assets)
-    .filter((file) => file.endsWith(".js"))
-    .some((file) =>
-      readFileSync(resolve(assets, file), "utf8").includes("Show the merge timeline")
-    );
+  return bundleOf(process).includes("Show the merge timeline");
 }
 
 /** Every member of a measures answer's `measures` that this tree's server writes as the JSON
@@ -306,7 +314,7 @@ async function pageWritable(
 }
 
 /** The day `seedDeliveryFixture` writes its timeline on. */
-const deliveryWindow = "from=2024-06-01T00%3A00%3A00Z&to=2024-06-02T00%3A00%3A00Z";
+const deliveryWindow = TIMELINE_FIXTURE_QUERY;
 
 // The database reset is the `test` this file imports (e2e/test.ts); the round-robin proxy's log
 // is not in the database, so it is cleared here.
@@ -457,13 +465,17 @@ for (const pageProcess of dispatchProcesses) {
       // refuses them as frames it cannot read, and each section says so rather than load forever
       // (`UnservedViews`). A page of a build before the tab has the Delivery page, which a server
       // of this tree still answers (the two-build rule).
-      if (buildHasEvalsTab(pageProcess)) {
-        await page.goto(`/projects/ACME/evals?${deliveryWindow}`);
-        await expect(page.getByRole("tab", { name: "Evals" })).toHaveAttribute(
-          "aria-selected",
-          "true"
+      /** The snapshot the server answered one of the page's subscriptions of a `kind` view with. */
+      const snapshotOf = (kind: string) => {
+        const subs = live.sent.flatMap((frame) =>
+          frame.type === "subscribe" && frame.view.kind === kind ? [frame.sub] : []
         );
-        const cards = page.locator('[data-section="cards"]');
+        return live.received.find((frame) => frame.type === "snapshot" && subs.includes(frame.sub));
+      };
+      if (buildHasEvalsTab(pageProcess)) {
+        await page.goto(evalsTabPath(deliveryWindow));
+        await expectEvalsTab(page);
+        const cards = evalsSection(page, "cards");
         await expect
           .poll(() =>
             live.sent.flatMap((frame) => (frame.type === "subscribe" ? [frame.view.kind] : []))
@@ -472,16 +484,7 @@ for (const pageProcess of dispatchProcesses) {
         if (buildHasEvalsTab(server)) {
           await expect(cards).toHaveAttribute("data-state", "painted");
           await expect(cards.locator('[data-card="deploy-frequency"]')).toBeVisible();
-          await expect
-            .poll(() => {
-              const evals = live.sent.flatMap((frame) =>
-                frame.type === "subscribe" && frame.view.kind === "evals" ? [frame.sub] : []
-              );
-              return live.received.some(
-                (frame) => frame.type === "snapshot" && evals.includes(frame.sub)
-              );
-            })
-            .toBe(true);
+          await expect.poll(() => snapshotOf("evals") !== undefined).toBe(true);
         } else {
           await expect(cards.locator("[data-unserved]")).toHaveText(
             "Target cards: the server does not serve the Evals tab's views yet."
@@ -498,16 +501,7 @@ for (const pageProcess of dispatchProcesses) {
             live.sent.flatMap((frame) => (frame.type === "subscribe" ? [frame.view.kind] : []))
           )
           .toContain("timeline");
-        await expect
-          .poll(() => {
-            const timeline = live.sent.flatMap((frame) =>
-              frame.type === "subscribe" && frame.view.kind === "timeline" ? [frame.sub] : []
-            );
-            return live.received.some(
-              (frame) => frame.type === "snapshot" && timeline.includes(frame.sub)
-            );
-          })
-          .toBe(true);
+        await expect.poll(() => snapshotOf("timeline") !== undefined).toBe(true);
 
         // What the page rendered of that snapshot. The fixture's day holds one deploy and two merged
         // pull requests, one of them rework, so a page that rendered this answer, and no shell
@@ -521,9 +515,9 @@ for (const pageProcess of dispatchProcesses) {
           page.getByTestId("measures-strip").getByText(label, { exact: true }).locator("..");
         await expect(stat("Rework share")).toContainText("50.0%");
         if (measuresPanel === "current") {
-          // This tree's page, whether the server answers no data (this tree's) or only the retired
-          // members (a previous build's): each failure measure reads no data, and no retired
-          // placeholder is shown as a figure.
+          // A previous build's page that draws this tree's panel, against this tree's server, which
+          // answers each failure measure as no data: each reads no data, and no retired placeholder
+          // is shown as a figure.
           await expect(failureCard).toContainText("No data for this window");
           for (const label of ["CFR (per deploy)", "Recovery time", "Deploy rework"]) {
             await expect(stat(label)).toHaveText(`n/a${label}`);
@@ -568,19 +562,12 @@ for (const pageProcess of dispatchProcesses) {
           }
         }
 
-        // The wire, where this tree's server answers: the live snapshot and the measures route each
-        // hold every retired and every modern failure member as an explicit null.
-        if (server === "a" || binaryB === undefined) {
-          const timelineSubs = live.sent.flatMap((frame) =>
-            frame.type === "subscribe" && frame.view.kind === "timeline" ? [frame.sub] : []
-          );
-          const snapshot = live.received.find(
-            (frame) => frame.type === "snapshot" && timelineSubs.includes(frame.sub)
-          );
-          const liveMeasures = memberAt(snapshot, ["body", "measures", "measures"]);
-          expect(liveMeasures.held, "the live snapshot carries measures.measures").toBe(true);
-          expectNullMeasureMembers(liveMeasures.value, "the live timeline snapshot");
-        }
+        // The wire: this branch's page is the previous build's, so its server is this tree's, and
+        // the live snapshot and the measures route each hold every retired and every modern failure
+        // member as an explicit null.
+        const liveMeasures = memberAt(snapshotOf("timeline"), ["body", "measures", "measures"]);
+        expect(liveMeasures.held, "the live snapshot carries measures.measures").toBe(true);
+        expectNullMeasureMembers(liveMeasures.value, "the live timeline snapshot");
       }
 
       // The measures route, where this tree's server answers: it still answers the Delivery page

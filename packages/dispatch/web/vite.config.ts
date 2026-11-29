@@ -99,17 +99,19 @@ const notices = thirdPartyNoticesFile();
 const HEAD_SCRIPT = "<script data-head-script></script>";
 
 /**
- * The page's head script, web/src/head.ts, which opens the Evals tab's live socket while the
- * page's scripts load (dispatch://INFRA-2918, T33): a module script runs only once the document is
+ * The page's head script, web/src/head.ts (`entry`), which opens the Evals tab's live socket while
+ * the page's scripts load (dispatch://INFRA-2918): a module script runs only once the document is
  * parsed and the modules it imports have loaded, so the head script is bundled on its own, with
  * every module it imports, into one classic script (an IIFE), and written whole into index.html in
- * place of HEAD_SCRIPT, in a build and in the dev server alike. Its modules are the app's own, so
- * THIRD_PARTY_NOTICES.txt lists nothing of it; a module of a package it came to import would need
- * its notice there.
+ * place of HEAD_SCRIPT, in a build and in the dev server alike. The dev server builds it again at
+ * the next page load once one of the modules it holds changes, and after a build that failed. Its
+ * modules are the app's own, so THIRD_PARTY_NOTICES.txt lists nothing of it; a module of a package
+ * it came to import would need its notice there.
  */
-function headScript(): Plugin {
-  const entry = fileURLToPath(new URL("src/head.ts", import.meta.url));
+export function headScript(entry = fileURLToPath(new URL("src/head.ts", import.meta.url))): Plugin {
   let bundled: Promise<string> | undefined;
+  /** The modules the bundle in `bundled` was built from. */
+  let held = new Set<string>();
   const bundle = async () => {
     const result = await build({
       build: {
@@ -128,20 +130,29 @@ function headScript(): Plugin {
     if (chunks.length !== 1 || chunk?.type !== "chunk") {
       throw new Error(`${entry} bundled into ${chunks.length} files, not one script`);
     }
-    if (chunk.code.includes("</script")) {
+    // HTML ends a script at its end tag in any case.
+    if (/<\/script/i.test(chunk.code)) {
       throw new Error(`${entry} bundled into a script that holds "</script", which ends it early`);
     }
+    held = new Set(chunk.moduleIds);
     return chunk.code.trim();
   };
   return {
     name: "head-script",
+    // The dev server's watcher reports each changed file; a build reports none.
+    watchChange(id) {
+      if (held.has(id)) bundled = undefined;
+    },
     transformIndexHtml: {
       order: "pre",
       async handler(html) {
         if (!html.includes(HEAD_SCRIPT)) {
           throw new Error(`index.html holds no ${HEAD_SCRIPT} to write ${entry} in`);
         }
-        bundled ??= bundle();
+        bundled ??= bundle().catch((error: unknown) => {
+          bundled = undefined;
+          throw error;
+        });
         const code = await bundled;
         return html.replace(HEAD_SCRIPT, () => `<script>${code}</script>`);
       },
@@ -211,9 +222,10 @@ export default defineConfig({
   },
   build: {
     outDir: "dist",
-    // The two largest chunks are the entry, 1,178,165 bytes raw once the contracts' zod schemas
-    // left it (dispatch://INFRA-2918, T33), and ECharts (an `index-*.js` of 1,134,772 bytes), which
-    // only the Delivery page loads, both past Vite's 500 kB default.
+    // The two largest chunks are the entry, 1,178,165 bytes raw, and ECharts (an `index-*.js` of
+    // 1,134,772 bytes), which the Evals tab's merge timeline loads once it is opened
+    // (features/evals/OpenTimeline.tsx, features/delivery/Timeline.tsx), both past Vite's 500 kB
+    // default.
     // beautiful-mermaid and ELK live only in the Mermaid worker's bundle
     // (features/refs/mermaid-render.worker.ts, 1,565,608 bytes), fetched once a body or a
     // document holds a mermaid block; Vite emits it as an asset and holds it to no chunk limit.

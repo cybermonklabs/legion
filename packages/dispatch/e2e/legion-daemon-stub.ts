@@ -84,16 +84,11 @@ export interface StubRead {
   readonly status: number;
 }
 
-/** A running stub: the `state_url` a project's Legion setting names, the store it serves, and its
- *  controls. */
+/** A running stub: the `state_url` a project's Legion setting names, and its controls. */
 export interface LegionDaemonStub {
   /** The daemon's base address, which `PUT /api/v1/projects/{key}/legion/daemon` takes: an http
    *  URL with a host and no path. */
   readonly url: string;
-  /** The store it serves now. */
-  store(): DaemonStore;
-  /** Serves `changes` over the store from the next read on. */
-  set(changes: Partial<DaemonStore>): void;
   /** Answers every read from the next one on with `status`: 200 with the state, or 503. */
   answer(status: 200 | 503): void;
   /** Every read answered, oldest first. */
@@ -251,16 +246,18 @@ function observedState(state: Json): Json {
   return view;
 }
 
-/** Starts a stub daemon of `project` on 127.0.0.1 at a port the system picks, serving `store`. */
+/** Starts a stub daemon of `project` on 127.0.0.1 at a port the system picks, serving `store`,
+ *  which it never changes. */
 export async function startLegionDaemonStub(
   project: string,
   store: DaemonStore
 ): Promise<LegionDaemonStub> {
-  let served = store;
   let status: 200 | 503 = 200;
   const reads: StubRead[] = [];
-  // The first view is built before the port opens, so a store the contract refuses fails here.
-  observedState(fullState(project, served));
+  // Both bodies are built once, before the port opens, so a store the contract refuses fails here.
+  const state = fullState(project, store);
+  const fullBody = JSON.stringify(state);
+  const observedBody = JSON.stringify(observedState(state));
   const server = createServer((request, response) => {
     const address = new URL(request.url ?? "/", "http://stub.invalid");
     if (request.method !== "GET" || address.pathname !== STATE_PATH) {
@@ -275,8 +272,7 @@ export async function startLegionDaemonStub(
       response.end(JSON.stringify({ code: "UNAVAILABLE", error: "the daemon is stopping" }));
       return;
     }
-    const state = fullState(project, served);
-    const body = JSON.stringify(view === OBSERVED_VIEW ? observedState(state) : state);
+    const body = view === OBSERVED_VIEW ? observedBody : fullBody;
     response.writeHead(200, {
       "Content-Length": Buffer.byteLength(body),
       "Content-Type": "application/json",
@@ -299,11 +295,6 @@ export async function startLegionDaemonStub(
       return closed.promise;
     },
     reads: () => reads,
-    set: (changes) => {
-      served = { ...served, ...changes };
-      observedState(fullState(project, served));
-    },
-    store: () => served,
     url: `http://127.0.0.1:${port}`,
   };
 }

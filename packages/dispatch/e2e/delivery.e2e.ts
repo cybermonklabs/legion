@@ -6,7 +6,7 @@ import {
   TIMELINE_FIXTURE_QUERY,
 } from "./delivery-seed";
 import { deploySource, projectWithDefault, saveDeliverySettings } from "./delivery-settings-steps";
-import { expectNumberStands, showP0Link } from "./evals-seed";
+import { expectNumberStands, showP0Link, windowQuery } from "./evals-seed";
 import {
   DELIVERY_PROJECT,
   evalsSection,
@@ -610,11 +610,11 @@ test("an unconfigured Delivery page links to the project settings tabs, and a sa
 /** The window the measures rows read: the measures fixture's (`FIXTURE_WINDOW`) from 2026-09-05,
  *  the day its input begins, its first merge and its first deploy run. The tab reads "no data
  *  before <day>" over a window that starts before a series' first day (spec R18), so over the
- *  fixture's own window, five days earlier, every card and chart reads no value where the old
+ *  fixture's own window, six days earlier, every card and chart reads no value where the old
  *  measures route reads one (`evals-tab.e2e.ts`'s K24_WINDOW starts there for the same reason). */
 const MEASURES_WINDOW = { from: "2026-09-05T00:00:00Z", to: FIXTURE_WINDOW.to } as const;
 
-const MEASURES_QUERY = `from=${encodeURIComponent(MEASURES_WINDOW.from)}&to=${encodeURIComponent(MEASURES_WINDOW.to)}`;
+const MEASURES_QUERY = windowQuery(MEASURES_WINDOW);
 
 /** The numbers the measures rows compare, each its eval's slug, series and statistic. */
 const MEASURED = [

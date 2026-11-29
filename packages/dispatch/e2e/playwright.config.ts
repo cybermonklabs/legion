@@ -294,6 +294,18 @@ const readersPlaceRows =
 // spec in this directory, so the ignore is what keeps this file to its own two projects.
 const visualSpecs = /visual\.e2e\.ts$/;
 
+// What `chromium`, `iphone`, `webkit` and `firefox` each ignore: the specs other projects own
+// (the plain-HTTP, multiprocess, clock-read, NATS, k21, visual and stubbed ones).
+const parallelIgnores = [
+  plainHttpSpecs,
+  multiprocessSpecs,
+  clockSpecPattern,
+  natsSpecPattern,
+  k21SpecPattern,
+  visualSpecs,
+  stubSpecs,
+];
+
 // Every project that runs as wide as the run's own workers.
 const parallelProjects = [
   // The desktop half of the pair: every row of the suite except the two kinds this project is
@@ -301,29 +313,13 @@ const parallelProjects = [
   // `delivery-live.e2e.ts` that `webkit-iphone` owns has none either.
   {
     name: "chromium",
-    testIgnore: [
-      plainHttpSpecs,
-      multiprocessSpecs,
-      clockSpecPattern,
-      natsSpecPattern,
-      k21SpecPattern,
-      visualSpecs,
-      stubSpecs,
-    ],
+    testIgnore: parallelIgnores,
     grepInvert: [phoneOnlyTagged, webkitPhoneDeliveryRow],
     use: { ...devices["Desktop Chrome"] },
   },
   {
     name: "iphone",
-    testIgnore: [
-      plainHttpSpecs,
-      multiprocessSpecs,
-      clockSpecPattern,
-      natsSpecPattern,
-      k21SpecPattern,
-      visualSpecs,
-      stubSpecs,
-    ],
+    testIgnore: parallelIgnores,
     grep: phoneRowTagged,
     use: { ...devices["iPhone 13"], browserName: "chromium" as const },
   },
@@ -387,15 +383,7 @@ const parallelProjects = [
   // that name them.
   {
     name: "webkit",
-    testIgnore: [
-      plainHttpSpecs,
-      multiprocessSpecs,
-      clockSpecPattern,
-      natsSpecPattern,
-      k21SpecPattern,
-      visualSpecs,
-      stubSpecs,
-    ],
+    testIgnore: parallelIgnores,
     grep: webkitTagged,
     use: { ...devices["Desktop Safari"] },
   },
@@ -470,15 +458,7 @@ const parallelProjects = [
   // The `testIgnore` is `chromium`'s, for the reason given above `webkit`.
   {
     name: "firefox",
-    testIgnore: [
-      plainHttpSpecs,
-      multiprocessSpecs,
-      clockSpecPattern,
-      natsSpecPattern,
-      k21SpecPattern,
-      visualSpecs,
-      stubSpecs,
-    ],
+    testIgnore: parallelIgnores,
     grep: firefoxTagged,
     use: { ...devices["Desktop Firefox"] },
   },

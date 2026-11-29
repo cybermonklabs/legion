@@ -84,11 +84,11 @@ const EVENT_TYPE_MEMBERS: Record<EventType, true> = {
  * Every event type Dispatch writes to its log, sorted: the members of the `DispatchEvent` union,
  * held to it by `EVENT_TYPE_MEMBERS`. `scripts/gen-go.ts` writes it into envoy's
  * `internal/contracts` as `DispatchEventTypes`, so a Go reader that sorts every type, as the
- * keyword fill's inventory test does, learns of a new one from the same list.
+ * keyword fill's inventory test does, learns of a new one from the same list. The sort is marked
+ * pure, so a bundle that never reads the list (the dashboard's) builds none of it at load.
  */
-export const DISPATCH_EVENT_TYPES: readonly EventType[] = (
-  Object.keys(EVENT_TYPE_MEMBERS) as EventType[]
-).sort();
+export const DISPATCH_EVENT_TYPES: readonly EventType[] = /* @__PURE__ */ (() =>
+  (Object.keys(EVENT_TYPE_MEMBERS) as EventType[]).sort())();
 
 /**
  * Whether `value` names an event type of the `DispatchEvent` union, so a reader of a frame can

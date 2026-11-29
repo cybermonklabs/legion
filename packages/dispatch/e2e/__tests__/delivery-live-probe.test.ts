@@ -157,7 +157,7 @@ async function readLines(
   if (pending !== "") onLine(pending);
 }
 
-/** The probe as the eleven rows that drive it start it: a process of its own, which the row reads
+/** The probe as the twelve rows that drive it start it: a process of its own, which the row reads
  *  line by line and signals itself, so it is no bounded child, since a bound would kill a process
  *  the row still uses. Each of those rows waits for the line it needs through `lineBy` and for the
  *  probe's exit through `exitAfter`, and each of those waits ends at the short bound, failing with

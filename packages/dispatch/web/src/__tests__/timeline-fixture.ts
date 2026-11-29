@@ -12,7 +12,7 @@ import type {
 } from "../api/types";
 
 /** The window every row of `timelineRows` falls in: a 28-day preset as Dispatch resolved it. */
-export const TIMELINE_WINDOW = { from: "2026-10-26T00:00:00Z", to: "2026-11-24T00:00:00Z" };
+const TIMELINE_WINDOW = { from: "2026-10-26T00:00:00Z", to: "2026-11-24T00:00:00Z" };
 
 /** A merge of pull request `number` at `at`. */
 export function mergeRow(
