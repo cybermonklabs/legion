@@ -57,7 +57,7 @@ import (
 // delivered. The server walks the stream from there, every block written since that record, which
 // is little while requests arrive every few seconds and more after a quiet spell. A watch that has
 // delivered no record yet starts at the stream's first sequence, a walk of the bucket whole, which a
-// reconnect during its read costs.
+// reconnect or a missed heartbeat check costs.
 //
 // End ends it at the process's shutdown.
 type VerifyWatch struct {
