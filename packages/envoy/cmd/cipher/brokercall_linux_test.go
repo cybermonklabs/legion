@@ -33,21 +33,23 @@ import (
 // --helper` exits 1 naming ENROLL_OUTCOME_UNKNOWN and saying the outcome is unknown, and writes
 // no enrollment file, while the broker holds the row. The helper's two clocks are fakes the row
 // moves. On the broker's, the helper's first poll of the machine login waits exactly the device
-// authorization's 5 s interval. On the op's, the enroll arms its bound at exactly 20 s and the
-// helper's timer at 21 s, gives no answer before the row moves that clock, and answers once the
-// row moves it to the bound alone. The answer is the one the bound's end of the request gives
-// (requestReach.settle): its cause says the request may have reached the broker, not the cause
-// the helper's timer would give. The same command again, answered at once, exits 0 with that
-// row's id, and the broker still holds that one live row.
+// authorization's 5 s interval. On the op's, the enroll arms its bound at exactly 20 s, the
+// helper's timer at 21 s and the connection's deadline at 25 s, gives no answer before the row
+// moves that clock, and answers once the row moves it to the bound alone. The answer is the one
+// the bound's end of the request gives (requestReach.settle): its cause says the request may have
+// reached the broker, not the cause the helper's timer would give. The same command again,
+// answered at once, exits 0 with that row's id, and the broker still holds that one live row.
 func TestEnrollThroughTheHelperPastTheBoundSaysTheOutcomeIsUnknown(t *testing.T) {
 	// Not parallel: it signals the test process or changes its signal handling (main.serveRealHelperWith, (*Server).Serve, (*Server).handle, (*Server).unenrollSessionKey, (*Broker).Revoke, (*Broker).signingAuthority, (*SignInAuthority).Current, (*Client).Token, (*Client).tradeHeld, (*Client).trade, (*ExternalAccountIdentity).Token, (gcloudToken).Token, main.runGcloud, main.runRecorded, main.watchSignalsWhileGcloudRuns, signal.Notify at secret_gcp.go:558); it sets a package variable the package's other tests read (main.serveRealHelperWith, (*Server).Serve, (*Server).handle, (*Server).unenrollSessionKey, (*Broker).Revoke, (*Broker).signingAuthority, (*SignInAuthority).Current, (*Client).Token, (*Client).tradeHeld, (*Client).trade, (*ExternalAccountIdentity).Token, (gcloudToken).Token, main.runGcloud, main.runRecorded, runningGcloud set at secret_gcp.go:516).
 	// The row's own durations, never read from the code under test: the device authorization's
 	// poll interval (RFC 8628's 5 s, which the rig's broker sends), the helper's bound on one
-	// broker-call op, and how long after the bound the helper's timer answers.
+	// broker-call op, how long after the bound the helper's timer answers, and how long after the
+	// timer the connection stays open for the answer's write.
 	const (
 		pollWait = 5 * time.Second
 		opBound  = 20 * time.Second
 		opSlack  = time.Second
+		opSpare  = 4 * time.Second
 	)
 	start := time.Date(2026, time.November, 28, 9, 0, 0, 0, time.UTC)
 	opFake, loginFake := clocktest.New(start), clocktest.New(start)
@@ -83,9 +85,10 @@ func TestEnrollThroughTheHelperPastTheBoundSaysTheOutcomeIsUnknown(t *testing.T)
 	cmd := exec.Command(binary, args...)
 	cmd.Env = append(append(append(os.Environ(), hostIsolation(t)...), "AGENT_SECRETS_URL="+rig.URL, "AGENT_SECRETS_KEY_DIR="+keyDir), env...)
 	c := startCall(t, cmd)
-	// brokerCall arms the op's bound before it starts the op and its timer after, so the transport
-	// can hold the answer before the timer is armed. The machine login's op left neither: brokerCall
-	// ends the one and stops the other as it returns.
+	// brokerCall sets the connection's deadline and arms the op's bound before it starts the op,
+	// and its timer after, so the transport can hold the answer before the timer is armed. The
+	// machine login's op left none of them: brokerCall ends the bound and stops the timer as it
+	// returns, and the connection's deadline stops when its handler does.
 	type opState struct {
 		Held  int64
 		Armed []time.Time
@@ -97,15 +100,15 @@ func TestEnrollThroughTheHelperPastTheBoundSaysTheOutcomeIsUnknown(t *testing.T)
 			t.Fatalf("enroll --helper exited before the row moved the helper's op to its bound (the op's clock holds %+v): exit %d, stdout %q, stderr %q", state, cmd.ProcessState.ExitCode(), c.stdout.String(), c.stderr.String())
 		}
 	}
-	held := testwait.Until(t, "the transport to hold the enrollment's answer while the helper's op arms its bound and its timer", func() (opState, bool) {
+	held := testwait.Until(t, "the transport to hold the enrollment's answer while the helper's op arms its bound, its timer and its connection's deadline", func() (opState, bool) {
 		state := opState{Held: slow.held.Load(), Armed: opFake.Armed()}
 		requireNoAnswer(state)
-		return state, state.Held == 1 && len(state.Armed) == 2
+		return state, state.Held == 1 && len(state.Armed) == 3
 	})
 	requireNoAnswer(held)
 	now := opFake.Now()
-	if want := []time.Time{now.Add(opBound), now.Add(opBound + opSlack)}; !slices.EqualFunc(held.Armed, want, time.Time.Equal) {
-		t.Fatalf("while the transport holds the enrollment's answer the helper's op has armed %v on its clock; want only %v, its %s bound and its timer %s after that", held.Armed, want, opBound, opSlack)
+	if want := []time.Time{now.Add(opBound), now.Add(opBound + opSlack), now.Add(opBound + opSlack + opSpare)}; !slices.EqualFunc(held.Armed, want, time.Time.Equal) {
+		t.Fatalf("while the transport holds the enrollment's answer the helper's op has armed %v on its clock; want only %v: its %s bound, its timer %s after that and the connection's deadline %s after the timer", held.Armed, want, opBound, opSlack, opSpare)
 	}
 	opFake.Advance(opBound)
 	exit := c.end(t)

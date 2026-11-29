@@ -20,12 +20,16 @@ import (
 )
 
 // expiryLogin logs b in against f, whose poll answers issued at once, and waits for the
-// credential to be installed.
+// credential to be installed. Where b runs on a fake clock (installExpiryTimers), it moves that
+// clock to the login's first poll (fireFirstPoll), which waits on it.
 func expiryLogin(t *testing.T, b *Broker) *machineCredential {
 	t.Helper()
 	before := b.cred.Load()
 	if _, err := b.Login(context.Background(), "example-host-devbox"); err != nil {
 		t.Fatal(err)
+	}
+	if fake, ok := b.Clock.(*clocktest.Fake); ok {
+		fireFirstPoll(t, fake)
 	}
 	return testwait.Until(t, "the login to install a credential", func() (*machineCredential, bool) {
 		cred := b.cred.Load()
