@@ -164,16 +164,16 @@ func expireStoredRoster(t *testing.T, served *server) {
 
 // The deployment's TTLs are the ones the route_status comment promises: an answer serves five
 // seconds, a listener that did not answer is left alone for five as well, and a fetch is bounded
-// by routeRosterTimeout's two seconds. It reads the server register mounts, the only one a
-// deployment runs.
+// by routeRosterTimeout's two seconds, no test's override. It reads the server register mounts,
+// the only one a deployment runs.
 func TestTheDeploymentsRosterCacheKeepsAnAnswerAndASilenceFiveSeconds(t *testing.T) {
 	t.Parallel()
 	rosters := &register(http.NewServeMux(), t.Context(), Deps{}).rosters
 	if rosters.ttl != 5*time.Second || rosters.silenceTTL != 5*time.Second {
 		t.Fatalf("the server a deployment runs keeps an answer %s and a silence %s, want 5s and 5s", rosters.ttl, rosters.silenceTTL)
 	}
-	if routeRosterTimeout != 2*time.Second {
-		t.Fatalf("the server a deployment runs bounds a fetch by routeRosterTimeout %s, want 2s", routeRosterTimeout)
+	if rosters.timeout != 0 || routeRosterTimeout != 2*time.Second {
+		t.Fatalf("the server a deployment runs bounds a fetch by %s over routeRosterTimeout %s, want no override of 2s", rosters.timeout, routeRosterTimeout)
 	}
 }
 

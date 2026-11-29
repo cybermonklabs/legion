@@ -147,6 +147,12 @@ type rosterCache struct {
 	// Zero keeps nothing past the fetch, though the reads that arrive while it runs still share it.
 	ttl        time.Duration
 	silenceTTL time.Duration
+	// timeout overrides the bound on a fetch's listener read; zero, which every server the
+	// deployment builds leaves it, means routeRosterTimeout. Either runs on the server's clock
+	// (Deps.Clock). Only a test whose server runs on the real clock sets it, so that how long its
+	// listener takes to answer is its own choice rather than a race against two seconds of wall
+	// clock; a test on a clocktest fake moves the fake to the bound instead.
+	timeout time.Duration
 
 	mu sync.Mutex
 	// built is the roster this process last built from a stored answer, and builtSent that
@@ -422,7 +428,7 @@ func (s *server) storeRouteRoster(ctx context.Context, sent time.Time, own route
 // clock, and answers its roster, unanswered with the listener client's error when it did not
 // answer.
 func (s *server) listRouteRoster(ctx context.Context) routeRoster {
-	ctx, cancel := s.clock().WithTimeout(ctx, routeRosterTimeout)
+	ctx, cancel := s.clock().WithTimeout(ctx, cmp.Or(s.rosters.timeout, routeRosterTimeout))
 	defer cancel()
 	sessions, err := s.deps.Envoy.Sessions(ctx)
 	var refilling *envoy.RefillingError

@@ -259,9 +259,10 @@ type Deps struct {
 	// resolves its caller again (whileCallerResolves), the bound on each listener lookup of a
 	// comment's route and mentions (resolveMentionTarget's mentionLookupTimeout), the read of a
 	// role's holder (roleHolderMayBe), the bound on listRouteRoster's read of the listener's
-	// session list (routeRosterTimeout), the budget of a broadcast's resolution of its recipients
-	// (resolveBroadcastSessions, broadcastResolveAllowance), the listener client's window, the
-	// take-over's tries (takeoverRetry), the related-item check's allowance
+	// session list (routeRosterTimeout, or rosterCache.timeout where a test sets one), the budget
+	// of a broadcast's resolution of its recipients (resolveBroadcastSessions,
+	// broadcastResolveAllowance), the listener client's window, the take-over's tries
+	// (takeoverRetry), the related-item check's allowance
 	// (relatedBounds), an agent view's wait for its replay (agentStreamReplayTimeout) and the time
 	// each access-log line records (accesslog.HandlerOn), which a test hands AnswersLatency's
 	// clock too. Every bound this package puts on a listener lookup runs on it, as the listener

@@ -631,8 +631,8 @@ func TestARouteStatusFilterAnswersAFailedRosterReadAsTheDatabases(t *testing.T) 
 
 // secondRouteStatusServer is a second server process beside served: the same database, the same
 // listener and the same clock, but a pool of its own (storetest.SecondProcess), a roster cache of
-// its own with served's TTLs, and its own single-flight fetch, so the two share only what Postgres
-// holds, as two envoy-dispatch processes do.
+// its own with served's TTLs and fetch bound, and its own single-flight fetch, so the two share
+// only what Postgres holds, as two envoy-dispatch processes do.
 func secondRouteStatusServer(t *testing.T, served *server) (http.Handler, *server) {
 	t.Helper()
 	deps := served.deps
@@ -641,6 +641,7 @@ func secondRouteStatusServer(t *testing.T, served *server) (http.Handler, *serve
 	other := register(mux, served.lifetime, deps)
 	t.Cleanup(func() { waitBackgroundOf(t, other) })
 	other.rosters.ttl, other.rosters.silenceTTL = served.rosters.ttl, served.rosters.silenceTTL
+	other.rosters.timeout = served.rosters.timeout
 	return mux, other
 }
 
