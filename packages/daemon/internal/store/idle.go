@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
+	"github.com/sjawhar/legion/daemon/internal/store/plansql"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -836,15 +837,13 @@ func deleteIssueRelease(ctx context.Context, tx pgx.Tx, project, issue string) e
 
 // issueStepRoleColumn is the role of the step the task of issue i's generation stands at, "" where
 // its plan rows hold none or the task stands at no step: the subquery record.issueColumns ends
-// with, written here a second time over the alias i, since store and record import neither each
-// other. The idle view, a release's cancel (readIssueStanding) and an update round's keep
-// (PodKeepOf) read it, so each names the worker of a step's open phase as the issue's own record
-// does (record.Issue.StepRole).
+// with, over the alias i (plansql.StepRole). The idle view, a release's cancel (readIssueStanding)
+// and an update round's keep (PodKeepOf) read it, so each names the worker of a step's open phase
+// as the issue's own record does (record.Issue.StepRole).
 // No statement here judges a queued start by it: whether a start is the work of the step the task
 // stands at is record.Issue.HoldsQueued's one statement to say, which the workflow asks of the
 // starts PodRecords.SlotWaitingStarts reads.
-const issueStepRoleColumn = `coalesce((select s.role from plan_tasks t join plan_steps s on s.issue = t.issue and s.generation = t.generation and s.task = t.task and s.position = t.position
-			where t.issue = i.key and t.generation = i.generation and t.running_kind = 'step'), '')`
+var issueStepRoleColumn = plansql.StepRole("i")
 
 // IdleRecords is the record's half of the idle view: through tx, the view's own transaction, it
 // gives each of claims, the claims of issue's pod while issue stands at at with stepRole the role
@@ -897,19 +896,23 @@ func (s *Store) idleRecordsOf() IdleRecords {
 // takes its root's project when the workflow writes it, so the root of a record of this project
 // is this project's too.
 //
-// The view's StepRole is issueStepRoleColumn.
+// The view's StepRole and PlaceRole are the two subqueries record.issueColumns ends with, over the
+// alias i (issueStepRoleColumn, plansql): the role of the step the task of the issue's generation
+// stands at, and the role of the claim that works the task's place, which a test holds equal to the
+// issue's read.
 func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records IdleRecords) (pods.IdleView, error) {
 	view := pods.IdleView{Issue: issue, Project: project}
 	var issueGeneration, rootGeneration int64
-	var issuePhase, rootPhase, stepRole string
+	var issuePhase, rootPhase, stepRole, placeRole string
 	err := tx.QueryRow(ctx, `select i.tree, i.phase, i.status, i.generation, i.linger_until,
 		root.phase, root.status, root.generation, root.linger_until,
 		root.phase = 'awaiting_person', root.awaiting_answered_at is not null,
-		`+issueStepRoleColumn+`
+		`+issueStepRoleColumn+`,
+		`+plansql.PlaceRole("i")+`
 		from issues i join issues root on root.key = i.tree where i.key = $1 and lower(i.project) = $2`, issue, project).Scan(
 		&view.Tree, &issuePhase, &view.Status, &issueGeneration, &view.LingerUntil,
 		&rootPhase, &view.Root.Status, &rootGeneration, &view.Root.LingerUntil,
-		&view.Root.AwaitingPerson, &view.Root.Answered, &stepRole)
+		&view.Root.AwaitingPerson, &view.Root.Answered, &stepRole, &placeRole)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return view, nil
@@ -918,7 +921,7 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 	}
 	view.Found = true
 	view.Phase, view.Root.Phase = phase.Phase(issuePhase), phase.Phase(rootPhase)
-	view.StepRole = claim.Role(stepRole)
+	view.StepRole, view.PlaceRole = claim.Role(stepRole), claim.Role(placeRole)
 	view.Generation, view.Root.Generation = uint64(issueGeneration), uint64(rootGeneration)
 
 	claims, err := tx.Query(ctx, `select c.token, c.role, c.state, c.plugin_contract,

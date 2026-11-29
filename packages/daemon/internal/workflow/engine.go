@@ -3609,7 +3609,7 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	// phase starts (start): the phase's worker, and for accepting, whose role is the architect, a
 	// child's failed architect started again and the accepting step.
 	if mergedAlready {
-		if err := e.startStandingStep(ctx, tx, issue, w); err != nil {
+		if err := e.startStandingStep(ctx, tx, issue, w, nil); err != nil {
 			return err
 		}
 	} else if err := e.start(ctx, tx, issue, w, starting, func(at Standing) string {

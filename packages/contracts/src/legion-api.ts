@@ -903,12 +903,22 @@ const legionIssue = z.object({
   key: nonEmptyString.optional(),
   generation: z.number().int().nonnegative().optional(),
   phase: z.enum(LEGION_PHASES),
-  /** The role of the deployment or of the issue's plan that works the issue's running step, where
-   * the issue stands at `step` or its hold took it out of `step` (the deployment roles' contract
-   * entry): no phase names such a role, so the phase alone does not say who works the issue.
-   * Absent at every other phase, whose role the phase names, and from every issue of the body the
-   * route serves a caller below that entry, which is served an issue at `step` as `implementing`. */
+  /** The role of the deployment or of the issue's plan whose step the issue's task runs, where the
+   * issue stands at `step` or its hold took it out of `step` (the deployment roles' contract
+   * entry): no phase names such a role. It is the step's role: the step's agent works it, unless
+   * the step's key is `owner`, where the owner does (`placeRole` names the role that works the
+   * place). Absent at every other phase, whose role the phase names, and from every issue of the
+   * body the route serves a caller below that entry, which is served an issue at `step` as
+   * `implementing`. */
   stepRole: stepRole.optional(),
+  /** The role of the claim that works the place where the issue's task stands (daemon API entry
+   * 20261129092257 (place-role)), read from its plan rows: `architect` at a step or a retro the
+   * owner does, the step's own role at any other step, and `implementer` at any other retro; held
+   * with the place while a hold stands. It says who works an issue where the phase names another
+   * role: at an owner's `implementer:owner` step the phase is `implementing` and the architect
+   * works it. Absent on an issue with no plan rows, at the merge, before the first step, and from
+   * every issue of the body the route serves a caller below that entry. */
+  placeRole: stepRole.optional(),
   status: nonEmptyString.optional(),
   /** The key of the root of the issue's tree, equal to `key` on a root (contract 51). A child
    * holds an admission slot of its own, so neither `admission.active` nor `admission.waiting`

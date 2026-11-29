@@ -681,6 +681,9 @@ func servedAt(t *testing.T, body []byte, contract int) []byte {
 	if contract < entryNumber(strandedTokenContract) {
 		strandedWithoutTokens(served)
 	}
+	if contract < entryNumber(placeRoleContract) {
+		issuesWithoutPlaceRole(served)
+	}
 	servedShape(served, contract)
 	encoded, err := json.Marshal(served)
 	if err != nil {
@@ -702,8 +705,9 @@ func servedAt(t *testing.T, body []byte, contract int) []byte {
 // experiment assignments, the two times of each issue's entry task, each repository's `apps`, the
 // project's pause, each root's `treeRuns`, the gated steps of a root on an ancestor's basis, the
 // four keys of a correction of an issue's repository, the daemon block's `stateSeq`, the
-// repository caches' word for the source of their capability row and the intake's give-ups among
-// the keys it is served without, its repositories block in the shape contract 152 gave it, and
+// repository caches' word for the source of their capability row, the intake's give-ups and each
+// issue's `placeRole` (placeRoleContract's band, withoutPlaceRole) among the keys it is served
+// without, its repositories block in the shape contract 152 gave it, and
 // each issue at step served as implementing with no claim of a role of the deployment, since such
 // a pod is below every row of stateNarrowings and of valueStrips. The measure of a tree that has
 // stopped is read in finer grain by quiet_time_test.go, the two times by
@@ -974,6 +978,14 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body := stateFrom(t, populatedState(t), tc.remote, tc.claims)
+
+			// A caller below placeRoleContract, every pod this table places, is served no issue's
+			// `placeRole` (withoutPlaceRole), which a strict reader of an older plugin refuses;
+			// a caller at the entry or above is served it on each issue whose plan rows give one.
+			if served, want := strings.Contains(string(body), `"placeRole"`), tc.contract >= entryNumber(placeRoleContract); served != want {
+				t.Errorf("the state carries an issue's `placeRole` = %v, want %v: the caller is at contract %d, and placeRoleContract is %d",
+					served, want, tc.contract, entryNumber(placeRoleContract))
+			}
 
 			wakes, carried := wakesServed(t, body)
 			if carried != tc.wakes {
@@ -1249,6 +1261,8 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 			// And below strandedTokenContract, so no claim nothing will wake carries its `token`
 			// (withoutStrandedTokens).
 			strandedWithoutTokens(want)
+			// And below placeRoleContract, so no issue carries its `placeRole` (withoutPlaceRole).
+			issuesWithoutPlaceRole(want)
 			// Every row that reaches here is below supervise.PodUpdateContract, which is below
 			// both of the contracts servedShape reads: such a caller is served each check
 			// without `role` and both fix-attempt stand-ins.
@@ -1315,6 +1329,15 @@ func strandedWithoutTokens(body map[string]any) {
 				delete(view, "token")
 			}
 		}
+	}
+}
+
+// issuesWithoutPlaceRole takes `placeRole` off each issue of a baseline body, the issue a caller
+// below placeRoleContract is served (api's withoutPlaceRole).
+func issuesWithoutPlaceRole(body map[string]any) {
+	issues, _ := body["issues"].(map[string]any)
+	for _, issue := range issues {
+		delete(issue.(map[string]any), "placeRole")
 	}
 }
 

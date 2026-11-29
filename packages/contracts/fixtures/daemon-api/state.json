@@ -182,6 +182,7 @@
       "key": "LEGION-208",
       "generation": 3,
       "phase": "implementing",
+      "placeRole": "implementer",
       "status": "in_progress",
       "tree": "LEGION-208",
       "treeRuns": true,
@@ -1120,6 +1121,7 @@
       "generation": 1,
       "phase": "step",
       "stepRole": "checker",
+      "placeRole": "checker",
       "startWaitsForPod": [
         {
           "role": "checker",
@@ -1160,6 +1162,7 @@
       "generation": 1,
       "phase": "held",
       "stepRole": "checker",
+      "placeRole": "checker",
       "status": "in_progress",
       "tree": "LEGION-241",
       "treeRuns": true,

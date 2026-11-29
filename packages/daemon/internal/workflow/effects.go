@@ -477,10 +477,10 @@ func (e *Engine) suspend(ctx context.Context, tx pgx.Tx, issue record.Issue, rol
 const testerVerdictLabel = "Tester's verdict"
 
 // start starts what a move of issue into the phase it now stands in starts, from being the phase
-// the move left. Its two callers are the transition and the return out of awaiting_children
-// (ReturnFromChildren), so a move into a phase starts the same things whichever makes it: a held
-// accepting whose pull request merged during the wait goes back on today's path into accepting
-// (dispatch://INFRA-3320 R12).
+// the move left. Its callers are the transition, the return out of awaiting_children
+// (ReturnFromChildren), a task started again (restartTask), and a held retro (StartHeldRetro), so a
+// move into a phase starts the same things whichever makes it: a held accepting whose pull request
+// merged during the wait goes back on today's path into accepting (dispatch://INFRA-3320 R12).
 //
 // A phase worker, role, is started on work, the task composed for it, in a start stamped with that
 // phase and with the entry it raises for that role (enter), which keeps work as the task the role
@@ -494,29 +494,32 @@ const testerVerdictLabel = "Tester's verdict"
 // and is the caller's to read: the issue record already names the phase it moved into by the time
 // a start is made. A phase with no worker starts nobody.
 //
-// The architect's two phases (phase.RoleFor), admitted and accepting, start no worker: the
-// architect is already started — admission starts a root's with its tree and a child's own starts
-// with the child's first phase (StartFirstPhase). They start the step the issue stands in, which
-// no worker's start begins (startStandingStep): accepting's step, and nothing for admitted, which
-// runs none (stepAt). The start of the owner's acceptance tells its owner, the issue's own
-// architect, the step as one owner-step with the task told composes (tellOwnersAcceptance), so
-// accepting is told the whole task a worker's start is given.
+// Who the agent is, start reads from the walk at the issue's place, whatever role its caller
+// passes. Where that agent is the owner of the task (Walk.OwnerAt: a step of the key owner, or a
+// retro the owner does), no worker starts: the owner's step starts (startOwnersStep), and the owner
+// is told. The architect's two phases of a run with no plan rows (phase.RoleFor), admitted and
+// accepting, start no worker either: the architect is already started — admission starts a root's
+// with its tree and a child's own starts with the child's first phase (StartFirstPhase). They start
+// the step the issue stands in, which no worker's start begins (startStandingStep): accepting's
+// step, the owner's acceptance of the default steps, which tells its owner the step as one
+// owner-step with the task told composes (startStep), and nothing for admitted, which runs none
+// (stepAt).
 //
 // Every phase start of a child, the move into accepting among them, first starts the child's own
-// architect again when its claim has failed (reviveArchitect). The phase starts are the one place
-// in the workflow that does this, since the transitions and the return out of awaiting_children
-// (ReturnFromChildren) are the only phase starts. Outside the
-// workflow, a re-admission brings a mid-phase child's failed architect back with the member's
-// other roles (admit's startMidPhaseMembers), and so does an operator's retry. A restart of a held
-// phase (restart), a promoted start (StartPromotedWorker), an owed entry (SendOwedEntry) and a
-// resume task each hand a role the work of a phase the issue already stands in, and the owed-entry
-// sweep runs every minute, so none of them revives the architect.
+// architect again when its claim has failed (reviveArchitect). In the workflow one other place
+// starts it again: its failure, where the child stands at a step of its own (restartFailedOwner).
+// The transitions and the return out of awaiting_children (ReturnFromChildren) are the phase
+// starts. Outside the workflow, a re-admission brings a mid-phase child's failed architect back
+// with the member's other roles (admit's startMidPhaseMembers), and so does an operator's retry. A
+// restart of a held phase (restart), a promoted start (StartPromotedWorker), an owed entry
+// (SendOwedEntry) and a resume task each hand a role the work of a phase the issue already stands
+// in, and the owed-entry sweep runs every minute, so none of them revives the architect.
 //
 // told composes the start's task from where the work stands (standingPart), which start reads only
-// for a worker it starts or an owner it tells: a phase that starts nobody is told no task, and done, which
-// holds no place in the line of an issue's plan, has no standing to name. w is the walk of issue's run as
-// its caller read it, after any move of its task (moveTask), which the standing and the entry read
-// in place of a read of their own: a transition reads its walk once.
+// for an agent it starts or tells: a phase that starts nobody is told no task, and done, which
+// holds no place in the line of an issue's plan, has no standing to name. w is the walk of issue's
+// run as its caller read it, after any move of its task (moveTask), which the standing and the
+// entry read in place of a read of their own: a transition reads its walk once.
 func (e *Engine) start(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, role claim.Role, told func(Standing) string,
 	from phase.Phase, movedBack bool,
 ) error {
@@ -526,11 +529,11 @@ func (e *Engine) start(ctx context.Context, tx pgx.Tx, issue record.Issue, w Wal
 	if err := e.reviveArchitect(ctx, tx, issue); err != nil {
 		return err
 	}
+	if w.OwnerAt(w.Place) {
+		return e.startOwnersStep(ctx, tx, issue, w, told, from, movedBack)
+	}
 	if role == claim.RoleArchitect {
-		if err := e.startStandingStep(ctx, tx, issue, w); err != nil {
-			return err
-		}
-		return e.tellOwnersAcceptance(ctx, tx, issue, w, told)
+		return e.startStandingStep(ctx, tx, issue, w, told)
 	}
 	at, err := e.standingPart(ctx, tx, issue, w)
 	if err != nil {
@@ -543,16 +546,49 @@ func (e *Engine) start(ctx context.Context, tx pgx.Tx, issue record.Issue, w Wal
 	return e.started(ctx, tx, issue, role, in.to, in.task, in.entry, startMarks{stored: true})
 }
 
+// startOwnersStep starts the step or the retro at w.Place, whose agent is the owner of the task: it
+// raises the entry on the phases row of the place's role, under the owner's claim, with the task a
+// worker of that place would be sent, the round's sentences of a review step among it, and writes
+// the run's one start record, which tells the owner that task (enter, whose step token is the
+// owner's, record.OwnerClaim through stepToken, and startStep, the one place an owner's run is
+// told). No claim starts. The place's role is its worker's (record.PlaceWorker): the step's own
+// role at a step, the owner's acceptance among them, so its row and its record name the step the
+// owner does; at the retro the role of the retro. Its two callers are every start of a run of the
+// owner's on plan rows: start, for a transition, a task started again, a held retro and a return
+// out of awaiting_children, and StartStepRecord, for a re-admission's promotion, with the phase's
+// resume task.
+func (e *Engine) startOwnersStep(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, told func(Standing) string,
+	from phase.Phase, movedBack bool,
+) error {
+	at, err := e.standingPart(ctx, tx, issue, w)
+	if err != nil {
+		return err
+	}
+	worker, _ := w.workerAt(w.Place)
+	_, err = e.enter(ctx, tx, issue, &w, worker.Role, told(at), from, movedBack, nil)
+	return err
+}
+
 // startStandingStep starts the step issue stands in on w, the walk of its run (standingStep),
 // under the agent that step names (startNamedStep), and nothing where it stands in no step: the
-// start of a step no phase worker's start begins, accepting's (start) and a merge GitHub has
-// already made (transition).
-func (e *Engine) startStandingStep(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) error {
+// start of a step no phase worker's start begins, accepting's of a run with no plan rows (start)
+// and a merge GitHub has already made (transition). Where the step is the owner's, the default
+// steps' acceptance:owner of a run with no plan rows, the start tells the owner the task told
+// composes from where the work stands (standingPart); told is nil for a start that tells nobody.
+func (e *Engine) startStandingStep(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, told func(Standing) string) error {
 	step, ok := standingStep(w, issue)
 	if !ok {
 		return nil
 	}
-	return e.startNamedStep(ctx, tx, issue, step)
+	task := ""
+	if step.owner && told != nil {
+		at, err := e.standingPart(ctx, tx, issue, w)
+		if err != nil {
+			return err
+		}
+		task = told(at)
+	}
+	return e.startNamedStep(ctx, tx, issue, step, task)
 }
 
 // reviveArchitect queues the start of the architect of issue, a child, when the store records its
@@ -658,6 +694,17 @@ func childArchitectStart(issue record.Issue) record.SuperviseRequest {
 // (supervise.Machine.queue). Its task is told as start's is, from the standing it reads only for
 // a worker it starts.
 //
+// The architect's phase starts nobody, except where the issue stands at a step or a retro the
+// owner does, its default acceptance among them (standing.owner; the role the caller reads there,
+// record.Issue.RoleAt, is the architect): there the retry tells the owner its step again, with the
+// retry's task, as a worker is sent its task again, and starts no run (tellOwner). It tells nothing
+// while an owner-step of the step's open run still waits in the outbox
+// (record.Store.OwnerStepPending, the check owedOwnersStep reads): a retry starts no run, so a
+// second would tell the owner its step twice; one of another run holds back nothing, since the
+// executor finishes it undelivered. The operator's retry of the owner's claim (`legion claims
+// retry`) reaches it through restartPhase, after the route relaunched the claim through its
+// machine (api's retryStart).
+//
 // It is marked decided as well (record.SuperviseRequest.Decided), the one phase worker's start
 // that is: every road into it is a person's or the issue's architect's own request — the
 // architect's retry_or_escalate, the operator's `legion claims retry` of a phase worker
@@ -681,12 +728,15 @@ func childArchitectStart(issue record.Issue) record.SuperviseRequest {
 // (withBaseMergeRun) and, for the reviewer, the round's sentences the queue adds (queuedRow). So a
 // held start keeps neither, and the return decorates it once.
 func (e *Engine) restart(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, told func(Standing) string, freshSession bool) error {
-	if role == "" || role == claim.RoleArchitect {
+	if role == "" {
 		return nil
 	}
 	w, err := e.walk(ctx, tx, issue)
 	if err != nil {
 		return err
+	}
+	if role == claim.RoleArchitect {
+		return e.retellOwnersStep(ctx, tx, issue, w, told)
 	}
 	at, err := e.standingPart(ctx, tx, issue, w)
 	if err != nil {
@@ -1391,10 +1441,11 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, issue record.Issue, w *Wa
 	}
 	// Every entry a phase worker is handed is the start of a run of its step: a transition's start
 	// and the promotion's start of a mid-phase member (StartPromotedWorker), under the claim of the
-	// step's agent written on the row above. The architect's own entry, which answered above, is no
-	// step of the issue's task.
+	// step's agent written on the row above, and the start of a step the owner does
+	// (startOwnersStep), whose start tells the owner the task this entry holds (startStep). The
+	// architect's own entry, which answered above, is no step of the issue's task.
 	if step, ok := standingStep(*w, issue); ok {
-		if err := e.startStep(ctx, tx, issue, step, to.claim); err != nil {
+		if err := e.startStep(ctx, tx, issue, step, to.claim, row.EntryTask); err != nil {
 			return entered{}, err
 		}
 	}

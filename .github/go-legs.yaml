@@ -89,6 +89,7 @@ packages/daemon:
       - internal/runtime
       - internal/registry
       - internal/store/storetext
+      - internal/store/plansql
       - internal/testwait
       - internal/notify
       - internal/runtime/shellprefix

@@ -351,6 +351,15 @@ type Issue struct {
 	// generation), "" where the run has no plan rows or its task stands at no step. It is read
 	// only: PutIssue writes nothing of it, and workflow's moveTask sets it on the issue it moves.
 	StepRole claim.Role
+	// PlaceRole is the role of the claim that works the place where the issue's one task stands,
+	// running or stopped (plan_tasks.running_kind step or retro): the architect where the agent
+	// there is the owner of the task (a step of the key owner, or the retro of a task whose last step
+	// of the type implementation is the owner's), the step's role at any other step, and the
+	// implementer at any other retro: the claim's role of PlaceWorker (Worker.ClaimRole); "" with
+	// no plan rows, at the merge, and while no place runs. It is read with the issue from its plan
+	// rows, and only read: PutIssue writes nothing of it, and workflow's moveTask sets it on the
+	// issue it moves (Walk.PlaceRole, the same rule).
+	PlaceRole claim.Role
 	// ClaimLeft is why the newest claim release that judged the issue's Dispatch holder left that
 	// holder's claim (ClaimRelease, which the outbox's releaseClaim runs), nil for none: a release
 	// that took the claim, or that found none, clears it. Only Store.RecordClaimLeft writes it, and
@@ -828,10 +837,11 @@ func (i Issue) Answered() bool { return i.AwaitingPerson() && i.Awaiting.Answere
 
 // WorkingPhase is the phase the issue's worker works: the phase its hold left while it is held —
 // the one whose worker's claim failed — and the phase it stands in otherwise. It is the one rule:
-// the role that works the issue at it (RoleAt: workflow.RoleFor of it, or at step the role of the
-// running step) is the role whose failure holds the issue, the role the stranded report names,
-// and the role the operator's retry of a phase worker acts for (api's retryClaim), which read it
-// here rather than each keeping a copy to drift from.
+// i.RoleAt(i.WorkingPhase()) is the role whose failure holds the issue where a phase worker works
+// the place, the role the stranded report names of a phase worker, and the role the operator's
+// retry starts that phase again for (api's restartWorkedPhase), the owner's at a place of its own
+// among them: the role of the claim that works the task's place, the architect at a step or a
+// retro the owner does. Each reads it here rather than keeping a copy to drift from.
 func (i Issue) WorkingPhase() phase.Phase {
 	if i.Hold != nil {
 		return i.Hold.From
@@ -839,14 +849,80 @@ func (i Issue) WorkingPhase() phase.Phase {
 	return i.Phase
 }
 
-// RoleAt is the role that works the issue at p: the role of the step its task stands at
-// (StepRole) for phase.Step, whose role the plan names, and phase.RoleFor(p) for every other
-// phase.
+// RoleAt is the role that works the issue at p: the role of the claim that works its task's place
+// (PlaceRole) where it is set and p is the phase the issue works (WorkingPhase: its phase, or the
+// one its hold left), a phase that place runs as (placeRunsAs), so the owner's step and the
+// owner's retro answer the architect; otherwise the role of the step its task stands at (StepRole)
+// for phase.Step, whose role the plan names, and phase.RoleFor(p) for every other phase.
 func (i Issue) RoleAt(p phase.Phase) claim.Role {
+	if i.PlaceRole != "" && p == i.WorkingPhase() && placeRunsAs(i.PlaceRole, p) {
+		return i.PlaceRole
+	}
 	if p == phase.Step {
 		return i.StepRole
 	}
 	return phase.RoleFor(p)
+}
+
+// placeRunsAs says whether a place whose claim's role is role runs as p: the retro, whatever role
+// does it; a step of the owner (the architect) at any phase a step runs as; and any other step at
+// the phase its role runs as (plan.RunsAs). Admitted, held, merging, done and awaiting_person are
+// none.
+func placeRunsAs(role claim.Role, p phase.Phase) bool {
+	switch p {
+	case phase.Retro:
+		return true
+	case phase.Planning, phase.Implementing, phase.Testing, phase.Reviewing, phase.Accepting, phase.Step:
+		return role == claim.RoleArchitect || plan.RunsAs(string(role)) == p
+	}
+	return false
+}
+
+// OwnersPlace says whether the place where issue's task stands now is the owner's own to work: a
+// step of the key owner or the owner's retro, where the claim that works the place is the
+// architect (PlaceRole, the walk's Walk.PlaceRole), and, on an issue with no plan rows, accepting,
+// which today's line gives the architect. It is RoleAt of the phase the issue stands in, read for
+// the architect: a step another agent does is not the owner's, and neither is admitted, a held
+// issue, the merge or an issue out of the workflow.
+func (i Issue) OwnersPlace() bool {
+	return i.Hold == nil && i.Phase != phase.Admitted && i.RoleAt(i.Phase) == claim.RoleArchitect
+}
+
+// OwnersRowRole is the role of the phases row the owner's run raises its entry on where issue's
+// task stands at a place of its plan rows the owner works (OwnersPlace, where the claim that works
+// the place, PlaceRole, is the architect), and "" everywhere else. It is the role of that place
+// (PlaceWorker's Worker.Role, which workflow's startOwnersStep raises the entry on): at a step of
+// the key owner, the owner's acceptance among them, the step's own role (StepRole), and at the
+// owner's retro the role of the phase retro (phase.RoleFor). There the role that works the issue
+// (RoleAt) is the architect, whose own row and claim count the architect's own starts and not the
+// step that runs, so a reader of the entry of the issue's place reads this role's row instead
+// (projection.Project). It is "" at a place another agent works, at admitted, while the issue is
+// held, and on an issue with no plan rows, whose accepting the architect works as itself, on its
+// own row.
+func (i Issue) OwnersRowRole() claim.Role {
+	if i.PlaceRole != claim.RoleArchitect || !i.OwnersPlace() {
+		return ""
+	}
+	if i.Phase == phase.Retro {
+		return phase.RoleFor(phase.Retro)
+	}
+	return i.StepRole
+}
+
+// StepWorker is the worker of the step issue's task stands at in p, as a message to that worker is
+// addressed (the workflow's addressRoles): the role of the phases row that step's run raises its
+// entry on, and the claim the message reaches where that is not the row's to name. At a place the
+// owner works the role is OwnersRowRole, the step's own role, and not RoleAt's architect, whose own
+// row counts the architect's own starts, and the claim is the owner's (OwnerClaim): the owner does
+// that step, since its owner-step is the owner's. So the owner at its own step is that step's
+// worker, and each message to that worker reaches it (the workflow's tellGateMoved). Everywhere
+// else the role is RoleAt(p) and the claim "", for the role's phases row to name (WorkerClaim).
+// err is OwnerClaim's, for an issue whose key makes no claim token.
+func (i Issue) StepWorker(p phase.Phase) (claim.Role, claim.Token, error) {
+	if role := i.OwnersRowRole(); role != "" && p == i.Phase {
+		return StepRecipient(i, role, true)
+	}
+	return StepRecipient(i, i.RoleAt(p), false)
 }
 
 // StepIsOf says whether the step the issue stands at is role's to report on, where the phase alone

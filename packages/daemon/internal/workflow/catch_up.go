@@ -373,7 +373,12 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 // (the outbox's notice), and a child's went past its failed architect to the architect above it
 // (the owner walk). So an architect that comes back learns of the wait from its catch-up alone;
 // the reason names these keys so that the catch-up, which a revived architect reads as its issues
-// already running, says what is the architect's own to do.
+// already running, says what is the architect's own to do. Where issue's own task stands at another
+// place its owner works (record.Issue.OwnersPlace: a step of the key owner, the owner's retro), the
+// reason names that place too (ownersPlaceWords): no worker does it, and its owner-step went to an
+// architect that may have failed or lost its session since. The owner-step itself is still queued
+// for it, or else is told again after the catch-up where the session ready now has not had it
+// (claimReady, tellOwedAfterCatchUp).
 //
 // The reason also names, for each listed issue still in the workflow, in key order, the roots
 // that rest on its approval and are still in the workflow (record.RestingRoots,
@@ -389,19 +394,51 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 // the tree), so what the architect reads is the record at the moment of delivery rather than at
 // the moment the row was written (dispatch://INFRA-2819).
 func TreeCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, steps []record.DesignStep, issue record.Issue) (record.CatchUpTree, string, error) {
+	catchUp, awaiting, ownStep, live, err := treeCatchUp(ctx, tx, store, steps, issue)
+	if err != nil {
+		return record.CatchUpTree{}, "", err
+	}
+	resting, err := record.RestingRootsOn(ctx, tx, store, live)
+	if err != nil {
+		return record.CatchUpTree{}, "", err
+	}
+	var reason string
+	if claim.IsTreeRoot(issue.Key, issue.Tree) {
+		reason = fmt.Sprintf("the tree of %s at generation %d as the daemon records it now; start or resume it as your role says", issue.Key, issue.Generation)
+	} else {
+		reason = fmt.Sprintf("the issues under %s, which you own, at generation %d as the daemon records them now; start or resume your issue as your role says", issue.Key, issue.Generation)
+	}
+	if len(awaiting) > 0 {
+		reason += fmt.Sprintf("; in accepting, waiting for your acceptance, which no worker gives: %s (read the evidence, then sign_off or request_backward_move)", strings.Join(awaiting, ", "))
+	}
+	if ownStep != "" {
+		reason += fmt.Sprintf("; at a step of yours, which no worker does: %s at %s (do it as its owner-step notice says)", issue.Key, ownStep)
+	}
+	for _, key := range live {
+		if roots := resting[key]; len(roots) > 0 {
+			reason += restingClause(key, roots)
+		}
+	}
+	return catchUp, reason, nil
+}
+
+// treeCatchUp reads the tree half of TreeCatchUp: the catch-up record, the keys waiting in
+// accepting for this architect's acceptance (awaitingAcceptance), the place of issue's own task
+// its owner works outside accepting in words ("" for none), and the listed keys still in the
+// workflow (for RestingRootsOn).
+func treeCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, steps []record.DesignStep, issue record.Issue) (record.CatchUpTree, []string, string, []string, error) {
 	catchUp := record.CatchUpTree{Gates: []record.CatchUpGate{}}
-	root := claim.IsTreeRoot(issue.Key, issue.Tree)
-	if root {
+	if claim.IsTreeRoot(issue.Key, issue.Tree) {
 		handed, err := ArchitectCarried(ctx, tx, store, issue)
 		if err != nil {
-			return record.CatchUpTree{}, "", err
+			return record.CatchUpTree{}, nil, "", nil, err
 		}
 		if handed != nil {
 			catchUp.HandedOver, catchUp.Carried = true, handed.GateCarried
 		}
 		gates, err := store.GatesOf(ctx, tx, issue.Key)
 		if err != nil {
-			return record.CatchUpTree{}, "", err
+			return record.CatchUpTree{}, nil, "", nil, err
 		}
 		gated := classify.TreeSteps(steps, gates)
 		required := record.TreeGate{Steps: steps, Rows: gates}.Required()
@@ -427,7 +464,7 @@ func TreeCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, steps []rec
 	}
 	members, err := store.TreeIssues(ctx, tx, issue.Tree)
 	if err != nil {
-		return record.CatchUpTree{}, "", err
+		return record.CatchUpTree{}, nil, "", nil, err
 	}
 	owned := map[string]bool{issue.Key: true}
 	for _, under := range record.Beneath(issue, members) {
@@ -435,6 +472,7 @@ func TreeCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, steps []rec
 	}
 	catchUp.Issues = make([]record.CatchUpIssue, 0, len(owned))
 	var accepting []record.Issue
+	var ownStep string
 	var live []string
 	for _, member := range members {
 		if !owned[member.Key] {
@@ -451,34 +489,38 @@ func TreeCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, steps []rec
 		if !record.InWorkflow(member) {
 			continue
 		}
-		if member.Phase == phase.Accepting {
-			accepting = append(accepting, member)
-		}
 		live = append(live, member.Key)
+		switch {
+		case member.Phase == phase.Accepting:
+			accepting = append(accepting, member)
+		case member.Key == issue.Key && member.OwnersPlace():
+			words, err := ownersPlaceWords(ctx, tx, store, member)
+			if err != nil {
+				return record.CatchUpTree{}, nil, "", nil, err
+			}
+			ownStep = words
+		}
 	}
 	awaiting, err := awaitingAcceptance(ctx, tx, store, issue, accepting)
 	if err != nil {
-		return record.CatchUpTree{}, "", err
+		return record.CatchUpTree{}, nil, "", nil, err
 	}
-	resting, err := record.RestingRootsOn(ctx, tx, store, live)
+	return catchUp, awaiting, ownStep, live, nil
+}
+
+// ownersPlaceWords is the place issue's task stands at, which its owner works
+// (record.Issue.OwnersPlace), as the catch-up names it (record.OwnersPlaceWords), read from the
+// plan rows of its run, and "" for an issue with no plan rows.
+func ownersPlaceWords(ctx context.Context, tx pgx.Tx, store record.Store, issue record.Issue) (string, error) {
+	stored, err := store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil || stored == nil {
+		return "", err
+	}
+	task, err := stored.Task()
 	if err != nil {
-		return record.CatchUpTree{}, "", err
+		return "", err
 	}
-	var reason string
-	if root {
-		reason = fmt.Sprintf("the tree of %s at generation %d as the daemon records it now; start or resume it as your role says", issue.Key, issue.Generation)
-	} else {
-		reason = fmt.Sprintf("the issues under %s, which you own, at generation %d as the daemon records them now; start or resume your issue as your role says", issue.Key, issue.Generation)
-	}
-	if len(awaiting) > 0 {
-		reason += fmt.Sprintf("; in accepting, waiting for your acceptance, which no worker gives: %s (read the evidence, then sign_off or request_backward_move)", strings.Join(awaiting, ", "))
-	}
-	for _, key := range live {
-		if roots := resting[key]; len(roots) > 0 {
-			reason += restingClause(key, roots)
-		}
-	}
-	return catchUp, reason, nil
+	return record.OwnersPlaceWords(task.Task, task.Place, stored.Steps[task.Task]), nil
 }
 
 // awaitingAcceptance is the keys, in the order given, of accepting — issues of issue's tree that

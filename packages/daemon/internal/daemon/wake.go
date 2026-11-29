@@ -622,16 +622,19 @@ func (r *outbox) logRefusedByOpenResume(issue string, role claim.Role, detail st
 		"issue", issue, "role", role, "detail", detail)
 }
 
-// armBackstops arms the backstop of a release that completed: backstop_minutes from now, for the
-// worker of the pod's open phase, the claim the record gives the step of the open phase's role
-// (workflow.OpenWorker, read in a transaction of its own; workflow.OpenRoleOf, which at step is
-// the role of the running step, read with the issue), where that claim stands released and gets
-// one (getsBackstop, told that phase and that role), and for the owner of an acceptance, the
-// issue's own architect, while the issue stands in accepting (armOwnerBackstop). Two claims of one
-// issue can hold one role (record.WorkerClaim), and a claim of the role that works no step gets
-// none. Any other architect gets none — nothing of its own is due, and a sub-architect woken for
-// nothing would hold a pod open for the backstop period — and neither does an issue whose phase no
-// role works. The row records now as its arm time, the instant its due time is computed from: the
+// armBackstops arms the backstop of a release that completed: backstop_minutes from now, for one
+// released claim the workflow names (workflow.BackstopTargetAt, read in a transaction of its own):
+// at the owner's own place (record.Issue.OwnersPlace: a step of the key owner of any role, the
+// owner's retro, or an acceptance the owner does) the owner, the issue's own architect
+// (armOwnerBackstop), which may wait there on something no CI settlement reports, armed whatever
+// run it served last; at any other place the worker of the pod's open phase, the claim the record
+// gives the step of the open phase's role (workflow.OpenRoleOf, which at step is the role of the
+// running step, read with the issue, and record.WorkerClaim), where that claim stands released and
+// gets one (getsBackstop, told that phase and that role). Two claims of one issue can hold one
+// role (record.WorkerClaim), and a claim of the role that works no step gets none. An architect
+// off its own place gets none — nothing of its own is due, and a sub-architect woken for nothing
+// would hold a pod open for the backstop period — and neither does an issue whose phase no role
+// works. The row records now as its arm time, the instant its due time is computed from: the
 // backstop of an issue the daemon records as waiting on another issue is measured from it
 // (workflow.WaitSilenceBound, fireDueBackstops).
 //
@@ -673,21 +676,21 @@ func (r *outbox) armBackstops(ctx context.Context, issue record.Issue) error {
 	if r.backstop <= 0 {
 		return nil
 	}
-	if issue.Phase == phase.Accepting {
-		return r.armOwnerBackstop(ctx, issue)
-	}
+	var role claim.Role
 	var worker claim.Token
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		worker, err = workflow.OpenWorker(ctx, r.records, tx, r.project, issue)
+		role, worker, err = workflow.BackstopTargetAt(ctx, r.records, tx, r.project, issue)
 		return err
 	}); err != nil {
-		return fmt.Errorf("the open phase's worker of %s: %w", issue.Key, err)
+		return fmt.Errorf("the claim a backstop of %s is armed for: %w", issue.Key, err)
 	}
-	if worker == "" {
+	if role == "" || worker == "" {
 		return nil
 	}
-	role := workflow.OpenRoleOf(issue)
+	if role == claim.RoleArchitect {
+		return r.armOwnerBackstop(ctx, issue.Key, worker)
+	}
 	released, err := r.trees.ReleasedClaimsIn(ctx, r.project, issue.Key)
 	if err != nil {
 		return err
@@ -726,28 +729,23 @@ func (r *outbox) armBackstops(ctx context.Context, issue record.Issue) error {
 	return nil
 }
 
-// armOwnerBackstop arms the backstop of the owner of issue's acceptance, the issue's own
-// architect (record.OwnerClaim), where the release left its claim released: the owner's
-// acceptance waits on it, and nothing else wakes a released owner whose acceptance's notices
-// reached no turn. Its fire tells the owner the acceptance and wakes it only where the owner is
-// silent by the rule the periodic pass reads, and arms it again otherwise (workflow's
-// ownerBackstopFired), so an owner whose report explains its wait is not woken for nothing. A
-// claim with an open resume gets none, as a worker's does not.
-func (r *outbox) armOwnerBackstop(ctx context.Context, issue record.Issue) error {
-	owner, err := record.OwnerClaim(issue)
-	if err != nil {
-		return nil
-	}
-	released, err := r.trees.ReleasedClaimsIn(ctx, r.project, issue.Key)
+// armOwnerBackstop arms the backstop of owner, the owner of issue's step, the issue's own architect
+// (record.OwnerClaim), where the release left its claim released: the owner's step waits on it,
+// and nothing else wakes a released owner whose step's notices reached no turn. Its fire tells the
+// owner the step and wakes it only where the owner is silent by the rule the periodic pass reads,
+// and arms it again otherwise (workflow's ownerBackstopFired), so an owner whose report explains
+// its wait is not woken for nothing. A claim with an open resume gets none, as a worker's does not.
+func (r *outbox) armOwnerBackstop(ctx context.Context, issue string, owner claim.Token) error {
+	released, err := r.trees.ReleasedClaimsIn(ctx, r.project, issue)
 	if err != nil {
 		return err
 	}
 	if !slices.ContainsFunc(released, func(c supervise.Claim) bool { return c.Token == owner }) {
 		return nil
 	}
-	return r.armReleasedBackstop(ctx, issue.Key, owner, claim.RoleArchitect,
-		"wake: the release of an issue's pod arms no backstop: a wake is already bringing the owner of its acceptance back",
-		"wake: the release of an issue's pod arms the backstop of the owner of its acceptance")
+	return r.armReleasedBackstop(ctx, issue, owner, claim.RoleArchitect,
+		"wake: the release of an issue's pod arms no backstop: a wake is already bringing the owner of its step back",
+		"wake: the release of an issue's pod arms the backstop of the owner of its step")
 }
 
 // armReleasedBackstop arms the backstop of issue's claim token, which holds role, due

@@ -117,61 +117,113 @@ func (w Walk) PlaceOf(p phase.Phase) (record.TaskPlace, bool) {
 	return record.TaskPlace{}, false
 }
 
-// stepAt is the step whose agent does the work of place on w, the one rule of which agent works a
-// place: the workflow reads a step's agent from it alone (Engine.stepToken, agentIDAt), so the
-// claim a start of the place's work runs on and the identity the start names are always one agent,
-// the one the step names (record.PlanStep.AgentName). For a step, that step, so the steps of one
-// key are one agent; for the retro, the task's last step of the type implementation
-// (implementationPlace), which runs it. A walk with no plan rows holds none, and neither does the
-// merge or a place the task does not hold: there the role stands for the agent.
+// AgentAt is the name of the agent that does the work of place on w (record.Worker.Name), the one
+// place the workflow names a step's agent: for a step, the agent of that step, so the steps of one
+// key name one agent; for the retro, the agent of the task's last step of the type implementation
+// (record.PlaceWorker). It is "" for the merge, for a walk with no plan rows, where the agent is
+// the owner (OwnerAt), whose claim is no name on the issue, and for a place the task does not hold
+// or whose task has no such step at the retro: there the role stands for the agent
+// (Engine.stepToken).
+func (w Walk) AgentAt(place record.TaskPlace) claim.Agent {
+	if !w.Stored {
+		return ""
+	}
+	worker, _ := w.workerAt(place)
+	return worker.Name(w.Steps)
+}
+
+// agentIDAt is the identity of the agent that does the work of place on w (plan.Agent.ID), the
+// agent AgentAt names, of the same worker (workerAt): the agent of its key or of its own task and
+// place. It is "" where AgentAt is: for the merge, for a walk with no plan rows, where the owner
+// does the place and for a place the task does not hold. A start of the work of place names it
+// (record.SuperviseRequest.Agent), and the claim it reaches starts in a new session where its
+// session is another agent's (supervise.Claim.SessionAgent). AgentAt names the agent whose claim
+// the start runs on (Engine.stepToken), and both read the one rule of who works a place
+// (record.PlaceWorker), so the two are always one agent.
+func (w Walk) agentIDAt(place record.TaskPlace) plan.AgentID {
+	if !w.Stored {
+		return ""
+	}
+	worker, ok := w.workerAt(place)
+	if !ok || worker.Owner() || worker.Step < 1 {
+		return ""
+	}
+	return worker.Agent.ID()
+}
+
+// stepAt is the stored step whose agent does the work of place on w, read from the same worker
+// (workerAt, record.PlaceWorker) AgentAt and agentIDAt read: for a step, that step, and for the
+// retro the task's last step of the type implementation, which runs it. A walk with no plan rows
+// holds none, and neither does the merge, a place the task does not hold or the retro of a task
+// with no step of that type.
 func (w Walk) stepAt(place record.TaskPlace) (record.PlanStep, bool) {
 	if !w.Stored {
 		return record.PlanStep{}, false
 	}
-	switch place.Kind {
-	case record.PlaceStep:
-		return w.planStepAt(place)
-	case record.PlaceRetro:
-		if step, ok := w.implementationPlace(place); ok {
-			return w.planStepAt(step)
-		}
+	worker, ok := w.workerAt(place)
+	if !ok || worker.Step < 1 || worker.Step > len(w.Steps) {
+		return record.PlanStep{}, false
 	}
-	return record.PlanStep{}, false
+	return w.Steps[worker.Step-1], true
 }
 
-// agentIDAt is the identity of the agent that does the work of place on w (plan.Agent.ID), the
-// agent of the step stepAt gives, whose name is that step's (record.PlanStep.AgentName): the agent
-// of its key or of its own task and place (record.PlanStep.PlanAgent). It is "" where that step
-// names no agent: for the merge, for a walk with no plan rows, for a step of the key owner and for
-// a place the task does not hold. A start of the work of place names it
-// (record.SuperviseRequest.Agent), and the claim it reaches starts in a new session where its
-// session is another agent's (supervise.Claim.SessionAgent).
-func (w Walk) agentIDAt(place record.TaskPlace) plan.AgentID {
-	step, ok := w.stepAt(place)
-	if agent := step.PlanAgent(); ok && !agent.Owner() {
-		return agent.ID()
+// OwnerAt says whether the agent that does the work of place on w, a stored walk, is the owner of
+// its task: a step of the key owner, or the retro of a task whose last step of the type
+// implementation is the owner's (record.PlaceWorker). The engine runs such a place by the owner,
+// the issue's own architect by rule (record.OwnerClaim), never by a worker: its start tells the
+// owner (Engine.startOwnersStep). It is the one statement of "the owner works this place" the
+// workflow reads.
+func (w Walk) OwnerAt(place record.TaskPlace) bool {
+	if !w.Stored {
+		return false
 	}
-	return ""
+	worker, ok := w.workerAt(place)
+	return ok && worker.Owner()
+}
+
+// workerAt is who works place of w's task, read from its steps (record.PlaceWorker); a walk with no
+// plan rows reads todaysSteps, whose last step of the type implementation is the implementer's.
+func (w Walk) workerAt(place record.TaskPlace) (record.Worker, bool) {
+	return record.PlaceWorker(w.Task, place, w.Steps)
 }
 
 // implementationPlace is the place of the step whose agent does the implementation work of w's
-// task where it stands at place, the one rule of that agent whatever its role is called: the last
-// step of the type implementation (record.PlanStep.Type) at or before place, so a step of that type
-// is its own, and every step stands before the retro and the merge; where none stands there - a
-// task sent back to a step before every step of that type, or a place its line does not hold - the
+// task where it stands at place (workPlace of the role implementer): the last step of the type
+// implementation (record.PlanStep.Type) at or before place, and where none stands there - a task
+// sent back to a step before every step of that type, or a place its line does not hold - the
 // task's last step of that type, whose agent made the head the task stands on. That agent runs the
-// retro (AgentAt), is asked to merge the base forward (mergeForward) and is told what CI said of its
-// head (tellChecks), each on the claim the start of its step names (Engine.implementationAgent).
-// A walk with no plan rows names its implementer's step. ok is false for a task with no step of
-// that type.
+// retro (AgentAt, record.PlaceWorker), is asked to merge the base forward (mergeForward) and is
+// told what CI said of its head (tellChecks), each on the claim the start of its step names
+// (Engine.implementationAgent). A walk with no plan rows names its implementer's step. ok is false
+// for a task with no step of that type.
 func (w Walk) implementationPlace(place record.TaskPlace) (record.TaskPlace, bool) {
+	return w.workPlace(place, claim.RoleImplementer)
+}
+
+// workPlace is the place of the step whose agent does the work of role, one of Legion's roles of a
+// step, in w's task where it stands at place, the one rule of that agent whatever its step's role
+// is called: a step of role's type (plan.BuiltinRole) whose role is role itself or a role the
+// deployment or the plan defines, and never another of Legion's roles, so the reviewer's work is
+// never the acceptance's, whose type is review too. It is the last such step at or before place, so
+// a step of that work is its own, and every step stands before the retro and the merge; where none
+// stands there, it is the task's last such step. ok is false for a task with no such step, and for
+// a role that is none of Legion's roles of a step.
+func (w Walk) workPlace(place record.TaskPlace, role claim.Role) (record.TaskPlace, bool) {
+	def, ok := plan.BuiltinRole(string(role))
+	if !ok {
+		return record.TaskPlace{}, false
+	}
 	reached := len(w.Steps)
 	if place.Kind == record.PlaceStep && place.Position >= 1 && place.Position <= len(w.Steps) {
 		reached = place.Position
 	}
 	last := 0
 	for i := len(w.Steps) - 1; i >= 0; i-- {
-		if w.Steps[i].Type != plan.TypeImplementation {
+		step := w.Steps[i]
+		if step.Type != def.Type {
+			continue
+		}
+		if _, legion := plan.BuiltinRole(step.Role); legion && step.Role != def.Name {
 			continue
 		}
 		if i < reached {
@@ -363,9 +415,10 @@ func (e *Engine) implementationReached(ctx context.Context, tx pgx.Tx, issue rec
 // (record.Store.MoveTask), the place of the row that moves it: a move to done passes the place the
 // task keeps, and a move to admitted, where a task waits for its first step (waitForFirstStep), no
 // place, the task at no act. It sets issue.Phase to the phase that place derives (record.PhaseAt),
-// which must be to, and issue.StepRole to the role of the step at that place ("" at the retro, the
-// merge or no act), in the caller's transaction and before the caller's write of issue
-// (WriteIssue), so a caller that reads the issue after the move reads the role a fresh read gives.
+// which must be to, issue.StepRole to the role of the step at that place ("" at the retro, the
+// merge or no act) and issue.PlaceRole to the role of the claim that works it (Walk.PlaceRole), in
+// the caller's transaction and before the caller's write of issue (WriteIssue), so a caller that
+// reads the issue after the move reads the roles a fresh read gives.
 // w then stands where the task does, for whatever the caller reads of it after the move. A run
 // with no plan rows has no task to move, and issue.Phase is to, as it always was. A move to where
 // the task already stands writes nothing. The caller clears or keeps issue.Hold itself.
@@ -388,7 +441,26 @@ func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, issue *record.Issue, w
 	if step, ok := w.planStepAt(place); ok {
 		issue.StepRole = claim.Role(step.Role)
 	}
+	issue.PlaceRole = w.PlaceRole(place)
 	return nil
+}
+
+// PlaceRole is the role of the claim that works place on w, a stored walk (record.Worker.ClaimRole):
+// the architect where the agent there is the owner of the task (OwnerAt: a step of the key owner,
+// or the retro of a task whose last step of the type implementation is the owner's), the step's
+// own role at any other step (a role the deployment or the plan defines as itself), and the
+// implementer at any other retro (record.PlaceWorker); "" for the merge, for no act, and for a walk
+// with no plan rows. It is the rule the store's read of the issue states again in SQL
+// (record.Issue.PlaceRole), which a test holds to this one.
+func (w Walk) PlaceRole(place record.TaskPlace) claim.Role {
+	if !w.Stored {
+		return ""
+	}
+	worker, ok := w.workerAt(place)
+	if !ok {
+		return ""
+	}
+	return worker.ClaimRole()
 }
 
 // WriteIssue writes issue (record.Store.PutIssue), and is the one write of an issue of the workflow

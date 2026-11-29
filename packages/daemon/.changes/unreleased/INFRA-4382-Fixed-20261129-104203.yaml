@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+    A pause's stop of the released architect of an issue at its own `acceptance:owner`, and a cancel
+    of that issue's release while the project is paused, now arm the architect's backstop, as the
+    release of its pod does. Before, either left that architect with no backstop, so nothing woke it
+    once the pause ended while its acceptance waited.
+time: 2026-11-29T10:42:03Z
+custom:
+    Issue: INFRA-4382

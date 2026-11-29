@@ -5009,13 +5009,14 @@ func (r *outbox) issueSandboxName(issue string) string {
 // issue running in a Sandbox nothing deletes.
 //
 // A cancel while the project is paused queues no resume: the store records each role the release
-// had stopped as stopped by the pause, holds the pod, and arms the open phase's worker's backstop
-// as the stop transaction arms one (decision 12 of dispatch://INFRA-3759). The backstop is the
-// idle release's own (outbox.backstop), the open phase's worker is the claim the record gives
-// the open phase's step (workflow.OpenWorker, openWorker), read in the cancel's transaction, and
-// whether that worker gets a backstop is the rule a release's backstop reads (outbox.getsBackstop,
-// getsBackstop, its one statement), told the issue's phase and the role of its running step: a
-// worker that owes its phase nothing gets none, but for the two kinds of claim that rule keeps. A
+// had stopped as stopped by the pause, holds the pod, and arms the backstop of the claim the
+// workflow names as the stop transaction arms one (decision 12 of dispatch://INFRA-3759). The
+// backstop is the idle release's own (outbox.backstop), its claim is the owner's at a step of its
+// own and elsewhere the claim the record gives the open phase's step (workflow.BackstopTargetAt,
+// backstopTarget), read in the cancel's transaction, and whether a worker's claim gets a backstop
+// is the rule a release's backstop reads (outbox.getsBackstop, getsBackstop, its one statement),
+// told the issue's phase and the role of its running step: a worker that owes its phase nothing
+// gets none, but for the two kinds of claim that rule keeps. A
 // wake that a claim took after the release recorded it is then left as the launch the pause owes
 // that claim, and the pause's resume runs its start. The task of that start becomes the task of a
 // wake of a role the pause stopped (workflow.PausedWakeTask), since the release took no pod. While
@@ -5067,24 +5068,24 @@ func (r *outbox) cancelRelease(ctx context.Context, issue, tree string, hold wor
 	})
 }
 
-// openWorker is the claim of the worker of key's open phase (workflow.OpenWorker), read in tx, and
-// "" for an issue the record does not hold: store.ReleaseCancelPause.OpenWorker.
-func (r *outbox) openWorker(ctx context.Context, tx pgx.Tx, key string) (claim.Token, error) {
+// backstopTarget is the claim a backstop of key's pod is armed for (workflow.BackstopTargetAt),
+// read in tx, and none for an issue the record does not hold: store.ReleaseCancelPause.BackstopTarget.
+func (r *outbox) backstopTarget(ctx context.Context, tx pgx.Tx, key string) (claim.Role, claim.Token, error) {
 	issue, err := r.records.Issue(ctx, tx, key)
 	if err != nil || issue == nil {
-		return "", err
+		return "", "", err
 	}
-	return workflow.OpenWorker(ctx, r.records, tx, r.project, *issue)
+	return workflow.BackstopTargetAt(ctx, r.records, tx, r.project, *issue)
 }
 
 // pausedCancel is what a cancel of a release and a decline of one need for the case where the
 // project is paused (store.ReleaseCancelPause, cancelRelease says what each part is): the moment
-// by the outbox's clock, the idle release's backstop, the claim of the workflow's open phase's
-// worker (openWorker), the rule of who gets a backstop, and the workflow's words for the task of a
-// wake the cancel keeps.
+// by the outbox's clock, the idle release's backstop, the claim it is armed for (backstopTarget),
+// the rule of whether a worker's claim gets one, and the workflow's words for the task of a wake
+// the cancel keeps.
 // Both build it here alone, so neither can leave a rule out.
 func (r *outbox) pausedCancel() store.ReleaseCancelPause {
-	return store.ReleaseCancelPause{At: r.now(), Backstop: r.backstop, OpenWorker: r.openWorker, GetsBackstop: r.getsBackstop,
+	return store.ReleaseCancelPause{At: r.now(), Backstop: r.backstop, BackstopTarget: r.backstopTarget, GetsBackstop: r.getsBackstop,
 		WakeTask: workflow.PausedWakeTask, TakenOverWakeTask: workflow.TakenOverWakeTask}
 }
 

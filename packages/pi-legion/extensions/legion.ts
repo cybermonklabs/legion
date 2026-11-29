@@ -38,6 +38,7 @@ import {
   createPhaseReminder,
   type EnvoyPublish,
   OWED_READ_BOUND_MS,
+  ownerWorksItsPlace,
 } from "@legion/pi-shared/phase-reminder";
 import {
   assistantRanTool,
@@ -233,37 +234,38 @@ export default function legionExtension(pi: PiApi): void {
     const role = claimSession.capability(context.sessionManager.getSessionId())?.role;
     return role !== undefined && role !== "architect";
   };
-  // An architect whose own issue stands in accepting is the owner of that acceptance: its session
-  // arms the phase reminder after a `WAITING` answer, as a phase worker's does, so its activity
-  // report holds the time of its next reminder (`nextReminderAt`), which the daemon reads before it
-  // tells the owner its acceptance again. The
-  // daemon's record of the claim's own issue says whether it stands there, read at each turn end
-  // of an architect (`readOwnerAccepting`) within the owed read's bound; a read that fails counts
-  // as no acceptance. At every other place an architect's report holds no such time. The owed
-  // check answers that an architect owes nothing, so no reminder is sent to it: the reminder's one
-  // use here is the time it reports.
-  let ownerAccepting = false;
-  const readOwnerAccepting = async (context: SessionContext): Promise<boolean> => {
+  // An architect whose own issue stands at a place it works itself — a step or a retro of the
+  // owner's (`placeRole` is `architect`), or its acceptance on an issue with no plan rows — is the
+  // owner of that step: its session arms the phase reminder after a `WAITING` answer, as a phase
+  // worker's does, so its activity report holds the time of its next reminder (`nextReminderAt`),
+  // which the daemon reads before it tells the owner its step again. The daemon's record of the
+  // claim's own issue says whether it stands there (`ownerWorksItsPlace`), read at each turn end of
+  // an architect (`readOwnerWorks`) within the owed read's bound; a read that fails counts as no
+  // such place. At every other place an architect's report holds no such time. The owed check
+  // answers that an architect owes nothing, so no reminder is sent to it: the reminder's one use
+  // here is the time it reports.
+  let ownerWorks = false;
+  const readOwnerWorks = async (context: SessionContext): Promise<boolean> => {
     const claim = claimSession.capability(context.sessionManager.getSessionId());
     if (claim === undefined || claim.role !== "architect") return false;
     try {
       const record = await roleDaemon().record(claim.issue, {
         signal: AbortSignal.timeout(OWED_READ_BOUND_MS),
       });
-      return record?.phase === "accepting";
+      return record !== undefined && ownerWorksItsPlace(record);
     } catch {
       return false;
     }
   };
   // remindedSession is a session whose phase reminder runs: a phase worker's, and an architect's
-  // while its own issue stands in accepting (`ownerAccepting`). Each input of the reminder (a turn
-  // start, an inbound message, a tool call, an answered update) and its report read this one
-  // rule, so an architect's reminder sees the turns that follow its `WAITING` answer, as a
-  // worker's does, and stops waiting when one of them works.
+  // while its own issue stands at a place it works itself (`ownerWorks`). Each input of the
+  // reminder (a turn start, an inbound message, a tool call, an answered update) and its report
+  // read this one rule, so an architect's reminder sees the turns that follow its `WAITING`
+  // answer, as a worker's does, and stops waiting when one of them works.
   const remindedSession = (context: SessionContext): boolean => {
     if (phaseWorkerSession(context)) return true;
     const claim = claimSession.capability(context.sessionManager.getSessionId());
-    return ownerAccepting && claim?.role === "architect";
+    return ownerWorks && claim?.role === "architect";
   };
   // Every Legion role falls back down Oh My Pi's model chain when a provider's content filter
   // refuses its turn (INFRA-956 R1), the architect and the controller included, so the model
@@ -469,7 +471,7 @@ export default function legionExtension(pi: PiApi): void {
     if (!options.turnEnd && betweenTurnsOpen) return;
     const claim = claimSession.capability(context.sessionManager.getSessionId());
     if (claim === undefined) return;
-    // An architect arms no phase reminder but at its own acceptance (`ownerAccepting`), so
+    // An architect arms no phase reminder but at a step of its own (`ownerWorks`), so
     // elsewhere it waits on no reminder of its own; what it reports is its background work.
     const report = sessionActivity(
       asyncJobKinds(context.getAsyncJobSnapshot?.() ?? null),
@@ -1070,10 +1072,10 @@ export default function legionExtension(pi: PiApi): void {
       if (rung !== undefined) return rung;
     }
     if (!phaseWorkerSession(context)) {
-      // An architect has no phase of its own to settle but its own acceptance, and its pod is
+      // An architect has no phase of its own to settle but a step of its own, and its pod is
       // released on the same rule as a worker's, so its turn ends with a report of its own.
-      ownerAccepting = await readOwnerAccepting(context);
-      if (!ownerAccepting) {
+      ownerWorks = await readOwnerWorks(context);
+      if (!ownerWorks) {
         await reportActivity(context, { turnEnd: true });
         return undefined;
       }

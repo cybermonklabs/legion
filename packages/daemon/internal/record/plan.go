@@ -293,20 +293,22 @@ func (s PlanStep) PlanAgent() plan.Agent {
 
 // AgentName is the name of the step's agent, the last part of its claim token, by the one rule
 // every reader of a stored step names it by (plan.StoredAgentName), and the one reader of Agent:
-// none for a step of the key owner, since its agent is the tree's architect, whose token names the
-// tree and no name on the issue, and the stored name otherwise.
+// none for a step of the key owner, since its agent is the owner of the task, the issue's own
+// architect (OwnerClaim), whose token names the issue and no name of an agent, and the stored name
+// otherwise.
 func (s PlanStep) AgentName() claim.Agent {
 	return plan.StoredAgentName(s.AgentKey, s.Agent)
 }
 
-// StepToken is the claim token of the agent of step, a step of issue, whose tree is tree, in
-// project (already a claim.ProjectToken): the one rule of a step's token, which the workflow writes
-// when the step starts and a launch's addressing names. A step of the key owner is the tree's
-// architect's, whose token names the tree and no name on the issue; every other step's is the token
-// of its agent's name (AgentName), so the steps of one key are one claim.
-func StepToken(project, issue, tree string, step PlanStep) (claim.Token, error) {
+// StepToken is the claim token of the agent of step, a step of issue, in project (already a
+// claim.ProjectToken): the one rule of a step's token, which the workflow writes when the step
+// starts (workflow's stepToken) and a launch's addressing names. A step of the key owner is the
+// owner's, the issue's own architect by rule (OwnerClaim), whose token names the issue and no name
+// of an agent; every other step's is the token of its agent's name (AgentName), so the steps of one
+// key are one claim.
+func StepToken(project, issue string, step PlanStep) (claim.Token, error) {
 	if step.PlanAgent().Owner() {
-		return claim.NewToken(project, tree, claim.RoleArchitect)
+		return claim.NewToken(project, issue, claim.RoleArchitect)
 	}
 	return claim.AgentToken(project, issue, step.AgentName())
 }

@@ -31,6 +31,7 @@
   - TestABootWaitsOutARateLimitOnATokenCommandsAppRead  # 0.7 s
   - TestABootWaitsOutARateLimitOnTheAppLoginsRead  # 1.3 s
   - TestABusyRecordedClaimIsNotReleasedAsIdle  # 0.1 s
+  - TestACancelWhilePausedArmsTheBackstopOfTheRoleThatWorksThePlace
   - TestACatchUpLeavesOutWhatAQueuedStartClaims  # 0.3 s
   - TestACheckRolesOneAttemptThatFailsEndsTheLookAndItsStartRunAgainLaunchesNothing
   - TestACheckStartOfAnIssueRunningAgainFinishesWithoutActing  # 0.1 s
@@ -79,6 +80,7 @@
   - TestALateFirstDeliveryOfAnAdmissionEventIsPreparedAsDispatchNowShowsIt  # 0.3 s
   - TestALateReportOfASpentCatchUpNamesWhatItsRowReleased  # 0.8 s
   - TestALateTurnOfAFirstPromptLeavesTheOpeningABusyResendRenderedOwed  # 0.6 s
+  - TestALaunchTellsTheOwnersStepAgainOnlyToASessionNotToldIt
   - TestALaunchUnderARoundKeepsThePodWhereTheLaunchAPauseOwesForgetsItsSession  # 0.3 s
   - TestALeakCheckReadAnswered401MintsANewTokenAndA404DoesNot  # 0.5 s
   - TestALeaseRenewalThatFindsItsRowGoneSaysWhy  # 0.2 s
@@ -113,6 +115,7 @@
   - TestANoticeWrittenAfterTheRelaunchIsNotHeldBehindAWaitingCopy  # 0.9 s
   - TestAPairADispatchWithoutTheChangesRouteRefusesIsRetriedWithinTheRowsAttempts  # 1.2 s
   - TestAParkedDecisionIsPublishedOnTheControllerTopic  # 0.2 s
+  - TestAPauseStopArmsTheBackstopOfTheRoleThatWorksThePlace
   - TestAPauseStopMadeAgainWritesItsRecordsOnce  # 0.3 s
   - TestAPauseStopWhoseCommitReplyIsLostKeepsItsSuccessWork  # 2.5 s
   - TestAPauseStopsAndHoldsAClaimOfAnotherProjectsIssue  # 2.4 s
@@ -144,6 +147,7 @@
   - TestARecoveryRecordsAnIssueOnTheNameAnotherReadsRedirectRecorded  # 0.3 s
   - TestARefreshPassSpendsNoCreditOnAClaimThatLeftTheLaneSinceItsSnapshot  # 0.3 s
   - TestARefusedBranchCreateHoldsTheArchitectBackUntilACreatePasses  # 0.3 s
+  - TestARefusedNoticeOfAnOwnersStepIsToldOnceMoreAfterTheBound
   - TestARefusedReadingLeaseForTheLeakCheckAsksForNoWiderToken  # 0.2 s
   - TestAReheldCatchUpNeverFollowsANewerOne  # 0.9 s
   - TestARelaunchParkedOverALiveProcessHoldsNoRow  # 0.7 s
@@ -678,8 +682,10 @@
   - TestARowWrittenWithItsIDRunsOnItsLaneWithoutASweep  # 0.2 s
   - TestARunningLifecycleRowLogsEachRowHeldBehindItOnceItHasWaitedLong  # 0.9 s
   - TestASecondBootOnTheSameStoreLeavesEverySlotStartAndPlaceAsItWas  # 0.2 s
+  - TestASilenceSweptWhileItsNoticeWaitsIsToldOnceTheNoticeLeaves
   - TestASlowButAnsweringGitHubIsServedOnARefresh  # 2.7 s
   - TestAStaleClaimInATurnIsPostedWithNoCreditWhileTheIdleClaimsTakeTheRate  # 3.6 s
+  - TestAStaleOwnerStepIsNotDelivered
   - TestAStaleRegistrationIsRelaunchedAtOnceChargingNothing  # 2.0 s
   - TestAStartBlockedOnTheRuntimeHoldsOnlyItsOwnIssuesLifecycleLane  # 0.3 s
   - TestAStartComputedFromAnUnfinalCreditTellsThePairBeforeItOnceThatCreditIsGivenBack  # 0.2 s
@@ -751,6 +757,8 @@
   - TestAnOutageWindowIsDecidedOnceAfterItsCatchUp  # 1.1 s
   - TestAnOwedMemberMovedIntoAcceptingIsToldByATaskToItsOwningArchitect  # 1.6 s
   - TestAnOwedWriteAcrossARestartIsLostAndTheStoredClaimIsTakenUp  # 0.6 s
+  - TestAnOwnerStepGoesToTheArchitectOfItsIssue
+  - TestAnOwnerStepTheListenerMayHaveStoredIsRetriedUnderItsKey
   - TestAnOwnerWhoseCommitReplyIsLostKeepsItsSuccessWork  # 18.1 s
   - TestAnUnchangedVersionRaisesWhatEachWorkingHolderTookAndSendsNoNews  # 0.6 s
   - TestAnUnownedPodWhoseDeclineNamesUnpushedWorkIsKept  # 0.8 s
@@ -1313,6 +1321,7 @@
   - TestAnOperatorResumeAfterAReadmissionDropsTheOldRunsTask  # 0.2 s
   - TestAnOrdinaryCatchUpAndAHandOversAreNotDelayed  # 0.2 s
   - TestAnUnansweredReadOfAPairsNewNameStillServesIt  # 0.2 s
+  - TestAnUnheardTellingOfAnOwnersStepIsToldOnceMoreAfterTheBound
   - TestAnUnknownAnswerReadsTheBaseBatchAgainOnTheLadder  # 0.8 s
   - TestAnUnownedPassCountsOnlyTheReleasesItsTransactionsAnswered  # 1.4 s
   - TestAnUnreadableReviewHistoryIsReadAgainOnceDispatchAnswers  # 1.6 s
@@ -1515,6 +1524,7 @@
   - TestTheReadRecordsAnOpenPullRequestWhoseOpenedHasNotArrived  # 3.7 s
   - TestTheReadSetsAsideAnotherSessionsReviewInTheReviewersFirstRound  # 0.2 s
   - TestTheReadTakesOnlyAPullRequestOnTheIssuesBranch  # 0.2 s
+  - TestTheReleaseOfAPodAtTheOwnersStepArmsTheOwnersBackstop
   - TestTheRenameRuleResolvesARecordedRepositoryOverTheSixInstallationStates  # 2.2 s
   - TestTheRepositoryCacheReachesTheSandboxRuntime  # 0.1 s
   - TestTheResumeLaunchesAnOperatorsSpawnThePauseStoppedOwingALaunch  # 1.8 s
@@ -1540,6 +1550,8 @@
   - TestTheStateRoutesStatementBoundEndsWithItsTransaction  # 0.1 s
   - TestTheStatusRepairKeepsQueuingARowTheOutboxWillNotWrite  # 0.2 s
   - TestTheStatusRepairWritesNothingOverAStatusTheDaemonNeverSaw  # 0.7 s
+  - TestTheSweepMintsAnOwnersSilenceOverAnOpenRunPastTheBound
+  - TestTheSweepReadsTheWaitBoundOfAnOwnerWhoseIssueWaitsOnAnother
   - TestTheTmuxBootRefusesARoleOverlayOhMyPiCannotParse  # 0.0 s
   - TestTheTurnReadsABlockerOutsideTheProject  # 0.7 s
   - TestTheUnreadRepositoryBackoffDoublesToItsCapAndResets  # 1.4 s
