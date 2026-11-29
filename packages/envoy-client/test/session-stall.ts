@@ -15,9 +15,10 @@
  * `SIGCONT` resumes it and `SIGKILL` ends it with no deregistration, as a killed pane leaves it.
  *
  * Run it from packages/envoy-client with `LEGION_E2E_ENVOY_STACK=1 bun run test:stall:session`.
- * That script is the command of the envoy-session-stall job's step, which sets
- * LEGION_E2E_ENVOY_STACK too: its `--timeout` is the one guard of the file's hooks and rows, and
- * it loads the row-deadline preload (`@legion/test-fixtures/row-deadline`) their waits end by.
+ * That script is the command the envoy-session-stall job's step queues in the job's harness pool
+ * (.github/scripts/harness-pool.sh), which runs it with the step's LEGION_E2E_ENVOY_STACK: its
+ * `--timeout` is the one guard of the file's hooks and rows, and it loads the row-deadline
+ * preload (`@legion/test-fixtures/row-deadline`) their waits end by.
  */
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";

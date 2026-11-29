@@ -38,6 +38,7 @@ import {
   response,
   responseWithRegistration,
   type SubscriptionControls,
+  standInFetch,
   test,
 } from "../test/listener-stand-in";
 
@@ -262,7 +263,9 @@ describe("consumer delivery", () => {
   // session holds no subscription for it beyond the relay subject the set above pins.
   test("a connection probe on the relay subject is answered, follows a session-id change, and the relay subscription closes when the session moves or shuts down", async () => {
     process.env.ENVOY_RESUBSCRIBE_DELAY_MS = "10";
-    globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
+    globalThis.fetch = standInFetch(async (input, init) =>
+      responseWithRegistration(input, init, [])
+    );
     const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?connection-probe");
     const fixture = createPi();
     await envoyExtension(fixture.pi);

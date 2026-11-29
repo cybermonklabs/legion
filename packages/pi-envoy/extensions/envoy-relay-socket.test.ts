@@ -14,19 +14,17 @@ import {
 } from "@legion/envoy-client/test/relay-socket-stand-in";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { timeLeft } from "@legion/test-fixtures/wait";
 import { runRelaySession } from "../test/relay-session-report";
 
 const tempDir = temporaryDirectories("pi-envoy-relay-socket");
 const SESSION = "ses_relay_socket";
 
 // What can hang in each row is the session process, which loads the real extension and opens its
-// relay socket. It is killed at the row's deadline (`timeLeft()`, `@legion/test-fixtures/wait`),
-// inside the command's guard, so a run that never reports fails the row naming that process.
-// The refusal row's process waits for its text through the shared wait, at a deadline the row
-// hands it (`LEGION_PROOF_DEADLINE_MS`, since it is no `bun test`) `REPORT_MS` before that kill,
-// so the wait's own failure reaches the row's error before the kill would end the process.
-const REPORT_MS = 1_000;
+// relay socket. The row's wait for it is the shared one (`runReportingProcess`), which kills it at
+// the row's deadline, inside the command's guard, so a run that never reports fails the row naming
+// that process. A process handed a text to wait for ends that wait at half of what was left of the
+// row's deadline (`runRelaySession`), so that wait's failure reaches the row's error first.
+//
 // Each session's pass deadline: an hour, past the command's guard, as envoy.test.ts's
 // `UNRACED_PASS_DEADLINE_MS` is. With none named the extension's pass deadline is 90 s, and the
 // relay socket's dial is bounded under it (`startTradeBoundMs`, src/start-bound.ts: 80 s), so on a
@@ -40,8 +38,6 @@ test("a relay socket session takes its relay subject on the socket and no agent 
     const home = tempDir();
     const tokenFile = join(home, "token");
     writeFileSync(tokenFile, `${fixtureSecret("proj")}\n`);
-    // Whole milliseconds: `Bun.spawn` takes an integer `timeout`.
-    const timeoutMs = Math.max(1, Math.floor(timeLeft()));
     const report = await runRelaySession({
       session: SESSION,
       cwd: import.meta.dir,
@@ -58,7 +54,6 @@ test("a relay socket session takes its relay subject on the socket and no agent 
         AGENT_SECRETS_MACHINE_TOKEN_FILE: tokenFile,
         ENVOY_PASS_DEADLINE_MS: PASS_DEADLINE_MS,
       },
-      timeoutMs,
     });
     const opened = server.upgrades.filter((upgrade) => upgrade.status === 101);
     if (opened.length === 0) {
@@ -101,7 +96,6 @@ test("a relay subject the listener refuses is told naming why", async () => {
     const tokenFile = join(home, "token");
     writeFileSync(tokenFile, `${fixtureSecret("proj")}\n`);
     const refusal = `the listener's relay socket refused the subject ${standInDeliverSubject(SESSION)} (subject_not_granted)`;
-    const timeoutMs = Math.max(1, Math.floor(timeLeft()));
     const report = await runRelaySession({
       session: SESSION,
       cwd: import.meta.dir,
@@ -116,9 +110,7 @@ test("a relay subject the listener refuses is told naming why", async () => {
         AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
         AGENT_SECRETS_MACHINE_TOKEN_FILE: tokenFile,
         ENVOY_PASS_DEADLINE_MS: PASS_DEADLINE_MS,
-        LEGION_PROOF_DEADLINE_MS: String(Date.now() + timeoutMs - REPORT_MS),
       },
-      timeoutMs,
       waitFor: "receives nothing",
     });
     expect(server.refusedSubs[0]).toEqual({

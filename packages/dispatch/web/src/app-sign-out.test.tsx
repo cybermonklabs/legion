@@ -1,4 +1,5 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { turn as realTurn } from "@legion/test-fixtures/fake-clock";
 import {
   act,
   // biome-ignore lint/style/noRestrictedImports: the bare pointer press below has no user-event form - `click` would also send the click this row proves the page has not had.
@@ -51,13 +52,16 @@ function answersHeardBy(listener: OtherTab | undefined): number {
   ).length;
 }
 
-/** Holds the fake clock until `listener` has heard `count` answers, for at most the 1_000 real
- *  turns `onRealTurns` gives a wait, then runs one more real turn, on which the app's own copy of
- *  the last of them is delivered too. A row that then moves the clock through a question's answer
- *  window moves it only once the answers are in, as long as they come within those turns. */
+/** Holds the fake clock until `listener` has heard `count` answers, then runs one more real turn,
+ *  on which the app's own copy of the last of them is delivered too. A row that then moves the
+ *  clock through a question's answer window moves it only once the answers are in; answers that
+ *  never come fail the wait at `onRealTurns`'s bound of real time, naming them. */
 async function answersIn(listener: OtherTab | undefined, count: number): Promise<void> {
-  await onRealTurns(() => answersHeardBy(listener) >= count);
-  await onRealTurns(() => false, 1);
+  await onRealTurns(
+    () => answersHeardBy(listener) >= count,
+    `the silent tab to have heard ${count} answers to the sign-out question`
+  );
+  await act(realTurn);
 }
 
 // W48. A sign-out discards only once Dispatch has answered it. While it is out nothing more goes
@@ -551,9 +555,9 @@ test("a 401 that is not Dispatch's own is a sign-out that did not go through", a
 });
 
 // The two rows of the sign-out question below (W45 and W53) hold the fake clock and wait on real
-// turns: each of their waits ends by its own count of real turns or by `waitFor`'s limit. Under
-// load they cost more than the web lane's guard, so package.json's `test` runs this file in a
-// `bun test` command of its own, at a guard of its own.
+// turns: each of their waits ends once its fact holds, or fails at `onRealTurns`'s bound of real
+// time or at `waitFor`'s limit. Under load they cost more than the web lane's guard, so
+// package.json's `test` runs this file in a `bun test` command of its own, at a guard of its own.
 
 // W45. The sign-out question names every tab's unsent changes: it asks the other tabs of this
 // browser first, over the sign-in channel, and lists what each of them would discard beside this
@@ -583,9 +587,9 @@ test("the sign-out question names every tab's unsent changes, and says when a ta
 
     // Every tab the app knows of answers, so this question comes without a timer: it is waited
     // for on real turns, with the clock held, so the window cannot end before the other tab's
-    // answer is in, as long as it comes within the 1_000 turns `onRealTurns` gives a wait.
+    // answer is in; a question that never comes fails the wait at its bound, naming it.
     await user.click(screen.getByRole("button", { name: "Sign out" }));
-    await onRealTurns(() => app.asked.length > 0);
+    await onRealTurns(() => app.asked.length > 0, "the question, asked on the other tab's answer");
     expect(app.asked).toHaveLength(1);
     expect(app.asked[0]).toBe(
       "Sign out and discard 3 unsent changes?\n\n• CORE-1 set to done\n• CORE-4 set to backlog\n• Labels of CORE-4"
@@ -600,13 +604,32 @@ test("the sign-out question names every tab's unsent changes, and says when a ta
       );
       await user.click(screen.getByRole("button", { name: "Sign out" }));
       // The question waits out the window for the tab that does not answer: 50 ms before the
-      // window ends it is not asked, whatever the other tab answered on the real turns since,
-      // and once the window has passed it is.
+      // window ends it is not asked, though the other tab's answer has reached this tab by then,
+      // and once the window has passed it is. That answer is read through a marker the other tab
+      // sends behind it, a hello, which this tab answers only once it has read what that tab said
+      // before it: a question asked on the answering tab's answer alone is asked as that answer is
+      // read (`app.tsx`'s `onSignOut`), so it would be asked by the time the hello is answered.
+      // Real turns carry both, and move no clock.
       await tick(OTHER_TABS_ANSWER_MS - 50);
-      await onRealTurns(() => app.asked.length > 1);
+      await onRealTurns(
+        () =>
+          second.told.filter((told) => Reflect.get(Object(told), "unsentOf") === "alice").length ===
+          2,
+        "the other tab to be asked the second question"
+      );
+      const beforeHello = second.told.length;
+      second.say({ hello: true });
+      await onRealTurns(
+        () =>
+          second.told.slice(beforeHello).some((told) => Reflect.get(Object(told), "here") === true),
+        "this tab to answer the hello the other tab sent behind its answer"
+      );
       expect(app.asked).toHaveLength(1);
       await tick(50);
-      await onRealTurns(() => app.asked.length > 1);
+      await onRealTurns(
+        () => app.asked.length > 1,
+        "the question, asked once the window has passed"
+      );
       expect(app.asked).toHaveLength(2);
       expect(app.asked[1]).toBe(
         "Sign out and discard 3 unsent changes, and any unsent changes in your other Dispatch tabs?\n\n• CORE-1 set to done\n• CORE-4 set to backlog\n• Labels of CORE-4"
@@ -666,7 +689,10 @@ test("the sign-out question names a duplicated tab's copies once, and forgets a 
     expect(app.asked[0]).toBe(`Sign out and discard ${named}${elsewhere}?${listed}`);
 
     await user.click(screen.getByRole("button", { name: "Sign out" }));
-    await onRealTurns(() => app.asked.length > 1);
+    await onRealTurns(
+      () => app.asked.length > 1,
+      "the second question, asked on the two answering tabs' answers"
+    );
     expect(app.asked).toHaveLength(2);
     expect(app.asked[1]).toBe(`Sign out and discard ${named}?${listed}`);
 

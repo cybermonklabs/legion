@@ -307,8 +307,9 @@ describe("consumer delivery", () => {
         1,
         JSON.stringify({ event_id: "evt-deep", source: "agent", topic: AGENT, payload: nested })
       );
-      // The answer that settles the frame: `done` once it is taken, `nak` once it failed. Main's
-      // `until` took a deadline of its own here (30_000); this wait ends at the row's deadline.
+      // The answer that settles the frame: `done` once it is taken, `nak` once it failed. The
+      // harness's own `until`, which both sides removed, took a deadline of its own here (30_000);
+      // this wait ends at the row's deadline.
       await until(
         "the frame's settling answer",
         rowProbe(

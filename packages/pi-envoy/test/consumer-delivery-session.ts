@@ -333,8 +333,7 @@ export async function bootConsumer(
         (entry) =>
           entry.customType === REPLAY_NOTICE_ENTRY && JSON.stringify(entry.data).includes(text)
       ),
-    /** The listener relays stored message `seq`; answers the reply inbox it carried. The inbox
-     *  names this boot's query, so a second boot's replies never read the first one's. */
+    /** The listener relays stored message `seq`; answers the reply inbox it carried. */
     relay: (
       seq: number,
       data: string,
@@ -348,6 +347,8 @@ export async function bootConsumer(
       const controls = natsState.controls.get(RELAY);
       if (controls === undefined) throw new Error("the relay subject was never subscribed");
       inboxes += 1;
+      // Named for this session too: two sessions a row boots one after the other each count
+      // their frames from one, and a shared name would hand the second the first's words.
       const inbox = `_INBOX.relay.${query}.${seq}.${inboxes}`;
       controls.push(data, inbox, {
         [RelayHeader.subject]: frame.subject ?? AGENT,

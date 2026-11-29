@@ -27,8 +27,13 @@ jobs:
     # --timeout (package.json) rather than as a job this limit cancels: over the job's 42 green
     # merge-group runs from 2026-11-20T01:35Z to 2026-11-21T08:58Z, its other steps at their
     # longest, 94 s, 5 s of its clock over its steps, and its test step's longest, 406 s
-    # (run 44807153227), plus that one guard, 390 s, the room this sum leaves one hang: 895 s,
-    # under the 15 minutes. A slower test step lowers the guard.
+    # (run 44807153227); over its 25 green merge-group runs from 2026-11-28T12:04Z to
+    # 2026-11-29T02:58Z, its test step's longest, 409 s (job 141075277040 of run 46175979074),
+    # and the upload of its bun test reports, a step since #5955, at most 2 s in the 10 of them
+    # that had it (job 141089607466 of run 46180314126; both read from
+    # `gh api repos/cybermonklabs/legion/actions/runs/<run>/jobs`). That is 94, 2, 5 and 409 s,
+    # 510 s, plus that one guard, 390 s, the room this sum leaves one hang: 900 s, the 15
+    # minutes. A slower test step lowers the guard.
     timeout-minutes: 15
     env:
       JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -64,7 +69,7 @@ jobs:
         run: bun run typecheck
         working-directory: packages/pi-envoy
       - name: Test pi-envoy
-        run: bun run test
+        run: ../../.github/scripts/bun_test_run.py test bun run test
         working-directory: packages/pi-envoy
         # LEGION_E2E runs the docker-backed reply-grant row of extensions/envoy.test.ts, which starts
         # a NATS server with an authorization of its own from the image the nats service above
@@ -99,6 +104,12 @@ jobs:
         with:
           name: pi-envoy-pr
           path: out/pr-artifacts/*.tgz
+
+      - name: Keep the bun test reports
+        if: always()
+        uses: ./.github/actions/bun-test-reports-upload
+        with:
+          check-run-id: ${{ job.check_run_id }}
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()

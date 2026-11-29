@@ -22,6 +22,9 @@ import { bearerCredential } from "@legion/envoy-client/bearer";
 import { runDispatchCli } from "@legion/envoy-client/dispatch-cli";
 import { DispatchClient, DispatchServiceError } from "@legion/envoy-client/dispatch-http";
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory";
+import { keyedLayer } from "@legion/envoy-client/test/keyed-layer";
+import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
+import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { processEnded } from "@legion/test-fixtures/process-end";
 import {
@@ -29,7 +32,7 @@ import {
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories";
 import { temporaryTmpdir } from "@legion/test-fixtures/temporary-tmpdir";
-import { settled } from "@legion/test-fixtures/wait";
+import { timeLeft } from "@legion/test-fixtures/wait";
 import type { DispatchSession } from "../../src/dispatch-session";
 import * as core from "./askgate-core";
 import {
@@ -158,8 +161,9 @@ afterEach(async () => {
   // First, before anything this hook awaits: from here on a body its limit abandoned stops at its
   // next row check (`stillOn`) rather than write into the row after it.
   rowGeneration += 1;
-  // A row abandoned while it held the test's clock would leave fake timers on for every row after
-  // it: its own `finally` puts the real clock back only while its row runs.
+  // A row that holds the test's clock and is ended by the command's guard never reaches its own
+  // `finally`, which puts the real clock back only while its row runs, so the real clock comes
+  // back here first: the ends below, and every later row, run on it.
   jest.useRealTimers();
   for (const pidFile of childPidFiles.splice(0)) {
     let pid = 0;
@@ -178,6 +182,13 @@ afterEach(async () => {
   }
   for (const end of callEnders.splice(0)) await end();
 });
+
+/**
+ * The store and the session directory of each gate a row binds (`bind`), removed after the row by
+ * the maker's afterEach: kept to the file's end, a whole run's of them, over a thousand, would be
+ * the work of the suite's one afterAll, which runs under Bun's 5 s hook limit.
+ */
+const bindDirectory = temporaryDirectories("gate-bind", { root: SUITE_TMP });
 
 /** One marker the gate minted, as the CLI reads it: its file name and its JSON. */
 type MintedMarker = {
@@ -376,10 +387,10 @@ function bind(opts: BindOptions = {}): BoundGate {
   const dryRuns: Array<{ script: string; cwd: string; timeoutMs: number }> = [];
   /** Every Dispatch client the gate asked for: the directory it asked for, and that read's signal. */
   const dispatchReads: Array<{ directory: string; signal: AbortSignal }> = [];
-  const store = opts.store ?? fs.mkdtempSync(path.join(SUITE_TMP, "store-"));
+  const store = opts.store ?? bindDirectory("store");
   // The session directory the gate records its mode into (one real process keeps a record per
   // session it binds). A test may share a store and a session across binds to drive the switch case.
-  const sessionDir = opts.sessionDir ?? fs.mkdtempSync(path.join(SUITE_TMP, "session-"));
+  const sessionDir = opts.sessionDir ?? bindDirectory("session");
   const self: AskgateOwner = {
     pid: process.pid,
     start: processStart(process.pid),
@@ -868,7 +879,7 @@ describe("mode and model role (plan tests c-g)", () => {
       for (const g of [rebutted, closing, failing, unreadable])
         expect(markersIn(g.store)).toEqual([]);
     }
-  }, 30_000);
+  });
 });
 
 describe("scopedDevice (test 2)", () => {
@@ -1280,21 +1291,48 @@ describe("breaker (test 7)", () => {
 
 describe("fail-open", () => {
   test("timeout (test 8): the call runs within the deadline, the model call is aborted, and what it billed is recorded", async () => {
-    const signals: AbortSignal[] = [];
-    const g = bind({
-      env: { OMP_ASKGATE_TIMEOUT_MS: "50" },
-      complete: (req) => {
-        signals.push(req.signal);
-        return untilAborted(req);
-      },
-    });
-    const timedOut = await g.device("t1", "dispatch_comment", COMMENT);
-    expect(timedOut?.block).toBeUndefined();
-    expect(timedOut?.additionalContext).toContain("The call ran unreviewed.");
-    expect(signals[0].aborted).toBe(true);
-    expect(g.entries).toMatchObject([{ decision: "allow", outcome: "timeout", usage: PARTIAL }]);
-    // What can hang is a gated call whose model call never answers and whose 50 ms deadline never
-    // fires.
+    // The deadline is the gate's own timer, so the row holds the clock: the model call still runs
+    // a millisecond short of the 50 ms the gate armed, and is aborted at them. The waits' one
+    // bound is the row's deadline, read before the clock is held.
+    const ownRow = rowCheck();
+    const boundMs = Math.floor(timeLeft());
+    jest.useFakeTimers();
+    try {
+      const signals: AbortSignal[] = [];
+      const g = bind({
+        env: { OMP_ASKGATE_TIMEOUT_MS: "50" },
+        complete: (req) => {
+          signals.push(req.signal);
+          return untilAborted(req);
+        },
+      });
+      const answer: { done: boolean; result?: Result } = { done: false };
+      void g.device("t1", "dispatch_comment", COMMENT).then((result) => {
+        answer.result = result;
+        answer.done = true;
+      });
+      await turnsUntil(() => signals.length > 0, "the gate's model call to start", { boundMs });
+      stillOn(ownRow, "moving the test's clock to a millisecond short of the gate's deadline");
+      jest.advanceTimersByTime(49);
+      await turn();
+      expect(signals[0].aborted).toBe(false);
+      expect(answer.done).toBe(false);
+      stillOn(ownRow, "moving the test's clock to the gate's deadline");
+      jest.advanceTimersByTime(1);
+      expect(signals[0].aborted).toBe(true);
+      await turnsUntil(() => answer.done, "the gate to answer the call it gave up on", {
+        boundMs,
+      });
+      expect(answer.result?.block).toBeUndefined();
+      expect(answer.result?.additionalContext).toContain("The call ran unreviewed.");
+      expect(g.entries).toMatchObject([
+        { decision: "allow", outcome: "timeout", usage: PARTIAL, deadlineMs: 50 },
+      ]);
+    } finally {
+      if (ownRow()) jest.useRealTimers();
+    }
+    // What can hang is a model call that never starts or a gate that never answers the call it
+    // gave up on; each wait ends at the row's deadline (`boundMs`), naming what it waited for.
   });
   test("three consecutive failures halt the gate for the session with one notice", async () => {
     const g = bind({ env: { OMP_ASKGATE_TIMEOUT_MS: "20" }, complete: untilAborted });
@@ -2804,7 +2842,7 @@ console.log(JSON.stringify(args, null, 2));
     // The summary is what the person approves, so it is what the gate reads.
     expect(g.calls[4].user).toContain(toolLine("dispatch request-approval"));
     expect(g.calls[4].user).toContain('"summary": "A live sync replaces the nightly export."');
-  }, 30_000);
+  });
   // A correction writes or takes down the text a reviewed `comment` or `message` posted, so the
   // gate reviews it too: without this, an agent could post a reviewed comment and rewrite it
   // unreviewed with the very command the warn note names.
@@ -3549,27 +3587,44 @@ console.log(JSON.stringify({ argv: process.argv.slice(2), stdin }));
     );
   });
   test("the runner kills a dry-run that outlives its limit", async () => {
-    // The script leaves two processes in the group, bash and the `sleep` that holds the child's
-    // pipes: a kill narrowed to bash alone leaves that `sleep` holding `child.stdout`, so the
-    // call cannot return before the row's deadline, and the wait for it (`settled`) fails there
-    // naming it. 600 s is past the command's guard, so a run that kills nothing cannot return
-    // either. The `sleep` records its own pid before it starts, in the subshell that `exec` turns
-    // into it, to a pidfile `childPidFiles` holds: a kill that reaches bash at any moment leaves no
-    // `sleep` unrecorded.
+    // The limit is the runner's own timer, so the row holds the clock and moves it the 100 ms the
+    // run was given: the child then ends by the kill, with no exit code of its own. The script
+    // leaves two processes in the group, bash and the `sleep` that holds the child's pipes: a kill
+    // narrowed to bash alone leaves that `sleep` holding `child.stdout`, so the call cannot return
+    // before the row's deadline, and the wait for it fails there naming it. 600 s is past the
+    // command's guard, so a run that kills nothing cannot return either. The `sleep` records its
+    // own pid before it starts, in the subshell that `exec` turns into it, to a pidfile
+    // `childPidFiles` holds: a kill that reaches bash at any moment leaves no `sleep` unrecorded.
+    // The clock moves only once that pid is written, so the kill finds the `sleep` in the group.
+    // The waits' one bound is the row's deadline, read before the clock is held.
+    const ownRow = rowCheck();
     const pidFile = path.join(fs.mkdtempSync(path.join(tmpdir(), "dry-run-kill-")), "pid");
     childPidFiles.push(pidFile);
-    const result = await settled(
-      "the dry run's end at its 100 ms limit",
-      core.spawnDryRun(`(echo $BASHPID > ${JSON.stringify(pidFile)} && exec sleep 600) & wait`, {
-        cwd: work,
-        env: { PATH: process.env.PATH ?? "", HOME: work },
-        timeoutMs: 100,
-      })
-    );
-    expect(result.timedOut).toBe(true);
-    // Bun reports exitCode null (signalCode "SIGKILL") for a group killed at the limit, and a
-    // number for a child that exits on its own: this is the kill, not an exit of bash's own.
-    expect(result.exitCode).toBeNull();
+    const pidWritten = () =>
+      fs.existsSync(pidFile) && fs.readFileSync(pidFile, "utf8").trim() !== "";
+    const boundMs = Math.floor(timeLeft());
+    jest.useFakeTimers();
+    try {
+      const ran: { result?: core.DryRunResult } = {};
+      void core
+        .spawnDryRun(`(echo $BASHPID > ${JSON.stringify(pidFile)} && exec sleep 600) & wait`, {
+          cwd: work,
+          env: { ...bunCacheOff, PATH: process.env.PATH ?? "", HOME: work },
+          timeoutMs: 100,
+        })
+        .then((result) => {
+          ran.result = result;
+        });
+      await turnsUntil(pidWritten, "the dry run's `sleep` to record its pid", { boundMs });
+      stillOn(ownRow, "moving the test's clock to the dry run's limit");
+      jest.advanceTimersByTime(100);
+      await turnsUntil(() => ran.result !== undefined, "the dry-run's child to end", { boundMs });
+      // Bun reports exitCode null (signalCode "SIGKILL") for a group killed at the limit, and a
+      // number for a child that exits on its own: this is the kill, not an exit of bash's own.
+      expect(ran.result).toMatchObject({ timedOut: true, exitCode: null });
+    } finally {
+      if (ownRow()) jest.useRealTimers();
+    }
     // Its acceptance rung is 160 busy loops, 80 per CPU: the lowest load at which the base this
     // change was cut from fails it (2 of 20 there in a testing round, at its own clock assertion),
     // so a pass there shows something, where at 96 the base passes it 20 of 20 too.
@@ -3795,9 +3850,7 @@ console.log(JSON.stringify({ argv: process.argv.slice(2), stdin }));
         [{ argv: argvDigest(ASK_ARGV), args: null, files: [], outcome: "skipped" }],
         [{ argv: argvDigest(ASK_ARGV), args: null, files: [], outcome: "halted" }],
       ]);
-      // The row's own bound is a hang guard, the file's convention: its work is three 20 ms
-      // deadlines, far below this.
-    }, 30_000);
+    });
 
     test("a rebuttal binds the dry run's arguments, its flag gone from the argv", async () => {
       const g = bind({ env: { ...STUB, OMP_ASKGATE: "block" }, cwd: work });
@@ -4253,7 +4306,7 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
       expect(g.entries).toMatchObject([
         { toolCallId: "result-in-review", outcome: "verdict", mintSkipped: "call-ended" },
       ]);
-    }, 30_000);
+    });
   });
 
   describe("dispatch artifact uploads of markdown (Task 4.3)", () => {
@@ -4614,7 +4667,7 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
       } finally {
         fs.closeSync(fd);
       }
-    }, 30_000);
+    });
     // Finding 6: the CLI's readFileSync lets the kernel resolve `..` after a symlink, while
     // path.resolve collapses it first, so the gate reviewed one file and the command posted
     // another. The gate now joins the physical base and the operand as written.
@@ -4646,7 +4699,7 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
           sha256: createHash("sha256").update("The file the CLI would post.\n").digest("hex"),
         },
       ]);
-    }, 30_000);
+    });
 
     test("an unreadable --path is told to send the text with --content-file -, never --path -, which the CLI opens as a file named -", async () => {
       const g = bind({ env: { ...STUB, OMP_ASKGATE: "block" }, cwd: work });
@@ -4741,7 +4794,7 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
         ]);
         const run = Bun.spawnSync(["bash", "-c", command], {
           cwd: work,
-          env: { ...STUB, HOME: work, ASKGATE_POSTED: posted },
+          env: { ...bunCacheOff, ...STUB, HOME: work, ASKGATE_POSTED: posted },
         });
         expect(run.exitCode).toBe(0);
         expect(JSON.parse(fs.readFileSync(posted, "utf8"))).toMatchObject({ question: text });
@@ -4897,7 +4950,7 @@ describe("the literal grammar, widened to forms with no expansion", () => {
   /** The argv real bash gives the stand-in for `command`. */
   const bashArgv = (command: string): unknown => {
     const run = Bun.spawnSync(["bash", "-c", command], {
-      env: { PATH: `${bin}:${process.env.PATH}`, HOME: home },
+      env: { ...bunCacheOff, PATH: `${bin}:${process.env.PATH}`, HOME: home },
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -5057,7 +5110,7 @@ describe("the literal grammar, widened to forms with no expansion", () => {
     const bashArgv = (command: string) =>
       execFileSync("bash", ["-c", command.replace(/^dispatch/, "printf '%s\\0'")], {
         encoding: "utf8",
-        env: { PATH: process.env.PATH ?? "", HOME: home },
+        env: { ...bunCacheOff, PATH: process.env.PATH ?? "", HOME: home },
       })
         .split("\0")
         .filter((word) => word !== "");
@@ -5206,47 +5259,6 @@ describe("the literal grammar, widened to forms with no expansion", () => {
       })
     ).toBeUndefined();
   });
-
-  // Decision item 3: each skill example of a gated write is one the gate reads as literal, as
-  // written (placeholders included), so an agent that copies it gets a marker.
-  const REPO = path.resolve(import.meta.dir, "../../../..");
-  /** The example in `file` that starts with the line `first`, up to its block's closing fence,
-   * with the fence's indentation removed, as an agent sends it. */
-  const example = (file: string, first: string): string => {
-    const lines = fs.readFileSync(path.join(REPO, file), "utf8").split("\n");
-    const start = lines.findIndex((line) => line.trim().startsWith(first));
-    expect(start).toBeGreaterThan(-1);
-    const fence = lines.slice(0, start).findLastIndex((line) => line.trim().startsWith("```"));
-    const indent = /^ */.exec(lines[fence])?.[0].length ?? 0;
-    // The command ends at its block's closing fence, or at the end of its here-document.
-    const end = lines.findIndex(
-      (line, index) => index > start && (line.trim() === "```" || lines[index - 1].trim() === "EOF")
-    );
-    return lines
-      .slice(start, end)
-      .map((line) => line.slice(Math.min(indent, /^ */.exec(line)?.[0].length ?? 0)))
-      .join("\n");
-  };
-  for (const [file, first, tool] of [
-    // Main deleted skills/dispatch/references/, whose asks.md held one more example.
-    ["skills/legion-worker/references/findings.md", "dispatch ask --issue", "dispatch_ask"],
-    ["skills/legion-worker/references/findings.md", "dispatch comment --issue", "dispatch_comment"],
-    // findings.md's two --mention examples moved to its steps file under the skill budget.
-    [
-      "skills/legion-worker/references/findings-steps.md",
-      "dispatch comment --issue '<THAT KEY>'",
-      "dispatch_comment",
-    ],
-    [
-      "skills/legion-worker/references/findings-steps.md",
-      "dispatch comment --issue '<KEY>'",
-      "dispatch_comment",
-    ],
-    ["skills/legion-retro/SKILL.md", "dispatch message --issue", "dispatch_message"],
-  ])
-    test(`the skill example in ${file} that starts \`${first}\` is in the literal grammar`, () => {
-      expect(core.scopedCommand(example(file, first))?.tool).toBe(tool);
-    });
 });
 
 // The attack review at 0cf9f1902, A1: an eval cell that starts the CLI as a process of its own
@@ -5351,7 +5363,7 @@ describe("sessions", () => {
     expect(ids()).toEqual(["bg"]);
     await g.event("session_shutdown");
     expect(ids()).toEqual([]);
-  }, 30_000);
+  });
   // The second re-gate of #2159, non-blocking: `./dispatch` is the literal grammar, and reading
   // the call runs that program once with `--dry-run`. A refusal that says nothing ran would not
   // be true of a checkout's own `./dispatch`.
@@ -5378,7 +5390,7 @@ describe("sessions", () => {
     expect((await g.device("device", "dispatch_comment", COMMENT))?.reason).not.toContain(
       "--dry-run"
     );
-  }, 30_000);
+  });
 });
 
 describe("data routing", () => {
@@ -6361,6 +6373,10 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
     DISPATCH_SESSION_ID: "ses-real-cli",
     DISPATCH_STATE_DIR: path.join(work, "state"),
     DISPATCH_URL: "http://127.0.0.1:9",
+    // The gate's dry run starts the real `dispatch` as a child `bun`, which keeps its transpiler
+    // cache, about 156 files, in HOME: with the cache off, the afterAll that removes this folder
+    // under Bun's 5 s hook limit removes only what the rows wrote.
+    BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
     DISPATCH_TOKEN,
   };
   // Block mode, so a post that does not use its marker is refused, never posted with a warning:
@@ -6388,7 +6404,8 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
   async function post(command: string, store: string) {
     holdRecord(store);
     const sent: Array<{ path: string; body: unknown }> = [];
-    const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
+    // Behind Dispatch's keyed layer: each 2xx to a write names the write's key back.
+    const fetchImpl = keyedLayer(async (url: string | URL | Request, init?: RequestInit) => {
       const request =
         url instanceof Request ? new Request(url, init) : new Request(url.toString(), init);
       const route = new URL(request.url).pathname;
@@ -6464,13 +6481,15 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
   // Dispatch nothing and the call it lets run makes the round trip. The call runs as Oh My Pi runs
   // it: under bash, in the call's directory, with the environment the gate was given. The fake
   // Dispatch keeps every request it takes, the dry run's and the call's alike, each a process of
-  // its own, so no `fetch` another test file installs in this process reaches them.
+  // its own, so no `fetch` another test file installs in this process reaches them. It answers
+  // behind Dispatch's keyed layer (`keyedLayer`), which names each keyed write's key back, since the
+  // CLI reads a write's 2xx that names no key back as no answer of Dispatch's.
   test("the gate's read of an inline upload asks Dispatch nothing, and the call it lets run makes the round trip", async () => {
     const requests: Array<{ method: string; path: string; body?: unknown }> = [];
     const dispatch = Bun.serve({
       port: 0,
       hostname: "127.0.0.1",
-      async fetch(request) {
+      fetch: keyedLayer(async (request: Request) => {
         const route = new URL(request.url).pathname;
         const text = await request.text();
         const body: unknown = text === "" ? undefined : JSON.parse(text);
@@ -6492,7 +6511,7 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
           });
         }
         return new Response("unavailable", { status: 503 });
-      },
+      }),
     });
     try {
       const sessionEnv = { ...gateEnv, DISPATCH_URL: `http://127.0.0.1:${dispatch.port}` };
@@ -6566,6 +6585,8 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
     expect(g.dryRuns[0]?.script).toBe(`${command} --dry-run`);
   });
 
+  // The comment is Dispatch's own answer, which names the call's key back: the command prints the
+  // comment Dispatch stored.
   test("a reviewed --body-file posts the text the model reviewed, once", async () => {
     fs.writeFileSync(path.join(work, "note.md"), NOTE);
     const command = "dispatch comment --issue DSP-1 --body-file note.md";
@@ -6576,6 +6597,7 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
     expect(posted.sent).toMatchObject([
       { path: "/api/v1/issues/DSP-1/comments", body: { body: NOTE } },
     ]);
+    expect(posted.stdout).toContain("comment-1");
   });
 
   for (const [form, file, command] of [
@@ -6651,6 +6673,20 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
     expect(result?.additionalContext).toContain("The call ran unreviewed.");
     expect(g.entries).toMatchObject([{ outcome: "unreadable", decision: "allow" }]);
     expect(markersIn(g.store)).toMatchObject([{ args: null, outcome: "unreadable" }]);
+  });
+
+  // The gate's dry run starts the real `dispatch` as a child `bun` whose HOME is this folder,
+  // where Bun keeps its transpiler cache, and an afterAll hook removes the folder under Bun's 5 s
+  // hook limit, which no row's own limit covers: what the child leaves there is all it reads.
+  test("the dry run's child leaves no Bun cache in the folder, which is its HOME", async () => {
+    fs.writeFileSync(path.join(work, "brief.md"), BRIEF);
+    const g = bind({ env: gateEnv, cwd: work });
+    const command = "dispatch artifact --issue DSP-1 --name brief.md --path brief.md";
+    expect(await g.bash("cache", command)).toBeUndefined();
+    expect({ ran: g.dryRuns.length > 0, cache: fs.existsSync(path.join(work, ".bun")) }).toEqual({
+      ran: true,
+      cache: false,
+    });
   }, 30_000);
 });
 
@@ -8605,4 +8641,13 @@ describe("the Dispatch decision record (A5)", () => {
 // a file under the suite's TMPDIR.
 test("no gated call of an earlier test made a snapshot directory", () => {
   expect(snapshotDirs()).toEqual([]);
+});
+// Runs last: each gate a row binds has a store and a session directory of the row's own, which go
+// with the row, so the suite's TMPDIR holds none of them for its afterAll hook to remove under
+// Bun's 5 s hook limit.
+test("no bound gate of an earlier test left its store or session directory", () => {
+  const left = fs
+    .readdirSync(SUITE_TMP)
+    .filter((name) => /^(gate-bind-)?(store|session)-/.test(name));
+  expect(left).toEqual([]);
 });

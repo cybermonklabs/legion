@@ -39,10 +39,11 @@ import {
   withEnvoyTimings,
 } from "../test/extension-harness";
 import {
-  natsStandInConnect,
+  natsStandIn,
   natsState,
   responseWithRegistration,
   rowCheck,
+  standInFetch,
   stillOn,
   test,
 } from "../test/listener-stand-in";
@@ -52,12 +53,16 @@ useExtensionHarness();
 
 describe("envoy OMP extension", () => {
   test("retries NATS in the background when the initial connection fails", async () => {
-    globalThis.fetch = async (input, init) => responseWithRegistration(input, init, {});
+    globalThis.fetch = standInFetch(async (input, init) =>
+      responseWithRegistration(input, init, {})
+    );
     natsState.failConnects = 1;
     const notifications: string[] = [];
     const intervals: { callback: () => void; intervalMs: number }[] = [];
     const context: SessionContext = {
       cwd: "/tmp/envoy-omp-test",
+      hasUI: false,
+      setTimeout: () => undefined,
       sessionManager: { ...topLevelSession, getSessionId: () => "ses_retry" },
       setInterval: (callback, intervalMs) => intervals.push({ callback, intervalMs }),
       ui: { ...sessionContext().ui, notify: (message) => notifications.push(message) },
@@ -91,19 +96,20 @@ describe("envoy OMP extension", () => {
     if (retry === undefined) throw new Error("retry interval was not registered");
 
     retry.callback();
-    await new Promise((resolve) => setTimeout(resolve, 0));
-
-    expect(natsState.subscriptions.has("notifications.envoy.deliver.ses_retry")).toBe(true);
-    expect(notifications.some((message) => message.includes("this session is registered"))).toBe(
-      true
+    await until(
+      "the retry's connection to open the relay subject and register the session",
+      () =>
+        natsState.subscriptions.has("notifications.envoy.deliver.ses_retry") &&
+        notifications.some((message) => message.includes("this session is registered"))
     );
     // The relay opened inside the bound, so the session was told nothing, and it is told nothing
     // about receiving again either.
     expect(notifications.filter((message) => message.includes("inbound messages are"))).toEqual([]);
     const connectionsAfterRecovery = natsState.connectedNames.length;
 
+    // A retry once connected dials nothing: it runs here, on no clock, and is let finish.
     retry.callback();
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await settle();
 
     expect(natsState.connectedNames.length).toBe(connectionsAfterRecovery);
   });
@@ -113,7 +119,9 @@ describe("envoy OMP extension", () => {
     // host it could not look up, lowercased, and the notice must carry neither form.
     const seed = new TextDecoder().decode(nkeys.createUser().getSeed());
     process.env.ENVOY_NATS_URL = seed;
-    globalThis.fetch = async (input, init) => responseWithRegistration(input, init, {});
+    globalThis.fetch = standInFetch(async (input, init) =>
+      responseWithRegistration(input, init, {})
+    );
     natsState.failConnects = 1;
     natsState.failError = () =>
       Object.assign(new Error(`getaddrinfo EAI_AGAIN ${seed.toLowerCase()}`), {
@@ -123,9 +131,7 @@ describe("envoy OMP extension", () => {
       });
     const notifications: string[] = [];
     const context: SessionContext = {
-      cwd: "/tmp/envoy-omp-test",
-      sessionManager: { ...topLevelSession, getSessionId: () => "ses_seed_notice" },
-      setInterval: () => {},
+      ...sessionContext("ses_seed_notice"),
       ui: { ...sessionContext().ui, notify: (message) => notifications.push(message) },
     };
     const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?seed-notice");
@@ -147,17 +153,17 @@ describe("envoy OMP extension", () => {
   // with no relay.
   test("a first NATS dial that fails once is dialed again, and the session_start pass registers with its relay", async () => {
     const ownRow = rowCheck();
-    globalThis.fetch = async (input, init) => responseWithRegistration(input, init, {});
+    globalThis.fetch = standInFetch(async (input, init) =>
+      responseWithRegistration(input, init, {})
+    );
     natsState.failConnects = 1;
     natsState.failError = () =>
       new NatsError("'Authentication Timeout'", ErrorCode.AuthenticationTimeout);
-    setNatsConnectForTests(natsStandInConnect, { firstDelayMs: 5, maxDelayMs: 5, budgetMs: 5_000 });
+    setNatsConnectForTests(natsStandIn, { firstDelayMs: 5, maxDelayMs: 5, budgetMs: 5_000 });
     try {
       const notifications: string[] = [];
       const context: SessionContext = {
-        cwd: "/tmp/envoy-omp-test",
-        sessionManager: { ...topLevelSession, getSessionId: () => "ses_redial" },
-        setInterval: () => {},
+        ...sessionContext("ses_redial"),
         ui: { ...sessionContext().ui, notify: (message) => notifications.push(message) },
       };
       const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?redial-first-dial");
@@ -178,7 +184,7 @@ describe("envoy OMP extension", () => {
       ).toEqual([]);
       expect(notifications.filter((message) => message.includes("not registered"))).toEqual([]);
     } finally {
-      if (ownRow()) setNatsConnectForTests(natsStandInConnect);
+      if (ownRow()) setNatsConnectForTests(natsStandIn);
     }
     // Every wait on the test's clock above ends by its own count of turns or steps
     // (`onPassClock`). The module's import and the extension's load before it are awaited on the
@@ -191,7 +197,7 @@ describe("envoy OMP extension", () => {
   test("a session resumed in a new pod, whose first dial the hub closes, is dialed again and registers with its relay in its session_start pass", async () => {
     const ownRow = rowCheck();
     const registrations: { readonly consumer: boolean }[] = [];
-    globalThis.fetch = async (input, init) => {
+    globalThis.fetch = standInFetch(async (input, init) => {
       const url = new URL(input.toString());
       if (url.pathname === "/v1/interests/subscribe") {
         const body = JSON.parse(init?.body?.toString() ?? "{}") as {
@@ -200,11 +206,11 @@ describe("envoy OMP extension", () => {
         registrations.push({ consumer: body.delivery?.consumer === true });
       }
       return responseWithRegistration(input, init, {});
-    };
+    });
     natsState.failConnects = 1;
     natsState.failError = () =>
       new NatsError("'Authentication Timeout'", ErrorCode.AuthenticationTimeout);
-    setNatsConnectForTests(natsStandInConnect, { firstDelayMs: 5, maxDelayMs: 5, budgetMs: 5_000 });
+    setNatsConnectForTests(natsStandIn, { firstDelayMs: 5, maxDelayMs: 5, budgetMs: 5_000 });
     try {
       const notifications: string[] = [];
       const earlier = [
@@ -212,14 +218,13 @@ describe("envoy OMP extension", () => {
         { type: "message", message: { role: "assistant", content: "working on it", timestamp: 2 } },
       ];
       const context: SessionContext = {
-        cwd: "/tmp/envoy-omp-test",
+        ...sessionContext("ses_woken"),
         sessionManager: {
           ...topLevelSession,
           getSessionId: () => "ses_woken",
           getBranch: () => earlier,
           getEntries: () => earlier,
         },
-        setInterval: () => {},
         ui: { ...sessionContext().ui, notify: (message) => notifications.push(message) },
       };
       const { default: envoyExtension }: EnvoyModule = await import(
@@ -244,7 +249,7 @@ describe("envoy OMP extension", () => {
       ).toEqual([]);
       expect(notifications.filter((message) => message.includes("not registered"))).toEqual([]);
     } finally {
-      if (ownRow()) setNatsConnectForTests(natsStandInConnect);
+      if (ownRow()) setNatsConnectForTests(natsStandIn);
     }
     // Every wait on the test's clock above ends by its own count of turns or steps
     // (`onPassClock`). The module's import and the extension's load before it are awaited on the
@@ -256,7 +261,9 @@ describe("envoy OMP extension", () => {
   // registers. Without a word that it receives again, the session reads the outage notice as its
   // state for its life.
   test("a session told it receives nothing is told once it receives again, in every part of the notice", async () => {
-    globalThis.fetch = async (input, init) => responseWithRegistration(input, init, {});
+    globalThis.fetch = standInFetch(async (input, init) =>
+      responseWithRegistration(input, init, {})
+    );
     natsState.failConnects = 99;
     const infos: string[] = [];
     const stopSink = rowLogSink((entry) => {
@@ -266,8 +273,7 @@ describe("envoy OMP extension", () => {
       const notifications: string[] = [];
       const intervals: (() => void)[] = [];
       const context: SessionContext = {
-        cwd: "/tmp/envoy-omp-test",
-        sessionManager: { ...topLevelSession, getSessionId: () => "ses_restored" },
+        ...sessionContext("ses_restored"),
         setInterval: (callback) => intervals.push(callback),
         ui: { ...sessionContext().ui, notify: (message) => notifications.push(message) },
       };
@@ -326,7 +332,9 @@ describe("envoy OMP extension", () => {
     // after that. The relay's own resubscribe fails once and then waits NATS_RETRY_INTERVAL_MS,
     // and the agent stream's gives up, so here the heartbeat's pass is what opens them again.
     process.env.ENVOY_RESUBSCRIBE_DELAY_MS = "10";
-    globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
+    globalThis.fetch = standInFetch(async (input, init) =>
+      responseWithRegistration(input, init, [])
+    );
     const id = "ses_relay_lost";
     const relay = deliverSubject(id);
     const control = `agentstream.${id}.control`;
@@ -453,7 +461,9 @@ describe("envoy OMP extension", () => {
     // The control subscription ends under a connection that stays up, and its one resubscribe,
     // one resubscribe delay later, is refused; nothing else would open it again.
     process.env.ENVOY_RESUBSCRIBE_DELAY_MS = "10";
-    globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
+    globalThis.fetch = standInFetch(async (input, init) =>
+      responseWithRegistration(input, init, [])
+    );
     const id = "ses_control_lost";
     const control = `agentstream.${id}.control`;
     await withEnvoyTimings({ heartbeatMs: 45_000 }, async () => {
@@ -588,7 +598,9 @@ describe("envoy OMP extension", () => {
     // relay's own redial has not failed yet: the close is the only reason there is.
     const ownRow = rowCheck();
     process.env.ENVOY_RESUBSCRIBE_DELAY_MS = "10";
-    globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
+    globalThis.fetch = standInFetch(async (input, init) =>
+      responseWithRegistration(input, init, [])
+    );
     const id = "ses_relay_closed";
     await withEnvoyTimings({ heartbeatMs: 45_000 }, async () => {
       const session = await relayLossSession(id, "relay-closed-reason");
@@ -633,7 +645,9 @@ describe("envoy OMP extension", () => {
   });
 
   test("a registration sent after a start whose dial failed names the dial's failure, though no relay exists yet", async () => {
-    globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
+    globalThis.fetch = standInFetch(async (input, init) =>
+      responseWithRegistration(input, init, [])
+    );
     natsState.failConnects = 99;
     const id = "ses_start_dial_failed";
     await withEnvoyTimings({ heartbeatMs: 45_000 }, async () => {
@@ -654,7 +668,9 @@ describe("envoy OMP extension", () => {
     // for the close once it settles.
     const ownRow = rowCheck();
     process.env.ENVOY_RESUBSCRIBE_DELAY_MS = "10";
-    globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
+    globalThis.fetch = standInFetch(async (input, init) =>
+      responseWithRegistration(input, init, [])
+    );
     const id = "ses_relay_closed_error";
     const closeError = NatsError.errorForCode(ErrorCode.AuthenticationExpired);
     await withEnvoyTimings({ heartbeatMs: 45_000 }, async () => {
@@ -695,7 +711,9 @@ describe("envoy OMP extension", () => {
 
   test("a relay subscription that ends with its own error names that error, and the next heartbeat opens it again", async () => {
     process.env.ENVOY_RESUBSCRIBE_DELAY_MS = "10";
-    globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
+    globalThis.fetch = standInFetch(async (input, init) =>
+      responseWithRegistration(input, init, [])
+    );
     const id = "ses_relay_errored";
     const relay = deliverSubject(id);
     await withEnvoyTimings({ heartbeatMs: 45_000 }, async () => {
@@ -755,7 +773,9 @@ describe("envoy OMP extension", () => {
     // connection; whichever lands second takes nothing.
     const ownRow = rowCheck();
     process.env.ENVOY_RESUBSCRIBE_DELAY_MS = "10";
-    globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
+    globalThis.fetch = standInFetch(async (input, init) =>
+      responseWithRegistration(input, init, [])
+    );
     const id = "ses_control_race";
     const control = `agentstream.${id}.control`;
     await withEnvoyTimings({ heartbeatMs: 45_000 }, async () => {
@@ -811,11 +831,13 @@ describe("envoy OMP extension", () => {
     // The dial's bound is what the pass has left of its deadline (`dialNats`), read from the
     // clock, so the row runs on the test's clock (`onPassClock`), which the start's own work does
     // not move: the bound is then the whole 7.5 s. On the real clock the row read it as more than
-    // 6 s, which a host slow enough to spend 1.5 s of the pass before its dial failed.
+    // 6 s, which a host slow enough to spend 1.5 s of the pass before its dial failed would fail.
     const ownRow = rowCheck();
     await withEnvoyTimings({ heartbeatMs: 5_000, passDeadlineMs: 7_500 }, () =>
       onPassClock(async (clock) => {
-        globalThis.fetch = async (input, init) => responseWithRegistration(input, init, {});
+        globalThis.fetch = standInFetch(async (input, init) =>
+          responseWithRegistration(input, init, {})
+        );
         const bounds: number[] = [];
         setNatsConnectForTests(
           (async (options: ConnectionOptions) => {
@@ -825,12 +847,7 @@ describe("envoy OMP extension", () => {
           NATS_DIAL_PLAN
         );
         try {
-          const context: SessionContext = {
-            cwd: "/tmp/envoy-omp-test",
-            sessionManager: { ...topLevelSession, getSessionId: () => "ses_pass_budget" },
-            setInterval: () => {},
-            ui: sessionContext().ui,
-          };
+          const context: SessionContext = sessionContext("ses_pass_budget");
           const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?pass-budget");
           const fixture = createPi();
           await envoyExtension(fixture.pi);
@@ -839,7 +856,7 @@ describe("envoy OMP extension", () => {
           // the one dial is bounded by the whole deadline, which nothing has spent.
           expect(bounds).toEqual([7_500]);
         } finally {
-          if (ownRow()) setNatsConnectForTests(natsStandInConnect);
+          if (ownRow()) setNatsConnectForTests(natsStandIn);
         }
       })
     );
@@ -924,7 +941,7 @@ describe("envoy OMP extension", () => {
         });
       } finally {
         rmSync(stampDirectory, { recursive: true, force: true });
-        setNatsConnectForTests(natsStandInConnect);
+        setNatsConnectForTests(natsStandIn);
       }
     });
     // What can hang is the import of the row's own instance, or a session's boot or shutdown, each
@@ -946,7 +963,9 @@ describe("envoy OMP extension", () => {
     },
   ]) {
     test(`a session whose dial fails ${row}`, async () => {
-      globalThis.fetch = async (input, init) => responseWithRegistration(input, init, {});
+      globalThis.fetch = standInFetch(async (input, init) =>
+        responseWithRegistration(input, init, {})
+      );
       natsState.failConnects = 99;
       natsState.failError = error;
       const warnings: string[] = [];
@@ -957,8 +976,7 @@ describe("envoy OMP extension", () => {
         const notifications: string[] = [];
         const intervals: (() => void)[] = [];
         const context: SessionContext = {
-          cwd: "/tmp/envoy-omp-test",
-          sessionManager: { ...topLevelSession, getSessionId: () => "ses_named_failure" },
+          ...sessionContext("ses_named_failure"),
           setInterval: (callback) => intervals.push(callback),
           ui: { ...sessionContext().ui, notify: (message) => notifications.push(message) },
         };

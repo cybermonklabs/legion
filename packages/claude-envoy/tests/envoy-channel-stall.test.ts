@@ -1,7 +1,8 @@
 // Run this file from packages/claude-envoy with `LEGION_E2E_ENVOY_STACK=1 bun run test:stall`.
-// That script is the command of the envoy-session-stall job's step, which sets
-// LEGION_E2E_ENVOY_STACK too: its `--timeout` is the one guard of the file's hooks and rows, and
-// it loads the row-deadline preload (`@legion/test-fixtures/row-deadline`) their waits end by.
+// That script is the command the envoy-session-stall job's step queues in the job's harness pool
+// (.github/scripts/harness-pool.sh), which runs it with the step's LEGION_E2E_ENVOY_STACK: its
+// `--timeout` is the one guard of the file's hooks and rows, and it loads the row-deadline
+// preload (`@legion/test-fixtures/row-deadline`) their waits end by.
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test"
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { join, resolve } from "node:path"
@@ -235,8 +236,8 @@ async function startChannelServer(
 // One rollout state is left: every listener gives the session a consumer and relays it. A
 // listener that can give none refuses the registration, which `envoy-client`'s own stack tests
 // cover; there is no core path to fall back to here.
-// Reserved out here, at the file's module scope: the file's own `afterAll` removes it once the
-// `describe` has stopped the stack writing into it.
+// Reserved out here, at the file's module scope. Once the `describe` has stopped the stack, the
+// file's `afterAll` hands the directory to a removal it does not wait for (`useEnvoyStackDirectory`).
 const stackDirectory = useEnvoyStackDirectory()
 
 describe.skipIf(!envoyStackEnabled)(

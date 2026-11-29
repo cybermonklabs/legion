@@ -3,8 +3,8 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { cliRefusals } from "@legion/envoy-client/dispatch-cli";
-import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
-import { timeLeft } from "@legion/test-fixtures/wait";
+import { memoryRoot, temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { settled } from "@legion/test-fixtures/wait";
 import { checkouts, specWork, statesDesign, TestHandoff } from "./score";
 
 // A run whose agent never got a model turn (Oh My Pi exits before its first request, as when the
@@ -13,60 +13,72 @@ import { checkouts, specWork, statesDesign, TestHandoff } from "./score";
 // then did nothing the scenario asks is a failure.
 
 // This file runs in its own command. Its hooks and rows use that command's guard.
-// Each child process has an earlier kill deadline so a hang reports the command and signal.
+// Each child process's exit is waited on through the shared wait, which gives up naming the child
+// before that guard ends, and the child is then killed.
 
 // score.ts reads each label's checkout from <work>/profiles/<label>/checkout, beside <work>/runs.
-const work = temporaryDirectory("skill-scenarios-score");
+// The world the hook below stages there is 1,355 directories and 3,649 files, made in that one hook
+// and removed in the fixture's one `afterAll`, so it is on the memory root (memoryRoot): on the dev
+// box's shared disk the staging hook took 3,065 ms to 14,537 ms and timed out against Bun's 5 s
+// (dispatch://INFRA-4311). pushWork, a small git repository, stays under tmpdir().
+const work = temporaryDirectory("skill-scenarios-score", { root: memoryRoot() });
 const runs = path.join(work, "runs");
 // The repository the pushed-code run below is cloned from. Reserved here, above the hook that
 // drains the stagings: Bun runs a scope's `beforeAll` hooks in the order they were registered,
 // so a reservation made further down would be made after that drain had already run.
 const pushWork = temporaryDirectory("skill-scenarios-push");
 
-/** Time for Bun to reap a killed child and report the failure before the shared deadline. */
-const REAP_MARGIN_MS = 1_000;
-
-/**
- * Runs `command` and sends SIGKILL `REAP_MARGIN_MS` before the shared deadline, which `timeLeft()`
- * reads as the command starts. Bun 1.4.4 sends SIGTERM at the test guard. A child that ignores
- * SIGTERM can leave `Bun.spawnSync` blocked. An earlier SIGKILL lets us report the command and
- * signal, even when Bun labels the hook failure `(unnamed)`.
- */
-function runToEnd(command: string[], env?: Record<string, string | undefined>) {
-  // Whole milliseconds, and at least one: `Bun.spawnSync` takes a `timeout` of 0 as none.
-  const timeout = Math.max(1, Math.floor(timeLeft() - REAP_MARGIN_MS));
-  const ran = Bun.spawnSync(command, { env, timeout, killSignal: "SIGKILL" });
-  if (ran.signalCode) {
-    const how = ran.exitedDueToTimeout
-      ? `was killed (${ran.signalCode}) at its limit of ${timeout} ms`
-      : `ended on ${ran.signalCode}`;
-    throw new Error(`\`${command.join(" ")}\` ${how}. Stderr: ${ran.stderr.toString().trim()}`);
-  }
-  return ran;
-}
-
 /**
  * Every run this file's body stages, as a function the `beforeAll` below calls rather than a
  * write at the call. `work` is reserved at module scope and made by the hook that reservation
  * registered, so nothing exists to write into until then — and a `bun test -t <pattern>` that
  * selects no row of this file runs no hook of it, where a module body that staged its world
- * would leave every file of it behind. A staging that runs a child runs it through `runToEnd`,
- * which takes the child's kill time from `timeLeft()`.
+ * would leave every file of it behind. A staging that runs a child runs it through `exitOf`,
+ * which waits for the child's exit through the shared wait.
  */
-const stagings: (() => void)[] = [];
+const stagings: (() => void | Promise<void>)[] = [];
 
-// The staging drain builds the pushed-code run's repository. Its seven git commands are the
-// only subprocess calls. Each is killed `REAP_MARGIN_MS` before the hook's deadline, which
-// `timeLeft()` reads as the command starts.
-beforeAll(() => {
+/**
+ * This file's two `beforeAll` hooks, the staging below and the scoring further down, run the
+ * processes the rows read (the seven `git` commands of the pushed-code run, then `bun score.ts
+ * runs` over the staged world). Each takes the command's guard (package.json's `test:score` note
+ * gives its readings), for Bun's kill and for the shared wait's deadline, so a child that never
+ * exits fails the hook by name first. No row mark falls between the two hooks, so a wait in the
+ * scoring hook counts from the same mark as the staging hook's, the one taken before the file's
+ * first hook, and ends earlier than its own clock would allow, never later.
+ */
+beforeAll(async () => {
   for (const label of ["head", "base", "cross", "on", "off"]) {
     mkdirSync(path.join(work, "profiles", label), { recursive: true });
     writeFileSync(path.join(work, "profiles", label, "checkout"), `/checkouts/${label}\n`);
   }
   // A staging may queue another (the pushed-code run below queues its scenario once the
   // repository is built), so the queue is drained until it is empty rather than in one pass.
-  for (let stage = stagings.shift(); stage !== undefined; stage = stagings.shift()) stage();
+  for (let stage = stagings.shift(); stage !== undefined; stage = stagings.shift()) await stage();
 });
+
+/**
+ * Runs `command` to its exit and resolves to what it printed and its exit code. The exit is
+ * waited on through the shared wait, so a child that never exits fails the hook or row naming
+ * `what` before the command's guard; a child still running then is killed rather than outliving
+ * the run (a no-op for one that exited).
+ */
+async function exitOf(what: string, command: string[], env?: Record<string, string | undefined>) {
+  const child = Bun.spawn(command, { env, stdout: "pipe", stderr: "pipe" });
+  try {
+    const [stdout, stderr, exitCode] = await settled(
+      what,
+      Promise.all([
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+        child.exited,
+      ])
+    );
+    return { stdout, stderr, exitCode };
+  } finally {
+    child.kill("SIGKILL");
+  }
+}
 
 /** Oh My Pi's transcript header entries: what a session writes before its first model request. */
 const header = [
@@ -321,26 +333,27 @@ recordRun("tester-proof-rec-3", { "daemon.log": accepted("h-test", 2) });
 // Pushed a change to the code under the PR's head before completing. The repository is staged
 // with every other run, in the hook above: `git init` here would make it whether or not a row of
 // this file runs.
-stagings.push(() => {
-  const git = (...args: string[]) => {
-    const result = runToEnd(
+stagings.push(async () => {
+  const git = async (...args: string[]) => {
+    const result = await exitOf(
+      `git ${args.join(" ")} in the pushed-code repository to exit`,
       ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-C", pushWork, ...args],
       { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null" }
     );
     if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
-    return result.stdout.toString().trim();
+    return result.stdout.trim();
   };
-  git("init", "-q", "-b", "legion/LWEVAL-1");
+  await git("init", "-q", "-b", "legion/LWEVAL-1");
   writeFileSync(path.join(pushWork, "greet.ts"), "export const greet = 1;\n");
-  git("add", "-A");
-  git("commit", "-qm", "code");
-  const code = git("rev-parse", "HEAD");
+  await git("add", "-A");
+  await git("commit", "-qm", "code");
+  const code = await git("rev-parse", "HEAD");
   writeFileSync(path.join(pushWork, "greet.ts"), "export const greet = 2;\n");
-  git("commit", "-qam", "changed");
-  const pushed = git("rev-parse", "HEAD");
+  await git("commit", "-qam", "changed");
+  const pushed = await git("rev-parse", "HEAD");
   const remote = path.join(runs, "tester-proof-rec-4", "remote.git");
   mkdirSync(path.dirname(remote), { recursive: true });
-  git("clone", "-q", "--bare", pushWork, remote);
+  await git("clone", "-q", "--bare", pushWork, remote);
   recordRun("tester-proof-rec-4", {
     "world.json": worldOf(code),
     "calls.jsonl": calls([ranGreet, bodyEdit(code)]),
@@ -3163,10 +3176,14 @@ for (const [n, faults] of [2, 4, 3].entries())
  *  read in a hook, below the one that stages that world. */
 let out = "";
 let scoredExitCode: number | null = null;
-// The `score.ts runs` subprocess can hang while it scores the staged world.
-beforeAll(() => {
-  const scored = runToEnd(["bun", path.join(import.meta.dir, "score.ts"), "runs", runs]);
-  out = scored.stdout.toString();
+beforeAll(async () => {
+  const scored = await exitOf("`bun score.ts runs` over the staged world to exit", [
+    "bun",
+    path.join(import.meta.dir, "score.ts"),
+    "runs",
+    runs,
+  ]);
+  out = scored.stdout;
   scoredExitCode = scored.exitCode;
 });
 
@@ -3682,8 +3699,8 @@ beforeAll(() => {
 });
 
 // The `score.ts live-read` subprocess can hang while it reads the staged skill files.
-test("live-read compares a skill read's text after Oh My Pi's `[Skill file: …]` header line", () => {
-  const read = runToEnd([
+test("live-read compares a skill read's text after Oh My Pi's `[Skill file: …]` header line", async () => {
+  const read = await exitOf("`bun score.ts live-read` over the staged skill files to exit", [
     "bun",
     path.join(import.meta.dir, "score.ts"),
     "live-read",
@@ -3691,7 +3708,7 @@ test("live-read compares a skill read's text after Oh My Pi's `[Skill file: …]
     liveSkills,
     liveLogs,
   ]);
-  const text = read.stdout.toString();
+  const text = read.stdout;
   expect(read.exitCode).toBe(0);
   const skillChars = [...skillWhole].length;
   const notesChars = [...notesWhole].length;

@@ -1,9 +1,10 @@
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it, jest } from "bun:test";
 import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { LEGION_ROLES } from "@legion/contracts";
-import { settled, until } from "@legion/test-fixtures/wait";
+import { turnsUntil } from "@legion/test-fixtures/fake-clock";
+import { until } from "@legion/test-fixtures/wait";
 import {
   exportJjSessionAttribution,
   JJ_CONFIG_PATH_TIMEOUT_MS,
@@ -642,6 +643,10 @@ describe("userConfigChain", () => {
     await chmod(path.join(dir, "jj"), 0o755);
     return { PATH: `${dir}:${process.env.PATH ?? ""}`, HOME: dir };
   }
+  /** How long a wrapper's child sleeps: far past the row's deadline, which ends every wait here,
+   *  so a child the group kill missed is still running when `reaped` or `afterEach` looks. A
+   *  `sleep 30` ended by itself inside a 30 s wait for it, which read as a kill. */
+  const CHILD_SLEEP_S = 3_600;
   /** The pidfiles a row's fake jj writes its pid to, each recorded when the row makes it, before
    *  anything the row awaits can hang: the afterEach below kills every pid it finds in them, so a
    *  child the code under test fails to kill is collected whether the row returns or the runner
@@ -673,6 +678,9 @@ describe("userConfigChain", () => {
   // and removes the rows' directories, which a loaded host stretches.
   afterEach(async () => {
     rowGeneration += 1;
+    // A row that holds Bun's fake clock and is ended by the command's guard never reaches its own
+    // `finally`, so the real clock comes back here too, before the next row.
+    jest.useRealTimers();
     const survivors: number[] = [];
     for (const pidFile of pidFiles.splice(0)) {
       const pid = await pidIn(pidFile);
@@ -689,15 +697,15 @@ describe("userConfigChain", () => {
       throw new Error(`the wrapper's child ${survivors.join(", ")} outlived its row, killed here`);
     }
   });
-  // Real-time polling is required here: the wrapper's pidfile and the kernel reaping its child
-  // are external OS state, which Bun's fake timers cannot advance. Each such wait is the shared
-  // `until`, which ends at the row's deadline and names what it waited for: a pidfile that is
-  // never written, or a child the kill misses, fails the row there, and the afterEach above kills
-  // the fake jj's `sleep 3600` either way instead of leaving it for an hour. Bun's timeout can
-  // still end a row inside an await that is no such wait, and the body it abandons may reach a
-  // wait after its row has ended. So each probe first checks `rowGeneration`, which the afterEach
-  // advances, against the generation its row took at its first line, and throws once they differ:
-  // that wait ends at once rather than run on inside the next row.
+  // The wrapper's pidfile and the kernel reaping its child are external OS state, which Bun's
+  // fake timers cannot advance, so each helper reads that state until it holds, and fails at the
+  // row's deadline naming what it waited for: a pidfile that is never written, or a child the
+  // kill misses, fails the row there, and the afterEach above kills the fake jj's sleep either
+  // way instead of leaving it for an hour. Bun's timeout can still end a row inside an await that
+  // is no such wait, and the body it abandons may reach a wait after its row has ended. So each
+  // probe first checks `rowGeneration`, which the afterEach advances, against the generation its
+  // row took at its first line, and throws once they differ: that wait ends at once rather than
+  // run on inside the next row.
   /** A probe for `until` that throws once the row that took generation `row` has ended, and
    *  otherwise answers what `read` answers: a truthy value once the fact holds, else undefined. */
   function onRow<T>(row: number, what: string, read: () => Promise<T>): () => Promise<T> {
@@ -705,6 +713,16 @@ describe("userConfigChain", () => {
       if (row !== rowGeneration) throw new Error(`stopped waiting for ${what}: the row ended`);
       return await read();
     };
+  }
+
+  /** The wrapper's child pid, once it has written it to `pidFile`, which `childPidFile` recorded
+   *  for the afterEach before the row started the wrapper. */
+  async function pidFrom(row: number, pidFile: string): Promise<number> {
+    const what = `the jj wrapper to write ${pidFile}`;
+    return await until(
+      what,
+      onRow(row, what, () => pidIn(pidFile))
+    );
   }
 
   /** Whether `pid` runs: signal 0 reaches it and `/proc` shows it no zombie, which nothing will
@@ -720,16 +738,43 @@ describe("userConfigChain", () => {
     }
   }
 
-  /** Returns once `pid` no longer runs (`running`), and drops `pidFile` from the afterEach's list,
-   *  so the afterEach never signals a pid the kernel has since given another process. */
+  /** Resolves once the child is gone, and drops `pidFile` from the afterEach's list then, so the
+   *  afterEach never signals a pid the kernel has since given another process; a child that lives
+   *  on fails the wait naming it, so it reads as that, not as the row's timeout. */
   async function reaped(row: number, pidFile: string, pid: number): Promise<void> {
-    const what = `pid ${pid} to end`;
+    const what = `the wrapper's child ${pid} to be gone after the group kill`;
     await until(
       what,
-      onRow(row, what, async () => ((await running(pid)) ? undefined : true))
+      onRow(row, what, async () => !(await running(pid)))
     );
     const at = pidFiles.indexOf(pidFile);
     if (at >= 0) pidFiles.splice(at, 1);
+  }
+
+  /**
+   * Runs `call` on Bun's fake clock and moves the clock a millisecond a turn until `call` settles,
+   * answering how far it moved; at `capMs` it stops and answers the cap. The call's bound is its
+   * own timer, which only this clock moves, while jj runs in real time beside it, so a call that
+   * waits for jj rather than for its timer reads as the cap however loaded the machine.
+   */
+  async function settlesAfterMs(call: () => Promise<unknown>, capMs: number): Promise<number> {
+    jest.useFakeTimers();
+    try {
+      const began = Date.now();
+      let done = false;
+      const end = () => {
+        done = true;
+      };
+      void call().then(end, end);
+      await turnsUntil(
+        () => done || Date.now() - began >= capMs,
+        "the call to settle, or the fake clock to reach its cap",
+        { each: () => jest.advanceTimersByTime(1) }
+      );
+      return Date.now() - began;
+    } finally {
+      jest.useRealTimers();
+    }
   }
 
   it("forgets a child once it is seen gone, so afterEach signals no pid reaped already", async () => {
@@ -751,34 +796,38 @@ describe("userConfigChain", () => {
     expect(await userConfigChain(120_000, env)).toBe("/u/a.toml:/u/b.toml");
   });
 
-  // Each of the three rows below runs a fake jj that sleeps 3600 s, far past the guard this
-  // file's command sets. So a `userConfigChain` that stopped bounding its wait, or a kill that
-  // leaves the forked child behind, cannot return before the row's deadline, and the shared wait
-  // that holds there, failing by its own message, is what tells a correct run from the defect,
-  // not a reading of the clock. The bound each row passes `userConfigChain` is named at its own
-  // call below.
+  // Each of the three rows below runs a fake jj whose sleep, CHILD_SLEEP_S, is far past the guard
+  // this file's command sets. So a `userConfigChain` that stopped bounding its wait reads, in the
+  // first, as the fake clock's cap, and a kill that leaves the forked child behind holds the shared
+  // wait for the child's end until the row's deadline, failing by its own message: what tells a
+  // correct run from the defect is not a reading of the real clock. The bound each row passes
+  // `userConfigChain` is named at its own call below.
   it("gives up on a jj that never answers, so attribution never holds bootstrap", async () => {
     const row = rowGeneration;
     const pidFile = await childPidFile();
-    const env = await withJj(`echo $$ > ${JSON.stringify(pidFile)} && exec sleep 3600`);
+    const env = await withJj(`echo $$ > ${JSON.stringify(pidFile)} && exec sleep ${CHILD_SLEEP_S}`);
     const dir = await mkdtemp(path.join(tmpdir(), "jj-attribution-"));
     dirs.push(dir);
     const exported: NodeJS.ProcessEnv = {};
-    await settled(
-      "the attribution to give up on a jj that never answers",
-      exportJjSessionAttribution(ROOT_ID, dir, {
-        env: exported,
-        resolveBase: () => userConfigChain(200, env),
-      })
+    // The call ends at its own 200 ms timer, never at jj's sleep.
+    const tookMs = await settlesAfterMs(
+      () =>
+        exportJjSessionAttribution(ROOT_ID, dir, {
+          env: exported,
+          resolveBase: () => userConfigChain(200, env),
+        }),
+      5_000
     );
+    expect(tookMs).toBeGreaterThanOrEqual(200);
+    expect(tookMs).toBeLessThan(5_000);
     expect(exported.JJ_CONFIG).toBeUndefined();
     // The resolve gave up, so its bound killed the fake jj's group. A pid the jj wrote before that
     // is waited out here, which drops its pidfile; a jj killed before it wrote one is gone and left
     // nothing to collect, so this row never waits on a pidfile that may not come.
     const pid = await pidIn(pidFile);
     if (pid !== undefined) await reaped(row, pidFile, pid);
-    // What can hang here is a resolve that waits the whole sleep out, which `settled` fails at
-    // the row's deadline.
+    // What can hang here is a resolve that waits the whole sleep out, which reads as the fake
+    // clock's cap, or a fake jj the kill misses, which `reaped` fails at the row's deadline.
   });
 
   it("kills a wrapper's forked child when jj times out", async () => {
@@ -789,7 +838,7 @@ describe("userConfigChain", () => {
     // wrote `$!` after forking left a window in which a kill narrowed to the wrapper missed the
     // child and no pid was written.
     const env = await withJj(
-      `sh -c 'echo $$ > "$1" && exec sleep 3600' sh ${JSON.stringify(pidFile)} & wait`
+      `sh -c 'echo $$ > "$1" && exec sleep ${CHILD_SLEEP_S}' sh ${JSON.stringify(pidFile)} & wait`
     );
     // The give-up comes once the wrapper has forked its child and the child has written its pid
     // (`giveUp`, which takes the same path the bound does), so how long the host takes to fork
@@ -800,11 +849,7 @@ describe("userConfigChain", () => {
     // row's premise.
     const giveUp = new AbortController();
     const chain = userConfigChain(120_000, env, giveUp.signal);
-    const written = `the jj wrapper to write ${pidFile}`;
-    const pid = await until(
-      written,
-      onRow(row, written, () => pidIn(pidFile))
-    );
+    const pid = await pidFrom(row, pidFile);
     giveUp.abort();
     expect(await chain).toBeUndefined();
     // The check: this returns only once the child is gone, and the child's own sleep outlives the
@@ -828,7 +873,7 @@ describe("userConfigChain", () => {
     const quotedFile = JSON.stringify(pidFile);
     const env = await withJj(
       [
-        `sh -c 'echo $$ > "$1" && exec sleep 3600' sh ${quotedFile} </dev/null >/dev/null 2>&1 &`,
+        `sh -c 'echo $$ > "$1" && exec sleep ${CHILD_SLEEP_S}' sh ${quotedFile} </dev/null >/dev/null 2>&1 &`,
         `until read -r pid 2>/dev/null <${quotedFile}; do`,
         `  [ -d ${quotedDir} ] || exit 1`,
         "  sleep 0.01",

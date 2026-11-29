@@ -21,19 +21,19 @@ import type { ExecFn } from "@legion/envoy-client/dispatch-cwd";
 import type { TmuxPlaceReading } from "@legion/envoy-client/tmux-place";
 import { resetEnvoyPluginInterfaceForTests } from "@legion/pi-shared/interface";
 import { hostAgentRegistryMock, testAgentRoster } from "@legion/pi-shared/test/host-registry";
+import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { realTimeDeadline } from "@legion/test-fixtures/deadline";
 import { captureEnvironment, restoreEnvironment } from "@legion/test-fixtures/environment";
 import { settled, until } from "@legion/test-fixtures/wait";
 import type { UserInputBuiltinCommand } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/send-user-input-handler";
 import { logger, procmgr } from "@oh-my-pi/pi-utils";
-import type { connect } from "nats";
 import type { z } from "zod";
 import type * as EnvoyEntry from "../extensions/envoy";
 import { resetEnvoySessionsForTests } from "../src/envoy-session";
 import {
   advanceRowGeneration,
   fromEndedRow,
-  natsStandInConnect,
+  natsStandIn,
   originalFetch,
   resetNatsStandIn,
   responseWithRegistration,
@@ -247,6 +247,9 @@ function setUpRow(): void {
   delete process.env.ENVOY_SESSION_ROLE_SESSION;
   resetSessionRoleLoggedForTests();
   process.env.HOME = "/nonexistent-home-for-envoy-tests";
+  // Each Bun process a row or the extension starts inherits that HOME, under which Bun would keep
+  // its runtime transpiler cache (docs/testing.md, "Bun tests"): the key turns that cache off.
+  Object.assign(process.env, bunCacheOff);
   delete process.env.TMUX;
   delete process.env.TMUX_PANE;
   // The place cache refreshes itself on a timer at its lifetime, and a case here boots sessions
@@ -371,7 +374,7 @@ export function resetFileState(): void {
   globalThis.setTimeout = originalGlobalSetTimeout;
   console.warn = originalConsoleWarn;
   setSystemTime();
-  setNatsConnectForTests(natsStandInConnect as unknown as typeof connect);
+  setNatsConnectForTests(natsStandIn);
   if (originalDispatchUrl === undefined) delete process.env.DISPATCH_URL;
   else process.env.DISPATCH_URL = originalDispatchUrl;
   if (originalDispatchToken === undefined) delete process.env.DISPATCH_TOKEN;
@@ -471,15 +474,17 @@ async function tearDownRow(): Promise<void> {
  * with. A test file calls it once, at its own module scope, before anything sets those names.
  */
 export function useExtensionHarness(): void {
-  // Names a row sets for itself and the code under test reads. They are Envoy's timings (the
-  // resubscribe delay, the subscribe flush's bound, the place cache's lifetime, the heartbeat, the
-  // pass deadline, the context frame's interval, a shell command's limit and the self-check's
-  // bound), its identity (`machineID()` reports ENVOY_MACHINE_ID, else AGENTBOX_HOST), the session
-  // role, AskGate's mode, limit and record project, and slack_post's Web API. This puts each back
-  // to the caller's value after every row and after the file, so the next file in this bun process
-  // reads what its caller set, never what a row here left. `setUpRow` gives each its starting value
-  // again before every row, most of them in `resetFileState`, since bun skips this `afterEach`
-  // once an `afterEach` of a `describe`, which it runs first, has failed.
+  // Names a row sets for itself and the code under test reads, and the one `setUpRow` sets for
+  // every Bun process a row or the extension starts (`bunCacheOff`, which turns Bun's runtime
+  // transpiler cache off). A row's names are Envoy's timings (the resubscribe delay, the subscribe
+  // flush's bound, the place cache's lifetime, the heartbeat, the pass deadline, the context
+  // frame's interval, a shell command's limit and the self-check's bound), its identity
+  // (`machineID()` reports ENVOY_MACHINE_ID, else AGENTBOX_HOST), the session role, AskGate's
+  // mode, limit and record project, and slack_post's Web API. This puts each back to the caller's
+  // value after every row and after the file, so the next file in this bun process reads what its
+  // caller set, never what a row here left. `setUpRow` gives each its starting value again before
+  // every row, most of them in `resetFileState`, since bun skips this `afterEach` once an
+  // `afterEach` of a `describe`, which it runs first, has failed.
   restoreEnvironment([
     "ENVOY_RESUBSCRIBE_DELAY_MS",
     "ENVOY_SUBSCRIBE_FLUSH_TIMEOUT_MS",
@@ -497,6 +502,7 @@ export function useExtensionHarness(): void {
     "OMP_ASKGATE_TIMEOUT_MS",
     "OMP_ASKGATE_RECORD_PROJECT",
     "SLACK_POST_API_URL",
+    "BUN_RUNTIME_TRANSPILER_CACHE_PATH",
   ]);
   // The slot the setter writes is the process's, not the calling file's, so it is set in a hook
   // and cleared in one: a `bun test -t <pattern>` that selects no row of that file runs neither,
@@ -508,6 +514,9 @@ export function useExtensionHarness(): void {
   beforeEach(setUpRow);
   afterEach(tearDownRow);
 }
+
+/** One stand-in host and its records, as `createPi` builds it. */
+export type PiFixture = ReturnType<typeof createPi>;
 
 export function createPi(
   options: { readonly clipboardError?: Error; readonly zod?: typeof z } = {}

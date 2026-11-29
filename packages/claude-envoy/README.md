@@ -307,6 +307,15 @@ from the installed plugin, or from npm:
 npx --package @sjawhar/codex-envoy dispatch login --device --person <address>
 ```
 
+Where the deployment serves Dispatch sign-ins, the same command with `--scope person` (or
+`--scope none`) signs a session or tool in to Dispatch alone instead: the person approves the code
+on Dispatch's machine-login page, ticking the scopes it may hold, and the login enrolls no session
+and reads no secret:
+
+```bash
+npx --package @sjawhar/codex-envoy dispatch login --device --person <address> --scope person
+```
+
 It runs `dist/dispatch.js` with `bun`, as the plugin's server does, and follows the link npm
 makes for a package `bin` to find it.
 
@@ -775,8 +784,9 @@ except on GitHub Actions, where `.github/actions/install-claude-code` installs t
 `tests/envoy-channel-stall.test.ts` runs a real NATS server and Envoy listener, which it builds
 with Go, so it runs only with `LEGION_E2E_ENVOY_STACK=1` and `go` on `PATH`. Run it with
 `(cd packages/claude-envoy && LEGION_E2E_ENVOY_STACK=1 bun run test:stall)`: that script is the
-command of the `envoy-session-stall` job's step, with the one guard of that command, its
-`--timeout`, and the row-deadline preload, where a bare `bun test` of the file gets Bun's 5 s.
+command the `envoy-session-stall` job's step queues in that job's harness pool, with the one guard
+of that command, its `--timeout`, and the row-deadline preload, where a bare `bun test` of the file
+gets Bun's 5 s.
 
 To run `tests/answers-claude.test.ts` locally:
 

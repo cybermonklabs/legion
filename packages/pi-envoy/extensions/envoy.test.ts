@@ -1,4 +1,14 @@
-import { afterAll, afterEach, beforeAll, describe, expect, jest, mock, spyOn } from "bun:test";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  jest,
+  mock,
+  setSystemTime,
+  spyOn,
+} from "bun:test";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
@@ -20,6 +30,7 @@ import {
   canonicalTopic,
   type Envelope,
   EnvelopeSchema,
+  githubDefaultBranchWorkflowSubject,
   IDEMPOTENCY_KEY_COMMITTED,
   legacyDispatchIssueSubject,
   type SessionAnswer,
@@ -36,6 +47,7 @@ import { runDispatchCli } from "@legion/envoy-client/dispatch-cli";
 import { forgetShownPictures, shownPictures } from "@legion/envoy-client/dispatch-picture-tools";
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory";
 import { appendResult, readSessionTitle } from "@legion/envoy-client/dispatch-session-state";
+import { SHUTDOWN_SETTLE_MS } from "@legion/envoy-client/envoy-settings";
 import { machineID } from "@legion/envoy-client/machine";
 import { natsConnectionOptions } from "@legion/envoy-client/nats-connection";
 import {
@@ -48,6 +60,7 @@ import {
   startStoppableEnvoyStack,
   useEnvoyStackDirectory,
 } from "@legion/envoy-client/test/envoy-stack";
+import { keyedLayer } from "@legion/envoy-client/test/keyed-layer";
 import {
   NATS_START_HOOK_MS,
   NATS_STOP_HOOK_MS,
@@ -57,6 +70,7 @@ import {
   useNatsServerDirectory,
 } from "@legion/envoy-client/test/nats-server";
 import { runReplayGrantScenario } from "@legion/envoy-client/test/replay-grant-scenario";
+import { routeAnswer } from "@legion/envoy-client/test/route-answers";
 import { startStallProxy } from "@legion/envoy-client/test/stall-proxy";
 import { FREEZE_HEARTBEAT_MS, runFreezeScenario } from "@legion/envoy-client/test/stall-scenario";
 import { consumerDelivery, projectRefusal } from "@legion/envoy-client/test/subscribe-answer";
@@ -73,6 +87,7 @@ import type {
 import {
   claimEnvoyRole,
   onEnvoyRoleRegained,
+  refusedForRoleNotHeld,
   subscribeLegionNotice,
 } from "@legion/pi-shared/role-claim-bridge";
 import { testAgentRoster } from "@legion/pi-shared/test/host-registry";
@@ -90,6 +105,7 @@ import envelopeWithoutRole from "../../contracts/fixtures/envelope-without-role.
 };
 import { version as packageVersion } from "../package.json" with { type: "json" };
 import { REPLAY_DELIVERED_ENTRY } from "../src/missed-messages";
+import { HOST_SHUTDOWN_HANDLER_MS, SHUTDOWN_DEADLINE_MS } from "../src/session-shutdown";
 import { SHELL_OUTPUT_MAX } from "../src/typed-shell";
 import type { EnvoyModule } from "../test/envoy-module";
 import {
@@ -107,6 +123,7 @@ import {
   onFakeTimers,
   onPassClock,
   onTestClock,
+  type PiFixture,
   rowLogSink,
   rowProbe,
   rowSessionShutdown,
@@ -130,11 +147,13 @@ import {
   responseWithRegistration,
   rowCheck,
   rowFetch,
+  standInFetch,
   stillOn,
   TEST_STREAM_ID,
   test,
 } from "../test/listener-stand-in";
 import { runSessionPod } from "../test/session-pod-report";
+import { shutdownOnFakeClock } from "../test/shutdown-on-fake-clock";
 import type { BranchEntry, CommandContext, SessionContext, TestPi } from "../test/stand-in-host";
 
 // The NATS stand-in, the host mocks and the reset every row starts and ends with, which
@@ -165,10 +184,10 @@ test("a row's fetch that hands on through globalThis.fetch fails at once, naming
   // the harness's recording wrapper, and so is handed its own request again on every call, each
   // after an await, so no stack ever overflows to stop it.
   const found = globalThis.fetch;
-  globalThis.fetch = async (input, init) => {
+  globalThis.fetch = standInFetch(async (input, init) => {
     await Promise.resolve();
     return found(input, init);
-  };
+  });
   const failure = await fetch("http://broker.test/v1/oauth/token").then(
     () => undefined,
     (error: unknown) => error
@@ -357,19 +376,14 @@ const acceptOnce =
       ? { accepted: true, ...(body !== undefined && { body }) }
       : { code: "ACCEPT_ALREADY_ACCEPTED", status: 409 };
 
-/** The accept route's response for `answer` to an accept of `attempt`, carrying back the request's
- *  key (`key`) as Dispatch's keyed layer does. The resend ignores the echo: the client asks again
- *  under its key whatever the answer carries, and reads the echo only to settle a fresh 4xx
- *  refusal that echoes exactly its key. */
+/** The accept route's response for `answer` to an accept of `attempt`. */
 function acceptResponse(
   attempt: number,
   answer: AcceptAnswer,
-  messageID = DIRECT_MESSAGE_ID,
-  key: string | null = null
+  messageID = DIRECT_MESSAGE_ID
 ): Response {
   if ("reject" in answer) throw new TypeError(answer.reject);
   const headers: Record<string, string> = { "content-type": "application/json" };
-  if (key !== null) headers["Idempotency-Key"] = key;
   if (!("accepted" in answer)) {
     return new Response(JSON.stringify({ code: answer.code, error: "refused" }), {
       headers,
@@ -456,8 +470,10 @@ async function bootDirectSession(
   // The session's replies to the direct message's attempts, as Dispatch's reply route took them.
   const replies: { readonly path: string; readonly body: unknown }[] = [];
   const replyWaiters: { readonly count: number; readonly resolve: () => void }[] = [];
-  globalThis.fetch = async (input, init) => {
+  globalThis.fetch = standInFetch(async (input, init) => {
     const url = new URL(input.toString());
+    // This Dispatch runs the keyed layer: its answers to a keyed write carry the key back, and a
+    // failed accept is asked again under its key.
     if (url.pathname.startsWith("/api/v1/messages/")) {
       const authorization = new Headers(init?.headers).get("Authorization");
       if ((init?.method ?? "GET") === "POST" && url.pathname.endsWith("/accept")) {
@@ -467,12 +483,18 @@ async function bootDirectSession(
           body: JSON.parse(init?.body?.toString() ?? "null"),
           path: url.pathname,
         });
-        return acceptResponse(
-          Number(url.pathname.split("/").at(-2)),
-          await (options.accept ?? acceptOnce())(accepts.length),
-          url.pathname.split("/").at(-4),
-          new Headers(init?.headers).get("Idempotency-Key")
-        );
+        const answer = await (options.accept ?? acceptOnce())(accepts.length);
+        // The keyed layer judged each accept, its refusals too, so each names the request's key
+        // back, which is what lets the client ask again under it.
+        return keyedLayer(
+          (_input: string | URL | Request, _init?: RequestInit) =>
+            acceptResponse(
+              Number(url.pathname.split("/").at(-2)),
+              answer,
+              url.pathname.split("/").at(-4)
+            ),
+          { judged: () => true }
+        )(input, init);
       }
       // The session asks Dispatch nothing else about a direct message but its reply and, where
       // the event carried the body in part, the read of the message whole: a row that expects
@@ -506,7 +528,7 @@ async function bootDirectSession(
     const answered = await options.dispatch?.(url, init);
     if (answered !== undefined) return answered;
     return responseWithRegistration(input, init, {});
-  };
+  });
   // Query-string isolation gives each caller its own instance of this stateful extension, and a
   // restart its second one; the specifier is the caller's, so it cannot be a static import.
   const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?${query}`);
@@ -531,7 +553,7 @@ async function bootDirectSession(
   const run = options.sendUserInput;
   await envoyExtension({
     ...fixture.pi,
-    sendMessage: (message: never, sendOptions: unknown) => {
+    sendMessage: (message: Parameters<TestPi["sendMessage"]>[0], sendOptions: unknown) => {
       options.beforeSend?.(message.content);
       recordedWhenDelivered.push(handledRecords());
       fixture.pi.sendMessage(message, sendOptions);
@@ -687,7 +709,7 @@ function stubBroker(label: string) {
     },
     watch: () => {
       const answered = rowFetch();
-      globalThis.fetch = async (input, init) => {
+      globalThis.fetch = standInFetch(async (input, init) => {
         const url = new URL(input.toString());
         if (url.host === "dispatch.test") {
           presented.push({
@@ -696,7 +718,7 @@ function stubBroker(label: string) {
           });
         }
         return await answered(input, init);
-      };
+      });
     },
     stop: () => {
       // Once the row has ended, the harness's `setUpRow` has done both for the row after it.
@@ -763,7 +785,7 @@ async function stopAfterDispatchCard(query: string, actor?: DispatchCardActor) {
 
 /** The transcript record a landed claim of `role` for `session` writes: the role, the session
  *  claimed for and the process that claimed it (INFRA-783). */
-function roleClaimRecord(role: string, session: string): unknown {
+function roleClaimRecord(role: string, session: string): BranchEntry {
   return {
     type: "custom",
     customType: "envoy-role-claim",
@@ -773,7 +795,11 @@ function roleClaimRecord(role: string, session: string): unknown {
 
 /** The body a claim of `role` for `session` sends, `rest` carrying what that claim adds (`soft`,
  *  `previous_session_id`): every claim names the process making it (INFRA-783). */
-function roleClaimBody(session: string, role: string, rest: Record<string, unknown> = {}): unknown {
+function roleClaimBody(
+  session: string,
+  role: string,
+  rest: Record<string, unknown> = {}
+): { readonly session_id: string; readonly role: string } & Record<string, unknown> {
   return { session_id: session, role, ...rest, client_instance_id: ANY_CLIENT_INSTANCE };
 }
 
@@ -808,9 +834,9 @@ function sessionPodListener(): SessionPodListener {
   const registrations = new Map<string, number>();
   const holders = new Map<string, string>();
   const interests = new Map<string, readonly string[]>();
-  globalThis.fetch = async (input, init) => {
+  globalThis.fetch = standInFetch(async (input, init) => {
     const { pathname } = new URL(input.toString());
-    const body = init?.body === undefined ? undefined : JSON.parse(init.body.toString());
+    const body = init?.body == null ? undefined : JSON.parse(init.body.toString());
     if (pathname === "/v1/interests/subscribe") {
       registrations.set(body.session_id, (registrations.get(body.session_id) ?? 0) + 1);
       seen.push({ registered: body.session_id });
@@ -855,7 +881,7 @@ function sessionPodListener(): SessionPodListener {
       return response({ role, holder, last_seen: 1 });
     }
     return responseWithRegistration(input, init, {});
-  };
+  });
   return {
     seen,
     released,
@@ -1052,7 +1078,7 @@ async function bootAskNudge(
   const queries: string[] = [];
   const registrations: string[] = [];
   let registration = Promise.withResolvers<void>();
-  globalThis.fetch = async (input, init) => {
+  globalThis.fetch = standInFetch(async (input, init) => {
     const url = new URL(input.toString());
     if (url.pathname === "/v1/roles/set") {
       const body = JSON.parse(init?.body?.toString() ?? "{}") as { readonly role?: string };
@@ -1105,7 +1131,7 @@ async function bootAskNudge(
       }),
       { headers: { "Content-Type": "application/json" } }
     );
-  };
+  });
   const fixture = createPi();
   const asked: { readonly prompt: string; readonly signal?: AbortSignal }[] = [];
   const selfCheck = options.selfCheck;
@@ -1303,7 +1329,7 @@ describe("envoy OMP extension", () => {
     process.env.DISPATCH_URL = "http://dispatch.test";
     process.env.DISPATCH_TOKEN = "token";
     const requests: string[] = [];
-    globalThis.fetch = async (input, init) => {
+    globalThis.fetch = standInFetch(async (input, init) => {
       const url = new URL(input.toString());
       if (url.pathname === "/api/v1/asks/open") {
         requests.push(url.pathname + url.search);
@@ -1321,7 +1347,7 @@ describe("envoy OMP extension", () => {
         );
       }
       return responseWithRegistration(input, init, {});
-    };
+    });
     const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?open-ask-summary");
     const fixture = createPi();
     await envoyExtension(fixture.pi);
@@ -1339,12 +1365,12 @@ describe("envoy OMP extension", () => {
     process.env.DISPATCH_URL = "http://dispatch.test";
     process.env.DISPATCH_TOKEN = "token";
     const notifications: string[] = [];
-    globalThis.fetch = async (input, init) => {
+    globalThis.fetch = standInFetch(async (input, init) => {
       if (new URL(input.toString()).pathname === "/api/v1/asks/open") {
         throw new Error("network offline");
       }
       return responseWithRegistration(input, init, {});
-    };
+    });
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?open-ask-unavailable"
     );
@@ -1372,7 +1398,7 @@ describe("envoy OMP extension", () => {
     const notifications: string[] = [];
     let activeSessionID = "ses_availability_a";
     let available = false;
-    globalThis.fetch = async (input, init) => {
+    globalThis.fetch = standInFetch(async (input, init) => {
       if (new URL(input.toString()).pathname === "/api/v1/asks/open") {
         if (!available) throw new Error("network offline");
         return new Response(
@@ -1389,7 +1415,7 @@ describe("envoy OMP extension", () => {
         );
       }
       return responseWithRegistration(input, init, {});
-    };
+    });
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?open-ask-availability-latch"
     );
@@ -2185,7 +2211,7 @@ describe("envoy OMP extension", () => {
       process.env.DISPATCH_URL = "http://dispatch.test";
       process.env.DISPATCH_TOKEN = "token";
       const queries: string[] = [];
-      globalThis.fetch = async (input, init) => {
+      globalThis.fetch = standInFetch(async (input, init) => {
         const url = new URL(input.toString());
         if (url.pathname === "/api/v1/asks/open") {
           queries.push(url.search);
@@ -2203,7 +2229,7 @@ describe("envoy OMP extension", () => {
           );
         }
         return responseWithRegistration(input, init, {});
-      };
+      });
       const { default: envoyExtension }: EnvoyModule = await import(
         "./envoy.ts?ask-nudge-subagent"
       );
@@ -2408,13 +2434,13 @@ describe("envoy OMP extension", () => {
     // query their turn makes has not answered when the verdict does.
     const arming = Promise.withResolvers<void>();
     const dispatch = rowFetch();
-    globalThis.fetch = async (input, init) => {
+    globalThis.fetch = standInFetch(async (input, init) => {
       const url = new URL(input.toString());
       if (url.pathname === "/api/v1/asks/open" && !url.search.includes("since=")) {
         await arming.promise;
       }
       return dispatch(input, init);
-    };
+    });
     try {
       const typed = session.userTurn("actually, do this instead");
       for (let tick = 0; tick < 20; tick += 1) await Promise.resolve();
@@ -3138,9 +3164,9 @@ describe("envoy OMP extension", () => {
 
   test("registers the shared eight-tool contract and delegates HTTP operations to EnvoyClient", async () => {
     const requests: { readonly path: string; readonly body: unknown }[] = [];
-    globalThis.fetch = async (input, init) => {
+    globalThis.fetch = standInFetch(async (input, init) => {
       const url = new URL(input.toString());
-      const body = init?.body === undefined ? undefined : JSON.parse(init.body.toString());
+      const body = init?.body == null ? undefined : JSON.parse(init.body.toString());
       requests.push({ path: url.pathname, body });
       if (url.pathname === "/v1/roles/set") {
         const role = typeof body?.role === "string" ? body.role : "";
@@ -3173,8 +3199,8 @@ describe("envoy OMP extension", () => {
         payload_summary: "message",
         trace_id: "trace_1",
       });
-    };
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts");
+    });
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?eight-tool-contract");
     const fixture = createPi();
 
     await envoyExtension(fixture.pi);
@@ -3364,7 +3390,7 @@ describe("envoy OMP extension", () => {
       "notifications.role.controller": { kept_reason: "unclaimed" },
     };
     const published: Record<string, unknown>[] = [];
-    globalThis.fetch = async (input, init) => {
+    globalThis.fetch = standInFetch(async (input, init) => {
       const url = new URL(input.toString());
       if (url.pathname !== "/v1/messages/publish") {
         return responseWithRegistration(input, init, {});
@@ -3386,7 +3412,7 @@ describe("envoy OMP extension", () => {
         }),
         { status: 202 }
       );
-    };
+    });
     const fixture = transcriptFixture();
     try {
       // A process whose first top-level session has no id yet, a subagent of it, which therefore
@@ -3531,7 +3557,9 @@ describe("envoy OMP extension", () => {
     if (send === undefined || spec === undefined) throw new Error("envoy_send was not registered");
 
     const input = { session_id: "ses_target", message: "direct", urgency: "urgent" };
-    const expected = z.object(spec.arguments(z) as unknown as z.ZodRawShape).safeParse(input);
+    const expected = z
+      .object(spec.arguments(z as never) as unknown as z.ZodRawShape)
+      .safeParse(input);
     const actual = (send.parameters as z.ZodType).safeParse(input);
     if (expected.success || actual.success) throw new Error("invalid urgency unexpectedly parsed");
 
@@ -3553,10 +3581,10 @@ describe("envoy OMP extension", () => {
 
   test("refuses an Envoy tool call once with every problem, before reaching the listener", async () => {
     let requests = 0;
-    globalThis.fetch = async (input, init) => {
+    globalThis.fetch = standInFetch(async (input, init) => {
       requests += 1;
       return responseWithRegistration(input, init, {});
-    };
+    });
     const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?envoy-tool-one-pass");
     const fixture = createPi();
     await envoyExtension(fixture.pi);
@@ -3584,7 +3612,7 @@ describe("envoy OMP extension", () => {
   });
 
   test("surfaces a missing target session as an envoy_send tool error", async () => {
-    globalThis.fetch = async (input) => {
+    globalThis.fetch = standInFetch(async (input) => {
       if (new URL(input.toString()).pathname === "/v1/interests/subscribe") {
         return response({
           session_id: "ses_omp",
@@ -3597,7 +3625,7 @@ describe("envoy OMP extension", () => {
       return new Response(JSON.stringify({ error: "no live session ses_missing" }), {
         status: 404,
       });
-    };
+    });
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?missing-target-error"
     );
@@ -3618,7 +3646,7 @@ describe("envoy OMP extension", () => {
       "Your sending is rate limited. This message was not sent. This listener lets one session " +
       "send 4 messages a minute and 2 at once. You can send it again after 15 seconds.";
     const routes: string[] = [];
-    globalThis.fetch = async (input, init) => {
+    globalThis.fetch = standInFetch(async (input, init) => {
       const path = new URL(input.toString()).pathname;
       if (path !== "/v1/messages/send" && path !== "/v1/messages/publish") {
         return responseWithRegistration(input, init, {});
@@ -3636,7 +3664,7 @@ describe("envoy OMP extension", () => {
         }),
         { status: 429, headers: { "Content-Type": "application/json", "Retry-After": "15" } }
       );
-    };
+    });
     const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?sender-rate-limited");
     const fixture = createPi();
     await envoyExtension(fixture.pi);
@@ -3687,7 +3715,9 @@ describe("envoy OMP extension", () => {
     stillOn(rowCheck(), "standing in Slack");
     process.env.PATH = `${dir}${delimiter}${process.env.PATH ?? ""}`;
     process.env.SLACK_POST_API_URL = `http://127.0.0.1:${slack.port}/api`;
-    globalThis.fetch = async (input, init) => responseWithRegistration(input, init, {});
+    globalThis.fetch = standInFetch(async (input, init) =>
+      responseWithRegistration(input, init, {})
+    );
     const { default: envoyExtension }: EnvoyModule = await import(
       `./envoy.ts?slack-post-${slack.port}`
     );
@@ -3753,7 +3783,9 @@ describe("envoy OMP extension", () => {
   });
 
   test("rejects malformed wildcard bases before opening subscriptions", async () => {
-    globalThis.fetch = async (input, init) => responseWithRegistration(input, init, {});
+    globalThis.fetch = standInFetch(async (input, init) =>
+      responseWithRegistration(input, init, {})
+    );
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?malformed-wildcard-base"
     );
@@ -3775,7 +3807,7 @@ describe("envoy OMP extension", () => {
 
   test("a resumed session re-subscribes its persisted interests and re-claims its held role", async () => {
     const roleClaims: { readonly session_id: string; readonly role: string }[] = [];
-    globalThis.fetch = async (input, init) => {
+    globalThis.fetch = standInFetch(async (input, init) => {
       const url = new URL(input.toString());
       if (url.pathname === "/v1/interests/ses_omp") {
         return response({
@@ -3800,7 +3832,7 @@ describe("envoy OMP extension", () => {
         });
       }
       return responseWithRegistration(input, init, {});
-    };
+    });
     const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?interest-recovery");
     const fixture = createPi();
 
@@ -3818,6 +3850,131 @@ describe("envoy OMP extension", () => {
     // heartbeat, not an `envoy_unsubscribe` target.
     expect(natsState.controls.has("notifications.role.legion-controller")).toBe(false);
     expect(roleClaims).toEqual([{ session_id: "ses_omp", role: "legion-controller" }]);
+  });
+
+  // A watched workflow's default-branch topic is one the controller's plugin subscribes for as
+  // long as the session holds its controller role, and never registers as a plain interest
+  // (pi-legion's controller-session.ts). The listener stores it in the session's row all the same,
+  // and an edge listener judges every GitHub topic of that row at each registration: while it
+  // cannot read the project's repositories it refuses the whole registration 503, so a restored
+  // one would cost a relaunched controller its role claim and its notice lane. Every controller
+  // sets `watchedWorkflowsRoleOwned` (pi-legion's legion.ts), and its resumed session unregisters
+  // each such topic of its stored row before it restores the rest. The Slack topics follow their
+  // own flag, which only the daemon's controller sets: the operator's controller restores its
+  // stored Slack topic as before. The two rows after this one are the daemon's controller, with
+  // both flags, and the control, a session with neither.
+  const watchedTopic = githubDefaultBranchWorkflowSubject(
+    "acme",
+    "widgets",
+    "nightly.yaml",
+    "completed",
+    "schedule"
+  );
+  const storedSlackTopic = "notifications.slack.T00000000.C00000000.mention";
+  const storedIssueTopic = "notifications.github.acme.widgets.issue.91.>";
+  /** Resumes `ses_omp`, whose stored row holds the three topics above, with the bridge's two
+   * flags as given, and answers every listener request it made, in order. */
+  const resumeController = async (
+    label: string,
+    owned: { readonly watched: boolean; readonly slack: boolean }
+  ) => {
+    const requests: { readonly path: string; readonly topics: readonly string[] }[] = [];
+    globalThis.fetch = async (input, init) => {
+      const url = new URL(input.toString());
+      const body = init?.body === undefined ? undefined : JSON.parse(init.body.toString());
+      requests.push({
+        path: url.pathname,
+        topics: Array.isArray(body?.topics) ? body.topics : [],
+      });
+      if (url.pathname === "/v1/interests/ses_omp") {
+        return response({
+          session_id: "ses_omp",
+          machine_id: "test",
+          dir: "/tmp",
+          topics: ["notifications.agent.ses_omp", watchedTopic, storedSlackTopic, storedIssueTopic],
+        });
+      }
+      return responseWithRegistration(input, init, {});
+    };
+    // A fresh module per row, as every test here loads one: the entry keeps its state in module
+    // scope.
+    const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?${label}`);
+    const fixture = createPi();
+    await envoyExtension(fixture.pi);
+    // As pi-legion's entry sets them at its load, before the Envoy entry's session_start.
+    envoyPluginInterface().roleClaim.watchedWorkflowsRoleOwned = owned.watched;
+    envoyPluginInterface().roleClaim.slackRoleOwned = owned.slack;
+    const resumed = {
+      ...sessionContext(),
+      sessionManager: { ...sessionContext().sessionManager, getBranch: () => [{}] },
+    };
+    await fixture.handlers.get("session_start")?.({}, resumed);
+    const unregistered = requests.findIndex(({ path }) => path === "/v1/interests/unsubscribe");
+    return {
+      /** What the session follows now, so what every registration from here carries. */
+      followed: () => followedTopics(fixture.tools, resumed),
+      /** The topics of each removal from the listener's row. */
+      unregistered: requests
+        .filter(({ path }) => path === "/v1/interests/unsubscribe")
+        .map(({ topics }) => topics),
+      /** The topics of each registration, and of those sent after the first removal. */
+      registered: requests
+        .filter(({ path }) => path === "/v1/interests/subscribe")
+        .map(({ topics }) => topics),
+      registeredBeforeRemoval: requests
+        .slice(0, unregistered === -1 ? requests.length : unregistered)
+        .filter(({ path }) => path === "/v1/interests/subscribe")
+        .map(({ topics }) => topics),
+    };
+  };
+
+  test("a resumed controller unregisters its stored watched default-branch topics before it restores the rest", async () => {
+    const resumed = await resumeController("watched-retired-operator", {
+      watched: true,
+      slack: false,
+    });
+
+    expect(resumed.unregistered).toEqual([[watchedTopic]]);
+    // Nothing restored was registered before the removal, and no registration names the topic.
+    for (const topics of resumed.registeredBeforeRemoval) {
+      expect(topics).not.toContain(storedIssueTopic);
+      expect(topics).not.toContain(storedSlackTopic);
+    }
+    for (const topics of resumed.registered) expect(topics).not.toContain(watchedTopic);
+    const followed = await resumed.followed();
+    expect(followed).not.toContain(watchedTopic);
+    expect(followed).toContain(storedSlackTopic);
+    expect(followed).toContain(storedIssueTopic);
+    expect(resumed.registered.at(-1)).toEqual(
+      expect.arrayContaining([storedSlackTopic, storedIssueTopic])
+    );
+  });
+
+  test("a resumed daemon controller unregisters its stored watched default-branch topics and its Slack topics together, and restores the rest", async () => {
+    const resumed = await resumeController("watched-retired-daemon", {
+      watched: true,
+      slack: true,
+    });
+
+    expect(resumed.unregistered).toEqual([[watchedTopic, storedSlackTopic]]);
+    for (const topics of resumed.registered) {
+      expect(topics).not.toContain(watchedTopic);
+      expect(topics).not.toContain(storedSlackTopic);
+    }
+    const followed = await resumed.followed();
+    expect(followed).not.toContain(watchedTopic);
+    expect(followed).not.toContain(storedSlackTopic);
+    expect(followed).toContain(storedIssueTopic);
+  });
+
+  test("control: a resumed session that is no controller restores its stored watched default-branch topics with the rest", async () => {
+    const resumed = await resumeController("watched-kept", { watched: false, slack: false });
+
+    expect(resumed.unregistered).toEqual([]);
+    const followed = await resumed.followed();
+    expect(followed).toEqual(
+      expect.arrayContaining([watchedTopic, storedSlackTopic, storedIssueTopic])
+    );
   });
 
   // The listener's record keeps a claimed role's lane in the form it writes it,
@@ -3845,7 +4002,7 @@ describe("envoy OMP extension", () => {
         "notifications.role.INFRA.legion-infra-controller"
       );
       const roleClaims: { readonly session_id: string; readonly role: string }[] = [];
-      globalThis.fetch = async (input, init) => {
+      globalThis.fetch = standInFetch(async (input, init) => {
         const url = new URL(input.toString());
         if (url.pathname === "/v1/interests/ses_omp") {
           return response({
@@ -3869,7 +4026,7 @@ describe("envoy OMP extension", () => {
           });
         }
         return responseWithRegistration(input, init, {});
-      };
+      });
       // A fresh module per row, as every test here loads one: the extension keeps its state in
       // module scope, so a static import would carry one row's hold into the next.
       const { default: envoyExtension }: EnvoyModule = await import(
@@ -3890,7 +4047,7 @@ describe("envoy OMP extension", () => {
 
   test("a session rebind moves a held role from the dead id to the new one", async () => {
     const roleClaims: { readonly session_id: string; readonly role: string }[] = [];
-    globalThis.fetch = async (input, init) => {
+    globalThis.fetch = standInFetch(async (input, init) => {
       const url = new URL(input.toString());
       if (url.pathname === "/v1/interests/ses_before") {
         return response({
@@ -3913,7 +4070,7 @@ describe("envoy OMP extension", () => {
         });
       }
       return responseWithRegistration(input, init, {});
-    };
+    });
     const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?role-rebind");
     const fixture = createPi();
 
@@ -3939,7 +4096,7 @@ describe("envoy OMP extension", () => {
   test("a rebind re-claims a held role from memory when the registry rows are gone", async () => {
     const registeredSessions = new Set<string>();
     const roleClaims: { readonly session_id: string; readonly role: string }[] = [];
-    globalThis.fetch = async (input, init) => {
+    globalThis.fetch = standInFetch(async (input, init) => {
       const url = new URL(input.toString());
       if (url.pathname === "/v1/interests/subscribe") {
         const body = JSON.parse(init?.body?.toString() ?? "{}") as {
@@ -3974,7 +4131,7 @@ describe("envoy OMP extension", () => {
         });
       }
       return response({});
-    };
+    });
     const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?role-memory-rebind");
     const fixture = createPi();
 
@@ -3994,7 +4151,7 @@ describe("envoy OMP extension", () => {
 
   test("new and resume switches do not carry the outgoing session role", async () => {
     const roleClaims: { readonly session_id: string; readonly role: string }[] = [];
-    globalThis.fetch = async (input, init) => {
+    globalThis.fetch = standInFetch(async (input, init) => {
       const url = new URL(input.toString());
       if (url.pathname === "/v1/interests/subscribe") {
         return responseWithRegistration(input, init, {});
@@ -4023,7 +4180,7 @@ describe("envoy OMP extension", () => {
         });
       }
       return response({});
-    };
+    });
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?role-new-resume-switch"
     );
@@ -4063,7 +4220,7 @@ describe("envoy OMP extension", () => {
     // Life 1: claim a role. The listener later reaps the dead session's rows,
     // so life 2 finds no interest row at all — only the transcript remembers.
     const roleClaims: { readonly session_id: string; readonly role: string }[] = [];
-    globalThis.fetch = async (input, init) => {
+    globalThis.fetch = standInFetch(async (input, init) => {
       const url = new URL(input.toString());
       if (url.pathname === "/v1/interests/ses_reaped")
         return response({ error: "nats: key not found" });
@@ -4078,7 +4235,7 @@ describe("envoy OMP extension", () => {
         });
       }
       return responseWithRegistration(input, init, {});
-    };
+    });
     const { default: firstLife }: EnvoyModule = await import("./envoy.ts?role-reaped-life-1");
     const first = createPi();
     await firstLife(first.pi);
@@ -4109,7 +4266,7 @@ describe("envoy OMP extension", () => {
     // fork moved the live claim to the child. The listener arbitrates: the
     // extension sends soft:true and the listener answers 409 with the holder.
     const roleClaims: { readonly session_id: string; readonly soft: boolean | undefined }[] = [];
-    globalThis.fetch = async (input, init) => {
+    globalThis.fetch = standInFetch(async (input, init) => {
       const url = new URL(input.toString());
       if (url.pathname === "/v1/interests/ses_fork_parent") {
         return response({ error: "nats: key not found" });
@@ -4135,7 +4292,7 @@ describe("envoy OMP extension", () => {
         });
       }
       return responseWithRegistration(input, init, {});
-    };
+    });
     const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?role-no-steal");
     const fixture = createPi();
     await envoyExtension(fixture.pi);
@@ -4166,6 +4323,277 @@ describe("envoy OMP extension", () => {
       { session_id: "ses_fork_parent", soft: true },
       { session_id: "ses_fork_parent", soft: undefined },
     ]);
+  });
+
+  // A resumed session opens the topics the deployment names for the role its transcript records
+  // before its first registration, so the follow stamps it restored carry over. It opens them only
+  // where the listener names this session or nobody as the role's holder: where another session
+  // holds the role, the stream's backlog on its topics is that session's, and this one would be
+  // shown it before its soft claim was refused.
+  test("a resumed session opens a recorded role's topics before its first registration only where no other session holds the role", async () => {
+    const alerts = "notifications.slack.*.C0ALERTS.message";
+    const role = "legion-controller";
+    const cases = [
+      { holder: "ses_other_holder", opens: false },
+      { holder: "ses_resumed_roles", opens: true },
+      { holder: undefined, opens: true },
+    ] as const;
+    const previous = process.env.ENVOY_ROLE_TOPICS;
+    process.env.ENVOY_ROLE_TOPICS = JSON.stringify({ [role]: [alerts] });
+    try {
+      for (const { holder, opens } of cases) {
+        const registrations: string[][] = [];
+        globalThis.fetch = async (input, init) => {
+          const url = new URL(input.toString());
+          const body = init?.body === undefined ? undefined : JSON.parse(init.body.toString());
+          if (url.pathname === `/v1/roles/${role}` && (init?.method ?? "GET") === "GET") {
+            return holder === undefined
+              ? Response.json({ error: "no live holder" }, { status: 404 })
+              : response({ role, holder, last_seen: Date.now(), state: "live" });
+          }
+          if (url.pathname === "/v1/roles/set") {
+            if (holder === "ses_other_holder") {
+              return Response.json(
+                { error: `role ${role} is held by ${holder}`, role, holder },
+                { status: 409 }
+              );
+            }
+            return response({
+              session_id: body?.session_id,
+              machine_id: "test",
+              dir: "/tmp",
+              topics: [`notifications.role.${role}`],
+            });
+          }
+          if (url.pathname === "/v1/interests/subscribe") {
+            registrations.push(Array.isArray(body?.topics) ? body.topics : []);
+          }
+          return responseWithRegistration(input, init, {});
+        };
+        // A fresh module instance for each case, as every row of this file takes one: the query
+        // keys the cache, and each instance reads the ENVOY_ROLE_TOPICS set above when created.
+        const { default: envoyExtension }: EnvoyModule = await import(
+          `./envoy.ts?resume-opens-${holder ?? "nobody"}`
+        );
+        const fixture = createPi();
+        await envoyExtension(fixture.pi);
+        const resumed = {
+          ...sessionContext("ses_resumed_roles"),
+          sessionManager: {
+            ...sessionContext("ses_resumed_roles").sessionManager,
+            getBranch: () => [{ type: "custom", customType: "envoy-role-claim", data: { role } }],
+          },
+        };
+        await fixture.handlers.get("session_start")?.({}, resumed);
+        expect(registrations.length).toBeGreaterThan(0);
+        expect({ holder, carried: registrations[0]?.includes(alerts) ?? false }).toEqual({
+          holder,
+          carried: opens,
+        });
+        await fixture.handlers.get("session_shutdown")?.({}, resumed);
+      }
+    } finally {
+      if (previous === undefined) delete process.env.ENVOY_ROLE_TOPICS;
+      else process.env.ENVOY_ROLE_TOPICS = previous;
+    }
+  });
+
+  // A resumed session opens its wanted role's topics before its claim, and an own-id refusal
+  // keeps them open for the next pass. A `/new` to another session must not leave that session
+  // following them: it holds no role and wants none, so the pass closes them and its registration
+  // carries none.
+  test("a host move to a new session closes the topics a resumed session opened for a role no hold landed for", async () => {
+    const alerts = "notifications.slack.*.C0ALERTS.message";
+    const role = "legion-controller";
+    const resumed = "ses_move_resumed";
+    const fresh = "ses_move_new";
+    const registrations: { session: string; topics: string[] }[] = [];
+    const unregistered: string[][] = [];
+    globalThis.fetch = async (input, init) => {
+      const url = new URL(input.toString());
+      const body = init?.body === undefined ? undefined : JSON.parse(init.body.toString());
+      if (url.pathname === `/v1/roles/${role}` && (init?.method ?? "GET") === "GET") {
+        // Nobody holds it, so the resume opens its topics.
+        return Response.json({ error: "no live holder" }, { status: 404 });
+      }
+      if (url.pathname === "/v1/roles/set") {
+        // The standing claim of another process under the resumed session's own id.
+        return Response.json(
+          { error: `role ${role} is held by ${resumed}`, role, holder: resumed },
+          { status: 409 }
+        );
+      }
+      if (url.pathname === "/v1/interests/unsubscribe") {
+        unregistered.push(Array.isArray(body?.topics) ? body.topics : []);
+        return response({});
+      }
+      if (url.pathname === "/v1/interests/subscribe") {
+        registrations.push({
+          session: String(body?.session_id ?? ""),
+          topics: Array.isArray(body?.topics) ? body.topics : [],
+        });
+      }
+      return responseWithRegistration(input, init, {});
+    };
+    const previous = process.env.ENVOY_ROLE_TOPICS;
+    process.env.ENVOY_ROLE_TOPICS = JSON.stringify({ [role]: [alerts] });
+    try {
+      // A fresh module instance, as every row of this file takes one: the query keys the cache,
+      // and this instance must read the ENVOY_ROLE_TOPICS set above when it is created.
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?role-topics-move");
+      const fixture = createPi();
+      await envoyExtension(fixture.pi);
+      const resumedContext = {
+        ...sessionContext(resumed),
+        sessionManager: {
+          ...sessionContext(resumed).sessionManager,
+          getBranch: () => [{ type: "custom", customType: "envoy-role-claim", data: { role } }],
+        },
+      };
+      await fixture.handlers.get("session_start")?.({}, resumedContext);
+      expect(registrations.some((call) => call.topics.includes(alerts))).toBe(true);
+      // The resume opened them, and the own-id refusal kept them: still followed, and nothing
+      // was taken out of the row. A change that closed them on that refusal fails here.
+      expect(await followedTopics(fixture.tools, resumedContext)).toContain(alerts);
+      expect(unregistered).toEqual([]);
+
+      // `/new`: another session, which records no role and wants none.
+      const moved = sessionContext(fresh);
+      await fixture.handlers.get("session_switch")?.({ reason: "new" }, moved);
+      // The pass closes what the resume opened: the subjects leave the row, and the session
+      // follows them no longer, so no later registration of this session can carry them.
+      expect(unregistered.flat()).toContain(alerts);
+      expect(await followedTopics(fixture.tools, moved)).not.toContain(alerts);
+      expect(registrations.some((call) => call.session === fresh)).toBe(true);
+      await fixture.handlers.get("session_shutdown")?.({}, moved);
+    } finally {
+      if (previous === undefined) delete process.env.ENVOY_ROLE_TOPICS;
+      else process.env.ENVOY_ROLE_TOPICS = previous;
+    }
+  });
+
+  // A resumed session whose role is named only by its own row's lane, with no claim record and no
+  // launch role. An own-id refusal leaves the role unsettled, so the pass keeps its topics and the
+  // next pass reads the rows again and claims afresh; settling it there would leave the role
+  // claimed by nobody in this process, since `desiredRole` reads no rows once a host is settled.
+  test("a lane-only role keeps its topics through an own-id refusal, and the next pass claims it again", async () => {
+    const alerts = "notifications.slack.*.C0ALERTS.message";
+    const role = "legion-controller";
+    const session = "ses_lane_only";
+    const claims: string[] = [];
+    const unregistered: string[][] = [];
+    // Set by the row to make the listener refuse the row read, as an outage does.
+    let rowReadFails = false;
+    // Set by the row to make the listener answer 404: the registry holds no key for the session.
+    let rowIs404 = false;
+    // How many times the listener was asked for this session's row.
+    let rowReads = 0;
+    globalThis.fetch = async (input, init) => {
+      const url = new URL(input.toString());
+      const body = init?.body === undefined ? undefined : JSON.parse(init.body.toString());
+      if (url.pathname === `/v1/interests/${session}`) {
+        rowReads += 1;
+        if (rowReadFails) return Response.json({ error: "listener unavailable" }, { status: 503 });
+        if (rowIs404) return Response.json({ error: "no interests for session" }, { status: 404 });
+        // The row names the role on its lane alone: no claim record, no launch role.
+        return response({
+          session_id: session,
+          machine_id: "test",
+          dir: "/tmp",
+          topics: [`notifications.role.${role}`],
+        });
+      }
+      if (url.pathname === `/v1/roles/${role}` && (init?.method ?? "GET") === "GET") {
+        return response({ role, holder: session, last_seen: Date.now(), state: "live" });
+      }
+      if (url.pathname === "/v1/roles/set") {
+        claims.push(String(body?.role ?? ""));
+        // Another process's standing claim under this same session id.
+        return Response.json(
+          { error: `role ${role} is held by ${session}`, role, holder: session },
+          { status: 409 }
+        );
+      }
+      if (url.pathname === "/v1/interests/unsubscribe") {
+        unregistered.push(Array.isArray(body?.topics) ? body.topics : []);
+        return response({});
+      }
+      return responseWithRegistration(input, init, {});
+    };
+    const previous = process.env.ENVOY_ROLE_TOPICS;
+    process.env.ENVOY_ROLE_TOPICS = JSON.stringify({ [role]: [alerts] });
+    try {
+      // A fresh module instance, as every row of this file takes one: the query keys the cache,
+      // and this instance must read the ENVOY_ROLE_TOPICS set above when it is created.
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?lane-only-role");
+      const fixture = createPi();
+      await envoyExtension(fixture.pi);
+      // A branch with no role record: the session is resumed, so the pass reads the rows, and
+      // its row's lane is the only thing that names the role.
+      const context = {
+        ...sessionContext(session),
+        sessionManager: {
+          ...sessionContext(session).sessionManager,
+          getBranch: () => [{ type: "text", text: "resumed" }],
+        },
+      };
+      await fixture.handlers.get("session_start")?.({}, context);
+
+      // The pass claimed the lane's role and was refused by its own id: the topics stay followed,
+      // nothing left the row, and the role is unsettled.
+      expect(claims).toEqual([role]);
+      expect(await followedTopics(fixture.tools, context)).toContain(alerts);
+      expect(unregistered).toEqual([]);
+
+      // The sentence `envoy_unsubscribe` answers while the claim is still refused: no role is
+      // held, so it names the role being claimed, which is the window this line runs in.
+      const unsubscribe = fixture.tools.find((tool) => tool.name === "envoy_unsubscribe");
+      if (unsubscribe === undefined) throw new Error("envoy_unsubscribe was not registered");
+      const kept = await unsubscribe.execute("", { topics: [alerts] });
+      expect(JSON.stringify(kept.content)).toContain(
+        `Kept (they last while this session claims role ${role})`
+      );
+
+      // The next pass reads the rows again and claims the same role, rather than leaving it to
+      // nobody.
+      await fixture.handlers.get("session_start")?.({}, context);
+      expect(claims).toEqual([role, role]);
+      expect(await followedTopics(fixture.tools, context)).toContain(alerts);
+
+      // A pass whose row read fails says nothing about the role: it must not read as "no role"
+      // and settle the session as wanting none, which would close the lane role's topics for
+      // good. They stay followed, and the pass after it reads the row again and claims.
+      rowReadFails = true;
+      await fixture.handlers.get("session_start")?.({}, context);
+      expect(await followedTopics(fixture.tools, context)).toContain(alerts);
+      rowReadFails = false;
+      await fixture.handlers.get("session_start")?.({}, context);
+      expect(claims.length).toBeGreaterThan(2);
+      expect(await followedTopics(fixture.tools, context)).toContain(alerts);
+
+      // The listener's 404 for a session its registry holds no key for (a fork's parent this
+      // process left, reaped after its grace) is a known answer, not a read that failed: the pass
+      // settles on it. Read as a failure, no pass would ever settle this session and each
+      // heartbeat would walk the lineage again.
+      rowIs404 = true;
+      await fixture.handlers.get("session_start")?.({}, context);
+      const readsAfterSettling = rowReads;
+      await fixture.handlers.get("session_start")?.({}, context);
+      // Settled on the 404, so the pass after it walks the lineage no more. Read as a failure,
+      // nothing would ever settle and every pass would read the row again.
+      expect(rowReads).toBe(readsAfterSettling);
+      rowIs404 = false;
+
+      // A pass for a session that holds no role and wants none closes what an earlier pass
+      // opened: the role each pass decided is that pass's alone, never the one before it.
+      const other = sessionContext("ses_lane_other");
+      await fixture.handlers.get("session_switch")?.({ reason: "new" }, other);
+      expect(await followedTopics(fixture.tools, other)).not.toContain(alerts);
+      await fixture.handlers.get("session_shutdown")?.({}, other);
+    } finally {
+      if (previous === undefined) delete process.env.ENVOY_ROLE_TOPICS;
+      else process.env.ENVOY_ROLE_TOPICS = previous;
+    }
   });
 
   test("registers no dispatch_* tool where Dispatch is configured: agents run the dispatch command", async () => {
@@ -4210,7 +4638,9 @@ describe("envoy OMP extension", () => {
   });
 
   test("names the top-level session in DISPATCH_SESSION_ID at start and after a switch", async () => {
-    globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
+    globalThis.fetch = standInFetch(async (input, init) =>
+      responseWithRegistration(input, init, [])
+    );
     const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?dispatch-session-id");
     const fixture = createPi();
     await envoyExtension(fixture.pi);
@@ -4300,7 +4730,9 @@ describe("envoy OMP extension", () => {
   });
 
   test("the main agent's tool call finds the session's current title in its title file", async () => {
-    globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
+    globalThis.fetch = standInFetch(async (input, init) =>
+      responseWithRegistration(input, init, [])
+    );
     const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?title-file-main");
     const fixture = createPi();
     await envoyExtension(fixture.pi);
@@ -4332,7 +4764,9 @@ describe("envoy OMP extension", () => {
   });
 
   test("a task subagent's shell command writes no title file: the session it names is its parent's", async () => {
-    globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
+    globalThis.fetch = standInFetch(async (input, init) =>
+      responseWithRegistration(input, init, [])
+    );
     const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?title-file-sub");
     const fixture = createPi();
     await envoyExtension(fixture.pi);
@@ -4351,7 +4785,9 @@ describe("envoy OMP extension", () => {
   });
 
   test("a registration heartbeat writes the session's title file with no tool call at all", async () => {
-    globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
+    globalThis.fetch = standInFetch(async (input, init) =>
+      responseWithRegistration(input, init, [])
+    );
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?title-file-heartbeat"
     );
@@ -4376,7 +4812,9 @@ describe("envoy OMP extension", () => {
   });
 
   test("a heartbeat while the host answers no name leaves the title file standing", async () => {
-    globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
+    globalThis.fetch = standInFetch(async (input, init) =>
+      responseWithRegistration(input, init, [])
+    );
     const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?title-file-no-name");
     const fixture = createPi();
     await envoyExtension(fixture.pi);
@@ -4443,13 +4881,13 @@ describe("envoy OMP extension", () => {
   test("a title write that throws leaves the heartbeat's registration posting", async () => {
     const registered: string[] = [];
     const reregistered = Promise.withResolvers<void>();
-    globalThis.fetch = async (input, init) => {
+    globalThis.fetch = standInFetch(async (input, init) => {
       if (new URL(input.toString()).pathname === "/v1/interests/subscribe") {
         registered.push(JSON.parse(init?.body?.toString() ?? "{}").session_id);
         if (registered.length === 2) reregistered.resolve();
       }
       return responseWithRegistration(input, init, []);
-    };
+    });
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?title-file-write-throws"
     );
@@ -4476,7 +4914,9 @@ describe("envoy OMP extension", () => {
   });
 
   test("a title write that throws leaves the main agent's tool call returning", async () => {
-    globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
+    globalThis.fetch = standInFetch(async (input, init) =>
+      responseWithRegistration(input, init, [])
+    );
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?title-file-tool-call-throws"
     );
@@ -4501,7 +4941,9 @@ describe("envoy OMP extension", () => {
     process.env.DISPATCH_URL = "http://127.0.0.1:8767";
     delete process.env.DISPATCH_TOKEN;
     process.env.HOME = "/nonexistent-home-for-dispatch-gating";
-    globalThis.fetch = async (input, init) => responseWithRegistration(input, init, {});
+    globalThis.fetch = standInFetch(async (input, init) =>
+      responseWithRegistration(input, init, {})
+    );
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?native-dispatch-disabled"
     );
@@ -4552,10 +4994,10 @@ describe("envoy OMP extension", () => {
       delete process.env.ENVOY_URL;
       delete process.env.ENVOY_NATS_URL;
       const requests: string[] = [];
-      globalThis.fetch = async (input) => {
+      globalThis.fetch = standInFetch(async (input) => {
         requests.push(input.toString());
         return new Response("no request belongs here", { status: 500 });
-      };
+      });
       try {
         const { default: envoyExtension }: EnvoyModule = await import(
           "./envoy.ts?envoy-json-profile"
@@ -4608,10 +5050,10 @@ describe("envoy OMP extension", () => {
         })
       );
       const hosts: string[] = [];
-      globalThis.fetch = async (input, init) => {
+      globalThis.fetch = standInFetch(async (input, init) => {
         hosts.push(new URL(input.toString()).host);
         return responseWithRegistration(input, init, []);
-      };
+      });
       const { default: envoyExtension }: EnvoyModule = await import(
         "./envoy.ts?envoy-json-envoy-only"
       );
@@ -4651,10 +5093,10 @@ describe("envoy OMP extension", () => {
         })
       );
       const auth: (string | null)[] = [];
-      globalThis.fetch = async (input, init) => {
+      globalThis.fetch = standInFetch(async (input, init) => {
         auth.push(new Headers(init?.headers).get("Authorization"));
         return responseWithRegistration(input, init, []);
-      };
+      });
       const { default: envoyExtension }: EnvoyModule = await import(
         "./envoy.ts?envoy-json-credentials"
       );
@@ -4678,10 +5120,10 @@ describe("envoy OMP extension", () => {
       process.env.ENVOY_TOKEN_FILE = tokenFile;
       process.env.NATS_NKEY_SEED_FILE = seedFile;
       const auth: (string | null)[] = [];
-      globalThis.fetch = async (input, init) => {
+      globalThis.fetch = standInFetch(async (input, init) => {
         auth.push(new Headers(init?.headers).get("Authorization"));
         return responseWithRegistration(input, init, []);
-      };
+      });
       const { default: envoyExtension }: EnvoyModule = await import(
         "./envoy.ts?envoy-json-pane-credentials"
       );
@@ -4966,7 +5408,7 @@ console.log(JSON.stringify(args));
       expect(notifications).toEqual([rulesNotice]);
 
       const next: string[] = [];
-      await fixture.handlers.get("session_start")?.({}, gateContext(next, "ses_askgate_next"));
+      await fixture.handlers.get("session_start")?.({}, gateContext(next));
       expect(next).toEqual([]);
       // What can hang is a gated call whose review never answers, its model a stand-in in this
       // process.
@@ -5230,7 +5672,7 @@ console.log(JSON.stringify(args));
         const stop = rowSessionShutdown(fixture, gateContext([]));
         await fixture.handlers.get("session_start")?.({}, gateContext([]));
         const root = join(stateHome, "dispatch");
-        expect(process.env.DISPATCH_STATE_DIR).toBe(root);
+        expect<string | undefined>(process.env.DISPATCH_STATE_DIR).toBe(root);
         // The host refreshes the shell's environment after session_start.
         procmgr.refreshShellConfigCache();
         const shell = procmgr.getShellConfig().env;
@@ -5336,7 +5778,7 @@ console.log(JSON.stringify(args));
         for (const [, line] of markdown.matchAll(/```json\n(.*)\n```/g))
           published.push(JSON.parse(line ?? "{}") as Record<string, unknown>);
       };
-      globalThis.fetch = async (input, init) => {
+      globalThis.fetch = standInFetch(async (input, init) => {
         const url = String(input instanceof Request ? input.url : input);
         const byName = /\/api\/v1\/projects\/INFRA\/artifacts\/(.+)$/.exec(url);
         if (byName !== null && (init?.method ?? "GET").toUpperCase() === "GET") {
@@ -5356,9 +5798,14 @@ console.log(JSON.stringify(args));
           recordWrites.uploads += 1;
           keep(body.content ?? "");
           const name = body.name ?? "";
+          const slug = name.replace(/\./g, "-");
           if (!recordDocuments.some((document) => document.name === name))
-            recordDocuments.push({ id: "doc-decisions", name, slug: name.replace(/\./g, "-") });
-          return Response.json({ artifact: { id: "doc-decisions" } });
+            recordDocuments.push({ id: "doc-decisions", name, slug });
+          return Response.json(
+            routeAnswer("POST /api/v1/projects/{key}/artifacts", {
+              artifact: { id: "doc-decisions", name, slug, project: "INFRA" },
+            })
+          );
         }
         if (url.endsWith("/edits")) {
           const body = JSON.parse(String(init?.body ?? "{}")) as {
@@ -5366,10 +5813,12 @@ console.log(JSON.stringify(args));
           };
           recordWrites.appends += 1;
           for (const op of body.ops ?? []) keep(op.markdown ?? "");
-          return Response.json({ applied: body.ops?.length ?? 0 });
+          return Response.json(
+            routeAnswer("POST /api/v1/artifacts/{id}/edits", { applied: body.ops?.length ?? 0 })
+          );
         }
         return other(input, init);
-      };
+      });
     };
     /**
      * Waits for `wanted` records to reach the stand-in Dispatch. An unmarked write's record runs
@@ -5416,7 +5865,10 @@ console.log(JSON.stringify(args));
           stderr: () => {},
           readText: (path) => readFileSync(path, "utf8"),
           cwd: configDirectory,
-          fetchImpl: (async () => Response.json({})) as typeof fetch,
+          // The write's own answer, its route's row with its key named back, as Dispatch's.
+          fetchImpl: keyedLayer((input: string | URL | Request, init?: RequestInit) =>
+            responseWithRegistration(input, init, {})
+          ) as typeof fetch,
         }
       );
       stillOn(ownRow, "handing the session the unmarked write's tool result");
@@ -5611,7 +6063,10 @@ console.log(JSON.stringify(args));
           stderr: () => {},
           readText: (path) => readFileSync(path, "utf8"),
           cwd: configDirectory,
-          fetchImpl: (async () => Response.json({})) as typeof fetch,
+          // The write's own answer, its route's row with its key named back, as Dispatch's.
+          fetchImpl: keyedLayer((input: string | URL | Request, init?: RequestInit) =>
+            responseWithRegistration(input, init, {})
+          ) as typeof fetch,
         }
       );
       const readLedger = () =>
@@ -5656,15 +6111,15 @@ console.log(JSON.stringify(args));
       expect(published).toEqual([]);
       expect(run.entriesOf("advisor-gate-record")).toEqual([]);
       await run.shutdown();
-      // A hang guard: what can hang is the session's start, the `dispatch` command run in this
-      // process (`runDispatchCli`), the wait for the record to reach the stand-in Dispatch
-      // (`reached`), which has no deadline of its own, or the tool result, which never returns
-      // when it waits on that record. Worst measured cost: 1 994 ms in envoy.test.ts run whole at
-      // the 96 rung in the Job infra-1580-r27wf-4rk46 of the cluster's `builds` namespace, two CPUs
-      // and 8 GiB (148 busy loops, at which row A's runs took 39.8 s against the calibration's
-      // 31.2 s), at 82306880; 1 993 ms in the Job infra-1580-t27-j1-l27pc (137 busy loops, row A
-      // 31.6 s), at 06d187e7. Main's 30_000 is 15.0 times the worst, so it is kept.
-    }, 30_000);
+      // What can hang is the session's start, the `dispatch` command run in this process
+      // (`runDispatchCli`), the wait for the record to reach the stand-in Dispatch (`reached`),
+      // which has no deadline of its own, or the tool result, which never returns when it waits
+      // on that record. Worst measured cost: 1 994 ms in envoy.test.ts run whole at the 96 rung in
+      // the Job infra-1580-r27wf-4rk46 of the cluster's `builds` namespace, two CPUs and 8 GiB (148
+      // busy loops, at which row A's runs took 39.8 s against the calibration's 31.2 s), at
+      // 82306880; 1 993 ms in the Job infra-1580-t27-j1-l27pc (137 busy loops, row A 31.6 s), at
+      // 06d187e7. The row sets no guard of its own: the command's guard ends what hangs.
+    });
 
     test("a record the session could not write lands as an advisor-gate-record follow-up keyed on the unmarked entry", async () => {
       gateOn();
@@ -5687,15 +6142,15 @@ console.log(JSON.stringify(args));
         },
       ]);
       expect(run.entriesOf("advisor-gate")[0]).not.toHaveProperty("recordError");
-      // A hang guard: what can hang is the session's start, the `dispatch` command run in this
-      // process (`runDispatchCli`), the tool result, the wait for the record to reach the stand-in
+      // What can hang is the session's start, the `dispatch` command run in this process
+      // (`runDispatchCli`), the tool result, the wait for the record to reach the stand-in
       // Dispatch (`reached`), which has no deadline of its own, or the shutdown. Worst measured
       // cost: 2 500 ms in envoy.test.ts run whole at the 96 rung in the Job
       // infra-1580-t27-j1-l27pc of the cluster's `builds` namespace, two CPUs and 8 GiB (137 busy
       // loops, at which row A's runs took 31.6 s against the calibration's 31.2 s), at 06d187e7;
       // 1 702 ms in the Job infra-1580-r27wf-4rk46 (148 busy loops, row A 39.8 s), at 82306880.
-      // Main's 30_000 is 12.0 times the worst, so it is kept.
-    }, 30_000);
+      // The row sets no guard of its own: the command's guard ends what hangs.
+    });
 
     // #2161: the record of an unmarked write is the host's, the record of a gated call the core's,
     // and a session makes both. Each recorder holds its own map of the documents it created, so
@@ -5843,7 +6298,7 @@ console.log(JSON.stringify(args));
       expect(notifications).toHaveLength(1);
       expect(notifications[0]).toContain("the review deadline is 25000 ms");
       expect(notifications[0]).toContain("extensionHandlers.toolCallTimeoutMs");
-    }, 30_000);
+    });
     // A checkout's file can turn the session's Dispatch off in that checkout, but not the gate: the
     // gate binds where the session's own envoy.json and variables name a Dispatch.
     test("astra 6: a checkout dispatch disable does not suppress the session's AskGate", async () => {
@@ -6111,7 +6566,7 @@ console.log(JSON.stringify(args));
 
   test("envoy_sessions rejects a non-string machine filter before calling Envoy", async () => {
     const requests: string[] = [];
-    globalThis.fetch = async (input) => {
+    globalThis.fetch = standInFetch(async (input) => {
       requests.push(new URL(input.toString()).pathname);
       return response([
         {
@@ -6124,7 +6579,7 @@ console.log(JSON.stringify(args));
           self_subscribed: true,
         },
       ]);
-    };
+    });
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?invalid-session-machine"
     );
@@ -6166,7 +6621,7 @@ console.log(JSON.stringify(args));
         self_subscribed: true,
       },
     ];
-    globalThis.fetch = async () => response(sessions);
+    globalThis.fetch = standInFetch(async () => response(sessions));
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?sessions-machine-filter"
     );
@@ -6588,9 +7043,9 @@ console.log(JSON.stringify(args));
     let currentRoleTopic = "";
     const requests: string[] = [];
     const unregistrations: (readonly string[])[] = [];
-    globalThis.fetch = async (input, init) => {
+    globalThis.fetch = standInFetch(async (input, init) => {
       const url = new URL(input.toString());
-      const body = init?.body === undefined ? undefined : JSON.parse(init.body.toString());
+      const body = init?.body == null ? undefined : JSON.parse(init.body.toString());
       requests.push(url.pathname);
       if (url.pathname === "/v1/roles/set") {
         const role = typeof body?.role === "string" ? body.role : "";
@@ -6604,13 +7059,13 @@ console.log(JSON.stringify(args));
       }
       if (url.pathname === "/v1/interests/unsubscribe") {
         const topics = Array.isArray(body?.topics)
-          ? body.topics.filter((topic): topic is string => typeof topic === "string")
+          ? body.topics.filter((topic: unknown): topic is string => typeof topic === "string")
           : [];
         unregistrations.push(topics);
         return response({});
       }
       return responseWithRegistration(input, init, {});
-    };
+    });
     const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?role-agent-delivery");
     const fixture = createPi();
     const injected = Promise.withResolvers<void>();
@@ -6664,9 +7119,9 @@ console.log(JSON.stringify(args));
     const ordinary = "notifications.github.acme.widgets.pr.7";
     const roleClaims: string[] = [];
     const unregistered: string[][] = [];
-    globalThis.fetch = async (input, init) => {
+    globalThis.fetch = standInFetch(async (input, init) => {
       const url = new URL(input.toString());
-      const body = init?.body === undefined ? undefined : JSON.parse(init.body.toString());
+      const body = init?.body == null ? undefined : JSON.parse(init.body.toString());
       if (url.pathname === "/v1/roles/set") {
         const claimed = typeof body?.role === "string" ? body.role : "";
         roleClaims.push(claimed);
@@ -6682,7 +7137,7 @@ console.log(JSON.stringify(args));
         return response({});
       }
       return responseWithRegistration(input, init, {});
-    };
+    });
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?role-set-keeps-bound-role"
     );
@@ -6748,6 +7203,104 @@ console.log(JSON.stringify(args));
     expect(await followedTopics(fixture.tools, context)).not.toContain(notice);
   });
 
+  // A subject the deployment names for a role (`ENVOY_ROLE_TOPICS`) that the session also wants
+  // itself stays followed while either wants it: the session's unsubscribe leaves it to the held
+  // role, its subscribe makes a role's subject its own too, and the role's end closes only what
+  // the role alone wanted, each subject exactly, so the base of a `>` topic the session follows
+  // itself stays followed.
+  test("a subject both the session's own and the held role's stays followed while either wants it", async () => {
+    const alerts = "notifications.slack.*.C0ALERTS.message";
+    const base = "notifications.github.acme.app";
+    const unregistered: string[][] = [];
+    // A registration that carries the base after the role's end unregistered it with its `.>`.
+    let closedBase = false;
+    const baseBack = Promise.withResolvers<void>();
+    globalThis.fetch = async (input, init) => {
+      const url = new URL(input.toString());
+      const body = init?.body === undefined ? undefined : JSON.parse(init.body.toString());
+      if (url.pathname === "/v1/roles/set") {
+        const claimed = typeof body?.role === "string" ? body.role : "";
+        return response({
+          session_id: "ses_two_claims",
+          machine_id: "test",
+          dir: "/tmp/envoy-omp-test",
+          topics: [`notifications.role.${claimed}`],
+        });
+      }
+      if (url.pathname === "/v1/interests/unsubscribe") {
+        const topics: string[] = Array.isArray(body?.topics) ? body.topics : [];
+        unregistered.push(topics);
+        if (topics.includes(base)) closedBase = true;
+        return response({});
+      }
+      if (url.pathname === "/v1/interests/subscribe" && closedBase) {
+        if (Array.isArray(body?.topics) && body.topics.includes(base)) baseBack.resolve();
+      }
+      return responseWithRegistration(input, init, {});
+    };
+    const previous = process.env.ENVOY_ROLE_TOPICS;
+    process.env.ENVOY_ROLE_TOPICS = JSON.stringify({ "legion-controller": [alerts, `${base}.>`] });
+    try {
+      // A fresh module instance, as every row of this file takes one: the query keys the cache,
+      // and this instance must read the ENVOY_ROLE_TOPICS set above when it is created.
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?two-claims");
+      const fixture = createPi();
+      await envoyExtension(fixture.pi);
+      const context = sessionContext("ses_two_claims");
+      await fixture.handlers.get("session_start")?.({}, context);
+      const tool = (name: string) => {
+        const found = fixture.tools.find((candidate) => candidate.name === name);
+        if (found === undefined) throw new Error(`${name} was not registered`);
+        return found;
+      };
+
+      // The session follows the alert topic and the `>` topic's base itself, then takes the role.
+      await tool("envoy_subscribe").execute("", { topics: [alerts, base] });
+      const claimed = await tool("envoy_role_set").execute("", { role: "legion-controller" });
+      expect(claimed.details.following).toEqual([alerts, base, `${base}.>`]);
+
+      // Its unsubscribe of the alert topic leaves it to the role, so the holder still hears it.
+      const dropped = await tool("envoy_unsubscribe").execute("", { topics: [alerts] });
+      expect(dropped.details).toEqual({ removed: [], kept: [alerts] });
+      expect(await followedTopics(fixture.tools, context)).toContain(alerts);
+      expect(unregistered).toEqual([]);
+
+      // The role's end closes what the role alone wanted, the alert topic now among it, and
+      // leaves the base the session follows itself.
+      await tool("envoy_role_set").execute("", { role: "legion-reviewer" });
+      let left = await followedTopics(fixture.tools, context);
+      expect(left).not.toContain(alerts);
+      expect(left).not.toContain(`${base}.>`);
+      expect(left).toContain(base);
+      expect(unregistered.flat()).toEqual(expect.arrayContaining([alerts, `${base}.>`]));
+      // The client's unsubscribe expands the closed `.>` to its base too, so the session
+      // registers again and the base goes back into its row.
+      await settled("the registration that puts the base back into the row", baseBack.promise);
+
+      // Back on the role, the session subscribes to the alert topic the role alone wanted: it is
+      // its own too now, so the role's end leaves it followed.
+      await tool("envoy_role_set").execute("", { role: "legion-controller" });
+      await tool("envoy_subscribe").execute("", { topics: [alerts] });
+      await tool("envoy_role_set").execute("", { role: "legion-reviewer" });
+      left = await followedTopics(fixture.tools, context);
+      expect(left).toContain(alerts);
+      expect(left).toContain(base);
+      expect(left).not.toContain(`${base}.>`);
+
+      // The session's own subscription of `base.>`, which the role's open follows for the role
+      // alone, is its own too: back on the role, the session subscribes to it, and the role's end
+      // leaves it followed.
+      await tool("envoy_role_set").execute("", { role: "legion-controller" });
+      await tool("envoy_subscribe").execute("", { topics: [`${base}.>`] });
+      await tool("envoy_role_set").execute("", { role: "legion-reviewer" });
+      left = await followedTopics(fixture.tools, context);
+      expect(left).toContain(`${base}.>`);
+    } finally {
+      if (previous === undefined) delete process.env.ENVOY_ROLE_TOPICS;
+      else process.env.ENVOY_ROLE_TOPICS = previous;
+    }
+  });
+
   // Contract entry 20261125170509: a Legion claim names the session it replaces, as the daemon's registration
   // names it, and the bridge sends that session as the claim's `previous_session_id` on a claim
   // that stays hard (a Legion claim is last-claim-wins), so the listener hands that session's
@@ -6804,9 +7357,9 @@ console.log(JSON.stringify(args));
     // The topics of every registration, in order, and of every removal from the registry.
     const registrations: string[][] = [];
     const unregistered: string[][] = [];
-    globalThis.fetch = async (input, init) => {
+    globalThis.fetch = standInFetch(async (input, init) => {
       const url = new URL(input.toString());
-      const body = init?.body === undefined ? undefined : JSON.parse(init.body.toString());
+      const body = init?.body == null ? undefined : JSON.parse(init.body.toString());
       if (url.pathname === "/v1/interests/subscribe") {
         registrations.push(Array.isArray(body?.topics) ? body.topics : []);
       }
@@ -6823,7 +7376,7 @@ console.log(JSON.stringify(args));
         });
       }
       return responseWithRegistration(input, init, {});
-    };
+    });
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?controller-notice-lane"
     );
@@ -6910,14 +7463,14 @@ console.log(JSON.stringify(args));
   test("a session that holds no controller role registers no controller notice lane", async () => {
     const lane = "notifications.legion.acme.controller";
     const registrations: string[][] = [];
-    globalThis.fetch = async (input, init) => {
+    globalThis.fetch = standInFetch(async (input, init) => {
       const url = new URL(input.toString());
-      const body = init?.body === undefined ? undefined : JSON.parse(init.body.toString());
+      const body = init?.body == null ? undefined : JSON.parse(init.body.toString());
       if (url.pathname === "/v1/interests/subscribe") {
         registrations.push(Array.isArray(body?.topics) ? body.topics : []);
       }
       return responseWithRegistration(input, init, {});
-    };
+    });
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?controller-lane-unheld"
     );
@@ -6951,10 +7504,10 @@ console.log(JSON.stringify(args));
     let stop: (() => Promise<unknown>) | undefined;
     try {
       const paths: string[] = [];
-      globalThis.fetch = async (input, init) => {
+      globalThis.fetch = standInFetch(async (input, init) => {
         paths.push(new URL(input.toString()).pathname);
         return responseWithRegistration(input, init, []);
-      };
+      });
       const { default: envoyExtension }: EnvoyModule = await import(
         "./envoy.ts?outage-still-registers"
       );
@@ -6966,23 +7519,17 @@ console.log(JSON.stringify(args));
       reconnecting.catch(() => undefined);
       natsState.heldFlush = reconnecting as unknown as Promise<void>;
 
-      // The background confirmation asks again after each 10 ms delay
-      // (`ENVOY_RESUBSCRIBE_DELAY_MS`), a timer of this process, so the start runs on the test's
-      // clock (`onPassClock`), held while the pass's work runs on real turns: the confirmation
-      // asks nothing meanwhile, and the registration comes of the pass alone, with every round
-      // trip rejected. On the real clock the row waited at most 3 s of real 10 ms sleeps for the
-      // registration, so a host slow enough failed it.
-      await onPassClock(async (clock) => {
-        const started = fixture.handlers.get("session_start")?.({}, context);
-        started?.catch(() => undefined);
-        await clock.hold("the registration over HTTP", () =>
-          paths.includes("/v1/interests/subscribe")
-        );
-        expect(paths).toContain("/v1/interests/subscribe");
+      const started = fixture.handlers.get("session_start")?.({}, context);
+      started?.catch(() => undefined);
+      // A reconnecting connection, against a registration the pass sends over HTTP the moment
+      // its NATS half is settled or given up on.
+      await until(
+        "the registration over HTTP",
+        rowProbe(() => paths.includes("/v1/interests/subscribe"))
+      );
 
-        natsState.heldFlush = undefined;
-        await clock.run("the start", started);
-      });
+      natsState.heldFlush = undefined;
+      await started;
     } finally {
       // The session ends here because its background confirmation asks again every 10 ms: a
       // session left open would ask once more inside the next row and add to the shared
@@ -6990,64 +7537,85 @@ console.log(JSON.stringify(args));
       if (ownRow()) natsState.heldFlush = undefined;
       await stop?.();
     }
-    // Every wait on the test's clock above ends by its own count of turns (`onPassClock`). The
-    // module's import and the extension's load before it, and the shutdown in the `finally` after
-    // it, are awaited on the real clock with no bound of their own: the command's guard ends them.
+    // The wait for the registration ends at the row's deadline (`until`). The module's import, the
+    // extension's load, the start and the shutdown in the `finally` are awaited with no bound of
+    // their own: the command's guard ends them.
   });
 
   test("the confirmation a connection could not answer runs on in the background, and stops when it answers", async () => {
     // The caller is not held past one bound, but the server's answer is still asked for: a subject
     // the connection could not confirm is confirmed once it can, without the open that wrote it
     // waiting. The asking stops the moment an answer comes.
+    //
+    // The background confirmation sleeps this long before each ask. The row runs on Bun's fake
+    // clock and moves it one sleep at a time, so every ask is one the row let through and none
+    // comes while the clock is held: what the row counts does not turn on the machine's speed.
     const ownRow = rowCheck();
-    process.env.ENVOY_RESUBSCRIBE_DELAY_MS = "10";
-    const context = sessionContext("ses_background");
+    const delay = 10;
+    process.env.ENVOY_RESUBSCRIBE_DELAY_MS = String(delay);
+    let live = sessionContext("ses_background");
     let stop: (() => Promise<unknown>) | undefined;
+    // One sleep of the background confirmation ends, and the ask it starts runs to its end.
+    const oneSleep = async (): Promise<void> => {
+      stillOn(ownRow, "moving the test's clock one sleep");
+      jest.advanceTimersByTime(delay);
+      await settle();
+    };
     try {
-      globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
+      globalThis.fetch = standInFetch(async (input, init) =>
+        responseWithRegistration(input, init, [])
+      );
       const { default: envoyExtension }: EnvoyModule = await import(
         "./envoy.ts?background-confirm"
       );
       const fixture = createPi();
       await envoyExtension(fixture.pi);
-      stop = rowSessionShutdown(fixture, context);
+      stop = rowSessionShutdown(fixture, () => live);
 
       const reconnecting = Promise.reject(new Error("the connection is reconnecting"));
       reconnecting.catch(() => undefined);
       natsState.heldFlush = reconnecting as unknown as Promise<void>;
+      await onFakeTimers(async () => {
+        // The start's first open is rejected at once, which marks the connection and starts the
+        // background confirmation's first sleep.
+        await fixture.handlers.get("session_start")?.({}, live);
 
-      // The confirmation asks again after each 10 ms delay (`ENVOY_RESUBSCRIBE_DELAY_MS`), a timer
-      // of this process, so the row runs on the test's clock (`onPassClock`), which moves only in
-      // the row's own steps of 10 ms, each held on real turns, so each delay ends with the ask
-      // before it done. On the real clock the row counted asks over real 10 ms ticks, and took the
-      // count 500 ms of them after the answer, so a host slow enough to run the answered ask later
-      // than that saw it after the count and failed the row.
-      await onPassClock(async (clock) => {
-        const started = fixture.handlers.get("session_start")?.({}, context);
-        started?.catch(() => undefined);
-        await clock.run("the start", started);
+        // While the connection answers nothing, the confirmation keeps asking: one ask each time
+        // its sleep ends.
+        for (let sleep = 1; sleep <= 3; sleep += 1) {
+          const asked = natsState.flushes.length;
+          await oneSleep();
+          expect(natsState.flushes.length).toBe(asked + 1);
+        }
 
-        // While the connection answers nothing, the confirmation keeps asking, once a delay.
-        const asked = natsState.flushes.length;
-        await clock.steps(30);
-        expect(natsState.flushes.length).toBeGreaterThanOrEqual(asked + 3);
-
-        // The connection answers: the next delay's ask is answered, and the asking stops rather
-        // than running for the session's life.
+        // The connection answers: the asking stops rather than running for the session's life.
+        // The ask that is answered ends the loop, so no sleep after it brings another ask.
         natsState.heldFlush = undefined;
-        await clock.steps(10);
-        const settled = natsState.flushes.length;
-        await clock.steps(50);
-        expect(natsState.flushes.length).toBe(settled);
+        const unanswered = natsState.flushes.length;
+        await oneSleep();
+        expect(natsState.flushes.length).toBe(unanswered + 1);
+        for (let sleep = 1; sleep <= 3; sleep += 1) await oneSleep();
+        expect(natsState.flushes.length).toBe(unanswered + 1);
+
+        // The loop clears the connection's mark only as it ends, so the relay subject a session
+        // switch opens then takes a round trip of its own. The clock is held across the switch,
+        // so that round trip is the switch's: a loop still running would have kept the mark, and
+        // the switch would have asked nothing.
+        natsState.flushes.length = 0;
+        live = sessionContext("ses_background_b");
+        await fixture.handlers.get("session_switch")?.({}, live);
+        expect(natsState.controls.get(deliverSubject("ses_background_b"))?.active()).toBe(true);
+        expect(natsState.flushes.length).toBeGreaterThan(0);
       });
     } finally {
       if (ownRow()) natsState.heldFlush = undefined;
+      // The shutdown runs on the real clock, which `onFakeTimers` put back, so nothing it waits
+      // for is held.
       await stop?.();
     }
-    // Every wait on the test's clock above ends by its own count of turns or steps
-    // (`onPassClock`). The module's import and the extension's load before it, and the shutdown in
-    // the `finally` after it, are awaited on the real clock with no bound of their own: the
-    // command's guard ends them.
+    // The test's clock moves only in the row's own sleeps, a fixed count of them. The module's
+    // import and the extension's load before it, and the shutdown in the `finally` after it, are
+    // awaited on the real clock with no bound of their own: the command's guard ends them.
   });
 
   test("a pass that opens many subjects over a connection that answers none waits one bound", async () => {
@@ -7071,7 +7639,7 @@ console.log(JSON.stringify(args));
         (n) => `notifications.github.acme.widgets.issue.${n}`
       );
       const paths: string[] = [];
-      globalThis.fetch = async (input, init) => {
+      globalThis.fetch = standInFetch(async (input, init) => {
         const url = new URL(input.toString());
         paths.push(url.pathname);
         if (url.pathname === "/v1/interests/ses_many_subjects")
@@ -7082,7 +7650,7 @@ console.log(JSON.stringify(args));
             topics: recovered,
           });
         return responseWithRegistration(input, init, {});
-      };
+      });
       const { default: envoyExtension }: EnvoyModule = await import(
         "./envoy.ts?one-bound-per-pass"
       );
@@ -7098,37 +7666,27 @@ console.log(JSON.stringify(args));
         sessionManager: { ...base.sessionManager, getBranch: () => [{}] },
       };
       stop = rowSessionShutdown(fixture, resumed);
-      // The bound is 50 ms (`ENVOY_SUBSCRIBE_FLUSH_TIMEOUT_MS`), a timer of this process, so the
-      // start runs on the test's clock (`onPassClock`): the clock moves 50 ms once, when the first
-      // round trip is asked for, and is held while the rest of the pass runs on real turns. A
-      // second bound paid would never end, and the registration would not come. On the real clock
-      // the row waited at most 3 s of real 10 ms sleeps for the registration, so a host slow
-      // enough failed it.
-      await onPassClock(async (clock) => {
-        const started = fixture.handlers.get("session_start")?.({}, resumed);
-        started?.catch(() => undefined);
-        await clock.hold("the start's first flush", () => natsState.flushes.length > 0);
-        await clock.advance(50);
-        await clock.hold("the registration over HTTP", () =>
-          paths.includes("/v1/interests/subscribe")
-        );
+      const started = fixture.handlers.get("session_start")?.({}, resumed);
+      started?.catch(() => undefined);
+      await until(
+        "the registration over HTTP",
+        rowProbe(() => paths.includes("/v1/interests/subscribe"))
+      );
 
-        // Nine subjects are open - the agent subject, the relay, the control subject and the six
-        // recovered topics - and one round trip was asked for, for all of them.
-        expect(paths).toContain("/v1/interests/subscribe");
-        expect(natsState.flushes.length).toBe(1);
-        expect(natsState.controls.get(recovered[5] ?? "")?.active()).toBe(true);
+      // Nine subjects are open - the agent subject, the relay, the control subject and the six
+      // recovered topics - and one round trip was asked for, for all of them.
+      expect(natsState.flushes.length).toBe(1);
+      expect(natsState.controls.get(recovered[5] ?? "")?.active()).toBe(true);
 
-        natsState.heldFlush = undefined;
-        await clock.run("the start", started);
-      });
+      natsState.heldFlush = undefined;
+      await started;
     } finally {
       if (ownRow()) natsState.heldFlush = undefined;
       await stop?.();
     }
-    // Every wait on the test's clock above ends by its own count of turns (`onPassClock`). The
-    // module's import and the extension's load before it, and the shutdown in the `finally` after
-    // it, are awaited on the real clock with no bound of their own: the command's guard ends them.
+    // The wait for the registration ends at the row's deadline (`until`). The module's import, the
+    // extension's load, the start and the shutdown in the `finally` are awaited with no bound of
+    // their own: the command's guard ends them.
   });
 
   test("an open after a reconnect takes a round trip of its own again", async () => {
@@ -7145,7 +7703,9 @@ console.log(JSON.stringify(args));
     let live = sessionContext("ses_reconnect_mark");
     let stop: (() => Promise<unknown>) | undefined;
     try {
-      globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
+      globalThis.fetch = standInFetch(async (input, init) =>
+        responseWithRegistration(input, init, [])
+      );
       const { default: envoyExtension }: EnvoyModule = await import(
         "./envoy.ts?reconnect-clears-mark"
       );
@@ -7190,13 +7750,16 @@ console.log(JSON.stringify(args));
     // is a session switch's relay subject, one of the two subjects the connection still holds.
     const ownRow = rowCheck();
     process.env.ENVOY_SUBSCRIBE_FLUSH_TIMEOUT_MS = "50";
-    // Half a second of the test's clock, which the row moves only once it has counted the round
-    // trips of the switch below, so the count is the switch's own.
+    // The background confirmation sleeps this long before each ask. The row runs on Bun's fake
+    // clock, so no ask comes while the clock is held, and the count across the switch below is the
+    // switch's own; the row moves the clock past the sleep once the server answers again.
     process.env.ENVOY_RESUBSCRIBE_DELAY_MS = "500";
     let live = sessionContext("ses_background_mark");
     let stop: (() => Promise<unknown>) | undefined;
     try {
-      globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
+      globalThis.fetch = standInFetch(async (input, init) =>
+        responseWithRegistration(input, init, [])
+      );
       const { default: envoyExtension }: EnvoyModule = await import(
         "./envoy.ts?background-clears-mark"
       );
@@ -7204,31 +7767,44 @@ console.log(JSON.stringify(args));
       await envoyExtension(fixture.pi);
       stop = rowSessionShutdown(fixture, () => live);
 
-      // The open's 50 ms bound and the confirmation's 500 ms delay are timers of this process, so
-      // the row runs on the test's clock (`onPassClock`), which moves only in the row's own moves:
-      // 50 ms once the start's first round trip is asked for, then 500 ms for the confirmation's
-      // ask once the switch is counted. On the real clock the 500 ms ran from the start's bound,
-      // so a host slow enough to stretch the start and the switch past it counted the
-      // confirmation's ask as the switch's.
-      await onPassClock(async (clock) => {
-        natsState.heldFlush = new Promise<void>(() => undefined);
-        const started = fixture.handlers.get("session_start")?.({}, live);
-        await clock.hold("the start's first flush", () => natsState.flushes.length > 0);
-        await clock.advance(50);
-        await clock.run("the start", started);
+      natsState.heldFlush = new Promise<void>(() => undefined);
+      // The wait's one bound is the row's deadline, read before the clock is held.
+      const boundMs = Math.floor(timeLeft());
+      await onFakeTimers(async () => {
+        // The start's first open waits out its 50 ms bound for an answer the connection never
+        // gives, which marks the connection and starts the background confirmation's sleep. The
+        // clock moves 10 ms at a time until the start returns, well short of that sleep.
+        let startReturned = false;
+        const started = Promise.resolve(fixture.handlers.get("session_start")?.({}, live)).finally(
+          () => {
+            startReturned = true;
+          }
+        );
+        await turnsUntil(() => startReturned, "the start to return", {
+          boundMs,
+          turn: async () => {
+            await settle();
+            stillOn(ownRow, "moving the test's clock toward the start's return");
+            jest.advanceTimersByTime(10);
+          },
+        });
+        await started;
 
         natsState.flushes.length = 0;
         live = sessionContext("ses_background_mark_b");
-        await clock.run("the switch", fixture.handlers.get("session_switch")?.({}, live));
+        await fixture.handlers.get("session_switch")?.({}, live);
         expect(natsState.flushes.length).toBe(0);
 
-        // The server answers again. The background confirmation, and nothing else, notices.
+        // The server answers again. The background confirmation, and nothing else, notices: its
+        // sleep ends on the clock, and its ask is answered.
         natsState.heldFlush = undefined;
-        await clock.advance(500);
+        stillOn(ownRow, "moving the test's clock past the confirmation's sleep");
+        jest.advanceTimersByTime(500);
+        await settle();
         expect(natsState.flushes.length).toBeGreaterThan(0);
         natsState.flushes.length = 0;
         live = sessionContext("ses_background_mark_c");
-        await clock.run("the second switch", fixture.handlers.get("session_switch")?.({}, live));
+        await fixture.handlers.get("session_switch")?.({}, live);
         expect(natsState.controls.get(deliverSubject("ses_background_mark_c"))?.active()).toBe(
           true
         );
@@ -7236,26 +7812,34 @@ console.log(JSON.stringify(args));
       });
     } finally {
       if (ownRow()) natsState.heldFlush = undefined;
+      // The shutdown runs on the real clock, which `onFakeTimers` put back, so nothing it waits
+      // for is held.
       await stop?.();
     }
-    // Every wait on the test's clock above ends by its own count of turns (`onPassClock`). The
-    // module's import and the extension's load before it, and the shutdown in the `finally` after
-    // it, are awaited on the real clock with no bound of their own: the command's guard ends them.
+    // The one wait on the test's clock above ends at the row's deadline, read before the clock was
+    // held (`turnsUntil`). The module's import and the extension's load before it, and the
+    // shutdown in the `finally` after it, are awaited on the real clock with no bound of their
+    // own: the command's guard ends them.
   });
 
   test("a session's shutdown stops the background confirmation", async () => {
     // The loop outliving its session is a defect of this suite and of the process: on a real
     // connection it keeps asking a connection nobody is using, and here it would flush the shared
     // mock inside whichever row ran when its sleep ended, so every row that counts
-    // `natsState.flushes` exactly would fail at random. The delay is short, so ten of them are
-    // half a second of the test's clock.
+    // `natsState.flushes` exactly would fail at random. The loop's sleep is a timer of its own, and
+    // the row runs on Bun's fake clock, as the row above does, so it moves the clock through the
+    // loop's delays itself: an ask the loop makes after the shutdown is in `natsState.flushes`
+    // within the ten delays the row moves through, however loaded the machine.
     const ownRow = rowCheck();
+    const delayMs = 50;
     process.env.ENVOY_SUBSCRIBE_FLUSH_TIMEOUT_MS = "50";
-    process.env.ENVOY_RESUBSCRIBE_DELAY_MS = "50";
+    process.env.ENVOY_RESUBSCRIBE_DELAY_MS = String(delayMs);
     const context = sessionContext("ses_shutdown_stops_asking");
     let stop: (() => Promise<unknown>) | undefined;
     try {
-      globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
+      globalThis.fetch = standInFetch(async (input, init) =>
+        responseWithRegistration(input, init, [])
+      );
       const { default: envoyExtension }: EnvoyModule = await import(
         "./envoy.ts?shutdown-stops-asking"
       );
@@ -7264,41 +7848,68 @@ console.log(JSON.stringify(args));
       stop = rowSessionShutdown(fixture, context);
 
       natsState.heldFlush = new Promise<void>(() => undefined);
-      // The open's bound and the confirmation's delay are 50 ms each, timers of this process, so
-      // the row runs on the test's clock (`onPassClock`), which moves only in the row's own moves,
-      // each held on real turns. On the real clock the row waited at most 1 s of real 10 ms ticks
-      // for the loop's ask, and read that nothing asked over a real 500 ms sleep, which a host
-      // slow enough to hold the loop's next ask past it passed whatever the shutdown did.
-      await onPassClock(async (clock) => {
-        const started = fixture.handlers.get("session_start")?.({}, context);
-        await clock.hold("the start's first flush", () => natsState.flushes.length > 0);
-        await clock.advance(50);
-        await clock.run("the start", started);
+      // Each wait's one bound is the row's deadline, read before the clock is held.
+      const boundMs = Math.floor(timeLeft());
+      await onFakeTimers(async () => {
+        // The clock moves 10 ms at a time, with the turns of the real event loop the stand-ins
+        // answer on between, until the start returns: its first open waits out its 50 ms bound
+        // for an answer the connection never gives, which starts the background confirmation.
+        let startReturned = false;
+        const started = Promise.resolve(
+          fixture.handlers.get("session_start")?.({}, context)
+        ).finally(() => {
+          startReturned = true;
+        });
+        const tenMs = async () => {
+          await settle();
+          stillOn(ownRow, "moving the test's clock 10 ms");
+          jest.advanceTimersByTime(10);
+        };
+        await turnsUntil(() => startReturned, "the start to return", { boundMs, turn: tenMs });
+        await started;
 
         // The loop is running: it asks again every delay while the connection answers nowhere.
         natsState.flushes.length = 0;
-        await clock.advance(50);
-        expect(natsState.flushes.length).toBeGreaterThan(0);
+        await turnsUntil(() => natsState.flushes.length > 0, "the background confirmation's ask", {
+          boundMs,
+          turn: tenMs,
+        });
 
+        // The shutdown runs on the same clock, moved as before, so the loop's sleep is still a
+        // timer this row moves once the shutdown is over.
         natsState.heldFlush = undefined;
-        await clock.run("the shutdown", stop?.());
+        let stopped = false;
+        const stopping = Promise.resolve(stop?.()).finally(() => {
+          stopped = true;
+        });
+        await turnsUntil(() => stopped, "the session's shutdown to return", {
+          boundMs,
+          turn: tenMs,
+        });
+        await stopping;
         stop = undefined;
 
-        // Ten delays after the session ended, nothing of it has asked again.
+        // Ten delays after the session ended, nothing of it has asked again: the clock moves one
+        // delay at a time, and each wake the loop's sleep had armed runs its turn before the next.
         natsState.flushes.length = 0;
-        await clock.steps(500, 50);
+        for (let delay = 0; delay < 10; delay += 1) {
+          stillOn(ownRow, "moving the test's clock one delay");
+          jest.advanceTimersByTime(delayMs);
+          await settle();
+        }
         expect(natsState.flushes).toEqual([]);
       });
     } finally {
       if (ownRow()) natsState.heldFlush = undefined;
       // The shutdown is this row's subject, so it runs inside the row; the `finally` is here for
-      // the path where an assertion above it fails, which must leave no asking behind either.
+      // the path where an assertion above it fails, which must leave no asking behind either, and
+      // it runs on the real clock, which `onFakeTimers` put back, so nothing it waits for is held.
       await stop?.();
     }
-    // Every wait on the test's clock above ends by its own count of turns or steps
-    // (`onPassClock`). The module's import and the extension's load before it are awaited on the
-    // real clock with no bound of their own, and so is the shutdown in the `finally`, which runs
-    // only once a check before the row's own shutdown failed: the command's guard ends them.
+    // Each wait on the test's clock above ends at the row's deadline, read before the clock was
+    // held (`turnsUntil`). The module's import and the extension's load before it are awaited on
+    // the real clock with no bound of their own, and so is the shutdown in the `finally`, which
+    // runs only once a check before the row's own shutdown failed: the command's guard ends them.
   });
 
   // A fixture holding `legion-controller`. Once `gate(role)` is called, the listener holds the
@@ -7347,6 +7958,13 @@ console.log(JSON.stringify(args));
       outage = { refusing: count, over: over.resolve };
       return over.promise;
     };
+    // The refusal a registration gets while the outage lasts, counted against it; none after.
+    const refusedByOutage = (): Response | undefined => {
+      if (outage === undefined || outage.refusing <= 0) return undefined;
+      outage.refusing -= 1;
+      if (outage.refusing === 0) outage.over();
+      return new Response(JSON.stringify({ error: "listener unavailable" }), { status: 503 });
+    };
     // A listener read of `session`'s interest rows held until `release`, then answered `topics`.
     let interestGate:
       | { session: string; topics: readonly string[]; reached: () => void; release: Promise<void> }
@@ -7355,7 +7973,8 @@ console.log(JSON.stringify(args));
     const rows = new Map<string, readonly string[]>();
     // A listener read of `role`'s holder, held until `release`.
     let roleReadGate: { role: string; reached: () => void; release: Promise<void> } | undefined;
-    // A registration of `session`, held until `release`.
+    // A registration of `session`, held until `release`, and refused then if an outage began
+    // meanwhile (`refuseRegistrations`).
     let registrationHold:
       | { session: string; reached: () => void; release: Promise<void> }
       | undefined;
@@ -7394,9 +8013,9 @@ console.log(JSON.stringify(args));
     // its first registration: one test writes transcript records as that process, another reads
     // the one a claim recorded.
     let ownInstance: string | undefined;
-    globalThis.fetch = async (input, init) => {
+    globalThis.fetch = standInFetch(async (input, init) => {
       const url = new URL(input.toString());
-      const body = init?.body === undefined ? undefined : JSON.parse(init.body.toString());
+      const body = init?.body == null ? undefined : JSON.parse(init.body.toString());
       if (url.pathname === "/v1/roles/set") {
         const claimed = typeof body?.role === "string" ? body.role : "";
         const claimant = body?.session_id;
@@ -7409,8 +8028,9 @@ console.log(JSON.stringify(args));
           failingClaims -= 1;
           return new Response(JSON.stringify({ error: "listener failed" }), { status: 500 });
         }
-        if (gated?.role === claimed) {
-          const { reached, release } = gated;
+        const hold = gated;
+        if (hold !== undefined && hold.role === claimed) {
+          const { reached, release } = hold;
           gated = undefined;
           reached();
           await release;
@@ -7544,28 +8164,29 @@ console.log(JSON.stringify(args));
       if (url.pathname === "/v1/interests/subscribe") {
         registrations.push(body?.session_id);
         if (typeof body?.client_instance_id === "string") ownInstance = body.client_instance_id;
-        if (outage !== undefined && outage.refusing > 0) {
-          outage.refusing -= 1;
-          if (outage.refusing === 0) outage.over();
-          return new Response(JSON.stringify({ error: "listener unavailable" }), { status: 503 });
-        }
+        const refused = refusedByOutage();
+        if (refused !== undefined) return refused;
         // The listener's registry entry for the session is written now, which moves its
         // `last_seen` whoever registers it.
         lastSeen.set(body?.session_id, (lastSeen.get(body?.session_id) ?? 1) + 1);
-        if (registered?.session === body?.session_id) {
-          const { seen } = registered;
+        const seenFor = registered;
+        if (seenFor !== undefined && seenFor.session === body?.session_id) {
+          const { seen } = seenFor;
           registered = undefined;
           seen();
         }
-        if (registrationHold?.session === body?.session_id) {
-          const { reached, release } = registrationHold;
+        const parked = registrationHold;
+        if (parked !== undefined && parked.session === body?.session_id) {
+          const { reached, release } = parked;
           registrationHold = undefined;
           reached();
           await release;
+          const refusedOnRelease = refusedByOutage();
+          if (refusedOnRelease !== undefined) return refusedOnRelease;
         }
       }
       return responseWithRegistration(input, init, {});
-    };
+    });
     const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?${label}`);
     const fixture = createPi();
     await envoyExtension(fixture.pi);
@@ -7580,10 +8201,11 @@ console.log(JSON.stringify(args));
     // Each message the extension sent, with the host's session it landed in.
     const landed: { session: string; content: string }[] = [];
     const send = fixture.pi.sendMessage;
-    fixture.pi.sendMessage = (message, options) => {
+    const sendInto: TestPi["sendMessage"] = (message, options) => {
       landed.push({ session: manager.id, content: String(message.content) });
       return send(message, options);
     };
+    Object.assign(fixture.pi, { sendMessage: sendInto });
     let heartbeat: (() => void) | undefined;
     const notifications: string[] = [];
     const host = (): SessionContext => {
@@ -7716,6 +8338,9 @@ console.log(JSON.stringify(args));
       failClaims,
       unstoreHandovers,
       failHandBacks,
+      /** How many hand-backs the listener still fails: 0 once it has failed every one
+       *  `failHandBacks` named, the client's retry 250 ms after a failure included. */
+      handBacksStillFailing: (): number => failingHandBacks,
       failRoleReads,
       onHandBack: (hook: () => void) => {
         handBackHook = hook;
@@ -8338,7 +8963,8 @@ console.log(JSON.stringify(args));
         const subscribed = subscribeLegionNotice(
           `${id}_f2`,
           "notifications.legion.ACME.other",
-          toSecond
+          toSecond,
+          "legion-controller"
         ).catch(() => undefined);
         second = Promise.all([
           subscribed,
@@ -9595,11 +10221,20 @@ console.log(JSON.stringify(args));
       onPassClock(async (clock) => {
         const role = "legion-controller";
         const topic = `notifications.role.${role}`;
-        const { fixture, live, context, holders, roleTool, failHandBacks, gateHandBack, tick } =
-          await clock.waitOn(
-            "the fixture",
-            gatedRoleFixture("abandoned-holds-two-sessions", "ses_tw")
-          );
+        const {
+          fixture,
+          live,
+          context,
+          holders,
+          roleTool,
+          failHandBacks,
+          handBacksStillFailing,
+          gateHandBack,
+          tick,
+        } = await clock.waitOn(
+          "the fixture",
+          gatedRoleFixture("abandoned-holds-two-sessions", "ses_tw")
+        );
         const drain = () => new Promise<void>((resolve) => setImmediate(resolve));
 
         // A /new gives up ses_tw's hold; its pass hands it back, and is abandoned at its deadline
@@ -9615,6 +10250,7 @@ console.log(JSON.stringify(args));
         );
         await clock.run("the hand-back", handingBack.reached);
         await clock.steps(700);
+        await clock.run("the /new's pass, abandoned at its deadline", switched);
 
         // The model claims the role in ses_tw_n, which the listener names from then on.
         expect(
@@ -9644,6 +10280,7 @@ console.log(JSON.stringify(args));
         handingBack.release();
         await clock.stepping("the first /new", switched, 1_000);
         await clock.steps(400);
+        expect(handBacksStillFailing()).toBe(0);
         for (let step = 0; step < 10; step += 1) await drain();
 
         // A resume opens a session whose records name the role. Its soft claim is refused with
@@ -9701,6 +10338,7 @@ console.log(JSON.stringify(args));
           roleTool,
           failHandBacks,
           gateRoleRead,
+          notifications,
           tick,
         } = await clock.waitOn(
           "the fixture",
@@ -9745,11 +10383,13 @@ console.log(JSON.stringify(args));
         lastSeen.set("ses_nr", (lastSeen.get("ses_nr") ?? 1) + 1);
 
         // The next move's claim is refused too, and the read of the hold inside it parks at the
-        // listener: the move is abandoned at its deadline with that read still in flight.
+        // listener: the move is abandoned at its deadline with that read still in flight, which
+        // the heartbeat says as a stall.
         const reading = gateRoleRead(role);
         tick();
         await clock.run("the role read", reading.reached);
         await clock.steps(700);
+        expect(notifications.some((message) => message.includes("has stalled"))).toBe(true);
 
         // A newer claim of the same role, for the same session, wins, and a plugin opens the
         // notices that last while it holds it.
@@ -10119,51 +10759,42 @@ console.log(JSON.stringify(args));
   // claim — the defect a release naming its process fixed, reached by another path — so the pass
   // that follows sends the hand-back again and the role ends up free.
   test("a hand-back the listener's release could not make is sent again by the next heartbeat, and the role ends up free", async () => {
-    // The client sends a failed listener call once more 250 ms later
-    // (`LISTENER_CALL_RETRY_DELAY_MS`), so the pass that fails outlives the tick that started it,
-    // and a tick fired meanwhile is swallowed by the heartbeat's `healing` latch. That retry is a
-    // timer of this process, so the row runs on the test's clock (`onPassClock`). Each pass's
-    // deadline is the fixture's hour (`UNRACED_PASS_DEADLINE_MS`), so no pass races it. The
-    // heartbeat is ticked, and the clock moved 50 ms in 10 ms steps, until the hand-back is seen
-    // at the listener rather than for a guessed wait, at most 50 times (2.5 s of the clock). No
-    // other timer matters: the fixture's listener answers each call in process, and `tick` runs
-    // the heartbeat. Each attempt throws instead once its row has ended (`stillOn`).
-    await onPassClock(async (clock) => {
-      const role = "legion-controller";
-      const { fixture, holders, handedBack, failHandBacks, tick } = await clock.waitOn(
-        "the fixture",
-        gatedRoleFixture("failed-release-sent-again", "ses_fr")
-      );
-      const drain = () => new Promise<void>((resolve) => setImmediate(resolve));
-      const pass = async () => {
-        tick();
-        for (let step = 0; step < 10; step += 1) await drain();
-      };
-      const ownRow = rowCheck();
-      const tickUntilHandedBack = async (attempts = 50) => {
-        for (let each = 0; each < attempts && handedBack.length === 0; each += 1) {
+    const role = "legion-controller";
+    const { fixture, holders, handedBack, failHandBacks, tick } = await gatedRoleFixture(
+      "failed-release-sent-again",
+      "ses_fr"
+    );
+    const drain = () => new Promise<void>((resolve) => setImmediate(resolve));
+    const pass = async () => {
+      tick();
+      for (let step = 0; step < 10; step += 1) await drain();
+    };
+    // The client sends a failed listener call once more 250 ms later, on the real clock, so the
+    // pass that fails outlives the tick that started it and a tick fired meanwhile is swallowed
+    // by the heartbeat's `healing` latch. The heartbeat is therefore driven until the hand-back
+    // is seen at the listener rather than for a guessed wait. Each pass's deadline is the
+    // fixture's hour (`UNRACED_PASS_DEADLINE_MS`), so no pass races it.
+    const tickUntilHandedBack = () =>
+      until(
+        "the release sent again, at the listener",
+        rowProbe(async () => {
           await pass();
-          await clock.steps(50);
-          stillOn(ownRow, "ticking until the hand-back");
-        }
-      };
-      expect(holders.get(role)).toBe("ses_fr");
-      // The transcript records a release with no session event, so the heartbeat's pass hands
-      // the role back; the listener fails that release, both of the client's attempts at it.
-      failHandBacks(2);
-      fixture.pi.appendEntry("envoy-role-claim", { role: null });
-      await pass();
-      expect(handedBack).toEqual([]);
-      expect(holders.get(role)).toBe("ses_fr");
-      // A heartbeat registers this very session, which takes the hold back, and the pass behind
-      // that registration sends the release again.
-      await tickUntilHandedBack();
-      expect(handedBack).toEqual([`notifications.role.${role}@ses_fr`]);
-      expect(holders.has(role)).toBe(false);
-    });
-    // What can hang is the fixture's boot, which loads the extension's module and is waited for
-    // with no bound of turns (`waitOn`); every other wait ends by its own count of turns or steps
-    // (`onPassClock`).
+          return handedBack.length > 0;
+        })
+      );
+    expect(holders.get(role)).toBe("ses_fr");
+    // The transcript records a release with no session event, so the heartbeat's pass hands the
+    // role back; the listener fails that release, both of the client's attempts at it.
+    failHandBacks(2);
+    fixture.pi.appendEntry("envoy-role-claim", { role: null });
+    await pass();
+    expect(handedBack).toEqual([]);
+    expect(holders.get(role)).toBe("ses_fr");
+    // A heartbeat registers this very session, which takes the hold back, and the pass behind
+    // that registration sends the release again.
+    await tickUntilHandedBack();
+    expect(handedBack).toEqual([`notifications.role.${role}@ses_fr`]);
+    expect(holders.has(role)).toBe(false);
   });
 
   // An abandoned hand-back loop walks a live `Map`: a hold a session event inserts behind its
@@ -10186,6 +10817,7 @@ console.log(JSON.stringify(args));
           roleTool,
           holdRegistration,
           gateHandBack,
+          notifications,
           tick,
         } = await clock.waitOn(
           "the fixture",
@@ -10211,14 +10843,16 @@ console.log(JSON.stringify(args));
         expect(moved.isError).not.toBe(true);
 
         // That pass hands the old hold back, and is abandoned at its deadline while the listener
-        // still holds the call. It is queued behind the first `/new`'s pass, held at its
-        // registration, which its own deadline ends 200 ms after the switch: the clock has not
-        // moved since, so it moves those 200 ms, and the tick's pass then reaches the hand-back.
+        // still holds the call, which the heartbeat says as a stall. It is queued behind the first
+        // `/new`'s pass, held at its registration, which its own deadline ends 200 ms after the
+        // switch: the clock has not moved since, so it moves those 200 ms, and the tick's pass
+        // then reaches the hand-back.
         const handingBack = gateHandBack("notifications.role.legion-controller", "ses_ak");
         tick();
         await clock.advance(200);
         await clock.run("the hand-back", handingBack.reached);
         await clock.advance(300);
+        expect(notifications.some((message) => message.includes("has stalled"))).toBe(true);
 
         // A second `/new` lands while that hand-back is still in flight: it ends release-captain
         // and inserts its hold behind the abandoned loop's iterator, outside both queues. Its own
@@ -10282,6 +10916,7 @@ console.log(JSON.stringify(args));
           holders,
           roleTool,
           failHandBacks,
+          handBacksStillFailing,
           gateHandBack,
           tick,
         } = await clock.waitOn(
@@ -10324,6 +10959,7 @@ console.log(JSON.stringify(args));
         );
         await clock.run("the hand-back", handingBack.reached);
         await clock.steps(700);
+        await clock.run("the navigation's pass, abandoned at its deadline", navigated);
 
         // The listener fails that hand-back (the client retries a failure once, 250 ms later), and
         // the loop ends past its deadline with that failure in hand.
@@ -10331,6 +10967,7 @@ console.log(JSON.stringify(args));
         handingBack.release();
         await clock.stepping("the second tree navigation", navigated, 1_000);
         await clock.steps(300);
+        expect(handBacksStillFailing()).toBe(0);
         for (let step = 0; step < 10; step += 1) await drain();
 
         // Later passes hand both back: the abandoned loop left reviewer pending and recorded
@@ -10370,11 +11007,20 @@ console.log(JSON.stringify(args));
       onPassClock(async (clock) => {
         const role = "legion-controller";
         const topic = `notifications.role.${role}`;
-        const { fixture, live, context, holders, roleTool, failHandBacks, gateHandBack, tick } =
-          await clock.waitOn(
-            "the fixture",
-            gatedRoleFixture("left-session-live-holder-kept", "ses_lk")
-          );
+        const {
+          fixture,
+          live,
+          context,
+          holders,
+          roleTool,
+          failHandBacks,
+          handBacksStillFailing,
+          gateHandBack,
+          tick,
+        } = await clock.waitOn(
+          "the fixture",
+          gatedRoleFixture("left-session-live-holder-kept", "ses_lk")
+        );
         const drain = () => new Promise<void>((resolve) => setImmediate(resolve));
         expect(holders.get(role)).toBe("ses_lk");
 
@@ -10388,6 +11034,7 @@ console.log(JSON.stringify(args));
         );
         await clock.run("the hand-back", handingBack.reached);
         await clock.steps(700);
+        await clock.run("the navigation's pass, abandoned at its deadline", navigated);
 
         // The host resumes ses_lk_b, and the model claims the role there.
         await clock.run(
@@ -10416,6 +11063,7 @@ console.log(JSON.stringify(args));
         handingBack.release();
         await clock.stepping("the tree navigation", navigated, 1_000);
         await clock.steps(300);
+        expect(handBacksStillFailing()).toBe(0);
         for (let step = 0; step < 10; step += 1) await drain();
 
         // The passes that follow in ses_lk_b leave the role with the live session that holds it.
@@ -10591,6 +11239,7 @@ console.log(JSON.stringify(args));
           claimSessions,
           roleTool,
           failHandBacks,
+          handBacksStillFailing,
           gate,
           holdRegistration,
           tick,
@@ -10623,6 +11272,7 @@ console.log(JSON.stringify(args));
         const claimed = roleTool.execute("", { role });
         await clock.run("the claim", claiming.reached);
         await clock.steps(700);
+        await clock.run("the claim's move, abandoned at its deadline", claimed);
         claiming.release();
         await clock.stepping("the claim", claimed, 1_000);
         for (let step = 0; step < 10; step += 1) await drain();
@@ -10636,12 +11286,14 @@ console.log(JSON.stringify(args));
         for (let step = 0; step < 10; step += 1) await drain();
 
         // The next pass adopts the hold under ses_t7a, and the listener fails the hand-back of the
-        // one under ses_t7a_l. Its soft claim is refused with ses_t7a_l as the holder.
+        // one under ses_t7a_l, both attempts at it. Its soft claim is refused with ses_t7a_l as the
+        // holder.
         failHandBacks(2);
         const claimedBefore = claimsForHost();
         tick();
         await clock.steps(400);
         for (let step = 0; step < 10; step += 1) await drain();
+        expect(handBacksStillFailing()).toBe(0);
         expect(holders.get(role)).toBe("ses_t7a_l");
         expect(claimsForHost()).toBe(claimedBefore + 1);
 
@@ -10811,8 +11463,16 @@ console.log(JSON.stringify(args));
     test(`a plugin's ${call} for a session the host switched to before pi-envoy's handler opens that session first`, async () => {
       const { live } = await gatedRoleFixture(`bridge-${call}-first`, "ses_bf");
       const forked = live("ses_bf_fork");
-      if (call === "claim") await claimEnvoyRole("ses_bf_fork", "legion-controller", forked);
-      else await subscribeLegionNotice("ses_bf_fork", "notifications.legion.ACME.other", forked);
+      if (call === "claim") {
+        await claimEnvoyRole("ses_bf_fork", "legion-controller", forked);
+      } else {
+        await subscribeLegionNotice(
+          "ses_bf_fork",
+          "notifications.legion.ACME.other",
+          forked,
+          "legion-controller"
+        );
+      }
       expect(natsState.controls.get("notifications.agent.ses_bf_fork")?.active()).toBe(true);
     });
   }
@@ -11643,6 +12303,36 @@ console.log(JSON.stringify(args));
     expect(await followedTopics(fixture.tools, context)).not.toContain(notice);
   });
 
+  // The Legion plugin tells this refusal from any other by its name, since it crosses the two
+  // plugins' bundles: the controller's plugin stops subscribing its role's watched workflow topics
+  // with one log line once its session holds the role no more (pi-legion's
+  // controller-session.ts), rather than giving each of them up and telling the session so.
+  test("a plugin's subscription while the session does not hold the role it names is refused with the error the Legion plugin reads by name", async () => {
+    const notice = "notifications.legion.ACME.release";
+    const { fixture, context } = await gatedRoleFixture(
+      "subscription-role-not-held",
+      "ses_role_not_held"
+    );
+
+    const refused: unknown = await subscribeLegionNotice(
+      "ses_role_not_held",
+      notice,
+      context,
+      "release-captain"
+    ).then(
+      () => undefined,
+      (error: unknown) => error
+    );
+
+    expect(refused).toBeInstanceOf(Error);
+    expect((refused as Error).name).toBe("RoleNotHeldError");
+    expect((refused as Error).message).toBe(
+      "Envoy session ses_role_not_held does not hold role release-captain for a notice subscription"
+    );
+    expect(refusedForRoleNotHeld(refused)).toBe(true);
+    expect(await followedTopics(fixture.tools, context)).not.toContain(notice);
+  });
+
   test("the model's role move waits for a plugin's claim in flight and names the role that claim took", async () => {
     const { context, roleTool, claims, gate } = await gatedRoleFixture(
       "role-move-after-claim",
@@ -11658,9 +12348,9 @@ console.log(JSON.stringify(args));
     expect(claims).toEqual(["legion-controller", "release-captain", "reviewer"]);
   });
 
-  test("a plugin's role-bound subscription whose registration fails does not keep the role in place", async () => {
+  test("a plugin's first role-bound subscription of a topic whose registration fails unfollows the topic and does not keep the role in place", async () => {
     const notice = "notifications.legion.ACME.controller";
-    const { context, roleTool, refuseRegistrations } = await gatedRoleFixture(
+    const { fixture, context, roleTool, refuseRegistrations } = await gatedRoleFixture(
       "role-bound-subscribe-fails",
       "ses_role_fail"
     );
@@ -11670,17 +12360,121 @@ console.log(JSON.stringify(args));
     await expect(
       subscribeLegionNotice("ses_role_fail", notice, context, "legion-controller")
     ).rejects.toThrow("listener unavailable");
+    expect(await followedTopics(fixture.tools, context)).not.toContain(notice);
     const moved = await roleTool.execute("", { role: "reviewer" });
     expect(moved.isError).toBeFalsy();
     expect(moved.details).toEqual({ role: "reviewer", released: "legion-controller" });
   });
 
+  // The Legion controller subscribes its topics again at every claim, for a session that may
+  // follow them already. A renewal whose registration fails opened nothing and takes nothing back:
+  // the topic the session followed before it stays followed, and its role mark stays with it.
+  test("a plugin's renewed role-bound subscription of a topic the session follows already, whose registration fails, leaves the topic followed and its role mark in place", async () => {
+    const notice = "notifications.legion.ACME.controller";
+    const { fixture, context, roleTool, refuseRegistrations } = await gatedRoleFixture(
+      "role-bound-renewal-fails",
+      "ses_role_renew"
+    );
+    await subscribeLegionNotice("ses_role_renew", notice, context, "legion-controller");
+    const refused = refuseRegistrations(2);
+    await expect(
+      subscribeLegionNotice("ses_role_renew", notice, context, "legion-controller")
+    ).rejects.toThrow("listener unavailable");
+    await refused;
+
+    expect(await followedTopics(fixture.tools, context)).toContain(notice);
+    const moved = await roleTool.execute("", { role: "reviewer" });
+    expect(moved.isError).toBe(true);
+    expect(moved.content[0]?.text ?? "").toContain(notice);
+  });
+
+  // Subscriptions of one topic run one after the other, so what a failed one takes back is never
+  // what a later one has opened since: the later one follows the topic once the earlier has
+  // ended, and the topic stays followed once it lands.
+  test("a plugin's second role-bound subscription of a topic waits for the first, and when the first's registration fails and the second's lands, the topic stays followed", async () => {
+    const notice = "notifications.legion.ACME.controller";
+    const { fixture, context, roleTool, registrations, holdRegistration, refuseRegistrations } =
+      await gatedRoleFixture("role-bound-subscriptions-in-turn", "ses_role_turn");
+    const held = holdRegistration("ses_role_turn");
+    const first = subscribeLegionNotice("ses_role_turn", notice, context, "legion-controller").then(
+      () => undefined,
+      (error: unknown) => error
+    );
+    await held.reached;
+    const registered = registrations.length;
+    let secondEnded = false;
+    const second = subscribeLegionNotice(
+      "ses_role_turn",
+      notice,
+      context,
+      "legion-controller"
+    ).finally(() => {
+      secondEnded = true;
+    });
+    for (let step = 0; step < 20; step += 1) {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+    expect(registrations.length).toBe(registered);
+    expect(secondEnded).toBe(false);
+
+    const refused = refuseRegistrations(2);
+    held.release();
+    expect(String(await first)).toContain("listener unavailable");
+    await refused;
+    await second;
+
+    expect(await followedTopics(fixture.tools, context)).toContain(notice);
+    const moved = await roleTool.execute("", { role: "reviewer" });
+    expect(moved.isError).toBe(true);
+    expect(moved.content[0]?.text ?? "").toContain(notice);
+  });
+
+  // The model's envoy_subscribe of a topic takes that topic's turn as a plugin's subscription
+  // does: it follows the topic once the subscription of it already running has ended. So the
+  // plugin's subscription whose registration fails takes back no topic the model was told it
+  // follows: the model's call follows the topic again after that failure and registers it.
+  test("the model's envoy_subscribe of a topic a plugin's subscription is registering waits for it, and when that registration fails, follows the topic again and keeps it followed", async () => {
+    const topic = "notifications.github.acme.widgets.pr.7.checks";
+    const { fixture, context, registrations, holdRegistration, refuseRegistrations } =
+      await gatedRoleFixture("subscribe-tool-takes-its-turn", "ses_tool_turn");
+    const subscribeTool = fixture.tools.find((tool) => tool.name === "envoy_subscribe");
+    if (subscribeTool === undefined) throw new Error("envoy_subscribe was not registered");
+    const held = holdRegistration("ses_tool_turn");
+    const plugin = subscribeLegionNotice("ses_tool_turn", topic, context, "legion-controller").then(
+      () => undefined,
+      (error: unknown) => error
+    );
+    await held.reached;
+    const registered = registrations.length;
+    let toolEnded = false;
+    const subscribing = subscribeTool.execute("", { topics: [topic] }).finally(() => {
+      toolEnded = true;
+    });
+    for (let step = 0; step < 20; step += 1) {
+      const drained = Promise.withResolvers<void>();
+      setImmediate(drained.resolve);
+      await drained.promise;
+    }
+    const waited = !toolEnded && registrations.length === registered;
+
+    const refused = refuseRegistrations(2);
+    held.release();
+    expect(String(await plugin)).toContain("listener unavailable");
+    await refused;
+    const answer = await subscribing;
+
+    expect(await followedTopics(fixture.tools, context)).toContain(topic);
+    expect(answer.isError).toBeFalsy();
+    expect(answer.details).toMatchObject({ added: [topic], already: [] });
+    expect(waited).toBe(true);
+  });
+
   test("injects a post-takeover forwarded role event into B only", async () => {
     const role = "legion-controller";
     const roleTopic = `notifications.role.${role}`;
-    globalThis.fetch = async (input, init) => {
+    globalThis.fetch = standInFetch(async (input, init) => {
       const url = new URL(input.toString());
-      const body = init?.body === undefined ? undefined : JSON.parse(init.body.toString());
+      const body = init?.body == null ? undefined : JSON.parse(init.body.toString());
       if (url.pathname === "/v1/roles/set") {
         const holder = typeof body?.session_id === "string" ? body.session_id : "";
         return response({
@@ -11691,7 +12485,7 @@ console.log(JSON.stringify(args));
         });
       }
       return responseWithRegistration(input, init, {});
-    };
+    });
     const { default: envoyExtensionA }: EnvoyModule = await import(
       "./envoy.ts?role-agent-takeover-a"
     );
@@ -11742,7 +12536,7 @@ console.log(JSON.stringify(args));
   test("keeps forwarded role delivery live while the listener HTTP API is unavailable", async () => {
     const role = "legion-controller";
     let listenerAvailable = true;
-    globalThis.fetch = async (input, init) => {
+    globalThis.fetch = standInFetch(async (input, init) => {
       const url = new URL(input.toString());
       if (url.pathname === "/v1/roles/set") {
         return response({
@@ -11754,7 +12548,7 @@ console.log(JSON.stringify(args));
       }
       if (!listenerAvailable) throw new Error("listener API unavailable");
       return responseWithRegistration(input, init, {});
-    };
+    });
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?role-agent-listener-down"
     );
@@ -11791,7 +12585,7 @@ console.log(JSON.stringify(args));
       readonly topics: readonly string[];
     }[] = [];
     const heartbeatRegistration = Promise.withResolvers<void>();
-    globalThis.fetch = async (input, init) => {
+    globalThis.fetch = standInFetch(async (input, init) => {
       const url = new URL(input.toString());
       if (url.pathname === "/v1/roles/set") {
         return response({
@@ -11821,7 +12615,7 @@ console.log(JSON.stringify(args));
         });
       }
       return responseWithRegistration(input, init, {});
-    };
+    });
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?role-claim-heartbeat"
     );
@@ -12225,9 +13019,8 @@ console.log(JSON.stringify(args));
         ENVOY_SESSION_ROLE: "fan-cloud",
         ENVOY_SESSION_ROLE_SESSION: "ses_pod_parent",
       },
-      // Killed at the row's deadline, so a run that hangs fails here, naming the process, before
-      // the command's guard; the children end with it (`runSessionPod`).
-      timeoutMs: Math.max(1, Math.floor(timeLeft())),
+      // No bound of the row's own: the wait for the process is the shared one, which kills it at
+      // the row's deadline, so a hung run leaves no process and names what it waited for.
     });
     const refusal = (session: string) =>
       `envoy: ENVOY_SESSION_ROLE fan-cloud belongs to session ses_pod_parent; this session ${session} claims nothing`;
@@ -12260,7 +13053,7 @@ console.log(JSON.stringify(args));
     const roleClaims: Record<string, unknown>[] = [];
     const reasserted = Promise.withResolvers<void>();
     const unsubscriptions: (readonly string[])[] = [];
-    globalThis.fetch = async (input, init) => {
+    globalThis.fetch = standInFetch(async (input, init) => {
       const url = new URL(input.toString());
       if (url.pathname === `/v1/roles/${role}`) {
         if (!listenerHoldsClaim) {
@@ -12290,7 +13083,7 @@ console.log(JSON.stringify(args));
         return response({});
       }
       return responseWithRegistration(input, init, {});
-    };
+    });
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?unsubscribe-preserves-role"
     );
@@ -12336,9 +13129,9 @@ console.log(JSON.stringify(args));
   test("never registers a topic no stream subject captures, however it was followed", async () => {
     const registrations: string[][] = [];
     const carried: string[] = [];
-    globalThis.fetch = async (input, init) => {
+    globalThis.fetch = standInFetch(async (input, init) => {
       const url = new URL(input.toString());
-      const body = init?.body === undefined ? undefined : JSON.parse(init.body.toString());
+      const body = init?.body == null ? undefined : JSON.parse(init.body.toString());
       if (url.pathname === "/v1/interests/subscribe") {
         const topics: string[] = Array.isArray(body?.topics) ? body.topics : [];
         registrations.push(topics);
@@ -12361,7 +13154,7 @@ console.log(JSON.stringify(args));
         });
       }
       return responseWithRegistration(input, init, {});
-    };
+    });
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?uncaptured-subscribe"
     );
@@ -12416,9 +13209,9 @@ console.log(JSON.stringify(args));
   test("a topic the edge refuses for the session's projects is dropped, named, and never registered again", async () => {
     const refusedRoot = "notifications.github.acme.priv";
     const registrations: string[][] = [];
-    globalThis.fetch = async (input, init) => {
+    globalThis.fetch = standInFetch(async (input, init) => {
       const url = new URL(input.toString());
-      const body = init?.body === undefined ? undefined : JSON.parse(init.body.toString());
+      const body = JSON.parse(String(init?.body ?? "{}"));
       if (url.pathname === "/v1/interests/subscribe") {
         const topics: string[] = Array.isArray(body?.topics) ? body.topics : [];
         registrations.push(topics);
@@ -12426,7 +13219,7 @@ console.log(JSON.stringify(args));
         if (refused.length > 0) return Response.json(projectRefusal(refused), { status: 403 });
       }
       return responseWithRegistration(input, init, {});
-    };
+    });
     const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?edge-refused-topic");
     const fixture = createPi();
     const intervals: (() => void)[] = [];
@@ -12460,7 +13253,7 @@ console.log(JSON.stringify(args));
     // The next heartbeat carries the rest, and no registration after the refusal names it again.
     intervals[0]?.();
     await until(
-      "the heartbeat's registrations",
+      "the registrations after the refusal, the heartbeat's among them",
       rowProbe(() => registrations.length >= refusedAt + 3)
     );
     const carriedAgain = registrations
@@ -12486,9 +13279,9 @@ console.log(JSON.stringify(args));
     const refusedRoot = "notifications.github.acme.priv";
     let refusing = false;
     const registrations: string[][] = [];
-    globalThis.fetch = async (input, init) => {
+    globalThis.fetch = standInFetch(async (input, init) => {
       const url = new URL(input.toString());
-      const body = init?.body === undefined ? undefined : JSON.parse(init.body.toString());
+      const body = JSON.parse(String(init?.body ?? "{}"));
       if (url.pathname === "/v1/interests/subscribe") {
         const topics: string[] = Array.isArray(body?.topics) ? body.topics : [];
         registrations.push(topics);
@@ -12498,7 +13291,7 @@ console.log(JSON.stringify(args));
         }
       }
       return responseWithRegistration(input, init, {});
-    };
+    });
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?edge-refused-at-heartbeat"
     );
@@ -12563,9 +13356,9 @@ console.log(JSON.stringify(args));
   test("two registrations refused the same topic at once tell the session once, and the tool still names it", async () => {
     const refusedRoot = "notifications.github.acme.priv";
     const held: (() => void)[] = [];
-    globalThis.fetch = async (input, init) => {
+    globalThis.fetch = standInFetch(async (input, init) => {
       const url = new URL(input.toString());
-      const body = init?.body === undefined ? undefined : JSON.parse(init.body.toString());
+      const body = JSON.parse(String(init?.body ?? "{}"));
       if (url.pathname === "/v1/interests/subscribe") {
         const topics: string[] = Array.isArray(body?.topics) ? body.topics : [];
         const refused = topics.filter((topic) => topic.startsWith(refusedRoot));
@@ -12578,7 +13371,7 @@ console.log(JSON.stringify(args));
         }
       }
       return responseWithRegistration(input, init, {});
-    };
+    });
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?edge-refused-twice-at-once"
     );
@@ -12640,9 +13433,9 @@ console.log(JSON.stringify(args));
   test("a topic unsubscribed while the tool's registration is in flight is reported subscribed, not refused", async () => {
     const kept = "notifications.dispatch.issue.PRIV-1";
     const held: (() => void)[] = [];
-    globalThis.fetch = async (input, init) => {
+    globalThis.fetch = standInFetch(async (input, init) => {
       const url = new URL(input.toString());
-      const body = init?.body === undefined ? undefined : JSON.parse(init.body.toString());
+      const body = JSON.parse(String(init?.body ?? "{}"));
       if (url.pathname === "/v1/interests/subscribe") {
         const topics: string[] = Array.isArray(body?.topics) ? body.topics : [];
         if (topics.includes(`${kept}.>`) && held.length === 0) {
@@ -12653,7 +13446,7 @@ console.log(JSON.stringify(args));
         }
       }
       return responseWithRegistration(input, init, {});
-    };
+    });
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?unsubscribed-in-flight"
     );
@@ -12691,7 +13484,7 @@ console.log(JSON.stringify(args));
     const roleTopic = `notifications.role.${role}`;
     const agentTopic = "notifications.agent.ses_role_subscription";
     const unsubscriptions: (readonly string[])[] = [];
-    globalThis.fetch = async (input, init) => {
+    globalThis.fetch = standInFetch(async (input, init) => {
       const url = new URL(input.toString());
       if (url.pathname === "/v1/roles/set") {
         return response({
@@ -12719,7 +13512,7 @@ console.log(JSON.stringify(args));
         return response({});
       }
       return responseWithRegistration(input, init, {});
-    };
+    });
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?role-subscription-unsubscribe"
     );
@@ -12777,7 +13570,7 @@ console.log(JSON.stringify(args));
     const roleClaims: Record<string, unknown>[] = [];
     const roleReads: string[] = [];
     const reasserted = Promise.withResolvers<void>();
-    globalThis.fetch = async (input, init) => {
+    globalThis.fetch = standInFetch(async (input, init) => {
       const url = new URL(input.toString());
       if (url.pathname === `/v1/roles/${role}`) {
         roleReads.push(url.pathname);
@@ -12799,7 +13592,7 @@ console.log(JSON.stringify(args));
         });
       }
       return responseWithRegistration(input, init, {});
-    };
+    });
     const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?heartbeat-reassert");
     const regained: { readonly role: string; readonly reason: string }[] = [];
     onEnvoyRoleRegained(async (regainedRole: string, reason: string) => {
@@ -12823,7 +13616,7 @@ console.log(JSON.stringify(args));
     listenerHoldsClaim = false;
     intervals[0]?.();
     await reasserted.promise;
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await until("the regain hook to hear the soft re-assertion", () => regained.length > 0);
 
     expect(roleReads).toEqual([`/v1/roles/${role}`]);
     expect(roleClaims).toEqual([
@@ -12845,7 +13638,7 @@ console.log(JSON.stringify(args));
     const role = "legion-reviewer";
     const roleClaims: Record<string, unknown>[] = [];
     const reasserted = Promise.withResolvers<void>();
-    globalThis.fetch = async (input, init) => {
+    globalThis.fetch = standInFetch(async (input, init) => {
       const url = new URL(input.toString());
       if (url.pathname === `/v1/roles/${role}`) {
         // The listener's own refusal body (writeRoleHolderError), not a bare error string.
@@ -12871,7 +13664,7 @@ console.log(JSON.stringify(args));
         });
       }
       return responseWithRegistration(input, init, {});
-    };
+    });
     const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?role-read-404");
     const regained: { readonly role: string; readonly reason: string }[] = [];
     const regainFired = Promise.withResolvers<void>();
@@ -12908,7 +13701,7 @@ console.log(JSON.stringify(args));
     let roleReads = 0;
     const intervals: (() => void)[] = [];
     const ticks = heartbeatTicks(intervals);
-    globalThis.fetch = async (input, init) => {
+    globalThis.fetch = standInFetch(async (input, init) => {
       const url = new URL(input.toString());
       if (url.pathname === `/v1/roles/${role}`) {
         roleReads += 1;
@@ -12925,7 +13718,7 @@ console.log(JSON.stringify(args));
       }
       if (url.pathname === "/v1/interests/subscribe") ticks.accept();
       return responseWithRegistration(input, init, {});
-    };
+    });
     const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?heartbeat-quiet");
     const regained: unknown[] = [];
     onEnvoyRoleRegained(async (regainedRole: string, reason: string) => {
@@ -12945,9 +13738,14 @@ console.log(JSON.stringify(args));
     expect(ticks.registrations()).toBe(1);
 
     // Each tick's pass registers, then reads the role and finds this session its holder: the
-    // row lets that pass run on past its registration before it ticks again.
-    for (let tick = 0; tick < 3; tick += 1) {
-      await ticks.registered();
+    // row lets that pass run on past its role read before it ticks again.
+    for (let tick = 1; tick <= 3; tick += 1) {
+      expect(await ticks.registered()).toBe(tick + 1);
+      await until(
+        `heartbeat ${tick}'s role read`,
+        rowProbe(() => roleReads === tick)
+      );
+      // The rest of the pass runs here against the stand-in listener, on no clock.
       await settle();
     }
 
@@ -12963,7 +13761,7 @@ console.log(JSON.stringify(args));
     const roleClaims: Record<string, unknown>[] = [];
     let newerHolderLive = true;
     let registrations = 0;
-    globalThis.fetch = async (input, init) => {
+    globalThis.fetch = standInFetch(async (input, init) => {
       const url = new URL(input.toString());
       if (url.pathname === `/v1/roles/${role}`) {
         if (!newerHolderLive) {
@@ -12990,7 +13788,7 @@ console.log(JSON.stringify(args));
       }
       if (url.pathname === "/v1/interests/subscribe") registrations += 1;
       return responseWithRegistration(input, init, {});
-    };
+    });
     const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?heartbeat-409");
     const regained: unknown[] = [];
     onEnvoyRoleRegained(async (regainedRole: string, reason: string) => {
@@ -13059,7 +13857,7 @@ console.log(JSON.stringify(args));
     const intervals: (() => void)[] = [];
     const ticks = heartbeatTicks(intervals);
     const roleClaims: unknown[] = [];
-    globalThis.fetch = async (input, init) => {
+    globalThis.fetch = standInFetch(async (input, init) => {
       if (registryDown) throw new Error("network unreachable");
       const url = new URL(input.toString());
       if (url.pathname === `/v1/roles/${role}`) {
@@ -13076,7 +13874,7 @@ console.log(JSON.stringify(args));
       }
       if (url.pathname === "/v1/interests/subscribe") ticks.accept();
       return responseWithRegistration(input, init, {});
-    };
+    });
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?heartbeat-outage-regain"
     );
@@ -13108,7 +13906,7 @@ console.log(JSON.stringify(args));
     intervals[0]?.();
     await settled("the heartbeat's warning", warned.promise);
     // Let the failed tick's own `.finally` release the healing guard before the next tick.
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await settle();
     expect(regained).toEqual([]);
 
     registryDown = false;
@@ -13153,7 +13951,7 @@ console.log(JSON.stringify(args));
         let wedgePass = false;
         let wedged = false;
         const answered = Promise.withResolvers<void>();
-        globalThis.fetch = async (input, init) => {
+        globalThis.fetch = standInFetch(async (input, init) => {
           if (new URL(input.toString()).pathname === "/v1/interests/subscribe") {
             const body = JSON.parse(init?.body?.toString() ?? "{}") as {
               readonly session_id: string;
@@ -13166,7 +13964,7 @@ console.log(JSON.stringify(args));
             }
           }
           return responseWithRegistration(input, init, {});
-        };
+        });
         const { default: envoyExtension }: EnvoyModule = await import(
           "./envoy.ts?heartbeat-stall-new-session"
         );
@@ -13193,7 +13991,10 @@ console.log(JSON.stringify(args));
           // nothing in it registers the session the pane is now running.
           void fixture.handlers
             .get("session_switch")?.({ reason: "new" }, sessionContext("ses_stall_moved_b"))
-            .then(switched.resolve, switched.resolve);
+            .then(
+              () => switched.resolve(),
+              () => switched.resolve()
+            );
           await settle();
           const before = registered.length;
 
@@ -13244,7 +14045,8 @@ console.log(JSON.stringify(args));
         let wedgeRegistration = false;
         const answered = Promise.withResolvers<void>();
         const roleClaims: unknown[] = [];
-        globalThis.fetch = async (input, init) => {
+        let registrations = 0;
+        globalThis.fetch = standInFetch(async (input, init) => {
           const url = new URL(input.toString());
           if (url.pathname === `/v1/roles/${role}`) {
             return response({ role, holder: "ses_stall_regain", last_seen: 1 });
@@ -13258,12 +14060,14 @@ console.log(JSON.stringify(args));
               topics: [`notifications.role.${role}`],
             });
           }
-          if (url.pathname === "/v1/interests/subscribe" && wedgeRegistration) {
-            wedgeRegistration = false;
-            await answered.promise;
+          if (url.pathname === "/v1/interests/subscribe") {
+            if (wedgeRegistration) {
+              wedgeRegistration = false;
+              await answered.promise;
+            } else registrations += 1;
           }
           return responseWithRegistration(input, init, {});
-        };
+        });
         const { default: envoyExtension }: EnvoyModule = await import(
           "./envoy.ts?heartbeat-stall-regain"
         );
@@ -13275,9 +14079,11 @@ console.log(JSON.stringify(args));
         });
         const fixture = createPi();
         const intervals: (() => void)[] = [];
+        const notifications: string[] = [];
         const context: SessionContext = {
           ...sessionContext("ses_stall_regain"),
           setInterval: (callback) => intervals.push(callback),
+          ui: { ...sessionContext().ui, notify: (message) => notifications.push(message) },
         };
         await envoyExtension(fixture.pi);
         await clock.run("the start", fixture.handlers.get("session_start")?.({}, context));
@@ -13286,19 +14092,26 @@ console.log(JSON.stringify(args));
           fixture.tools.find((tool) => tool.name === "envoy_role_set")?.execute("", { role })
         );
 
-        // This tick's pass parks in its registration and is abandoned at its deadline.
+        // This tick's pass parks in its registration and is abandoned at its deadline, which the
+        // heartbeat says as a stall; that failure's own chain then releases the healing latch.
         wedgeRegistration = true;
         intervals[0]?.();
         await clock.steps(300);
+        expect(notifications.some((message) => message.includes("has stalled"))).toBe(true);
+        await settle();
         expect(regained).toEqual([]);
 
         intervals[0]?.();
         await clock.run("the regain", hooked.promise);
         expect(regained).toEqual([{ role, reason: "reregistered" }]);
 
-        // The tick after it owes nothing, and the claim never needed re-sending.
+        // The tick after it owes nothing, and the claim never needed re-sending. The hook fires
+        // detached, so the tick's own chain is let release the healing latch first.
+        await settle();
+        const beforeQuiet = registrations;
         intervals[0]?.();
-        await clock.steps(20);
+        await clock.hold("the next tick's registration", () => registrations > beforeQuiet);
+        await settle();
         expect(regained).toHaveLength(1);
         expect(roleClaims).toEqual([roleClaimBody("ses_stall_regain", role)]);
 
@@ -13334,7 +14147,7 @@ console.log(JSON.stringify(args));
         const handedBack: string[] = [];
         let wedgeClaim = false;
         const claimAnswered = Promise.withResolvers<void>();
-        globalThis.fetch = async (input, init) => {
+        globalThis.fetch = standInFetch(async (input, init) => {
           const url = new URL(input.toString());
           if (url.pathname === "/v1/roles/set") {
             const body = JSON.parse(init?.body?.toString() ?? "{}") as {
@@ -13362,7 +14175,7 @@ console.log(JSON.stringify(args));
             return response({});
           }
           return responseWithRegistration(input, init, {});
-        };
+        });
         const { default: envoyExtension }: EnvoyModule = await clock.waitOn(
           "the extension's module",
           import("./envoy.ts?abandoned-writes-nothing")
@@ -13475,7 +14288,9 @@ console.log(JSON.stringify(args));
     // ends, and this row holds the open to clearing it itself rather than leaving the subject to
     // that path. Only a connection closed for good makes the open give up; a rejection on a
     // connection that is not closed leaves it to go on, confirmed in the background.
-    globalThis.fetch = async (input, init) => responseWithRegistration(input, init, {});
+    globalThis.fetch = standInFetch(async (input, init) =>
+      responseWithRegistration(input, init, {})
+    );
     const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?control-flush-fails");
     const fixture = createPi();
     const control = "agentstream.ses_control_flush.control";
@@ -13513,7 +14328,9 @@ console.log(JSON.stringify(args));
     await withEnvoyTimings({ heartbeatMs: 25, passDeadlineMs: 200 }, () =>
       onPassClock(async (clock) => {
         const ownRow = rowCheck();
-        globalThis.fetch = async (input, init) => responseWithRegistration(input, init, {});
+        globalThis.fetch = standInFetch(async (input, init) =>
+          responseWithRegistration(input, init, {})
+        );
         // Each row loads its own instance of the extension, as every row in this file does.
         const { default: envoyExtension }: EnvoyModule = await clock.waitOn(
           "the extension's module",
@@ -13574,9 +14391,11 @@ console.log(JSON.stringify(args));
     const role = "legion-controller";
     let roleReadBroken = false;
     const roleClaims: unknown[] = [];
-    globalThis.fetch = async (input, init) => {
+    let roleReads = 0;
+    globalThis.fetch = standInFetch(async (input, init) => {
       const url = new URL(input.toString());
       if (url.pathname === `/v1/roles/${role}`) {
+        roleReads += 1;
         // A body the client cannot parse fails immediately, without the transport's 5xx retry.
         if (roleReadBroken) return response({});
         return response({ role, holder: "ses_role_read", last_seen: 1 });
@@ -13591,7 +14410,7 @@ console.log(JSON.stringify(args));
         });
       }
       return responseWithRegistration(input, init, {});
-    };
+    });
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?heartbeat-role-read-failure"
     );
@@ -13621,11 +14440,13 @@ console.log(JSON.stringify(args));
     roleReadBroken = true;
     intervals[0]?.();
     await warned.promise;
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await settle();
 
     roleReadBroken = false;
+    const readsBefore = roleReads;
     intervals[0]?.();
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await until("the healthy tick's role read", () => roleReads > readsBefore);
+    await settle();
     expect(regained).toEqual([]);
     expect(roleClaims).toEqual([roleClaimBody("ses_role_read", role)]);
     expect(
@@ -13645,7 +14466,7 @@ console.log(JSON.stringify(args));
     const intervals: (() => void)[] = [];
     const ticks = heartbeatTicks(intervals);
     const roleClaims: unknown[] = [];
-    globalThis.fetch = async (input, init) => {
+    globalThis.fetch = standInFetch(async (input, init) => {
       const url = new URL(input.toString());
       if (url.pathname === "/v1/interests/subscribe") {
         if (registryDown) throw new Error("network unreachable");
@@ -13666,7 +14487,7 @@ console.log(JSON.stringify(args));
         });
       }
       return responseWithRegistration(input, init, {});
-    };
+    });
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?heartbeat-late-regain"
     );
@@ -13696,7 +14517,7 @@ console.log(JSON.stringify(args));
     registryDown = true;
     intervals[0]?.();
     await settled("the heartbeat's warning", warned.promise);
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await settle();
 
     // Tick N+1: its registration lands, and its pass then fails at the role read, with no regain.
     registryDown = false;
@@ -13709,7 +14530,7 @@ console.log(JSON.stringify(args));
     intervals[0]?.();
     await settled("the regain hook", hooked.promise);
     // The hook fires detached; let the tick's own chain release the healing latch.
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await settle();
     expect(regained).toEqual([{ role, reason: "reregistered" }]);
     // The claim survived throughout: only the explicit hard claim ever went out.
     expect(roleClaims).toEqual([roleClaimBody("ses_late_regain", role)]);
@@ -13725,10 +14546,10 @@ console.log(JSON.stringify(args));
 
   test("registers a self-subscribed interest on session start", async () => {
     const requests: { readonly path: string; readonly body: unknown }[] = [];
-    globalThis.fetch = async (input, init) => {
+    globalThis.fetch = standInFetch(async (input, init) => {
       requests.push({
         path: new URL(input.toString()).pathname,
-        body: init?.body === undefined ? undefined : JSON.parse(init.body.toString()),
+        body: init?.body == null ? undefined : JSON.parse(init.body.toString()),
       });
       return responseWithRegistration(input, init, {
         session_id: "ses_register",
@@ -13736,7 +14557,7 @@ console.log(JSON.stringify(args));
         dir: "/tmp",
         topics: [],
       });
-    };
+    });
     const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?register-session");
     const fixture = createPi();
 
@@ -13766,7 +14587,7 @@ console.log(JSON.stringify(args));
   });
   test("never registers a followed topic reaching a private stream subject", async () => {
     const registrations: { readonly topics: readonly string[] }[] = [];
-    globalThis.fetch = async (input, init) => {
+    globalThis.fetch = standInFetch(async (input, init) => {
       if (new URL(input.toString()).pathname === "/v1/interests/subscribe") {
         registrations.push(JSON.parse(init?.body?.toString() ?? "{}"));
       }
@@ -13776,7 +14597,7 @@ console.log(JSON.stringify(args));
         dir: "/tmp",
         topics: [],
       });
-    };
+    });
     // Query isolation gives this stateful extension its own module state, as every test here does.
     const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?register-bounded");
     const fixture = createPi();
@@ -13812,7 +14633,7 @@ console.log(JSON.stringify(args));
     const replies: unknown[] = [];
     const replyPosted = Promise.withResolvers<void>();
     const calls: string[] = [];
-    globalThis.fetch = async (input, init) => {
+    globalThis.fetch = standInFetch(async (input, init) => {
       const path = new URL(input.toString()).pathname;
       if (path === "/v1/interests/subscribe") {
         registrations.push(JSON.parse(init?.body?.toString() ?? "{}"));
@@ -13828,7 +14649,7 @@ console.log(JSON.stringify(args));
         dir: "/tmp",
         topics: ["notifications.agent.ses_target"],
       });
-    };
+    });
     const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?targeted-btw");
     const fixture = createPi();
     const asked: string[] = [];
@@ -13890,7 +14711,7 @@ console.log(JSON.stringify(args));
     process.env.DISPATCH_TOKEN = DISPATCH_TOKEN;
     const replies: Array<{ readonly path: string; readonly body: unknown }> = [];
     const replyPosted = Promise.withResolvers<void>();
-    globalThis.fetch = async (input, init) => {
+    globalThis.fetch = standInFetch(async (input, init) => {
       const path = new URL(input.toString()).pathname;
       if (path === "/v1/interests/subscribe") {
         return response({
@@ -13909,7 +14730,7 @@ console.log(JSON.stringify(args));
         replyPosted.resolve();
       }
       return response({});
-    };
+    });
     // Query-string isolation gives this stateful extension its own NATS subscription.
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?targeted-comment-btw"
@@ -13958,26 +14779,34 @@ console.log(JSON.stringify(args));
       process.env.DISPATCH_URL = "http://dispatch.test";
       process.env.DISPATCH_TOKEN = DISPATCH_TOKEN;
       const replies: unknown[] = [];
-      globalThis.fetch = async (input, init) => {
-        const path = new URL(input.toString()).pathname;
-        if (path === "/v1/interests/subscribe") {
-          return response({
-            session_id: "ses_delivery",
-            machine_id: "test",
-            dir: "/tmp",
-            topics: ["notifications.agent.ses_delivery"],
-            delivery: consumerDelivery("ses_delivery", { streamID: TEST_STREAM_ID }),
-          });
-        }
-        if (path === REPLY) {
-          replies.push(JSON.parse(init?.body?.toString() ?? "{}"));
-          return new Response(
-            JSON.stringify({ code: IDEMPOTENCY_KEY_COMMITTED, error: "this request already ran" }),
-            { status: 409, headers: { "Content-Type": "application/json" } }
-          );
-        }
-        return response({});
-      };
+      // Behind Dispatch's keyed layer, whose own refusal of a repeat that already ran names the
+      // reply's key back.
+      globalThis.fetch = keyedLayer(
+        async (input: string | URL | Request, init?: RequestInit) => {
+          const path = new URL(input.toString()).pathname;
+          if (path === "/v1/interests/subscribe") {
+            return response({
+              session_id: "ses_delivery",
+              machine_id: "test",
+              dir: "/tmp",
+              topics: ["notifications.agent.ses_delivery"],
+              delivery: consumerDelivery("ses_delivery", { streamID: TEST_STREAM_ID }),
+            });
+          }
+          if (path === REPLY) {
+            replies.push(JSON.parse(init?.body?.toString() ?? "{}"));
+            return new Response(
+              JSON.stringify({
+                code: IDEMPOTENCY_KEY_COMMITTED,
+                error: "this request already ran",
+              }),
+              { status: 409, headers: { "Content-Type": "application/json" } }
+            );
+          }
+          return response({});
+        },
+        { judged: () => true }
+      ) as typeof fetch;
       const warnings: string[] = [];
       const stopSink = logger.registerLogSink((entry) => {
         if (entry.level === "warn") warnings.push(entry.message);
@@ -14204,7 +15033,7 @@ console.log(JSON.stringify(args));
         if (foldAt === "before") await fold();
         for (const [event, payload, host] of events) {
           stillOn(rowCheck(), "handing the next event");
-          const was = idle;
+          const was: boolean = idle;
           if (host === "idle") idle = true;
           await fixture.handlers.get(event)?.(payload, context);
           idle = was;
@@ -14263,8 +15092,8 @@ console.log(JSON.stringify(args));
         },
       ]);
       expect(recordedWhenDelivered).toEqual([1]);
-      // Legion's phase-stall check reads this: the user message it starts is the person's, never
-      // the daemon's assignment.
+      // Legion's phase-stall check reads this: the user message it starts is an inbound message
+      // from outside the session, which puts the reminder count back at zero.
       const turn = {
         content: [{ text: DIRECT_MESSAGE_BODY, type: "text" }],
         role: "user",
@@ -16423,7 +17252,7 @@ console.log(JSON.stringify(args));
           // What each Dispatch request was signed with: the accept keeps its own in `accepts`,
           // and the reply's reaches nothing the fixture records.
           const answered = rowFetch();
-          globalThis.fetch = async (input, init) => {
+          globalThis.fetch = standInFetch(async (input, init) => {
             const url = new URL(input.toString());
             if (url.host === "dispatch.test") {
               presented.push({
@@ -16432,7 +17261,7 @@ console.log(JSON.stringify(args));
               });
             }
             return await answered(input, init);
-          };
+          });
 
           agent.push(directDispatchEnvelope("steer", "shell-command-broker-signed-reply"));
           await until(
@@ -16783,17 +17612,16 @@ console.log(JSON.stringify(args));
         // is pid 0, and `alive(0)` asks about this process's own group, not the command: Linux
         // answers that it is there, and gVisor, which answers kill(0, 0) with the last answer of
         // the group, can answer EPERM.
-        let written = "";
-        await until(
+        const read = await until(
           "the command to write its pid",
           rowProbe(() => {
-            written = existsSync(pidFile) ? readFileSync(pidFile, "utf8") : "";
+            const text = existsSync(pidFile) ? readFileSync(pidFile, "utf8") : "";
             // A command that ends before it writes its pid is answered, which ends the wait too.
-            return /^\d+\n$/u.test(written) || replies.length > 0;
+            return /^\d+\n$/u.test(text) || replies.length > 0 ? { text } : undefined;
           })
         );
         expect(replies).toEqual([]);
-        const pid = Number(written);
+        const pid = Number(read.text);
         expect(pid).toBeGreaterThan(0);
         // The command is still running: nothing but the shutdown below ends it.
         expect(alive(pid)).toBe(true);
@@ -18067,13 +18895,17 @@ console.log(JSON.stringify(args));
     };
 
     /** Every frame of the context slot the session published to its attached viewer, oldest
-     *  first: each reading, and each clearing frame, which carries no figures. */
+     *  first: each reading, and each clearing frame, which carries no figures. Both carry the
+     *  session's record of when they were read and went out. */
     const publishedContext = (): {
       readonly v: number;
       readonly kind: "context" | "context-cleared";
       readonly seq: number;
       readonly tokens?: number;
       readonly contextWindow?: number;
+      readonly interval: number;
+      readonly at: number;
+      readonly readAt: number;
     }[] =>
       natsState.published
         .filter((each) => each.subject === framesSubject)
@@ -18123,7 +18955,16 @@ console.log(JSON.stringify(args));
       await fixture.handlers.get("message_end")?.({ message }, context);
 
       expect(publishedContext()).toEqual([
-        { contextWindow: 200_000, kind: "context", seq: expect.any(Number), tokens: 50_000, v: 1 },
+        {
+          contextWindow: 200_000,
+          interval: 1,
+          at: expect.any(Number),
+          readAt: expect.any(Number),
+          kind: "context",
+          seq: expect.any(Number),
+          tokens: 50_000,
+          v: 1,
+        },
       ]);
     });
 
@@ -18165,6 +19006,9 @@ console.log(JSON.stringify(args));
     // turn, and the ring would otherwise hold the figure before it for as long as the session
     // then stays idle. The figure is the message's own: the host answers for the turn that is
     // running, so a reading taken when the frame goes out would be a different conversation's.
+    // The trailing timer is the publisher's own, in this process, so the row holds it and
+    // `Date.now()` on Bun's fake clock: the held frame has not gone out a millisecond before
+    // its interval ends, and goes out at that end, stamped with it.
     test("publishes the reading its interval held back, as it stood at the message", async () => {
       process.env.ENVOY_CONTEXT_FRAME_INTERVAL_MS = "50";
       let tokens = 50_000;
@@ -18183,13 +19027,58 @@ console.log(JSON.stringify(args));
         // that is running.
         tokens = 5;
 
-        // The interval set above runs out on the test's clock, which runs the trailing frame.
-        stillOn(ownRow, "moving the test's clock past the interval");
-        jest.advanceTimersByTime(50);
+        stillOn(ownRow, "moving the test's clock to a millisecond short of the interval's end");
+        jest.advanceTimersByTime(49);
+        await settle();
+        expect(publishedContext().map((frame) => frame.tokens)).toEqual([50_000]);
+        stillOn(ownRow, "moving the test's clock to the interval's end");
+        jest.advanceTimersByTime(1);
+        await settle();
+        expect(publishedContext().map((frame) => frame.tokens)).toEqual([50_000, 60_000]);
+        // The held reading went out when its interval was up, so it is the next interval's.
+        expect(publishedContext().map((frame) => frame.interval)).toEqual([1, 2]);
+        // The first went out as it was read; the held one went out at its interval's end, carrying
+        // that end as its moment and the moment its reading was taken, which the held clock had
+        // not moved from.
+        const [first, held] = publishedContext();
+        expect(first?.at).toBe(first?.readAt);
+        expect(held?.at).toBe((first?.at ?? 0) + 50);
+        expect(held?.readAt).toBe(first?.readAt);
       });
-      expect(publishedContext().map((frame) => frame.tokens)).toEqual([50_000, 60_000]);
       // What can hang is the session's boot, or a handler that waits on a timer of the test's
       // clock, which moves only as the row moves it.
+    });
+
+    // An interval that sent nothing is a number no frame carries: the frame that goes out at once
+    // after a quiet spell is numbered on by every whole interval since the last one opened, so a
+    // reader tells a skipped interval from the next one with no clock of its own.
+    test("numbers a frame on by the whole intervals since the last one went out", async () => {
+      process.env.ENVOY_CONTEXT_FRAME_INTERVAL_MS = "50";
+      let tokens = 50_000;
+      const { context, fixture } = await bootDirectSession("context-frame-numbered", {
+        contextUsage: () => ({ contextWindow: 200_000, percent: tokens / 2_000, tokens }),
+      });
+      await attachViewer();
+
+      // The publisher reads `Date.now()` itself, so the row holds it on Bun's fake clock.
+      jest.useFakeTimers();
+      await fixture.handlers.get("turn_start")?.({}, context);
+      // Two whole intervals and part of a third go by with nothing read.
+      setSystemTime(new Date(Date.now() + 2 * 50 + 10));
+      tokens = 60_000;
+      await fixture.handlers.get("message_end")?.({ message }, context);
+      // The next interval goes by too, and the reading after it goes out at once again.
+      setSystemTime(new Date(Date.now() + 50));
+      tokens = 70_000;
+      await fixture.handlers.get("message_end")?.({ message }, context);
+
+      expect(
+        publishedContext().map((frame) => [frame.tokens, frame.interval, frame.at - frame.readAt])
+      ).toEqual([
+        [50_000, 1, 0],
+        [60_000, 3, 0],
+        [70_000, 4, 0],
+      ]);
     });
 
     // No older reading may follow a newer one. The trailing frame is due at the interval's end,
@@ -18204,6 +19093,9 @@ console.log(JSON.stringify(args));
       });
       await attachViewer();
 
+      // The publisher arms the global `setTimeout` and reads `Date.now()` itself, so the row holds
+      // both on Bun's fake clock from here: the trailing timer it arms below stays pending until
+      // the row advances the timers.
       await onFakeTimers(async () => {
         const ownRow = rowCheck();
         await fixture.handlers.get("turn_start")?.({}, context);
@@ -18211,22 +19103,25 @@ console.log(JSON.stringify(args));
         await fixture.handlers.get("message_end")?.({ message }, context);
         expect(publishedContext().map((frame) => frame.tokens)).toEqual([50_000]);
 
-        // The interval is up and the trailing timer is due, with nothing having let its callback
-        // run yet: this is the window the message below ends in. `jest.setSystemTime` moves the
-        // `Date.now()` the publisher reads ten milliseconds past the 50 ms interval set above and
-        // runs no timer.
+        // The interval is up and the trailing timer is due, with nothing having let it run yet:
+        // this is the window the message below ends in. `Date.now()` moves ten milliseconds past
+        // the 50 ms interval set above, which runs no timer.
         stillOn(ownRow, "moving the system time past the interval");
-        jest.setSystemTime(Date.now() + 60);
+        setSystemTime(new Date(Date.now() + 60));
         tokens = 70_000;
         await fixture.handlers.get("message_end")?.({ message }, context);
 
-        // Past the trailing frame's own time on the timers' clock as well, so a frame it would
-        // have published has been published.
+        // The trailing timer came due before the message ended, so it runs now: once it has, a
+        // frame it would have published has been published.
         stillOn(ownRow, "moving the test's clock past the trailing frame");
-        jest.advanceTimersByTime(100);
+        jest.advanceTimersByTime(60);
+        await settle();
+        // Nothing older followed the newer reading, and the last frame a viewer draws is that one.
+        expect(publishedContext().map((frame) => frame.tokens)).toEqual([50_000, 70_000]);
+        // The reading that overtook the held one went out at once, past the interval's end: the
+        // next interval's, as the held one would have been.
+        expect(publishedContext().map((frame) => frame.interval)).toEqual([1, 2]);
       });
-      // Nothing older followed the newer reading, and the last frame a viewer draws is that one.
-      expect(publishedContext().map((frame) => frame.tokens)).toEqual([50_000, 70_000]);
       // What can hang is the session's boot, or a handler that waits on a timer of the test's
       // clock, which moves only as the row moves it.
     });
@@ -18245,9 +19140,20 @@ console.log(JSON.stringify(args));
 
         await fixture.handlers.get("turn_start")?.({}, context);
 
+        // The answer of no window goes through the interval as a reading does, and its frame
+        // carries the same record: the first interval's, sent as it was read.
         expect(publishedContext()).toEqual([
-          { kind: "context-cleared", seq: expect.any(Number), v: 1 },
+          {
+            kind: "context-cleared",
+            seq: expect.any(Number),
+            v: 1,
+            interval: 1,
+            at: expect.any(Number),
+            readAt: expect.any(Number),
+          },
         ]);
+        const [cleared] = publishedContext();
+        expect(cleared?.at).toBe(cleared?.readAt);
       });
     }
 
@@ -18267,6 +19173,10 @@ console.log(JSON.stringify(args));
     // A view that opens after a switch to a model with no window draws its ring from the replay,
     // so the clearing frame takes the reading's place in the replay's tail, right after the
     // settings (this host lists no commands to ride after it), and the reading before it is gone.
+    // The answer of no window ends inside the interval the turn's reading opened, so the interval
+    // holds it: the trailing timer is the publisher's own, in this process, so the row holds it on
+    // Bun's fake clock and moves the clock to the interval's end, as the trailing-reading row
+    // above does.
     test("a window of zero after a reading replays the clearing frame in its place", async () => {
       process.env.ENVOY_CONTEXT_FRAME_INTERVAL_MS = "50";
       let contextWindow = 200_000;
@@ -18278,7 +19188,7 @@ console.log(JSON.stringify(args));
       // clock the row's work from the watch to the clearing frame, the interval's 50 ms among it,
       // ran inside that window, and a host slow enough would have the watch lapse before that
       // frame went out. So the viewer attaches and the frames go out on the test's clock
-      // (`onPassClock`), which moves only through the interval, 50 ms once, so the watch never
+      // (`onPassClock`), which moves only through the interval, 50 ms in all, so the watch never
       // lapses. No other timer matters: the boot runs before, on the real clock, with no viewer
       // attached, and the replay is answered in process, on real turns (`run`).
       await onPassClock(async (clock) => {
@@ -18290,8 +19200,15 @@ console.log(JSON.stringify(args));
           "the message's end",
           fixture.handlers.get("message_end")?.({ message }, context)
         );
-        await clock.advance(50);
-        await clock.hold("the clearing frame", () => publishedContext().length > 1);
+        expect(publishedContext().map((frame) => frame.kind)).toEqual(["context"]);
+        await clock.advance(49);
+        expect(publishedContext().map((frame) => frame.kind)).toEqual(["context"]);
+        await clock.advance(1);
+        // The held clear went out at its interval's end, numbered the next interval's.
+        expect(publishedContext().map((frame) => [frame.kind, frame.interval])).toEqual([
+          ["context", 1],
+          ["context-cleared", 2],
+        ]);
 
         expect(publishedContext().map((frame) => frame.kind)).toEqual([
           "context",
@@ -18550,7 +19467,7 @@ console.log(JSON.stringify(args));
           // The card, picture and all, is the moved-to conversation's for the comment, and
           // nobody's for the delivery, whose picture is left unshown in both sessions so that
           // the copy reaching ses_delivery carries it.
-          expect(carded().flatMap((card) => card.content as unknown[])).toEqual(
+          expect(carded().flatMap((card) => card.content as unknown as unknown[])).toEqual(
             held ? [] : [{ type: "text", text: expect.stringContaining(address) }, image]
           );
           expect(shownPictures(moved).has(address)).toBe(!held);
@@ -18617,7 +19534,7 @@ console.log(JSON.stringify(args));
         "the comment's card",
         rowProbe(() => carded(slug).length > 0)
       );
-      expect(carded(slug).flatMap((card) => card.content as unknown[])).toEqual([
+      expect(carded(slug).flatMap((card) => card.content as unknown as unknown[])).toEqual([
         { type: "text", text: expect.stringContaining(address) },
         image,
       ]);
@@ -18997,7 +19914,7 @@ console.log(JSON.stringify(args));
 
       agent.push(directDispatchEnvelope("steer", `${slug}-2`, { attempt: 2, body }));
       await delivered(2);
-      expect(fixture.deliveries.at(-1)?.content).toEqual([
+      expect(fixture.deliveries.at(-1)?.content as unknown).toEqual([
         {
           type: "text",
           text: expect.stringContaining(`- image 1: ${address} (shot.png, image/png, 10 bytes)`),
@@ -19039,7 +19956,7 @@ console.log(JSON.stringify(args));
 
       agent.push(directDispatchEnvelope("steer", `${slug}-2`, { attempt: 2, body }));
       await delivered(2);
-      expect(fixture.deliveries.at(-1)?.content).toEqual([
+      expect(fixture.deliveries.at(-1)?.content as unknown).toEqual([
         {
           type: "text",
           text: expect.stringContaining(`- image 1: ${address} (shot.png, image/png, 10 bytes)`),
@@ -19167,7 +20084,9 @@ console.log(JSON.stringify(args));
       test(`a ${reason} counts the pictures its transcript shows as shown and forgets the id it left`, async () => {
         const [from, to] = [`ses_pictures_${reason}_from`, `ses_pictures_${reason}_to`];
         const addresses = transcriptAddresses(reason);
-        globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
+        globalThis.fetch = standInFetch(async (input, init) =>
+          responseWithRegistration(input, init, [])
+        );
         const { default: envoyExtension }: EnvoyModule = await import(
           `./envoy.ts?pictures-${reason}`
         );
@@ -19194,7 +20113,9 @@ console.log(JSON.stringify(args));
 
     test("a session started on its transcript counts the pictures that transcript shows as shown", async () => {
       const addresses = transcriptAddresses("restart");
-      globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
+      globalThis.fetch = standInFetch(async (input, init) =>
+        responseWithRegistration(input, init, [])
+      );
       const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?pictures-restart");
       const fixture = createPi();
       await envoyExtension(fixture.pi);
@@ -19452,7 +20373,9 @@ console.log(JSON.stringify(args));
     });
 
     test("a session that shuts down forgets the pictures it was shown", async () => {
-      globalThis.fetch = async (input, init) => responseWithRegistration(input, init, {});
+      globalThis.fetch = standInFetch(async (input, init) =>
+        responseWithRegistration(input, init, {})
+      );
       const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?pictures-shutdown");
       const fixture = createPi();
       await envoyExtension(fixture.pi);
@@ -19469,7 +20392,9 @@ console.log(JSON.stringify(args));
     // early), so its closure's id stays empty while its tool calls carry the host's live id into
     // the registry; its shutdown forgets that id, not the empty one.
     test("a subagent instance that shuts down forgets the id its tool calls carried", async () => {
-      globalThis.fetch = async (input, init) => responseWithRegistration(input, init, {});
+      globalThis.fetch = standInFetch(async (input, init) =>
+        responseWithRegistration(input, init, {})
+      );
       const { default: envoyExtension }: EnvoyModule = await import(
         "./envoy.ts?pictures-subagent-shutdown"
       );
@@ -19485,7 +20410,9 @@ console.log(JSON.stringify(args));
   });
 
   test("deduplicates targeted Dispatch frames by dedupe key", async () => {
-    globalThis.fetch = async (input, init) => responseWithRegistration(input, init, {});
+    globalThis.fetch = standInFetch(async (input, init) =>
+      responseWithRegistration(input, init, {})
+    );
     const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?targeted-dedupe");
     const fixture = createPi();
     const distinctDelivery = Promise.withResolvers<void>();
@@ -19515,7 +20442,7 @@ console.log(JSON.stringify(args));
     process.env.DISPATCH_TOKEN = DISPATCH_TOKEN;
     const replies: unknown[] = [];
     const posted = Promise.withResolvers<void>();
-    globalThis.fetch = async (input, init) => {
+    globalThis.fetch = standInFetch(async (input, init) => {
       if (
         new URL(input.toString()).pathname ===
         "/api/v1/messages/11111111-1111-4111-8111-111111111111/reply"
@@ -19524,7 +20451,7 @@ console.log(JSON.stringify(args));
         posted.resolve();
       }
       return responseWithRegistration(input, init, {});
-    };
+    });
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?targeted-btw-rejection"
     );
@@ -19564,7 +20491,7 @@ console.log(JSON.stringify(args));
     process.env.DISPATCH_TOKEN = DISPATCH_TOKEN;
     const replies: unknown[] = [];
     let posted = Promise.withResolvers<void>();
-    globalThis.fetch = async (input, init) => {
+    globalThis.fetch = standInFetch(async (input, init) => {
       if (
         new URL(input.toString()).pathname ===
         "/api/v1/messages/11111111-1111-4111-8111-111111111111/reply"
@@ -19573,7 +20500,7 @@ console.log(JSON.stringify(args));
         posted.resolve();
       }
       return responseWithRegistration(input, init, {});
-    };
+    });
     const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?targeted-btw-retry");
     const fixture = createPi();
     let sideTurns = 0;
@@ -19625,14 +20552,14 @@ console.log(JSON.stringify(args));
     // The reply Dispatch would be posted if the session took the frame.
     // Deregistration hangs, so the shutdown handler is still running when the frame arrives.
     const deregistration = Promise.withResolvers<Response>();
-    globalThis.fetch = async (input, init) => {
+    globalThis.fetch = standInFetch(async (input, init) => {
       const path = new URL(input.toString()).pathname;
       if (path === "/v1/sessions/ses_delivery") return deregistration.promise;
       if (path === "/api/v1/messages/11111111-1111-4111-8111-111111111111/reply") {
         replies.push(JSON.parse(init?.body?.toString() ?? "{}"));
       }
       return responseWithRegistration(input, init, {});
-    };
+    });
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?targeted-btw-shutdown"
     );
@@ -19670,7 +20597,7 @@ console.log(JSON.stringify(args));
     process.env.DISPATCH_TOKEN = DISPATCH_TOKEN;
     const replies: unknown[] = [];
     const posted = Promise.withResolvers<void>();
-    globalThis.fetch = async (input, init) => {
+    globalThis.fetch = standInFetch(async (input, init) => {
       if (
         new URL(input.toString()).pathname ===
         "/api/v1/messages/44444444-4444-4444-8444-444444444444/reply"
@@ -19679,7 +20606,7 @@ console.log(JSON.stringify(args));
         posted.resolve();
       }
       return responseWithRegistration(input, init, {});
-    };
+    });
     const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?targeted-malformed");
     const fixture = createPi();
     await envoyExtension(fixture.pi);
@@ -19721,7 +20648,7 @@ console.log(JSON.stringify(args));
   });
   test("registers every session and starts its heartbeat on session start", async () => {
     const registrations: unknown[] = [];
-    globalThis.fetch = async (input, init) => {
+    globalThis.fetch = standInFetch(async (input, init) => {
       const url = new URL(input.toString());
       if (url.pathname === "/v1/interests/subscribe") {
         const body = JSON.parse(init?.body?.toString() ?? "{}") as {
@@ -19739,7 +20666,7 @@ console.log(JSON.stringify(args));
         });
       }
       return response({});
-    };
+    });
     const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?always-register");
     const fixture = createPi();
     const heartbeats: (() => void)[] = [];
@@ -19771,12 +20698,12 @@ console.log(JSON.stringify(args));
 
   function recordingRegistrations(): string[] {
     const registrations: string[] = [];
-    globalThis.fetch = async (input, init) => {
+    globalThis.fetch = standInFetch(async (input, init) => {
       if (new URL(input.toString()).pathname === "/v1/interests/subscribe") {
         registrations.push(JSON.parse(init?.body?.toString() ?? "{}").session_id);
       }
       return responseWithRegistration(input, init, {});
-    };
+    });
     return registrations;
   }
 
@@ -19854,7 +20781,7 @@ console.log(JSON.stringify(args));
   /** The message bodies a fixture's tools posted, by listener path. */
   function recordingMessages(): { readonly path: string; readonly body: MessageBody }[] {
     const posted: { readonly path: string; readonly body: MessageBody }[] = [];
-    globalThis.fetch = async (input, init) => {
+    globalThis.fetch = standInFetch(async (input, init) => {
       const path = new URL(input.toString()).pathname;
       if (path === "/v1/messages/send" || path === "/v1/messages/publish") {
         posted.push({ path, body: JSON.parse(init?.body?.toString() ?? "{}") });
@@ -19870,7 +20797,7 @@ console.log(JSON.stringify(args));
         });
       }
       return responseWithRegistration(input, init, {});
-    };
+    });
     return posted;
   }
 
@@ -19981,13 +20908,13 @@ console.log(JSON.stringify(args));
       href: "/issues/LEGION-1#ask-ask_1",
     };
     const reads: string[] = [];
-    globalThis.fetch = async (input, init) => {
+    globalThis.fetch = standInFetch(async (input, init) => {
       const url = new URL(input.toString());
       if (url.host !== "dispatch.test") return responseWithRegistration(input, init, {});
       reads.push(url.pathname);
       const session = url.pathname.split("/")[4] ?? "";
       return Response.json({ session_id: session, since: item.at, total: 1, items: [item] });
-    };
+    });
     return { reads, item };
   }
 
@@ -20104,10 +21031,11 @@ console.log(JSON.stringify(args));
   test("a Dispatch answering 200 with no list keeps the dispatch-first skill and carries the failure line", async () => {
     process.env.DISPATCH_URL = "http://dispatch.test";
     process.env.DISPATCH_TOKEN = DISPATCH_TOKEN;
-    globalThis.fetch = async (input, init) =>
+    globalThis.fetch = standInFetch(async (input, init) =>
       new URL(input.toString()).host === "dispatch.test"
         ? Response.json({ unexpected: true })
-        : responseWithRegistration(input, init, {});
+        : responseWithRegistration(input, init, {})
+    );
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?session-answers-malformed"
     );
@@ -20142,7 +21070,7 @@ console.log(JSON.stringify(args));
     process.env.DISPATCH_URL = base;
     process.env.DISPATCH_TOKEN = DISPATCH_TOKEN;
     const reads: string[] = [];
-    globalThis.fetch = async (input, init) => {
+    globalThis.fetch = standInFetch(async (input, init) => {
       const url = new URL(input.toString());
       if (url.host !== "dispatch-no-route.test") return responseWithRegistration(input, init, {});
       if (url.pathname.endsWith("/answers")) reads.push(url.pathname);
@@ -20150,7 +21078,7 @@ console.log(JSON.stringify(args));
         { code: "NOT_FOUND", error: `no route for GET ${url.pathname}` },
         { status: 404 }
       );
-    };
+    });
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?session-answers-no-route"
     );
@@ -20199,10 +21127,11 @@ console.log(JSON.stringify(args));
     answeringDispatch("Go the second way.");
     const answering = rowFetch();
     let failing = false;
-    globalThis.fetch = async (input, init) =>
+    globalThis.fetch = standInFetch(async (input, init) =>
       failing && new URL(input.toString()).host === "dispatch.test"
         ? Response.json({ unexpected: true })
-        : answering(input, init);
+        : answering(input, init)
+    );
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?session-answers-kept-failure"
     );
@@ -20279,7 +21208,7 @@ console.log(JSON.stringify(args));
     process.env.DISPATCH_TOKEN = DISPATCH_TOKEN;
     let answering = false;
     const reads: string[] = [];
-    globalThis.fetch = async (input, init) => {
+    globalThis.fetch = standInFetch(async (input, init) => {
       const url = new URL(input.toString());
       if (url.host !== "dispatch-503.test") return responseWithRegistration(input, init, {});
       if (url.pathname.endsWith("/answers")) reads.push(url.pathname);
@@ -20294,7 +21223,7 @@ console.log(JSON.stringify(args));
             { code: "UNAVAILABLE", error: "the database is unavailable" },
             { status: 503 }
           );
-    };
+    });
     const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?session-answers-503");
     const fixture = createPi();
     await envoyExtension(fixture.pi);
@@ -20384,7 +21313,7 @@ console.log(JSON.stringify(args));
     let live = "ses_answers_recorded";
     /** The session the host moves to while the next read waits, if it moves. */
     let moveTo: string | undefined;
-    globalThis.fetch = async (input, init) => {
+    globalThis.fetch = standInFetch(async (input, init) => {
       if (new URL(input.toString()).host !== "dispatch.test") return answering(input, init);
       if (moveTo !== undefined) live = moveTo;
       return Response.json({
@@ -20393,7 +21322,7 @@ console.log(JSON.stringify(args));
         total: 1,
         items: [{ ...item, text }],
       });
-    };
+    });
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?session-answers-recorded"
     );
@@ -20775,7 +21704,7 @@ console.log(JSON.stringify(args));
       // The listener never delivers a message to the session it names as its source, so a
       // subagent publishing to a role its parent holds gets a 200 with that holder and nothing
       // else. The tool result has to say so; only the role case is visible in the answer.
-      globalThis.fetch = async (input, init) => {
+      globalThis.fetch = standInFetch(async (input, init) => {
         const url = new URL(input.toString());
         if (url.pathname !== "/v1/messages/publish") {
           return responseWithRegistration(input, init, {});
@@ -20792,7 +21721,7 @@ console.log(JSON.stringify(args));
           trace_id: "trace_echo",
           holder: topic.endsWith("controller") ? "ses_parent" : "ses_reviewer",
         });
-      };
+      });
       const host = await subagentProcess("publish-echo", "ses_parent", fixture.transcript);
       const child = await host.boot(
         "ses_child",
@@ -20922,10 +21851,10 @@ console.log(JSON.stringify(args));
   test("registers the session title from the host and refreshes it on heartbeat", async () => {
     const subscribeTitles: unknown[] = [];
     const heartbeatSubscribe = Promise.withResolvers<void>();
-    globalThis.fetch = async (input, init) => {
+    globalThis.fetch = standInFetch(async (input, init) => {
       const url = new URL(input.toString());
       if (url.pathname === "/v1/interests/subscribe" && init?.body !== undefined) {
-        subscribeTitles.push(JSON.parse(init.body.toString()).title);
+        subscribeTitles.push(JSON.parse(String(init?.body)).title);
         if (subscribeTitles.length === 2) heartbeatSubscribe.resolve();
       }
       return responseWithRegistration(input, init, {
@@ -20934,7 +21863,7 @@ console.log(JSON.stringify(args));
         dir: "/tmp",
         topics: [],
       });
-    };
+    });
     const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?register-title");
     const fixture = createPi();
     // Titles are assigned by omp after the first turn, so session_start
@@ -20943,6 +21872,8 @@ console.log(JSON.stringify(args));
     const heartbeats: (() => void)[] = [];
     const context: SessionContext = {
       cwd: "/tmp/envoy-omp-test",
+      hasUI: false,
+      setTimeout: () => undefined,
       sessionManager: {
         ...topLevelSession,
         getSessionId: () => "ses_titled",
@@ -20968,7 +21899,7 @@ console.log(JSON.stringify(args));
     const registrations: { readonly topics: readonly string[] }[] = [];
     const unregistrations: (readonly string[])[] = [];
     const registryTopics = new Set<string>();
-    globalThis.fetch = async (input, init) => {
+    globalThis.fetch = standInFetch(async (input, init) => {
       const url = new URL(input.toString());
       if (url.pathname === "/v1/interests/subscribe") {
         const body = JSON.parse(init?.body?.toString() ?? "{}") as {
@@ -21003,7 +21934,7 @@ console.log(JSON.stringify(args));
         });
       }
       return response({ session_id: "ses_registry", machine_id: "test", dir: "/tmp", topics: [] });
-    };
+    });
     const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?live-registration");
     const fixture = createPi();
     const intervals: (() => void)[] = [];
@@ -21063,7 +21994,7 @@ console.log(JSON.stringify(args));
   });
 
   test("merges locally live subscriptions into envoy_list before the next heartbeat", async () => {
-    globalThis.fetch = async (input, init) => {
+    globalThis.fetch = standInFetch(async (input, init) => {
       const url = new URL(input.toString());
       if (url.pathname === "/v1/interests/subscribe") {
         const body = JSON.parse(init?.body?.toString() ?? "{}") as {
@@ -21088,7 +22019,7 @@ console.log(JSON.stringify(args));
         });
       }
       return response({ session_id: "ses_list", machine_id: "test", dir: "/tmp", topics: [] });
-    };
+    });
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?list-live-subscriptions"
     );
@@ -21228,6 +22159,8 @@ console.log(JSON.stringify(args));
     const intervals: (() => void)[] = [];
     const context: SessionContext = {
       cwd: "/tmp/envoy-omp-test",
+      hasUI: false,
+      setTimeout: () => undefined,
       sessionManager: { ...topLevelSession, getSessionId: () => "ses_unconfigured" },
       setInterval: (callback) => intervals.push(callback),
       ui: { ...sessionContext().ui, notify: (message) => notifications.push(message) },
@@ -21254,6 +22187,8 @@ console.log(JSON.stringify(args));
     const intervals: (() => void)[] = [];
     const context: SessionContext = {
       cwd: "/tmp/envoy-omp-test",
+      hasUI: false,
+      setTimeout: () => undefined,
       sessionManager: { ...topLevelSession, getSessionId: () => "ses_seed_refused" },
       setInterval: (callback) => intervals.push(callback),
       ui: { ...sessionContext().ui, notify: (message) => notifications.push(message) },
@@ -21335,7 +22270,12 @@ console.log(JSON.stringify(args));
       expect(result.isError).toBe(true);
       expect(result.content[0]?.text).toBe(refusal);
       await expect(
-        subscribeLegionNotice("ses_inbound_off", "notifications.dispatch.ACME", context)
+        subscribeLegionNotice(
+          "ses_inbound_off",
+          "notifications.dispatch.ACME",
+          context,
+          "legion-controller"
+        )
       ).rejects.toThrow(refusal);
       expect(natsState.connects).toEqual([]);
     };
@@ -21384,7 +22324,7 @@ console.log(JSON.stringify(args));
     test(`with ${name}, the Legion claim refuses naming why, before any listener call`, async () => {
       const why = configure();
       const requests: string[] = [];
-      globalThis.fetch = async (input, init) => {
+      globalThis.fetch = standInFetch(async (input, init) => {
         const { pathname } = new URL(input.toString());
         requests.push(pathname);
         if (pathname !== "/v1/roles/set") return responseWithRegistration(input, init, {});
@@ -21395,7 +22335,7 @@ console.log(JSON.stringify(args));
           dir: "/tmp/envoy-omp-test",
           topics: [`notifications.role.${body.role ?? ""}`],
         });
-      };
+      });
       const { default: envoyExtension }: EnvoyModule = await import(
         `./envoy.ts?claim-inbound-off-${slug}`
       );
@@ -21413,7 +22353,9 @@ console.log(JSON.stringify(args));
   }
 
   test("rebinds the direct subscription after an in-process session switch", async () => {
-    globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
+    globalThis.fetch = standInFetch(async (input, init) =>
+      responseWithRegistration(input, init, [])
+    );
     const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?session-switch");
     const fixture = createPi();
 
@@ -21427,7 +22369,9 @@ console.log(JSON.stringify(args));
   });
 
   test("tells the agent its identity changed when a branch re-mints the session id", async () => {
-    globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
+    globalThis.fetch = standInFetch(async (input, init) =>
+      responseWithRegistration(input, init, [])
+    );
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?branch-identity-notice"
     );
@@ -21449,7 +22393,9 @@ console.log(JSON.stringify(args));
   });
 
   test("tells the agent its identity changed when a fork re-mints the session id", async () => {
-    globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
+    globalThis.fetch = standInFetch(async (input, init) =>
+      responseWithRegistration(input, init, [])
+    );
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?fork-identity-notice"
     );
@@ -21469,7 +22415,9 @@ console.log(JSON.stringify(args));
   });
 
   test("tells the agent its identity changed when a handoff re-mints the session id", async () => {
-    globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
+    globalThis.fetch = standInFetch(async (input, init) =>
+      responseWithRegistration(input, init, [])
+    );
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?handoff-identity-notice"
     );
@@ -21490,7 +22438,9 @@ console.log(JSON.stringify(args));
   });
 
   test("stays silent about identity when a switch replaces the transcript or keeps the id", async () => {
-    globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
+    globalThis.fetch = standInFetch(async (input, init) =>
+      responseWithRegistration(input, init, [])
+    );
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?switch-identity-silent"
     );
@@ -21515,7 +22465,9 @@ console.log(JSON.stringify(args));
   });
 
   test("stays silent about identity when the session gains its first id", async () => {
-    globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
+    globalThis.fetch = standInFetch(async (input, init) =>
+      responseWithRegistration(input, init, [])
+    );
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?first-identity-silent"
     );
@@ -21535,7 +22487,7 @@ console.log(JSON.stringify(args));
 
   test("a network outage during rebind does not swallow the identity notice", async () => {
     let registryDown = false;
-    globalThis.fetch = async (input, init) => {
+    globalThis.fetch = standInFetch(async (input, init) => {
       if (registryDown) throw new Error("network unreachable");
       return responseWithRegistration(input, init, {
         session_id: "ses_outage_before",
@@ -21543,7 +22495,7 @@ console.log(JSON.stringify(args));
         dir: "/tmp",
         topics: [],
       });
-    };
+    });
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?identity-notice-outage"
     );
@@ -21586,21 +22538,27 @@ console.log(JSON.stringify(args));
 
   test("an in-process session switch leaves the session it left behind nothing to receive on", async () => {
     process.env.ENVOY_RESUBSCRIBE_DELAY_MS = "10";
-    globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
+    globalThis.fetch = standInFetch(async (input, init) =>
+      responseWithRegistration(input, init, [])
+    );
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?switch-no-resubscribe"
     );
     const fixture = createPi();
 
+    // The pump's recovery runs on a timer of its own in this process, held on the fake clock so
+    // the row can run it past ENVOY_RESUBSCRIBE_DELAY_MS rather than wait it out.
+    jest.useFakeTimers();
     await envoyExtension(fixture.pi);
     await fixture.handlers.get("session_start")?.({}, sessionContext("ses_left_behind"));
     const abandoned = natsState.controls.get("notifications.envoy.deliver.ses_left_behind");
     expect(abandoned?.active()).toBe(true);
 
     await fixture.handlers.get("session_switch")?.({}, sessionContext("ses_current"));
-    await pastResubscribeDelay(
-      "the resubscribe a deliberate close of the session left must not start"
-    );
+    // Past ENVOY_RESUBSCRIBE_DELAY_MS, so the pump has had its chance to treat this deliberate
+    // close as an outage and recover from it.
+    jest.advanceTimersByTime(60);
+    await settle();
 
     // The relay the session left is closed and no second one was opened for it: what the
     // process holds is the session running now, and nothing of the one it left.
@@ -21614,10 +22572,14 @@ console.log(JSON.stringify(args));
 
   test("envoy_unsubscribe is not undone by the resubscribe path", async () => {
     process.env.ENVOY_RESUBSCRIBE_DELAY_MS = "10";
-    globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
+    globalThis.fetch = standInFetch(async (input, init) =>
+      responseWithRegistration(input, init, [])
+    );
     const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?unsubscribe-stays");
     const fixture = createPi();
 
+    // As above: the resubscribe path's timer is held on the fake clock and run past its delay.
+    jest.useFakeTimers();
     await envoyExtension(fixture.pi);
     await fixture.handlers.get("session_start")?.({}, sessionContext("ses_unsub"));
     const subscribeTool = fixture.tools.find((tool) => tool.name === "envoy_subscribe");
@@ -21631,7 +22593,8 @@ console.log(JSON.stringify(args));
 
     const result = await unsubscribeTool.execute("", { topics: ["team.standup"] });
     expect(result.details.removed).toEqual(["team.standup"]);
-    await pastResubscribeDelay("the resubscribe an unsubscribe must not be undone by");
+    jest.advanceTimersByTime(60);
+    await settle();
 
     // Nothing follows it again, and the session's consumer carries it no more: the registration
     // the tool made names it nowhere.
@@ -21641,12 +22604,16 @@ console.log(JSON.stringify(args));
 
   test("a subscription.removed notice drops the local follow so dead-connection recovery does not resurrect it", async () => {
     process.env.ENVOY_RESUBSCRIBE_DELAY_MS = "10";
-    globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
+    globalThis.fetch = standInFetch(async (input, init) =>
+      responseWithRegistration(input, init, [])
+    );
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?subscription-removed-drops-local"
     );
     const fixture = createPi();
 
+    // As above: the dead-connection recovery's timer is held on the fake clock.
+    jest.useFakeTimers();
     await envoyExtension(fixture.pi);
     const context = sessionContext("ses_dropped");
     await fixture.handlers.get("session_start")?.({}, context);
@@ -21675,18 +22642,22 @@ console.log(JSON.stringify(args));
         }),
       })
     );
-    await until(
-      "the subscription.removed notice to drop the local follow",
-      rowProbe(async () => !(await followedTopics(fixture.tools, context)).includes(topic))
-    );
+    await settle();
 
-    await pastResubscribeDelay("the recovery a removed subscription must not be resurrected by");
+    expect(await followedTopics(fixture.tools, context)).not.toContain(topic);
+
+    // Past ENVOY_RESUBSCRIBE_DELAY_MS: the dead-connection recovery path had its chance to treat
+    // this deliberate close as an outage. It must not.
+    jest.advanceTimersByTime(60);
+    await settle();
     expect(await followedTopics(fixture.tools, context)).not.toContain(topic);
   });
 
   test("a subscription.removed notice naming a different session leaves this session's subscription and emits no notice", async () => {
     process.env.ENVOY_RESUBSCRIBE_DELAY_MS = "10";
-    globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
+    globalThis.fetch = standInFetch(async (input, init) =>
+      responseWithRegistration(input, init, [])
+    );
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?subscription-removed-other-session"
     );
@@ -21719,7 +22690,8 @@ console.log(JSON.stringify(args));
         }),
       })
     );
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    // The notice is read here, on no clock, and is let finish.
+    await settle();
 
     expect(await followedTopics(fixture.tools, context)).toContain(topic);
     expect(fixture.messages.some((m) => m.includes("Unsubscribed"))).toBe(false);
@@ -21739,14 +22711,14 @@ console.log(JSON.stringify(args));
       if (ms !== retryDelayMs) return originalSetTimeout(callback, ms, ...args);
       retryScheduled.resolve();
       return undefined as never;
-    }) as typeof setTimeout;
+    }) as unknown as typeof setTimeout;
     try {
-      globalThis.fetch = async (input, init) => {
+      globalThis.fetch = standInFetch(async (input, init) => {
         const url = new URL(input.toString());
-        const body = init?.body === undefined ? undefined : JSON.parse(init.body.toString());
+        const body = init?.body == null ? undefined : JSON.parse(init.body.toString());
         if (url.pathname === "/v1/interests/unsubscribe") {
           const topics = Array.isArray(body?.topics)
-            ? body.topics.filter((topic): topic is string => typeof topic === "string")
+            ? body.topics.filter((topic: unknown): topic is string => typeof topic === "string")
             : [];
           unregistrations.push(topics);
           return response({});
@@ -21761,7 +22733,7 @@ console.log(JSON.stringify(args));
           });
         }
         return response({});
-      };
+      });
       const { default: envoyExtension }: EnvoyModule = await import(
         "./envoy.ts?unsubscribe-awaiting-retry"
       );
@@ -21791,7 +22763,9 @@ console.log(JSON.stringify(args));
 
   test("a deliberately closed relay subject still recovers from a genuine death once it is back", async () => {
     process.env.ENVOY_RESUBSCRIBE_DELAY_MS = "10";
-    globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
+    globalThis.fetch = standInFetch(async (input, init) =>
+      responseWithRegistration(input, init, [])
+    );
     const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?marker-is-consumed");
     const fixture = createPi();
     const home = deliverSubject("ses_home");
@@ -21841,7 +22815,9 @@ console.log(JSON.stringify(args));
 
   test("permits redelivery after a failed injection and warns with the envelope id", async () => {
     // Query isolation gives this stateful extension its own NATS subscription.
-    globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
+    globalThis.fetch = standInFetch(async (input, init) =>
+      responseWithRegistration(input, init, [])
+    );
     const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?deliver-retry");
     const fixture = createPi();
     let throwNext = true;
@@ -21918,7 +22894,9 @@ console.log(JSON.stringify(args));
   });
 
   test("deduplicates a redelivery after successful injection", async () => {
-    globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
+    globalThis.fetch = standInFetch(async (input, init) =>
+      responseWithRegistration(input, init, [])
+    );
     // Query isolation gives this stateful extension its own NATS subscription.
     const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?deliver-dedupe");
     const fixture = createPi();
@@ -21967,7 +22945,9 @@ console.log(JSON.stringify(args));
   // subject, so one CI settlement arrives on both. Its key does not name its event, so only the
   // event id the two copies share makes the second one the first again.
   test("injects one publish once when two followed subscriptions both carry it", async () => {
-    globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
+    globalThis.fetch = standInFetch(async (input, init) =>
+      responseWithRegistration(input, init, [])
+    );
     // Query isolation gives this stateful extension its own NATS subscription.
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?deliver-overlapping-copies"
@@ -22029,7 +23009,9 @@ console.log(JSON.stringify(args));
 
   test("an ended subscription iterator resubscribes instead of going deaf", async () => {
     process.env.ENVOY_RESUBSCRIBE_DELAY_MS = "10";
-    globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
+    globalThis.fetch = standInFetch(async (input, init) =>
+      responseWithRegistration(input, init, [])
+    );
     const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?resubscribe");
     const fixture = createPi();
     const relay = deliverSubject("ses_deaf");
@@ -22070,7 +23052,7 @@ console.log(JSON.stringify(args));
     let registryDown = false;
     let failedAttempts = 0;
     let reached = { at: 0, ...Promise.withResolvers<void>() };
-    globalThis.fetch = async (input, init) => {
+    globalThis.fetch = standInFetch(async (input, init) => {
       if (registryDown) {
         if (new URL(input.toString()).pathname === "/v1/interests/subscribe") {
           failedAttempts += 1;
@@ -22084,7 +23066,7 @@ console.log(JSON.stringify(args));
         dir: "/tmp",
         topics: [],
       });
-    };
+    });
     await onPassClock(async (clock) => {
       const { default: envoyExtension }: EnvoyModule = await clock.waitOn(
         "the extension's module",
@@ -22156,7 +23138,7 @@ console.log(JSON.stringify(args));
     // The registration attempt the row waits for (`afterAttempts`), which the stub below resolves
     // once that attempt is made.
     let reached = { at: 0, ...Promise.withResolvers<void>() };
-    globalThis.fetch = async (input, init) => {
+    globalThis.fetch = standInFetch(async (input, init) => {
       const registering = new URL(input.toString()).pathname === "/v1/interests/subscribe";
       if (registering) {
         attempted += 1;
@@ -22175,7 +23157,7 @@ console.log(JSON.stringify(args));
         dir: "/tmp",
         topics: [],
       });
-    };
+    });
     await onPassClock(async (clock) => {
       // A listener call this client gives up on has been attempted twice (`DEFAULT_TIMEOUT_MS`,
       // two attempts), so a pass is over once its last attempt has been answered and the
@@ -22274,7 +23256,7 @@ console.log(JSON.stringify(args));
 
   test("a rebind during a network outage notifies instead of failing the handler", async () => {
     let registryDown = false;
-    globalThis.fetch = async (input, init) => {
+    globalThis.fetch = standInFetch(async (input, init) => {
       if (registryDown) throw new Error("network unreachable");
       return responseWithRegistration(input, init, {
         session_id: "ses_rebind",
@@ -22282,12 +23264,14 @@ console.log(JSON.stringify(args));
         dir: "/tmp",
         topics: [],
       });
-    };
+    });
     const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?rebind-blip");
     const fixture = createPi();
     const notifications: string[] = [];
     const context: SessionContext = {
       cwd: "/tmp/envoy-omp-test",
+      hasUI: false,
+      setTimeout: () => undefined,
       sessionManager: { ...topLevelSession, getSessionId: () => "ses_rebind" },
       setInterval: () => undefined,
       ui: { ...sessionContext().ui, notify: (message) => notifications.push(message) },
@@ -22312,7 +23296,7 @@ console.log(JSON.stringify(args));
   test("deregisters a live session before draining its NATS connection", async () => {
     const requests: { readonly method: string; readonly path: string }[] = [];
     let drainHadStartedAtDeregistration: boolean | undefined;
-    globalThis.fetch = async (input, init) => {
+    globalThis.fetch = standInFetch(async (input, init) => {
       const url = new URL(input.toString());
       requests.push({ method: init?.method ?? "GET", path: url.pathname });
       if (url.pathname === "/v1/sessions/ses_shutdown") {
@@ -22324,7 +23308,7 @@ console.log(JSON.stringify(args));
         dir: "/tmp",
         topics: ["notifications.agent.ses_shutdown"],
       });
-    };
+    });
     const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?shutdown-deregister");
     const fixture = createPi();
 
@@ -22342,17 +23326,11 @@ console.log(JSON.stringify(args));
 
   test("session_shutdown resolves within its budget when drain hangs on a dead connection", async () => {
     const requests: string[] = [];
-    globalThis.fetch = async (input, init) => {
+    globalThis.fetch = standInFetch(async (input, init) => {
       requests.push(`${init?.method ?? "GET"} ${new URL(input.toString()).pathname}`);
       return responseWithRegistration(input, init, []);
-    };
-    // The query names no file, so nothing types the import but this annotation, which names what
-    // the row uses of it; the factory is read through `EnvoyModule` alone, as in the
-    // connection-name row, so a call of it left without `await` fails Biome's noFloatingPromises.
-    const entry: EnvoyModule & { readonly SHUTDOWN_DEADLINE_MS: number } = await import(
-      "./envoy.ts?shutdown-hang"
-    );
-    const { default: envoyExtension }: EnvoyModule = entry;
+    });
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?shutdown-hang");
     const fixture = createPi();
 
     await envoyExtension(fixture.pi);
@@ -22360,40 +23338,38 @@ console.log(JSON.stringify(args));
 
     natsState.drainHangs = true;
     // The budget is the handler's own waits, not the constant alone: Oh My Pi kills a
-    // `session_shutdown` handler at 2 s, and what has to fit inside that is the handler's
-    // `deadline` timer and the `Promise.race` over the deregistration and the drain, however many
-    // awaited timer steps the handler grows ahead of them. So the handler runs on the test's clock
-    // (`onTestClock`), which its `deadline` timer obeys and load cannot stretch: the clock moves
-    // only as `onTestClock` advances it, and the handler's own end is what stops it. A deadline
-    // used wrongly, or one more step waiting on a timer, ends past the cap and reddens here; a
-    // handler that waits the hanging drain out never ends, and `onTestClock` fails it at once,
-    // with real timers restored, rather than at the command's guard. What the test's clock cannot
-    // see is synchronous work: a `Bun.sleepSync(1_500)` added to the handler still passes this
-    // row, because no timer is waited on there.
-    const { elapsedMs } = await onTestClock(
-      async () => {
-        await fixture.handlers.get("session_shutdown")?.({}, sessionContext("ses_shutdown"));
-      },
-      { stepMs: 100, steps: 100 }
+    // `session_shutdown` handler at 2 s (`HOST_SHUTDOWN_HANDLER_MS`), and what has to fit inside
+    // that is the handler's `deadline` timer and the `Promise.race` over the deregistration and the
+    // drain, however many awaited timer steps the handler grows ahead of them. So the handler runs
+    // on Bun's fake clock (`shutdownOnFakeClock`), which its `deadline` timer obeys and load cannot
+    // stretch: the clock moves only as `shutdownOnFakeClock` advances it, and the handler's own end
+    // is what stops it. A deadline used wrongly, or one more step waiting on a timer, ends past the
+    // cap and reddens here; a handler that waits the hanging drain out never ends, and the clock
+    // stops at the host's limit, which reads as that limit and fails the row, with real timers
+    // restored, rather than at the command's guard. What the fake clock cannot see is synchronous
+    // work: a `Bun.sleepSync(1_500)` added to the handler still passes this row, because no timer
+    // is waited on there.
+    const { tookMs } = await shutdownOnFakeClock(() =>
+      fixture.handlers.get("session_shutdown")?.({}, sessionContext("ses_shutdown"))
     );
-    // 2_000 is Oh My Pi's own `SESSION_SHUTDOWN_HANDLER_TIMEOUT_MS`, a literal here because Oh My
-    // Pi is not a dependency of this package.
-    expect(elapsedMs).toBeLessThan(2_000);
-    expect(entry.SHUTDOWN_DEADLINE_MS).toBeLessThan(2_000);
 
+    // The drain never ends, so the handler ends at its own deadline, which falls inside the time
+    // Oh My Pi gives it.
+    expect(tookMs).toBeGreaterThanOrEqual(SHUTDOWN_DEADLINE_MS);
+    expect(tookMs).toBeLessThan(HOST_SHUTDOWN_HANDLER_MS);
     // The handler deregistered and returned while the drain had started and not returned: one
-    // that waits the drain out reaches neither of these, because `onTestClock` fails it above.
+    // that waits the drain out reaches neither of these, because it fails at `tookMs` above.
     expect(requests).toContain("DELETE /v1/sessions/ses_shutdown");
     expect(natsState.drainStarted).toBe(true);
-    // The handler runs on the test's clock, and `onTestClock` fails it at once when it does not
-    // end, so what can still hang on real time is the module's import and `session_start`, ahead
-    // of `onTestClock`.
+    // The handler runs on the fake clock, and `shutdownOnFakeClock` stops that clock at the host's
+    // limit when it does not end, so what can still hang on real time is the module's import and
+    // `session_start`, ahead of it.
   });
 
   test("starts NATS drain while listener deregistration is still pending", async () => {
     const deletion = Promise.withResolvers<Response>();
     const deleteStarted = Promise.withResolvers<void>();
-    globalThis.fetch = async (input, init) => {
+    globalThis.fetch = standInFetch(async (input, init) => {
       const path = new URL(input.toString()).pathname;
       if (path === "/v1/interests/subscribe") return responseWithRegistration(input, init, []);
       if (path === "/v1/sessions/ses_shutdown") {
@@ -22401,7 +23377,7 @@ console.log(JSON.stringify(args));
         return deletion.promise;
       }
       return response({});
-    };
+    });
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?shutdown-parallel-drain"
     );
@@ -22429,7 +23405,7 @@ console.log(JSON.stringify(args));
     let registrationPending = false;
     let registrationPendingAtDelete: boolean | undefined;
     let registrations = 0;
-    globalThis.fetch = async (input, init) => {
+    globalThis.fetch = standInFetch(async (input, init) => {
       const path = new URL(input.toString()).pathname;
       requests.push(`${init?.method ?? "GET"} ${path}`);
       if (path === "/v1/sessions/ses_shutdown") {
@@ -22446,7 +23422,7 @@ console.log(JSON.stringify(args));
         return answer;
       }
       return response({});
-    };
+    });
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?shutdown-settles-registration"
     );
@@ -22507,10 +23483,14 @@ console.log(JSON.stringify(args));
     const requests: string[] = [];
     const registration = Promise.withResolvers<Response>();
     let registrations = 0;
-    globalThis.fetch = async (input, init) => {
+    let deletedAt: number | undefined;
+    globalThis.fetch = standInFetch(async (input, init) => {
       const path = new URL(input.toString()).pathname;
       requests.push(`${init?.method ?? "GET"} ${path}`);
-      if (path === "/v1/sessions/ses_shutdown") return response({});
+      if (path === "/v1/sessions/ses_shutdown") {
+        deletedAt ??= Date.now();
+        return response({});
+      }
       if (path === "/v1/interests/subscribe") {
         registrations += 1;
         // The session's own start registers as usual; the one the tool below sends never answers.
@@ -22518,73 +23498,66 @@ console.log(JSON.stringify(args));
         return registration.promise;
       }
       return response({});
-    };
+    });
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?shutdown-bounds-settle"
     );
     const fixture = createPi();
 
     await envoyExtension(fixture.pi);
+    await fixture.handlers.get("session_start")?.({}, sessionContext("ses_shutdown"));
+    const subscribing = fixture.tools
+      .find((tool) => tool.name === "envoy_subscribe")
+      ?.execute("", { topics: ["notifications.github.sjawhar.legion.pr.1.>"] });
+    // The registration has to be on the wire before the shutdown starts waiting it out.
+    await until(
+      "the tool's registration on the wire",
+      rowProbe(() => registrations === 2)
+    );
+
     // The shutdown waits for the registration in flight within its 250 ms (`SHUTDOWN_SETTLE_MS`),
     // and its 1 s deadline (`SHUTDOWN_DEADLINE_MS`) is what the DELETE has to reach the wire in:
-    // both are timers of this process, so the row runs on the test's clock (`onPassClock`), where
-    // the 250 ms ends before the 1 s whatever the host's speed and the work after it runs on real
-    // turns, which move no clock. On the real clock the row failed 1 run in 20 at the 96 rung, in a
-    // Job of the cluster's `builds` namespace where row A's runs averaged 51.2 s: the handler
-    // returned before the DELETE was sent. That run's cause is unread: the Job kept no output of
-    // it, the real-clock form then passed 80 more runs that would have kept it (40 at the 96 rung
-    // and 40 at the 240), and blocking the event loop 1.2 s after the settle timer was armed, so
-    // that both timers came due together, did not fail it either.
-    await onPassClock(async (clock) => {
-      await clock.run(
-        "the start",
-        fixture.handlers.get("session_start")?.({}, sessionContext("ses_shutdown"))
-      );
-      const subscribing = fixture.tools
-        .find((tool) => tool.name === "envoy_subscribe")
-        ?.execute("", { topics: ["notifications.github.sjawhar.legion.pr.1.>"] });
-      // The registration reaches the wire on real turns, with the clock held.
-      await clock.hold("the subscribe's registration", () => registrations === 2);
-      expect(registrations).toBe(2);
+    // both are timers of this process, so the shutdown runs on Bun's fake clock
+    // (`shutdownOnFakeClock`), where the 250 ms ends before the 1 s whatever the host's speed and
+    // the work after it runs on turns of the real event loop, which move no clock. On the real
+    // clock the row failed 1 run in 20 at the 96 rung, in a Job of the cluster's `builds`
+    // namespace where row A's runs averaged 51.2 s: the handler returned before the DELETE was
+    // sent. That run's cause is unread: the Job kept no output of it, the real-clock form then
+    // passed 80 more runs that would have kept it (40 at the 96 rung and 40 at the 240), and
+    // blocking the event loop 1.2 s after the settle timer was armed, so that both timers came due
+    // together, did not fail it either.
+    const { began, tookMs } = await shutdownOnFakeClock(() =>
+      fixture.handlers.get("session_shutdown")?.({}, sessionContext("ses_shutdown"))
+    );
 
-      const shutdown = fixture.handlers.get("session_shutdown")?.(
-        {},
-        sessionContext("ses_shutdown")
-      );
-      if (shutdown === undefined) throw new Error("session_shutdown handler was not registered");
-      // The clock moves 10 ms at a time, each step held on real turns, until the handler ends,
-      // within the 2 s Oh My Pi gives it.
-      await clock.stepping("the shutdown", shutdown, 2_000);
+    // The DELETE is on the wire at all, which the five-second settle inside a one-second deadline
+    // never managed: it goes once the shutdown's settle bound has passed, and the handler is done
+    // inside the time Oh My Pi gives it.
+    expect(requests).toContain("DELETE /v1/sessions/ses_shutdown");
+    expect((deletedAt ?? Number.NaN) - began).toBeGreaterThanOrEqual(SHUTDOWN_SETTLE_MS);
+    expect(tookMs).toBeLessThan(HOST_SHUTDOWN_HANDLER_MS);
 
-      // The DELETE is on the wire at all, which the five-second settle inside a one-second
-      // deadline never managed. That the handler's own waits end inside the 2 s Oh My Pi gives it
-      // is read on the test's clock by "session_shutdown resolves within its budget when drain
-      // hangs on a dead connection"; this row reads only that the DELETE was sent.
-      expect(requests).toContain("DELETE /v1/sessions/ses_shutdown");
-
-      registration.resolve(
-        response({
-          session_id: "ses_shutdown",
-          machine_id: "test",
-          dir: "/tmp",
-          topics: ["notifications.agent.ses_shutdown"],
-        })
-      );
-      await clock.run("the subscribe", subscribing);
-    });
-    // Every wait on the test's clock above ends by its own count of turns or steps
-    // (`onPassClock`). The module's import and the extension's load before it are awaited on the
-    // real clock with no bound of their own: the command's guard ends them.
+    registration.resolve(
+      response({
+        session_id: "ses_shutdown",
+        machine_id: "test",
+        dir: "/tmp",
+        topics: ["notifications.agent.ses_shutdown"],
+      })
+    );
+    await subscribing;
+    // The module's import, the extension's load and the session's start are awaited on the real
+    // clock with no bound of their own: the command's guard ends them.
   });
 
   // A `/new`, a fork or a branch mints a new id, and nothing heartbeats the old one from then on:
   // left registered it reads as live, and then as unresponsive, for an hour of peers' sends.
   test("a session id switch deregisters the id this process left", async () => {
     const requests: string[] = [];
-    globalThis.fetch = async (input, init) => {
+    globalThis.fetch = standInFetch(async (input, init) => {
       requests.push(`${init?.method ?? "GET"} ${new URL(input.toString()).pathname}`);
       return responseWithRegistration(input, init, []);
-    };
+    });
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?switch-deregisters-old-id"
     );
@@ -22593,7 +23566,10 @@ console.log(JSON.stringify(args));
     await envoyExtension(fixture.pi);
     await fixture.handlers.get("session_start")?.({}, sessionContext("ses_before"));
     await fixture.handlers.get("session_switch")?.({ reason: "new" }, sessionContext("ses_after"));
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await until("the DELETE of the id this process left", () =>
+      requests.includes("DELETE /v1/sessions/ses_before")
+    );
+    await settle();
 
     expect(requests).toContain("DELETE /v1/sessions/ses_before");
     expect(requests).not.toContain("DELETE /v1/sessions/ses_after");
@@ -22603,7 +23579,7 @@ console.log(JSON.stringify(args));
   // asked for, and must arrive with the state and the heartbeat that say it is only stalled.
   test("envoy_sessions asks for the unresponsive sessions and renders each one's state and last_seen", async () => {
     const urls: string[] = [];
-    globalThis.fetch = async (input, init) => {
+    globalThis.fetch = standInFetch(async (input, init) => {
       const url = new URL(input.toString());
       urls.push(`${url.pathname}${url.search}`);
       if (url.pathname !== "/v1/sessions") return responseWithRegistration(input, init, []);
@@ -22620,7 +23596,7 @@ console.log(JSON.stringify(args));
           state: "unresponsive",
         },
       ]);
-    };
+    });
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?sessions-render-state"
     );
@@ -22643,13 +23619,14 @@ console.log(JSON.stringify(args));
   });
 
   test("/whoami reads the live session ID when the session was created after session_start", async () => {
-    globalThis.fetch = async (input, init) =>
+    globalThis.fetch = standInFetch(async (input, init) =>
       responseWithRegistration(input, init, {
         session_id: "ses_live",
         machine_id: "test",
         dir: "/tmp",
         topics: [],
-      });
+      })
+    );
     const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?whoami-live-id");
     const fixture = createPi();
 
@@ -22675,9 +23652,9 @@ console.log(JSON.stringify(args));
   // before the 20 ms wait ends.
   test("the heartbeat heals a stale registration when the session ID drifts", async () => {
     const registered: string[] = [];
-    globalThis.fetch = async (input: string | URL | Request, init?: RequestInit) => {
+    globalThis.fetch = standInFetch(async (input: string | URL | Request, init?: RequestInit) => {
       if (init?.body !== undefined) {
-        const body = JSON.parse(init.body.toString());
+        const body = JSON.parse(String(init?.body));
         if (typeof body.session_id === "string") registered.push(body.session_id);
       }
       return responseWithRegistration(input, init, {
@@ -22686,13 +23663,15 @@ console.log(JSON.stringify(args));
         dir: "/tmp",
         topics: [],
       });
-    };
+    });
     const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?heartbeat-drift");
     const fixture = createPi();
     const intervals: (() => void)[] = [];
     let liveSessionID = "";
     const context: SessionContext = {
       cwd: "/tmp/envoy-omp-test",
+      hasUI: false,
+      setTimeout: () => undefined,
       sessionManager: { ...topLevelSession, getSessionId: () => liveSessionID },
       setInterval: (callback) => intervals.push(callback),
       ui: { ...sessionContext().ui, notify: () => undefined },
@@ -22717,14 +23696,20 @@ console.log(JSON.stringify(args));
     // the dead identity forever.
     liveSessionID = "ses_created";
     for (const tick of intervals) tick();
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await until(
+      "the registration under the live id and its agent subject",
+      () =>
+        registered.includes("ses_created") &&
+        natsState.controls.has("notifications.agent.ses_created")
+    );
+    await settle();
 
     expect(registered).toEqual(["ses_created"]);
     expect(natsState.controls.has("notifications.agent.ses_created")).toBe(true);
   });
 
   test("surfaces listener subscribe warnings in the envoy_subscribe result", async () => {
-    globalThis.fetch = async (input, init) => {
+    globalThis.fetch = standInFetch(async (input, init) => {
       const body = JSON.parse(init?.body?.toString() ?? "{}") as {
         readonly session_id?: string;
         readonly dir?: string;
@@ -22739,7 +23724,7 @@ console.log(JSON.stringify(args));
         warnings: ["no matching event in stream"],
         delivery: consumerDelivery(body.session_id ?? "ses_omp", { streamID: TEST_STREAM_ID }),
       });
-    };
+    });
     const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?subscribe-warnings");
     const fixture = createPi();
 
@@ -22758,7 +23743,9 @@ console.log(JSON.stringify(args));
   });
 
   test("returns the 50 newest rendered deliveries from envoy_inbox", async () => {
-    globalThis.fetch = async (input, init) => responseWithRegistration(input, init, {});
+    globalThis.fetch = standInFetch(async (input, init) =>
+      responseWithRegistration(input, init, {})
+    );
     const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?inbox");
     const fixture = createPi();
     const delivered = Promise.withResolvers<void>();
@@ -22860,8 +23847,8 @@ console.log(JSON.stringify(args));
 // A real natsd and a real listener: the session registers for a consumer, and the listener
 // relays it. There is no second rollout state to prove any more — a listener whose grant cannot
 // give a consumer refuses the registration, and the session receives nothing at all.
-// Reserved out here, at the file's module scope: the file's own `afterAll` removes it once the
-// `describe` has stopped the stack writing into it.
+// Reserved out here, at the file's module scope. Once the `describe` has stopped the stack, the
+// file's `afterAll` hands the directory to a removal it does not wait for (`useEnvoyStackDirectory`).
 const stackDirectory = useEnvoyStackDirectory();
 
 describe.skipIf(!envoyStackEnabled)("against a real natsd and Envoy listener", () => {
