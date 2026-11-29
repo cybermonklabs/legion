@@ -249,6 +249,27 @@ export const KNOWN_SESSIONS_MAX = 100;
 export const REFERENCE_TARGETS_MAX = 256;
 
 /**
+ * The most handoff ids one `GET /api/v1/issues/{key}/handoffs/bodies` names in `ids`; past it the
+ * server answers `400 INVALID_QUERY`. It is the most entries the issue page's history asks for
+ * in one request: the entries within one screen of the view on its first load, and the next ones
+ * as the reader scrolls. Generated into Go as `contracts.HandoffBodiesMaxIDs`, which the route
+ * enforces, and the page's loader reads it, so the server's refusal and the page's batches are
+ * one number.
+ */
+export const HANDOFF_BODIES_MAX_IDS = 20;
+
+/**
+ * The most bytes the entries of one `GET /api/v1/issues/{key}/handoffs/bodies` answer come to.
+ * The route adds each entry's size as it is sent to a count: its body as a JSON string, each `<`,
+ * `>` and `&` written as six bytes by Dispatch's encoder, and its `field_trees` where it carries
+ * them. It answers no entry that would take the count past this, and names that id and every id
+ * after it in `left`, for a later request. The first id asked is always answered, so a body made
+ * mostly of escaped characters is the one answer that can pass it. Generated into Go as
+ * `contracts.HandoffBodiesMaxBytes`, which the route enforces.
+ */
+export const HANDOFF_BODIES_MAX_BYTES = 1_048_576;
+
+/**
  * The request header that names one write's intent: the same on every retry of that write, and
  * different for every new press. Dispatch accepts it, optionally, on every `POST` and `PATCH`
  * route (`PUT` and `DELETE` are idempotent already): a repeat with the same key and the same
@@ -375,11 +396,12 @@ export const DISPATCH_APPROVE_ONLY_TOKEN = "APPROVE_ONLY_TOKEN";
 /**
  * The code of the `403` for a request by a read-only token that carries a cut (the broker's
  * `as_of`: the past time the token reads at) to a read that holds no past answer: `GET /ws/live`,
- * and each read route that does not answer `as_of` except `GET /api/v1/whoami`. A route that
- * answers `as_of` answers such a token as of its cut, whatever `as_of` the request sends, and
- * `GET /api/v1/whoami` names the cut. Dispatch refuses the request before the route's handler
- * runs, and names the cut, rather than answer it with the present. On a route outside the read
- * class the same token is refused `DISPATCH_READ_ONLY_TOKEN`.
+ * and each read route that does not answer `as_of` except `GET /api/v1/whoami` and `GET
+ * /api/v2/me`. A route that answers `as_of` answers such a token as of its cut, whatever `as_of`
+ * the request sends, and `GET /api/v1/whoami` and `GET /api/v2/me` name the cut. No `/api/v2`
+ * route answers `as_of`. Dispatch refuses the request before the route's handler runs, and names
+ * the cut, rather than answer it with the present. On a route outside the read class the same
+ * token is refused `DISPATCH_READ_ONLY_TOKEN`.
  */
 export const DISPATCH_AS_OF_TOKEN_NOT_SERVED = "AS_OF_TOKEN_NOT_SERVED";
 
@@ -512,9 +534,9 @@ export const IDEMPOTENCY_LEASE_MS = 60 * 1000;
  * as `contracts.DeliveryDuplicateWindow`, which `bus/stream.go` uses for both the stream's
  * duplicate window and its retention.
  *
- * It also bounds webhook redelivery dedupe: a GitHub, Slack or Ghost Wispr envelope is stored
- * under a MsgId of its delivery id, and GitHub redelivers deliveries up to three days old, so a
- * window shorter than that lets a GitHub redelivery be stored, and handed to a host, twice.
+ * It also bounds webhook redelivery dedupe: a GitHub or Slack envelope is stored under a MsgId
+ * of its delivery id, and GitHub redelivers deliveries up to three days old, so a window shorter
+ * than that lets a GitHub redelivery be stored, and handed to a host, twice.
  *
  * This window bounds a *delivery* retry, not a repeated *write*: a write's `Idempotency-Key`
  * (`IDEMPOTENCY_KEY_HEADER`) is recognised for `IDEMPOTENCY_KEY_TTL_MS`, however late within

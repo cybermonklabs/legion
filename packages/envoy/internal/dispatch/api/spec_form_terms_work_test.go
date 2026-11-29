@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/cputest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 )
@@ -92,6 +93,10 @@ func (emptyRows) Scan(...any) error             { return pgx.ErrNoRows }
 // the root, whose arrival walks back each move. Each walk answers what it found, and a row whose
 // walk finds nothing at either size reads nothing, so it fails.
 func TestTheWalksOfTheListGrowInProportionToWhatTheyRead(t *testing.T) {
+	// Not parallel: it holds each walk's CPU time to a growth ratio (cputest.MeasureThread in
+	// leastWork, under levelTwoWorkGrowth), which the package's parallel tests' load on the cores,
+	// their caches and their clock frequency moves, and leastWork collects the whole process's heap
+	// (runtime.GC) before each window.
 	const root = "ACME-1"
 	roots := []string{root}
 	for _, row := range []struct {
@@ -117,7 +122,7 @@ func TestTheWalksOfTheListGrowInProportionToWhatTheyRead(t *testing.T) {
 			result := specFormResult{documents: []specFormDocument{document}}
 			// The refusal holds the line of each version (its notes); the walk that the row times is
 			// the one that gives each version once, which the refusal and each answer share.
-			if body := result.refusal(specform.ActRequest).body(); !strings.Contains(body.Error, document.list.Unread[n-1].Line) {
+			if body := result.refusal(specform.ActRequest).body(apicode.SpecForm.Name()); !strings.Contains(body.Error, document.list.Unread[n-1].Line) {
 				t.Fatalf("the refusal of %d unread versions does not name the last: %.300s", n, body.Error)
 			}
 			return func() int { return len(result.summary("judged").Unread) }
@@ -188,6 +193,10 @@ func TestTheWalksOfTheListGrowInProportionToWhatTheyRead(t *testing.T) {
 // definitions of each term (orderDefinitions). Each size has a root of its own, outside the roots
 // of the server's setting, so its approvals are not judged, and the walk reads that root alone.
 func TestTheListOfTwoDocumentsThatDefineTheSameTermsIsMadeInWorkInProportionToItsTerms(t *testing.T) {
+	// Not parallel: it holds the read's CPU time to a growth ratio (cputest.MeasureThread in
+	// leastWork, under levelTwoWorkGrowth), which the package's parallel tests' load on the cores,
+	// their caches and their clock frequency moves, and leastWork collects the whole process's heap
+	// (runtime.GC) before each window.
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
 	sizes := []int{250, 4 * 250}
 	form := tree.deps.SpecForm
