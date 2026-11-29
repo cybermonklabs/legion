@@ -2464,10 +2464,14 @@ notice comes once per handoff commit, from whichever read finds it first.
     so it tells nobody again. The earlier `CI settled` message of that head stands for it.
   - The daemon applied it on a tree that lingers after its root left the workflow, where the
     daemon tells nobody.
-  - The daemon applied it and woke the released worker of the issue's open phase, or, for an
-    issue in `accepting`, the released architect that owns its acceptance, with a task that names
-    the settlement: `wake: a released pod is coming back`, kind `checks`, whose `detail` starts
-    with the head's first 12 characters. That task is the woken role's `CI settled` message.
+  - The daemon applied it and woke the released worker of the issue's open phase, with a task that
+    names the settlement: `wake: a released pod is coming back`, kind `checks`, whose `detail`
+    starts with the head's first 12 characters. For an issue in `accepting` it woke instead the
+    released architect that owns its acceptance, which can be an architect above the issue: that
+    line's `issue` is then the owner's, not the issue's, and its `detail` starts
+    `the head of pull request #<n> of <issue>:`, naming the pull request and the issue it settled,
+    then the head's first 12 characters.
+    That task is the woken role's `CI settled` message.
     Each other released role's message ends `outbox role message finished undelivered: its role's
     pod is released, and the message is not worth a wake`, unless a project pause holds it for the
     role, when it waits for the role's launch.

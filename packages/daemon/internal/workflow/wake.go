@@ -272,7 +272,7 @@ func WakeTask(kind, detail string, stop WakeStop) string {
 	preamble, away, backstop := wakeWords(stop)
 	switch kind {
 	case pods.WakeChecks:
-		return preamble + "The wake is a CI settlement on your pull request's head: " + detail +
+		return preamble + "The wake is a CI settlement on " + settledOn(detail) +
 			". Read the checks before you decide anything."
 	case pods.WakeRoleMessage:
 		return preamble + "The wake is a message somebody published to your role topic (" + detail +
@@ -599,7 +599,7 @@ func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.Pu
 	}
 	detail := settlementDetail(fact)
 	if role == claim.RoleArchitect {
-		detail += acceptanceSettled(pr.Number, issue.Key)
+		detail = acceptanceSettled(fact, pr.Number, issue.Key)
 	}
 	woken, err := e.wakeReleased(ctx, tx, wakes, released, pods.WakeChecks, detail)
 	if err != nil || !woken {
@@ -638,13 +638,35 @@ func (e *Engine) settlementWaker(ctx context.Context, tx pgx.Tx, issue *record.I
 	return owner, claim.RoleArchitect, nil
 }
 
-// acceptanceSettled is what the task of an architect a settlement woke (settlementWaker) adds to
-// settlementDetail: the pull request and the issue the settlement is of, since an architect can
-// own the acceptance of an issue beneath its own, and the acceptance it owes, in the words of its
-// catch-up (TreeCatchUp).
-func acceptanceSettled(number int, issue string) string {
-	return fmt.Sprintf("; it is pull request #%d of %s, which waits in accepting for your acceptance, which no worker gives: "+
-		"read the evidence, then sign_off or request_backward_move", number, issue)
+// acceptanceHead opens the detail of an architect's settlement wake (acceptanceSettled), which
+// names the pull request first, since an architect can own the acceptance of an issue beneath its
+// own: WakeTask then says the settlement is on the head of that pull request (settledOn), never on
+// "your pull request". A worker's detail opens with the head (settlementDetail), which never
+// begins so.
+const acceptanceHead = "the head of pull request #"
+
+// settledOn is what WakeTask says a CI settlement wake's detail is on: the detail itself where it
+// names its pull request first (acceptanceHead), else the woken worker's own pull request's head,
+// and then the detail. It reads the detail alone, so each retell of a wake's task, which renders
+// WakeTask again from the kind and the detail its start records (retellWakeTask), writes the same
+// words.
+func settledOn(detail string) string {
+	if strings.HasPrefix(detail, acceptanceHead) {
+		return detail
+	}
+	return "your pull request's head: " + detail
+}
+
+// acceptanceSettled is the detail of the task of an architect a settlement woke (settlementWaker).
+// It names first the pull request and the issue the settlement is of (acceptanceHead), since an
+// architect can own the acceptance of an issue beneath its own; then what the settlement came to,
+// as settlementDetail says it but with each check name and each commit status context quoted
+// (strconv.Quote), since an architect's task has no older wording to keep; then the acceptance the
+// architect owes, in the words of its catch-up (TreeCatchUp), with the issue named again, so that
+// the sentence does not read as a skipped check's or a commit status's.
+func acceptanceSettled(fact intake.PullRequestChecks, number int, issue string) string {
+	return fmt.Sprintf("%s%d of %s: %s; %s waits in accepting for your acceptance, which no worker gives: "+
+		"read the evidence, then sign_off or request_backward_move", acceptanceHead, number, issue, describeSettlement(fact, strconv.Quote), issue)
 }
 
 // settlementDetail names the head and what its settlement came to, which is what the woken role's
@@ -673,12 +695,27 @@ func acceptanceSettled(number int, issue string) string {
 // Each skipped name is quoted as a Go string (strconv.Quote), as the CI message quotes every
 // check name: a check run's name is whoever wrote the workflow's text, and this task is read into
 // an agent's prompt, so the quotes bound it, and a quote or a newline inside it is escaped rather
-// than closing the one around it. The failed and cancelled names stay unquoted, as they were
-// before the daemon read the skipped group, so a settlement with no skipped run gives the task it
-// gave before, word for word (dispatch://INFRA-4135 R3), whatever other word GitHub gave each
-// run: the word of a check that passed (success or neutral, which R1 counts as passed) adds
-// nothing to `passed every check`, and the CI message is where each check is named by its word.
+// than closing the one around it. The failed and cancelled names, and the failed commit status
+// contexts, stay unquoted in a worker's task, as they were before the daemon read the skipped
+// group, so a settlement with no skipped run gives the task it gave before, word for word
+// (dispatch://INFRA-4135 R3), whatever other word GitHub gave each run: the word of a check that
+// passed (success or neutral, which R1 counts as passed) adds nothing to `passed every check`, and
+// the CI message is where each check is named by its word. An architect's task quotes them too
+// (acceptanceSettled).
 func settlementDetail(fact intake.PullRequestChecks) string {
+	return describeSettlement(fact, func(name string) string { return name })
+}
+
+// describeSettlement is settlementDetail's text, with each failed or cancelled check name and
+// each failed commit status context written as name writes it; a skipped name is always quoted.
+func describeSettlement(fact intake.PullRequestChecks, name func(string) string) string {
+	named := func(list []string) string {
+		written := make([]string, len(list))
+		for i, one := range list {
+			written[i] = name(one)
+		}
+		return strings.Join(written, ", ")
+	}
 	head := fact.HeadSHA
 	if len(head) > 12 {
 		head = head[:12]
@@ -704,9 +741,9 @@ func settlementDetail(fact intake.PullRequestChecks) string {
 	var detail string
 	switch {
 	case len(fact.Failing) > 0:
-		detail = head + " failed " + strings.Join(fact.Failing, ", ")
+		detail = head + " failed " + named(fact.Failing)
 	case len(fact.Cancelled) > 0:
-		detail = head + " had " + strings.Join(fact.Cancelled, ", ") + " cancelled"
+		detail = head + " had " + named(fact.Cancelled) + " cancelled"
 	case len(skipped) > 0:
 		detail = head + " had no failed or cancelled check"
 	case len(failed) > 0:
@@ -721,9 +758,9 @@ func settlementDetail(fact intake.PullRequestChecks) string {
 	case 0:
 		return detail
 	case 1:
-		return detail + "; failed commit status " + failed[0]
+		return detail + "; failed commit status " + name(failed[0])
 	default:
-		return detail + "; failed commit statuses " + strings.Join(failed, ", ")
+		return detail + "; failed commit statuses " + named(failed)
 	}
 }
 
