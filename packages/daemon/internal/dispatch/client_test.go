@@ -61,6 +61,48 @@ func TestListIssuesFiltersStatusesWithoutChangingDispatchOrder(t *testing.T) {
 	}
 }
 
+// ParkedLabelled asks Dispatch's listing for the project's issues that carry the legion label in
+// backlog or icebox, filtered by Dispatch, and reads each row with its primary document: the
+// fields a person's approval decides by, read with no issue's detail.
+func TestParkedLabelledReadsTheListingOfParkedLabelledIssues(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/issues" {
+			t.Fatalf("request = %s %s, want GET /api/v1/issues", r.Method, r.URL.Path)
+		}
+		query := r.URL.Query()
+		if got := query.Get("project"); got != "LEGION" {
+			t.Fatalf("project query = %q, want LEGION", got)
+		}
+		if got := query["label"]; !reflect.DeepEqual(got, []string{LegionLabel}) {
+			t.Fatalf("label query = %q, want [%s]", got, LegionLabel)
+		}
+		if got := query["status"]; !reflect.DeepEqual(got, []string{"backlog", "icebox"}) {
+			t.Fatalf("status query = %q, want [backlog icebox]", got)
+		}
+		assertBearer(t, r)
+		writeJSON(t, w, []map[string]any{
+			{"key": "LEGION-4", "title": "Parked root", "status": "icebox", "rank": "a", "labels": []string{"Legion"}, "primary_artifact_id": "artifact-4", "last_seq": 12},
+			{"key": "LEGION-5", "title": "Parked child", "status": "backlog", "rank": "b", "parent": "LEGION-4", "labels": []string{"legion"}, "primary_artifact_id": ""},
+		})
+	}))
+	defer server.Close()
+
+	issues, err := New(server.URL, BearerTransport(dispatchToken, nil)).ParkedLabelled(context.Background(), "LEGION")
+	if err != nil {
+		t.Fatalf("read the parked labelled issues: %v", err)
+	}
+	if len(issues) != 2 {
+		t.Fatalf("parked labelled issues = %#v, want the two Dispatch listed", issues)
+	}
+	root, child := issues[0].Issue(), issues[1].Issue()
+	if root.Key != "LEGION-4" || root.Status != "icebox" || root.Parent != nil || !root.HandedOver || root.PrimaryArtifactID != "artifact-4" || root.LastSeq != 12 {
+		t.Fatalf("first issue = %#v, want LEGION-4 in icebox with no parent, handed over, its spec artifact-4, at sequence 12", root)
+	}
+	if child.Key != "LEGION-5" || child.Status != "backlog" || child.Parent == nil || *child.Parent != "LEGION-4" || !child.HandedOver || child.PrimaryArtifactID != "" {
+		t.Fatalf("second issue = %#v, want LEGION-5 in backlog under LEGION-4, handed over, with no spec", child)
+	}
+}
+
 // release_children reads a child from the project's listing when Dispatch's detail read of it
 // fails, as the summary made an Issue (api's cachedIssueReader), and the copy of Dispatch's issues
 // takes that Issue as a reading of all five values: the Issue keeps the labels the listing showed,
@@ -68,9 +110,9 @@ func TestListIssuesFiltersStatusesWithoutChangingDispatchOrder(t *testing.T) {
 func TestASummaryAsAnIssueKeepsItsLabels(t *testing.T) {
 	parent := "LEGION-1"
 	summary := IssueSummary{Key: "LEGION-2", Title: "child", Status: "todo", Parent: &parent, Rank: "b", Labels: []string{"frontend", "Legion"},
-		HandedOver: true, LastSeq: 7, ResolvedRepo: "acme/widgets", BlockedBy: []string{"LEGION-3"}, ClaimedBy: "session:architect"}
+		HandedOver: true, PrimaryArtifactID: "artifact-2", LastSeq: 7, ResolvedRepo: "acme/widgets", BlockedBy: []string{"LEGION-3"}, ClaimedBy: "session:architect"}
 	want := Issue{Key: "LEGION-2", Title: "child", Status: "todo", Parent: &parent, Rank: "b", Labels: []string{"frontend", "Legion"},
-		HandedOver: true, LastSeq: 7, ResolvedRepo: "acme/widgets", BlockedBy: []string{"LEGION-3"}, Claim: &Claim{Kind: "session", ID: "architect"}}
+		HandedOver: true, PrimaryArtifactID: "artifact-2", LastSeq: 7, ResolvedRepo: "acme/widgets", BlockedBy: []string{"LEGION-3"}, Claim: &Claim{Kind: "session", ID: "architect"}}
 	if got := summary.Issue(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the summary as an Issue = %#v, want %#v", got, want)
 	}
@@ -1465,7 +1507,7 @@ func TestEveryWriteNamesTheSessionItsClientWritesAs(t *testing.T) {
 // *HTTPClient is a row of that table or one of the reads below, which send no actor, and each name
 // the two lists hold is a method the client has.
 func TestEveryMethodOfTheClientIsAReadOrAWriteOfTheTable(t *testing.T) {
-	reads := []string{"ListIssues", "GetIssue", "WebhookAppInstalled", "Artifacts", "Ask", "Reviews", "DocumentVersion",
+	reads := []string{"ListIssues", "ParkedLabelled", "GetIssue", "WebhookAppInstalled", "Artifacts", "Ask", "Reviews", "DocumentVersion",
 		"EventsAfter", "MessageBodiesSince", "Approval", "ApprovedVersionBefore", "ArtifactChanges", "PlanDocument", "Handoff",
 		"Whoami"}
 	listed := map[string]string{}

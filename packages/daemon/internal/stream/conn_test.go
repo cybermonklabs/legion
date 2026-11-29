@@ -1032,12 +1032,13 @@ func TestATokenRequestTheShimCannotAnswerIsRefused(t *testing.T) {
 func TestWorkspaceWorkOfAnOlderShimIsARefusal(t *testing.T) {
 	h := startListener(t, harnessOptions{})
 	p := h.connect(testToken)
+	const budget = 5 * time.Minute
 	result := async(func() error {
-		_, err := h.conn().WorkspaceWork(context.Background(), "INFRA-945", runtime.WorkspaceWorkTimeout)
+		_, err := h.conn().WorkspaceWork(context.Background(), "INFRA-945", budget)
 		return err
 	})
 	request := p.expect(shimwire.TypeWorkspaceWork).(shimwire.WorkspaceWork)
-	if request.ID == "" || request.Issue != "INFRA-945" || request.TimeoutMs != int(runtime.WorkspaceWorkTimeout.Milliseconds()) {
+	if request.ID == "" || request.Issue != "INFRA-945" || request.TimeoutMs != int(budget.Milliseconds()) {
 		t.Fatalf("the shim received %+v, want the issue and the read's budget", request)
 	}
 	p.send(shimwire.Response{ID: request.ID, Command: shimwire.TypeWorkspaceWork, Success: false, Error: "Unknown command: workspace-work"})
