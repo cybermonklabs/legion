@@ -353,7 +353,10 @@ function readDeclarations(css: string): Declaration[] {
     const char = css[index];
 
     // A comment opener inside an unquoted URL is part of the address, not a CSS comment.
-    if ((char === "u" || char === "U") && (index === 0 || !HASH_SUFFIX_PATTERN.test(css[index - 1]))) {
+    if (
+      (char === "u" || char === "U") &&
+      (index === 0 || !HASH_SUFFIX_PATTERN.test(css[index - 1]))
+    ) {
       URL_OPENER.lastIndex = index;
       if (URL_OPENER.test(css)) {
         const end = readBalanced(css, URL_OPENER.lastIndex - 1);
