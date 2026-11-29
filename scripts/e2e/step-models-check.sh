@@ -11,8 +11,9 @@
 # daemon's JSON log, whose lines "workflow: a step used a read of its agent's calls" it reads.
 # --agents names a JSON file that gives each claim its harness (omp or claude), its transcript
 # and its setModel. setModel is the model that the deployment's settings give the claim's role,
-# the role its name ends in, and the architect's acceptance step too. A claim that runs steps of
-# other roles, a keyed agent such as the implementer of `implementer:a tester:a`, also gives
+# the role its name ends in, with a number after it for a second agent of one role
+# (`…-implementer-2`), and the architect's acceptance step too. A claim that runs steps of other
+# roles, a keyed agent such as the implementer of `implementer:a tester:a`, also gives
 # setModelByRole: an object from each such role to the model the settings give that role. Read
 # each from those settings, never from a record, and keep a copy of the settings as evidence.
 #

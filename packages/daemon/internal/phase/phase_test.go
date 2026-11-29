@@ -139,12 +139,13 @@ func TestADeploymentRoleLeavesTheStepPhase(t *testing.T) {
 // than today's moves back by its own order (workflow's Walk.MovesBack), so a move back of one
 // task, testing-reviewing, is a forward pair of Order; a task whose steps name two roles of the
 // deployment runs both as step, so one moves back to the other by step-step; and a task that
-// names one of Legion's own roles at two steps, implementer:a reviewer implementer:a, moves back
-// from step 3 to step 1 by implementing-implementing. It holds BackwardPairs first, in their
-// order, then the 21 forward pairs of Order, then the pairs of step, then the five self-pairs.
-// Those six self-pairs are the only pairs that hold one phase two times, and a phase outside Order
-// and step is in no pair. Retro and merging stand once at the end of every line, so neither has a
-// self-pair: no line can move back from either to itself.
+// names one of Legion's own roles at two steps, of two agents as in implementer reviewer
+// implementer or of one as in implementer:a reviewer implementer:a, moves back from step 3 to
+// step 1 by implementing-implementing. It holds BackwardPairs first, in their order, then the 21
+// forward pairs of Order, then the pairs of step, then the five self-pairs. Those six self-pairs
+// are the only pairs that hold one phase two times, and a phase outside Order and step is in no
+// pair. Retro and merging stand once at the end of every line, so neither has a self-pair: no
+// line can move back from either to itself.
 func TestMovePairsTakeTheStepPairs(t *testing.T) {
 	pairs := MovePairs()
 	if len(pairs) != 62 {

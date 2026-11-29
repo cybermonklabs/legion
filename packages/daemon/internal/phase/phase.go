@@ -108,8 +108,9 @@ func BackwardPairs() []string {
 // the deployment defines runs as step wherever it stands in its task, so a move back may leave or
 // reach step, and one from such a step to an earlier one is step-step. A role of Legion's own may
 // also stand at two steps, so a move back from the later to the earlier is that phase's self-pair:
-// in `implementer:a reviewer implementer:a`, a move back from step 3 to step 1 is
-// implementing-implementing. Those six self-pairs are the only pairs of a phase with itself.
+// in `implementer reviewer implementer`, whose two implementer steps are two agents, and in
+// `implementer:a reviewer implementer:a`, whose two are one agent, a move back from step 3 to step
+// 1 is implementing-implementing. Those six self-pairs are the only pairs of a phase with itself.
 // It is the whole vocabulary the readers of a move share: the engine counts a move
 // back under its pair, the config loader refuses a hook naming a pair outside it, and the outbox
 // refuses a hook prompt of a move outside it (record.HookPrompt). A pair missing here is not a

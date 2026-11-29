@@ -117,14 +117,15 @@ func TestAHookNamesAMoveOfAnyOrder(t *testing.T) {
 	}
 }
 
-// A task can name one role at two steps, the steps of one agent, and its line then makes a move
-// back from implementing: `implementer:a reviewer implementer:a` goes back from its second
-// implementer step to its reviewer step, implementing-reviewing, and the engine counts that move
-// (workflow's Walk.MovesBack), so a hook that names it fires and the loader takes it. So do the
-// tester and the owner's acceptance between two implementer steps, and the move back from the
-// second implementer step to the first, implementing-implementing. Each row's steps are held to
-// the plan's checks first (plan.Refusals takes them, and plan.Line puts the move's to before its
-// from), so the premise is theirs and not this file's.
+// A task can name one role at two steps, the steps of one agent or of two, and its line then makes
+// a move back from implementing: `implementer:a reviewer implementer:a`, one implementer agent,
+// and `implementer reviewer implementer`, two, each go back from the second implementer step to
+// the reviewer step, implementing-reviewing, and the engine counts that move (workflow's
+// Walk.MovesBack), so a hook that names it fires and the loader takes it. So do the tester and the
+// owner's acceptance between two implementer steps, and the move back from the second implementer
+// step to the first, implementing-implementing. Each row's steps are held to the plan's checks
+// first (plan.Refusals takes them, and plan.Line puts the move's to before its from), so the
+// premise is theirs and not this file's.
 func TestAHookNamingAMoveBackOfARoleAtTwoStepsLoads(t *testing.T) {
 	d := plan.Deployment{Roles: plan.BuiltinRoles()}
 	for _, tc := range []struct{ move, steps string }{
@@ -132,6 +133,10 @@ func TestAHookNamingAMoveBackOfARoleAtTwoStepsLoads(t *testing.T) {
 		{"implementing-reviewing", "implementer:a reviewer implementer:a"},
 		{"implementing-accepting", "implementer:a acceptance:owner implementer:a"},
 		{"implementing-implementing", "implementer:a reviewer implementer:a"},
+		{"implementing-testing", "implementer tester implementer"},
+		{"implementing-reviewing", "implementer reviewer implementer"},
+		{"implementing-accepting", "implementer acceptance:owner implementer"},
+		{"implementing-implementing", "implementer reviewer implementer"},
 	} {
 		steps, err := plan.ParseSteps(tc.steps)
 		if err != nil {

@@ -6,18 +6,21 @@
 // and judges a later version's change of a running task (RunningChange); it holds no store and
 // calls nothing.
 //
-// Of this repository's packages it imports internal/phase and internal/redact alone, so both the
-// configuration loader, which reads a project's default steps with this grammar and these checks,
-// and the workflow, which walks the line they make (Line), can import it.
+// Of this repository's packages it imports internal/phase, internal/claim and internal/redact
+// alone, phase imports claim alone, and claim and redact import no package of Legion's, so both
+// the configuration loader, which reads a project's default steps with this grammar and these
+// checks, and the workflow, which walks the line they make (Line), can import it.
 package plan
 
 import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
@@ -67,6 +70,46 @@ func AgentOf(task string, place int, s Step) Agent {
 
 // Owner says whether a is the owner of its task.
 func (a Agent) Owner() bool { return a.Key == "owner" }
+
+// AgentID is an agent in one string, the identity a start names it by and a claim records the
+// agent of its session by: `key:<key>` for the agent of a key, and `step:<place>:<task>` for the
+// agent of a step with no key, its place first, so no task id can make two agents one string. Two
+// agents are one exactly when their AgentIDs are equal. "" names no agent. It is not the agent's
+// name (claim.Agent), which is the last part of its claim's token and which two agents of an issue
+// can hold in turn.
+type AgentID string
+
+// ID is the identity of a (AgentID). A claim records the ID of the agent whose session it holds
+// (supervise.Claim.SessionAgent), and every start of a step names its step's
+// (record.SuperviseRequest.Agent), so the claim starts in a new session exactly where the two differ.
+func (a Agent) ID() AgentID {
+	if a.Key != "" {
+		return AgentID("key:" + a.Key)
+	}
+	return AgentID("step:" + strconv.Itoa(a.Place) + ":" + a.Task)
+}
+
+// Key is the key of the agent id names, and false for the agent of a step with no key and for "",
+// which names no agent.
+func (id AgentID) Key() (string, bool) {
+	key, ok := strings.CutPrefix(string(id), "key:")
+	return key, ok && key != ""
+}
+
+// StoredAgentName is the name of the agent of a step whose agent key is key and whose stored name
+// is stored: the last part of that agent's claim token, the one rule every reader of a stored step
+// names its agent by (the record's PlanStep.AgentName, and the store's read of a plan's agents for
+// an issue pod's slots). A step of the key owner names none, since its agent is the tree's
+// architect, whose token names the tree and no name on the issue. Every other step holds its name,
+// which 20261128145833 gave every step a release before the stored names wrote, except where the
+// first form of that migration ran: a row it left holds "" and reads as no name, and the third pass
+// of record.NameAgents leaves such a step to its fourth.
+func StoredAgentName(key string, stored claim.Agent) claim.Agent {
+	if (Agent{Key: key}).Owner() {
+		return ""
+	}
+	return stored
+}
 
 // DefaultTask is the id of the one task of an issue whose owner gives no plan, or whose
 // experiment's group takes none, which runs the project's default steps.
@@ -277,14 +320,15 @@ func Line(steps []Step) []phase.Phase {
 // read off those two checks, over every task of at most MostEnumeratedSteps steps, each step any of
 // Legion's five roles or two roles of a deployment, a role at any number of steps (eachTakenTask),
 // so a later release whose checks take another line moves the set with them. A task can name one
-// role at two steps that one agent works, so `implementer:a reviewer implementer:a` moves back
-// from implementing to reviewing, and from its second implementer step to its first,
-// implementing-implementing. A step of a role the deployment defines runs as step wherever it
-// stands, whatever its name, so two such roles of the type testing, which may stand before the
-// implementer or after it, stand for every role a deployment defines, and make the pairs of step,
-// step-step among them. In this release it holds 49 of the 62 pairs of phase.MovePairs. The other
-// 13 are a move back of no line: each step phase, step among them, to retro or to merging, and
-// retro to merging, since the retro and the merge end every line, in that order. The
+// role at two steps, of two agents or of one, so `implementer reviewer implementer` and
+// `implementer:a reviewer implementer:a` each move back from implementing to reviewing, and from
+// the second implementer step to the first, implementing-implementing. A step of a role the
+// deployment defines runs as step wherever it stands, whatever its name, so two such roles of the
+// type testing, which may stand before the implementer or after it, stand for every role a
+// deployment defines, and make the pairs of step, step-step among them. In this release it holds
+// 49 of the 62 pairs of phase.MovePairs. The other 13 are a move back of no line: each step phase,
+// step among them, to retro or to merging, and retro to merging, since the retro and the merge end
+// every line, in that order. The
 // configuration loader takes a hook's moves from this set alone (config's readHookMoves), so no
 // hook names a move that never fires.
 func CanMoveBack(from, to phase.Phase) bool {
@@ -299,19 +343,16 @@ var movesBack = sync.OnceValue(func() map[string]bool { return movesBackOf(MostE
 // bound would read tasks of every length. Three is enough. A move back leaves one place of a line
 // for an earlier one, each place a step or Legion's retro or merge, which end every line. Take a
 // task Refusals takes and keep only its first implementer step and the steps the move leaves and
-// reaches, at most three steps, in their order, with their keys given anew: owner on acceptance,
-// a on each step of another role that stands at two of the three, and none on the rest. A key
-// changes no phase a step runs as (RunsAs reads the role alone), so the shorter task's line makes
-// the same move back, and the checks take it too (stepReasons). Each cause of a step's role and
-// place stands on a step the longer task holds on the same side of the same first implementer
-// step, which gave the longer task no such cause; no implementer is held off by that first
-// implementer step; a key is refused for none of the keys given; and a second agent that starts
-// with the role another agent started with is held off by the keys, since the steps of a role at
-// two places are one agent and every other step is an agent of a role no other step holds.
+// reaches, at most three steps, in their order, with their keys given anew: owner on acceptance
+// and none on the rest. A key changes no phase a step runs as (RunsAs reads the role alone), so
+// the shorter task's line makes the same move back, and the checks take it too (stepReasons). Each
+// cause of a step's role and place stands on a step the longer task holds on the same side of the
+// same first implementer step, which gave the longer task no such cause; no implementer is held
+// off by that first implementer step; and a key is refused for none of the keys given.
 // TestMovesBackPairsLoseNoPairPastMostEnumeratedSteps reads one step more and finds no pair more.
 // Two steps are too few: their tasks make 21 of the 49 pairs, since a move between two steps,
-// neither of them the first implementer step, needs that step too, as `implementer:a reviewer
-// implementer:a` does for implementing-reviewing.
+// neither of them the first implementer step, needs that step too, as `implementer reviewer
+// implementer` and `implementer:a reviewer implementer:a` do for implementing-reviewing.
 const MostEnumeratedSteps = 3
 
 // movesBackOf is each pair, written "<from>-<to>" (phase.Pair), whose to stands before its from on

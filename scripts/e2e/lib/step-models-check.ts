@@ -12,8 +12,8 @@ import { dirname, isAbsolute, resolve } from "node:path";
 //
 // Each `--steps` file is what `dispatch steps --issue <KEY>` printed, in `--issue` order. The
 // `--agents` file gives each claim its harness, its transcript and its setModel, the model of the
-// role its name ends in, and a claim that runs steps of other roles, a keyed agent, its
-// setModelByRole (agentsOf).
+// role its name ends in, with a number after it for a second agent of one role, and a claim that
+// runs steps of other roles, a keyed agent, its setModelByRole (agentsOf).
 
 /** The two harnesses an agents file names: Oh My Pi and Claude Code. */
 export type Harness = "omp" | "claude";
@@ -370,21 +370,27 @@ interface Agent {
   transcript: string;
   /**
    * The model the settings give each role whose steps the claim runs, by the role a step record
-   * names: the claim's setModel under its own role, the role its name ends in, and each role of
-   * its setModelByRole, as a keyed agent of `implementer:a tester:a` runs the tester's step in the
-   * implementer's claim. A role the claim's setModelByRole names takes that model, its own role
-   * too.
+   * names: the claim's setModel under its own role, the role its name ends in, with a number after
+   * it for a second agent of one role (`…-implementer-2`), and each role of its setModelByRole, as
+   * a keyed agent of `implementer:a tester:a` runs the tester's step in the implementer's claim. A
+   * role the claim's setModelByRole names takes that model, its own role too.
    */
   models: Map<string, string>;
 }
 
 /**
  * A claim token of an issue's agent, `legion-<project>-<issue project>-<number>-<name>`. None of
- * the parts before the name holds a `-`, so the name, the role of the agent's first step, is
- * everything after the fourth one, and may hold a `-` of its own (the daemon's
- * `claim.Token.Cut`).
+ * the parts before the name holds a `-`, so the name, the role of the agent's first step with a
+ * number after it for a second agent of one role, is everything after the fourth one, and may hold
+ * a `-` of its own (the daemon's `claim.Token.Cut`).
  */
 const CLAIM_NAME = /^legion-[^-]+-[^-]+-[^-]+-(.+)$/;
+
+/**
+ * The name of a second or later agent of one role: the role, a `-` and the agent's number, from 2
+ * (the daemon's `claim.NumberedAgentName`), such as `implementer-2`.
+ */
+const NUMBERED_AGENT = /^(.+)-(?:[2-9]|[1-9][0-9]+)$/;
 
 /**
  * The agents file. A relative transcript path is read from the file's own directory. A claim's
@@ -425,10 +431,15 @@ function agentsOf(path: string): Map<string, Agent> {
         `the agents file ${path} gives ${claim} a setModelByRole that is no object of roles and models`,
       ]);
     }
-    // The roles of the steps the claim runs in its own role: that role, and for the architect the
-    // owner's acceptance too, a step of the role `acceptance` that the tree's architect works
-    // (`plan.RunsAs` and `phase.RoleFor` in packages/daemon).
-    const ownRoles = name === "architect" ? [name, "acceptance"] : [name];
+    // The roles of the steps the claim runs in its own role: the role its name ends in, the name
+    // with the number of a second agent of one role cut off (`implementer-2` runs the steps of the
+    // implementer), and for the architect the owner's acceptance too, a step of the role
+    // `acceptance` that the tree's architect works (`plan.RunsAs` and `phase.RoleFor` in
+    // packages/daemon). A name that ends in such a number is a role of its own where no role is the
+    // name before the number (`claim.NumberedAgentRole`), so the whole name stays one of them.
+    const numberedRole = NUMBERED_AGENT.exec(name)?.[1];
+    const ownRoles = numberedRole === undefined ? [name] : [name, numberedRole];
+    if (name === "architect") ownRoles.push("acceptance");
     const setModel = agent.setModel;
     agents.set(claim, {
       harness: agent.harness,

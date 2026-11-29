@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
@@ -83,6 +84,27 @@ func TestStepsOfOneKeyHaveOneAgent(t *testing.T) {
 	}
 	if !got[3].Owner() || got[0].Owner() || got[2].Owner() {
 		t.Errorf("owner: %v, %v and %v, want only acceptance:owner", got[3].Owner(), got[0].Owner(), got[2].Owner())
+	}
+}
+
+// A stored step names its agent by one rule, which the record and the store both read: the name
+// stored with the step, and none where it holds none. A step of the key owner names none whatever
+// it holds: its agent is the tree's architect, whose token names the tree, not the issue.
+func TestAStoredStepNamesItsAgent(t *testing.T) {
+	for _, tc := range []struct {
+		key    string
+		stored claim.Agent
+		want   claim.Agent
+	}{
+		{"", "", ""},
+		{"owner", "", ""},
+		{"owner", "acceptance", ""},
+		{"a", "implementer", "implementer"},
+		{"", "implementer-2", "implementer-2"},
+	} {
+		if got := StoredAgentName(tc.key, tc.stored); got != tc.want {
+			t.Errorf("StoredAgentName(%q, %q) = %q, want %q", tc.key, tc.stored, got, tc.want)
+		}
 	}
 }
 
@@ -245,11 +267,11 @@ func TestFromBlocksReadsTaskAndRoleBlocks(t *testing.T) {
 // line, in that order. Among the 49: a move back of another order than today's
 // (testing-reviewing, on implementer reviewer tester), a planner's move back to the implementer
 // (planning-implementing, on implementer planner), a move back from the implementer's second step
-// (implementing-reviewing, on implementer:a reviewer implementer:a) and from that step to its
-// first (implementing-implementing, on the same steps), the merge's move back to the retro, and
-// the moves of a step of a role the deployment defines, which may stand before the implementer or
-// after it: step-implementing (implementer checker), implementing-step (checker implementer) and
-// step-step (implementer checker linter).
+// (implementing-reviewing, on implementer reviewer implementer and on implementer:a reviewer
+// implementer:a) and from that step to its first (implementing-implementing, on the same steps),
+// the merge's move back to the retro, and the moves of a step of a role the deployment defines,
+// which may stand before the implementer or after it: step-implementing (implementer checker),
+// implementing-step (checker implementer) and step-step (implementer checker linter).
 func TestCanMoveBackHoldsTheMovesBackOfEveryLineSupportedTakes(t *testing.T) {
 	never := []string{
 		"planning-retro", "implementing-retro", "testing-retro", "reviewing-retro", "accepting-retro",
@@ -275,25 +297,12 @@ func TestCanMoveBackHoldsTheMovesBackOfEveryLineSupportedTakes(t *testing.T) {
 
 // eachTakenTask reads every task of at most MostEnumeratedSteps steps and none longer: the task
 // that names the implementer and the reviewer in turn up to the bound, each step the one agent of
-// key a, implementer:a reviewer:a implementer:a, is read, and the same task one step longer is
-// not, though the checks take both and a bound one step higher reads it. The fault is a bound that
-// reads no task at it, or one past it.
+// key a, implementer:a reviewer:a implementer:a, is read, and so is the same task with no key,
+// implementer reviewer implementer, each step an agent of its own; the same tasks one step longer
+// are not, though the checks take them and a bound one step higher reads them. The fault is a
+// bound that reads no task at it, or one past it.
 func TestEachTakenTaskReadsTasksOfAtMostMostEnumeratedSteps(t *testing.T) {
 	d := Deployment{Roles: BuiltinRoles()}
-	inTurn := func(n int) []Step {
-		steps := make([]Step, n)
-		for i := range steps {
-			steps[i] = Step{Role: []string{"implementer", "reviewer"}[i%2], Key: "a"}
-		}
-		return steps
-	}
-	atBound, pastBound := inTurn(MostEnumeratedSteps), inTurn(MostEnumeratedSteps+1)
-	for _, steps := range [][]Step{atBound, pastBound} {
-		p := Plan{Tasks: []Task{{ID: DefaultTask, Steps: steps}}}
-		if refused := Refusals(p, d); len(refused) != 0 {
-			t.Fatalf("the task %q is refused %+v, want it taken: the case's premise", Words(steps), refused)
-		}
-	}
 	read := func(most int) (tasks map[string]bool, longest int) {
 		tasks = map[string]bool{}
 		eachTakenTask(most, func(steps []Step) {
@@ -302,16 +311,33 @@ func TestEachTakenTaskReadsTasksOfAtMostMostEnumeratedSteps(t *testing.T) {
 		})
 		return tasks, longest
 	}
-	at, past := strings.Join(Words(atBound), " "), strings.Join(Words(pastBound), " ")
 	tasks, longest := read(MostEnumeratedSteps)
-	if !tasks[at] {
-		t.Errorf("eachTakenTask(%d) leaves out %q, a task at the bound", MostEnumeratedSteps, at)
-	}
-	if tasks[past] || longest > MostEnumeratedSteps {
-		t.Errorf("eachTakenTask(%d) reads a task of %d steps (%q read: %t), want none past the bound", MostEnumeratedSteps, longest, past, tasks[past])
-	}
-	if higher, _ := read(MostEnumeratedSteps + 1); !higher[past] {
-		t.Errorf("eachTakenTask(%d) leaves out %q, so the bound is not what keeps it out", MostEnumeratedSteps+1, past)
+	higher, _ := read(MostEnumeratedSteps + 1)
+	for _, key := range []string{"a", ""} {
+		inTurn := func(n int) []Step {
+			steps := make([]Step, n)
+			for i := range steps {
+				steps[i] = Step{Role: []string{"implementer", "reviewer"}[i%2], Key: key}
+			}
+			return steps
+		}
+		atBound, pastBound := inTurn(MostEnumeratedSteps), inTurn(MostEnumeratedSteps+1)
+		for _, steps := range [][]Step{atBound, pastBound} {
+			p := Plan{Tasks: []Task{{ID: DefaultTask, Steps: steps}}}
+			if refused := Refusals(p, d); len(refused) != 0 {
+				t.Fatalf("the task %q is refused %+v, want it taken: the case's premise", Words(steps), refused)
+			}
+		}
+		at, past := strings.Join(Words(atBound), " "), strings.Join(Words(pastBound), " ")
+		if !tasks[at] {
+			t.Errorf("eachTakenTask(%d) leaves out %q, a task at the bound", MostEnumeratedSteps, at)
+		}
+		if tasks[past] || longest > MostEnumeratedSteps {
+			t.Errorf("eachTakenTask(%d) reads a task of %d steps (%q read: %t), want none past the bound", MostEnumeratedSteps, longest, past, tasks[past])
+		}
+		if !higher[past] {
+			t.Errorf("eachTakenTask(%d) leaves out %q, so the bound is not what keeps it out", MostEnumeratedSteps+1, past)
+		}
 	}
 }
 

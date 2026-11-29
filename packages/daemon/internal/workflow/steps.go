@@ -403,12 +403,12 @@ func (e *Engine) placeToken(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 }
 
 // walkToken is the claim token of the agent of the work issue stands in at, read on w, issue's
-// walk (stepToken), and role's own token where w holds no place for at.
+// walk, at the place w's task holds while issue stands in at (Walk.placeIn), by the one rule of
+// that token (stepToken). Where w holds no place for at, placeIn gives the zero place, at which w
+// holds no step, so the token is role's own. placeToken and upgradedStart read it, and stepReach
+// reads the same place and token beside that place's agent.
 func (e *Engine) walkToken(issue record.Issue, w Walk, at phase.Phase, role claim.Role) (claim.Token, error) {
-	place, ok := w.placeIn(at)
-	if !ok {
-		return stepClaim(issue, issue.Key, role)
-	}
+	place, _ := w.placeIn(at)
 	return e.stepToken(issue, w, place, role)
 }
 
