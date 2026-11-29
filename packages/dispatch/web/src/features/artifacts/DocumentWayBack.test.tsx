@@ -60,6 +60,33 @@ function toolbar(): DocumentToolbar {
   };
 }
 
+test("Name version says it is busy while the version is named", () => {
+  const artifact = document({ primary: true });
+  const header = (isNamingVersion: boolean) => (
+    <MemoryRouter>
+      <ArtifactHeader
+        artifact={artifact}
+        highlight={false}
+        showVersionPicker={false}
+        toolbar={{ ...toolbar(), isNamingVersion }}
+        version={undefined}
+      >
+        {null}
+      </ArtifactHeader>
+    </MemoryRouter>
+  );
+  const view = render(header(false));
+  try {
+    const opener = screen.getByRole("button", { name: "Name version" });
+    view.rerender(header(true));
+    expect(opener.textContent).toBe("Naming…");
+    expect(opener).toHaveAccessibleName("Naming…");
+    expect(opener).toHaveAttribute("aria-disabled", "true");
+  } finally {
+    view.unmount();
+  }
+});
+
 function Location(): ReactNode {
   const { pathname, search } = useLocation();
   return <output data-testid="location">{`${pathname}${search}`}</output>;

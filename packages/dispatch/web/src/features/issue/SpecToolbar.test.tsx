@@ -1,13 +1,28 @@
-import { beforeAll, expect, test } from "bun:test";
-import { act, render, screen, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import { beforeAll, expect, spyOn, test } from "bun:test";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { http } from "msw";
 import { useState } from "react";
+import { MemoryRouter } from "react-router-dom";
 
+import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { focusedName } from "../../__tests__/held-press";
+import { answerRequests } from "../../__tests__/network";
+import {
+  artifact,
+  createQueryClient,
+  documentSurfaceHandlers,
+} from "../../__tests__/proof-document";
+import { ApiError, api } from "../../api/client";
+import type { Version } from "../../api/types";
 import { NameVersionDialog } from "../doc/NameVersionDialog";
-import type { DocumentToolbar } from "../doc/ProofDocument";
+import { type DocumentToolbar, ProofDocument } from "../doc/ProofDocument";
+import { DocumentRuntime } from "../doc/runtime";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
+import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { KeymapProvider } from "../shell/KeymapProvider";
 import { SpecToolbar } from "./SpecToolbar";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -117,5 +132,145 @@ test("Name keeps the focus once its dialog closes while the version is named", a
     stopFocusFixup();
     await act(async () => answer.resolve());
     view.unmount();
+  }
+});
+
+const summary = "Tightened the intro";
+const namedVersion: Version = {
+  authors: [{ id: "alice", kind: "user" }],
+  created_at: "2026-09-10T00:00:00Z",
+  named: true,
+  number: 1,
+  summary,
+};
+
+function renderNamingSpec() {
+  const queryClient = createQueryClient();
+  answerRequests(
+    http.get("/api/v1/artifacts/:id/text", () =>
+      Response.json({
+        markdown: "The live document",
+        token: "sha256:spec-text",
+        unsettled: true,
+        version: null,
+      })
+    ),
+    ...documentSurfaceHandlers()
+  );
+  const { runtime } = fakeDocumentRuntime({ text: "The live document" });
+  const answer = Promise.withResolvers<Version>();
+  const write = spyOn(api, "createArtifactVersion").mockReturnValue(answer.promise);
+
+  function NamingSpec() {
+    const [toolbar, setToolbar] = useState<DocumentToolbar>();
+    return (
+      <>
+        {toolbar === undefined ? null : toolbarView(toolbar)}
+        <ProofDocument
+          artifact={artifact}
+          highlight={undefined}
+          isClosed={false}
+          onToolbarChange={setToolbar}
+          onVersionChange={() => {}}
+          owner={{ key: "CORE-1", kind: "issue" }}
+          showDiff={false}
+          user={{ event_head: "0", kind: "user", login: "alice" }}
+        />
+      </>
+    );
+  }
+
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <KeymapProvider>
+          <DocumentRuntime.Provider value={runtime}>
+            <MarginProvider>
+              <NamingSpec />
+            </MarginProvider>
+          </DocumentRuntime.Provider>
+        </KeymapProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  return {
+    answer,
+    write,
+    async saveAndEscape(user: UserEvent) {
+      const opener = screen.getByRole("button", { name: "Name version" });
+      act(() => opener.focus());
+      await user.keyboard("{Enter}");
+      const dialog = screen.getByRole("dialog", { name: "Name this version" });
+      const field = within(dialog).getByRole("textbox", { name: "What changed?" });
+      act(() => field.focus());
+      await user.keyboard(`${summary}{Enter}`);
+      await waitFor(() => expect(write).toHaveBeenCalledTimes(1));
+      expect(dialog).toBeInTheDocument();
+      await user.keyboard("{Escape}");
+      expect(dialog).not.toBeInTheDocument();
+      return opener;
+    },
+    async close() {
+      stopFocusFixup();
+      view.unmount();
+      await act(async () => answer.resolve(namedVersion));
+      write.mockRestore();
+    },
+  };
+}
+
+test("Name says it is busy once its dialog closes while the version is named", async () => {
+  const naming = renderNamingSpec();
+  try {
+    const opener = await naming.saveAndEscape(userEvent.setup());
+    expect(opener.textContent).toBe("Naming…");
+    expect(opener).toHaveAccessibleName("Naming version…");
+    expect(opener).toHaveAttribute("aria-disabled", "true");
+    expect(opener).toHaveFocus();
+  } finally {
+    await naming.close();
+  }
+});
+
+test("Escape in the version dialog keeps Name held while the version is named", async () => {
+  const user = userEvent.setup();
+  const naming = renderNamingSpec();
+  try {
+    const opener = await naming.saveAndEscape(user);
+    expect(opener).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(naming.write).toHaveBeenCalledTimes(1);
+
+    await act(async () => naming.answer.resolve(namedVersion));
+    await waitFor(() => expect(opener).not.toHaveAttribute("aria-disabled"));
+    expect(opener.textContent).toBe("Name");
+    expect(opener).toHaveAccessibleName("Name version");
+    expect(opener).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("dialog", { name: "Name this version" })).toBeInTheDocument();
+    expect(naming.write).toHaveBeenCalledTimes(1);
+  } finally {
+    await naming.close();
+  }
+});
+
+test("a naming save refused after Escape does not show its error on the next opening", async () => {
+  const user = userEvent.setup();
+  const naming = renderNamingSpec();
+  try {
+    const opener = await naming.saveAndEscape(user);
+    expect(opener.getAttribute("aria-disabled")).toBe("true");
+    await act(async () => {
+      naming.answer.reject(new ApiError(400, { code: "INVALID_VERSION", error: "refused" }));
+    });
+    await waitFor(() => expect(opener).not.toHaveAttribute("aria-disabled"));
+
+    await user.keyboard("{Enter}");
+    const dialog = screen.getByRole("dialog", { name: "Name this version" });
+    expect(within(dialog).queryByRole("alert")).not.toBeInTheDocument();
+  } finally {
+    await naming.close();
   }
 });

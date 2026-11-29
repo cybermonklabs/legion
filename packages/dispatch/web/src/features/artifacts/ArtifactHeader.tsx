@@ -138,9 +138,8 @@ export function ArtifactHeader({
 
   // One button, placed by the branch below: it leads the row's non-wrapping box where there is
   // no version to diff, and sits before that box where there is one. It is held, not disabled,
-  // while the version it names is saving: the naming dialog gives the focus back to it as it
-  // closes, in the commit before the page learns that the save has ended (`isNamingVersion`), and
-  // a disabled button there would drop that focus onto the page's body.
+  // until the save answers. The dialog can close before then and return focus to this button.
+  // A disabled button would drop that focus onto the page's body.
   const nameVersion =
     toolbar === undefined ? null : (
       <button
@@ -149,7 +148,7 @@ export function ArtifactHeader({
         {...heldPress(toolbar.isNamingVersion, toolbar.requestNamedVersion)}
         type="button"
       >
-        Name version
+        {toolbar.isNamingVersion ? "Naming…" : "Name version"}
       </button>
     );
 

@@ -500,9 +500,12 @@ export function ProofDocument({
   isClosedRef.current = isClosed;
   userRef.current = user;
 
+  const { isPending: isNamingVersion, reset: resetNameVersion } = nameVersion;
   const requestNamedVersion = useCallback(() => {
+    if (isNamingVersion) return;
+    resetNameVersion();
     setIsNameDialogOpen(true);
-  }, []);
+  }, [isNamingVersion, resetNameVersion]);
   // The answer itself goes through the shared ask card; the document's own reads (text, blocks,
   // versions) refresh once it lands, since the server writes the outcome into the block, and a
   // host that selected the question hears of its answer too.
@@ -665,7 +668,7 @@ export function ProofDocument({
       connection,
       pending,
       copyBlockLink,
-      isNamingVersion: nameVersion.isPending,
+      isNamingVersion,
       requestNamedVersion,
       versions,
     });
@@ -673,7 +676,7 @@ export function ProofDocument({
     connection,
     pending,
     copyBlockLink,
-    nameVersion.isPending,
+    isNamingVersion,
     onToolbarChange,
     page,
     requestNamedVersion,
@@ -1104,12 +1107,13 @@ export function ProofDocument({
       <NameVersionDialog
         error={nameVersion.error}
         onClose={() => {
-          nameVersion.reset();
+          // Reset detaches the mutation observer even if the request is still out.
+          if (!isNamingVersion) resetNameVersion();
           setIsNameDialogOpen(false);
         }}
         onSave={(summary) => nameVersion.mutate(summary)}
         open={isNameDialogOpen}
-        saving={nameVersion.isPending}
+        saving={isNamingVersion}
       />
       {nameVersion.unanswered === undefined ? null : (
         <LandedWithoutAnswer what={`The version “${nameVersion.unanswered.variables}”`} />
