@@ -204,26 +204,43 @@ func TestFromTreeAddsTupleNeedsAfterWrittenNeeds(t *testing.T) {
 		t.Errorf("task d has needs %q, unresolved %q, element needs %q; want [b a c], [%q %q], [guide]",
 			d.Needs, d.Unresolved, d.ElementNeeds, written, "block:"+spaced)
 	}
+	const foreignBlock = "dispatch://ACME-2/artifact/plan-md#b-x"
+	const foreignIssue = "dispatch://ACME-3"
+	blockX := TreeNeed{Kind: "block", StoreID: "ACME-2/tree#x"}
+	blockY := TreeNeed{Kind: "block", StoreID: "ACME-2/tree#y"}
+	blockZ := TreeNeed{Kind: "block", StoreID: "ACME-2/tree#z"}
 	for _, tc := range []struct {
-		name, word string
-		end        TreeNeed
+		name, word, kept string
+		ends             []TreeNeed
 	}{
-		{"foreign block", "dispatch://ACME-2/artifact/plan-md#b-x", TreeNeed{Kind: "block", StoreID: "ACME-2/tree#x"}},
-		{"foreign issue", "dispatch://ACME-3", TreeNeed{Kind: "issue", StoreID: "ACME-3"}},
+		{"foreign block", foreignBlock, "", []TreeNeed{blockX}},
+		{"foreign issue", foreignIssue, "", []TreeNeed{{Kind: "issue", StoreID: "ACME-3"}}},
+		{"own issue", "dispatch://ACME-1", "", []TreeNeed{{Kind: "issue", StoreID: "ACME-1"}}},
+		{"keeps different block", foreignBlock, "block:ACME-2/tree#y", []TreeNeed{blockY}},
+		{"keeps block beside issue", foreignIssue, "block:ACME-2/tree#x", []TreeNeed{blockX}},
+		{"keeps tuple-only block", "", "block:ACME-2/tree#z", []TreeNeed{blockZ}},
+		{"keeps first slug for tuple block", "", "block:ACME-2/tree#z", []TreeNeed{blockZ, {Kind: "block", StoreID: "ACME-2/plan-md#z"}}},
+		{"tree path does not identify written block", "dispatch://ACME-2/tree#b-x", "block:ACME-2/tree#x", []TreeNeed{blockX}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := taskNeeding("a", tc.word)
 			document := planOf(t, 2, a)
 			tree, err := FromTree(document.ArtifactID, planDocument, 2, Tree{Blocks: []TreeBlock{
-				{Block: a, Document: treeRoom, TupleNeeds: []TreeNeed{tc.end}},
+				{Block: a, Document: treeRoom, TupleNeeds: tc.ends},
 			}, Room: map[string]string{planDocument: treeRoom}})
 			if err != nil {
 				t.Fatal(err)
 			}
 			deployment := Deployment{Roles: BuiltinRoles()}
 			want := Validate(document, deployment)
-			if got := Validate(tree, deployment); len(want) != 1 || !reflect.DeepEqual(got, want) {
-				t.Errorf("tree refusals = %+v; want the document's one refusal %+v", got, want)
+			if (tc.word == "" && len(want) != 0) || (tc.word != "" && len(want) != 1) {
+				t.Fatalf("document refusals for needs %q = %+v; want one reason per written word", tc.word, want)
+			}
+			if tc.kept != "" {
+				want = append(want, Refusal{Task: "a", Reason: "task a needs " + tc.kept + ", which names no task of this plan."})
+			}
+			if got := Validate(tree, deployment); !reflect.DeepEqual(got, want) {
+				t.Errorf("tree refusals = %+v; want %+v", got, want)
 			}
 		})
 	}

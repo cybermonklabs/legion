@@ -119,15 +119,16 @@ func FromTree(artifactID, document string, version int, tree Tree) (Plan, error)
 		return at.ID
 	})
 	if err == nil && hasTupleNeeds {
-		issue, _, _ := strings.Cut(strings.TrimPrefix(document, "dispatch://"), "/")
-		tree.addTupleNeeds(&p, documents, issue)
+		tree.addTupleNeeds(&p, documents)
 	}
 	return p, err
 }
 
-// addTupleNeeds appends tuple targets after the written needs of each task without repeating
-// a block address. Out-of-plan targets retain their whole store reference for validation.
-func (tree Tree) addTupleNeeds(p *Plan, documents map[string]string, issue string) {
+// addTupleNeeds appends targets after a task's written needs. A target is a duplicate if a written
+// need or an earlier target names the same block address, the same issue and block for a block
+// without an address, or the same issue for an issue target. Other targets use their store key.
+// Targets outside the plan keep their full store reference for validation.
+func (tree Tree) addTupleNeeds(p *Plan, documents map[string]string) {
 	tasks := make(map[string]*Task, len(p.Tasks))
 	for i := range p.Tasks {
 		task := &p.Tasks[i]
@@ -144,7 +145,7 @@ func (tree Tree) addTupleNeeds(p *Plan, documents map[string]string, issue strin
 		}
 		seenBlocks := make(map[BlockAt]bool)
 		seenEnds := make(map[[2]string]bool)
-		var writtenExternal map[externalNeed]bool
+		seenIssueNeeds := make(map[issueNeedKey]bool)
 		for _, id := range task.Needs {
 			seenBlocks[BlockAt{Document: documents[id], ID: id}] = true
 		}
@@ -158,17 +159,13 @@ func (tree Tree) addTupleNeeds(p *Plan, documents map[string]string, issue strin
 			if at.ID != "" {
 				seenBlocks[at] = true
 			}
-			if external, ok := externalWrittenNeed(word, at, issue); ok {
-				if writtenExternal == nil {
-					writtenExternal = make(map[externalNeed]bool)
-				}
-				writtenExternal[external] = true
+			if key, ok := writtenIssueNeed(word, at); ok {
+				seenIssueNeeds[key] = true
 			}
 		}
 		for _, target := range block.TupleNeeds {
 			at := target.At
-			end := [2]string{target.Kind, target.StoreID}
-			if seenEnds[end] || seenBlocks[at] {
+			if at.ID != "" && seenBlocks[at] {
 				continue
 			}
 			if at.ID != "" {
@@ -183,54 +180,53 @@ func (tree Tree) addTupleNeeds(p *Plan, documents map[string]string, issue strin
 						continue
 					}
 				}
-			} else if len(writtenExternal) != 0 {
-				if external, ok := target.externalNeed(issue); ok && writtenExternal[external] {
+			} else if key, ok := target.issueNeed(); ok {
+				if seenIssueNeeds[key] {
 					continue
 				}
+				seenIssueNeeds[key] = true
+			} else {
+				end := [2]string{target.Kind, target.StoreID}
+				if seenEnds[end] {
+					continue
+				}
+				seenEnds[end] = true
 			}
-			seenEnds[end] = true
 			task.Unresolved = append(task.Unresolved, target.Kind+":"+target.StoreID)
 		}
 	}
 }
 
-// externalNeed identifies another issue, or a block of that issue by id without its document slug.
-// A foreign block's written document can differ from its store slug, for example plan-md and tree.
-type externalNeed struct{ issue, block string }
+// issueNeedKey identifies an issue or a block whose store slug may differ from its written slug.
+type issueNeedKey struct{ issue, block string }
 
-func externalWrittenNeed(word string, at BlockAt, localIssue string) (externalNeed, bool) {
+func writtenIssueNeed(word string, at BlockAt) (issueNeedKey, bool) {
 	ref, ok := strings.CutPrefix(word, "dispatch://")
 	if !ok {
-		return externalNeed{}, false
+		return issueNeedKey{}, false
 	}
-	if at.Document == "" {
-		return externalNeed{issue: ref}, ref != "" && ref != localIssue && !strings.ContainsAny(ref, "/#")
+	document, _, hasBlock := strings.Cut(ref, "#b-")
+	if !hasBlock {
+		return issueNeedKey{issue: ref}, ref != "" && !strings.ContainsAny(ref, "/#")
 	}
-	doc, ok := strings.CutPrefix(at.Document, "dispatch://")
-	if !ok || at.ID == "" {
-		return externalNeed{}, false
-	}
-	issue, path, _ := strings.Cut(doc, "/")
-	if issue == "" || issue == localIssue {
-		return externalNeed{}, false
-	}
+	issue, path, _ := strings.Cut(document, "/")
 	slug, artifact := strings.CutPrefix(path, "artifact/")
-	if path != "spec" && path != "tree" && (!artifact || slug == "" || strings.Contains(slug, "/")) {
-		return externalNeed{}, false
+	if issue == "" || at.ID == "" || (path != "spec" && (!artifact || slug == "" || strings.Contains(slug, "/"))) {
+		return issueNeedKey{}, false
 	}
-	return externalNeed{issue: issue, block: at.ID}, true
+	return issueNeedKey{issue: issue, block: at.ID}, true
 }
 
-func (target TreeNeed) externalNeed(localIssue string) (externalNeed, bool) {
+func (target TreeNeed) issueNeed() (issueNeedKey, bool) {
 	switch target.Kind {
 	case "issue":
-		return externalNeed{issue: target.StoreID}, target.StoreID != "" && target.StoreID != localIssue
+		return issueNeedKey{issue: target.StoreID}, target.StoreID != ""
 	case "block":
 		address, block, _ := strings.Cut(target.StoreID, "#")
 		issue, slug, _ := strings.Cut(address, "/")
-		return externalNeed{issue: issue, block: block}, issue != "" && issue != localIssue && slug != "" && block != ""
+		return issueNeedKey{issue: issue, block: block}, issue != "" && slug != "" && block != ""
 	default:
-		return externalNeed{}, false
+		return issueNeedKey{}, false
 	}
 }
 
