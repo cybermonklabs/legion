@@ -6,6 +6,7 @@ import { ApiError, api } from "../../../api/client";
 import type { Agent, DeliveryCapability, Message } from "../../../api/types";
 import { submitOnModifiedEnter } from "../../../hooks/submitOnModifiedEnter";
 import { useSending } from "../../../hooks/useSending";
+import { inputMethodKey } from "../../../lib/input-method-key";
 import {
   bgTransparent,
   pageComposer,
@@ -168,7 +169,14 @@ export function MessageBox({
           }}
           onKeyDown={(event) => {
             if (submitOnModifiedEnter(event)) return;
-            if (event.key === "Escape" && onLeave !== undefined && !event.nativeEvent.isComposing) {
+            // The Escape that ends an input method's composition is the input method's
+            // (`inputMethodKey`), Safari's unmarked one at keyCode 229 among them: the box stays,
+            // with its words and the caret.
+            if (
+              event.key === "Escape" &&
+              onLeave !== undefined &&
+              !inputMethodKey(event.nativeEvent)
+            ) {
               event.preventDefault();
               event.stopPropagation();
               onLeave();

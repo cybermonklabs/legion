@@ -1300,3 +1300,40 @@ test("a nearest-edge hand-off waits for an undrawn row and places its measured c
   await endWindowScroll();
   expect(box.scrollTop).toBe(1603);
 });
+
+// `j` onto a row the box has not drawn scrolls the box to it and focuses it once the virtualizer
+// draws it, a render or more on. A reader who acts before then - a press in another field, and
+// words typed there - has put the focus where they want it, and the row drawn after that would
+// take the focus and the rest of their words. Here the scroll that draws the row comes once the
+// reader has typed, as a loaded machine's scroll comes.
+test("a reader who moves to another field before j's undrawn row is drawn keeps the focus and the words typed there", async () => {
+  const user = userEvent.setup();
+  linesTall();
+  draw(
+    <KeymapProvider>
+      <Scope />
+      <Deploys pageSize={100} pager={null} rowHeight={LINE_PX} rows={manyDeploys(60)} />
+      <input aria-label="Elsewhere" />
+    </KeymapProvider>
+  );
+  const table = await screen.findByRole("table", { name: "Deploys deploys" });
+  const box = screen.getByTestId("deploys-scroll");
+  // The virtualizer's own scroll to the row, which happy-dom answers with no scroll event: the
+  // case scrolls the box itself once the reader has typed.
+  const scrollTo = spyOn(box, "scrollTo").mockImplementation(() => {});
+  restores.push(() => scrollTo.mockRestore());
+  const last = listed(table).at(-1);
+  expect(listed(table).length, "the box drew every row, so none is left undrawn").toBeLessThan(60);
+  const next = Number(last?.slice(1)) + 1;
+  act(() => table.querySelector<HTMLElement>(`[data-deploy-row="${last}"]`)?.focus());
+  await user.keyboard("j");
+  expect(listed(table), "the box drew j's row at once").not.toContain(`d${next}`);
+  const elsewhere = screen.getByRole<HTMLInputElement>("textbox", { name: "Elsewhere" });
+  await user.click(elsewhere);
+  await user.keyboard("ab");
+  scrollBoxTo(box, (next - 1) * LINE_PX);
+  await endWindowScroll();
+  expect(listed(table), "the scroll drew no row of j's").toContain(`d${next}`);
+  expect(document.activeElement, "j's row took the focus from the other field").toBe(elsewhere);
+  expect(elsewhere.value).toBe("ab");
+});

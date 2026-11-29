@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type RefObject, useEffect, useLayoutEffect, useRef } from "react";
 
 import { whoAmIQuery } from "../../api/queries";
+import { abortOnReaderAct } from "../../lib/reader-acts";
 import { EVENT_FRESH } from "../refs/reference-target";
 import { ENTRY_CONTROLS } from "./details-leaves";
 import { type HistoryDay, type HistoryTurn, threadOf } from "./history-model";
@@ -43,7 +44,9 @@ export function drawnTurn(root: ParentNode | null, id: string): HTMLElement | un
  * on. Each of these ends with the focus where it is, as the outline ends a landing under a node it
  * draws no row of, but for one whose reply takes that node out of this history
  * (`HeldLanding.leavesHistory`), and so does one whose new turn no read has drawn once the read's
- * wait is out (`LANDING_WAIT_MS`), and one still waiting as the history goes.
+ * wait is out (`LANDING_WAIT_MS`), one still waiting as the history goes, and one the reader has
+ * acted since (`READER_ACTS`) - a key, or a press in another field and words typed there - which
+ * put the focus where they want it, as the outline's does (`IssueTree.tsx`).
  */
 export function useHistoryLanding({
   bringIntoBox,
@@ -76,6 +79,15 @@ export function useHistoryLanding({
   // a landing waits, and answered by the shell's own read of them.
   const signedIn = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH, enabled: landing !== undefined });
   const reader = signedIn.data?.login;
+  // The watch of the reader's acts that starts as the landing is set, in the commit that sets it,
+  // before the landing below first looks for the reader's turn, and ends with it.
+  const landingActs = useRef<AbortController | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (landing === undefined) return;
+    const acted = abortOnReaderAct();
+    landingActs.current = acted;
+    return () => acted.abort();
+  }, [landing]);
   useLayoutEffect(() => {
     if (landing === undefined || endLanding === undefined) return;
     if (endsAtMount || drawer?.open === false) {
@@ -103,6 +115,7 @@ export function useHistoryLanding({
     const landedOn = to === undefined ? undefined : drawnTurn(list.current, to.id);
     if (landedOn === undefined) return;
     endLanding();
+    if (landingActs.current?.signal.aborted === true) return;
     bringIntoBox(landedOn);
     const control = landedOn.querySelector<HTMLElement>(ENTRY_CONTROLS);
     if (control !== null) handTo(control);

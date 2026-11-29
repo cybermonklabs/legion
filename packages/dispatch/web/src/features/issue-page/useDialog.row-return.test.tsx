@@ -16,6 +16,18 @@ function Palette({ onClose }: { onClose: () => void }) {
   );
 }
 
+/** The search bar's stand-in: the same palette, whose box focuses itself as it is drawn
+ *  (`autoFocus`), in the commit that opens the dialog, before any layout effect of the dialog's. */
+function FieldPalette({ onClose }: { onClose: () => void }) {
+  const dialog = useDialog<HTMLDivElement>({ onClose, open: true });
+  return (
+    <div aria-label="Search" ref={dialog.containerRef} role="dialog">
+      {/* biome-ignore lint/a11y/noAutofocus: a field that takes the focus as it is drawn is the case under test */}
+      <input aria-label="Search for" autoFocus />
+    </div>
+  );
+}
+
 /** The navigation sheet's stand-in: a dialog whose Open search closes it and opens the palette in
  *  one handler, as the navigation sheet's Search and New issue do (`app.tsx`). */
 function Sheet({ onClose, onSearch }: { onClose: () => void; onSearch: () => void }) {
@@ -33,9 +45,9 @@ function Sheet({ onClose, onSearch }: { onClose: () => void; onSearch: () => voi
  * A row whose acts are drawn only while the focus is inside the row, as a focused row of the new
  * page draws its Copy reference, a palette that Ctrl+K opens and Escape closes, and a sheet that
  * the row's Menu opens. `marked` puts the dialog's return mark on the row, as `NodeRow` does on
- * its focusable element.
+ * its focusable element, and `field` draws the palette whose box focuses itself.
  */
-function Page({ marked }: { marked: boolean }) {
+function Page({ field = false, marked }: { field?: boolean; marked: boolean }) {
   const [open, setOpen] = useState(false);
   const [sheet, setSheet] = useState(false);
   const [within, setWithin] = useState(false);
@@ -65,7 +77,13 @@ function Page({ marked }: { marked: boolean }) {
           </button>
         ) : null}
       </div>
-      {open ? <Palette onClose={() => setOpen(false)} /> : null}
+      {open ? (
+        field ? (
+          <FieldPalette onClose={() => setOpen(false)} />
+        ) : (
+          <Palette onClose={() => setOpen(false)} />
+        )
+      ) : null}
       {sheet ? (
         <Sheet
           onClose={() => setSheet(false)}
@@ -135,6 +153,43 @@ test("with no marked ancestor the focus goes to the body, as before", async () =
     ).toHaveFocus();
   } finally {
     unmount();
+  }
+});
+
+// A dialog whose field focuses itself as it opens - the search bar's box, by `autoFocus` - finds
+// the focus in that field at its layout effect, and reads the act it was opened from before that
+// field took it (`openerRef`). The row marked around the act is the act's: closed after the act
+// has gone with the row's focus, the palette gives the focus to that row, without scrolling the
+// page. Read around the field, which stands in no row, the mark gave it to the body.
+test("a dialog whose field focused itself, closed after its act has gone, gives the focus to the act's row", async () => {
+  const user = userEvent.setup();
+  const view = render(
+    <KeymapProvider>
+      <Page field marked />
+    </KeymapProvider>
+  );
+  try {
+    act(() => screen.getByRole("treeitem").focus());
+    act(() => screen.getByRole("button", { name: "Copy reference" }).focus());
+    await user.keyboard("{Control>}k{/Control}");
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "Search for" })).toHaveFocus());
+    expect(
+      screen.queryByRole("button", { name: "Copy reference" }),
+      "the act stayed drawn once the row lost the focus to the palette's box"
+    ).toBeNull();
+    const row = screen.getByRole("treeitem");
+    const rowFocus = spyOn(row, "focus");
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog"), "Escape left the palette open").toBeNull();
+    expect(
+      row,
+      `the palette's close left the focus on ${document.activeElement?.tagName}`
+    ).toHaveFocus();
+    expect(rowFocus.mock.calls, "the palette's close scrolled the page to the row").toEqual([
+      [{ preventScroll: true }],
+    ]);
+  } finally {
+    view.unmount();
   }
 });
 
