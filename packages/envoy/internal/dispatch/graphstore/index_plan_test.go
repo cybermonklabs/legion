@@ -145,9 +145,8 @@ var planCacheModes = []string{"force_custom_plan", "force_generic_plan"}
 // which is what naming the kinds buys. Under the generic plan it still reads that inbox through
 // an index and not by a scan of the log, and the run prints the rows it read.
 //
-// It also prints the bytes a row the store costs at this test's own size (reportBytesARow). The
-// sizing's growth projection does not read that figure: it reads measuredBytesARow
-// (graphcensus/sizing.go), measured on a store of 1,050,010 tuples.
+// It also prints the bytes a row the store costs at this test's own size (reportBytesARow), a
+// figure the sizing's growth projection does not read.
 //
 // The seed's floor (planSeedFloor) is proven only for the 16 plans this test reads now, the 8
 // reads of storeReads under both modes, each of which M3 of

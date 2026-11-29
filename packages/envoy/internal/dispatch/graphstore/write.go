@@ -623,9 +623,7 @@ func queueAppend(b *store.WriteBatch, write appending) {
 
 // appendRows is the most tuples and nodes one statement of an append binds together: a write
 // of a few thousand rows, which is every write a request makes, is one statement, and a version
-// of 150,001 blocks is 37 of about 2 MB of arguments each. queueAppend reads it through appendCut,
-// which the test of the order sets to 64 rows, so that the test cuts an append of 94 nodes and as
-// many relations rather than one of 8,492 (TestAnAppendPastOneStatementLandsInTheOrderOfOne).
+// of 150,001 blocks is 37 of about 2 MB of arguments each. queueAppend reads it through appendCut.
 const appendRows = 8192
 
 // appendCut is the cut queueAppend makes, appendRows, and nothing in the product writes it. Only

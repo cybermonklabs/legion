@@ -445,18 +445,10 @@ func holdWrite(t *testing.T, database *store.Store, hold *lockstep.Hold, nodes [
 }
 
 // followTheBackfill runs Backfill on a connection of its own while holds hold their rows, follows
-// the run through them with lockstep.Follow, and answers the run's report once Follow returns.
-// Follow lets go of each hold the run's backend queues behind, one at a time, and reads where the
-// run waits each time (lockstep.RequireStoppedAt). Once the run answers, Follow holds the order the
-// run queued behind them in to the store's lock order (lockstep.RequireTheStoreLockOrder), fails on
-// the run's error, and fails on a node or tuple row the run committed with a negative cause
-// (storetest.RequireNoMarkedCause). A statement waits on one lock at a time, so a run queued behind
-// two holds at once is a failure of the test's own reading. Each wait for the run to queue behind a
-// hold still held, or to answer, goes through the shared wait, so a run that does neither is waiting
-// on something the test does not hold, and fails where that wait gives up, naming the holds it
-// queued behind so far. The order is read before a failed run fails the test, since a batch that
-// takes a step too early can fail on it: a projection row written before its node is refused by the
-// foreign key, and the order is what names the step.
+// the run through them with lockstep.Follow, whose doc says what it holds the run to, and answers
+// the run's report once Follow returns. Follow reads the order the run queued in before a failed
+// run fails the test, since a batch that takes a step too early can fail on it: a projection row
+// written before its node is refused by the foreign key, and the order is what names the step.
 //
 // The run's own pool is closed by a cleanup startBackfill registered, which waits for the run's
 // connection. Follow's cleanup, registered after it, runs before it and lets go of every hold, so a

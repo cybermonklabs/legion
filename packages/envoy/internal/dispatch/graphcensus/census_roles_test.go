@@ -30,19 +30,16 @@ const censusRoleHolder = "ses_census_role_holder"
 // for Envoy's role and session buckets, which this package has none of: every role is claimed by
 // censusRoleHolder, a live session that subscribed itself, so a role route is forwarded to it. It
 // judges that session on the windows roles.Buckets judges one on (roles.Windows), at one moment of
-// its own (at): the holder's record is stamped at that moment, and the windows' Now answers the
-// same moment, so the liveness the outbox reads and the stamp it judges stand on one clock, the
-// stand-in's. Its users take that moment once from the wall clock as they build it, and no verdict
-// compares it with another clock.
-type censusRoles struct {
-	roles.Windows
-	at time.Time
-}
+// its own, which the windows' Now answers: the holder's record is stamped at that moment too, so
+// the liveness the outbox reads and the stamp it judges stand on one clock, the stand-in's. Its
+// users take that moment once from the wall clock as they build it (newCensusRoles), and no
+// verdict compares it with another clock.
+type censusRoles struct{ roles.Windows }
 
-// newCensusRoles is a censusRoles at the moment at: its holder's record is stamped at that moment,
-// and its windows judge the record at it.
+// newCensusRoles is a censusRoles at the moment at: its windows judge its holder's record at that
+// moment, and the record is stamped at it.
 func newCensusRoles(at time.Time) censusRoles {
-	return censusRoles{Windows: roles.Windows{Now: func() time.Time { return at }}, at: at}
+	return censusRoles{roles.Windows{Now: func() time.Time { return at }}}
 }
 
 func (censusRoles) RoleClaim(context.Context, string) (envoystore.RoleClaim, error) {
@@ -50,7 +47,7 @@ func (censusRoles) RoleClaim(context.Context, string) (envoystore.RoleClaim, err
 }
 
 func (holders censusRoles) Holder(context.Context, string) (session.SessionEntry, error) {
-	return session.SessionEntry{SelfSubscribed: true, UpdatedAt: holders.at.UnixMilli()}, nil
+	return session.SessionEntry{SelfSubscribed: true, UpdatedAt: holders.Now().UnixMilli()}, nil
 }
 
 func (censusRoles) LastSeen(string) int64 { return 0 }

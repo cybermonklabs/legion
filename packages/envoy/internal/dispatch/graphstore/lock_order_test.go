@@ -778,10 +778,11 @@ func requireCommitted(t *testing.T, done chan error, what string) {
 }
 
 // locksAwaited names each lock the backend pid waits for, by its type and mode, and the backends
-// that block it (pg_blocking_pids), or answers "no lock". It is the last reading of the waits here
-// that watch one backend (waitForTheHolderItWaitsOn, requireUnblockedBy), the one
-// storetest.WaitForQueuedBehind gives when it gives up. It reads pg_locks through holder's own
-// connection, as storetest.QueuedBehind does and for the reason storetest.WaitForLockWaiters gives.
+// that block it (pg_blocking_pids), or answers "no lock". It is the last reading of
+// waitForTheHolderItWaitsOn, which watches one backend behind two holders, the one
+// storetest.WaitForQueuedBehind gives for one holder when it gives up. It reads pg_locks through
+// holder's own connection, as storetest.QueuedBehind does and for the reason
+// storetest.WaitForLockWaiters gives.
 func locksAwaited(t *testing.T, ctx context.Context, holder pgx.Tx, pid uint32) string {
 	t.Helper()
 	var waits string

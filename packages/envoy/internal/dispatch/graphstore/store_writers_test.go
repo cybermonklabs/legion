@@ -168,11 +168,10 @@ func readForStoreWrites(path string) storeWriteRead {
 	if !bytes.Contains(source, []byte("graphstore")) && !spellsAStoreTable(source) {
 		return storeWriteRead{}
 	}
-	relative, err := filepath.Rel(moduleRoot, path)
+	relative, err := repositoryPath(moduleRoot, path)
 	if err != nil {
 		return storeWriteRead{err: fmt.Errorf("read the module's source under %s: %w", moduleRoot, err)}
 	}
-	relative = filepath.ToSlash(relative)
 	files := token.NewFileSet()
 	file, err := parser.ParseFile(files, relative, source, parser.SkipObjectResolution)
 	if err != nil {
@@ -204,19 +203,7 @@ func spellsAStoreTable(source []byte) bool {
 // hasPrefixFold is whether text starts with word, which is written in lower-case ASCII, each of
 // its letters in either case.
 func hasPrefixFold(text []byte, word string) bool {
-	if len(text) < len(word) {
-		return false
-	}
-	for i := range len(word) {
-		c := text[i]
-		if 'A' <= c && c <= 'Z' {
-			c += 'a' - 'A'
-		}
-		if c != word[i] {
-			return false
-		}
-	}
-	return true
+	return len(text) >= len(word) && bytes.EqualFold(text[:len(word)], []byte(word))
 }
 
 // lockStepDriver is a driver as storeWriteCallSites names one: a package's directory, a '#', and

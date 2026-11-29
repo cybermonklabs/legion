@@ -203,8 +203,11 @@ var storeRowRemoval = regexp.MustCompile(`(?i)\b(` +
 	`(?:delete\s+from\s+(?:only\s+)?` +
 	`|truncate\s+(?:table\s+)?(?:(?:only\s+)?` + removalTable + `(?:\s*\*)?\s*,\s*)*(?:only\s+)?` +
 	`|drop\s+table\s+(?:if\s+exists\s+)?(?:` + removalTable + `\s*,\s*)*)` +
-	`(?:` + removalName + `\s*\.\s*){0,2}(?:graph_(?:nodes|tuples)|(?-i:"graph_(?:nodes|tuples)"))` +
+	`(?:` + removalName + `\s*\.\s*){0,2}(?:` + storeTables + `|(?-i:"` + storeTables + `"))` +
 	`)(?:\s*(?:[^a-z0-9_$.\s]|\z)|\s+[^.\s])`)
+
+// storeTables is the store's two tables, as storeRowRemoval and storeTableName match them.
+const storeTables = `graph_(?:nodes|tuples)`
 
 // storeRemoval is one statement found that takes rows out of the store: the file, from the
 // repository's root, the line its verb is on, and the clause as the scan read it.
@@ -250,8 +253,8 @@ func (piece segment) slice(from, to int) segment {
 }
 
 // storeTableName is the run of text every statement storeRowRemoval matches holds: graph_nodes
-// or graph_tuples, in any case, as storeRowRemoval reads them.
-var storeTableName = regexp.MustCompile(`(?i)graph_(?:nodes|tuples)`)
+// or graph_tuples, in any case, as storeRowRemoval reads them (storeTables).
+var storeTableName = regexp.MustCompile(`(?i)` + storeTables)
 
 // storeRemovalsIn is every statement of value that takes rows out of the store, once its SQL
 // comments are gone, each on the line of the piece its verb is in. A statement wholly inside a

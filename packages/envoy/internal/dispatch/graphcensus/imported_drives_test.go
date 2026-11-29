@@ -56,7 +56,6 @@ const (
 type writersRig struct {
 	database  *store.Store
 	documents *docs.Service
-	clock     *clocktest.Fake
 	handler   http.Handler
 	// arrived is signalled once the held mention's send reaches the listener, and release lets it
 	// answer.
@@ -71,14 +70,15 @@ type writersRig struct {
 func newWritersRig(t *testing.T) *writersRig {
 	t.Helper()
 	ctx := context.Background()
-	rig := &writersRig{clock: clocktest.Held(), arrived: make(chan struct{}, 1)}
+	rig := &writersRig{arrived: make(chan struct{}, 1)}
+	clock := clocktest.Held()
 	released := make(chan struct{})
 	var once sync.Once
 	rig.release = func() { once.Do(func() { close(released) }) }
 	record := func(session string) map[string]any {
 		return map[string]any{
 			"session_id": session, "title": session, "capabilities": []string{"btw", "steer"},
-			"state": envoy.StateLive, "last_seen": rig.clock.Now().UnixMilli(),
+			"state": envoy.StateLive, "last_seen": clock.Now().UnixMilli(),
 		}
 	}
 	known := []string{heldSession, refusedSession, messageSession}
@@ -158,7 +158,7 @@ func newWritersRig(t *testing.T) *writersRig {
 		// timers never fire on their own, so the held send waits on the test for as long as the
 		// test holds it. The refused session's stand-in answers 500, which a sender does not
 		// retry, so no take-over window runs and production's twelve-second window stays.
-		Clock:  rig.clock,
+		Clock:  clock,
 		Docs:   rig.documents,
 		Events: broker,
 	})
@@ -365,7 +365,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 			refused := decoded[model.Comment](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/comments", map[string]any{
 				"body": "Can you take this, @" + refusedSession + "?", "mentions": []map[string]any{{"target": "session:" + refusedSession}},
 			}, "alice", http.StatusCreated)).ID
-			r.settledAttempts(t, "comment", refused, "failed")
+			r.settledAttempts(t, "comment", refused, model.DeliveryStateFailed)
 			r.mentioned = refused
 		},
 		Drive: func(t *testing.T) {
