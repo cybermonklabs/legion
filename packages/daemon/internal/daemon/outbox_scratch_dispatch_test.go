@@ -312,7 +312,7 @@ func TestRoleHoldersLandInScratchDispatch(t *testing.T) {
 }
 
 // scratchRoleHolders is the set of role holders the scratch Dispatch at baseURL names on issue, read
-// with the agent token token through the scratch Dispatch client (dispatchAnswerWith).
+// with the agent token token.
 func scratchRoleHolders(t *testing.T, baseURL, token, issue string) []dispatch.RoleHolder {
 	t.Helper()
 	status, body := dispatchAnswerWith(t, baseURL, http.MethodGet, "/api/v1/issues/"+url.PathEscape(issue)+"/role-holders", nil, bearing(token))

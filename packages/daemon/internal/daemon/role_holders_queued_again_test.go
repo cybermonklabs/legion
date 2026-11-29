@@ -23,12 +23,12 @@ import (
 const heldPublishWait = 2 * time.Minute
 
 // heldRoleHoldersPublish is a real Dispatch client whose first role-holder publication is held
-// inside its PUT: the call sends the set it carries on entered, and goes on to Dispatch only once
-// release is closed or its context ends. Every later publication goes straight through. So a test
-// changes a claim while a worker of the board lane is inside that PUT with the set it read before
-// the change, the moment a claim that readies mid-publication meets in production, and races for
-// nothing. The lane's context is drain's, whose cleanup ends it, so a test that fails while the PUT
-// is held leaves no lane blocked behind it.
+// inside its PUT: the call sends the set it carries on entered, and goes on to Dispatch once
+// release is closed; when its context ends first, it returns that context's error. Every later
+// publication goes straight through. So a test changes a claim while a worker of the board lane is
+// inside that PUT with the set it read before the change, the moment a claim that readies
+// mid-publication meets in production, and races for nothing. The lane's context is drain's, whose
+// cleanup ends it, so a test that fails while the PUT is held leaves no lane blocked behind it.
 type heldRoleHoldersPublish struct {
 	dispatch.Client
 	entered chan []dispatch.RoleHolder
