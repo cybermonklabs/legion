@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/privatebucket"
 )
 
 // A switch of a project to private first closes it to developer boxes (access.StartClosing): the

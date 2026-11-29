@@ -235,7 +235,6 @@ func (s *server) whoami(w http.ResponseWriter, r *http.Request) {
 		WriteJSON(w, http.StatusOK, whoamiUser{
 			Kind: "user", Login: actor.ID, Scopes: scopes, Origins: origins,
 			Admin: s.isAdmin(actor), MemberKind: access.MemberKindLabel(kind),
-			Origins: origins,
 		})
 		return
 	}
