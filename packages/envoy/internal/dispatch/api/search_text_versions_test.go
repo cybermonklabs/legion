@@ -306,23 +306,28 @@ func TestTheKeywordFillWritesWhileTheServerAnswers(t *testing.T) {
 	last := backlog[len(backlog)-1].ID
 
 	fill := startKeywordFill(t, filled)
-	fill.AwaitLine(t, keywordBatchLine)
+	keywordAwaitLineFrom(t, fill, 0, keywordBatchLine)
 	if cursor := textversionstest.Cursor(t, filled.database); cursor >= last {
 		t.Fatalf("the fill's first batch took the cursor to %d, the backlog's last event %d: nothing is left to catch up beside the requests", cursor, last)
 	}
 	before := len(fill.Lines(t, keywordBatchLine))
+	// The rounds run until the fill has caught up the backlog. A round usually outlasts a batch and
+	// its rest, so the cursor moves while it runs and the next round begins at once; after a round
+	// in which the cursor stood, the row waits for it to move before the next. Each round thus
+	// begins with the cursor past where the one before began, and a fill that writes no more of
+	// the backlog fails naming where its cursor stands, at the shared wait's give-up.
 	var rounds [][]keywordAnswer
-	// The rounds run until the fill has caught up, however many that takes on this machine; a fill
-	// that never catches up fails by name before the test binary's deadline (binaryDeadlineGuard).
-	guard := binaryDeadlineGuard(t)
-	for round := 1; textversionstest.Cursor(t, filled.database) < last; round++ {
-		select {
-		case <-guard:
-			t.Fatalf("the fill had not caught up the backlog after %d rounds of requests, %s before the test binary's deadline: its cursor is %d of %d",
-				round-1, binaryDeadlineMargin, textversionstest.Cursor(t, filled.database), last)
-		default:
-		}
-		rounds = append(rounds, keywordRound(t, filled, round, fill.Wake))
+	for cursor := textversionstest.Cursor(t, filled.database); cursor < last; {
+		rounds = append(rounds, keywordRound(t, filled, len(rounds)+1, fill.Wake))
+		stood := cursor
+		cursor = testwait.Until(t, fmt.Sprintf("the keyword fill's cursor to move past event %d, where it stood as round %d of requests began, toward the backlog's last event %d", stood, len(rounds), last), func() (int64, bool) {
+			cursor := textversionstest.Cursor(t, filled.database)
+			if cursor > stood {
+				return cursor, true
+			}
+			fill.Wake()
+			return cursor, false
+		})
 	}
 	if during := len(fill.Lines(t, keywordBatchLine)) - before; during < 2 {
 		t.Fatalf("the fill wrote %d batches while %d rounds of requests ran, want at least two", during, len(rounds))
@@ -468,12 +473,12 @@ func TestTheKeywordFillPausesWhileTheAnswersReadIsSlow(t *testing.T) {
 	// have ended at the earliest: the transaction start Postgres recorded for each
 	// (keywordRecordCursorWrites), against the database's clock read before the release.
 	keywordAwaitLineFrom(t, fill, pausedAt, keywordContinuesLine)
-	testwait.UntilPolling(t, 100*time.Millisecond, fmt.Sprintf("the cursor to move from %d once the fill says it continues", paused), func() (int64, bool) {
+	testwait.Until(t, fmt.Sprintf("the cursor to move from %d once the fill says it continues", paused), func() (int64, bool) {
 		cursor := textversionstest.Cursor(t, server.database)
 		return cursor, cursor != paused
 	})
 	newest := lastEventID(t, server.database)
-	testwait.UntilPolling(t, time.Second, fmt.Sprintf("the fill's cursor to reach event %d", newest), func() (int64, bool) {
+	testwait.Until(t, fmt.Sprintf("the fill's cursor to reach event %d", newest), func() (int64, bool) {
 		cursor := textversionstest.Cursor(t, server.database)
 		fill.Wake()
 		return cursor, cursor >= newest
@@ -884,16 +889,17 @@ func keywordCountLines(lines []string, prefix string) int {
 	return count
 }
 
-// keywordAwaitCursor waits until the fill's cursor reaches id, waking the fill each second.
-// Its one bound is the test binary's deadline (testwait.UntilPolling).
+// keywordAwaitCursor waits, through the shared wait, until the fill's cursor reaches id, waking the
+// fill at each ask that finds it behind.
 func keywordAwaitCursor(t *testing.T, database *store.Store, id int64, wake func()) {
 	t.Helper()
-	testwait.UntilPolling(t, time.Second, fmt.Sprintf("the fill's cursor to reach event %d (the cursor)", id), func() (int64, bool) {
+	testwait.Until(t, fmt.Sprintf("the fill's cursor to reach event %d", id), func() (int64, bool) {
 		cursor := textversionstest.Cursor(t, database)
-		if cursor < id {
-			wake()
+		if cursor >= id {
+			return cursor, true
 		}
-		return cursor, cursor >= id
+		wake()
+		return cursor, false
 	})
 }
 
