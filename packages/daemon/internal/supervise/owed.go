@@ -439,9 +439,6 @@ func (m *Machine) settleOwedWrite(ctx context.Context, method string) {
 // go before the report of the decision that made it. So the oldest owed report is still the
 // oldest fact the daemon has not been told, and the whole of what is owed is told in the order
 // the decisions made it.
-//
-// A landed write that carried an owed ready lands that ready, which countReady counts as its doc
-// says.
 func (m *Machine) makeOwedReports(reports []owedReport) {
 	ready := false
 	for _, r := range reports {

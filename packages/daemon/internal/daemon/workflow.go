@@ -3277,14 +3277,15 @@ func (w *workflowRuntime) promoteAfterHoldClears(ctx context.Context) error {
 // It is the one way a ready of any role releases the rows that wait for it
 // (dispatch://INFRA-4131/spec#b-r-wait-ready), and the ready route's own hook releases nothing
 // (claimReadyHook): the rows are released when ClaimView.Readies moves in a state that says the
-// claim is ready, at the end of the decision that moves it, and ClaimView.Readies says which
-// writes move it. A session sends its ready again each time it takes its Envoy role back, and the
-// rows that waited while it had lost that role are due at once at that ready: a publish refused
-// because no session held the role, and a controller notice that its read of the role's holder
-// held (outbox.controllerHolds), which waits for any change of the controller's claim. A machine
-// the daemon restores at boot is no change of its claim, and is not told (supervisor.restore); its
-// count starts at 0, so a restart releases no ready. The machine calls it once its decision has
-// ended, on the goroutine that made it, so it only records the keys and wakes the release.
+// claim is ready, at the end of the decision that moves it; supervise's countReady says which
+// readies move it. A session sends its ready again each time it takes its Envoy role back, and
+// where that ready moves the count, the rows that waited while it had lost that role are due at
+// once: a publish refused because no session held the role, and a controller notice that its read
+// of the role's holder held (outbox.controllerHolds), which waits for any change of the
+// controller's claim. A machine the daemon restores at boot is no change of its claim, and is not
+// told (supervisor.restore); its count starts at 0, so a restart releases no ready. The machine
+// calls it once its decision has ended, on the goroutine that made it, so it only records the keys
+// and wakes the release.
 func (w *workflowRuntime) claimChanged(before, after supervise.ClaimView) {
 	w.changed.add(record.WaitForClaim(after.Token))
 	for _, tree := range []string{before.Tree, after.Tree} {

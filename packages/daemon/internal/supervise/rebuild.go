@@ -268,9 +268,8 @@ func (m *Machine) giveBackHeld() {
 //   - turnsEnded: a count the daemon reads across decisions (internal/daemon's supervisor.add).
 //   - readies: the count of the readies the store took in this machine's life, of which a refused
 //     write takes none back; a count that fell would be read as a ready (claimChanged).
-//   - readyCounted: whether the running decision has counted a ready, which unlock clears.
-//   - failedReady: the last ready the ready route answered with a failure, which is what this
-//     daemon answered the agent, not a fact of the row.
+//   - readyChain: the claim's last ready and the plugin's retries of it, which is what this daemon
+//     answered the agent, not a fact of the row.
 //   - told: the view the claim's change is read against, so what the rebuilt claim changes is
 //     told at the end of the decision in which the read of the row lands (unlock, tellChanged).
 //   - busyRefused: a caller refused mu while the refused decision held it, which that decision's
