@@ -57,6 +57,7 @@ in build Jobs, with the runner at c159825d0, the whole `ci` run took 1,552 s wit
 | `plans/` | Generated plan families (`gen/families.ts`). |
 | `gen/` | The scripts that write every generated file, and their tests (`bun test`). |
 | `gen/report.py` | Writes the per-text and per-plan results of `REPORT.md` (`MODELS_JAVA=1`, in a build Job). |
+| `gen/deadends.py` | The witness of the reductions R1 and R2: the states where no work can happen, counted with and without them (`MODELS_JAVA=1`, in a build Job). |
 | `REPORT.md` | The results: each property, witness and planted fault at each depth, for each text and each corpus plan, with each counterexample's trace. |
 
 ## The plan form
@@ -145,6 +146,17 @@ the four violate properties read only on the fixture setups marked for them, whe
 `hold`, and a planted fault that breaks one of them shows a stuck run, a wrong start, a second retro or a merge without
 a current pass that the text itself does not give. The variant's setup of finding 7 marks `attestedMerge`, so its twin
 checks that the variant keeps it.
+
+`measureDecreases` checks the completion measure (`measure` in `workflow.qnt`): a list of naturals compared in order,
+first the budgets left (later versions, stops, refused merges, defects, failed CI results, failed reports), then the work
+left (failed reports not acted on, returned targets, rechecks to wait for, commits not yet in each head and on main, in
+the variant the passes that are or will be stale, CI results and fixes, the groups and steps left in each task, waiting
+defects, notices and offers to send, the close). An act that moves work back (a return, a replay, a restart) is paid by
+an entry above the ones it raises. A step that does not make the measure smaller breaks the property: `broken` records
+`measure`. Such a list cannot get smaller forever, so where it holds every run is finite, with no fairness assumption;
+where `completion` holds too, a run that cannot go on ends closed or with a task stopped and its owner told.
+`plan_workflow`, `deep` and `sim_deep` define it, and the manifest does not name it yet: whether it replaces
+`terminates` waits for a measurement.
 
 ## Witnesses
 
@@ -274,6 +286,31 @@ R3 asks the README to say, for each such fault, whether a property is missing or
   Witness: each planted fault and each finding reaches its violation by fixed actions in both the reduced and the
   unreduced model (`faults_test.qnt`, `workflow_test.qnt`); two faults (`fix-step-order`, `no-open-fix`) need, reduced, a
   plan where the agent is busy with its own fix or another task (`reviewByImplementer`, `sharedImplementer`).
+  **What it assumes of an implementation:** each reaction of Legion to one event commits as one transaction, so that no
+  agent, CI, GitHub or owner act lands between two of its moves. Today's daemon does that for two chains only:
+  `startTask` with its first step made ready, and `settle` with its outcome and the retro's start. It makes the others
+  in later transactions (a step's start reaching its agent, a dependent task's start after its need is done, every
+  notice's delivery) or not at all yet (`rejoin`, `tellAttested`, `confirm`, `startFix`, `runFix`, `afterFix`,
+  `nextChange`): dispatch://INFRA-6542/artifact/daemon-moves-md lists each move with its daemon function. A result
+  under `REDUCE` holds for an implementation that keeps this assumption; REPORT.md gives the measurement of `REDUCE`
+  narrowed to those two chains.
+- **A CI pass that no CI failure can follow lands at the task's last step (R1).** With `REDUCE`, a CI pass for a task
+  whose bounds give it no CI failure (`ciPassOnly`: `ciFails` is 0, or `ciTasks` does not name the task) is not offered
+  while the task runs, unless nothing else can happen; the step that brings the task to its last group may set the pass
+  at once, if that step left the task's head unchanged (`recordStep`), or leave it to come later. Nothing reads a pass
+  while its task runs: only the checks past the last step and the close read it, and each write resets it. So each run
+  maps to an R1 run through states that differ only in that CI value, with the same monitor verdicts (the step to the
+  last group keeps both choices, so the measure's verdict on that step stays too), and every R1 run is a run of the
+  unreduced model, with the pass reported just before the step that sets it. `DROP = "reduction-r1"` turns R1 off.
+  Witness: `gen/deadends.py` counts, with TLC, the states where no work can happen with R1 and R2 and without them, on
+  INFRA-1232 normal and on `plans/ci_shape_1232_sample.qnt`, both texts, with one failed report for each step and every
+  other bound 0, and exits 1 when a count differs; REPORT.md gives its counts at the head it names.
+- **The witness-only flags behind `WITNESS_FLAGS` (R2).** `tookHead`, `joinedReturn` and `nextChanged` record the last
+  act for the witnesses `didTakeHead`, `didJoinedReturn` and `didNextChange`, and change only when `WITNESS_FLAGS` is
+  true. Each module that looks for a witness binds it true (`plan_workflow`, `deep`, `sim_deep`, `fault_basis` and the
+  instances of `workflow_test.qnt`); a corpus unit of `gen/report.py`, which checks no witness, binds it false. No guard,
+  effect, monitor or property reads the flags, so with it false each run passes through states that differ only in
+  them, with the same verdicts. Witness: `gen/deadends.py`, as for R1 (it compares R1 and R2 on, against both off).
 - **Plans up to renaming of tasks.** A generated family holds one plan for each class of plans that differ only in the
   names of their tasks (`canonicalise` in `gen/families.ts`). Witness: `gen/families.test.ts` maps every renaming of a
   nested plan to one plan, and the corpus plan INFRA-1232 normal, canonicalised, is a member of `ci_shape_1232`.

@@ -12,7 +12,7 @@ module sim_deep {
   import plans_sim12 as sim12 from "./plans/sim12"
   import workflow(PLANS = examplePlans.concat(CORPUS).concat(sim12::PLANS), TEXTS = Set("approved", "variant"),
     SETUPS = FIXTURES.concat(WITNESSES), DROP = DROP, FOCUS = FOCUS, REDUCE = false, K = 1, CI_FAILS = 1, CLEANUPS = 1,
-    MERGE_REFUSALS = 1, STOPS = 1, VERSIONS = 1, DEFECTS = 1) as wf from "./workflow"
+    MERGE_REFUSALS = 1, STOPS = 1, VERSIONS = 1, DEFECTS = 1, WITNESS_FLAGS = true) as wf from "./workflow"
 
   action init = wf::init
   action step = wf::step
@@ -40,6 +40,7 @@ module sim_deep {
   val oneRetroPerMergeOnFixtures = wf::oneRetroPerMergeOnFixtures
   val attestedMergeOnFixtures = wf::attestedMergeOnFixtures
   temporal terminates = wf::terminates
+  val measureDecreases = wf::measureDecreases
 
   val didMerge = wf::didMerge
   val didReturnAfterAttestation = wf::didReturnAfterAttestation

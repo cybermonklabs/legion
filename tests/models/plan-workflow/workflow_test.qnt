@@ -28,17 +28,17 @@ module workflow_test {
   import examples.* from "./examples"
   import workflow(PLANS = examplePlans, TEXTS = Set("approved"), SETUPS = List(), DROP = "", FOCUS = "", REDUCE = false,
     K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1, VERSIONS = 1,
-    DEFECTS = 1) as w from "./workflow"
+    DEFECTS = 1, WITNESS_FLAGS = true) as w from "./workflow"
   import workflow(PLANS = examplePlans, TEXTS = Set("variant"), SETUPS = List(), DROP = "", FOCUS = "", REDUCE = false,
     K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1, VERSIONS = 1,
-    DEFECTS = 1) as v from "./workflow"
+    DEFECTS = 1, WITNESS_FLAGS = true) as v from "./workflow"
   // The same texts under the reduction: Legion's own actions run to quiescence first.
   import workflow(PLANS = examplePlans, TEXTS = Set("approved"), SETUPS = List(), DROP = "", FOCUS = "", REDUCE = true,
     K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1, VERSIONS = 1,
-    DEFECTS = 1) as wr from "./workflow"
+    DEFECTS = 1, WITNESS_FLAGS = true) as wr from "./workflow"
   import workflow(PLANS = examplePlans, TEXTS = Set("variant"), SETUPS = List(), DROP = "", FOCUS = "", REDUCE = true,
     K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1, VERSIONS = 1,
-    DEFECTS = 1) as vr from "./workflow"
+    DEFECTS = 1, WITNESS_FLAGS = true) as vr from "./workflow"
 
   pure def accepts(p) = refusals(p, "approved") == Set()
   pure val cycleTest = assert(refusals(plainCycle, "approved") == Set("cycle") and accepts(shared))

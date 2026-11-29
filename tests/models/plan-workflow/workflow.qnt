@@ -23,6 +23,10 @@ module workflow {
   const STOPS: int
   const VERSIONS: int
   const DEFECTS: int
+  // Whether the state records the last act's flags (tookHead, joinedReturn, nextChanged) that only the witnesses
+  // didTakeHead, didJoinedReturn and didNextChange read. A check of the properties alone sets it false: each
+  // property reads the same state without them.
+  const WITNESS_FLAGS: bool
 
   pure val RULES: Set[str] = Set(
     "start-needs",       // R7
@@ -927,12 +931,24 @@ module workflow {
     }).flatten()
     tasks.union(steps)
   }
-  // With the reduction, the other actions are offered only when Legion has nothing to do,
-  // so this set is empty exactly when no action at all is enabled.
+  // A CI pass of a task that the run's bounds give no CI failure is not reported while its task runs, unless
+  // nothing else can happen: nothing reads it there, and a later write resets it. The pass that came while the
+  // task ran is the one it holds when its last step passes (recordStep), or it comes later. This is the reduction
+  // R1 (README.md, "Reductions"); DROP = "reduction-r1" turns it off, for its witness (gen/deadends.py).
+  pure def ciPassOnly(w: WorkflowState, t: int): bool = actionOn("reduction-r1") and
+    (w.info.bounds.ciFails == 0 or not(w.info.bounds.ciTasks.contains(t)))
+  // With the reduction, the other actions are offered only when Legion has nothing to do, and such an early CI
+  // pass only when nothing else can happen, so this set is empty exactly when no action at all is enabled.
   pure def enabledWork(w: WorkflowState): Set[(str, Args)] = {
     if (w.closed) Set() else {
       val legion = legionMoves(w)
-      if (w.info.reduce and legion != Set()) legion else legion.union(otherMoves(w))
+      if (not(w.info.reduce)) legion.union(otherMoves(w))
+      else if (legion != Set()) legion
+      else {
+        val moves = otherMoves(w)
+        val early = moves.filter(m => m._1 == "ciReport" and w.phase.get(m._2.id) == Run and ciPassOnly(w, m._2.id))
+        if (moves != early) moves.exclude(early) else moves
+      }
     }
   }
   pure def workEnabled(w) = enabledWork(w) != Set()
@@ -1001,6 +1017,82 @@ module workflow {
           grp(before, t, before.pos.get(t)).forall(u => before.rep.get(u).rd == before.head.get(t))) and
         earlier.forall(u => after.rep.get(u).ok or (u == fixStep and before.fix.get(t).st == "ended")))
   }
+  // The completion measure: a list of naturals, compared in order (`lexLess`), that every step makes smaller.
+  // Each entry is a budget or a count of work left; an act that moves work back (a return, a replay, a restart)
+  // is paid by an entry above the ones it raises.
+  pure def countIf(c: bool): int = if (c) 1 else 0
+  pure def sumTasks(w: WorkflowState, f: int => int): int = w.info.tasks.fold(0, (n, t) => n + f(t))
+  pure def sumSteps(w: WorkflowState, f: int => int): int = w.info.steps.fold(0, (n, s) => n + f(s))
+  pure def sstRank(st: SState): int = match st { | Idle => 0 | Ready => 2 | Active => 1 | Reported => 0 }
+  // Work left in a task: a later group is less work; within a group, a ready step is more than an
+  // active one, which is more than a reported one.
+  pure val GROUP_WEIGHT = 16
+  pure def taskRank(w: WorkflowState, t: int): int = {
+    val g = nGroups(w, t)
+    val cur = current(w, t).fold(0, (n, s) => n + sstRank(w.sst.get(s)))
+    match w.phase.get(t) {
+      | Done => 0
+      | Stopped => 0
+      | Merging => 1
+      | Last => 2
+      | Run => 3 + (g - 1 - w.pos.get(t)) * GROUP_WEIGHT + cur
+      | Wait => 4 + g * GROUP_WEIGHT
+    }
+  }
+  // A failed report of the current group not acted on yet: 3 while it waits for its group's settle,
+  // 2 once handed to a fix, 1 while its task pauses for a returned target.
+  pure def pendingFailure(w: WorkflowState, s: int): int = {
+    val r = w.rep.get(s)
+    val t = task(w, s)
+    val inGroup = if (w.probe.get(t) == Set()) position(w, s) == w.pos.get(t) else w.probe.get(t).contains(s)
+    if (w.sst.get(s) != Reported or r.ok or not(inGroup)) 0
+    else if (w.paused.contains(task(w, s))) 1
+    else if (r.toFix) 2 else 3
+  }
+  pure def fixRank(st: str): int =
+    if (st == "wait") 8 else if (st == "run") 6 else if (st == "ended") 4 else if (st == "drain") 2 else 0
+  pure def staleNow(w: WorkflowState, s: int): bool = staleSteps(w, task(w, s)).contains(s)
+  // A step whose pass is stale, or whose pass will be: it is still to report, on a base that does not
+  // hold its task's head (a step of the last group or the default steps' attesters) or a live
+  // target's head. Only the variant runs a stale step again (`confirm`), so only the variant counts it.
+  pure def willBeStale(w: WorkflowState, s: int): bool = {
+    val t = task(w, s)
+    val local = position(w, s) == nGroups(w, t) - 1 or (defaultBarrier(w, t) and w.info.attesting.contains(s))
+    staleNow(w, s) or (pendingStep(w, s) and (
+      (local and not(w.head.get(t).subseteq(w.base.get(t)))) or
+      tgt(w, s).exists(j => w.phase.get(j) != Done and not(w.head.get(j).subseteq(w.base.get(t))))))
+  }
+  pure def measure(w: WorkflowState): List[int] = {
+    // Every commit a run can make: a commit's id is its step times ten plus its run, 1 to 9, so a head
+    // holds at most 9 for each step.
+    val nc = 9 * w.info.steps.size()
+    [
+      w.left.versions,
+      w.left.stops,
+      sumTasks(w, t => w.left.mergeRefusals.get(t)),
+      w.left.defects,
+      sumTasks(w, t => w.left.ciFails.get(t)),
+      sumSteps(w, s => w.info.bounds.k - w.nfail.get(s)),
+      sumSteps(w, s => pendingFailure(w, s)),
+      w.repairing.size(),
+      sumTasks(w, t => w.waitOn.get(t).size()),
+      sumTasks(w, t => nc - w.head.get(t).size()) + nc - w.mainSet.size(),
+      if (not(useVariant(w))) 0 else
+        sumSteps(w, s => 3 * countIf(willBeStale(w, s)) +
+          countIf(w.probe.get(task(w, s)).contains(s) and pendingStep(w, s) and not(willBeStale(w, s)))) +
+        sumTasks(w, t => countIf(w.probe.get(t) != Set())),
+      sumTasks(w, t => 10 * countIf(currentCi(w, t, "fail") and not(w.fixedAt.contains(t))) +
+        countIf(w.ci.get(t) == "fail") + countIf(w.ci.get(t) == "none") +
+        fixRank(w.fix.get(t).st)),
+      sumTasks(w, t => taskRank(w, t)),
+      w.defects,
+      w.announce.size() + sumTasks(w, t => countIf(w.toTell.get(t).known)),
+      sumTasks(w, t => countIf(w.offers.get(t) != Set())),
+      countIf(not(w.closed))
+    ]
+  }
+  pure def lexLess(a: List[int], b: List[int]): bool =
+    a.indices().exists(i => a[i] < b[i] and a.indices().forall(j => j < i implies a[j] == b[j]))
   pure def broken(before: WorkflowState, after: WorkflowState, label: str, args: Args): Set[str] = {
     val ts = after.info.tasks
     val ss = after.info.steps
@@ -1043,7 +1135,9 @@ module workflow {
       ("oneRetroPerMerge", merged.exists(t => after.retros.get(t) != after.merges.get(t)) or
         (label == "reportDefect" and before.phase != after.phase)),
       ("closeOnlyWhenDone", not(before.closed) and after.closed and
-        (not(allDone(after)) or not(allCiPass(after)) or after.defects != 0))
+        (not(allDone(after)) or not(allCiPass(after)) or after.defects != 0)),
+      // Every step makes the completion measure smaller.
+      ("measure", not(lexLess(measure(after), measure(before))))
     )
     checks.filter(c => c._2).map(c => c._1)
   }
@@ -1093,13 +1187,23 @@ module workflow {
     not(w.paused.contains(task(w, s))) and not(free(w, proposedAgent(w, s))))
   action recordStep(candidate, label, args) = {
     val captured = captureCertificates(state, candidate)
-    val updated = normalize(state, captured).with("tookHead", label == "takeHead")
-      .with("nextChanged", label == "nextChange")
-      .with("joinedReturn", label == "settle" and captured.joinedReturn)
-    all {
-      state' = updated,
-      viol' = viol.union(broken(state, updated, label, args))
+    val normal = normalize(state, captured).with("tookHead", WITNESS_FLAGS and label == "takeHead")
+      .with("nextChanged", WITNESS_FLAGS and label == "nextChange")
+      .with("joinedReturn", WITNESS_FLAGS and label == "settle" and captured.joinedReturn)
+    // With the reduction, a task whose last step just passed, at an unchanged head, holds the CI pass that may
+    // have come while it ran (ciPassOnly), or none.
+    val arrived = if (not(normal.info.reduce) or not(actionOn("action-ciReport"))) Set() else normal.info.tasks
+      .filter(t => normal.phase.get(t) == Last and state.phase.get(t) != Last and normal.ci.get(t) == "none" and
+        normal.head.get(t) == state.head.get(t) and ciPassOnly(normal, t))
+    // A step with no such task picks nothing at random, so that `quint test` runs each test once.
+    if (arrived == Set()) applyStep(normal, label, args) else {
+      nondet passed = arrived.powerset().oneOf()
+      applyStep(normal.with("ci", passed.fold(normal.ci, (m, t) => m.set(t, "pass"))), label, args)
     }
+  }
+  action applyStep(updated, label, args) = all {
+    state' = updated,
+    viol' = viol.union(broken(state, updated, label, args))
   }
 
   // INFRA-6542 R2: Attestation
@@ -1138,6 +1242,10 @@ module workflow {
   // nothing is enabled: it fails on any reachable cycle of state-changing steps, and on
   // an action that stays enabled while it changes nothing. TLC checks it.
   temporal terminates = weakFair(step, (state, viol)).implies(eventually(not(workEnabled(state))))
+  // INFRA-6542 R2: Completion, as a safety property. `broken` records "measure" when a step does not make
+  // the completion measure smaller (`measure`). Where it holds every run is finite, with no fairness
+  // assumption; where `completion` holds too, a run that cannot go on ends closed or stopped with its owner told.
+  invariant measureDecreases = not(viol.contains("measure"))
 
   // The witnesses, as plain definitions: `quint run --observation=<name>` reaches one, and a run
   // that checks an invariant does not wait for any of them to be reached.

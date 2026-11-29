@@ -11,7 +11,7 @@ module plan_workflow {
   import corpus_INFRA_1232_normal as INFRA_1232_normal from "./corpus/INFRA-1232-normal"
   import workflow(PLANS = [INFRA_1232_normal::PLAN], TEXTS = Set("approved", "variant"),
     SETUPS = FIXTURES.concat(WITNESSES), DROP = DROP, FOCUS = FOCUS, REDUCE = true, K = 1, CI_FAILS = 0, CLEANUPS = 0,
-    MERGE_REFUSALS = 0, STOPS = 0, VERSIONS = 0, DEFECTS = 0) as wf from "./workflow"
+    MERGE_REFUSALS = 0, STOPS = 0, VERSIONS = 0, DEFECTS = 0, WITNESS_FLAGS = true) as wf from "./workflow"
 
   action init = wf::init
   action step = wf::step
@@ -39,6 +39,7 @@ module plan_workflow {
   val oneRetroPerMergeOnFixtures = wf::oneRetroPerMergeOnFixtures
   val attestedMergeOnFixtures = wf::attestedMergeOnFixtures
   temporal terminates = wf::terminates
+  val measureDecreases = wf::measureDecreases
 
   val didMerge = wf::didMerge
   val didReturnAfterAttestation = wf::didReturnAfterAttestation

@@ -50,7 +50,7 @@ def unit_module(unit, text, props):
                  f'  import corpus_{module_name(unit)} as P from "./corpus/{unit}"',
                  f'  import workflow(PLANS = [P::PLAN], TEXTS = Set("{text}"), SETUPS = [], DROP = "", FOCUS = "",',
                  '    REDUCE = true, K = 1, CI_FAILS = 0, CLEANUPS = 0, MERGE_REFUSALS = 0, STOPS = 0, VERSIONS = 0,',
-                 '    DEFECTS = 0) as wf from "./workflow"',
+                 '    DEFECTS = 0, WITNESS_FLAGS = false) as wf from "./workflow"',
                  '  action init = wf::init',
                  '  action step = wf::step']
         lines += [f"  {'temporal' if p.get('temporal') else 'val'} {p['name']} = wf::{p['name']}" for p in props]

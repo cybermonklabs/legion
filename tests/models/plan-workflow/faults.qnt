@@ -9,7 +9,7 @@ module fault_basis {
   import examples.examplePlans from "./examples"
   import workflow(PLANS = examplePlans, TEXTS = Set(POLICY), SETUPS = List(), DROP = FAULT, FOCUS = "",
     REDUCE = REDUCED, K = 1, CI_FAILS = CI_FAILURES, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1,
-    VERSIONS = 1, DEFECTS = 1) as wf from "./workflow"
+    VERSIONS = 1, DEFECTS = 1, WITNESS_FLAGS = true) as wf from "./workflow"
   invariant completion = wf::completion
 
   // Forward the instantiated definitions: re-exports can resolve the unbound module.
