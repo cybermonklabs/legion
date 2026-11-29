@@ -663,9 +663,10 @@ async function holdRoom(roomTransport: RoomTransport): Promise<void> {
   await roomTransport.sever();
 }
 
-/** Fails unless the room's editor took the field's words and the caret's place in them: the row
- *  of `nodeId` draws `words` in the editable the caret stands in, with the caret after the last
- *  of them. The caret's place is counted in characters from the start of that editable, so a
+/** Fails unless the room's editor took the field's words and the caret's place in them: the
+ *  block `nodeId` of the row's editor draws `words`, and the caret stands after the last of
+ *  them. The caret's place is counted in characters from the start of that block, since the
+ *  editable the row draws is the document's own - it holds every block the box shows - and a
  *  selection the editor leaves on an element rather than on a text node reads the same. */
 async function expectWordsHandedOver(
   page: Page,
@@ -681,17 +682,21 @@ async function expectWordsHandedOver(
           const row = [...root.querySelectorAll("[data-node-row]")].find(
             (el) => el.getAttribute("data-node-id") === id
           );
+          const block = row?.querySelector(`[data-block-id="${CSS.escape(id)}"]`);
           const focused = document.activeElement;
           const selection = window.getSelection();
-          if (row === undefined || !(focused instanceof HTMLElement)) {
+          if (block === null || block === undefined || !(focused instanceof HTMLElement)) {
             return { caret: -1, text: "" };
           }
-          if (!focused.isContentEditable || !row.contains(focused)) return { caret: -1, text: "" };
+          if (!focused.isContentEditable || !focused.contains(block)) {
+            return { caret: -1, text: "" };
+          }
           if (selection === null || selection.focusNode === null) return { caret: -1, text: "" };
+          if (!block.contains(selection.focusNode)) return { caret: -1, text: "" };
           const upToCaret = document.createRange();
-          upToCaret.selectNodeContents(focused);
+          upToCaret.selectNodeContents(block);
           upToCaret.setEnd(selection.focusNode, selection.focusOffset);
-          return { caret: upToCaret.toString().length, text: (focused.textContent ?? "").trim() };
+          return { caret: upToCaret.toString().length, text: (block.textContent ?? "").trim() };
         }, nodeId),
       {
         message: `${what}: the room's editor did not take the field's words and caret`,
@@ -1085,7 +1090,7 @@ async function runNewRowsAndDeleteSuite(
           page,
           "Enter",
           deleteTest,
-          { gone: target },
+          { confirmTitle: EDIT_LINES.delete_confirm_title, gone: target },
           `${width.label} Delete run ${run}`,
           { cdp, failMessage: "the row is gone before the answer", hold: writesHold, rate }
         )
@@ -1175,8 +1180,6 @@ test("new rows, unplaced new row changes, Delete and statement Indents draw with
   await phase(browser, seedLargestShape, async (page, seeded) => {
     const { key, post, sent, traffic, writesHold } = await setupChangeTime(page, seeded);
     const proseHold = await installProseReadHold(page, key);
-    // Routed before the first load, since Playwright routes only the sockets opened after it.
-    const roomTransport = await documentTransport(page);
 
     await landOn(page, key, post, "the first post");
     const [anchorRow] = await makeProseRows(page, sent, post, "Gate new rows", 1);
@@ -1255,7 +1258,12 @@ test("new rows, unplaced new row changes, Delete and statement Indents draw with
       "new row placing"
     );
 
-    // B. New rows, unplaced new-row changes, and Delete gate at both widths.
+    // B. New rows, unplaced new-row changes, and Delete gate at both widths. The room's proxy
+    // goes on here and not above: it carries every frame of the room through the driver, which
+    // slows the room's own writes, and part A reads how long the page takes to place a new row
+    // after the read of the room's write. The suite's first act is a landing, a load of its own,
+    // so the sockets it opens from here on are the proxy's to hold.
+    const roomTransport = await documentTransport(page);
     await runNewRowsAndDeleteSuite(
       page,
       key,
@@ -1535,6 +1543,7 @@ test("refusals draw back and settle within 200 ms", async ({ browser }) => {
         const expectedNewCount = beforeCount + 1;
         const watch409 = watchRefusal409(page, {
           confirmText: confirmWords(expectedNewCount),
+          confirmTitle: EDIT_LINES.delete_confirm_title,
           restoredId: rowD ?? "",
           sinceRequestId: mark.requestId,
         });
@@ -1615,11 +1624,12 @@ test("slowed legs: new rows, unplaced new row changes and Delete, recorded and n
   await phase(browser, seedLargestShape, async (page, seeded) => {
     const { key, post, sent, traffic, writesHold } = await setupChangeTime(page, seeded);
     const proseHold = await installProseReadHold(page, key);
-    // Routed before the first load, since Playwright routes only the sockets opened after it.
-    const roomTransport = await documentTransport(page);
 
     await landOn(page, key, post, "the first post");
     const [anchorRow] = await makeProseRows(page, sent, post, "Slowed new rows", 1);
+    // The room's proxy goes on after the setup row is placed, as row 2's does, and the suite's
+    // first act is a landing, a load of its own, so the sockets it opens are the proxy's to hold.
+    const roomTransport = await documentTransport(page);
     await runNewRowsAndDeleteSuite(
       page,
       key,

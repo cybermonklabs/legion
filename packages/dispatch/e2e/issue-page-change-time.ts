@@ -986,17 +986,20 @@ export function watchRefusal412SecondEnd(
 
 /** Watches in-page frames for a `409 DELETE_COUNT_MOVED` recovery: after the 409 DELETE after
  *  `sinceRequestId` lands, `restoredId` is drawn again and the confirm dialog is open with
- *  `confirmText`. */
+ *  `confirmText`. The confirm is read by its own name (`confirmTitle`, its `aria-label`): below
+ *  1024 px the page draws Details as a dialog of its own, which stands in the document whether
+ *  it is open or not, and a read of the first `[role="dialog"]` would find that one. */
 export function watchRefusal409(
   page: Page,
   args: {
     readonly confirmText: string;
+    readonly confirmTitle: string;
     readonly restoredId: string;
     readonly sinceRequestId: number;
   }
 ): Promise<{ readonly drawnAt: number } | { readonly error: string }> {
   return page.evaluate(
-    ({ confirmText, restoredId, sinceRequestId, timeoutMs }) => {
+    ({ confirmText, confirmTitle, restoredId, sinceRequestId, timeoutMs }) => {
       const done = Promise.withResolvers<
         { readonly drawnAt: number } | { readonly error: string }
       >();
@@ -1013,7 +1016,7 @@ export function watchRefusal409(
         const restored =
           root.querySelector(`[data-node-row][data-node-read-id="${CSS.escape(restoredId)}"]`) !==
           null;
-        const dialog = document.querySelector('[role="dialog"]');
+        const dialog = document.querySelector(`[role="dialog"][aria-label="${confirmTitle}"]`);
         const text = dialog?.textContent ?? "";
         if (refused === true && restored && dialog !== null && text.includes(confirmText)) {
           done.resolve({ drawnAt: at });
@@ -1132,18 +1135,21 @@ export const unplacedIndentTest: EndTest =
 
 /**
  * Tests the end of Delete from the confirm: no `[data-node-row][data-node-read-id="${gone}"]`
- * in the document, confirm dialog closed, and focus on a `[data-node-row]`.
+ * in the document, the confirm closed, and focus on a `[data-node-row]`. The confirm is read by
+ * its own name (`confirmTitle`, its `aria-label`): below 1024 px the page draws Details as a
+ * dialog of its own, which stands in the document whether it is open or not, so a read of any
+ * `[role="dialog"]` would never see the confirm close.
  */
 export const deleteTest: EndTest =
-  ({ gone }) =>
+  ({ confirmTitle, gone }) =>
   () => {
     const root = document.querySelector("[data-issue-page]") ?? document;
     const rows = [...root.querySelectorAll("[data-node-row]")];
     if (rows.some((row) => row.getAttribute("data-node-read-id") === gone)) {
       return `row ${gone} is still drawn`;
     }
-    if (document.querySelector('[role="dialog"]') !== null) {
-      return "confirm dialog is still open";
+    if (document.querySelector(`[role="dialog"][aria-label="${confirmTitle}"]`) !== null) {
+      return "the confirm is still open";
     }
     const focused = document.activeElement;
     const focusedRow = focused instanceof Element ? focused.closest("[data-node-row]") : null;
