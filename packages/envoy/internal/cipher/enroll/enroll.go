@@ -2901,15 +2901,19 @@ const NoAccountSignInActor = "broker:sign-in-recording-no-account"
 // found by the box key's thumbprint and by the subject that names this person's sign-in on this
 // machine with this key (exchange.PersonSubject), which is the credential the sign-in's own trades
 // minted and no other credential that came to hold the key. Every refusal is store's, unchanged.
-func RecordPersonSignIn(ctx context.Context, tx pgx.Tx, in store.SignInTrade) error {
+// It returns the store's sign-in state.
+func RecordPersonSignIn(ctx context.Context, tx pgx.Tx, in store.SignInTrade) (store.SignInState, error) {
 	state, err := store.RecordPersonSignIn(ctx, tx, in)
 	if err != nil || !state.Ended {
-		return err
+		return state, err
 	}
 	subject := exchange.PersonSubject(in.Person, in.MachineAccount, in.Thumbprint)
 	_, err = endKeyCredential(ctx, tx, in.Thumbprint, &subject, NoAccountSignInActor,
 		"a trade ended the sign-in that held it, which recorded no account")
-	return err
+	if err != nil {
+		return store.SignInState{}, err
+	}
+	return state, nil
 }
 
 // endKeyCredential ends, in tx, the live launcher credential that holds the box key thumbprint and

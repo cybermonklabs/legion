@@ -320,6 +320,8 @@ type PersonSignIn struct {
 	// these two, which is what the broker ends that account's sign-ins by.
 	Issuer  string
 	Subject string
+	// AskApprove asks to open an approve request if this trade creates the sign-in.
+	AskApprove bool
 }
 
 // PersonSignIns records the sign-in in, in the transaction ctx carries, and answers
@@ -327,7 +329,23 @@ type PersonSignIn struct {
 // ErrSignInSubjectChanged when the sign-in that key belongs to was made on another machine or by
 // another account, and ErrSignInSubjectReplaced when the account no longer holds the person's
 // address.
-type PersonSignIns func(ctx context.Context, in PersonSignIn) error
+// It returns the sign-in's approve state, or ErrApproveNeedsNewSignIn if the trade asks for
+// approve on a sign-in that never opened a request.
+type PersonSignIns func(ctx context.Context, in PersonSignIn) (SignInState, error)
+
+// SignInState is what the exchange reads from the sign-in it traded.
+type SignInState struct {
+	Approve bool
+	Request *ApproveRequest
+}
+
+// ApproveRequest carries the state of a sign-in's request. Only the opening trade receives the
+// code and expiry.
+type ApproveRequest struct {
+	State     string
+	Code      string
+	ExpiresAt time.Time
+}
 
 // subjectTokenTypes is every type in types a caller may present as a subject token, sorted: all
 // of them but the machine's actor token type, which the exchange registers beside the person's
@@ -490,6 +508,7 @@ func keyFunc(keys KeySource) jwt.Keyfunc {
 // and it is asked here, before the transaction begins, so a Dispatch that is slow to answer holds
 // no row lock and no pooled connection of the broker's: the rule internal/cipher/projectaccess
 // states for every caller.
+// An invalid approve flag is refused before the library validates and spends the proofs.
 //
 // The second half runs in one transaction (oauthstore.TxFrom carries it), because the broker's
 // own step writes: the session name it claims and the token it is claimed for must land together
@@ -508,6 +527,8 @@ func keyFunc(keys KeySource) jwt.Keyfunc {
 // library builds anything (registeredPodSession). The claim on the session name is made for every
 // type once the library has built the answer, because that is when the issued token's expiry is
 // set, and the claim must not end before the token it is made for.
+// A person's ordinary trade opens an approve request if asked on a new sign-in. Once approved,
+// the sign-in's ordinary trades grant person and approve. A read trade grants no approve.
 //
 // A read trade, one that asks for oauthwire.ScopeRead, makes, moves and extends no launcher
 // credential: it asks for none (launcherCredentialAsked), and a person's read trade proves its
@@ -546,6 +567,11 @@ func keyFunc(keys KeySource) jwt.Keyfunc {
 // BROKER_DISPATCH_SIGNIN off stops every sign-in's trade until it is turned on again.
 func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade func(context.Context, map[string]any) error) {
 	ctx := r.Context()
+	approve, err := p.approveFlag(r.PostForm)
+	if err != nil {
+		p.writeError(ctx, w, nil, err)
+		return
+	}
 	if err := p.reserveSessions(ctx); err != nil {
 		p.writeError(ctx, w, nil, oauth2.ErrServerError.WithWrap(err).WithDebugError(err))
 		return
@@ -646,6 +672,7 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 	}
 	var credential MachineCredential
 	var credentialID string
+	var signIn SignInState
 	if asked && subjectTokenType == oauthwire.SubjectTokenTypeGoogle {
 		credentialID, credential, err = p.machineCredential(txCtx, r, session)
 		if err != nil {
@@ -663,7 +690,14 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		}
 		// The sign-in first, so a box key the person has revoked is refused before anything is
 		// minted for it, and then the credential that sign-in holds, in this same transaction.
-		if err := p.personSignIn(txCtx, session); err != nil {
+		signIn, err = p.personSignIn(txCtx, session, approve)
+		if errors.Is(err, ErrApproveNeedsNewSignIn) {
+			p.writeError(ctx, w, request, oauth2.ErrInvalidGrant.
+				WithHint("A sign-in made without --approve never asks for approve. Run `agent-secrets login --approve` to sign in with a new box key.").
+				WithWrap(err).WithDebugError(err))
+			return
+		}
+		if err != nil {
 			p.writeError(ctx, w, request, err)
 			return
 		}
@@ -671,6 +705,10 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 			err = p.signInCredential(txCtx, session)
 		} else {
 			credentialID, credential, err = p.personCredential(txCtx, r, session)
+			if signIn.Approve && !placeholderTrade {
+				request.GrantScope(oauthwire.ScopePerson)
+				request.GrantScope(oauthwire.ScopeApprove)
+			}
 		}
 		if err != nil {
 			p.writeError(ctx, w, request, err)
@@ -730,7 +768,46 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		resp.SetExtra(oauthwire.ExtraCredentialID, credentialID)
 		resp.SetExtra(oauthwire.ExtraCredentialExpiresAt, credential.Expires.UTC().Format(time.RFC3339))
 	}
+	if pending := signIn.Request; pending != nil {
+		answer := map[string]any{"state": pending.State}
+		if pending.Code != "" {
+			answer["code"] = pending.Code
+			answer["expires_at"] = pending.ExpiresAt.UTC().Format(time.RFC3339)
+			answer["verification_uri"] = p.VerificationURL()
+			// The library writes an empty scope even when it grants none. The opening
+			// answer omits the member: it has a request, not an OAuth scope.
+			delete(resp.ToMap(), "scope")
+		}
+		resp.SetExtra(oauthwire.ExtraApproveRequest, answer)
+	}
 	p.oauth.WriteAccessResponse(ctx, w, request, resp)
+}
+
+// approveFlag checks the form before the library spends any proofs. Token parses it before
+// calling exchangeGrant.
+func (p *Provider) approveFlag(form url.Values) (bool, error) {
+	values, present := form[oauthwire.FormApprove]
+	if !present {
+		return false, nil
+	}
+	switch {
+	case len(values) != 1 || values[0] != "true":
+		return false, oauth2.ErrInvalidRequest.WithHint("Send approve=true exactly once to ask for approve.")
+	case form.Get(FormSubjectTokenType) != oauthwire.SubjectTokenTypePerson:
+		return false, oauth2.ErrInvalidRequest.WithHint("Only a person's sign-in trade may ask for approve.")
+	case asksForPlaceholder(form):
+		return false, oauth2.ErrInvalidRequest.WithHint("A placeholder trade cannot ask for approve.")
+	}
+	// The library splits requested scopes on spaces.
+	for scope := range strings.SplitSeq(form.Get("scope"), " ") {
+		if scope == oauthwire.ScopeRead {
+			return false, oauth2.ErrInvalidRequest.WithHint("A read trade cannot ask for approve.")
+		}
+	}
+	if p.VerificationURL() == "" {
+		return false, oauth2.ErrInvalidRequest.WithHint("This broker serves no device grant page where a person can decide the approve request.")
+	}
+	return true, nil
 }
 
 // SessionDispatchScopes reads the Dispatch scopes a device login's session extra, or a token's
@@ -1651,6 +1728,8 @@ const keyBindsReadTokenHint = "A live read token is bound to the key this proof 
 // (ExchangeConfig.PersonSignIns), in the exchange's own transaction, and refuses a trade whose
 // account no longer holds the person's address, whose box key that person has revoked, or whose
 // box key belongs to a sign-in made on another machine or by another account.
+// It returns the sign-in's approve state and leaves the refusal of a new request on an existing
+// sign-in to exchangeGrant.
 //
 // The sign-in is the person, the box key, the machine and the account: the person the decision
 // named, the RFC 7638 thumbprint of the key the request's DPoP proof presented — which is the key
@@ -1681,32 +1760,34 @@ const keyBindsReadTokenHint = "A live read token is bound to the key this proof 
 // account's is a refusal because the account is what a revoke of a replaced account ends the
 // sign-in by. The fourth, an account that no longer holds the address, nothing on this box fixes:
 // Google gave the address to another account, and it says so.
-func (p *Provider) personSignIn(ctx context.Context, session *oauthstore.ExchangeSession) error {
+func (p *Provider) personSignIn(ctx context.Context, session *oauthstore.ExchangeSession, askApprove bool) (SignInState, error) {
 	person, _ := session.Extra[ClaimPerson].(string)
 	machine, _ := session.Extra[ClaimMachine].(string)
 	thumbprint := session.GetDPoPJWKThumbprint()
 	issuer, _ := session.GetSubjectToken()["iss"].(string)
 	subject, _ := session.GetSubjectToken()["sub"].(string)
 	if person == "" || machine == "" || thumbprint == "" || issuer == "" || subject == "" {
-		return oauth2.ErrServerError.WithDebugf("the exchange reached a person's sign-in with person (%t), machine (%t), bound key (%t), issuer (%t) and subject (%t)",
+		return SignInState{}, oauth2.ErrServerError.WithDebugf("the exchange reached a person's sign-in with person (%t), machine (%t), bound key (%t), issuer (%t) and subject (%t)",
 			person != "", machine != "", thumbprint != "", issuer != "", subject != "")
 	}
-	err := p.exchange.PersonSignIns(ctx, PersonSignIn{
+	state, err := p.exchange.PersonSignIns(ctx, PersonSignIn{
 		Person: person, Thumbprint: thumbprint, Machine: machine,
-		Issuer: oidc.CanonicalIssuer(issuer), Subject: subject,
+		Issuer: oidc.CanonicalIssuer(issuer), Subject: subject, AskApprove: askApprove,
 	})
 	switch {
+	case errors.Is(err, ErrApproveNeedsNewSignIn):
+		return SignInState{}, err
 	case errors.Is(err, ErrSignInSubjectReplaced):
-		return oauth2.ErrInvalidGrant.WithHintf("The Google account this token was minted for no longer holds %s: another account holds that address now, and the broker takes no sign-in of the account it replaced.", person).WithWrap(err).WithDebugError(err)
+		return SignInState{}, oauth2.ErrInvalidGrant.WithHintf("The Google account this token was minted for no longer holds %s: another account holds that address now, and the broker takes no sign-in of the account it replaced.", person).WithWrap(err).WithDebugError(err)
 	case errors.Is(err, ErrSignInRevoked):
-		return oauth2.ErrInvalidGrant.WithHintf("%s revoked this machine's sign-in, so the key this proof was signed with trades nothing. Sign in again with `agent-secrets login`.", person).WithWrap(err).WithDebugError(err)
+		return SignInState{}, oauth2.ErrInvalidGrant.WithHintf("%s revoked this machine's sign-in, so the key this proof was signed with trades nothing. Sign in again with `agent-secrets login`.", person).WithWrap(err).WithDebugError(err)
 	case errors.Is(err, ErrSignInMachineChanged):
-		return oauth2.ErrInvalidGrant.WithHintf("%s's sign-in on this box key was made on another machine, and a sign-in belongs to the machine it was made on. Sign in again with `agent-secrets login`.", person).WithWrap(err).WithDebugError(err)
+		return SignInState{}, oauth2.ErrInvalidGrant.WithHintf("%s's sign-in on this box key was made on another machine, and a sign-in belongs to the machine it was made on. Sign in again with `agent-secrets login`.", person).WithWrap(err).WithDebugError(err)
 	case errors.Is(err, ErrSignInSubjectChanged):
-		return oauth2.ErrInvalidGrant.WithHintf("%s's sign-in on this box key was made by another Google account, and a sign-in belongs to the account that made it. Sign in again with `agent-secrets login`.", person).WithWrap(err).WithDebugError(err)
+		return SignInState{}, oauth2.ErrInvalidGrant.WithHintf("%s's sign-in on this box key was made by another Google account, and a sign-in belongs to the account that made it. Sign in again with `agent-secrets login`.", person).WithWrap(err).WithDebugError(err)
 	}
 	if err != nil {
-		return oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
+		return SignInState{}, oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
 	}
 	// Write the account this trade's identity token names, and when the sign-in row was made, onto
 	// the session the token is stored with, so an introspection answers both from the token's own
@@ -1716,10 +1797,10 @@ func (p *Provider) personSignIn(ctx context.Context, session *oauthstore.Exchang
 	session.Extra[ClaimAccountSubject] = subject
 	createdAt, err := p.store.SignInCreatedAt(ctx, person, thumbprint)
 	if err != nil {
-		return oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
+		return SignInState{}, oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
 	}
 	recordCredentialCreatedAt(session, createdAt)
-	return nil
+	return state, nil
 }
 
 // signInCredential names, on a person's read trade's session, the launcher credential that
