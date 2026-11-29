@@ -2413,14 +2413,16 @@ notice comes once per handoff commit, from whichever read finds it first.
   the `operation` and `subject`). The daemon's NATS user is missing a grant;
   [Envoy](/legion/dispatch/envoy/) lists the subjects it needs. A daemon can boot healthy and
   consume events with one grant missing, so search the log for this line after a NATS change.
-- **`intake: an earlier release's durable consumer could not be deleted, …`** (a warning with
-  `consumer`, `subject` and `error`). At each start the daemon deletes the consumers its earlier
-  releases made for its project, today `legion-go-<project>-dispatch-server`. When the error is
-  `context deadline exceeded` and the `NATS refused the daemon a permission` line names the same
-  `subject`, the daemon's NATS user lacks the grant for that delete. The daemon starts all the
-  same, and the consumer stays on the stream. Give the user that delete
+- **`intake: an earlier release's durable consumer's delete was not answered in time, …`** (a
+  warning with `consumer`, `subject`, `bound` and `error`). Once its consumers are open, each
+  start deletes the consumers the daemon's earlier releases made for its project, today
+  `legion-go-<project>-dispatch-server`, and waits `bound` for each answer. When the
+  `NATS refused the daemon a permission` line names the same `subject`, the daemon's NATS user
+  lacks the grant for that delete, and the consumer stays on the stream; with no such line, NATS
+  was only slow, and may still delete it. The daemon starts either way. Give the user that delete
   ([Envoy](/legion/dispatch/envoy/#the-nats-grant-a-legion-daemon-needs)), and the next start
-  deletes the consumer.
+  deletes the consumer. `intake: an earlier release's durable consumer could not be deleted, …`
+  is a delete NATS answered with an error, which the line's `error` names.
 - **`intake: a durable consumer is behind its stream; every event it has not reached yet waits for
   it`** (a warning with `consumer`, `behindSeconds`, `pending` and `delivered`). The daemon is
   handling events JetStream stored more than five minutes before; it says so at most once a minute

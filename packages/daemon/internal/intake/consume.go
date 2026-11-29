@@ -302,10 +302,13 @@ type Consumers struct {
 // is now missing starts at the last one it applied (openConsumer). pool is required: it is where
 // facts are applied and positions kept.
 //
-// Before it opens the three, it deletes the consumers its earlier releases made for this project
-// and this one no longer opens (deletePreviousConsumers, previousConsumerNames). A delete that
-// fails, which a daemon whose NATS user lacks the grant for it meets at every start, is logged and
-// does not stop the start.
+// Once the three are open, it deletes the consumers its earlier releases made for this project and
+// this one no longer opens (deletePreviousConsumers, previousConsumerNames). A delete that fails,
+// which a daemon whose NATS user lacks the grant for it meets at every start, is logged and does
+// not stop the start. The deletes come after the opens, not before them: NATS keeps a refused
+// delete as the connection's last error, and boot names that error as the cause of a failure of
+// this call (natsauth.WithLastError), so a refusal sent before an open that then failed would be
+// named as the open's cause. Nothing here fails after the deletes.
 //
 // A NATS server that can skip a message on a consumer filtering on a wildcard and a literal at the
 // same token is refused before any consumer is opened, naming its version and the fixed releases
@@ -331,7 +334,6 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 	if err != nil {
 		return nil, fmt.Errorf("open %s: %w", notificationStream, err)
 	}
-	deletePreviousConsumers(ctx, stream, spec)
 
 	remade := &remadeFailures{}
 	// The Dispatch durable hears every issue event and every event of the project's merge holds
@@ -367,6 +369,7 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 	consumers.progress.dispatch = &consumerProgress{name: dispatchConsumerName(spec.Project), opened: opened}
 	consumers.progress.github = &consumerProgress{name: githubConsumerName(spec.Project), opened: opened}
 	consumers.progress.wake = &consumerProgress{name: wakeConsumerName(spec.Project), opened: opened}
+	deletePreviousConsumers(ctx, stream, spec)
 	return consumers, nil
 }
 
@@ -374,7 +377,7 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 // (deletePreviousConsumers). NATS answers a publish it refuses with an asynchronous -ERR alone, so
 // the delete of a daemon whose user lacks its grant never answers and waits this bound out. It
 // holds the cost of that refusal to a small share of the boot attempt's 30 s bootTimeout, the
-// bound everything OpenConsumers does shares, and leaves the rest to the opens after it.
+// bound OpenConsumers runs in, and leaves the rest to the steps of the boot after it.
 const previousConsumerDeleteBound = 2 * time.Second
 
 // deletePreviousConsumers deletes from stream each consumer an earlier release of the daemon made
@@ -382,10 +385,14 @@ const previousConsumerDeleteBound = 2 * time.Second
 // CONSUMER.DELETE request of that name and nothing before it: no list or info call, which a
 // daemon's user may be refused while it holds the delete of exactly these names. A delete JetStream
 // answers with 10014, consumer not found, is done: the consumer is gone already, as it is at every
-// start after the one that deleted it. Any other failure — a delete the user's grant lacks, which
-// NATS refuses without an answer, or one not answered within previousConsumerDeleteBound — is
-// logged at warn with the consumer, the delete's subject and the error, and the start goes on: the
-// consumer it leaves holds nothing this release reads, and the next start sends the delete again.
+// start after the one that deleted it. A delete cut by ctx itself logs nothing and ends the
+// deletes: the boot attempt is over or the daemon stops, and the next start sends them again. A
+// delete not answered within previousConsumerDeleteBound, which every delete the user's grant
+// lacks is, since NATS refuses it without an answer, is logged at warn with the consumer, the
+// delete's subject, the bound and the error, saying that a NATS that is only slow may still
+// delete the consumer. Any other failure is logged at warn with the consumer, the subject and the
+// error. Either way the start goes on: the consumer holds nothing this release reads, and the next
+// start sends the delete again.
 func deletePreviousConsumers(ctx context.Context, stream jetstream.Stream, spec ConsumerSpec) {
 	for _, name := range previousConsumerNames(spec.Project) {
 		deleting, cancel := context.WithTimeout(ctx, previousConsumerDeleteBound)
@@ -395,8 +402,13 @@ func deletePreviousConsumers(ctx context.Context, stream jetstream.Stream, spec 
 		case err == nil:
 			spec.Logger.Info("intake: an earlier release's durable consumer is deleted", "consumer", name)
 		case errors.Is(err, jetstream.ErrConsumerNotFound):
+		case ctx.Err() != nil:
+			return
+		case errors.Is(err, context.DeadlineExceeded):
+			spec.Logger.Warn("intake: an earlier release's durable consumer's delete was not answered in time, and the daemon starts: NATS does not answer a delete the daemon's NATS user lacks the grant for, and a NATS that is only slow may still delete the consumer; the next start sends the delete again",
+				"consumer", name, "subject", consumerDeleteSubject(name), "bound", previousConsumerDeleteBound, "error", err)
 		default:
-			spec.Logger.Warn("intake: an earlier release's durable consumer could not be deleted, and the daemon starts with it left on the stream: the daemon's NATS user may lack the grant for its delete, which NATS refuses without an answer, or NATS did not answer in time; the next start sends the delete again",
+			spec.Logger.Warn("intake: an earlier release's durable consumer could not be deleted, and the daemon starts; the next start sends the delete again",
 				"consumer", name, "subject", consumerDeleteSubject(name), "error", err)
 		}
 	}

@@ -19,7 +19,7 @@ import (
 )
 
 // A daemon's start deletes the consumers its earlier releases made for its project, and no other
-// consumer, each by one delete request of its name, before it opens its three
+// consumer, each by one delete request of its name, once it has opened its three
 // (deletePreviousConsumers, previousConsumerNames):
 //
 //   - The stream holds ACME's earlier consumer legion-go-ACME-dispatch-server, ACME's Dispatch,
@@ -33,12 +33,15 @@ import (
 //     the three it opens; and on a stream holding both, a start deletes every earlier name, by one
 //     delete each, and keeps every current one.
 //   - Under the grant the NATS auth service answers a daemon with (natsgrant.Daemon()), whose
-//     publish allow list holds no consumer delete, the start still opens its three consumers within
-//     the boot attempt's 30 s: the server refuses the delete and never answers it, the delete waits
-//     out its own bound, the daemon's warn line names the consumer, the delete's subject and the
-//     error, and the earlier consumer stays on the stream.
+//     publish allow list holds no consumer delete, the start still opens its three consumers, and
+//     ends after the delete's own bound and within that bound and deleteBoundMargin: the server
+//     refuses the delete and never answers it, the delete waits out its bound, the daemon's warn
+//     line names the consumer, the delete's subject, the bound and the error, and the earlier
+//     consumer stays on the stream.
+//   - Under that grant, a start whose context ends while the refused delete waits returns at once
+//     and logs no warn line: the delete was cut by the boot, not by its own bound.
 func TestAStartDeletesTheConsumersOfItsEarlierReleasesAndNoOther(t *testing.T) {
-	t.Parallel()
+	// Not parallel: its third row bounds the start at previousConsumerDeleteBound plus deleteBoundMargin, a wall-clock bound the load of tests beside it can cross.
 
 	t.Run("a start deletes its project's earlier consumer and keeps every other", func(t *testing.T) {
 		ctx := context.Background()
@@ -65,7 +68,7 @@ func TestAStartDeletesTheConsumersOfItsEarlierReleasesAndNoOther(t *testing.T) {
 			t.Fatalf("the start's deletes = %+v, want one, on %s, answered with no error", deletes, earlierDelete)
 		}
 		requireLogLine(t, logs, "level=INFO", "an earlier release's durable consumer is deleted", "consumer="+earlier)
-		if line := logLine(logs.String(), "could not be deleted"); line != "" {
+		if line := logLine(logs.String(), "level=WARN", "an earlier release's durable consumer"); line != "" {
 			t.Fatalf("the start logged a delete that failed: %s", line)
 		}
 
@@ -129,39 +132,24 @@ func TestAStartDeletesTheConsumersOfItsEarlierReleasesAndNoOther(t *testing.T) {
 
 	t.Run("under a grant that holds no consumer delete the start goes on and logs the refused delete", func(t *testing.T) {
 		ctx := context.Background()
-		hub := testnatscallout.Start(t, "daemon/-/*="+daemonGrantAccount, readDaemonGrantToken)
-		admin, err := jetstream.New(hub.Admin(t))
-		if err != nil {
-			t.Fatalf("open JetStream as the hub's admin: %v", err)
-		}
-		stream, err := admin.CreateStream(ctx, jetstream.StreamConfig{Name: notificationStream, Subjects: []string{"notifications.>"}})
-		if err != nil {
-			t.Fatalf("create the notification stream as the hub's admin: %v", err)
-		}
 		logs := &lockedBuffer{}
 		spec := consumerSpec(logs)
 		spec.Project = "ACME"
 		earlier := previousConsumerNames(spec.Project)
-		createConsumers(t, stream, earlier...)
-		conn, err := natsauth.ConnectService([]string{hub.URL()}, daemonGrantTokenFile(t), natsauth.ServiceTokenFileKey, t.Name(),
-			nats.Timeout(10*time.Second), natsauth.LogEvents(spec.Logger))
-		if err != nil {
-			t.Fatalf("connect the daemon through the auth service: %v\nthe auth service's log:\n%s", err, hub.ServiceLog())
-		}
-		t.Cleanup(conn.Close)
-		js, err := jetstream.New(conn)
-		if err != nil {
-			t.Fatalf("open JetStream on the daemon's connection: %v", err)
-		}
+		hub, stream, js := daemonGrantStream(t, spec, earlier)
+		pool := migratedPool(t)
 
 		// The boot attempt's bound (internal/daemon's bootTimeout), which OpenConsumers runs in.
 		boot, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
 		started := time.Now()
-		if _, err := OpenConsumers(boot, js, migratedPool(t), spec); err != nil {
+		if _, err := OpenConsumers(boot, js, pool, spec); err != nil {
 			t.Fatalf("the start under a grant without the delete: %v\n%s", err, logs)
 		}
-		t.Logf("the start took %s, of which the refused delete waits out its %s bound", time.Since(started), previousConsumerDeleteBound)
+		took := time.Since(started)
+		if want := time.Duration(len(earlier)) * previousConsumerDeleteBound; took < want || took >= want+deleteBoundMargin {
+			t.Fatalf("the start took %s, want at least its refused deletes' bounds, %s, and less than %s more", took, want, deleteBoundMargin)
+		}
 		for _, name := range []string{dispatchConsumerName(spec.Project), githubConsumerName(spec.Project), wakeConsumerName(spec.Project)} {
 			if _, err := stream.Consumer(ctx, name); err != nil {
 				t.Fatalf("the start opened no %s: %v", name, err)
@@ -169,7 +157,8 @@ func TestAStartDeletesTheConsumersOfItsEarlierReleasesAndNoOther(t *testing.T) {
 		}
 		for _, name := range earlier {
 			subject := consumerDeleteSubject(name)
-			requireLogLine(t, logs, "level=WARN", "an earlier release's durable consumer could not be deleted", "consumer="+name, "subject="+subject, "deadline exceeded")
+			requireLogLine(t, logs, "level=WARN", "an earlier release's durable consumer's delete was not answered in time", "consumer="+name,
+				"subject="+subject, "bound="+previousConsumerDeleteBound.String(), "deadline exceeded")
 			testwait.Eventually(t, "the daemon's line naming the refused delete", func() bool {
 				return logLine(logs.String(), "NATS refused the daemon a permission", subject) != ""
 			})
@@ -181,6 +170,73 @@ func TestAStartDeletesTheConsumersOfItsEarlierReleasesAndNoOther(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("a start whose context ends while the refused delete waits logs no warn line", func(t *testing.T) {
+		logs := &lockedBuffer{}
+		spec := consumerSpec(logs)
+		spec.Project = "ACME"
+		earlier := previousConsumerNames(spec.Project)
+		_, _, js := daemonGrantStream(t, spec, earlier)
+		pool := migratedPool(t)
+
+		boot, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		done := make(chan error, 1)
+		go func() {
+			_, err := OpenConsumers(boot, js, pool, spec)
+			done <- err
+		}()
+		subject := consumerDeleteSubject(earlier[0])
+		testwait.Eventually(t, "the daemon's line naming the refused delete, which then waits for its answer", func() bool {
+			return logLine(logs.String(), "NATS refused the daemon a permission", subject) != ""
+		})
+		cancel()
+		cut := time.Now()
+		if err := testwait.Receive(t, "the start's end once its context ended", done); err != nil {
+			t.Fatalf("the start whose context ended while the refused delete waited, after its three opens: %v", err)
+		}
+		if took := time.Since(cut); took >= previousConsumerDeleteBound {
+			t.Fatalf("the start ended %s after its context did, want before the delete's own %s bound", took, previousConsumerDeleteBound)
+		}
+		if line := logLine(logs.String(), "level=WARN", "an earlier release's durable consumer"); line != "" {
+			t.Fatalf("the start whose context ended while its delete waited logged: %s", line)
+		}
+	})
+}
+
+// deleteBoundMargin is how much longer than its refused deletes' bounds a start under a grant
+// without the delete may take: the three opens and their stored-position reads, each a few
+// milliseconds against a server in the test process.
+const deleteBoundMargin = 3 * time.Second
+
+// daemonGrantStream starts a hub whose clients the real NATS auth service admits with the
+// daemon's grant (natsgrant.Daemon(), which holds no consumer delete), creates the notification
+// stream on it as its admin with a consumer of each of earlier, and connects a daemon through the
+// auth service, its refusals logged to spec.Logger (natsauth.LogEvents). It returns the hub, the
+// admin's stream and the daemon's JetStream.
+func daemonGrantStream(t *testing.T, spec ConsumerSpec, earlier []string) (*testnatscallout.Hub, jetstream.Stream, jetstream.JetStream) {
+	t.Helper()
+	hub := testnatscallout.Start(t, "daemon/-/*="+daemonGrantAccount, readDaemonGrantToken)
+	admin, err := jetstream.New(hub.Admin(t))
+	if err != nil {
+		t.Fatalf("open JetStream as the hub's admin: %v", err)
+	}
+	stream, err := admin.CreateStream(context.Background(), jetstream.StreamConfig{Name: notificationStream, Subjects: []string{"notifications.>"}})
+	if err != nil {
+		t.Fatalf("create the notification stream as the hub's admin: %v", err)
+	}
+	createConsumers(t, stream, earlier...)
+	conn, err := natsauth.ConnectService([]string{hub.URL()}, daemonGrantTokenFile(t), natsauth.ServiceTokenFileKey, t.Name(),
+		nats.Timeout(10*time.Second), natsauth.LogEvents(spec.Logger))
+	if err != nil {
+		t.Fatalf("connect the daemon through the auth service: %v\nthe auth service's log:\n%s", err, hub.ServiceLog())
+	}
+	t.Cleanup(conn.Close)
+	js, err := jetstream.New(conn)
+	if err != nil {
+		t.Fatalf("open JetStream on the daemon's connection: %v", err)
+	}
+	return hub, stream, js
 }
 
 // openCurrentConsumers opens spec's project's three consumers on js as a boot of this release

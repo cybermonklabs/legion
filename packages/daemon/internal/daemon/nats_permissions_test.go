@@ -41,14 +41,15 @@ const (
 	// wakeGrantSubject is intake's legionWakeSubject, the third durable's whole filter, which
 	// this package cannot read from there.
 	wakeGrantSubject = "notifications.legion.wake"
-	// earlierDeleteGrantSubject is the delete each start sends for the consumer earlier releases
-	// made for the project (intake's previousConsumerNames, which this package cannot read from
-	// there). natsgrant.Daemon() does not hold it, so the server refuses it at every start, and the
-	// daemon logs that and starts.
-	earlierDeleteGrantSubject = "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-CAPTURE-dispatch-server"
+	// earlierGrantConsumer is the consumer earlier releases made for the project (intake's
+	// previousConsumerNames, which this package cannot read from there), and
+	// earlierDeleteGrantSubject the delete each start sends for it. natsgrant.Daemon() does not
+	// hold that delete, so the server refuses it at every start, and the daemon logs that and
+	// starts.
+	earlierGrantConsumer      = "legion-go-CAPTURE-dispatch-server"
+	earlierDeleteGrantSubject = "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS." + earlierGrantConsumer
 )
 
-// withoutEarlierDelete is lines less those naming earlierDeleteGrantSubject.
 func withoutEarlierDelete(lines []string) []string {
 	return slices.DeleteFunc(lines, func(line string) bool { return strings.Contains(line, earlierDeleteGrantSubject) })
 }
@@ -143,7 +144,7 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 				if lines := withoutEarlierDelete(slices.Concat(linesNaming(serverLog, "Publish Violation"), linesNaming(serverLog, "Subscription Violation"))); len(lines) > 0 {
 					t.Fatalf("the server refused a permission other than the earlier consumer's delete:\n%s", strings.Join(lines, "\n"))
 				}
-				if matchingLogLine(logs.String(), "level=WARN", "an earlier release's durable consumer could not be deleted", earlierDeleteGrantSubject) == "" {
+				if matchingLogLine(logs.String(), "level=WARN", "an earlier release's durable consumer's delete was not answered in time", earlierDeleteGrantSubject) == "" {
 					t.Fatalf("the daemon logged no warn line naming its refused delete of its earlier consumer:\n%s", logs.String())
 				}
 				t.Log("restarted daemon created the three consumers, read their lag, NAKed then acknowledged every event kind, and received the role-lane exception with no permission refused but its earlier consumer's delete, which it logged and started past")
