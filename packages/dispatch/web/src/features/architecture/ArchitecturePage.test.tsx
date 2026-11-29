@@ -1,6 +1,13 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, waitForElementToBeRemoved, within } from "@testing-library/react";
+import {
+  act,
+  render,
+  screen,
+  waitFor,
+  waitForElementToBeRemoved,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
@@ -717,6 +724,60 @@ test("a row whose write is in flight keeps its place in the list, and focus land
     await waitFor(() =>
       expect(within(list).getByRole("link", { name: "CORE-10 · Other loose end" })).toHaveFocus()
     );
+  } finally {
+    pane.restore();
+  }
+});
+
+// The write's own press took the focus to the body, and the reader then moved it to another
+// row's Attach, which a live update took away: the tree read again without that row. The focus
+// on the body as the write settles is that update's doing, so the write lands it nowhere.
+test("a write that settles after a live update took away the control the reader moved to leaves the focus on the body", async () => {
+  const user = userEvent.setup();
+  const pane = renderPane(
+    fixture({
+      totals: { ...fixture().totals, unassigned: 3 },
+      unassigned: [
+        { key: "CORE-7", status: "backlog", title: "Loose end" },
+        { key: "CORE-10", status: "backlog", title: "Other loose end" },
+        { key: "CORE-11", status: "backlog", title: "Last loose end" },
+      ],
+    }),
+    "?view=unassigned"
+  );
+  try {
+    const list = await screen.findByTestId("unassigned-list");
+    const { promise, resolve } = Promise.withResolvers<never>();
+    pane.patchIssue.mockImplementationOnce(() => promise);
+    await user.click(screen.getByRole("button", { name: "Attach CORE-7 to components" }));
+    await user.click(screen.getByRole("option", { name: "web · Dispatch web" }));
+    await user.keyboard("{Escape}");
+    expect(await within(list).findByRole("status")).toHaveProperty("textContent", "Saving…");
+    expect(document.activeElement).toBe(document.body);
+
+    // While the write is out the reader moves to CORE-10's Attach, and another session attaches
+    // CORE-10: the tree read again lists CORE-11 alone, and the control goes with its row.
+    const moved = within(list).getByRole("button", { name: "Attach CORE-10 to components" });
+    act(() => moved.focus());
+    expect(moved).toHaveFocus();
+    const later = fixture({
+      totals: { ...fixture().totals, unassigned: 1 },
+      unassigned: [{ key: "CORE-11", status: "backlog", title: "Last loose end" }],
+    });
+    pane.getArchitecture.mockResolvedValue(later);
+    await act(async () => {
+      await pane.queryClient.refetchQueries({ queryKey: ["architecture", "CORE"] });
+    });
+    expect(within(list).queryByRole("link", { name: "CORE-10 · Other loose end" })).toBeNull();
+    expect(document.activeElement).toBe(document.body);
+
+    resolve({} as never);
+    await waitForElementToBeRemoved(() =>
+      within(list).queryByRole("link", { name: "CORE-7 · Loose end" })
+    );
+    // CORE-11 is the row now at CORE-7's index, where the write's own loss would have landed.
+    expect(within(list).getByRole("link", { name: "CORE-11 · Last loose end" })).toBeTruthy();
+    expect(document.activeElement).toBe(document.body);
   } finally {
     pane.restore();
   }

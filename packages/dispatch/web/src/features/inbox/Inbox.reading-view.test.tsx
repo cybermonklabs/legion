@@ -686,6 +686,72 @@ test("below 1280 px `1`-`9` and `y` on a focused ask row open it and act in its 
   }
 });
 
+// A pick of a decision block's option waits for the block, which the view draws only once the
+// block's document is read; here that read fails, and the question's own card stands in its
+// place. Meanwhile the reader moved the focus to Un-snooze in the view's head, which a live
+// update took away: the reader's other session ended the snooze, and the Inbox was read again
+// without it. The focus on the body as the card draws is that update's doing, so the pick presses
+// no option and moves no focus.
+test("below 1280 px a pick whose option draws after a live update took away the control the reader moved to presses nothing and leaves the focus on the body", async () => {
+  const user = userEvent.setup();
+  const open = inboxIssue("ask-a", "CORE-1", "Which approach?");
+  const decision = inboxIssue("ask-d", "CORE-3", "Ship behind a flag?", {
+    block_artifact: { id: "artifact-1", primary: true, slug: "spec" },
+    block_id: "ship_it",
+    options: [{ label: "Ship" }, { label: "Hold" }],
+    snoozed_until: soon(),
+  });
+  let served: InboxRow[] = [open, decision];
+  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
+  const getAsk = mockAskReads([open, decision]);
+  const getIssue = mockIssueReads();
+  const documentRead = Promise.withResolvers<never>();
+  const getArtifact = spyOn(api, "getArtifact").mockImplementation(() => documentRead.promise);
+  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
+    markdown: "",
+    token: "",
+    unsettled: true,
+    version: null,
+  });
+  const { queryClient, unmount } = renderInbox();
+
+  try {
+    await waitFor(() => expect(rowIds()).toContain("ask-a"));
+    await user.click(screen.getByRole("button", { name: /^Later \(1\)/ }));
+    await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-d"]));
+    shortRow("ask-d").focus();
+    await user.keyboard("2");
+    const view = await screen.findByTestId("inbox-reading-view");
+    // The view draws its head and a skeleton while the block's document is read.
+    await waitFor(() => expect(getArtifact).toHaveBeenCalledWith("artifact-1"));
+    expect(view.querySelector("[data-ask-option]")).toBeNull();
+
+    const unsnooze = within(view).getByRole("button", { name: /^Un-snooze / });
+    act(() => unsnooze.focus());
+    served = [open, { ...decision, snoozed_until: null }];
+    await act(async () => {
+      await queryClient.refetchQueries({ queryKey: ["inbox"] });
+    });
+    expect(within(view).queryByRole("button", { name: /^Un-snooze / })).toBeNull();
+    expect(document.activeElement).toBe(document.body);
+
+    await act(async () => {
+      documentRead.reject(new Error("DOCUMENT_UNLOADABLE"));
+      await documentRead.promise.catch(() => undefined);
+    });
+    const hold = (await within(view).findByRole("radio", { name: "Hold" })) as HTMLInputElement;
+    expect(hold.checked).toBe(false);
+    expect(document.activeElement).toBe(document.body);
+  } finally {
+    unmount();
+    getArtifactText.mockRestore();
+    getArtifact.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+    getIssue.mockRestore();
+  }
+});
+
 test("below 1280 px the reader's own Assign to me under Unassigned moves the view to the next row, as the column does, and says nothing left", async () => {
   const user = userEvent.setup();
   const orphan = (id: string, key: string, question: string) =>

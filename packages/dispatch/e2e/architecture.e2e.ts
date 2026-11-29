@@ -10,7 +10,9 @@ import {
   syncArchitectureSource,
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
+import { nextFrames } from "./frames";
 import { openIssueDetails } from "./issue-details";
+import { onBody } from "./keyboard-issue";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -271,6 +273,110 @@ test("the Architecture page keeps its titles inside their links and its Unassign
     await expectTouchTarget(attach);
     await expectTouchTarget(search);
     await screenshot(page, testInfo.project.name, "architecture-unassigned-picker");
+  } finally {
+    await context.close();
+  }
+});
+
+// A components write draws its row's saving note in place of the row's controls, so the reader's
+// own press drops the focus to the page's body, and the list hands it to the link of the row now
+// at the saved row's index once the write settles. A focus on the body as it settles says only
+// that a control went, not who took it. Here the write's answer is held while the reader moves on
+// to the next row's Attach, and a write made straight to Dispatch attaches that row: the page
+// reads the tree again through its live feed, the row leaves the list and Attach goes with it, so
+// the focus falls to the body, where the write settling leaves it, scrolling nothing. On main the
+// list took any focus on the body as the write settled for the write's own loss and moved it to
+// the link of the row left at the saved row's index. The body is read again two frames later, so
+// a late move fails the row too.
+// SLOW(>=2s): the Architecture model imported and three issues left unassigned, then a write whose
+// answer is held across a second write that the page reads through its live feed.
+test("a components write that settles after a live update took away the control the reader moved to leaves the focus on the body", async ({
+  browser,
+}) => {
+  const issues = await seedArchitecture();
+  // Two more issues no component holds, so the list holds three rows: the one the reader saves,
+  // the one they move to, and the one left at the saved row's index once both have gone.
+  const second = await createIssue({ project: "CORE", title: "Second loose end" });
+  const third = await createIssue({ project: "CORE", title: "Third loose end" });
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+
+  try {
+    await page.goto("/projects/CORE/architecture?view=unassigned");
+    const unassigned = page.getByTestId("unassigned-list");
+    const rows = unassigned.locator('[data-testid^="attachment-"]');
+    await expect(rows).toHaveCount(3);
+    // The list's order is the issue list's, read from the page: the first row is the one saved.
+    const keys = await rows.evaluateAll((items) =>
+      items.map((item) => item.getAttribute("data-testid")?.replace(/^attachment-/, "") ?? "")
+    );
+    expect([...keys].sort()).toEqual([issues.loose.key, second.key, third.key].sort());
+    const [saved, movedTo, left] = keys;
+
+    // The write reaches Dispatch, which takes it and tells the page through its live feed; its
+    // answer is held, as a slow network would hold it, until the row lets it go.
+    const answer = Promise.withResolvers<() => Promise<void>>();
+    await page.route(`**/api/v1/issues/${saved}`, async (route) => {
+      if (route.request().method() !== "PATCH") return route.fallback();
+      const response = await route.fetch();
+      answer.resolve(() => route.fulfill({ response }));
+    });
+    const savedRow = unassigned.getByTestId(`attachment-${saved}`);
+    await savedRow.getByRole("button", { name: `Attach ${saved} to components` }).click();
+    const search = page.getByRole("combobox", { name: "Search components" });
+    await page.getByRole("option", { name: "web · Web" }).click();
+    await search.press("Escape");
+    await expect(savedRow.getByRole("status")).toHaveText("Saving…");
+    const releaseAnswer = await answer.promise;
+    expect((await getIssue(saved)).components).toMatchObject({ ids: ["web"], mode: "explicit" });
+
+    // While the answer is out the reader moves to the next row's Attach, and a write made straight
+    // to Dispatch attaches that row.
+    const attach = unassigned.getByRole("button", { name: `Attach ${movedTo} to components` });
+    await attach.focus();
+    await expect(attach).toBeFocused();
+    await patchIssue(movedTo, { components: { ids: ["api"], mode: "explicit" } });
+    await expect(attach).toHaveCount(0);
+    await expect
+      .poll(() => onBody(page), "Attach went and the focus did not fall to the page's body")
+      .toBe(true);
+    // Every box that scrolls - its scroll size past its client size on an axis whose overflow is
+    // not visible - held as it stands now, so its offsets are read again from the same element.
+    const boxes = await page.evaluateHandle(() =>
+      Array.from(document.querySelectorAll("*")).filter((element) => {
+        const style = getComputedStyle(element);
+        return (
+          (element.scrollHeight > element.clientHeight && style.overflowY !== "visible") ||
+          (element.scrollWidth > element.clientWidth && style.overflowX !== "visible")
+        );
+      })
+    );
+    const offsets = () =>
+      page.evaluate(
+        (scrolling) => ({
+          boxes: scrolling.map((box) => [box.scrollTop, box.scrollLeft]),
+          window: [window.scrollX, window.scrollY],
+        }),
+        boxes
+      );
+    const before = await offsets();
+
+    await releaseAnswer();
+    await expect(savedRow, "the write settled and its row is still listed").toHaveCount(0);
+    // The row now at the saved row's index, where the write's own loss would have landed.
+    await expect(rows).toHaveCount(1);
+    await expect(unassigned.getByTestId(`attachment-${left}`)).toBeVisible();
+    await expect
+      .poll(() => onBody(page), "the focus stayed on the page's body as the write settled")
+      .toBe(true);
+    await nextFrames(page);
+    expect(
+      await onBody(page),
+      "the focus left the page's body a frame after the write settled"
+    ).toBe(true);
+    expect(await offsets(), "the page or a box in it scrolled as the write settled").toEqual(
+      before
+    );
   } finally {
     await context.close();
   }

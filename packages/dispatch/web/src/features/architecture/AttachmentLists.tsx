@@ -28,6 +28,7 @@ import { statusText } from "../project/board-model";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { referenceTriggerProps } from "../refs/RefPreview";
 import { buildIssuePath } from "../refs/routes";
+import { focusOnDocument, watchFocusLeaving } from "../shell/roving";
 import { ComponentPicker } from "./ComponentPicker";
 
 export type AttachmentView = "unassigned" | "none" | "retired";
@@ -139,25 +140,56 @@ function ListSection<Row extends ArchitectureTreeIssueRef>({
   // A row whose write is in flight has already left `rows` (the optimistic tree write moved
   // it); it stays rendered here at its original index, marked saving, until the PATCH resolves.
   const [inFlight, setInFlight] = useState<Record<string, InFlightRow<Row>>>({});
-  // The write unmounted the row's controls, so focus fell to the body: once the write settles,
-  // it lands on the row's link (a failure keeps the row) or the row now at its index (success).
+  // The write draws the row's saving note in place of its controls, so the reader's own press
+  // drops the focus to the body: once the write settles, the focus lands on the row's link (a
+  // failure keeps the row) or on the row now at its index (success). A focus on the body then
+  // says only that a control went, not who took it: a live update can take away a control the
+  // reader moved to while the write was out, and a removal sends no event to tell the two apart.
+  // So each write watches the reader's focus from its start (`watchFocusLeaving`): the row draws
+  // no control while its write is out, so a focus that comes into anything outside the row, or a
+  // press there, means the reader moved on, and the write lands the focus nowhere. `watches`
+  // holds what ends each row's watch, by the row's key, until the watch fires.
   const pendingFocus = useRef<number | null>(null);
+  const watches = useRef(new Map<string, () => void>());
   const listRef = useRef<HTMLUListElement>(null);
   const registry: InFlightRegistry<Row> = {
-    finish: (key) =>
+    finish: (key) => {
+      const owed = watches.current.has(key);
+      watches.current.get(key)?.();
+      watches.current.delete(key);
       setInFlight((current) => {
         const { [key]: finished, ...rest } = current;
-        if (finished !== undefined) {
+        if (finished !== undefined && owed) {
           pendingFocus.current = finished.at;
         }
         return rest;
-      }),
-    start: (row) =>
+      });
+    },
+    start: (row) => {
+      watches.current.get(row.key)?.();
+      watches.current.set(
+        row.key,
+        watchFocusLeaving(
+          (node) =>
+            listRef.current
+              ?.querySelector(`[data-testid="attachment-${CSS.escape(row.key)}"]`)
+              ?.contains(node) === true,
+          () => watches.current.delete(row.key)
+        )
+      );
       setInFlight((current) => ({
         ...current,
         [row.key]: { at: rows.findIndex((candidate) => candidate.key === row.key), row },
-      })),
+      }));
+    },
   };
+  // Leaving the page, the list leaves nothing watching the reader's focus.
+  useEffect(
+    () => () => {
+      for (const end of watches.current.values()) end();
+    },
+    []
+  );
   const visible = [...rows];
   for (const { at, row } of Object.values(inFlight).sort((left, right) => left.at - right.at)) {
     if (!visible.some((candidate) => candidate.key === row.key)) {
@@ -170,7 +202,7 @@ function ListSection<Row extends ArchitectureTreeIssueRef>({
       return;
     }
     pendingFocus.current = null;
-    if (document.activeElement !== document.body && document.activeElement !== null) {
+    if (!focusOnDocument()) {
       return;
     }
     const items = listRef.current?.children;
