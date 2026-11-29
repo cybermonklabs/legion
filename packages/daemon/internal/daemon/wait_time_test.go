@@ -37,7 +37,7 @@ var waitTimeKinds = []record.OutboxKind{record.OutboxKindWaitDue, record.OutboxK
 // called before the rig's worker first launches, so every process of it runs in that runtime.
 func (r *waitDeliveryRig) idleRelease() *releaseRuntime {
 	r.t.Helper()
-	rt := &releaseRuntime{Runtime: r.sup.deps.Runtime.(*fake.Runtime), onImage: true}
+	rt := &releaseRuntime{Runtime: r.sup.deps.Runtime.(*fake.Runtime), image: runtime.PodImageConfigured}
 	r.sup.deps.Runtime = rt
 	r.w.projectID, r.w.idleStore, r.w.idleRuntime, r.w.idlePeriod = "legion", r.st, rt, 10*time.Minute
 	return rt
