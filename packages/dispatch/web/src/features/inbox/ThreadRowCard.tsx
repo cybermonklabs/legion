@@ -5,7 +5,10 @@ import { Link } from "react-router-dom";
 
 import { api } from "../../api/client";
 import { myRepliesKey } from "../../api/queries";
+import { invalidateWaitingForPaused } from "../../api/query-client";
+import { useListReadBound } from "../../api/read-bound";
 import type { MyReplyRow, UserAgentState } from "../../api/types";
+import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { QueryError } from "../../components/QueryError";
 import {
   borderDefault,
@@ -19,14 +22,18 @@ import { Timestamp } from "../refs/Timestamp";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { ThreadOwnerLine } from "./AskOwnerLink";
 import { DismissControl } from "./DismissControl";
-import { rowPriority, rowType } from "./list-row";
+import { rowId, rowPriority, rowType } from "./list-row";
 import { RowKindIcon, RowPriorityTag } from "./RowMarks";
 import { ThreadBody } from "./ThreadBody";
 import { ThreadTitle } from "./ThreadTitle";
 
+/** What a thread card says when the read of the reader's replies after its Mark read has not
+ *  settled, before why it has not (`useListReadBound`). */
+const REPLIES_NOT_LOADED = "Could not load your replies.";
+
 /**
- * A Reply or an Agent row as a card: the layout below the reading pane's width, and the one the
- * drawer shows at every width.
+ * A Reply or an Agent row as a card: the layout the Inbox drawer shows at every width, the one
+ * place the Inbox draws its rows as cards (`Inbox`'s `cards` mode).
  *
  * It draws the head - the kind icon, the title and the time of the last write, then the priority
  * tag and the whole issue key and title - then the thread itself, exactly as the reading pane
@@ -38,10 +45,14 @@ import { ThreadTitle } from "./ThreadTitle";
  */
 export function ThreadRowCard({ thread }: { thread: MyReplyRow }): ReactNode {
   const queryClient = useQueryClient();
+  // Every card's Mark read reads the reader's replies again, so every card takes that read's one
+  // hold, and says why it has not settled on the card whose press made it alone
+  // (`useListReadBound`), each card by its row's key in the list (`rowId`).
+  const [unsettledOf, holdThrough, readAgain, retrying] = useListReadBound(myRepliesKey);
   // The press carries the row as it stood when Mark read was pressed: its newest reply and its
   // unread ids move as replies arrive, and the Retry of a press the reader stopped marks what
   // that press marked.
-  const markRead = useKeyedWrite<UserAgentState | undefined, MyReplyRow>({
+  const markRead = useKeyedWrite<UserAgentState | undefined, MyReplyRow, WritePress>({
     label: () => "Thread marked read",
     // Either mark is a `PUT`.
     method: "PUT",
@@ -56,15 +67,29 @@ export function ThreadRowCard({ thread }: { thread: MyReplyRow }): ReactNode {
       await api.markThreadRead(pressed.thread_id, pressed.reply.created_at, bounds);
       return undefined;
     },
-    onSuccess: (state, pressed) => {
+    // Pending, and Mark read held, through the read of the reader's replies that draws the row
+    // as read. That read settles either way, and a failed one lets it go. A read that has not
+    // settled by the request deadline (`REQUEST_DEADLINE_MS`) - one paused while the browser is
+    // offline - lets it go then, and the card says why the replies are not read yet, with a
+    // Retry that reads them again and never marks again (`useListReadBound`), until that read
+    // settles or another card's Mark read makes the next one. The hold is the press's the mark
+    // began under (`pressOfWrite`).
+    onMutate: pressOfWrite,
+    onSuccess: (state, pressed, press: WritePress) => {
       const read = inboxThreadRow(pressed);
       if (state !== null && state !== undefined && read.kind === "agent") {
         storeAgentState(queryClient, read.session.id, state);
       }
-      return queryClient.invalidateQueries({ queryKey: myRepliesKey });
+      // The read waits on a fetch the network had already paused, which that deadline ends too.
+      return holdThrough(
+        rowId({ kind: "thread", thread: pressed }),
+        invalidateWaitingForPaused(queryClient, myRepliesKey),
+        press
+      );
     },
   });
   const row = { kind: "thread", thread } as const;
+  const unsettled = unsettledOf(rowId(row));
   return (
     <div className={`rounded-xl border p-3 ${card} ${borderDefault}`} data-inbox-thread-card="">
       <div className="flex min-w-0 items-baseline gap-2">
@@ -110,7 +135,17 @@ export function ThreadRowCard({ thread }: { thread: MyReplyRow }): ReactNode {
             onRetry={markRead.retry}
           />
         </div>
-      ) : null}
+      ) : unsettled === undefined ? null : (
+        <div className="mt-2">
+          {/* The mark landed, and the read that draws it has not settled: Retry reads the
+              replies again (`readAgain`), held while that read is out, and never marks again. */}
+          <QueryError
+            message={`${REPLIES_NOT_LOADED} ${unsettled}.`}
+            onRetry={readAgain}
+            retrying={retrying}
+          />
+        </div>
+      )}
     </div>
   );
 }

@@ -9,6 +9,7 @@ import { useCallback, useSyncExternalStore } from "react";
 
 import { holdHandOff, type WritePress } from "../components/focus-place";
 import { NETWORK_ERROR_MESSAGE, REQUEST_DEADLINE_MS, requestTimeoutMessage } from "./client";
+import { invalidateWaitingForPaused } from "./query-client";
 
 /**
  * Why a read has not settled once a bound of `deadlineMs` ended the wait for it, in the words of
@@ -58,8 +59,10 @@ interface BoundHold {
   /** Whether the hold is on: from its start until its read settles or `readWithinBound`'s bound
    *  ends, whichever is first. */
   readonly holding: boolean;
-  /** Why its read has not settled, once the bound ended the hold, until that read settles;
-   *  `undefined` while the hold is on and once the read has settled. */
+  /** Why its read has not settled, once the bound ended the hold, until that read settles. While
+   *  the hold is on it is `undefined`, but for a hold the reader's Retry began (`again`), which
+   *  keeps why the read it reads again had not settled; and it is `undefined` once the read has
+   *  settled. */
   readonly unsettled: string | undefined;
   /** The read the hold waits on, which tells a later hold of the same read from this one. */
   readonly read: Promise<unknown>;
@@ -72,6 +75,7 @@ interface BoundHold {
  * is out finds the hold and its reason where the caller drawn before it left them. A hold that
  * has ended - it holds no more and its read has settled - is kept only while a caller of its read
  * is drawn: with none drawn the store drops it, since the next caller drawn reads it as no hold.
+ * A Retry of a read whose hold ran out reads it again under a hold of its own (`again`).
  */
 class BoundHolds {
   readonly #holds = new Map<string, BoundHold>();
@@ -112,8 +116,34 @@ class BoundHolds {
    * bound ends, or whose read settles, once a later hold of the same read has begun changes
    * nothing: the store holds the later hold then, or none where that one has ended undrawn.
    */
-  async wait(hash: string, row: string | undefined, read: Promise<unknown>): Promise<void> {
-    this.#keep(hash, { holding: true, read, row, unsettled: undefined });
+  wait(hash: string, row: string | undefined, read: Promise<unknown>): Promise<void> {
+    return this.#hold(hash, { holding: true, read, row, unsettled: undefined });
+  }
+
+  /**
+   * Holds through `read`, the read the reader's Retry makes again of the query whose key hashes
+   * to `hash` (`useUnsettledRead`'s `readAgain`), as `wait` does, for the row of the latest hold
+   * of that read. It does not forget why the latest hold's read had not settled: it keeps that
+   * reason while `read` is out, so the line that says it, and its Retry, held, stay on the page
+   * from the press on. The reason goes once `read` settles; where the bound ends first, why
+   * `read` has not settled takes its place. A later hold of the same read forgets it, as it
+   * forgets any.
+   */
+  again(hash: string, read: Promise<unknown>): Promise<void> {
+    const latest = this.#holds.get(hash);
+    return this.#hold(hash, {
+      holding: true,
+      read,
+      row: latest?.row,
+      unsettled: latest?.unsettled,
+    });
+  }
+
+  /** Begins `begun`, a hold of the read whose query key hashes to `hash`, as the latest, and
+   *  holds through its read as `wait` says. */
+  async #hold(hash: string, begun: BoundHold): Promise<void> {
+    const { read, row } = begun;
+    this.#keep(hash, begun);
     const unsettled = await readWithinBound(read);
     if (this.#holds.get(hash)?.read !== read) return;
     this.#keep(hash, { holding: false, read, row, unsettled });
@@ -166,6 +196,14 @@ function boundHoldsOf(client: QueryClient): BoundHolds {
  * `onMutate` - since this hold begins only as the write's answer comes, by when the reader may
  * have pressed again: a later press is no doing of this write's, and one that has ended keeps
  * nothing live.
+ *
+ * `readAgain` is the Retry of a read whose hold ran out: it reads `readKey` again, waiting on a
+ * fetch the network has paused (`invalidateWaitingForPaused`), and never makes the write again.
+ * Its hold keeps why the latest hold's read had not settled until its own read settles or the
+ * bound ends again (`BoundHolds`'s `again`), and the hand-off of the press armed as it begins,
+ * the Retry's own, since the read begins at that press. Dispatch's client never runs two requests
+ * for one query (`DispatchQueryClient`): where the earlier read is still out, paused or not, this
+ * one follows it, and the bound runs over both.
  */
 function useUnsettledRead(
   readKey: QueryKey
@@ -176,8 +214,10 @@ function useUnsettledRead(
     read: Promise<unknown>,
     press: WritePress
   ) => Promise<void>,
+  readAgain: () => void,
 ] {
-  const holds = boundHoldsOf(useQueryClient());
+  const client = useQueryClient();
+  const holds = boundHoldsOf(client);
   const hash = hashKey(readKey);
   const subscribe = useCallback(
     (listener: () => void) => holds.subscribe(hash, listener),
@@ -192,7 +232,11 @@ function useUnsettledRead(
     },
     [hash, holds]
   );
-  return [latest, holdThrough];
+  const readAgain = () => {
+    const answered = holdHandOff();
+    void holds.again(hash, invalidateWaitingForPaused(client, readKey)).then(answered);
+  };
+  return [latest, holdThrough, readAgain];
 }
 
 /**
@@ -202,25 +246,35 @@ function useUnsettledRead(
  * control held, for that long and no longer, with the press's hand-off kept live while it waits
  * (`useUnsettledRead`). `unsettled` is why the read of the latest hold has not settled, once that
  * hold ran out, and nothing of an earlier hold's. The page shows it beside the sentence it shows
- * for a read that failed. It goes once that read settles, and at once as a later hold of the same
- * read begins, and an earlier hold whose bound ends, or whose read settles, once a later hold has
- * begun changes nothing. Every caller of one read takes and reads that read's one hold, so a
- * control's hold and reason are those of every control drawn over the same read. This hook's are
- * the holds no row made: a row's hold of the same read (`useListReadBound`) forgets this one's
- * reason as it begins, and is said only on its row.
+ * for a read that failed, in a `QueryError` whose Retry is `readAgain`, held while `retrying`.
+ * It goes once that read settles, and at once as a later hold of the same read begins, but for
+ * the hold `readAgain` begins, which keeps it until its own read settles, or until its bound ends
+ * and gives the reason anew. An earlier hold whose bound ends, or whose read settles, once a
+ * later hold has begun changes nothing. `retrying` is whether the latest hold is on: while the
+ * line shows, that is `readAgain`'s. Every caller of one read takes and reads that read's one
+ * hold, so a control's hold and reason are those of every control drawn over the same read. This
+ * hook's are the holds no row made: a row's hold of the same read (`useListReadBound`) forgets
+ * this one's reason as it begins, and is said only on its row.
  */
 export function useReadBound(
   readKey: QueryKey
 ): readonly [
   unsettled: string | undefined,
   holdThrough: (read: Promise<unknown>, press: WritePress) => Promise<void>,
+  readAgain: () => void,
+  retrying: boolean,
 ] {
-  const [latest, holdRowThrough] = useUnsettledRead(readKey);
+  const [latest, holdRowThrough, readAgain] = useUnsettledRead(readKey);
   const holdThrough = useCallback(
     (read: Promise<unknown>, press: WritePress) => holdRowThrough(undefined, read, press),
     [holdRowThrough]
   );
-  return [latest?.row === undefined ? latest?.unsettled : undefined, holdThrough];
+  return [
+    latest?.row === undefined ? latest?.unsettled : undefined,
+    holdThrough,
+    readAgain,
+    latest?.holding === true,
+  ];
 }
 
 /** A list's hold through its re-read, as each of its rows takes it (`useListReadBound`): it holds
@@ -237,15 +291,28 @@ export type ListReadHold = (
  * (`useReadBound`), for a list whose rows each press a write that reads the whole list again and
  * that says why that read has not settled on the row whose press made it: the documents of an
  * issue, each of whose Remove takes the hold of the issue's one document list, on its row of the
- * Artifacts tab and in a document page's header alike (`RemoveDocument`). `holdThrough` takes the
- * row whose press made the read with the read (`ListReadHold`). Each press begins a new read of
- * the same list, so it forgets why an earlier read had not settled, whichever row's press made
- * that one. `unsettledOf` answers that reason for the row whose press made the latest read, and
- * nothing for every other row.
+ * Artifacts tab and in a document page's header alike (`RemoveDocument`), and the Inbox's thread
+ * cards, each of whose Mark read reads the reader's replies again (`ThreadRowCard`).
+ * `holdThrough` takes the row whose press made the read with the read (`ListReadHold`). Each
+ * press begins a new read of the same list, so it forgets why an earlier read had not settled,
+ * whichever row's press made that one. `unsettledOf` answers that reason for the row whose press
+ * made the latest read, and nothing for every other row. `readAgain` and `retrying` are the
+ * Retry of that reason and its hold, as `useReadBound` gives them: the read again keeps the
+ * reason on that row.
  */
 export function useListReadBound(
   readKey: QueryKey
-): readonly [unsettledOf: (row: string) => string | undefined, holdThrough: ListReadHold] {
-  const [latest, holdThrough] = useUnsettledRead(readKey);
-  return [(row) => (latest?.row === row ? latest.unsettled : undefined), holdThrough];
+): readonly [
+  unsettledOf: (row: string) => string | undefined,
+  holdThrough: ListReadHold,
+  readAgain: () => void,
+  retrying: boolean,
+] {
+  const [latest, holdThrough, readAgain] = useUnsettledRead(readKey);
+  return [
+    (row) => (latest?.row === row ? latest.unsettled : undefined),
+    holdThrough,
+    readAgain,
+    latest?.holding === true,
+  ];
 }
