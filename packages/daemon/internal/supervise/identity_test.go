@@ -319,6 +319,21 @@ func TestAPhaseTaskWaitsWhileAClaimOfItsIssueReportsBackgroundWork(t *testing.T)
 	if lines := h.logs.lines("phase task waits rather than adopt the working copy", "background="+string(testToken)); len(lines) != 1 {
 		t.Fatalf("background hold logged %d times, want once", len(lines))
 	}
+	// A second job replaces the activity report without an intervening settled read.
+	since = h.clock.Now()
+	h.observe(runtime.Alive)
+	h.advance(limit - time.Second)
+	h.observe(runtime.Alive)
+	if len(notices) != 1 {
+		t.Fatalf("notices before the second report reaches the limit = %+v, want only the first", notices)
+	}
+	h.advance(time.Second)
+	h.observe(runtime.Alive)
+	h.observe(runtime.Alive)
+	if len(notices) != 2 || !notices[1].Since.Equal(since) {
+		t.Fatalf("notices after both reports reach the limit = %+v, want one for each", notices)
+	}
+	h.wantCalls("AdoptWorkingCopy", 0)
 
 	running = false
 	h.observe(runtime.Alive)
@@ -342,18 +357,28 @@ func TestAnAdoptionHoldWithoutANoticeRouteSaysSo(t *testing.T) {
 	h.deps.IssueBackgroundWork = func(context.Context, string) (AdoptionBackgroundHold, error) {
 		return AdoptionBackgroundHold{Holder: testToken, Since: since}, nil
 	}
+	attempts := 0
 	h.deps.AdoptionBackgroundStalled = func(context.Context, Claim, AdoptionBackgroundStall) (bool, error) {
+		attempts++
 		return false, nil
 	}
 	h.restart()
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testerToken, Task: "test the branch", Phase: phase.Testing, Generation: 5})
-	h.advance(time.Hour)
+	h.advance(time.Hour - time.Second)
+	h.observe(runtime.Alive)
+	if lines := h.logs.lines(`notice="not written"`); attempts != 0 || len(lines) != 0 {
+		t.Fatalf("below the limit: %d attempts and %d warnings, want neither", attempts, len(lines))
+	}
+	h.advance(time.Second)
 	h.observe(runtime.Alive)
 	h.observe(runtime.Alive)
 
 	if lines := h.logs.lines(`notice="not written"`); len(lines) != 1 {
 		t.Fatalf("unwritten notice logged %d times, want once", len(lines))
+	}
+	if attempts != 1 {
+		t.Fatalf("notice attempts at the limit = %d, want one", attempts)
 	}
 	h.wantCalls("AdoptWorkingCopy", 0)
 }

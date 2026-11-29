@@ -2201,8 +2201,8 @@ type Machine struct {
 	// session it does not hold, so its Error line is written once per delivery rather than at every
 	// sweep that asks again. Memory only.
 	unheldDelivery string
-	// adoptionBackgroundHold keeps the first observation and notice of a delivery's current
-	// background hold. Nothing about it can authorize adoption.
+	// adoptionBackgroundHold prevents duplicate logs and notices. It does not decide whether
+	// a task may adopt the working copy.
 	adoptionBackgroundHold adoptionBackgroundHold
 	// refusalLogged is the Warn line holdRecorded last wrote for a refused hold, so a refusal asked
 	// again at every sweep (sendPending, for a claim that does not hold its session) is written

@@ -1582,6 +1582,23 @@ func (p plan) writeOnIssue(ctx context.Context, issue string, post record.Messag
 	return p.enqueue(ctx, issue, post)
 }
 
+// adoptionBackgroundStalled queues an architect notice for the running report holding adoption.
+// The holding claim need not own the phase or be owed a prompt.
+func (p plan) adoptionBackgroundStalled(ctx context.Context, waiting supervise.Claim, stall supervise.AdoptionBackgroundStall) (bool, error) {
+	if p.enqueue == nil {
+		return false, nil
+	}
+	work := "background work"
+	if len(stall.Kinds) > 0 {
+		work += " (" + strings.Join(stall.Kinds, ", ") + ")"
+	}
+	return p.enqueue(ctx, waiting.Issue, record.Notice{
+		Kind: record.WorkerBackgroundStalledNotice, Role: waiting.Role, Phase: stall.Phase,
+		Reason: fmt.Sprintf("Phase task %s for %s cannot adopt. %s reported %s running %s ago. End the job in that session, or ask the controller to stop or retry the claim.",
+			stall.DeliveryID, waiting.Token, stall.Holder, work, stall.Age.Round(time.Second)),
+	})
+}
+
 // prepare is every refusal that needs nothing but the configuration and the machine (readBoot's,
 // then what writes or runs something: the state directory, the instructions copy, and what the
 // runtime needs) — all before the plugin gate runs and before any agent can launch. It logs the

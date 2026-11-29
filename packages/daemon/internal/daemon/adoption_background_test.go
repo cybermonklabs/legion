@@ -146,14 +146,14 @@ func (r *backgroundRig) takeTurn(token claim.Token, m *supervise.Machine, length
 // findGone has the runtime report the process token records gone, as its sweep does. A relaunch
 // the store refuses leaves the claim over that dead process, and the refusal is the decision's
 // error.
-func (r *backgroundRig) findGone(token claim.Token, m *supervise.Machine) {
+func (r *backgroundRig) findGone(token claim.Token, m *supervise.Machine, displaced bool) {
 	r.t.Helper()
 	loc := m.Claim().Locator
 	if loc == nil {
 		r.t.Fatalf("%s records no process for the runtime to find gone", token)
 	}
 	err := m.Handle(r.ctx, supervise.RuntimeObservation{
-		Observation: runtime.Observation{Locator: *loc, Kind: runtime.Gone, At: r.clock.Now()},
+		Observation: runtime.Observation{Locator: *loc, Kind: runtime.Gone, At: r.clock.Now(), Displaced: displaced},
 	})
 	if err != nil && !errors.Is(err, errRelaunchRefused) {
 		r.t.Fatalf("the runtime's report that %s's process is gone: %v", token, err)
@@ -367,7 +367,7 @@ func TestAPhaseTaskDoesNotWaitOnAWorkerThatHasTakenNoTurnOfItsLaunch(t *testing.
 				rig.clock.advance(time.Minute)
 				rig.takeTurn(rig.implementer, rig.writing, time.Minute)
 				rig.clock.advance(time.Second)
-				rig.findGone(rig.implementer, rig.writing)
+				rig.findGone(rig.implementer, rig.writing, false)
 				if c := rig.writing.Claim(); c.Generation == launch {
 					t.Fatalf("the implementer runs launch %d once its process was found gone, want its relaunch", c.Generation)
 				}
@@ -403,9 +403,11 @@ func TestAPhaseTaskDoesNotWaitOnBackgroundWorkOfAProcessFoundGone(t *testing.T) 
 		name      string
 		refused   bool
 		restarted bool
+		displaced bool
 	}{
 		{name: "its relaunch refused", refused: true},
 		{name: "its relaunch refused, and the daemon restarted", refused: true, restarted: true},
+		{name: "displaced and its relaunch refused", refused: true, displaced: true},
 		{name: "relaunched"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -417,15 +419,16 @@ func TestAPhaseTaskDoesNotWaitOnBackgroundWorkOfAProcessFoundGone(t *testing.T) 
 				rig.claims.refuseRelaunches()
 			}
 			rig.clock.advance(time.Minute)
-			rig.findGone(rig.implementer, rig.writing)
+			rig.findGone(rig.implementer, rig.writing, tc.displaced)
 			if tc.restarted {
 				rig.restart()
 			}
 			view := rig.writing.View()
 			wantGone := !tc.restarted
-			if tc.refused && (view.Generation != launch || view.RunsNothing() || !view.DeathCharged || view.ProcessGone != wantGone) {
-				t.Fatalf("the implementer is %s at launch %d, process gone %v, death charged %v; want launch %d over its dead process, charged, gone %v",
-					view.State, view.Generation, view.ProcessGone, view.DeathCharged, launch, wantGone)
+			wantCharged := !tc.displaced
+			if tc.refused && (view.Generation != launch || view.RunsNothing() || view.DeathCharged != wantCharged || view.ProcessGone != wantGone) {
+				t.Fatalf("the implementer is %s at launch %d, process gone %v, death charged %v; want launch %d over a dead process, charged %v, gone %v",
+					view.State, view.Generation, view.ProcessGone, view.DeathCharged, launch, wantCharged, wantGone)
 			}
 			if !tc.refused && view.Generation == launch {
 				t.Fatalf("the implementer runs launch %d once its process was found gone, want its relaunch", view.Generation)

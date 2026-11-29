@@ -1979,12 +1979,6 @@ func (m *Machine) streaming(ctx context.Context, conn runtime.Conn) (streaming, 
 // delivery's, the pending delivery's News is what it carries. Its acknowledgement records that
 // news with the prompt (acked), and a turn taken for the task's while the send is in flight
 // credits the same (turnAnswers).
-//
-// A held prompt whose wait for its turn ran out (noTurn, keepHeldPrompt) stays outstanding through
-// sendPending's checks so an adoption hold or recordAgentTurn keeps it in flight for its own turn.
-// Once this send commits to going out, the held entry is dropped here: m.send keeps the turn in
-// flight while the send runs, and the shim's dedupe acknowledgement then records the prompt as
-// acknowledged (awaitResult).
 func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 	if err := m.currentWorkingCopy(ctx); err != nil {
 		return err

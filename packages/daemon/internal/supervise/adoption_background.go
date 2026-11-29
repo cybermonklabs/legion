@@ -33,7 +33,7 @@ type adoptionBackgroundHold struct {
 	delivery       string
 	holder         claim.Token
 	awaitingReport bool
-	warned         bool
+	warnedSince    time.Time
 }
 
 const adoptionOutstandingTurnLog = "supervise: the agent is in a turn the daemon has not seen start, for an earlier prompt of this phase task; nothing is adopted or sent, and that prompt's result settles the task"
@@ -103,7 +103,7 @@ func (m *Machine) noteAdoptionBackgroundHold(ctx context.Context, p Delivery, ac
 			"delivery", p.ID, "issue", m.claim.Issue, "background", activity.Holder, "kinds", activity.Kinds, "reason", reason)
 	}
 	limit, age := m.deps.AdoptionBackgroundLimit, m.deps.Clock.Now().Sub(activity.Since)
-	if hold.warned || activity.Since.IsZero() || limit <= 0 || age < limit {
+	if activity.AwaitingReport || hold.warnedSince.Equal(activity.Since) || activity.Since.IsZero() || limit <= 0 || age < limit {
 		return nil
 	}
 	outcome := "not written"
@@ -120,7 +120,7 @@ func (m *Machine) noteAdoptionBackgroundHold(ctx context.Context, p Delivery, ac
 			outcome = "queued for architect"
 		}
 	}
-	hold.warned = true
+	hold.warnedSince = activity.Since
 	m.log.Warn("supervise: background activity still holds the phase task past worker_background_hours; it still waits rather than adopt the working copy",
 		"delivery", p.ID, "issue", m.claim.Issue, "background", activity.Holder, "reason", reason, "age", age, "notice", outcome)
 	return nil
