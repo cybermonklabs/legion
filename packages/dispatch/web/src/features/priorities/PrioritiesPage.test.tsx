@@ -948,10 +948,11 @@ test("with no Add of the reader's owed, another person's first priority moves no
 // Rule case 8. The reader's own act while an Add is out, a click, a Tab or a Shift+Tab, keeps the
 // reader's place, and no landing follows it, where that place stays on the page. Where the
 // reader's place is inside the empty state that the table takes away, the focus goes to the
-// table's New priority, as in case 4, whose row holds that. A click on a blank spot puts the
-// focus on the body, and so does a Tab from the empty state's New priority, the page's last
-// control, which takes it off the page: the empty state held no focus as it went
-// (`emptyHeldFocus`). A Shift+Tab puts it on the chosen tab, which stays on the page.
+// table's New priority: case 4's rows hold that for the state's New priority, and the case after
+// these for its form. A click on a blank spot puts the focus on the body, and so does a Tab from
+// the empty state's New priority, the page's last control, which takes it off the page: the empty
+// state held no focus as it went (`emptyHeldFocus`). A Shift+Tab puts it on the chosen tab, which
+// stays on the page.
 test.each([
   ["a click on a blank spot", (user: UserEvent) => user.click(screen.getByText(EMPTY_SAID)), false],
   [
@@ -979,6 +980,28 @@ test.each([
     expect(document.activeElement).toBe(place);
   }
 );
+
+// Rule case 8, the reader's place in the empty state's form. While an Add is out, the reader opens
+// the empty state's form again with its New priority and types in its title box, so the form holds
+// the focus as the read that brings the priority takes the state away (`NewPriority`'s `onGone`),
+// and the focus goes to the table's New priority, as in case 4. Read off the button alone, the
+// empty state held no focus as it went, and the focus fell to the body with the form.
+test("a title typed in the empty state's form, opened again while an Add is out, leaves the focus on the table's New priority once the priority is read", async () => {
+  const user = userEvent.setup();
+  const view = page(EMPTY);
+  const held = Promise.withResolvers<Priority>();
+  view.create.mockImplementationOnce(() => held.promise);
+  await screen.findByText(EMPTY_SAID);
+  await addFromEmptyPage(user, "First");
+  await waitFor(() => expect(view.create).toHaveBeenCalledTimes(1));
+  await user.click(emptyNewPriority());
+  const title = screen.getByRole("textbox", { name: "Title of the new priority" });
+  await user.type(title, "Sec");
+  expect(document.activeElement).toBe(title);
+
+  await landFirst(view, held);
+  expect(document.activeElement).toBe(tableNewPriority());
+});
 
 // Rule case 8, the reader's act between the commit that takes the empty state away and the
 // page's effects of it. A browser may run those effects in a task after the commit, so a click
