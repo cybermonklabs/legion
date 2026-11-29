@@ -255,7 +255,8 @@ func TestCheckTableAnchorRowsRejectsCommentReopenedAfterPrevalidation(t *testing
 
 func TestConditionalEditAdmissionBoundsQueuedRequests(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
+	// Nothing moves the fake, so the write bound in releaseConditionalEdit does not expire.
+	service, artifactID := newTestServiceOnClock(t, clocktest.Held())
 	waitCtx := testwait.Context(t)
 	release, err := service.AcquireConditionalEdit(waitCtx, artifactID)
 	if err != nil {

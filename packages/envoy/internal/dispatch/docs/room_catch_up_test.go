@@ -14,6 +14,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -169,7 +170,8 @@ func replaceStoredHistory(t *testing.T, database *store.Store, artifactID, markd
 // was, its cursor stands at the head, and it writes again.
 func TestAWriteOnTheOtherProcessReachesThisProcessesBrowserWithoutAClose(t *testing.T) {
 	t.Parallel()
-	pair := newProcessPair(t)
+	// Nothing moves the fake, so the browser's awarenessRelay.query send bound does not expire.
+	pair := newProcessPairOnClock(t, nil, clocktest.Held())
 	runCatchUps(t, pair.taskA)
 	browser := connectPeer(t, pair.serverA.URL, pair.artifactID, "alice")
 	if err := browser.AwaitText(t, peerMarkdown, storedMarkdown(t, pair.database, pair.artifactID)); err != nil {
@@ -402,7 +404,8 @@ func TestARemoteUpdateCreditsNoLocalPeerAndAttributesNoAskBlock(t *testing.T) {
 // closed - its browser's socket ends - and reloads the rebuilt document.
 func TestARebuildOnTheOtherProcessClosesAResidentRoom(t *testing.T) {
 	t.Parallel()
-	pair := newProcessPair(t)
+	// Nothing moves the fake, so the browser's awarenessRelay.query send bound does not expire.
+	pair := newProcessPairOnClock(t, nil, clocktest.Held())
 	runCatchUps(t, pair.taskA)
 	browser := connectPeer(t, pair.serverA.URL, pair.artifactID, "alice")
 	if err := browser.AwaitText(t, peerMarkdown, storedMarkdown(t, pair.database, pair.artifactID)); err != nil {

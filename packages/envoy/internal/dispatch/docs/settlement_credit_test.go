@@ -423,7 +423,8 @@ func TestAVersionedAuthorIsNotCreditedAgainAfterACrashRestart(t *testing.T) {
 // version would list carol again alongside delta.
 func TestABrowserEditQueuedBehindAnOpenVersionIsNotCreditedAgainAfterAReopen(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
+	// Nothing moves the fake, so the browser's awarenessRelay.query send bound does not expire.
+	service, artifactID := newTestServiceOnClock(t, clocktest.Held())
 	service.settle = time.Hour // no settlement runs between the edits
 	ctx := context.Background()
 	seedServiceText(t, service, artifactID, "# Decision\n\nContext.\n")
@@ -607,7 +608,8 @@ func connectedBrowsers(service *Service, artifactID string) int {
 // (state.connected), never another edit's authors.
 func TestATwoPeerBrowserEditQueuedBehindAnOpenVersionIsNotCreditedAgainAfterAReopen(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
+	// Nothing moves the fake, so the browsers' awarenessRelay.query send bound does not expire.
+	service, artifactID := newTestServiceOnClock(t, clocktest.Held())
 	service.settle = time.Hour // no settlement runs between the edits
 	ctx := context.Background()
 	seedServiceText(t, service, artifactID, "# Decision\n\nContext.\n")
@@ -683,7 +685,8 @@ func TestATwoPeerBrowserEditQueuedBehindAnOpenVersionIsNotCreditedAgainAfterAReo
 // records her once the version has committed.
 func TestABrowserEditAfterAVersionsCaptureStaysOwed(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
+	// Nothing moves the fake, so the browser's awarenessRelay.query send bound does not expire.
+	service, artifactID := newTestServiceOnClock(t, clocktest.Held())
 	service.settle = time.Hour // no settlement runs between the edits
 	ctx := context.Background()
 	seedServiceText(t, service, artifactID, "# Decision\n\nContext.\n")
@@ -721,7 +724,8 @@ func TestABrowserEditAfterAVersionsCaptureStaysOwed(t *testing.T) {
 // just the uploader: bob's landed edit owes nothing once the upload commits (LEGION-513).
 func TestAnUploadsFullReleaseClearsTheDurableRowOfAPendingAuthorItWasNeverCreditedWith(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
+	// Nothing moves the fake, so the browser's awarenessRelay.query send bound does not expire.
+	service, artifactID := newTestServiceOnClock(t, clocktest.Held())
 	service.settle = time.Hour // no settlement runs between the edit and the upload
 	ctx := context.Background()
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
@@ -777,7 +781,8 @@ func TestAnUploadsFullReleaseClearsTheDurableRowOfAPendingAuthorItWasNeverCredit
 // read, so the edit's append lands only after the commit and records bob then (LEGION-513).
 func TestAnUploadsFullReleaseKeepsABrowserEditCreditedWhileItsTransactionWasOpen(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
+	// Nothing moves the fake, so the browser's awarenessRelay.query send bound does not expire.
+	service, artifactID := newTestServiceOnClock(t, clocktest.Held())
 	service.settle = time.Hour // no settlement runs during the race window
 	ctx := context.Background()
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
@@ -838,20 +843,25 @@ func newTestServiceInstance(t *testing.T, database *store.Store) (*Service, *htt
 	return newTestServiceInstanceTo(t, database, nil)
 }
 
-// newTestServiceInstanceTo is newTestServiceInstance writing its lines to logger (Deps.Logger);
-// nil writes them where the default logger points as each is written.
+// newTestServiceInstanceTo is newTestServiceInstanceOnClock on the real clock.
 func newTestServiceInstanceTo(t *testing.T, database *store.Store, logger *slog.Logger) (*Service, *httptest.Server) {
 	t.Helper()
-	service := New(Deps{
-		Store:    database,
-		Events:   events.NewBroker(),
-		Identity: headerIdentity(database),
-		Origins:  testOrigins,
-		Settle:   time.Hour,
-		Logger:   logger,
-	})
+	return newTestServiceInstanceOnClock(t, database, logger, nil)
+}
+
+// newTestServiceInstanceOnClock is newTestServiceInstance writing its lines to logger
+// (Deps.Logger) and running on serviceClock (Deps.Clock): a nil logger writes them where the
+// default logger points as each is written, and a nil clock is the real clock. Every bound and
+// timer that runs on the service's clock runs on serviceClock. It shuts down through
+// docstest.Shutdown, so a shutdown that never returns fails the test by name: on a fake nothing
+// moves, Shutdown's drain budget never ends.
+func newTestServiceInstanceOnClock(t *testing.T, database *store.Store, logger *slog.Logger, serviceClock clock.Clock) (*Service, *httptest.Server) {
+	t.Helper()
+	deps := testServiceDeps(database)
+	deps.Settle, deps.Logger, deps.Clock = time.Hour, logger, serviceClock
+	service := New(deps)
 	testcleanup.Add(t, func() {
-		if err := service.Shutdown(context.Background()); err != nil {
+		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
 	})
@@ -899,7 +909,8 @@ func nextVersionNumber(t *testing.T, database *store.Store, artifactID string) i
 // own in-flight credits afresh, and the edit's append records its author.
 func TestABrowserEditAfterARoomReloadIsOwed(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
+	// Nothing moves the fake, so the browser's awarenessRelay.query send bound does not expire.
+	service, artifactID := newTestServiceOnClock(t, clocktest.Held())
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	// The writes below publish into this room, which the test then reloads; a write to a document
@@ -956,7 +967,8 @@ func requireOwedAlone(t *testing.T, service *Service, artifactID string, want mo
 // and neither lists an author twice nor loses one (LEGION-513).
 func TestConcurrentBrowserAndVersionedWritesListEveryAuthorOnceAfterEveryRound(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
+	// Nothing moves the fake, so the browsers' awarenessRelay.query send bound does not expire.
+	service, artifactID := newTestServiceOnClock(t, clocktest.Held())
 	service.settle = time.Hour // no settlement runs between the edits
 	seedServiceText(t, service, artifactID, "# Decision\n\nContext.\n")
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))

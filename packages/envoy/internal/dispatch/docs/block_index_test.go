@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -31,6 +32,12 @@ import (
 // documents live unless a test puts one on CORE-2, and CORE-2, which they cite.
 func blockIndexService(t *testing.T) (*store.Store, *Service) {
 	t.Helper()
+	return blockIndexServiceOn(t, nil)
+}
+
+// blockIndexServiceOn is blockIndexService with serviceClock for the service's timers and bounds.
+func blockIndexServiceOn(t *testing.T, serviceClock clock.Clock) (*store.Store, *Service) {
+	t.Helper()
 	database := storetest.Open(t)
 	if _, err := database.Pool.Exec(context.Background(), `
 		insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice');
@@ -40,7 +47,7 @@ func blockIndexService(t *testing.T) (*store.Store, *Service) {
 	`); err != nil {
 		t.Fatalf("seed project CORE: %v", err)
 	}
-	return database, blockIndexProcess(t, database, "")
+	return database, blockIndexProcessOn(t, database, "", serviceClock)
 }
 
 // blockIndexProcess is one process's document service on database, serving the build of commit
@@ -49,7 +56,13 @@ func blockIndexService(t *testing.T) (*store.Store, *Service) {
 // process of that build start beside the first, or after it.
 func blockIndexProcess(t *testing.T, database *store.Store, commit string) *Service {
 	t.Helper()
-	service := New(Deps{Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour, BuildCommit: commit})
+	return blockIndexProcessOn(t, database, commit, nil)
+}
+
+// blockIndexProcessOn is blockIndexProcess with serviceClock for the service's timers and bounds.
+func blockIndexProcessOn(t *testing.T, database *store.Store, commit string, serviceClock clock.Clock) *Service {
+	t.Helper()
+	service := New(Deps{Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour, BuildCommit: commit, Clock: serviceClock})
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), service) })
 	return service
 }

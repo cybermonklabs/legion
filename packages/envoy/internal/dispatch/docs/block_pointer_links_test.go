@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -275,7 +276,8 @@ func TestABrowserWrittenPointerToADisallowedTypeIsStoredAndNotListed(t *testing.
 	// Not parallel: it swaps pmdoc's block schema for the whole process and sets an environment
 	// variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 	pmdoctest.UseBlockSchema(t, pmdoctest.BlockPointerSchema(nil))
-	database, service := blockIndexService(t)
+	// Nothing moves the fake, so the browser's awarenessRelay.query send bound does not expire.
+	database, service := blockIndexServiceOn(t, clocktest.Held())
 	seedPointerAttribute(t, database, "claim", "serves", []string{"requirement"})
 	target := writeIndexedDocument(t, database, service, "target", ":::callout{#k1 kind=\"note\" title=\"\"}\nA callout.\n:::\n")
 	checks := writeIndexedDocument(t, database, service, "checks", "First.\n")
