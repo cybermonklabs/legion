@@ -328,8 +328,11 @@ type Machine struct {
 	// DefaultNarrowingCheckBudget and DefaultNarrowingCheckMint.
 	NarrowingCheckBudget time.Duration
 	NarrowingCheckMint   time.Duration
-	// Clock is what NarrowingCheckBudget and NarrowingCheckMint run on; nil is the wall clock
-	// (clock.Real), and a test hands it a clocktest.Fake it moves past a bound.
+	// Clock is what NarrowingCheckBudget and NarrowingCheckMint run on, and the bound
+	// JudgeDispatch gives the model judge's reads of Dispatch that the machine makes on a
+	// context under no Dispatch phase yet (JudgePolicy, JudgeProject, and an approval's reads
+	// before its transaction); nil is the wall clock (clock.Real), and a test hands it a
+	// clocktest.Fake it moves past a bound.
 	Clock clock.Clock
 	// NarrowingChecks bounds, per enrollment, the checks that reach GitHub; nil means
 	// DefaultNarrowingChecks. An enrollment past the bound has the GitHub part of its check
@@ -2555,7 +2558,7 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 	var deciderRestricted bool
 	var deciderUnread error
 	if approve || !who.isJudge() {
-		reads, cancel := decisionReads(ctx, who)
+		reads, cancel := m.decisionReads(ctx, who)
 		defer cancel()
 		if approve {
 			if restricted, err = m.restrictedOperator(reads, pre.holder); err != nil {

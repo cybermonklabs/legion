@@ -1149,7 +1149,7 @@ func (m *Machine) JudgePolicy(ctx context.Context, enrollmentID, name string) (p
 	// What Dispatch holds of the session's person and of a tagged name is read under the judge's
 	// bound on Dispatch, whatever ctx the caller passed (JudgeDispatch): these are the judge's first
 	// reads of Dispatch, and they share the judge's Dispatch phase when the judge asks.
-	reads, cancel := JudgeDispatch(ctx)
+	reads, cancel := JudgeDispatch(m.checkTimers(), ctx)
 	restricted, err := m.restrictedOperator(reads, enr)
 	if err != nil {
 		cancel()

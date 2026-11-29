@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"net/url"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // Kind is the wire protocol an endpoint speaks. It picks the provider a call is made through
@@ -241,6 +243,10 @@ type Request struct {
 	Tools []Tool
 	// Bounds are the limits of the run.
 	Bounds Bounds
+	// Clock is what Bounds.Time and the transport's one retry wait (doc.go, "The retry") run
+	// on: clock.Real when nil, and a test's clocktest.Fake, which ends the run's time, or the
+	// wait, only when the test moves it there.
+	Clock BoundClock
 	// FirstToolIndex is the number of tool calls an earlier run of the same work already
 	// made, so this run's first call is FirstToolIndex + 1. A fresh run leaves it zero.
 	FirstToolIndex int
@@ -312,6 +318,21 @@ type Request struct {
 	// Log takes the run's warnings, such as a call whose Final schema could not be put back in
 	// Final's order (doc.go, "The structured reply"). A nil Log logs to slog.Default().
 	Log *slog.Logger
+}
+
+// BoundClock is the clock a run's or a decision's time bound is armed on and its one retry waits
+// on, a narrowing of Envoy's clock.Clock.
+type BoundClock interface {
+	WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc)
+	Sleep(ctx context.Context, d time.Duration) error
+}
+
+// boundClock is c, the clock a Request or a DecideRequest names, or clock.Real when it names none.
+func boundClock(c BoundClock) BoundClock {
+	if c == nil {
+		return clock.Real()
+	}
+	return c
 }
 
 // Usage is what one model call, or a whole run, consumed and what it cost.

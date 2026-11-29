@@ -49,7 +49,7 @@ func TestTheJudgePresentsTheMetadataIdentityTokenWithNoAccount(t *testing.T) {
 	account := ciphertoken.NewGoogleAccount(gatewayAudience)
 	account.IAMCredentialsURL = iam.Server.URL
 
-	verdict, _, _, err := tokenModel(model, account).Ask(t.Context(), tokenData())
+	verdict, _, _, err := tokenModel(model, account).Ask(t.Context(), nil, tokenData())
 	if err != nil || verdict.Word != Grant {
 		t.Fatalf("Ask = %+v, %v; want the model's grant", verdict, err)
 	}
@@ -72,7 +72,7 @@ func TestTheJudgePresentsTheMintedTokenWithAnAccount(t *testing.T) {
 	account.ServiceAccount = judgeAccount
 	account.IAMCredentialsURL = iam.Server.URL
 
-	verdict, _, _, err := tokenModel(model, account).Ask(t.Context(), tokenData())
+	verdict, _, _, err := tokenModel(model, account).Ask(t.Context(), nil, tokenData())
 	if err != nil || verdict.Word != Grant {
 		t.Fatalf("Ask = %+v, %v; want the model's grant", verdict, err)
 	}
@@ -112,7 +112,7 @@ func TestTheJudgeHandsTheRequestOverWhenTheMintIsRefused(t *testing.T) {
 	account.ServiceAccount = judgeAccount
 	account.IAMCredentialsURL = iam.Server.URL
 
-	verdict, _, _, err := tokenModel(model, account).Ask(t.Context(), tokenData())
+	verdict, _, _, err := tokenModel(model, account).Ask(t.Context(), nil, tokenData())
 	if verdict.Word != Deny || err == nil {
 		t.Fatalf("Ask = %+v, %v; want no verdict but an error", verdict, err)
 	}

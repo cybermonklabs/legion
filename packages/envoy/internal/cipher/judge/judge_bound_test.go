@@ -60,7 +60,7 @@ func TestEveryDispatchReadOfARunIsUnderTheOneBound(t *testing.T) {
 	before := time.Now()
 	New(t.Context(), opts).consider(t.Context(), pending())
 	after := time.Now()
-	switch seen := machine.phaseTimes().seen; {
+	switch seen := machine.notedPhase().seen; {
 	case seen.IsZero():
 		t.Error("no read came under the run's Dispatch phase with a deadline on its context")
 	case seen.Before(before.Add(dispatchBound)) || seen.After(after.Add(dispatchBound)):

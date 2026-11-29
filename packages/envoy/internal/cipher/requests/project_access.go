@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // ErrProjectAccessUnavailable is a request, release, decision or airlock connection that holds a
@@ -506,7 +507,7 @@ func (m *Machine) secretProjects(ctx context.Context, names []string) ([]SecretP
 // secret carries no tag, whose credential names no project and whose reason names no issue key
 // answers false and asks Dispatch nothing (judge.Requests).
 func (m *Machine) JudgeProject(ctx context.Context, enrollmentID, name, reason string) (bool, error) {
-	ctx, cancel := JudgeDispatch(ctx)
+	ctx, cancel := JudgeDispatch(m.checkTimers(), ctx)
 	defer cancel()
 	set := m.Policy.Get()
 	// The secret's projects, the enrollment and the person rule's reads are one decision, held to
@@ -560,17 +561,23 @@ type judgeDispatchKey struct{}
 // JudgeDispatch is the one bound every read of Dispatch on the model judge's path runs under: ctx,
 // ended JudgeDispatchBound from now or JudgeRowReserve before ctx's own end, whichever comes first,
 // and marked so a test can tell each read of a run made under it (UnderJudgeDispatch) from one that
-// bypassed it. A context it already made is answered as it is, so a read inside the judge's phase
-// shares the phase's bound rather than starting one of its own.
-func JudgeDispatch(ctx context.Context) (context.Context, context.CancelFunc) {
+// bypassed it. The bound runs on clk, its caller's clock: the judge run's (judge.Options.Clock) or
+// the machine's (Machine.Clock), and clock.Real when nil. ctx's own end is the deadline ctx
+// reports, which a context a clocktest.Fake made keeps to itself (it reports its parent's). A
+// context it already made is answered as it is, so a read inside the judge's phase shares the
+// phase's bound rather than starting one of its own.
+func JudgeDispatch(clk clock.Clock, ctx context.Context) (context.Context, context.CancelFunc) {
 	if UnderJudgeDispatch(ctx) {
 		return ctx, func() {}
 	}
-	deadline := time.Now().Add(JudgeDispatchBound)
+	if clk == nil {
+		clk = clock.Real()
+	}
+	deadline := clk.Now().Add(JudgeDispatchBound)
 	if end, ok := ctx.Deadline(); ok && end.Add(-JudgeRowReserve).Before(deadline) {
 		deadline = end.Add(-JudgeRowReserve)
 	}
-	bounded, cancel := context.WithDeadline(ctx, deadline)
+	bounded, cancel := clk.WithDeadline(ctx, deadline)
 	return context.WithValue(bounded, judgeDispatchKey{}, true), cancel
 }
 
@@ -999,7 +1006,7 @@ func (m *Machine) mayDecide(ctx context.Context, login string, facts projectFact
 // (approval.Page.decide) whatever order its checks are in, and adds no refusal code to the address
 // it sends them to, which would say the record exists.
 func (m *Machine) decisionFacts(ctx context.Context, recordID string, who decider, pre rowFacts, set *policy.Set) (projectFacts, error) {
-	ctx, cancel := decisionReads(ctx, who)
+	ctx, cancel := m.decisionReads(ctx, who)
 	defer cancel()
 	type decided struct {
 		facts projectFacts
@@ -1036,15 +1043,15 @@ func (m *Machine) decisionFacts(ctx context.Context, recordID string, who decide
 }
 
 // decisionReads is the context a decision reads Dispatch on before its transaction: for the model
-// judge, under JudgeDispatch's one bound and asked afresh (projectaccess.Fresh), since its run's
-// own check filled the cache well inside projectaccess.CacheTTL; for a person, ctx itself. A
-// context already under JudgeDispatch keeps its bound (JudgeDispatch), so applyDecisionAttempt's
-// reads and decisionFacts' share one.
-func decisionReads(ctx context.Context, who decider) (context.Context, context.CancelFunc) {
+// judge, under JudgeDispatch's one bound, on the machine's clock, and asked afresh
+// (projectaccess.Fresh), since its run's own check filled the cache well inside
+// projectaccess.CacheTTL; for a person, ctx itself. A context already under JudgeDispatch keeps
+// its bound (JudgeDispatch), so applyDecisionAttempt's reads and decisionFacts' share one.
+func (m *Machine) decisionReads(ctx context.Context, who decider) (context.Context, context.CancelFunc) {
 	if !who.isJudge() {
 		return ctx, func() {}
 	}
-	bounded, cancel := JudgeDispatch(ctx)
+	bounded, cancel := JudgeDispatch(m.checkTimers(), ctx)
 	return projectaccess.Fresh(bounded), cancel
 }
 

@@ -47,6 +47,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // runBudget is how long one run has, taken when the run starts (D9): the Dispatch phase, bounded
@@ -211,6 +212,12 @@ type Options struct {
 	// would have stopped. It is the negative control of the judge's own checks and is for
 	// the broker's local stack alone (BROKER_JUDGE_TEST_SKIP_CHECKS).
 	SkipChecks bool
+	// Clock is what a run's bounds run on: runBudget, the Dispatch phase's dispatchBound
+	// (requests.JudgeDispatch), the ask read's dispatchBound, each model call's modelBound
+	// (Model.Ask) and the deadline the run's row is written under (rowContext). Nil is the wall
+	// clock (clock.Real); a test hands it a clocktest.Fake, which ends a bound only when the test
+	// moves it there.
+	Clock clock.Clock
 }
 
 // Runner judges the pending requests a broker hands it. New takes the broker's serving
@@ -218,19 +225,23 @@ type Options struct {
 type Runner struct {
 	ctx  context.Context
 	opts Options
-	// dispatchPhase makes the run's Dispatch phase: requests.JudgeDispatch, which only this
-	// package's tests replace (holdPhase).
-	dispatchPhase func(context.Context) (context.Context, context.CancelFunc)
+	// dispatchPhase makes the run's Dispatch phase on the run's clock: requests.JudgeDispatch,
+	// which only this package's tests replace (watchPhase).
+	dispatchPhase func(clock.Clock, context.Context) (context.Context, context.CancelFunc)
 }
 
 // New is the runner for one broker. ctx is that broker's serving lifetime.
 func New(ctx context.Context, o Options) *Runner {
+	if o.Clock == nil {
+		o.Clock = clock.Real()
+	}
 	return &Runner{ctx: ctx, opts: o, dispatchPhase: requests.JudgeDispatch}
 }
 
 // Consider starts one run for one pending request, on a goroutine of its own with runBudget off
-// the runner's context, and returns at once: the request that created p is already answered, and
-// nothing a run does belongs on its path.
+// the runner's context, on the run's clock (Options.Clock), and returns at once: the request that
+// created p is already answered, and nothing a run does belongs on its path. The run's context
+// carries the moment its budget ends (runEnd).
 //
 // There is no bound on the runs in flight and no queue. A queue would leave a legitimate request
 // waiting while another request's model call ran, which is the wait the judge exists to take
@@ -238,7 +249,8 @@ func New(ctx context.Context, o Options) *Runner {
 // one model call for each key it decides, made side by side, and one short transaction.
 func (r *Runner) Consider(p requests.PendingRequest) {
 	go func() {
-		ctx, cancel := context.WithTimeout(r.ctx, runBudget)
+		end := r.opts.Clock.Now().Add(runBudget)
+		ctx, cancel := r.opts.Clock.WithDeadline(context.WithValue(r.ctx, runEndKey{}, end), end)
 		defer cancel()
 		r.consider(ctx, p)
 	}()
@@ -306,7 +318,7 @@ func (r *Runner) askEachKey(ctx context.Context, data Data) []keyCall {
 		go func() {
 			defer wg.Done()
 			c := keyCall{key: key.Name}
-			c.verdict, c.usage, c.raw, c.err = r.opts.Model.Ask(ctx, one)
+			c.verdict, c.usage, c.raw, c.err = r.opts.Model.Ask(ctx, r.opts.Clock, one)
 			calls[i] = c
 		}()
 	}
@@ -435,7 +447,7 @@ func (r *Runner) beforeTheModel(ctx context.Context, p requests.PendingRequest) 
 	// check's, the project check's and the issue's two GETs — runs under one
 	// requests.JudgeDispatch, so however slowly Dispatch answers, the ask read, the model call and
 	// the row's write keep the parts of runBudget the arithmetic gives them.
-	phase, cancel := r.dispatchPhase(ctx)
+	phase, cancel := r.dispatchPhase(r.opts.Clock, ctx)
 	defer cancel()
 
 	// One read of the machine per key answers the next three checks: the policy's outcome,
@@ -618,7 +630,7 @@ func (r *Runner) ask(ctx context.Context, p requests.PendingRequest, data *Data)
 	if id == "" {
 		return true, ""
 	}
-	readCtx, cancel := context.WithTimeout(ctx, dispatchBound)
+	readCtx, cancel := r.opts.Clock.WithTimeout(ctx, dispatchBound)
 	defer cancel()
 	ask, err := r.opts.Dispatch.Ask(readCtx, id)
 	switch {
@@ -789,7 +801,7 @@ func (r *Runner) write(ctx context.Context, p requests.PendingRequest, row verdi
 			return
 		}
 	}
-	rowCtx, cancel := rowContext(ctx)
+	rowCtx, cancel := rowContext(r.opts.Clock, ctx)
 	defer cancel()
 	wrote, err := r.opts.Requests.LogJudged(rowCtx, p.RecordID, modelID, row.detail(modelID))
 	if err != nil {
@@ -864,14 +876,31 @@ func (r *Runner) notApplied(p requests.PendingRequest, modelID string, err error
 
 // rowContext is the context a run's request.judged row is written on when nothing else wrote it:
 // ctx's values without its cancellation, so the run's deadline cannot cancel the write, and a
-// deadline of its own, the later of ctx's and requests.JudgeRowReserve from now, so a write that
-// cannot commit still ends.
-func rowContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	deadline := time.Now().Add(requests.JudgeRowReserve)
-	if end, ok := ctx.Deadline(); ok && end.After(deadline) {
+// deadline of its own on clk, the run's clock: the later of the run's end (runEnd) and
+// requests.JudgeRowReserve from now, so a write that cannot commit still ends.
+func rowContext(clk clock.Clock, ctx context.Context) (context.Context, context.CancelFunc) {
+	deadline := clk.Now().Add(requests.JudgeRowReserve)
+	if end, ok := runEnd(ctx); ok && end.After(deadline) {
 		deadline = end
 	}
-	return context.WithDeadline(context.WithoutCancel(ctx), deadline)
+	return clk.WithDeadline(context.WithoutCancel(ctx), deadline)
+}
+
+// runEndKey is the key under which Consider puts on a run's context the moment the run's budget
+// ends, on the run's clock.
+type runEndKey struct{}
+
+// runEnd is when ctx, a run's context, ends: the earlier of the deadline ctx reports and the end
+// Consider put on it (runEndKey), and false when it has neither. On the real clock the two agree,
+// unless the runner's own context ends first, and then ctx reports that. A context a
+// clocktest.Fake made keeps its deadline to itself and reports its parent's, so the end Consider
+// put on it is all that shows a fake's run when its budget ends.
+func runEnd(ctx context.Context) (time.Time, bool) {
+	end, ok := ctx.Deadline()
+	if put, has := ctx.Value(runEndKey{}).(time.Time); has && (!ok || put.Before(end)) {
+		return put, true
+	}
+	return end, ok
 }
 
 // refuse ends a request the judge holds with its refusal, the reason in its detail, and answers

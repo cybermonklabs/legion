@@ -36,17 +36,22 @@ type modelTransport struct {
 	// log takes the warning for a call whose schema inFinalOrder could not put back. It is
 	// never nil: newModelTransport puts slog.Default() in place of a nil one.
 	log *slog.Logger
+	// clock is what the retry waits on: the run's or the decision's own (Request.Clock,
+	// DecideRequest.Clock). It is never nil: newModelTransport puts clock.Real in place of a nil
+	// one.
+	clock BoundClock
 }
 
 // newModelTransport is the transport one Run or one Decide makes its model calls through, over
 // the default transport, for the endpoint whose protocol, token and query parameters it carries,
-// the run's Final, which a decision has none of, and log, the run's Request.Log, which a decision
-// passes as nil since its transport never warns. A nil log is slog.Default(), resolved here once
-// for both callers.
-func newModelTransport(endpoint Endpoint, final json.RawMessage, log *slog.Logger) *modelTransport {
+// the run's Final, which a decision has none of, log, the run's Request.Log, which a decision
+// passes as nil since its transport never warns, and clk, the clock the caller's time bound runs
+// on, which the retry waits on too. A nil log is slog.Default() and a nil clk clock.Real,
+// resolved here once for both callers.
+func newModelTransport(endpoint Endpoint, final json.RawMessage, log *slog.Logger, clk BoundClock) *modelTransport {
 	return &modelTransport{
 		base: http.DefaultTransport, kind: endpoint.Kind, token: endpoint.Token, query: endpoint.Query,
-		final: final, log: cmp.Or(log, slog.Default()),
+		final: final, log: cmp.Or(log, slog.Default()), clock: boundClock(clk),
 	}
 }
 
@@ -137,12 +142,10 @@ func (t *modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 				_, _ = io.Copy(io.Discard, resp.Body)
 				_ = resp.Body.Close()
 			}
-			select {
-			case <-time.After(wait):
-				continue
-			case <-ctx.Done():
-				return nil, ctx.Err()
+			if err := t.clock.Sleep(ctx, wait); err != nil {
+				return nil, err
 			}
+			continue
 		}
 		if err != nil {
 			return nil, err

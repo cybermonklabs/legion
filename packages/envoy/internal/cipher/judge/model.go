@@ -179,15 +179,15 @@ var finalSchema = json.RawMessage(`{
 }`)
 
 // Ask makes one model call, for the one key data holds (Runner.askEachKey makes one for each key a
-// request asks the judge to decide): one agentloop.Run with no tools, one call, 20 seconds, 1024
-// output tokens and no cache marks, since a single call that is never re-sent would pay a cache
-// write's premium and read nothing back (D5).
+// request asks the judge to decide): one agentloop.Run with no tools, one call, 20 seconds on clk,
+// the run's clock (nil for the wall clock), 1024 output tokens and no cache marks, since a single
+// call that is never re-sent would pay a cache write's premium and read nothing back (D5).
 //
 // Every outcome is a verdict. A fault of any kind, an answer outside the two words and an error
 // all come back as Deny with the error beside them, for the row and the log, and the run hands
 // such a request to its person; the third answer is the raw reply, clamped and filtered, for an
 // answer that did not parse, and is empty for one that did.
-func (m Model) Ask(ctx context.Context, data Data) (Verdict, agentloop.Usage, string, error) {
+func (m Model) Ask(ctx context.Context, clk agentloop.BoundClock, data Data) (Verdict, agentloop.Usage, string, error) {
 	block, err := json.Marshal(data)
 	if err != nil {
 		return Verdict{Word: Deny}, agentloop.Usage{}, "", fmt.Errorf("the data for the model could not be encoded: %w", err)
@@ -203,6 +203,7 @@ func (m Model) Ask(ctx context.Context, data Data) (Verdict, agentloop.Usage, st
 		}},
 		NoCache: true,
 		Bounds:  agentloop.Bounds{Time: modelBound, Calls: 1, OutputTokens: 1024},
+		Clock:   clk,
 		Final:   finalSchema,
 	})
 	switch {

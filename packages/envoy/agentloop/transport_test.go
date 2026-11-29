@@ -280,7 +280,7 @@ func TestAMessagesBodyThatOffersAToolIsSentWithoutItsSchema(t *testing.T) {
 			transport := newModelTransport(Endpoint{
 				Kind:  c.kind,
 				Token: func(context.Context) (string, error) { return "key", nil },
-			}, json.RawMessage(final), slog.New(logs))
+			}, json.RawMessage(final), slog.New(logs), nil)
 			transport.base = base
 			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://model.example/v1/call", strings.NewReader(c.body))
 			if err != nil {
@@ -416,7 +416,7 @@ func TestTheRetryAndTheRereadCarryTheSchemaInFinalsOrder(t *testing.T) {
 	transport := newModelTransport(Endpoint{
 		Kind:  AnthropicMessages,
 		Token: func(context.Context) (string, error) { return "key", nil },
-	}, json.RawMessage(final), nil)
+	}, json.RawMessage(final), nil, nil)
 	transport.base = base
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://model.example/v1/messages", strings.NewReader(sent))
 	if err != nil {
@@ -492,7 +492,7 @@ func TestASchemaNotPutBackIsSentAsItCameWithOneWarning(t *testing.T) {
 			transport := newModelTransport(Endpoint{
 				Kind:  c.kind,
 				Token: func(context.Context) (string, error) { return "key", nil },
-			}, json.RawMessage(cmp.Or(c.final, final)), slog.New(logs))
+			}, json.RawMessage(cmp.Or(c.final, final)), slog.New(logs), nil)
 			transport.base = base
 			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://model.example/v1/call", strings.NewReader(c.body))
 			if err != nil {

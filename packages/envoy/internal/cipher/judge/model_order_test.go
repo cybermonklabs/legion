@@ -23,7 +23,7 @@ func TestTheJudgesReplySchemaReachesTheModelWithReasonBeforeVerdict(t *testing.T
 		Kind: agentloop.OpenAIChat, BaseURL: m.server.URL,
 		Token: func(context.Context) (string, error) { return "gateway-token", nil },
 	}}
-	verdict, _, _, err := model.Ask(t.Context(), tokenData())
+	verdict, _, _, err := model.Ask(t.Context(), nil, tokenData())
 	if err != nil || verdict.Word != Grant {
 		t.Fatalf("Ask = %+v, %v; want the model's grant", verdict, err)
 	}

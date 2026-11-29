@@ -54,7 +54,8 @@ func Run(ctx context.Context, req Request) (Result, error) {
 	}
 	messages := append(history, input...)
 
-	transport := newModelTransport(req.Model.Endpoint, req.Final, req.Log)
+	clk := boundClock(req.Clock)
+	transport := newModelTransport(req.Model.Endpoint, req.Final, req.Log, clk)
 	model, options, err := languageModel(req, transport.client())
 	if err != nil {
 		return Result{}, err
@@ -100,7 +101,7 @@ func Run(ctx context.Context, req Request) (Result, error) {
 		opts = append(opts, aisdk.WithTools(set))
 	}
 
-	runCtx, cancel := context.WithTimeout(ctx, req.Bounds.Time)
+	runCtx, cancel := clk.WithTimeout(ctx, req.Bounds.Time)
 	defer cancel()
 	r.cancel = cancel
 	for {

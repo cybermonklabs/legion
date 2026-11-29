@@ -57,6 +57,10 @@ type DecideRequest struct {
 	// request, with no loop to count and no stream to cut. Reaching it ends the call with
 	// FaultTime rather than an error.
 	Bounds Bounds
+	// Clock is what Bounds.Time and the transport's one retry wait run on: clock.Real when nil,
+	// and a test's clocktest.Fake, which ends the call's time, or the wait, only when the test
+	// moves it there.
+	Clock BoundClock
 }
 
 // Decision is one answer, decoded straight from the response's answer object, so its fields are
@@ -143,7 +147,8 @@ func Decide(ctx context.Context, req DecideRequest) (DecideResult, error) {
 	if err != nil {
 		return DecideResult{}, fmt.Errorf("agentloop: the request's state and questions: %w", err)
 	}
-	callCtx, cancel := context.WithTimeout(ctx, req.Bounds.Time)
+	clk := boundClock(req.Clock)
+	callCtx, cancel := clk.WithTimeout(ctx, req.Bounds.Time)
 	defer cancel()
 	url := strings.TrimSuffix(req.Model.Endpoint.BaseURL, "/") + decidePath
 	post, err := http.NewRequestWithContext(callCtx, http.MethodPost, url, bytes.NewReader(body))
@@ -152,7 +157,7 @@ func Decide(ctx context.Context, req DecideRequest) (DecideResult, error) {
 	}
 	post.Header.Set("Content-Type", "application/json")
 	// A decision carries no schema, so its transport never warns and is given no logger.
-	client := newModelTransport(req.Model.Endpoint, nil, nil).client()
+	client := newModelTransport(req.Model.Endpoint, nil, nil, clk).client()
 
 	resp, err := client.Do(post)
 	var raw []byte
