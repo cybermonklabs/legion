@@ -155,7 +155,7 @@ func publishHeld(ctx context.Context, reader storedReader, publish storedPublish
 	if err != nil || !ack.Duplicate {
 		return false, err
 	}
-	held, err := storedCopy(ctx, reader, item.Topic, *item, ack.Sequence)
+	held, _, err := storedCopy(ctx, reader, item.Topic, *item, ack.Sequence)
 	if err != nil {
 		if ack.Resent {
 			return false, mayBeOwnUnread{err}
@@ -211,22 +211,10 @@ func (e mayBeOwnUnread) Unwrap() []error { return []error{e.error, bus.ErrUnackn
 //     remember an id whose copy has aged out: the next message on subject, or none, is no copy
 //     of this message, whatever dedupe key it carries;
 //   - a message there that does not decode, or carries another dedupe key.
-func storedCopy(ctx context.Context, reader storedReader, subject string, item contracts.Envelope, seq uint64) (contracts.Envelope, error) {
-	held, _, err := storedCopyAt(ctx, reader, subject, item, seq)
-	return held, err
-}
-
-func storedCopyAt(ctx context.Context, reader storedReader, subject string, item contracts.Envelope, seq uint64) (contracts.Envelope, time.Time, error) {
-	if seq == 0 {
-		return contracts.Envelope{}, time.Time{}, fmt.Errorf("%w: the stream's duplicate verdict on %s named no sequence", errStoredCopyUnread, subject)
-	}
-	stored, err := reader.NextStoredMessage(ctx, subject, seq)
+func storedCopy(ctx context.Context, reader storedReader, subject string, item contracts.Envelope, seq uint64) (contracts.Envelope, time.Time, error) {
+	stored, err := readStoredAt(ctx, reader, subject, seq)
 	if err != nil {
-		return contracts.Envelope{}, time.Time{}, fmt.Errorf("%w: read sequence %d of %s: %v", errStoredCopyUnread, seq, subject, err)
-	}
-	if stored.Sequence != seq {
-		return contracts.Envelope{}, time.Time{}, fmt.Errorf("%w: the stream holds nothing at sequence %d of %s, and its next message there is at %d",
-			errStoredCopyUnread, seq, subject, stored.Sequence)
+		return contracts.Envelope{}, time.Time{}, fmt.Errorf("%w: %v", errStoredCopyUnread, err)
 	}
 	var held contracts.Envelope
 	if err := json.Unmarshal(stored.Data, &held); err != nil {
@@ -237,4 +225,18 @@ func storedCopyAt(ctx context.Context, reader storedReader, subject string, item
 			errStoredCopyUnread, seq, subject, held.DedupeKey, item.DedupeKey)
 	}
 	return held, stored.Time, nil
+}
+
+func readStoredAt(ctx context.Context, reader storedReader, subject string, seq uint64) (bus.StoredMessage, error) {
+	if seq == 0 {
+		return bus.StoredMessage{}, fmt.Errorf("the stream's duplicate verdict on %s named no sequence", subject)
+	}
+	stored, err := reader.NextStoredMessage(ctx, subject, seq)
+	if err != nil {
+		return bus.StoredMessage{}, fmt.Errorf("read sequence %d of %s: %w", seq, subject, err)
+	}
+	if stored.Sequence != seq {
+		return bus.StoredMessage{}, fmt.Errorf("the stream holds nothing at sequence %d of %s, and its next message there is at %d", seq, subject, stored.Sequence)
+	}
+	return stored, nil
 }

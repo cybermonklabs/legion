@@ -625,13 +625,12 @@ holder, and a copy that reached a session is not handed out again. A mark means 
 withdrawn, so the route forwards the frame again, under its own event id and the id
 `<forward id>:past-withdrawn:<sequence>`, which every listener derives alike, so the retries that
 meet the frame store one forward past it on that holder's subject, and answers `200` for that
-forward. That is one publish and at most one read of the lane. When the copy or the read fails, or
-on an edge listener, whose grant publishes no kept lane, the send is answered `503` with
-`code: "maybe_stored"`, `Retry-After: 1` and the error `envoy: the stream holds this message's
-forward, and whether it still stands for its holder could not be settled: <reason>`, recorded
-`forward_unsettled`, never `200`. The kept lane's drain settles its forward of a kept copy that
-the stream answers as a duplicate the same way (`forwardPastLateFrame`). The `200` for a frame of
-another role, which a key reused for a second role meets, names no holder.
+forward. That is one publish and at most one read of the lane. If the withdrawal cannot
+be written, the copy or its read fails, or an edge listener cannot use the kept lane, the
+send returns `503` with `code: "maybe_stored"` and `Retry-After: 1`. The listener records
+`forward_unsettled`. The same response applies when a key reused for a second role meets a
+withdrawn frame of the first role. The drain leaves the second role's kept copy on its lane
+instead of confirming delivery or forwarding the first role's frame.
 
 A retry under the same key is the same request, answered as the first send was. So when a frame's
 copy on the kept lane ended its hour with no holder taking it, a later retry that meets the frame

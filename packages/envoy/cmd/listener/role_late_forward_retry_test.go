@@ -10,6 +10,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -274,14 +275,8 @@ func TestARetryForwardsPastEachWithdrawnFrameOfItsChain(t *testing.T) {
 	}
 }
 
-// A publish key names no role (the publish route's key is the idempotency key alone), so a sender
-// that sends to a second role under the key of a first one meets the first role's forward on the
-// holder's subject. Here the first role's forward to A was withdrawn and A's relay acknowledged it
-// while B held that role; A holds the second role. The publish to the second role meets that frame
-// as a duplicate, finds its mark on the first role's kept lane - the role the frame names - and
-// forwards the frame past it. A's relay copies it to the first role's kept lane, since B holds
-// that role, and B receives the message once; A receives nothing. The 200 names the frame's event
-// and no holder: the frame is the first role's, whose holder the publish did not resolve.
+// Reusing a publish key for another role can meet a withdrawn forward on the shared
+// holder's subject. That request must not confirm delivery or send past the mark.
 func TestAKeyReusedForAnotherRoleMeetsTheFirstRolesWithdrawnFrame(t *testing.T) {
 	t.Parallel()
 	rig, _ := newLateForwardRig(t)
@@ -289,7 +284,7 @@ func TestAKeyReusedForAnotherRoleMeetsTheFirstRolesWithdrawnFrame(t *testing.T) 
 	const message = "a key a sender reused for another role"
 	toB := rig.relayed(b, answerDone)
 	withdrawn := withdrawLateForwardTo(t, rig, a, b, role, message)
-	back := comeBack(t, rig, a, role, message, withdrawn.seq, false)
+	comeBack(t, rig, a, role, message, withdrawn.seq, false)
 	rig.claim(rig.mux, a, other)
 	var fields map[string]any
 	if err := json.Unmarshal([]byte(withdrawn.body), &fields); err != nil {
@@ -301,14 +296,19 @@ func TestAKeyReusedForAnotherRoleMeetsTheFirstRolesWithdrawnFrame(t *testing.T) 
 		t.Fatal(err)
 	}
 
-	answer := requireAnswered(t, "the publish to the second role", rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", string(body)), "")
-	if answer.EventID != withdrawn.eventID || answer.HolderState != "" {
-		t.Fatalf("the publish to the second role names event %s and holder state %q, want the first role's frame's event, %s, and no holder", answer.EventID, answer.HolderState, withdrawn.eventID)
+	recorder := rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", string(body))
+	var refusal listenerwire.APIError
+	if err := json.Unmarshal(recorder.Body.Bytes(), &refusal); err != nil ||
+		recorder.Code != http.StatusServiceUnavailable || refusal.Code != listenerwire.CodeMaybeStored ||
+		recorder.Header().Get("Retry-After") != "1" {
+		t.Fatalf("publish to the second role: got %d %s, want 503 maybe_stored with Retry-After 1", recorder.Code, recorder.Body.String())
 	}
-	heardOnce(t, toB, b+", which holds the first role", message, withdrawn.eventID)
-	if got := framesOf(crashDrain(back, time.Second), message); len(got) != 0 {
-		t.Fatalf("%s received the message %d times, want none: the frame is the first role's, which B holds", a, len(got))
+	if got := pastForwards(t, rig, contracts.LegacyAgentSubject(a)); got != 0 {
+		t.Fatalf("the second role's holder got %d forwards past the first role's mark, want none", got)
 	}
+	answer := requireAnswered(t, "retry to the original role",
+		rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", withdrawn.body), b)
+	heardOnce(t, toB, b, message, answer.EventID)
 }
 
 // What a duplicate costs. A duplicate of a frame the stream stored promptly - a retry of a publish
@@ -512,6 +512,50 @@ func TestAKeptRetryDrainedIntoAWithdrawnFrameReachesTheHolder(t *testing.T) {
 	}
 }
 
+func TestAKeptSendDoesNotForwardAnotherRolesWithdrawnFrame(t *testing.T) {
+	t.Parallel()
+	rig, _ := newLateForwardRig(t)
+	const a, first, second = "ses_lateretry_kept_shared", "lateretry-kept-first", "lateretry-kept-second"
+	const message = "a withdrawn forward on the first role"
+	withdrawn := withdrawLateForwardTo(t, rig, a, "", first, message)
+	comeBack(t, rig, a, first, message, withdrawn.seq, false)
+
+	var fields map[string]any
+	if err := json.Unmarshal([]byte(withdrawn.body), &fields); err != nil {
+		t.Fatal(err)
+	}
+	fields["topic"] = contracts.RoleTopicPrefix + second
+	body, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept := rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", string(body))
+	if kept.Code != http.StatusAccepted {
+		t.Fatalf("send with no holder: got %d %s, want 202 kept", kept.Code, kept.Body.String())
+	}
+	rig.idle(rig.cfg(), second)
+	cfg := rig.cfg()
+	setTakeoverFaults(t, cfg, takeoverFaultSet{skipClaimHandover: func(role string) bool { return role == second }})
+	rig.claim(rig.mux, a, second)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	head, err := readKeptLaneHead(ctx, cfg.client, second)
+	if err != nil || !head.left {
+		t.Fatalf("read the second role's kept copy: head=%+v err=%v", head, err)
+	}
+	result, err := walkKeptRole(ctx, cfg, second, a, liveRoleActEntry, head, rig.clock.Now)
+	if !errors.Is(err, errLateFrameUnsettled) || result.forwarded != 0 {
+		t.Fatalf("the drain forwarded %d copies and returned %v; want no confirmation and an unsettled forward", result.forwarded, err)
+	}
+	if n := pastForwards(t, rig, contracts.LegacyAgentSubject(a)); n != 0 {
+		t.Fatalf("the second role's drain forwarded %d copies past the first role's withdrawal, want none", n)
+	}
+	head, err = readKeptLaneHead(ctx, cfg.client, second)
+	if err != nil || !head.left {
+		t.Fatalf("the second role's copy did not remain pending: head=%+v err=%v", head, err)
+	}
+}
+
 // Two late sends of one message meet one frame: the first stores it past its fence, withdraws it
 // and is answered 504; the second, held as long, meets it as a duplicate, late for its own
 // resolution too. A send withdraws only a frame it stored (answeredLateForward), so the second
@@ -575,61 +619,6 @@ func TestASecondLateSendOfOneFrameForwardsPastItsWithdrawal(t *testing.T) {
 	heardOnce(t, toB, b, message, frame.item.EventID)
 	if marks := withdrawalMarks(t, rig, role, ""); marks != 1 {
 		t.Fatalf("the kept lane holds %d withdrawal marks, want the first send's one alone", marks)
-	}
-}
-
-// A late forward past another role's withdrawn frame is judged on that frame's role. A sender
-// reuses the first role's key for a second role, which A holds, and its publish meets the first
-// role's withdrawn frame on A's subject and forwards it past the mark; that forward waits past its
-// fence while C takes the second role, and A holds the first role again. Stored late, the forward
-// would be withdrawn only if the claim of the role its frame names had moved: the first role's
-// claim names A, so no mark is stored on either lane, the publish is answered 200 for the frame,
-// naming no holder, and A, which holds the first role, receives the message once.
-func TestALateForwardPastAFrameOfAnotherRoleIsJudgedOnThatRole(t *testing.T) {
-	t.Parallel()
-	rig, _ := newLateForwardRig(t)
-	const a, b, c = "ses_lateretry_otherrole_a", "ses_lateretry_otherrole_b", "ses_lateretry_otherrole_c"
-	const role, other = "lateretry-otherrole", "lateretry-otherrole-second"
-	const message = "a forward past another role's withdrawn frame, stored late"
-	toB := rig.relayed(b, answerDone)
-	withdrawn := withdrawLateForwardTo(t, rig, a, b, role, message)
-	back := comeBack(t, rig, a, role, message, withdrawn.seq, true)
-	rig.claim(rig.mux, a, other)
-	rig.gone(c)
-	var fields map[string]any
-	if err := json.Unmarshal([]byte(withdrawn.body), &fields); err != nil {
-		t.Fatal(err)
-	}
-	fields["topic"] = contracts.RoleTopicPrefix + other
-	body, err := json.Marshal(fields)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The publish's own forward meets the withdrawn frame; the forward past it, which carries the
-	// frame's event id, waits.
-	held, release := rig.holdForwardOf(func(item contracts.Envelope) bool { return item.EventID == withdrawn.eventID })
-	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() { answered <- rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", string(body)) }()
-	testwait.Receive(t, "the forward past the first role's withdrawn frame waiting", held)
-	rig.claim(rig.away, c, other)
-	rig.idle(rig.cfg(), other)
-	rig.clock.advance(56 * time.Minute)
-	release()
-
-	answer := requireAnswered(t, "the publish to the second role, whose forward past the frame was stored late",
-		testwait.Receive(t, "the publish's answer once its forward was released", answered), "")
-	if answer.EventID != withdrawn.eventID || answer.HolderState != "" {
-		t.Fatalf("the publish names event %s and holder state %q, want the first role's frame's event, %s, and no holder", answer.EventID, answer.HolderState, withdrawn.eventID)
-	}
-	if marks := withdrawalMarks(t, rig, role, ""); marks != 1 {
-		t.Fatalf("the first role's kept lane holds %d withdrawal marks, want the first frame's one alone", marks)
-	}
-	if marks := withdrawalMarks(t, rig, other, ""); marks != 0 {
-		t.Fatalf("the second role's kept lane holds %d withdrawal marks, want none: the forward was withdrawn on a role its frame does not name", marks)
-	}
-	heardOnce(t, back, a, message, withdrawn.eventID)
-	if got := framesOf(crashDrain(toB, time.Second), message); len(got) != 0 {
-		t.Fatalf("%s, which no longer holds the first role, received the message %d times", b, len(got))
 	}
 }
 

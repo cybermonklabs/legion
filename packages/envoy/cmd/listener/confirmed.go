@@ -690,14 +690,10 @@ func (s *roleSend) timedOut() {
 //     window ends otherwise is the 504 (timedOut). err is the error as sendToRole kept it, already
 //     judged by the holder its forward went to (shownForwardError), so a holder the send resolved
 //     since judges nothing.
-//   - A forward stored past its fence by the listener's clock that could not be read back, or
-//     that the stream stored late and that could not be withdrawn (answeredLateForward). The
-//     route's record holds no forward for the send (confirm), so the retry is judged as a first
-//     send.
-//   - A duplicate of a frame the stream stored late, whose withdrawal could not be settled
-//     (standing, errLateFrameUnsettled), answered under lateFrameUnsettledPrefix and recorded
-//     forward_unsettled. Its error names the role and the kept lane, never the holder's agent
-//     subject, so it is answered whole at the edge too, and the retry asks the stream again.
+//   - A forward stored past its fence by the listener's clock that could not be read back
+//     (answeredLateForward).
+//   - A late forward the listener cannot confirm (errLateFrameUnsettled), recorded as
+//     forward_unsettled. Neither answer confirms delivery in the request record.
 func (s *roleSend) maybeStored(err error) {
 	s.record.holder = s.holder
 	s.record.refuseBusUnavailable(s.w, err)
@@ -920,12 +916,12 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, re
 						return
 					}
 					if withdrawn {
-						past = pastWithdrawn{frame: held, holder: send.holder, msgID: withdrawnForwardMsgID(msgID, ack.Sequence), met: true}
+						past = pastWithdrawn{frame: held, holder: send.holder, msgID: withdrawnForwardMsgID(msgID, ack.Sequence)}
 						continue
 					}
 				}
 				d.confirm(item, send.holder, ack.Sequence)
-				if ack.Duplicate || past.met {
+				if ack.Duplicate || past.msgID != "" {
 					send.deliveredCopy(held, sendDelivered)
 					return
 				}

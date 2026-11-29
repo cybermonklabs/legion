@@ -14,12 +14,11 @@ body: |-
   `Nats-Msg-Id` every listener derives from the frame (`<forward id>:past-withdrawn:<sequence>`).
   So a retry whose holder's relay acknowledged a withdrawn frame is no longer answered `200` for a
   frame no session reads. The kept lane's drain settles a kept copy whose forward meets such a frame
-  the same way. When the copy or the read of its answer fails, and on an edge listener, the send is
-  answered `503` with `code: "maybe_stored"`, `Retry-After: 1` and the error `envoy: the stream
-  holds this message's forward, and whether it still stands for its holder could not be settled:
-  <reason>`, recorded `forward_unsettled`. A `200` for a frame of another role, met under a reused
-  key, names no holder. The dead letter of a kept role copy now also names the key the sender gave
-  the message and tells the sender to send it again as a new message with a new key: a retry under
+  the same way. If the listener cannot confirm delivery of the late forward, it returns `503`
+  with `code: "maybe_stored"` and `Retry-After: 1`, recorded as `forward_unsettled`. If a reused
+  key meets another role's withdrawn frame, the listener does not forward it or confirm delivery.
+  A kept copy in this case stays on its own lane. The dead letter of a kept role copy names its key
+  and tells the sender to send it again as a new message with a new key: a retry under
   the same key is the same request, answered as the first send was. So a retry that meets a frame
   whose kept copy ended its hour with no holder is answered `200` while no session receives the
   message, as before. A holder can be handed the message more than once under one event id, which

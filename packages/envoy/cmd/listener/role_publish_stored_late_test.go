@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -37,16 +38,17 @@ import (
 //     event id: the duplicate this branch accepts in place of a loss nothing reports.
 func TestAPublishForwardStoredPastItsFenceIsAnsweredByWhatItsWithdrawalFinds(t *testing.T) {
 	for _, tc := range []struct {
-		name  string
-		stall time.Duration
-		// takenFirst has a sweep run before the withdrawal; unmarkable fails every mark publish.
-		takenFirst, unmarkable bool
-		wantStatus             int
+		name       string
+		stall      time.Duration
+		takenFirst bool
+		markError  error
+		wantStatus int
 	}{
 		{name: "withdrawn at 56 minutes", stall: 56 * time.Minute, wantStatus: http.StatusGatewayTimeout},
 		{name: "withdrawn at 65 minutes", stall: 65 * time.Minute, wantStatus: http.StatusGatewayTimeout},
 		{name: "taken first", stall: 56 * time.Minute, takenFirst: true, wantStatus: http.StatusOK},
-		{name: "not withdrawable", stall: 56 * time.Minute, unmarkable: true, wantStatus: http.StatusServiceUnavailable},
+		{name: "no answer to the mark publish", stall: 56 * time.Minute, markError: errors.New("the stream did not answer the mark"), wantStatus: http.StatusServiceUnavailable},
+		{name: "mark publish denied", stall: 56 * time.Minute, markError: bus.ErrPublishDenied, wantStatus: http.StatusServiceUnavailable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newCrashRig(t)
@@ -64,8 +66,8 @@ func TestAPublishForwardStoredPastItsFenceIsAnsweredByWhatItsWithdrawalFinds(t *
 					rig.sweep(rig.cfg(), role)
 				}
 			}
-			if tc.unmarkable {
-				faults.withdrawPublish = func(string) error { return errors.New("the stream did not answer the mark") }
+			if tc.markError != nil {
+				faults.withdrawPublish = func(string) error { return tc.markError }
 			}
 			setTakeoverFaults(t, rig.cfg(), faults)
 
