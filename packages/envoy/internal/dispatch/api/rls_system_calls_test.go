@@ -90,11 +90,9 @@ var apiOwnWork = map[string]apiWorkSite{
 
 	"agents.go server.listAgents lifetime#1":                                        {apiSystemWork, whyLifetimeEnded},
 	"artifact_removal.go server.removeArtifact context.WithoutCancel#1":             {apiRequestWork, "the document service's eviction of the removed document's room, on " + whyRequestCopy},
-	"broadcasts.go server.createBroadcast context.WithoutCancel#1":                  {apiRequestWork, "the broadcast's sends, detached from the request: " + whyRequestCopy},
 	"broadcasts.go server.deliverBroadcast ForConcurrentRead#1":                     {apiRequestWork, "each delivery worker's mark, over the context the broadcast's send runs on: the request's copy (createBroadcast, replayBroadcast)"},
 	"broadcasts.go server.deliverBroadcast ForConcurrentWorker#1":                   {apiRequestWork, "the delivery's own hold mark, over the request's copy it runs on"},
 	"broadcasts.go server.deliverBroadcast go#1":                                    {apiRequestWork, "a delivery worker, on the request's copy the send runs on"},
-	"broadcasts.go server.sendOwedBroadcastRecipients context.WithoutCancel#1":      {apiRequestWork, "the owed sends a keyed replay of the broadcast puts on their way: " + whyRequestCopy},
 	"comment_create.go server.createCommentFor context.WithoutCancel#1":             {apiRequestWork, "the comment's mention sends: " + whyRequestCopy},
 	"comment_create.go server.replayComment context.WithoutCancel#1":                {apiRequestWork, "the owed mention sends of a keyed replay: " + whyRequestCopy},
 	"comment_delivery.go server.createCommentDelivery context.WithoutCancel#1":      {apiRequestWork, "a comment delivery's send: " + whyRequestCopy},
@@ -132,7 +130,6 @@ var apiOwnWork = map[string]apiWorkSite{
 	"event_stream_relay.go server.takeBootMark lifetime#1":                          {apiSystemWork, "the event log's boot mark, on the server's lifetime: system work under the mark"},
 	"event_stream_relay.go server.takeBootMark lifetime#2":                          {apiSystemWork, whyLifetimeEnded},
 	"going_routes.go server.createGoingRequest ForConcurrentRead#1":                 {apiRequestWork, "the going run's answer, on a mark of its own over " + whyRequestCopy},
-	"going_routes.go server.createGoingRequest context.WithoutCancel#1":             {apiRequestWork, "the going run's answer: " + whyRequestCopy},
 	"issue_claim.go claimLegionManagedStatus context.WithoutCancel#1":               {apiRequestWork, "the savepoint of the request's own transaction, on " + whyRequestCopy},
 	"issue_route_status.go server.readRouteRoster goReadWorker#1":                   {apiSystemWork, "the listener answer's fetch (fetchRouteRoster) on the server's lifetime, which stores route_roster: system work under the mark"},
 	"issue_route_status.go server.readRouteRoster lifetime#1":                       {apiSystemWork, "the listener answer's fetch (fetchRouteRoster) on the server's lifetime, which stores route_roster: system work under the mark"},
@@ -163,6 +160,7 @@ var apiOwnWork = map[string]apiWorkSite{
 	"search.go server.runFusedSearchQuery context.WithoutCancel#1":                  {apiRequestWork, whyRollbackCopy},
 	"search.go server.runMeaningSearch context.WithoutCancel#1":                     {apiRequestWork, whyRollbackCopy},
 	"server.go backgroundWork.goDetached go#1":                                      {apiRequestWork, "the detached work a request leaves running: " + whyMarkedLoopOrRe},
+	"server.go detachedFrom context.WithoutCancel#1":                                {apiRequestWork, "the one copy the work a request hands on runs on (the broadcast's sends, a keyed replay's owed sends, the going run's answer, a display tree's store): " + whyRequestCopy},
 	"server.go server.goReadWorker go#1":                                            {apiRequestWork, "a read stage that can outlive its request: " + whyMarkedLoopOrRe},
 	"server.go server.whileCallerResolves go#1":                                     {apiSystemWork, "a socket's heartbeat, which resolves the admitting credential again: credential resolution, on the system store"},
 	"suggestion_outcomes.go judgeSuggestionPageInTransaction context.Background#1":  {apiSystemWork, "the rollback of the suggestion outcome sweep's transaction, a background loop cmd/dispatch marks as system work"},
@@ -182,7 +180,6 @@ var apiOwnWork = map[string]apiWorkSite{
 	"test_hooks_fanout.go testHookFanout.dial context.Background#1":                 {apiSystemWork, "the close of the test hooks' listening connection: " + whyTestHooks},
 	"test_hooks_fanout.go testHookFanout.heard lifetime#1":                          {apiSystemWork, whyTestHooks},
 	"text_trees.go displayTreeReader.storeOf ForConcurrentWorker#1":                 {apiRequestWork, "the store of a display tree (text_trees, class N), detached from the read: " + whyRequestCopy},
-	"text_trees.go displayTreeReader.storeOf context.WithoutCancel#1":               {apiRequestWork, "the store of a display tree (text_trees, class N), detached from the read: " + whyRequestCopy},
 }
 
 // apiSite is one site the walker found.
