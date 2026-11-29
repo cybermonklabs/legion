@@ -5,9 +5,11 @@ body: |-
   moved between two pages is answered once, at its place as of the first page, a comment, an ask
   or a message written after the first page is answered on no later page, and the first page's
   `remaining` counts the nodes the later pages answer. Where the documents whose blocks the read
-  with no view or with `kind` opens changed since its first page, a later page is refused 400
-  INVALID_QUERY, and the reader reads the first page again. A cursor that names no cut, as the
-  release before wrote it, still reads the head.
+  with no view or with `kind` opens changed since its first page, a later page is refused 409
+  `TREE_CURSOR_STALE`, a code of its own, since the request is well formed and only the store
+  moved, and the reader reads the first page again on that code; a malformed cursor stays 400
+  `INVALID_QUERY`. A cursor that names no cut, as the release before wrote it, still reads the
+  head.
 time: 2026-11-29T06:00:00Z
 custom:
     Issue: INFRA-1253

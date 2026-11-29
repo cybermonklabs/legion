@@ -2511,9 +2511,10 @@ func (b *issueTreeBuilder) roleBlock(target refs.Target) (refs.BlockRow, bool) {
 // page holds too each context node no node of the walk places, which its bound counts with the
 // walk's last node. So each context node stands on the first page that holds a has_kind,
 // constrained_by, changed_by_run or decided_by tuple naming it, and on no other (R8). A cursor
-// that names no node of the order, and a cursor of the read with no view or with kind that names
-// a digest of the documents other than this read's, whose skeleton then opens other blocks than
-// its first page's did, are 400 INVALID_QUERY: the reader reads the first page again.
+// that names no node of the order is 400 INVALID_QUERY, and a cursor of the read with no view or
+// with kind that names a digest of the documents other than this read's, whose skeleton then
+// opens other blocks than its first page's did, is 409 TREE_CURSOR_STALE (codeTreeCursorStale):
+// either way the reader reads the first page again.
 func (b *issueTreeBuilder) window(cursor string) error {
 	order := b.answered()
 	context := order[len(b.order):]
@@ -2522,7 +2523,7 @@ func (b *issueTreeBuilder) window(cursor string) error {
 	if cursor != "" {
 		position, parsed := parseTreeCursor(cursor)
 		if parsed && b.skeleton != nil && position.documents != "" && position.documents != b.documents {
-			return errorf(http.StatusBadRequest, "INVALID_QUERY", "cursor names a read of the tree of %s whose documents changed since its first page: read the first page again", b.key)
+			return errorf(http.StatusConflict, codeTreeCursorStale, "cursor names a read of the tree of %s whose documents changed since its first page: read the first page again", b.key)
 		}
 		start = slices.Index(walk, position.node)
 		if !parsed || start < 0 {

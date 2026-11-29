@@ -36,8 +36,8 @@ import (
 // store at that cut, so a node a write moves between two pages stands on one of them, at its place
 // in the first page's walk, and a comment, an ask or a message written after the first page stands
 // on none. The cursor of the read with no view, and with `kind`, also names the documents whose
-// blocks its first page opened; a later page, where those documents changed since, is refused 400
-// INVALID_QUERY, and the reader reads the first page again. A page past the first carries the
+// blocks its first page opened; a later page, where those documents changed since, is refused 409
+// TREE_CURSOR_STALE, and the reader reads the first page again. A page past the first carries the
 // tuples whose near end is one of its own nodes. A page ends at the page size of nodes or at
 // 2,000,000 bytes of JSON, whichever comes first, and each context node stands on the first page
 // whose nodes hold a tuple naming it. Remaining, beside a cursor alone, is the number of nodes the
