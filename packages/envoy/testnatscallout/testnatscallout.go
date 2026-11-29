@@ -22,6 +22,8 @@ package testnatscallout
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"log/slog"
 	"maps"
 	"os"
@@ -42,6 +44,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -410,6 +413,10 @@ func (c *Cluster) MemberURL(i int) string { return c.cluster.Servers[i].URL() }
 // Name is member i's server_name, which a stream's info names its leader and replicas by.
 func (c *Cluster) Name(i int) string { return c.cluster.Name(i) }
 
+// MemberMonitorURL is member i's monitoring endpoint (testnats.Server.MonitorURL), as
+// Hub.MonitorURL reads a lone server's: "" while member i is stopped.
+func (c *Cluster) MemberMonitorURL(i int) string { return c.cluster.Servers[i].MonitorURL() }
+
 // StopMember shuts member i down (testnats.Server.Stop): its clients' connections drop, and a
 // replicated stream it led elects another leader among the members still running, while a quorum of
 // them runs. Stopping a stopped member does nothing.
@@ -429,11 +436,53 @@ func (c *Cluster) StartMember(t testing.TB, i int) {
 }
 
 // MoveStreamLeader makes member i the leader of stream, a stream of more than one copy, and returns
-// once the stream reports member i as its leader with every copy current
-// (testnats.Cluster.MoveStreamLeader).
+// once the stream reports member i as its leader with every copy current. It asks as the cluster's
+// admin, because a callout cluster refuses the credential-less connection
+// testnats.Cluster.MoveStreamLeader opens.
 func (c *Cluster) MoveStreamLeader(t testing.TB, stream string, i int) {
 	t.Helper()
-	c.cluster.MoveStreamLeader(t, stream, i)
+	conn := c.Admin(t)
+	defer conn.Close()
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("testnatscallout: open JetStream as the cluster's admin: %v", err)
+	}
+	want := c.Name(i)
+	request, err := json.Marshal(map[string]any{"placement": map[string]string{"preferred": want}})
+	if err != nil {
+		t.Fatalf("testnatscallout: encode the step-down request for %s: %v", stream, err)
+	}
+	const readWait = 10 * time.Second
+	testwait.Until(t, fmt.Sprintf("stream %s to be led by %s with every copy current", stream, want), func() (string, bool) {
+		info, err := js.StreamInfo(stream, nats.MaxWait(readWait))
+		if err != nil {
+			return fmt.Sprintf("read stream %s info: %v", stream, err), false
+		}
+		if info.Cluster == nil {
+			return fmt.Sprintf("stream %s reported no cluster", stream), false
+		}
+		if info.Cluster.Leader == want && streamSettled(info.Cluster, info.Config.Replicas) {
+			return want, true
+		}
+		if info.Cluster.Leader != want && info.Cluster.Leader != "" {
+			if _, err := conn.Request("$JS.API.STREAM.LEADER.STEPDOWN."+stream, request, readWait); err != nil {
+				return fmt.Sprintf("leader %q, ask step-down to %s: %v", info.Cluster.Leader, want, err), false
+			}
+		}
+		return fmt.Sprintf("leader %q since %v, replicas %d of %d", info.Cluster.Leader, info.Cluster.LeaderSince, len(info.Cluster.Replicas), info.Config.Replicas-1), false
+	})
+}
+
+// streamSettled reports whether cluster shows n settled copies: a serving leader (LeaderSince set
+// for a replicated group) and n-1 current, online replicas.
+func streamSettled(cluster *nats.ClusterInfo, n int) bool {
+	if cluster == nil || cluster.Leader == "" || (n > 1 && cluster.LeaderSince == nil) {
+		return false
+	}
+	if len(cluster.Replicas) != n-1 {
+		return false
+	}
+	return !slices.ContainsFunc(cluster.Replicas, func(peer *nats.PeerInfo) bool { return peer == nil || !peer.Current || peer.Offline })
 }
 
 // ServerLog is everything member i has logged so far, as Hub.ServerLog reads a lone server's.

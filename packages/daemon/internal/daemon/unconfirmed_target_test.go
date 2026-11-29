@@ -105,15 +105,16 @@ func TestAnUnconfirmedTargetIsTriedAgainAtTheBoot(t *testing.T) {
 		log := slog.New(slog.NewTextHandler(logs, nil))
 		gate := &firstReadingRefused{conn: js.Conn()}
 		consumers, err := intake.OpenConsumers(ctx, js, pool, intake.ConsumerSpec{
-			Project: "CAPTURE", Repositories: []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion")}, AckWait: time.Second, NakDelay: time.Millisecond, Logger: log,
-			ProbeConn: gate,
+			Project: "CAPTURE", Repositories: []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion")}, AckWait: 10 * time.Second,
+			NakDelay: 200 * time.Millisecond, NakDelayCap: 200 * time.Millisecond, GiveUpDeliveries: 100, GiveUpAfter: time.Minute,
+			Logger: log, ProbeConn: gate,
 		})
 		if err != nil {
 			t.Fatalf("OpenConsumers: %v", err)
 		}
 		repo := "sjawhar/legion"
 		person := map[string]string{"kind": "user", "id": "a-person"}
-		applied, err := js.Publish(ctx, "notifications.dispatch.issue.LEGION-701.issue.updated", retainedIssueEnvelope(t, "LEGION-701", 701, 2, "todo", person, &repo))
+		applied, err := js.Publish(ctx, "notifications.dispatch.issue.CAPTURE.CAPTURE-701.issue.updated", retainedIssueEnvelope(t, "CAPTURE-701", 701, 2, "todo", person, &repo))
 		if err != nil {
 			t.Fatalf("publish the Dispatch event the target is read at: %v", err)
 		}
@@ -123,7 +124,7 @@ func TestAnUnconfirmedTargetIsTriedAgainAtTheBoot(t *testing.T) {
 		w := &workflowRuntime{
 			pool: pool, records: record.NewStore(), admission: admission, engine: engine, handlers: []intake.Handler{engine, admission}, repositories: newRepositories("CAPTURE", ghrepo.Renames{}),
 			dispatch: &filteringDispatch{summaries: []dispatch.IssueSummary{
-				{Key: "LEGION-EDGE", ResolvedRepo: "sjawhar/legion", Title: "edge", Status: "backlog", Rank: "A", HandedOver: true, LastSeq: 2},
+				{Key: "CAPTURE-EDGE", ResolvedRepo: "sjawhar/legion", Title: "edge", Status: "backlog", Rank: "A", HandedOver: true, LastSeq: 2},
 			}},
 			dispatchProject: "CAPTURE", bootID: "test-boot", log: log, consumers: consumers, holdPollInterval: 20 * time.Millisecond,
 		}
@@ -149,7 +150,7 @@ func TestAnUnconfirmedTargetIsTriedAgainAtTheBoot(t *testing.T) {
 			t.Fatalf("after the boot's reconcile, held = %v with target %d, want the listing held at the confirmed target %d", admission.Held(), admission.Target(), applied.Sequence)
 		}
 
-		busy, err := js.Publish(ctx, "notifications.dispatch.issue.LEGION-702.issue.updated", retainedIssueEnvelope(t, "LEGION-702", 702, 2, "todo", person, &repo))
+		busy, err := js.Publish(ctx, "notifications.dispatch.issue.CAPTURE.CAPTURE-702.issue.updated", retainedIssueEnvelope(t, "CAPTURE-702", 702, 2, "todo", person, &repo))
 		if err != nil {
 			t.Fatalf("publish the Dispatch event the consumer is busy with: %v", err)
 		}
@@ -157,9 +158,10 @@ func TestAnUnconfirmedTargetIsTriedAgainAtTheBoot(t *testing.T) {
 		consumed := make(chan error, 1)
 		go func() {
 			consumed <- consumers.Run(run, applyFunc(func(ctx context.Context, _ pgx.Tx, fact intake.Fact) (intake.Result, error) {
-				if issue, ok := fact.(intake.DispatchIssue); ok && issue.Key == "LEGION-702" {
-					<-ctx.Done()
-					return intake.Result{}, ctx.Err()
+				if issue, ok := fact.(intake.DispatchIssue); ok && issue.Key == "CAPTURE-702" {
+					// Return an error so the message is nacked and keeps the consumer busy without
+					// holding ApplyFact's transaction lock that pollHoldRelease needs.
+					return intake.Result{}, errors.New("CAPTURE-702 stays unapplied")
 				}
 				return intake.Result{}, nil
 			}))

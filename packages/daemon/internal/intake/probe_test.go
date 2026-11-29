@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -486,6 +487,48 @@ func streamLeader(t *testing.T, cluster *testnatscallout.Cluster, admin jetstrea
 	return clusterMemberOf(t, cluster, info.Cluster.Leader)
 }
 
+// awaitNoStreamLeader waits until member's local /jsz reports no leader for stream (an empty
+// leader name), bounded by testwait.Until with a message naming the member and stream. Reading the
+// surviving member's own monitoring endpoint needs no quorum and proves the member itself will not
+// answer a direct consumer create as the stream's leader before its Raft group notices quorum loss.
+func awaitNoStreamLeader(t *testing.T, cluster *testnatscallout.Cluster, member int, stream string) {
+	t.Helper()
+	url := cluster.MemberMonitorURL(member) + "/jsz?accounts=true&streams=true"
+	client := &http.Client{Timeout: 5 * time.Second}
+	testwait.Until(t, fmt.Sprintf("member %d (%s) to report no leader for %s after its peers stopped", member, cluster.Name(member), stream), func() (string, bool) {
+		response, err := client.Get(url)
+		if err != nil {
+			return fmt.Sprintf("GET %s: %v", url, err), false
+		}
+		defer response.Body.Close()
+		var info struct {
+			AccountDetails []struct {
+				Streams []struct {
+					Name    string `json:"name"`
+					Cluster *struct {
+						Leader string `json:"leader"`
+					} `json:"cluster"`
+				} `json:"stream_detail"`
+			} `json:"account_details"`
+		}
+		if err := json.NewDecoder(response.Body).Decode(&info); err != nil {
+			return fmt.Sprintf("decode %s: %v", url, err), false
+		}
+		for _, account := range info.AccountDetails {
+			for _, detail := range account.Streams {
+				if detail.Name != stream {
+					continue
+				}
+				if detail.Cluster == nil || detail.Cluster.Leader == "" {
+					return "no leader", true
+				}
+				return fmt.Sprintf("leader %q", detail.Cluster.Leader), false
+			}
+		}
+		return fmt.Sprintf("stream %s not listed in %s", stream, url), false
+	})
+}
+
 // On a three-member cluster with the auth service in front of every member, the daemon connected
 // by its token under the held grant reads the last stored message of a Dispatch filter from the
 // stream's leader whichever member it is connected to: a stored message is counted through each
@@ -573,14 +616,19 @@ func TestTheProbeReadsTheStreamLeadersStoreOnAThreeNodeCluster(t *testing.T) {
 		leader = 1
 	}
 	cluster.StopMember(t, leader)
-	var readings, errs int
-	deadline := time.Now().Add(testwait.Bounded(t, 20*time.Second, time.Second))
+	var (
+		readings, errs int
+		lastErr        error
+	)
+	wait := testwait.Bounded(t, 20*time.Second, time.Second)
+	deadline := time.Now().Add(wait)
 	for readings < 3 && time.Now().Before(deadline) {
 		read, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		position, err := consumers.ReconcilePosition(read)
 		cancel()
 		if err != nil {
 			errs++
+			lastErr = err
 			continue
 		}
 		readings++
@@ -590,16 +638,19 @@ func TestTheProbeReadsTheStreamLeadersStoreOnAThreeNodeCluster(t *testing.T) {
 		}
 	}
 	if readings == 0 {
-		t.Fatalf("no reconcile reading answered while the leader changed (%d failed)\n%s", errs, logs)
+		t.Fatalf("waited %s for a reconcile reading to answer while the stream's leader (member %d) changed (%d failed, last: %v)\n%s",
+			wait, leader, errs, lastErr, logs)
 	}
 	cluster.StartMember(t, leader)
 
-	// The leader is moved to member 1, and members 1 and 2 are stopped: member 0, the daemon's,
-	// is left a follower with no quorum to elect a leader.
+	// The leader is moved to member 1, then follower member 2 is stopped before leader member 1 so
+	// members 0 and 2 never hold a quorum to elect member 0 while member 1 shuts down. Waiting on
+	// member 0's local /jsz confirms it is leaderless even if member 1 voted for it mid-shutdown.
 	cluster.MoveStreamLeader(t, notificationStream, 1)
-	for _, member := range []int{1, 2} {
+	for _, member := range []int{2, 1} {
 		cluster.StopMember(t, member)
 	}
+	awaitNoStreamLeader(t, cluster, 0, notificationStream)
 	read, cancel = context.WithTimeout(context.Background(), 2*probeBound)
 	last, err := (&probes{conn: conns[0]}).last(read, row)
 	cancel()
