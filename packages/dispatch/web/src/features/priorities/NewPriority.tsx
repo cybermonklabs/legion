@@ -44,18 +44,22 @@ export function NewPriority({
 }: {
   /** Called once for each Add that sends a priority, after the focus is back on New priority,
    *  with whether that press's write lands: a promise that resolves `true` once Dispatch takes
-   *  it, and `false` once Dispatch refuses it or the reader stops it, and never rejects. It
-   *  settles for every press, the newest or not, whether or not this New priority is still
-   *  drawn. The page passes it to the empty state's New priority (`PrioritiesPage`), to hand the
-   *  focus on to the table's New priority as the empty state goes; the control row's is passed
-   *  nothing. */
+   *  it, and `false` once Dispatch refuses it or it ends with no verdict (the reader's Stop
+   *  trying, a spent key, or a refusal after an unanswered attempt), which owes no landing
+   *  either, though Dispatch may still land it; it never rejects. It settles for every press, the
+   *  newest or not, whether or not this New priority is still drawn. The page passes it to the
+   *  empty state's New priority (`PrioritiesPage`), to hand the focus on to the table's New
+   *  priority as the empty state goes; the control row's is passed nothing. */
   onAdd?: (landed: Promise<boolean>) => void;
-  /** Called once, as this New priority leaves the page, with whether the keyboard focus was on
-   *  its button or in its form at that moment: read in a layout effect's cleanup, which React
-   *  runs for a removed subtree before it takes that subtree's elements out of the page. The
-   *  page passes it to the empty state's New priority (`PrioritiesPage`), whose hand-off to the
-   *  table's New priority happens only where that state held the focus as it went; the control
-   *  row's is passed nothing. */
+  /** Called as this New priority leaves the page, with whether the keyboard focus was on its
+   *  button or in its form at that moment: read in a layout effect's cleanup, which React runs
+   *  for a removed subtree before it takes that subtree's elements out of the page. That is once,
+   *  except in development, where React's StrictMode (`main.tsx`) runs the cleanup once more as
+   *  this New priority is first drawn, so it is called then too, before the real going, which
+   *  comes last. The page passes it to the empty state's New priority (`PrioritiesPage`), whose
+   *  going for any reason other than the read that brings a priority ends every landing owed,
+   *  and whose hand-off to the table's New priority happens only where that state held the focus
+   *  as it went; the control row's is passed nothing. */
   onGone?: (heldFocus: boolean) => void;
 }): ReactNode {
   const { add, canWrite } = usePriorityWrites();

@@ -202,33 +202,46 @@ export function PrioritiesPage(): ReactNode {
   // The landings the reader's own Adds of the first priority from the empty state still owe, one
   // share for each press (`owedLandings`). Add priority lands the focus on that state's New
   // priority (`NewPriority`), and the read that brings the priority takes the state away with
-  // that button as the table takes its place. A landing is owed while a share is, and it happens
-  // only where the empty state held the focus as it went: the first read that answers a priority
-  // while a share is owed ends every share, and lands the New priority the table's control row
-  // draws, the one in the order panel then, with no scroll of the engine's own (`landWhole`),
-  // only where the empty state's New priority or its form held the focus as the state went
-  // (`NewPriority`'s `onGone`, `emptyHeldFocus`) and the focus stands where that going left it:
-  // on the body, or on the button that has left the page (`focusLost`). So a click on a blank
-  // spot, or a Tab off the page, which put the focus on the body before the state goes, and a Tab
-  // or a Shift+Tab to another control, which leave it there, are followed by no landing; a click
-  // or a Tab that keeps the focus on the empty state's New priority or in its form is followed by
-  // the landing still.
-  // Each press takes its own share back once its write ends without landing, refused by Dispatch
-  // or stopped by the reader, as that press's own promise says (`NewPriority`'s `onAdd`). That
-  // promise settles for every press, the newest or not, and whether or not the empty state is
-  // still drawn: a refusal ends its own press's share though the empty state went before it
-  // came, and a refusal of a later press leaves the share an earlier press still owes. Each end
-  // of every share by that read is counted (`landingDrops`), so a press that ends after it takes
-  // back nothing that read already ended. With no share owed, a read of a priority no Add of this
+  // that button as the table takes its place.
+  // Each press takes its own share back once its write ends without landing, as that press's own
+  // promise says (`NewPriority`'s `onAdd`): Dispatch refused it, or it ended with no verdict (the
+  // reader's Stop trying, a spent key, or a refusal after an unanswered attempt), which owes no
+  // landing either, though Dispatch may still land it. That promise settles for every press, the
+  // newest or not, so a refusal of a later press leaves the share an earlier press still owes.
+  // The read that brings a priority ends every share as it takes the empty state away, and lands
+  // the New priority the table's control row draws, the one in the order panel then, with no
+  // scroll of the engine's own (`landWhole`), only where a share was owed, the empty state's New
+  // priority or its form held the focus as the state went (`NewPriority`'s `onGone`,
+  // `emptyHeldFocus`), and the focus still stands where that going left it: on the body, or on
+  // the button that has left the page (`focusLost`). So a click on a blank spot, or a Tab off the
+  // page, which put the focus on the body before the state goes, a Tab or a Shift+Tab to another
+  // control, which leave it there, and a click or a key that moves it between the commit that
+  // takes the state away and this effect, are followed by no landing; a click or a Tab that keeps
+  // the focus on the empty state's New priority or in its form is followed by the landing still.
+  // Any other going of the empty state ends every share (`onGone`): a tab of the page chosen, Back
+  // or Forward between its tabs, the read's error screen drawn in the page's place, whose Retry
+  // then reads the priority with no share owed, and a reload or Back off the page, which takes
+  // the page away with its plan, so the page drawn again owes none. In development React's
+  // StrictMode runs the empty state's cleanup once more as the state is first drawn (`main.tsx`),
+  // before any press, so that going ends no share.
+  // Each end of every share, by that read or by any other going, is counted (`landingDrops`), so a
+  // press whose write ends without landing after its share was ended takes nothing back: taken
+  // back again, the count went below zero, so the next first Add owed no landing, or another
+  // person's first priority was landed. With no share owed, a read of a priority no Add of this
   // reader's brought - another person's, one written in another browser tab, a live update -
   // moves nothing. The plan is the page's own, the one place that draws both the empty state and
-  // the table, as the Board keeps one across a card's remount (`IssueBoard`'s `focusAfterMove`):
-  // a reload or Back takes the page away with every share, and the page drawn again owes none.
+  // the table, as the Board keeps one across a card's remount (`IssueBoard`'s `focusAfterMove`).
   const owedLandings = useRef(0);
   const landingDrops = useRef(0);
   const emptyHeldFocus = useRef(false);
   const orderPanel = useRef<HTMLDivElement>(null);
   const written = (priorities.data?.priorities?.length ?? 0) > 0;
+  // `written` as the page last rendered, which the empty state's going reads to tell the read
+  // that brings a priority from every other going: set as the page renders, as `NewPriority`
+  // keeps its newest `onGone`, since React runs the cleanup of a removed child before any effect
+  // of the commit, so the going reads the render React commits.
+  const writtenNow = useRef(written);
+  writtenNow.current = written;
   useEffect(() => {
     if (!written || owedLandings.current === 0) return;
     owedLandings.current = 0;
@@ -312,6 +325,9 @@ export function PrioritiesPage(): ReactNode {
                     }}
                     onGone={(heldFocus) => {
                       emptyHeldFocus.current = heldFocus;
+                      if (writtenNow.current) return;
+                      owedLandings.current = 0;
+                      landingDrops.current += 1;
                     }}
                   />
                 </div>
