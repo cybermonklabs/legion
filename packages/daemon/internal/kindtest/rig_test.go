@@ -1,4 +1,4 @@
-// legion: tool - brings the kind rig up on this host, clones a private repository of the fake GitHub from a Burstable pod under gVisor and checks that the node refuses a pull from Docker Hub, logging how long each piece took and the runner's and the node's disk; run from packages/daemon with LEGION_TEST_KIND_IMAGE_ARCHIVE=/path/to/worker-image.tar.zst (or LEGION_TEST_KIND_IMAGE=<image>@sha256:<digest>) go test -count=1 -timeout 30m -run '^$' -bench '^BenchmarkABurstableGVisorPodOnTheKindRigClonesFromTheFakeGitHub$' -benchtime 1x ./internal/kindtest/
+// legion: tool - brings the kind rig up on this host, clones a private repository of the fake GitHub from a Burstable pod under gVisor and checks that the node refuses a pull from Docker Hub, logging how long each piece took and the runner's and the node's disk; run from packages/daemon with LEGION_TEST_KIND_IMAGE_ARCHIVE=/path/to/worker-image.oci.tar.zst, its manifest digest in /path/to/worker-image.oci.tar.zst.digest, go test -count=1 -timeout 30m -run '^$' -bench '^BenchmarkABurstableGVisorPodOnTheKindRigClonesFromTheFakeGitHub$' -benchtime 1x ./internal/kindtest/
 
 package kindtest_test
 
@@ -15,15 +15,15 @@ import (
 
 // BenchmarkABurstableGVisorPodOnTheKindRigClonesFromTheFakeGitHub brings the rig up on the runner
 // and runs an issue pod's shape on it: a Sandbox, which Agent Sandbox's controller turns into a pod
-// under gVisor, whose requests are below its limits (Burstable), on the image built FROM the worker
-// image under test, clones a private repository from the fake GitHub as https://github.com with a
-// token the fake takes, trusting the fake's certificate through the image's own trust store. A pod
-// on an image of a registry the rig does not name (Docker Hub's busybox) is refused its pull on the
-// node: containerd pulls from the rig's local registry and ghcr.io alone. It logs, by name, how
-// long each piece took, and `df -h` of the runner before the rig and with it up: the measurements
-// the kind tests are sized from. It is a tool, not a test, so no CI step runs it: every check it
-// makes, every kind test must pass anyway, and a person runs it by name with -bench, as the file's
-// first line says.
+// under gVisor, whose requests are below its limits (Burstable), on the worker image under test as
+// the kind job built it (kindtest.Rig.Image), clones a private repository from the fake GitHub as
+// https://github.com with a token the fake takes, trusting the fake's certificate through the
+// rig's trust store mounted over the image's own (kindtest.TrustFiles). A pod on an image of a
+// registry the rig does not name (Docker Hub's busybox) is refused its pull on the node:
+// containerd pulls from ghcr.io alone. It logs, by name, how long each piece took, and `df -h` of
+// the runner before the rig and with it up: the measurements the kind tests are sized from. It is
+// a tool, not a test, so no CI step runs it: every check it makes, every kind test must pass
+// anyway, and a person runs it by name with -bench, as the file's first line says.
 func BenchmarkABurstableGVisorPodOnTheKindRigClonesFromTheFakeGitHub(b *testing.B) {
 	b.Logf("df -h before the rig:\n%s", kindtest.DiskFree(b))
 	rig := kindtest.Start(b)
@@ -76,11 +76,15 @@ spec:
         env:
         - {name: HOME, value: /tmp}
         - {name: TOKEN, valueFrom: {secretKeyRef: {name: rig-clone-token, key: token}}}
+        volumeMounts:
+        - {name: %s, mountPath: %s, subPath: %s, readOnly: true}
         resources:
           requests: {cpu: 250m, memory: 256Mi, ephemeral-storage: 256Mi}
           limits: {cpu: "1", memory: 1Gi, ephemeral-storage: 2Gi}
         securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
-`, token, rig.Image, script))
+      volumes:
+      - {name: %s, configMap: {name: %s}}
+`, token, rig.Image, script, kindtest.TrustVolume, kindtest.TrustFiles[0].Path, kindtest.TrustFiles[0].Key, kindtest.TrustVolume, kindtest.TrustConfigMap))
 		b.Cleanup(func() {
 			rig.Kubectl(b, "-n", "legion", "delete", "sandbox/rig-clone", "secret/rig-clone-token", "--wait=false")
 		})
@@ -124,8 +128,8 @@ spec:
 			break
 		}
 	}
-	// kind_sandbox_create sends every registry but ghcr.io and the local one to kind_no_registry,
-	// 127.0.0.1:1 on the node, where nothing listens.
+	// kind_sandbox_create sends every registry but ghcr.io to kind_no_registry, 127.0.0.1:1 on the
+	// node, where nothing listens.
 	if reason != "ErrImagePull" && reason != "ImagePullBackOff" || !strings.Contains(messages, "127.0.0.1:1") {
 		b.Fatalf("a pod on %s is waiting for %q, with the events %q; want its pull refused at the node's 127.0.0.1:1", image, reason, messages)
 	}

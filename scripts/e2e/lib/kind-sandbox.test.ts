@@ -5,9 +5,10 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 
 // lib/kind-sandbox.sh's kind_node_pulls, the list of images a kind node pulled that
 // kind_sandbox_teardown reads from each node's containerd journal and holds to
-// ghcr.io/cybermonklabs/legion/ci by digest and the rig's own registry (CHECK kind-node-pulls).
-// Each case is a journal of testdata/kind-node-pulls, whose README says which run each was
-// captured from and how.
+// ghcr.io/cybermonklabs/legion/ci by digest (CHECK kind-node-pulls): the worker image under test is
+// imported onto the node, never pulled, so a pull from any other place, the rig's former registry
+// included, fails. Each case is a journal of testdata/kind-node-pulls, whose README says which run
+// each was captured from and how.
 const library = join(import.meta.dir, "kind-sandbox.sh");
 const journals = join(import.meta.dir, "testdata", "kind-node-pulls");
 
@@ -31,23 +32,32 @@ function pulls(name: string): { node: string; code: number; lines: string[] } {
 }
 
 describe("kind_node_pulls", () => {
-  test("pulls of ghcr.io/cybermonklabs/legion/ci by digest and of the rig's registry pass", () => {
-    const { node, code, lines } = pulls("pinned-and-local");
+  test("pulls of ghcr.io/cybermonklabs/legion/ci by digest pass", () => {
+    const { node, code, lines } = pulls("pinned");
     expect(lines).toEqual([
       `the node ${node} pulled ghcr.io/cybermonklabs/legion/ci@sha256:8c8f5814c16bd68631af0496a5fa4eb9bedce4d032de88b956130a041d9f438e`,
       `the node ${node} pulled ghcr.io/cybermonklabs/legion/ci@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec`,
       `the node ${node} pulled ghcr.io/cybermonklabs/legion/ci@sha256:c825f3d5e28bde099bd7a3daace28772d412c9157ad47fa752a9ad0baafc118d`,
-      `the node ${node} pulled localhost:44555/legion-worker-stand-ins@sha256:a5f28c8038ec55bb42c6d836f7fc80dcd336c020767a6f0844c65821a42533db from the rig's registry`,
-      "CHECK kind-node-pulls: PASS: each of the 4 images the nodes pulled is ghcr.io/cybermonklabs/legion/ci by digest or the rig's registry",
+      "CHECK kind-node-pulls: PASS: each of the 3 images the nodes pulled is ghcr.io/cybermonklabs/legion/ci by digest",
     ]);
     expect(code).toBe(0);
+  });
+
+  test("a pull of a registry on the node's loopback fails, naming it, as a registry of the rig's would", () => {
+    const { node, code, lines } = pulls("loopback-registry");
+    expect(lines).toEqual([
+      `the node ${node} pulled ghcr.io/cybermonklabs/legion/ci@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec`,
+      `the node ${node} pulled localhost:5000/legion-worker@sha256:${"1".repeat(64)}, which is not ghcr.io/cybermonklabs/legion/ci by digest`,
+      "CHECK kind-node-pulls: FAIL: a node pulled an image from outside ghcr.io/cybermonklabs/legion/ci by digest, each line above",
+    ]);
+    expect(code).toBe(3);
   });
 
   test("a pull of another registry that containerd refused is no pull", () => {
     const { node, code, lines } = pulls("refused-pull");
     expect(lines).toEqual([
       `the node ${node} pulled ghcr.io/cybermonklabs/legion/ci@sha256:8c8f5814c16bd68631af0496a5fa4eb9bedce4d032de88b956130a041d9f438e`,
-      "CHECK kind-node-pulls: PASS: each of the 1 images the nodes pulled is ghcr.io/cybermonklabs/legion/ci by digest or the rig's registry",
+      "CHECK kind-node-pulls: PASS: each of the 1 images the nodes pulled is ghcr.io/cybermonklabs/legion/ci by digest",
     ]);
     expect(code).toBe(0);
   });
@@ -55,7 +65,7 @@ describe("kind_node_pulls", () => {
   test("a pull of ghcr.io in another repository fails, naming it", () => {
     const { node, code, lines } = pulls("outside-repository");
     expect(lines).toContain(
-      `the node ${node} pulled ghcr.io/containerd/busybox:1.36, which is neither ghcr.io/cybermonklabs/legion/ci by digest nor the rig's registry`
+      `the node ${node} pulled ghcr.io/containerd/busybox:1.36, which is not ghcr.io/cybermonklabs/legion/ci by digest`
     );
     expect(lines.at(-1)).toStartWith(
       "CHECK kind-node-pulls: FAIL: a node pulled an image from outside"

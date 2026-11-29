@@ -143,7 +143,7 @@ func (r *liveRig) checkResources() error {
 	}
 	want := r.liveResources().Issue
 	byContainer := map[string]corev1.ResourceRequirements{runtime.IssuePodContainer: want}
-	if err := guaranteedPod(pod, byContainer, &want, resource.Quantity{}, false); err != nil {
+	if err := guaranteedPod(pod, byContainer, &want); err != nil {
 		return fmt.Errorf("pod %s: %w", name, err)
 	}
 	var cpuSum, memorySum resource.Quantity
@@ -213,13 +213,12 @@ func (r *liveRig) checkResources() error {
 // guaranteedPod is the reservation rule the rig's pods are held to, since the rig configures no
 // cpu or memory request below a limit (liveIssueOverride): it carries no affinity, its qosClass is
 // Guaranteed, and every container — the init containers included — reserves cpu and memory with
-// the request equal to the limit and at least the reservation configured for it (cpu floored at
-// cpuFloor), and carries the ephemeral-storage request and limit configured for it, the request
-// under the limit, except that ephemeralStorageClamped asks for the limit to equal the request
-// instead of the configured limit (the clamp GKE Autopilot's admission makes): want's entry for
-// each regular container by name, and init for every init container (nil when the pod has none to
-// hold). A container want does not name is a refusal: nothing a Legion pod runs is unreserved.
-func guaranteedPod(pod *corev1.Pod, want map[string]corev1.ResourceRequirements, init *corev1.ResourceRequirements, cpuFloor resource.Quantity, ephemeralStorageClamped bool) error {
+// the request equal to the limit and to the reservation configured for it, and carries the
+// ephemeral-storage request and limit configured for it, the request under the limit: want's
+// entry for each regular container by name, and init for every init container (nil when the pod
+// has none to hold). A container want does not name is a refusal: nothing a Legion pod runs is
+// unreserved.
+func guaranteedPod(pod *corev1.Pod, want map[string]corev1.ResourceRequirements, init *corev1.ResourceRequirements) error {
 	if pod.Spec.Affinity != nil {
 		return fmt.Errorf("carries an affinity, which no Legion pod asks for: %+v", pod.Spec.Affinity)
 	}
@@ -230,9 +229,6 @@ func guaranteedPod(pod *corev1.Pod, want map[string]corev1.ResourceRequirements,
 		for _, resourceName := range []corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory} {
 			request, limit := c.Resources.Requests[resourceName], c.Resources.Limits[resourceName]
 			reserved := expected.Requests[resourceName]
-			if resourceName == corev1.ResourceCPU && reserved.Cmp(cpuFloor) < 0 {
-				reserved = cpuFloor
-			}
 			if request.IsZero() || limit.IsZero() {
 				return fmt.Errorf("container %s reserves no %s: requests %v, limits %v", c.Name, resourceName, c.Resources.Requests, c.Resources.Limits)
 			}
@@ -245,9 +241,6 @@ func guaranteedPod(pod *corev1.Pod, want map[string]corev1.ResourceRequirements,
 		}
 		request, limit := c.Resources.Requests[corev1.ResourceEphemeralStorage], c.Resources.Limits[corev1.ResourceEphemeralStorage]
 		wantRequest, wantLimit := expected.Requests[corev1.ResourceEphemeralStorage], expected.Limits[corev1.ResourceEphemeralStorage]
-		if ephemeralStorageClamped {
-			wantLimit = wantRequest
-		}
 		switch {
 		case request.IsZero() || limit.IsZero():
 			return fmt.Errorf("container %s bounds no ephemeral-storage: requests %v, limits %v", c.Name, c.Resources.Requests, c.Resources.Limits)

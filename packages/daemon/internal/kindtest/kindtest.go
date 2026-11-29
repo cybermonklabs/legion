@@ -1,12 +1,15 @@
 // Package kindtest is the kind rig a Go test of the Sandbox runtime runs on: a throwaway kind
-// cluster with Agent Sandbox's controller and gVisor, a registry the node pulls from, the fake
+// cluster with Agent Sandbox's controller and gVisor, the worker image under test imported onto its
+// node by digest from the kind job's archive (no registry: the node pulls nothing of it), the fake
 // GitHub (internal/fakegithub), which the cluster's pods reach as github.com and api.github.com,
-// the stand-ins for the public TLS hosts the pods reach beside it (TLSSites: the npm registry and
-// the pods' web-search provider), and an image built
-// FROM the worker image under test that reads those stand-ins as the real services. Start
-// brings it up from the test process on an amd64 Linux host with Docker, which the kind job of
-// ci.yaml is, and tears it down when the test ends, keeping the cluster's state when the test
-// failed (LogDirEnv).
+// over TLS and over plain HTTP, and the stand-ins for the public TLS hosts the pods reach beside it
+// (TLSSites: the npm registry and the pods' web-search provider). Every pod runs the worker image
+// unchanged: the rig's authorities reach a pod through a ConfigMap of its own (TrustConfigMap),
+// which a test mounts over the files that hold a pod's trust (TrustFiles, TrustEnv) with the
+// settings a deployment has, and a pod that takes no operator mount reaches the fake GitHub at
+// GitHubURL. Start brings it up from the test process on an amd64 Linux host with Docker, which
+// the kind job of ci.yaml is, and tears it down when the test ends, keeping the cluster's state
+// when the test failed (LogDirEnv).
 //
 // The cluster's pieces are scripts/e2e/lib/kind-sandbox.sh's, the one place the rig's pins are
 // written; each runs in a bash of its own here. The test process reaches the cluster as the host
@@ -58,23 +61,75 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 )
 
-// The variables the kind job hands the rig. The worker image under test comes by one of the first
-// two: ImageEnv names it by digest in a registry this host can pull from (the image a
-// pull request's worker-image job pushed), and ImageArchiveEnv names a docker archive of it (the
-// image the kind job built itself), compressed with zstd when its name ends in .zst. LogDirEnv
-// names the directory each test's evidence goes to, which the job uploads: on every run the TLS
-// stand-ins' requests and each node's containerd journal, and a failed test's cluster state.
-// FetchedEnv names the directory kind_sandbox_fetch filled in a set-up step (the pinned kind,
-// gVisor's release) after pulling the node and registry images, so Start fetches nothing: the kind
-// job runs its tests in a cgroup whose outbound connections reach loopback and the kind network's
-// bridge alone (.github/scripts/test-fence.sh). Where it is unset, Start runs kind_sandbox_fetch
-// itself, into the test's own directory.
+// The variables the kind job hands the rig. ImageArchiveEnv names the worker image under test as
+// the kind job's image step writes it once (BuildKit's type=oci): one zstd file wrapping the OCI
+// layout tar, whose index.json names the image's one manifest, and beside it, at the archive's
+// path with ".digest" appended (DigestFileSuffix), a file holding that manifest's digest,
+// sha256:<64 hex>, on one line. Start imports the archive onto the node and every pod names the
+// image by that digest (Rig.Image). LogDirEnv names the directory each test's evidence goes to,
+// which the job uploads: on every run the TLS stand-ins' requests and each node's containerd
+// journal, and a failed test's cluster state. FetchedEnv names the directory kind_sandbox_fetch
+// filled in a set-up step (the pinned kind, gVisor's release) after pulling the node image, so
+// Start fetches nothing: the kind job runs its tests in a cgroup whose outbound connections reach
+// loopback and the kind network's bridge alone (.github/scripts/test-fence.sh). Where it is unset,
+// Start runs kind_sandbox_fetch itself, into the test's own directory.
 const (
-	ImageEnv        = "LEGION_TEST_KIND_IMAGE"
 	ImageArchiveEnv = "LEGION_TEST_KIND_IMAGE_ARCHIVE"
 	LogDirEnv       = "LEGION_TEST_KIND_LOG_DIR"
 	FetchedEnv      = "LEGION_TEST_KIND_FETCHED"
+	// DigestFileSuffix is what follows the archive's path in the name of the file that holds the
+	// image's manifest digest: <ImageArchiveEnv>.digest.
+	DigestFileSuffix = ".digest"
 )
+
+// ImageRepository is the name the node's containerd holds the imported worker image under, by
+// digest: a registry name no registry serves, so a pull of it would be sent to kind_no_registry and
+// refused, and a pod that named it by anything but the imported digest would never start.
+const ImageRepository = "kind.local/legion-worker"
+
+// GitHubURL is the github_url a rig's daemon and runtime are set to: the fake GitHub's plain-HTTP
+// listener under github.com's own name, which the rig's CoreDNS answers with the fake's Service and
+// its port 80, so a process of a pod that takes no operator mount and trusts no authority of the
+// rig's (an issue pod's workspace-init, a repository cache pod) reaches the fake.
+const GitHubURL = "http://github.com"
+
+// The rig's trust: a ConfigMap of the legion namespace (Start writes it) holding, under each
+// TrustFile's key, a file a test mounts over the worker image's own at the TrustFile's path, with
+// a sub_path mount of TrustVolume, a volume of the ConfigMap, and the variables TrustEnv names. So
+// every pod runs the worker image as the kind job built it, and reads the rig's stand-ins as the
+// real services: the system store, which git, curl, Go, python3, aws, gcloud and az read, holds the
+// runner's own roots followed by the fake GitHub's authority and the TLS sites'; NODE_EXTRA_CA_CERTS
+// names those two for node and bun; UV_SYSTEM_CERTS has uv read the system store; and Chrome for
+// Testing's managed policy names them, since Chromium reads no file of the system store. The store
+// itself is replaced rather than named in SSL_CERT_FILE because `legion gh`, the credential
+// helper's fork read, the leak guard and modeltoken drop SSL_CERT_FILE from their children.
+const (
+	TrustConfigMap = "legion-kind-trust"
+	TrustVolume    = "legion-kind-trust"
+	// AuthoritiesPath is where a pod reads the rig's two authorities alone, NODE_EXTRA_CA_CERTS.
+	AuthoritiesPath = "/usr/local/share/legion-kind/authorities.pem"
+)
+
+// TrustFile is one file of the rig's trust: its key in TrustConfigMap and the path a pod mounts it
+// at.
+type TrustFile struct{ Key, Path string }
+
+// TrustFiles are the files of the rig's trust, each mounted read-only over the path the worker
+// image holds its own at, or at AuthoritiesPath.
+var TrustFiles = []TrustFile{
+	{Key: "ca-certificates.crt", Path: "/etc/ssl/certs/ca-certificates.crt"},
+	{Key: "authorities.pem", Path: AuthoritiesPath},
+	{Key: "legion-kind.json", Path: "/etc/opt/chrome_for_testing/policies/managed/legion-kind.json"},
+}
+
+// TrustEnv are the variables a pod of the rig is told beside TrustFiles' mounts.
+func TrustEnv() map[string]string {
+	return map[string]string{"NODE_EXTRA_CA_CERTS": AuthoritiesPath, "UV_SYSTEM_CERTS": "1"}
+}
+
+// runnerTrustStore is this host's system trust store, whose roots lead the store a pod mounts, so
+// every public root stays as update-ca-certificates would have left it.
+const runnerTrustStore = "/etc/ssl/certs/ca-certificates.crt"
 
 // job is the ci.yaml job that runs the kind tests and gives them what Start needs.
 const job = "kind"
@@ -90,17 +145,16 @@ type Rig struct {
 	// Gateway is the kind network's gateway on this host, the address a pod reaches this process
 	// at.
 	Gateway string
-	// Registry is the local registry as the host and the node name it, localhost:<port>.
-	Registry string
-	// GitHub is the fake GitHub, which the cluster's pods reach as github.com and api.github.com.
+	// GitHub is the fake GitHub, which the cluster's pods reach as github.com and api.github.com,
+	// over TLS on 443 and over plain HTTP on 80 (GitHubURL).
 	GitHub *fakegithub.Server
 	// Sites is the stand-in for the public TLS hosts the pods reach beside GitHub (the npm
 	// registry and the web-search provider), which the cluster's pods reach under the hosts' own
 	// names.
 	Sites *TLSSites
-	// Image is the image every pod of a kind test starts, the image probe's included, by its digest
-	// in Registry, and already in the node's containerd: built FROM the worker image under test to
-	// read the stand-ins as the real services (buildStandInImage).
+	// Image is the image every pod of a kind test starts, the image probe's included: the worker
+	// image under test as the kind job built it, ImageRepository@<its manifest digest>, already in
+	// the node's containerd (the import), so the kubelet pulls nothing.
 	Image string
 
 	// Evidence is the directory a test's evidence goes to (evidenceDir): its stand-ins' requests
@@ -108,30 +162,30 @@ type Rig struct {
 	// own logs there for the same upload.
 	Evidence string
 
-	lib, work, kind, fetched string
-	measured                 []measurement
+	lib, work, kind, fetched, archive string
+	measured                          []measurement
 }
 
 type measurement struct {
 	piece string
 	// took is the piece's own time, and wall how long Start waited on it: all of took for a piece
-	// run alone, and for worker-image, which runs beside the pieces before it, what was left of it
-	// when they ended.
+	// run alone, and for image-import, which runs beside the pieces after gvisor, what was left of
+	// it when they ended.
 	took, wall time.Duration
 }
 
 // Start brings the rig up for t and tears it down when t ends, failing t at the first piece that
 // fails. Each piece is logged by name with how long it took: fetch (kind_sandbox_fetch, where
-// FetchedEnv names no directory it filled already), cluster, agent-sandbox, gvisor, registry,
-// stand-ins (the fake GitHub and the TLS sites, and the cluster's route to them), worker-image
-// (the pull of ImageEnv's image, or the load of ImageArchiveEnv's archive), stand-in-image (the
-// build FROM it), registry-push (Image into Registry) and image-load (Image into the node's
-// containerd).
+// FetchedEnv names no directory it filled already), cluster, gvisor, image-import (the archive
+// into the node's containerd by digest), agent-sandbox, stand-ins (the fake GitHub and the TLS
+// sites, the cluster's route to them, and the trust ConfigMap) and dns-check (a pod's lookup of a
+// public name is NXDOMAIN).
 //
-// worker-image reads only its archive or its registry and this host's Docker, and was the
-// longest piece before stand-in-image (88 to 149 s in CI run 45309357623, against about 54 s for
-// cluster to stand-ins), so it runs on a goroutine of its own beside cluster, agent-sandbox,
-// gvisor, registry and stand-ins, timed from its own start, and is joined before stand-in-image.
+// image-import reads only its archive and the node, so it runs on a goroutine of its own beside
+// agent-sandbox, stand-ins and dns-check, timed from its own start, and is joined before Start
+// returns, which is before any pod names the image. It starts after gvisor, not right after the
+// cluster: kind_sandbox_install_gvisor restarts the node's containerd, which would cut an import
+// running beside it.
 func Start(t testing.TB) *Rig {
 	t.Helper()
 	r := prepare(t)
@@ -142,113 +196,105 @@ func Start(t testing.TB) *Rig {
 		}
 		r.kind = filepath.Join(r.fetched, "kind")
 	})
-	load := r.startWorkerImage(t)
 	r.Measure(t, "cluster", func() {
 		port := freePort(t)
 		r.shell(t, "kind_sandbox_create", r.Name, r.work, strconv.Itoa(port))
 		r.Issuer = "https://127.0.0.1:" + strconv.Itoa(port)
 		r.checkIssuer(t)
 	})
-	r.Measure(t, "agent-sandbox", func() { r.shell(t, "kind_sandbox_install_agent_sandbox") })
 	r.Measure(t, "gvisor", func() { r.shell(t, "kind_sandbox_install_gvisor", r.fetched, r.work) })
-	r.Measure(t, "registry", func() {
-		port := freePort(t)
-		r.shell(t, "kind_sandbox_start_registry", strconv.Itoa(port))
-		r.Registry = "localhost:" + strconv.Itoa(port)
-	})
+	imported := r.startImageImport(t)
+	r.Measure(t, "agent-sandbox", func() { r.shell(t, "kind_sandbox_install_agent_sandbox") })
 	r.Measure(t, "stand-ins", func() {
 		r.Gateway = gateway(t)
-		r.GitHub = fakegithub.Start(t, fakegithub.Options{Listen: net.JoinHostPort(r.Gateway, "0")})
+		r.GitHub = fakegithub.Start(t, fakegithub.Options{Listen: net.JoinHostPort(r.Gateway, "0"), PlainHTTP: true})
 		r.Sites = StartTLSSites(t, net.JoinHostPort(r.Gateway, "0"))
-		_, githubPort, err := net.SplitHostPort(r.GitHub.Addr())
-		if err != nil {
-			t.Fatal(err)
+		ports := make([]string, 0, 3)
+		for _, addr := range []string{r.GitHub.Addr(), r.GitHub.PlainAddr(), r.Sites.Addr()} {
+			_, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ports = append(ports, port)
 		}
-		_, sitesPort, err := net.SplitHostPort(r.Sites.Addr())
-		if err != nil {
-			t.Fatal(err)
-		}
-		r.shell(t, "kind_sandbox_route_stand_ins", append([]string{r.Gateway, githubPort, sitesPort}, r.Sites.Hosts()...)...)
+		r.shell(t, "kind_sandbox_route_stand_ins", append(append([]string{r.Gateway}, ports...), r.Sites.Hosts()...)...)
+		r.writeTrust(t)
 	})
-	worker := load.join(t)
-	var standIn string
-	r.Measure(t, "stand-in-image", func() { standIn = r.buildStandInImage(t, worker) })
-	r.Measure(t, "registry-push", func() {
-		r.Image = r.push(t, standIn, "legion-worker-stand-ins")
-		// The host's copies go once the registry holds the image: the node pulls from the
-		// registry, and more copies of a multi-gigabyte image is more disk than a runner can spare.
-		// A copy that will not go costs disk and nothing else, so it is logged rather than failed.
-		names := []string{worker, standIn, r.Registry + "/legion-worker-stand-ins:rig"}
-		if out, err := exec.Command("docker", append([]string{"image", "rm", "--force"}, names...)...).CombinedOutput(); err != nil {
-			t.Logf("docker image rm %s: %v: %s", strings.Join(names, " "), err, out)
-		}
-	})
-	r.Measure(t, "image-load", func() { r.shell(t, "kind_sandbox_load_image", r.Image) })
+	r.Measure(t, "dns-check", func() { r.shell(t, "kind_sandbox_check_public_dns") })
+	imported.join(t)
 	return r
 }
 
-// workerLoad is Start's worker-image piece, which runs loadWorkerImage on a goroutine of its own
-// (startWorkerImage). That goroutine touches no t: what it did is read on the test's goroutine,
-// after done closes.
-type workerLoad struct {
-	rig         *Rig
-	done        chan struct{}
-	took        time.Duration
-	image, note string
-	err         error
-	joined      bool
+// imageImport is Start's image-import piece, which runs kind_sandbox_import_image on a goroutine of
+// its own (startImageImport). That goroutine touches no t: what it did is read on the test's
+// goroutine, after done closes.
+type imageImport struct {
+	rig    *Rig
+	done   chan struct{}
+	took   time.Duration
+	out    string
+	err    error
+	joined bool
 }
 
-// startWorkerImage starts loadWorkerImage on a goroutine of its own, under t's context, which the
-// testing package cancels when t ends, before t's cleanups run. The cleanup it registers runs
-// before prepare's teardown, since cleanups run last registered first, and waits for the load to
-// end: when a piece on the test's goroutine fails before the join, the load is killed with the
-// context, and no docker load outlives the test or runs beside the teardown.
-func (r *Rig) startWorkerImage(t testing.TB) *workerLoad {
+// startImageImport starts the import of the archive onto the node on a goroutine of its own, under
+// t's context, which the testing package cancels when t ends, before t's cleanups run. The cleanup
+// it registers runs before prepare's teardown, since cleanups run last registered first, and waits
+// for the import to end: when a piece on the test's goroutine fails before the join, the import is
+// killed with the context, and no import outlives the test or runs beside the teardown.
+func (r *Rig) startImageImport(t testing.TB) *imageImport {
 	t.Helper()
 	ctx := t.Context()
-	load := &workerLoad{rig: r, done: make(chan struct{})}
+	imported := &imageImport{rig: r, done: make(chan struct{})}
 	started := time.Now()
 	go func() {
-		defer close(load.done)
-		load.image, load.note, load.err = loadWorkerImage(ctx)
-		load.took = time.Since(started)
+		defer close(imported.done)
+		imported.out, imported.err = r.script(ctx, "kind_sandbox_import_image", r.archive, strings.TrimPrefix(r.Image, ImageRepository+"@"), ImageRepository)
+		imported.took = time.Since(started)
 	}()
 	t.Cleanup(func() {
-		<-load.done
-		if load.joined {
+		<-imported.done
+		if imported.joined {
 			return
 		}
-		outcome := load.note
-		if load.err != nil {
-			outcome = load.err.Error()
-		}
-		t.Logf("kind rig: worker-image ended after %s, beside a piece that failed: %s", load.took.Round(100*time.Millisecond), outcome)
+		t.Logf("kind rig: image-import ended after %s, beside a piece that failed: %v\n%s", imported.took.Round(100*time.Millisecond), imported.err, imported.out)
 	})
-	return load
+	return imported
 }
 
-// join waits for the worker image's load and records it as the piece worker-image, timed from
-// its own start, with how long the test's goroutine waited for it after the pieces beside it.
-// Then it fails t with the load's error, on the test's goroutine, or returns the name Docker holds
-// the image under.
-func (l *workerLoad) join(t testing.TB) string {
+// join waits for the import and records it as the piece image-import, timed from its own start,
+// with how long the test's goroutine waited for it after the pieces beside it, logs what it
+// printed, and fails t with its error on the test's goroutine.
+func (i *imageImport) join(t testing.TB) {
 	t.Helper()
 	waiting := time.Now()
-	<-l.done
-	l.joined = true
-	if l.err == nil {
-		t.Log(l.note)
+	<-i.done
+	i.joined = true
+	for _, line := range strings.Split(strings.TrimRight(i.out, "\n"), "\n") {
+		t.Log("kind_sandbox_import_image: " + line)
 	}
-	l.rig.record(t, "worker-image", l.took, time.Since(waiting))
-	if l.err != nil {
-		t.Fatal(l.err)
+	i.rig.record(t, "image-import", i.took, time.Since(waiting))
+	if i.err != nil {
+		t.Fatalf("import %s onto the node as %s: %v", i.rig.archive, i.rig.Image, i.err)
 	}
-	return l.image
 }
 
-// prepare holds the machine to what the rig needs, names the cluster and its files, and registers
-// the teardown, which runs after every cleanup a test registers later.
+// imageDigest is the manifest digest the file beside archive holds (DigestFileSuffix), checked to
+// be sha256:<64 hex>.
+func imageDigest(archive string) (string, error) {
+	read, err := os.ReadFile(archive + DigestFileSuffix)
+	if err != nil {
+		return "", fmt.Errorf("read the image's digest beside its archive: %w", err)
+	}
+	digest := strings.TrimSpace(string(read))
+	if !regexp.MustCompile(`^sha256:[0-9a-f]{64}$`).MatchString(digest) {
+		return "", fmt.Errorf("%s holds %q, not one manifest digest sha256:<64 hex>", archive+DigestFileSuffix, digest)
+	}
+	return digest, nil
+}
+
+// prepare holds the machine to what the rig needs, names the cluster, its files and the image, and
+// registers the teardown, which runs after every cleanup a test registers later.
 func prepare(t testing.TB) *Rig {
 	t.Helper()
 	testprereq.Require(t, runtime.GOOS == "linux" && runtime.GOARCH == "amd64", job,
@@ -257,17 +303,67 @@ func prepare(t testing.TB) *Rig {
 		_, err := exec.LookPath(tool)
 		testprereq.Require(t, err == nil, job, "the kind rig runs %s, which is not on PATH", tool)
 	}
-	testprereq.Require(t, os.Getenv(ImageEnv) != "" || os.Getenv(ImageArchiveEnv) != "", job,
-		"the kind rig starts the worker image under test, which %s names by digest or %s names an archive of; neither is set", ImageEnv, ImageArchiveEnv)
+	archive := os.Getenv(ImageArchiveEnv)
+	testprereq.Require(t, archive != "", job,
+		"the kind rig starts the worker image under test, which %s names the zstd OCI archive of; it is unset", ImageArchiveEnv)
+	digest, err := imageDigest(archive)
+	testprereq.Require(t, err == nil, job, "the kind rig names the worker image by its manifest digest: %v", err)
+	_, err = os.Stat(runnerTrustStore)
+	testprereq.Require(t, err == nil, job, "the kind rig's trust store leads with this host's roots, %s: %v", runnerTrustStore, err)
 	r := &Rig{
 		lib:  filepath.Join(RepositoryRoot(t), "scripts", "e2e", "lib", "kind-sandbox.sh"),
-		work: t.TempDir(), kind: "kind",
-		Name: fmt.Sprintf("legion-rig-%d", os.Getpid()),
+		work: t.TempDir(), kind: "kind", archive: archive,
+		Name:  fmt.Sprintf("legion-rig-%d", os.Getpid()),
+		Image: ImageRepository + "@" + digest,
 	}
 	r.Kubeconfig, r.Context, r.Node = filepath.Join(r.work, "kubeconfig"), "kind-"+r.Name, r.Name+"-control-plane"
 	r.Evidence = evidenceDir(t)
 	t.Cleanup(func() { r.teardown(t) })
 	return r
+}
+
+// writeTrust writes the rig's trust (TrustConfigMap) into the legion namespace: this host's store
+// followed by the fake GitHub's authority and the TLS sites', the two authorities alone, and
+// Chrome for Testing's managed policy naming them.
+func (r *Rig) writeTrust(t testing.TB) {
+	t.Helper()
+	authorities := slices.Concat(r.GitHub.CAPEM(), r.Sites.AuthorityPEM())
+	var policy struct {
+		CACertificates []string `json:"CACertificates"`
+	}
+	for rest := authorities; ; {
+		var block *pem.Block
+		if block, rest = pem.Decode(rest); block == nil {
+			break
+		}
+		policy.CACertificates = append(policy.CACertificates, base64.StdEncoding.EncodeToString(block.Bytes))
+	}
+	policyJSON, err := json.Marshal(policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := os.ReadFile(runnerTrustStore)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(store) > 0 && store[len(store)-1] != '\n' {
+		store = append(store, '\n')
+	}
+	dir := filepath.Join(r.work, "trust")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	files := map[string][]byte{"ca-certificates.crt": slices.Concat(store, authorities), "authorities.pem": authorities, "legion-kind.json": policyJSON}
+	args := []string{"-n", "legion", "create", "configmap", TrustConfigMap}
+	for _, file := range TrustFiles {
+		path := filepath.Join(dir, file.Key)
+		if err := os.WriteFile(path, files[file.Key], 0o644); err != nil {
+			t.Fatal(err)
+		}
+		args = append(args, "--from-file="+file.Key+"="+path)
+	}
+	r.Kubectl(t, args...)
+	t.Logf("the ConfigMap legion/%s holds the rig's trust: %d bytes of store, the fake GitHub's and the TLS sites' authorities", TrustConfigMap, len(files["ca-certificates.crt"]))
 }
 
 // Measure runs do as the rig's piece named piece, and logs how long it took.
@@ -748,171 +844,30 @@ func (r *Rig) checkIssuer(t testing.TB) {
 	t.Logf("the API server's issuer %s serves its discovery document and keys (%s) to a reader with no credential", discovery.Issuer, discovery.JWKSURI)
 }
 
-// loadWorkerImage puts the worker image under test into this host's Docker and returns the name
-// Docker holds it under, with a line for the test's log that says so: a pull of ImageEnv's
-// reference, or a load of ImageArchiveEnv's archive. It runs on a goroutine of its own beside
-// other pieces of Start, so it returns its failure rather than failing a test, and what it starts
-// is killed when ctx ends.
-func loadWorkerImage(ctx context.Context) (string, string, error) {
-	if reference := os.Getenv(ImageEnv); reference != "" {
-		if !strings.Contains(reference, "@sha256:") {
-			return "", "", fmt.Errorf("%s must name the worker image by digest (<image>@sha256:<64 hex>), got %s", ImageEnv, reference)
-		}
-		if _, err := dockerOutput(ctx, "pull", "--quiet", reference); err != nil {
-			return "", "", err
-		}
-		return reference, "pulled the worker image " + reference, nil
-	}
-	archive := os.Getenv(ImageArchiveEnv)
-	var out string
-	var err error
-	if strings.HasSuffix(archive, ".zst") {
-		out, err = loadZstdArchive(ctx, archive)
-	} else {
-		out, err = dockerOutput(ctx, "load", "--input", archive)
-	}
-	if err != nil {
-		return "", "", err
-	}
-	loaded := regexp.MustCompile(`(?m)^Loaded image(?: ID)?: (\S+)$`).FindStringSubmatch(out)
-	if loaded == nil {
-		return "", "", fmt.Errorf("docker load of %s named no image: %s", archive, out)
-	}
-	// The archive stays: each kind test of the job brings up a rig of its own, and each loads the
-	// image from it again.
-	return loaded[1], fmt.Sprintf("loaded the worker image %s from %s", loaded[1], archive), nil
-}
-
-// loadZstdArchive runs `zstd --decompress --stdout --long=31 archive | docker load` and returns
-// what docker load printed: zstd decompresses the archive as docker reads it, so no uncompressed
-// copy of the multi-gigabyte image lands on the disk. --long=31 admits the long window the
-// kind-image job compresses with (.github/actions/kind/image). Each end of the pipe is closed in
-// this process once its command holds it, so a docker load that stops early ends zstd's writes
-// rather than leaving zstd blocked on a full pipe. Both are killed when ctx ends.
-func loadZstdArchive(ctx context.Context, archive string) (string, error) {
-	read, write, err := os.Pipe()
-	if err != nil {
-		return "", fmt.Errorf("a pipe from zstd to docker load: %w", err)
-	}
-	var zstdErr, loadOut bytes.Buffer
-	unzstd := exec.CommandContext(ctx, "zstd", "--decompress", "--stdout", "--long=31", archive)
-	unzstd.Stdout, unzstd.Stderr = write, &zstdErr
-	load := exec.CommandContext(ctx, "docker", "load")
-	load.Stdin, load.Stdout, load.Stderr = read, &loadOut, &loadOut
-	if err := unzstd.Start(); err != nil {
-		read.Close()
-		write.Close()
-		return "", fmt.Errorf("zstd --decompress %s: %w", archive, err)
-	}
-	write.Close()
-	loadStarted := load.Start()
-	read.Close()
-	if loadStarted != nil {
-		_ = unzstd.Process.Kill()
-		_ = unzstd.Wait()
-		return "", fmt.Errorf("docker load: %w", loadStarted)
-	}
-	loadErr := load.Wait()
-	unzstdErr := unzstd.Wait()
-	if loadErr != nil || unzstdErr != nil {
-		return "", fmt.Errorf("zstd --decompress --stdout --long=31 %s | docker load: zstd: %v %s; docker load: %v %s",
-			archive, unzstdErr, strings.TrimSpace(zstdErr.String()), loadErr, strings.TrimSpace(loadOut.String()))
-	}
-	return loadOut.String(), nil
-}
-
-// buildStandInImage builds, FROM worker, the image every pod of a kind test starts, under the user
-// worker runs as, which reads the rig's stand-ins as the real services:
-//
-//   - the fake GitHub's authority and the TLS sites' (TLSSites.AuthorityPEM) in the system trust
-//     store, which git, curl, wget, python3, aws, gcloud, redis-cli and every Go program of the
-//     image read;
-//   - the same two in NODE_EXTRA_CA_CERTS, which node and bun read beside their own roots;
-//   - UV_SYSTEM_CERTS, so uv reads the system store in place of its own roots;
-//   - the same two in Chrome for Testing's managed CACertificates policy, since Chromium reads no
-//     file of the system store.
-//
-// Debian's update-ca-certificates is called by its full path, /usr/sbin/update-ca-certificates,
-// since the worker image's PATH (its ENV, packages/daemon/docker/worker.Dockerfile) holds no
-// /usr/sbin and a RUN of the bare name exits 127.
-//
-// The build fetches nothing: worker is in this host's Docker already, and its one RUN has no
-// network (--network none), since the kind job's rule on the test's own connections does not
-// reach the containers Docker starts.
-func (r *Rig) buildStandInImage(t testing.TB, worker string) string {
-	t.Helper()
-	dir := filepath.Join(r.work, "stand-in-image")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	authorities := slices.Concat(r.GitHub.CAPEM(), r.Sites.AuthorityPEM())
-	var policy struct {
-		CACertificates []string `json:"CACertificates"`
-	}
-	for rest := authorities; ; {
-		var block *pem.Block
-		if block, rest = pem.Decode(rest); block == nil {
-			break
-		}
-		policy.CACertificates = append(policy.CACertificates, base64.StdEncoding.EncodeToString(block.Bytes))
-	}
-	policyJSON, err := json.Marshal(policy)
-	if err != nil {
-		t.Fatal(err)
-	}
-	files := map[string][]byte{
-		"fake-github-ca.crt": r.GitHub.CAPEM(), "tls-sites-ca.crt": r.Sites.AuthorityPEM(),
-		"authorities.pem": authorities, "chrome-policy.json": policyJSON,
-	}
-	dockerfile := "FROM " + worker + "\nUSER root\n" +
-		"COPY fake-github-ca.crt tls-sites-ca.crt /usr/local/share/ca-certificates/\n" +
-		"COPY authorities.pem /usr/local/share/legion-kind/authorities.pem\n" +
-		"COPY chrome-policy.json /etc/opt/chrome_for_testing/policies/managed/legion-kind.json\n" +
-		"RUN /usr/sbin/update-ca-certificates\n" +
-		"ENV NODE_EXTRA_CA_CERTS=/usr/local/share/legion-kind/authorities.pem UV_SYSTEM_CERTS=1\n"
-	user := strings.TrimSpace(r.docker(t, "image", "inspect", "--format", "{{.Config.User}}", worker))
-	if user != "" {
-		dockerfile += "USER " + user + "\n"
-	}
-	files["Dockerfile"] = []byte(dockerfile)
-	for name, body := range files {
-		if err := os.WriteFile(filepath.Join(dir, name), body, 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	tag := "legion-worker-stand-ins:" + r.Name
-	r.docker(t, "build", "--quiet", "--network", "none", "--tag", tag, dir)
-	t.Logf("built %s FROM %s, reading the rig's stand-ins, as user %q", tag, worker, user)
-	return tag
-}
-
-// pushDigest is the digest `docker push` names for what it pushed.
-var pushDigest = regexp.MustCompile(`digest: (sha256:[0-9a-f]{64})`)
-
-// push tags image as Registry's repository and pushes it, returning its reference by the digest the
-// registry holds it under.
-func (r *Rig) push(t testing.TB, image, repository string) string {
-	t.Helper()
-	tag := r.Registry + "/" + repository + ":rig"
-	r.docker(t, "tag", image, tag)
-	out := r.docker(t, "push", tag)
-	digest := pushDigest.FindStringSubmatch(out)
-	if digest == nil {
-		t.Fatalf("docker push %s named no digest: %s", tag, out)
-	}
-	pushed := r.Registry + "/" + repository + "@" + digest[1]
-	t.Logf("the registry holds %s as %s", image, pushed)
-	return pushed
+// script runs one function of the rig's library as shell does, killed when ctx ends, and returns
+// what it printed rather than logging it: for a piece that runs on a goroutine of its own, which
+// may not touch t.
+func (r *Rig) script(ctx context.Context, function string, args ...string) (string, error) {
+	const script = `set -euo pipefail
+note() { printf '   %s\n' "$*"; }
+fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
+. "$1"
+kind_sandbox_use "$2" "$3"
+shift 3
+"$@"`
+	command := exec.CommandContext(ctx, "bash", append([]string{"-c", script, "kind-rig", r.lib, r.Name, r.work, function}, args...)...)
+	command.Env = append(os.Environ(), "LEGION_E2E_KIND="+r.kind)
+	out, err := command.CombinedOutput()
+	return string(out), err
 }
 
 // teardown keeps the TLS stand-ins' requests, each with its body, on every run, and logs the
 // web-search stand-in's, so the job's artifact holds what the pods asked each stand-in; when the
 // test failed, it keeps the fake GitHub's requests and what the cluster held too. Then it deletes
-// the cluster, the route to its pods and the registry. The script's status 3 is
-// kind_sandbox_teardown's verdict that CHECK kind-node-pulls failed (a node pulled an image from
-// outside ghcr.io/cybermonklabs/legion/ci and the rig's registry, or, in a test that had not
-// failed, its journals hold no pull), which fails the test; any other failure of the teardown is
-// logged.
+// the cluster and the route to its pods. The script's status 3 is kind_sandbox_teardown's verdict
+// that CHECK kind-node-pulls failed (a node pulled an image from outside
+// ghcr.io/cybermonklabs/legion/ci by digest, or, in a test that had not failed, its journals hold
+// no pull), which fails the test; any other failure of the teardown is logged.
 func (r *Rig) teardown(t testing.TB) {
 	status := "0"
 	if r.Sites != nil {

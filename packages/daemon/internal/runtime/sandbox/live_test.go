@@ -45,6 +45,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"net/url"
 	"os"
@@ -186,8 +187,8 @@ var liveGroups = []liveGroup{
 	}},
 }
 
-// The runtime's settings for the run: the boot timeout covers the worker image's pull from the
-// rig's registry, which is what a first pod on the node waits for.
+// The runtime's settings for the run: the boot timeout covers a first pod's start on the node,
+// which holds the worker image already (kindtest's import), so no pull is waited for.
 const (
 	liveBootTimeout   = 5 * time.Minute
 	liveGrace         = 15 * time.Second
@@ -297,7 +298,7 @@ type liveEnv struct {
 	kubeconfig, kubeContext, runtimeToken string
 	namespace, project, claimProject      string
 	// image is the image every pod of the run starts, the image probe's included: the worker image
-	// under test, built to read the rig's stand-ins as the real services (kindtest.Rig.Image).
+	// under test as the kind job built it, by digest (kindtest.Rig.Image).
 	image string
 	// repo is the run's private repository of the fake GitHub, and repoSecondOwner a private
 	// repository under another owner, the implement App installed on both, where second-owner
@@ -610,7 +611,11 @@ func randomHex(t *testing.T, n int) string {
 }
 
 // readOperatorPod reads the operator fixture through the daemon's own loader, with its ConfigMap named
-// for this run.
+// for this run, and adds the rig's trust as a deployment adds its own (kindtest.TrustFiles,
+// kindtest.TrustEnv): a volume of the rig's trust ConfigMap, a read-only sub_path mount of each of
+// its files over the worker image's own, and the variables beside them, which reach every role's
+// container and the image probe's, so each reads the fake GitHub and the TLS sites as the real
+// services.
 func readOperatorPod(env liveEnv) (Pod, error) {
 	pod, err := config.ReadPodFile(env.operatorPodFile)
 	if err != nil {
@@ -626,6 +631,16 @@ func readOperatorPod(env liveEnv) (Pod, error) {
 	if renamed != 1 {
 		return Pod{}, fmt.Errorf("%s names ConfigMap %s in %d volumes, want one", env.operatorPodFile, fixtureConfigMap, renamed)
 	}
+	pod.Volumes = append(pod.Volumes, corev1.Volume{Name: kindtest.TrustVolume, VolumeSource: corev1.VolumeSource{
+		ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: kindtest.TrustConfigMap}},
+	}})
+	for _, file := range kindtest.TrustFiles {
+		pod.VolumeMounts = append(pod.VolumeMounts, corev1.VolumeMount{Name: kindtest.TrustVolume, MountPath: file.Path, SubPath: file.Key, ReadOnly: true})
+	}
+	if pod.Env == nil {
+		pod.Env = map[string]string{}
+	}
+	maps.Copy(pod.Env, kindtest.TrustEnv())
 	return Pod(pod), nil
 }
 
@@ -1187,6 +1202,9 @@ func sameLocator(a, b runtime.Locator) bool {
 func (r *liveRig) runtimeOptions(address string, ln *stream.Listener) Options {
 	return Options{
 		Namespace: r.env.namespace, Project: r.env.project, Image: r.env.image, StorageClass: r.env.storageClass, IssueVolume: liveIssueVolume,
+		// The rig's github_url: workspace-init and each cache pod, which take no operator mount and
+		// so none of the rig's trust, reach the fake GitHub's plain-HTTP listener under github.com.
+		GitHubURL: kindtest.GitHubURL,
 		Resources: r.liveResources(),
 		StreamURL: address,
 		Tools: Tools{

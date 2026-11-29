@@ -558,3 +558,43 @@ func TestTheDaemonsOwnClientsReadEachRESTAndGraphQLAnswer(t *testing.T) {
 		t.Errorf("a call the fake does not answer got %d, want 404", status)
 	}
 }
+
+// A server started with PlainHTTP serves the same handler over plain HTTP on a listener of its
+// own, beside the TLS one: a real git clones a public repository from it with no credential, under
+// the name github.com, as a pod under a github_url of http://github.com does, and a read of a
+// private repository with no credential is refused with GitHub's challenge there too. A server
+// started without it serves no plain listener.
+func TestPlainHTTPServesTheSameHandler(t *testing.T) {
+	s := fakegithub.Start(t, fakegithub.Options{PlainHTTP: true})
+	public := s.NewRepository(t, "acme", "gadgets", true)
+	s.NewRepository(t, "acme", "widgets", false)
+	if s.PlainAddr() == "" || s.PlainAddr() == s.Addr() {
+		t.Fatalf("PlainAddr = %q beside Addr %q, want a listener of its own", s.PlainAddr(), s.Addr())
+	}
+	env := append(fixtureenv.Isolated(t.TempDir()), "GIT_ALLOW_PROTOCOL=http", "GIT_TERMINAL_PROMPT=0")
+	clone := filepath.Join(t.TempDir(), "gadgets")
+	url := "http://" + s.PlainAddr() + "/" + public.Slug()
+	if out, err := git(t.TempDir(), env, "-c", "credential.helper=", "-c", "http.extraHeader=Host: github.com", "clone", "--quiet", url, clone); err != nil {
+		t.Fatalf("git clone %s: %v: %s", url, err, out)
+	}
+	if readme, err := os.ReadFile(filepath.Join(clone, "README.md")); err != nil || string(readme) != "# gadgets\n" {
+		t.Fatalf("the clone's README.md is %q (%v), want the seed's", readme, err)
+	}
+	response, err := http.Get("http://" + s.PlainAddr() + "/acme/widgets/info/refs?service=git-upload-pack")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusUnauthorized || response.Header.Get("WWW-Authenticate") != `Basic realm="GitHub"` {
+		t.Errorf("a private read over plain HTTP answered %d with WWW-Authenticate %q, want 401 with GitHub's Basic challenge",
+			response.StatusCode, response.Header.Get("WWW-Authenticate"))
+	}
+	if !slices.ContainsFunc(s.Requests(), func(line string) bool {
+		return strings.HasPrefix(line, "GET github.com/acme/gadgets/info/refs?service=git-upload-pack -> 200")
+	}) {
+		t.Errorf("the server answered %q, want the clone's advertisement under github.com logged", s.Requests())
+	}
+	if plain := fakegithub.Start(t, fakegithub.Options{}).PlainAddr(); plain != "" {
+		t.Errorf("a server started without PlainHTTP has PlainAddr %q, want none", plain)
+	}
+}

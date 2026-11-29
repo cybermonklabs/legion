@@ -85,6 +85,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"gopkg.in/yaml.v3"
 )
 
 // The rig's names in the cluster and the credentials of its own processes. Every value is a
@@ -307,8 +308,10 @@ func (r *kindTreeRig) operatorRoute() {
 }
 
 // writeConfig writes the run's legion.yaml from the rig's addresses as they are now: the daemon
-// binds every interface and advertises the kind network's gateway, which the pods dial, and names
-// the rig's stand-in leak check (kindLiveLeakCheck), which ServeLeakCheck serves from the fake.
+// binds every interface and advertises the kind network's gateway, which the pods dial, names the
+// rig's stand-in leak check (kindLiveLeakCheck), which ServeLeakCheck serves from the fake, sets
+// github_url to the rig's (kindtest.GitHubURL), and adds to the operator route's pod the rig's
+// trust as a deployment adds its own (kindTrustPod).
 func (r *kindTreeRig) writeConfig() {
 	t := r.parent
 	for name, value := range map[string]string{"operator-token": testOperatorToken, "envoy-token": kindTreeEnvoyToken, "dispatch-token": r.dispatch.token} {
@@ -322,10 +325,7 @@ func (r *kindTreeRig) writeConfig() {
 	}
 	pod := strings.NewReplacer("${MODEL_TOKEN_AUDIENCE}", "legion-model-gateway", "${POD_SERVICE_ACCOUNT}", kindTreeWorkerAccount).Replace(string(route))
 	var podLines []string
-	for _, line := range strings.Split(strings.TrimRight(pod, "\n"), "\n") {
-		if strings.HasPrefix(strings.TrimSpace(line), "#") {
-			continue
-		}
+	for _, line := range strings.Split(strings.TrimRight(kindTrustPod(t, pod), "\n"), "\n") {
 		podLines = append(podLines, "      "+line)
 	}
 	controller := ""
@@ -337,6 +337,7 @@ func (r *kindTreeRig) writeConfig() {
 		idle = fmt.Sprintf("    idle_release:\n      idle_minutes: %d\n", r.opts.idleMinutes)
 	}
 	body := fmt.Sprintf(`project: %[1]s
+github_url: %[25]s
 bind: 0.0.0.0
 advertise_host: %[2]s
 port: %[3]d
@@ -375,7 +376,7 @@ github_apps:
 		r.implement.ID, r.kind.AppTokenCommand(t, r.implement, r.repo.Owner, kindtest.LeakCheckRepository.Owner()),
 		r.review.ID, r.kind.AppTokenCommand(t, r.review, r.repo.Owner),
 		controller, kindTreeNamespace, r.kind.Image, r.kind.Kubeconfig, r.kind.Context,
-		kindTreeIssueResources, kindLiveCache, idle, kindLiveLeakCheck(t), strings.Join(podLines, "\n"))
+		kindTreeIssueResources, kindLiveCache, idle, kindLiveLeakCheck(t), strings.Join(podLines, "\n"), kindtest.GitHubURL)
 	r.configPath = filepath.Join(r.work, "legion.yaml")
 	if err := os.WriteFile(r.configPath, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
@@ -383,6 +384,39 @@ github_apps:
 	if r.cfg, err = config.Load(r.configPath, nil); err != nil {
 		t.Fatalf("the daemon's loader refused the run's legion.yaml: %v\n%s", err, body)
 	}
+}
+
+// kindTrustPod is the operator route's pod block, pod, with the rig's trust added as a deployment
+// adds its own: a volume of the rig's trust ConfigMap (kindtest.TrustConfigMap), a read-only
+// sub_path mount of each of its files over the worker image's own (kindtest.TrustFiles), and the
+// variables beside them (kindtest.TrustEnv). They reach every role's container and the image
+// probe's, so each reads the fake GitHub and the TLS sites as the real services.
+func kindTrustPod(t *testing.T, pod string) string {
+	t.Helper()
+	var fields map[string]any
+	if err := yaml.Unmarshal([]byte(pod), &fields); err != nil {
+		t.Fatalf("read the operator route's pod.yml: %v", err)
+	}
+	volumes, _ := fields["volumes"].([]any)
+	fields["volumes"] = append(volumes, map[string]any{"name": kindtest.TrustVolume, "config_map": map[string]any{"name": kindtest.TrustConfigMap}})
+	mounts, _ := fields["volume_mounts"].([]any)
+	for _, file := range kindtest.TrustFiles {
+		mounts = append(mounts, map[string]any{"volume": kindtest.TrustVolume, "mount_path": file.Path, "sub_path": file.Key, "read_only": true})
+	}
+	fields["volume_mounts"] = mounts
+	env, _ := fields["env"].(map[string]any)
+	if env == nil {
+		env = map[string]any{}
+	}
+	for name, value := range kindtest.TrustEnv() {
+		env[name] = value
+	}
+	fields["env"] = env
+	rendered, err := yaml.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(rendered)
 }
 
 // seedRoot files a root issue of the run in Dispatch, in progress and labelled legion, and seeds

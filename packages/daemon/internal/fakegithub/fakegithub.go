@@ -1,10 +1,12 @@
 // Package fakegithub is GitHub as a test meets it: git's smart HTTP, served by a real git
 // http-backend (upload-pack and receive-pack), and the REST and GraphQL calls the daemon, its
 // pods and the leak guard make (api.go), over TLS with a certificate for github.com and
-// api.github.com that an authority of the server's own signed. A test reaches it as GitHub
-// itself: a process the test starts through Route's CONNECT proxy and trust file, an in-process
-// client through Client, and a kind cluster's pods through a DNS rule that sends both names to
-// the server's listener (internal/kindtest).
+// api.github.com that an authority of the server's own signed, and, where Options.PlainHTTP asks,
+// over plain HTTP on a second listener too (PlainAddr). A test reaches it as GitHub itself: a
+// process the test starts through Route's CONNECT proxy and trust file, an in-process client
+// through Client, and a kind cluster's pods through a DNS rule that sends both names to the
+// server's listeners (internal/kindtest), the plain one for a process that trusts no authority of
+// the test's, under a deployment's github_url of http://github.com.
 //
 // What it holds is the test's: the repositories it serves (Serve, NewRepository), the tokens it
 // takes (Grant) and the Apps that mint them (AddApp), the pull requests, reviews, collaborator
@@ -73,6 +75,12 @@ type Options struct {
 	Listen string
 	// HTTP2 serves HTTP/2 as well as HTTP/1.1.
 	HTTP2 bool
+	// PlainHTTP also serves the same handler, every route of git's smart HTTP and of the REST and
+	// GraphQL APIs, over plain HTTP/1.1, on a listener of its own at Listen's host and a port of
+	// its own (PlainAddr): what a process that reaches GitHub at a github_url of
+	// http://github.com, and trusts no authority of the test's, reaches. Its requests are
+	// answered and logged (Requests) as the TLS listener's are.
+	PlainHTTP bool
 }
 
 // PackFailure is how the server fails a pack request (git's protocol v2 `command=fetch` POST):
@@ -88,14 +96,17 @@ const (
 
 // Server is one fake GitHub, closed when the test that started it ends.
 type Server struct {
-	git     string
-	root    string
-	addr    string
-	http2   bool
-	ca      *x509.Certificate
-	caPEM   []byte
-	caFile  string
-	backend *cgi.Handler
+	git  string
+	root string
+	addr string
+	// plainAddr is the plain-HTTP listener's host:port (Options.PlainHTTP), "" where it serves
+	// none.
+	plainAddr string
+	http2     bool
+	ca        *x509.Certificate
+	caPEM     []byte
+	caFile    string
+	backend   *cgi.Handler
 	// home is the home every git the server runs itself reads (fixtureenv.Isolated): empty, and
 	// the server's own.
 	home string
@@ -137,7 +148,8 @@ func (r Repository) Slug() string { return r.Owner + "/" + r.Name }
 // URL is the repository's clone URL, as workspace.GitHubURL writes one.
 func (r Repository) URL() string { return "https://" + Host + "/" + r.Slug() }
 
-// Start serves a fake GitHub over TLS on options.Listen until the test ends.
+// Start serves a fake GitHub over TLS on options.Listen until the test ends, and over plain HTTP
+// too where options.PlainHTTP asks.
 func Start(t testing.TB, options Options) *Server {
 	t.Helper()
 	git, err := exec.LookPath("git")
@@ -178,12 +190,32 @@ func Start(t testing.TB, options Options) *Server {
 	// Registered after stopWebhooks, so it runs first: the server stops taking requests, and so
 	// queueing events, before the hooks are stopped.
 	t.Cleanup(server.Close)
+	if options.PlainHTTP {
+		host, _, err := net.SplitHostPort(s.addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		plainListener, err := net.Listen("tcp", net.JoinHostPort(host, "0"))
+		if err != nil {
+			t.Fatalf("the fake GitHub cannot listen for plain HTTP on %s: %v", host, err)
+		}
+		plain := httptest.NewUnstartedServer(http.HandlerFunc(s.serve))
+		_ = plain.Listener.Close()
+		plain.Listener = plainListener
+		plain.Start()
+		s.plainAddr = plainListener.Addr().String()
+		t.Cleanup(plain.Close)
+	}
 	return s
 }
 
-// Addr is the listener's host:port. Its certificate names github.com and api.github.com and
+// Addr is the TLS listener's host:port. Its certificate names github.com and api.github.com and
 // never this address, so a client reaches it under those names (Client, Route).
 func (s *Server) Addr() string { return s.addr }
+
+// PlainAddr is the plain-HTTP listener's host:port (Options.PlainHTTP), "" where Start was asked
+// for none.
+func (s *Server) PlainAddr() string { return s.plainAddr }
 
 // CAPEM is the server's authority, PEM: what a trust store adds to take its certificate.
 func (s *Server) CAPEM() []byte { return slices.Clone(s.caPEM) }

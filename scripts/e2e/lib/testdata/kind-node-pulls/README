@@ -9,10 +9,11 @@ kind-<leg>-logs artifact, which kind_sandbox_teardown writes with
 
 Three cases are whole journals taken from those artifacts of the kind / rig leg
 (TestABurstableGVisorPodOnTheKindRigClonesFromTheFakeGitHub) of workflow_dispatch runs of ci.yaml on
-2026-11-24:
+2026-11-24, when the rig still pushed the image under test to a registry of its own and the node
+pulled it from there:
 
-- pinned-and-local: run 45300865457 at the branch's head 934b9bc1243c: pulls of
-  ghcr.io/cybermonklabs/legion/ci by digest and of the rig's registry; passes.
+- pinned: run 45300865457 at the branch's head 934b9bc1243c: pulls of
+  ghcr.io/cybermonklabs/legion/ci by digest; passes.
 - refused-pull: run 45304072225, a temporary branch whose rig named docker.io/library/busybox:1.37.0
   for its gVisor check: containerd refused that pull (the node sends every other registry to
   127.0.0.1:1), so it is no pull; passes.
@@ -21,10 +22,18 @@ Three cases are whole journals taken from those artifacts of the kind / rig leg
 
 Each captured journal has its six lines of containerd's plugin loading taken out whose plugin id
 holds the label "internal" between dots, because the repository's private-name rule
-(.github/scripts/check-private-names.sh, rule 3) reads such a name as a private host. No line
-about a pull was taken out.
+(.github/scripts/check-private-names.sh, rule 3) reads such a name as a private host. The journals
+of pinned and outside-repository also have the eight lines of the node's pull from the rig's
+registry of then (localhost:<port>) taken out, which the rig no longer has: from its PullImage
+line to its "returns image reference" line, both included. No other line about a pull was taken
+out.
 
-One case is written, not captured, because no run leaves a node with no pull:
+Two cases are written, not captured:
 
 - no-pull: no PullImage line at all, in the form containerd's CRI plugin logs its start
-  (logrus text, the message quoted); fails, as a reader that read nothing.
+  (logrus text, the message quoted); fails, as a reader that read nothing, because no run leaves
+  a node with no pull.
+- loopback-registry: a pull of ghcr.io/cybermonklabs/legion/ci by digest and one of a registry on
+  the node's loopback (localhost:5000), in the form the CRI plugin logs a pull that succeeded;
+  fails, because the rig imports the image under test and pulls nothing from a registry of its
+  own.

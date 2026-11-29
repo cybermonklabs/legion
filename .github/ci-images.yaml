@@ -116,13 +116,13 @@ images:
     digest: sha256:bb05d66d2963b1cc48073190781c3dd29e2c4c88a2ae2986bf58e38c86d89c6e
 
   # The kind rig's cluster (scripts/e2e/lib/kind-sandbox.sh, which packages/daemon/internal/kindtest
-  # drives), four images, each named by that file: the busybox of its gVisor check pod
-  # (kind_busybox_image), the node image of kind v0.33.0, its release's default (kind_node_image),
-  # the local registry the image under test is pushed to and the node pulls from
-  # (kind_registry_image), and the Agent Sandbox v1.0.3 controller its vendored manifest runs
+  # drives), three images, each named by that file: the busybox of its gVisor check pod and its
+  # public-name check pod (kind_busybox_image), the node image of kind v0.33.0, its release's
+  # default (kind_node_image), and the Agent Sandbox v1.0.3 controller its vendored manifest runs
   # (packages/daemon/internal/runtime/sandbox/testdata/agent-sandbox-v1.0.3.yaml), whose upstream
   # is the Kubernetes project's own registry, where it is published alone. Its PostgreSQL is the
-  # pgvector row above.
+  # pgvector row above. The worker image under test is no row: the rig imports it from the kind
+  # job's archive onto the node, and no registry serves it.
   - upstream: docker.io/library/busybox:1.37
     tag: busybox-1.37-a7dbc319
     digest: sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
@@ -130,10 +130,6 @@ images:
   - upstream: docker.io/kindest/node:v1.37.0
     tag: node-v1.37.0-a1ed56cf
     digest: sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
-
-  - upstream: docker.io/library/registry:2.8.3@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
-    tag: registry-2.8.3-a3d8aaa6
-    digest: sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
 
   - upstream: registry.k8s.io/agent-sandbox/agent-sandbox-controller:v1.0.3@sha256:8c8f5814c16bd68631af0496a5fa4eb9bedce4d032de88b956130a041d9f438e
     tag: agent-sandbox-controller-v1.0.3-8c8f5814
