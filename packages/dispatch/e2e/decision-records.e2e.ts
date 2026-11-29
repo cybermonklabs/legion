@@ -11,6 +11,7 @@ import {
 } from "./api";
 import { blockId } from "./editor";
 import { pendingWrites } from "./keyed-writes";
+import { runPast } from "./page-clock";
 import { serveWithoutDisplayTrees } from "./strip-trees";
 import { expect, test } from "./test";
 
@@ -276,16 +277,14 @@ test("Send change is let go within the read bound when the decisions document ca
     await expect(pending).toHaveCount(0);
 
     // The bound is the request deadline from the press (`readWithinBound`), which the page's own
-    // clock runs. TanStack's notifyManager batches its delivery on a zero-delay page timer.
-    await page.clock.fastForward(REQUEST_DEADLINE_MS);
-    await page.clock.runFor(1);
+    // clock runs.
+    await runPast(page, REQUEST_DEADLINE_MS);
     await expect(pending, "the change did not go as a write past the read bound").toBeVisible();
     await expect(composer).toBeVisible();
 
     // The write keeps trying with the browser offline, and past its deadline it is late: the
     // shell names it and offers Stop trying for it.
-    await page.clock.fastForward(SEND_DEADLINE_MS + 1);
-    await page.clock.runFor(1);
+    await runPast(page, SEND_DEADLINE_MS + 1);
     await expect(
       pending
         .getByRole("listitem")

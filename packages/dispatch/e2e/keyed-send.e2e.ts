@@ -19,6 +19,7 @@ import {
   watchAnswers,
   watchWrites,
 } from "./keyed-writes";
+import { runPast } from "./page-clock";
 import { pickReference } from "./ref-picker";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -550,8 +551,7 @@ test("Stop trying ends a write whose sign-in check after a 401 the browser canno
       await expect.poll(() => posts.length).toBe(1);
       // The send waits on the sign-in check the browser cannot send. Past its deadline, on the
       // page's own clock, it is late, and the composer offers Stop trying.
-      await page.clock.fastForward(SEND_DEADLINE_MS + 1);
-      await page.clock.runFor(1);
+      await runPast(page, SEND_DEADLINE_MS + 1);
       await stop.click();
       await expect(
         row.getByRole("button", { exact: true, name: STOPPING_LABEL }),

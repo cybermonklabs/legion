@@ -11,6 +11,8 @@ import {
   THREAD_SESSION,
   unreadThreadRows,
 } from "./inbox-threads";
+import { offlineBeforeAnswer, retryOffline } from "./offline-writes";
+import { runPast } from "./page-clock";
 import { hasReadingPane } from "./reading-pane";
 import { expect, test } from "./test";
 import { asUser } from "./users";
@@ -105,7 +107,9 @@ test("a reply taller than the reading pane is marked read by reading it, and its
 });
 
 /** What a thread card says when the read of the reader's replies after its Mark read has not
- *  settled, before why (`REPLIES_NOT_LOADED`, web/src/features/inbox/ThreadRowCard.tsx). */
+ *  settled, before why (`REPLIES_NOT_LOADED`, web/src/features/inbox/ThreadRowCard.tsx). A copy,
+ *  since that module cannot load in Node: it reaches `features/doc/schema.ts`, whose JSON import
+ *  carries no `type: "json"` attribute. */
 const REPLIES_NOT_LOADED = "Could not load your replies.";
 
 // SLOW(>=2s): seeds an Agent thread, opens the Inbox drawer and runs the page's clock past the
@@ -136,16 +140,14 @@ test("Mark read on a thread card is released within the read bound while the pag
       route.fulfill({ json: { error: "Not read in this row" }, status: 500 })
     );
     // Mark read reaches Dispatch and lands. The browser is offline before the page has its
-    // answer, so the read of the replies that answer starts is one the browser cannot send.
-    let marks = 0;
-    await page.route(`**/api/v1/me/agents/${THREAD_SESSION.session_id}/state`, async (route) => {
-      if (route.request().method() !== "PUT") return route.fallback();
-      marks += 1;
-      const response = await route.fetch();
-      await context.setOffline(true);
-      await page.waitForFunction(() => !navigator.onLine);
-      await route.fulfill({ response });
-    });
+    // answer, so the read of the replies that answer starts is one the browser cannot send; the
+    // answer is let through as soon as it comes.
+    const mark = await offlineBeforeAnswer(
+      page,
+      `**/api/v1/me/agents/${THREAD_SESSION.session_id}/state`,
+      "PUT"
+    );
+    mark.land();
     await page.clock.install();
     await page.goto("/agents");
     // The rail's count of new replies. Mark read's answer stores the session's state, which
@@ -168,28 +170,11 @@ test("Mark read on a thread card is released within the read bound while the pag
       await expect(markRead).toBeDisabled();
 
       // The bound is the request deadline from the answer (`REQUEST_DEADLINE_MS`,
-      // web/src/api/client.ts), which the page's own clock runs. TanStack's notifyManager batches
-      // its delivery on a zero-delay page timer.
-      await page.clock.fastForward(REQUEST_DEADLINE_MS);
-      await page.clock.runFor(1);
+      // web/src/api/client.ts), which the page's own clock runs.
+      await runPast(page, REQUEST_DEADLINE_MS);
       await expect(markRead, "Mark read is still held past the read bound").toBeEnabled();
       await expect(markRead).toHaveText("Mark read");
-      await expect(line.locator("p")).toHaveText(reason);
-      const retry = line.getByRole("button", { name: "Retry" });
-      await expect(retry).not.toHaveAttribute("aria-disabled");
-
-      // Retry, still offline: the line stays, its Retry held and keeping the focus, while the
-      // read it makes again is out, and the next jump past the bound lets it go again.
-      await retry.click();
-      await expect(retry).toHaveAttribute("aria-disabled", "true");
-      await expect(retry).toBeFocused();
-      await expect(line.locator("p")).toHaveText(reason);
-      await page.clock.fastForward(REQUEST_DEADLINE_MS);
-      await page.clock.runFor(1);
-      await expect(retry, "Retry is still held past the read bound").not.toHaveAttribute(
-        "aria-disabled"
-      );
-      await expect(line.locator("p")).toHaveText(reason);
+      await retryOffline(page, line, reason, "aria-disabled");
     } finally {
       await context.setOffline(false);
     }
@@ -198,7 +183,7 @@ test("Mark read on a thread card is released within the read bound while the pag
     // replies again and marked nothing again.
     await expect(line).toHaveCount(0);
     await expect(unread).toHaveCount(0);
-    expect(marks).toBe(1);
+    expect(mark.sent()).toBe(1);
   } finally {
     await context.close();
   }

@@ -1,6 +1,9 @@
-import type { Locator, Page } from "@playwright/test";
 import { NETWORK_ERROR_MESSAGE, REQUEST_DEADLINE_MS } from "../web/src/api/client";
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
+import {
+  FOLLOWERS_NOT_LOADED,
+  SUBSCRIBERS_NOT_LOADED,
+} from "../web/src/features/inbox/AskRecipients";
 
 import { getUnsubscribeCalls, setInterests, setLiveSessions } from "./agents";
 import {
@@ -13,6 +16,8 @@ import {
   listAskFollowers,
 } from "./api";
 import { pendingWrites } from "./keyed-writes";
+import { offlineBeforeAnswer, retryOffline } from "./offline-writes";
+import { runPast } from "./page-clock";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -21,64 +26,6 @@ import { asUser } from "./users";
 // removes one from the card.
 const asker = { kind: "session" as const, id: "e2e-follow-asker" };
 const replier = { kind: "session" as const, id: "e2e-follow-replier" };
-
-/** What the card says when the read of the ask's thread after an Unfollow has not settled, before
- *  why (`FOLLOWERS_NOT_LOADED`, web/src/features/inbox/AskRecipients.tsx). */
-const FOLLOWERS_NOT_LOADED = "Could not load the followers.";
-
-/** What the card says when the read of the owner's subscribers after an Unsubscribe has not
- *  settled, before why (`SUBSCRIBERS_NOT_LOADED`, web/src/features/inbox/AskRecipients.tsx). */
-const SUBSCRIBERS_NOT_LOADED = "Subscribers unavailable.";
-
-/** Routes this page's `DELETE` of `url` so that it reaches Dispatch and lands, with the browser
- *  offline before the page has its answer: the read the answer starts is one the browser cannot
- *  send. The answer waits for `land`, so the write is out until the row lets it land; `sent`
- *  counts the writes the page made. */
-async function landOffline(
-  page: Page,
-  url: string
-): Promise<{ land: () => void; sent: () => number }> {
-  const context = page.context();
-  const landed = Promise.withResolvers<void>();
-  let sent = 0;
-  await page.route(url, async (route) => {
-    if (route.request().method() !== "DELETE") return route.fallback();
-    sent += 1;
-    const response = await route.fetch();
-    await context.setOffline(true);
-    await page.waitForFunction(() => !navigator.onLine);
-    await landed.promise;
-    await route.fulfill({ response });
-  });
-  return { land: landed.resolve, sent: () => sent };
-}
-
-/** Runs the page's clock past the read bound, the request deadline from the write's answer
- *  (`REQUEST_DEADLINE_MS`, web/src/api/client.ts). TanStack's notifyManager batches its delivery
- *  on a zero-delay page timer, which the last millisecond runs. */
-async function runPastReadBound(page: Page): Promise<void> {
-  await page.clock.fastForward(REQUEST_DEADLINE_MS);
-  await page.clock.runFor(1);
-}
-
-/** Reads `line`, the card's line that says why the read after its write has not settled, as
- *  `reason` with its Retry pressable, then presses Retry with the browser still offline: the line
- *  stays, its Retry held and keeping the focus, while the read it makes again is out, and the next
- *  jump past the bound lets Retry go again, the line saying `reason` still. */
-async function retryOffline(page: Page, line: Locator, reason: string): Promise<void> {
-  await expect(line.locator("p")).toHaveText(reason);
-  const retry = line.getByRole("button", { name: "Retry" });
-  await expect(retry).not.toHaveAttribute("aria-disabled");
-  await retry.click();
-  await expect(retry).toHaveAttribute("aria-disabled", "true");
-  await expect(retry).toBeFocused();
-  await expect(line.locator("p")).toHaveText(reason);
-  await runPastReadBound(page);
-  await expect(retry, "Retry is still held past the read bound").not.toHaveAttribute(
-    "aria-disabled"
-  );
-  await expect(line.locator("p")).toHaveText(reason);
-}
 
 // @pr: A write the server settles: the ask card lists every session that wrote to the ask, and an unfollow takes one off.
 test("the ask card lists every session that wrote to the ask and a human can unfollow one @pr", async ({
@@ -266,7 +213,11 @@ test("Unfollow is released within the read bound while the page is offline, says
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    const unfollow = await landOffline(page, `**/api/v1/asks/${ask.id}/followers/${replier.id}`);
+    const unfollow = await offlineBeforeAnswer(
+      page,
+      `**/api/v1/asks/${ask.id}/followers/${replier.id}`,
+      "DELETE"
+    );
     await page.clock.install();
     await page.goto("/");
     const recipients = page.getByTestId(`ask-${ask.id}`).getByRole("region", {
@@ -294,9 +245,14 @@ test("Unfollow is released within the read bound while the page is offline, says
       await expect(pendingWrites(page)).toHaveCount(0);
       await expect(unfollowReplier).toBeDisabled();
 
-      await runPastReadBound(page);
+      await runPast(page, REQUEST_DEADLINE_MS);
       await expect(unfollowReplier, "Unfollow is still held past the read bound").toBeEnabled();
-      await retryOffline(page, line, `${FOLLOWERS_NOT_LOADED} ${NETWORK_ERROR_MESSAGE}.`);
+      await retryOffline(
+        page,
+        line,
+        `${FOLLOWERS_NOT_LOADED} ${NETWORK_ERROR_MESSAGE}.`,
+        "aria-disabled"
+      );
     } finally {
       await alice.setOffline(false);
     }
@@ -343,9 +299,10 @@ test("Unsubscribe is released within the read bound while the page is offline, s
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    const unsubscribe = await landOffline(
+    const unsubscribe = await offlineBeforeAnswer(
       page,
-      `**/api/v1/issues/${issue.key}/subscribers/${watcher}`
+      `**/api/v1/issues/${issue.key}/subscribers/${watcher}`,
+      "DELETE"
     );
     await page.clock.install();
     await page.goto("/");
@@ -375,12 +332,17 @@ test("Unsubscribe is released within the read bound while the page is offline, s
       await expect(pendingWrites(page)).toHaveCount(0);
       await expect(unsubscribeWatcher).toBeDisabled();
 
-      await runPastReadBound(page);
+      await runPast(page, REQUEST_DEADLINE_MS);
       await expect(
         unsubscribeWatcher,
         "Unsubscribe is still held past the read bound"
       ).toBeEnabled();
-      await retryOffline(page, line, `${SUBSCRIBERS_NOT_LOADED} ${NETWORK_ERROR_MESSAGE}.`);
+      await retryOffline(
+        page,
+        line,
+        `${SUBSCRIBERS_NOT_LOADED} ${NETWORK_ERROR_MESSAGE}.`,
+        "aria-disabled"
+      );
     } finally {
       await alice.setOffline(false);
     }

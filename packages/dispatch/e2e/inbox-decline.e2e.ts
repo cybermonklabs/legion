@@ -19,6 +19,7 @@ import { paragraphsOf } from "./bodies";
 import { documentEditor, indexedBlockAsk } from "./editor";
 import { askCard, inboxPane, inboxRow, selectRow } from "./inbox-pane";
 import { pendingWrites } from "./keyed-writes";
+import { runPast } from "./page-clock";
 import { READING_PANE_WIDTH } from "./reading-pane";
 import { resetDatabase } from "./seed";
 import { signIn } from "./users";
@@ -458,10 +459,8 @@ test("a decline that keeps trying offline ends its hold within the bound, then E
     await expect(dialog.getByRole("button", { exact: true, name: "Declining…" })).toBeVisible();
 
     // Past the send deadline on the page's own clock the decline is late, and the shell offers
-    // Stop trying for it, behind the dialog. TanStack's notifyManager batches its delivery on a
-    // zero-delay page timer.
-    await page.clock.fastForward(SEND_DEADLINE_MS + 1);
-    await page.clock.runFor(1);
+    // Stop trying for it, behind the dialog.
+    await runPast(page, SEND_DEADLINE_MS + 1);
     await expect(stop).toBeVisible();
     await expect(dialog).toBeVisible();
 

@@ -36,6 +36,8 @@ import {
 import { conversationFilter } from "./editor";
 import { openIssueDetails } from "./issue-details";
 import { keptWrites } from "./keyed-writes";
+import { landOffline, landSave, retryOffline, SAVE_LANDS_AFTER_MS } from "./offline-writes";
+import { runPast } from "./page-clock";
 import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -1359,73 +1361,17 @@ test("the editor keeps a cited passage's id when its whole text is typed over", 
 });
 
 /** What the Conversation says when the read of the comments after an edit's save has not
- *  settled, before why (`CONVERSATION_NOT_LOADED`, web/src/features/conversation/ConversationTab.tsx). */
+ *  settled, before why (`CONVERSATION_NOT_LOADED`, web/src/features/conversation/ConversationTab.tsx).
+ *  A copy, since that module cannot load in Node: it reaches `features/doc/schema.ts`, whose JSON
+ *  import carries no `type: "json"` attribute. */
 const CONVERSATION_NOT_LOADED = "Could not load the conversation.";
-
-/** How long after the press of Save its answer reaches the page in the row below: within one
- *  attempt's silence (`KEYED_SEND_ATTEMPT_MS`, 15 s), so the save is still the one attempt, and
- *  far enough from the press that the send's deadline (`SEND_DEADLINE_MS`, counted from the press)
- *  passes well before the read bound (`REQUEST_DEADLINE_MS`, counted from the landing). */
-const SAVE_LANDS_AFTER_MS = 10_000;
-
-/** Routes this page's `PATCH` of comment `id`, its edit's save, so that it reaches Dispatch and
- *  lands while the browser is offline: the network goes as the save is sent, before Dispatch takes
- *  it, and the answer waits for `land`, so the save is out until the row lets it land and the read
- *  of the comments its landing starts is one the browser cannot send. The live socket goes with
- *  the network, as an outage takes it: each opening while the browser is offline is refused here,
- *  since Playwright's offline can leave a socket's handshake on the network, and the save's own
- *  event would read the comments again before its answer. Routed before the page loads. `online`
- *  gives the network back; `sent` counts the saves the page made. As `landOffline`
- *  (`e2e/issue-page-m.e2e.ts`) routes a `POST`. */
-async function saveLandsOffline(
-  page: Page,
-  id: string
-): Promise<{ land: () => void; online: () => Promise<void>; sent: () => number }> {
-  const context = page.context();
-  const landed = Promise.withResolvers<void>();
-  let away = false;
-  let sent = 0;
-  await page.routeWebSocket(/\/ws\/live$/u, async (socket) => {
-    if (away) {
-      await socket.close({ code: 1006, reason: "the network is down" });
-      return;
-    }
-    socket.connectToServer();
-  });
-  await page.route(`**/api/v1/comments/${id}`, async (route) => {
-    if (route.request().method() !== "PATCH") return route.fallback();
-    sent += 1;
-    away = true;
-    await context.setOffline(true);
-    await page.waitForFunction(() => !navigator.onLine);
-    const response = await route.fetch();
-    await landed.promise;
-    await route.fulfill({ response });
-  });
-  return {
-    land: landed.resolve,
-    online: async () => {
-      away = false;
-      await context.setOffline(false);
-    },
-    sent: () => sent,
-  };
-}
-
-/** Runs the page's clock past the read bound, the request deadline from the save's landing
- *  (`REQUEST_DEADLINE_MS`, web/src/api/client.ts). TanStack's notifyManager batches its delivery
- *  on a zero-delay page timer, which the last millisecond runs. */
-async function runPastReadBound(page: Page): Promise<void> {
-  await page.clock.fastForward(REQUEST_DEADLINE_MS);
-  await page.clock.runFor(1);
-}
 
 // SLOW(>=2s): a comment seeded, a sign-in, one load of the Conversation with the comment's thread
 // expanded, and the page's clock run past the send's deadline and the 30 s read bound twice.
 // INFRA-5613: an edit's save in a Conversation card holds the card's editor, and its Edit, through
 // the read of the comments its landing starts, and no longer than that read's bound. The browser
 // goes offline as the save is sent, Dispatch takes it, and the page has its answer offline 10 s
-// after the press, so that read is one TanStack pauses and never answers (`saveLandsOffline`).
+// after the press, so that read is one TanStack pauses and never answers (`landOffline`).
 // The row proves R1 there: past the send's deadline from the press, with the read still out, the
 // editor is still held and nothing says the landed save is late or offers Stop trying; at the
 // read bound (`REQUEST_DEADLINE_MS` from the landing) Edit comes back, the turn says why the read
@@ -1447,7 +1393,7 @@ test("Edit on a comment comes back within the read bound when the page is offlin
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    const save = await saveLandsOffline(page, comment.id);
+    const save = await landOffline(page, `**/api/v1/comments/${comment.id}`, "PATCH");
     await page.clock.install();
     await page.goto(`/issues/${issue.key}/conversation`);
     // The thread holds no reply, so it draws no list of replies: its root's Edit says it is open.
@@ -1471,14 +1417,7 @@ test("Edit on a comment comes back within the read bound when the page is offlin
       await expect.poll(() => save.sent()).toBe(1);
       await expect.poll(() => keptWrites(page)).toBe(1);
 
-      await page.clock.fastForward(SAVE_LANDS_AFTER_MS);
-      const saved = page.waitForResponse(
-        (response) =>
-          response.request().method() === "PATCH" &&
-          response.url().endsWith(`/api/v1/comments/${comment.id}`)
-      );
-      save.land();
-      expect((await saved).ok()).toBe(true);
+      await landSave(page, save, comment.id);
       // The save landed: the tab lets go of it as it lands, in the task where the hold through
       // the comments begins, so the bound is running; the editor is held as it was.
       await soft
@@ -1489,30 +1428,15 @@ test("Edit on a comment comes back within the read bound when the page is offlin
 
       // Past the send's deadline from the press, and short of the read bound from the landing:
       // the editor is still held, and nothing says the landed save is late.
-      await page.clock.fastForward(SEND_DEADLINE_MS - SAVE_LANDS_AFTER_MS + 2_000);
-      await page.clock.runFor(1);
+      await runPast(page, SEND_DEADLINE_MS - SAVE_LANDS_AFTER_MS + 2_000);
       await expect(saving).toBeVisible();
       await soft(page.getByText(KEYED_SEND_LATE_TEXT)).toHaveCount(0);
       await soft(page.getByRole("button", { exact: true, name: STOP_TRYING_LABEL })).toHaveCount(0);
 
-      await runPastReadBound(page);
+      await runPast(page, REQUEST_DEADLINE_MS);
       await expect(edit, "Edit is still away past the read bound").toBeVisible();
       await expect(saving).toHaveCount(0);
-      await expect(line.locator("p")).toHaveText(reason);
-      const retry = line.getByRole("button", { exact: true, name: "Retry" });
-      await expect(retry).not.toHaveAttribute("aria-disabled");
-
-      // Retry, still offline: the line stays, its Retry held and keeping the focus, while the
-      // read it makes again is out, and the next jump past the bound lets it go again.
-      await retry.click();
-      await expect(retry).toHaveAttribute("aria-disabled", "true");
-      await expect(retry).toBeFocused();
-      await expect(line.locator("p")).toHaveText(reason);
-      await runPastReadBound(page);
-      await expect(retry, "Retry is still held past the read bound").not.toHaveAttribute(
-        "aria-disabled"
-      );
-      await expect(line.locator("p")).toHaveText(reason);
+      await retryOffline(page, line, reason, "aria-disabled");
     } finally {
       await save.online();
     }

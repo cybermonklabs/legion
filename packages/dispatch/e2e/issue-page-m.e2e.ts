@@ -128,6 +128,7 @@ import {
 import {
   askFacts,
   bandPlaces,
+  commentsNotLoaded,
   daemonOf,
   drawnInstant,
   expectDashboardDrawn,
@@ -175,7 +176,9 @@ import { pendingWrites } from "./keyed-writes";
 import { seedLegionState } from "./legion-state-seed";
 import { commentWithBody } from "./margin-helpers";
 import { withoutScrollAnchoring } from "./mermaid-helpers";
+import { landOffline, retryOffline } from "./offline-writes";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
+import { runPast } from "./page-clock";
 import { sql } from "./psql";
 import { READING_PANE_WIDTH } from "./reading-pane";
 import { setCreatedAt, setEventCreatedAt, sqlLiteral } from "./seed";
@@ -880,85 +883,6 @@ test("a mention that could not be delivered reads as not delivered in the focuse
   }
 });
 
-/** Routes this page's `POST` of `url` so that it reaches Dispatch and lands while the browser is
- *  offline: the network goes as the write is sent, before Dispatch takes it, and the answer waits
- *  for `land`, so the write is out until the row lets it land and the read of the comments its
- *  answer starts is one the browser cannot send. The live socket goes with the network, as an
- *  outage takes it: the page lets its socket go as the browser goes offline, and each opening
- *  while it is offline is refused here, since Playwright's offline can leave a socket's handshake
- *  on the network (`pageNetwork` in `e2e/phone-conversation.e2e.ts`). Else the write's own event
- *  would read the comments again before its answer. Routed before the page loads. `online` gives
- *  the network back; `sent` counts the writes the page made. */
-async function landOffline(
-  page: Page,
-  url: string
-): Promise<{ land: () => void; online: () => Promise<void>; sent: () => number }> {
-  const context = page.context();
-  const landed = Promise.withResolvers<void>();
-  let away = false;
-  let sent = 0;
-  await page.routeWebSocket(/\/ws\/live$/u, async (socket) => {
-    if (away) {
-      await socket.close({ code: 1006, reason: "the network is down" });
-      return;
-    }
-    socket.connectToServer();
-  });
-  await page.route(url, async (route) => {
-    if (route.request().method() !== "POST") return route.fallback();
-    sent += 1;
-    away = true;
-    await context.setOffline(true);
-    await page.waitForFunction(() => !navigator.onLine);
-    const response = await route.fetch();
-    await landed.promise;
-    await route.fulfill({ response });
-  });
-  return {
-    land: landed.resolve,
-    online: async () => {
-      away = false;
-      await context.setOffline(false);
-    },
-    sent: () => sent,
-  };
-}
-
-/** Runs the page's clock past the read bound, the request deadline from the write's answer
- *  (`REQUEST_DEADLINE_MS`, web/src/api/client.ts). TanStack's notifyManager batches its delivery
- *  on a zero-delay page timer, which the last millisecond runs. */
-async function runPastReadBound(page: Page): Promise<void> {
-  await page.clock.fastForward(REQUEST_DEADLINE_MS);
-  await page.clock.runFor(1);
-}
-
-/** The line of the focused row's facts that says why the read of the comments after a write
- *  there has not settled: the alert in the page's words for that read failing, and its Retry
- *  beside it, in the one element that holds both (`DetailsErrorLine`). */
-function commentsNotLoaded(facts: Locator): Locator {
-  return facts
-    .getByRole("alert")
-    .filter({ hasText: STATE_LINES.comments_unreadable })
-    .locator("xpath=..");
-}
-
-/** Reads `line`, the facts' line that says why the read after their write has not settled, as
- *  `reason` with its Retry pressable, then presses Retry with the browser still offline: the line
- *  stays, its Retry busy and keeping the focus, while the read it makes again is out, and the next
- *  jump past the bound lets Retry go again, the line saying `reason` still. */
-async function retryOffline(page: Page, line: Locator, reason: string): Promise<void> {
-  await expect(line.getByRole("alert")).toHaveText(reason);
-  const retry = line.getByRole("button", { exact: true, name: CONTROL_LABELS.retry });
-  await expect(retry).not.toHaveAttribute("aria-busy");
-  await retry.click();
-  await expect(retry).toHaveAttribute("aria-busy", "true");
-  await expect(retry).toBeFocused();
-  await expect(line.getByRole("alert")).toHaveText(reason);
-  await runPastReadBound(page);
-  await expect(retry, "Retry is still busy past the read bound").not.toHaveAttribute("aria-busy");
-  await expect(line.getByRole("alert")).toHaveText(reason);
-}
-
 // SLOW(>=2s): a comment written, a sign-in, one load of the issue with Details open on its row,
 // and the page's clock run past the 30 s read bound twice.
 // INFRA-5613: a thread's Resolve in the focused row's facts is held, busy, through the read of
@@ -983,7 +907,11 @@ test("Resolve in the focused row facts is released within the read bound when th
   const alice = await reader(browser, "alice");
   try {
     const page = await alice.newPage();
-    const resolveWrite = await landOffline(page, `**/api/v1/comments/${comment.id}/resolve`);
+    const resolveWrite = await landOffline(
+      page,
+      `**/api/v1/comments/${comment.id}/resolve`,
+      "POST"
+    );
     await page.clock.install();
     const facts = await rowFacts(page, issue.key, comment.id);
     const controls = facts.locator("[data-focused-controls]");
@@ -1001,14 +929,15 @@ test("Resolve in the focused row facts is released within the read bound when th
       await expect(pendingWrites(page)).toHaveCount(0);
       await expect(resolve).toHaveAttribute("aria-busy", "true");
 
-      await runPastReadBound(page);
+      await runPast(page, REQUEST_DEADLINE_MS);
       await expect(resolve, "Resolve is still busy past the read bound").not.toHaveAttribute(
         "aria-busy"
       );
       await retryOffline(
         page,
         line,
-        `${STATE_LINES.comments_unreadable} ${NETWORK_ERROR_MESSAGE}.`
+        `${STATE_LINES.comments_unreadable} ${NETWORK_ERROR_MESSAGE}.`,
+        "aria-busy"
       );
     } finally {
       await resolveWrite.online();
@@ -1060,7 +989,11 @@ test("Retry of a delivery in the focused row facts is released within the read b
   const alice = await reader(browser, "alice");
   try {
     const page = await alice.newPage();
-    const retryWrite = await landOffline(page, `**/api/v1/comments/${comment.id}/deliveries`);
+    const retryWrite = await landOffline(
+      page,
+      `**/api/v1/comments/${comment.id}/deliveries`,
+      "POST"
+    );
     await page.clock.install();
     const facts = await rowFacts(page, issue.key, comment.id);
     const deliveries = facts.locator("[data-deliveries] li");
@@ -1078,7 +1011,7 @@ test("Retry of a delivery in the focused row facts is released within the read b
       await expect(pendingWrites(page)).toHaveCount(0);
       await expect(retry).toHaveAttribute("aria-busy", "true");
 
-      await runPastReadBound(page);
+      await runPast(page, REQUEST_DEADLINE_MS);
       await expect(
         retry,
         "the delivery's Retry is still busy past the read bound"
@@ -1086,7 +1019,8 @@ test("Retry of a delivery in the focused row facts is released within the read b
       await retryOffline(
         page,
         line,
-        `${STATE_LINES.comments_unreadable} ${NETWORK_ERROR_MESSAGE}.`
+        `${STATE_LINES.comments_unreadable} ${NETWORK_ERROR_MESSAGE}.`,
+        "aria-busy"
       );
     } finally {
       await retryWrite.online();

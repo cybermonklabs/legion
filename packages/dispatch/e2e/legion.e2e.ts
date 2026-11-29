@@ -6,70 +6,25 @@
 // A project's daemon is named by `PUT /api/v1/projects/{key}/legion/daemon` and removed by its
 // DELETE, both deployment-scoped; the route stores a base URL and never calls the host, so these
 // specs need no daemon to be reachable.
-import type { Locator, Page } from "@playwright/test";
 import { NETWORK_ERROR_MESSAGE, REQUEST_DEADLINE_MS } from "../web/src/api/client";
+import { daemonNotLoaded } from "../web/src/features/settings/LegionDaemonsSection";
 import { baseUrl, userHeaders } from "./api";
 import { listTrigger, pickFromList } from "./filters";
 import { pendingWrites } from "./keyed-writes";
 import { LEGION_PROJECT, seedLegionDaemon, seedLegionProject } from "./legion-seed";
+import { offlineBeforeAnswer, retryOffline } from "./offline-writes";
+import { runPast } from "./page-clock";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
 const DAEMON_URL = "http://legion.acme.internal:9731";
 
 /** What the section says when the read of a project after a write of its daemon has not settled,
- *  before why (`LegionDaemonsSection`, web/src/features/settings/LegionDaemonsSection.tsx). */
-const DAEMON_NOT_LOADED = `Couldn't load ${LEGION_PROJECT}'s Legion daemon.`;
+ *  before why (`daemonNotLoaded`). */
+const DAEMON_NOT_LOADED = daemonNotLoaded(LEGION_PROJECT);
 
-/** Routes this page's `method` of the project's daemon so that it reaches Dispatch and lands,
- *  with the browser offline before the page has its answer: the read of the project the answer
- *  starts is one the browser cannot send. The answer waits for `land`, so the write is out until
- *  the row lets it land; `sent` counts the writes the page made. */
-async function landOffline(
-  page: Page,
-  method: "DELETE" | "PUT"
-): Promise<{ land: () => void; sent: () => number }> {
-  const context = page.context();
-  const landed = Promise.withResolvers<void>();
-  let sent = 0;
-  await page.route(`**/api/v1/projects/${LEGION_PROJECT}/legion/daemon`, async (route) => {
-    if (route.request().method() !== method) return route.fallback();
-    sent += 1;
-    const response = await route.fetch();
-    await context.setOffline(true);
-    await page.waitForFunction(() => !navigator.onLine);
-    await landed.promise;
-    await route.fulfill({ response });
-  });
-  return { land: landed.resolve, sent: () => sent };
-}
-
-/** Runs the page's clock past the read bound, the request deadline from the write's answer
- *  (`REQUEST_DEADLINE_MS`, web/src/api/client.ts). TanStack's notifyManager batches its delivery
- *  on a zero-delay page timer, which the last millisecond runs. */
-async function runPastReadBound(page: Page): Promise<void> {
-  await page.clock.fastForward(REQUEST_DEADLINE_MS);
-  await page.clock.runFor(1);
-}
-
-/** Reads `line`, the section's line that says why the read of the project has not settled, as
- *  `reason` with its Retry pressable, then presses Retry with the browser still offline: the line
- *  stays, its Retry held and keeping the focus, while the read it makes again is out, and the next
- *  jump past the bound lets Retry go again, the line saying `reason` still. */
-async function retryOffline(page: Page, line: Locator, reason: string): Promise<void> {
-  await expect(line.locator("p")).toHaveText(reason);
-  const retry = line.getByRole("button", { name: "Retry" });
-  await expect(retry).not.toHaveAttribute("aria-disabled");
-  await retry.click();
-  await expect(retry).toHaveAttribute("aria-disabled", "true");
-  await expect(retry).toBeFocused();
-  await expect(line.locator("p")).toHaveText(reason);
-  await runPastReadBound(page);
-  await expect(retry, "Retry is still held past the read bound").not.toHaveAttribute(
-    "aria-disabled"
-  );
-  await expect(line.locator("p")).toHaveText(reason);
-}
+/** The project's daemon, which a save `PUT`s and a removal `DELETE`s. */
+const DAEMON_ROUTE = `**/api/v1/projects/${LEGION_PROJECT}/legion/daemon`;
 
 // A1/A4: naming a project's daemon on the Settings page, beside the Delivery settings. No Legion
 // view exists for it to bring, so the row is the naming itself: a project that named no daemon is
@@ -181,7 +136,7 @@ test("Save Legion daemon is released within the read bound while the page is off
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    const save = await landOffline(page, "PUT");
+    const save = await offlineBeforeAnswer(page, DAEMON_ROUTE, "PUT");
     await page.clock.install();
     await page.goto("/settings");
     const section = page.locator("[data-legion-daemons]");
@@ -201,12 +156,17 @@ test("Save Legion daemon is released within the read bound while the page is off
       await expect(pendingWrites(page)).toHaveCount(0);
       await expect(saveDaemon).toHaveAttribute("aria-disabled", "true");
 
-      await runPastReadBound(page);
+      await runPast(page, REQUEST_DEADLINE_MS);
       await expect(
         saveDaemon,
         "Save Legion daemon is still held past the read bound"
       ).not.toHaveAttribute("aria-disabled");
-      await retryOffline(page, line, `${DAEMON_NOT_LOADED} ${NETWORK_ERROR_MESSAGE}.`);
+      await retryOffline(
+        page,
+        line,
+        `${DAEMON_NOT_LOADED} ${NETWORK_ERROR_MESSAGE}.`,
+        "aria-disabled"
+      );
     } finally {
       await context.setOffline(false);
     }
@@ -240,7 +200,7 @@ test("Remove of a Legion daemon is released within the read bound while the page
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    const remove = await landOffline(page, "DELETE");
+    const remove = await offlineBeforeAnswer(page, DAEMON_ROUTE, "DELETE");
     await page.clock.install();
     await page.goto("/settings");
     const section = page.locator("[data-legion-daemons]");
@@ -262,11 +222,16 @@ test("Remove of a Legion daemon is released within the read bound while the page
       await expect(pendingWrites(page)).toHaveCount(0);
       await expect(saveDaemon).toHaveAttribute("aria-disabled", "true");
 
-      await runPastReadBound(page);
+      await runPast(page, REQUEST_DEADLINE_MS);
       await expect(saveDaemon, "the section is still held past the read bound").not.toHaveAttribute(
         "aria-disabled"
       );
-      await retryOffline(page, line, `${DAEMON_NOT_LOADED} ${NETWORK_ERROR_MESSAGE}.`);
+      await retryOffline(
+        page,
+        line,
+        `${DAEMON_NOT_LOADED} ${NETWORK_ERROR_MESSAGE}.`,
+        "aria-disabled"
+      );
     } finally {
       await context.setOffline(false);
     }

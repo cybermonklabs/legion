@@ -13,6 +13,7 @@ import {
   resolveComment,
 } from "./api";
 import { expectUncovered } from "./layout";
+import { pageNetwork } from "./offline-writes";
 import { answeredPost, holdPosts, refusePosts, WRITE_REFUSED, WRITE_REFUSED_TEXT } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -83,34 +84,6 @@ async function openThread(page: Page, commentId: string): Promise<Locator> {
 async function leaveThread(page: Page): Promise<void> {
   await threadView(page).getByRole("button", { name: "Back" }).click();
   await expect(threadView(page)).toHaveCount(0);
-}
-
-/** The page's network, taken away and given back. While it is away every opening of the live
- *  socket is refused, as a real outage refuses it: Playwright's WebKit keeps a WebSocket's
- *  handshake on the network through `setOffline`, so without the refusal the page's next opening,
- *  which the backoff makes within the first attempt's spread, succeeds there while the page is
- *  offline and the pill leaves. Routed before the page loads, so every opening goes through it. */
-async function pageNetwork(
-  page: Page
-): Promise<{ offline: () => Promise<void>; online: () => Promise<void> }> {
-  let away = false;
-  await page.routeWebSocket(/\/ws\/live$/u, async (route) => {
-    if (away) {
-      await route.close({ code: 1006, reason: "the network is down" });
-      return;
-    }
-    route.connectToServer();
-  });
-  return {
-    offline: async () => {
-      away = true;
-      await page.context().setOffline(true);
-    },
-    online: async () => {
-      away = false;
-      await page.context().setOffline(false);
-    },
-  };
 }
 
 /** Scrolls the page to its foot, past the latest turn, as a reader browsing older turns does. */
