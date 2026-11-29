@@ -205,8 +205,7 @@ const (
 	// starts again from relayRetryFirst: the failures before this reconnect say nothing about the
 	// calls and the pull the new connection makes (sessionRelays.relay). A run whose pull ended so
 	// keeps that pull, detached, and its frames until a restart starts its next pull or the run
-	// returns (relayRun.lost), so a run that loses its session meanwhile still hands them over; a
-	// pull that failed (relayRetry) is kept the same way.
+	// returns (relayRun.lost), so a run that loses its session meanwhile still hands them over.
 	relayReconnected
 	// relayPaused: the session answered no frame within relayReceiptWait; the relay restarts at the
 	// ack floor after the pause backoff, or at a registration of the session, or, at the edge, a
@@ -435,10 +434,14 @@ func (s *relayPassedSet) prune(sessionID string, start bus.SessionConsumerStart)
 }
 
 // relayTerm is the receive term a relay set serves (sessionRelays.setOwned), as the receive loop
-// hands it over when the term begins (durableReceiver.begin). ctx ends when the term does, which
-// the receive loop hears from the lease a moment after the lease itself ends the term. untilLoss
-// is how long is left before another pod may hold the machine's lease (lease.UntilLoss), and nil
-// for a listener without a lease, whose term only ctx ends.
+// hands it over when the term begins (durableReceiver.begin), when the lease a pod joined while it
+// received without one takes it (durableReceiver.joinTerm), and again at that term's adopt
+// (durableReceiver.adopt). ctx ends when the term does, which the receive loop hears from the
+// lease a moment after the lease itself ends the term. The term joinTerm hands over carries the
+// receive loop's own context, which only a shutdown ends, until the adopt puts the term's in its
+// place, so until then untilLoss bounds it and the term's end takes it away (durableReceiver.end,
+// setOwned(nil)). untilLoss is how long is left before another pod may hold the machine's lease
+// (lease.UntilLoss), and nil for a listener without a lease, whose term only ctx ends.
 type relayTerm struct {
 	ctx       context.Context
 	untilLoss func() time.Duration
@@ -588,11 +591,12 @@ type relayRun struct {
 	outstanding map[string]*relayFrame
 	unanswered  []*relayFrame
 	// lost is the last pull the run started, once that pull itself ended (pullEnded), lost with
-	// its connection (relayReconnected) or failed (relayRetry): detached and kept with the run's
-	// frames until the run's next restart starts a pull, which forgets those frames and stops it
-	// (relayNATS), or until the run returns, which hands them over when the run lost its session
-	// (sessionRelays.relay, sessionRelays.handOver); nil otherwise. Only the run's own goroutine
-	// reads or writes it.
+	// its connection (relayReconnected) or failed (relayRetry), or was ended by the term it was
+	// held to, at its bound, past which another pod may hold the lease (bus.ErrSessionPullBound),
+	// or at the term's end (relayNATS): detached and kept with the run's frames until the run's
+	// next restart starts a pull, which forgets those frames and stops it (relayNATS), or until
+	// the run returns, which hands them over when the run lost its session (sessionRelays.relay,
+	// sessionRelays.handOver); nil otherwise. Only the run's own goroutine reads or writes it.
 	lost *bus.SessionPull
 	// exitMu orders the run's return against the loop's wakes. exiting is set under it once the
 	// run returns, and a wake the loop sends after that is refused (relayRun.wake), so the loop starts
@@ -1620,10 +1624,11 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 	// reaped, it moved to another listener, the machine's receive term ended, the listener is
 	// stopping, or a new epoch replaced the run. Such a run returns everything it holds
 	// (handOver). One whose pull itself ended (endedByPull), lost with its connection or failed,
-	// keeps the pull and its frames, since the run can still lose its session before its next
-	// restart starts a pull (relayRun.lost, sessionRelays.relay); one that ended for any other
-	// reason of its own - the stream's identity unread, a frame it could not publish, a message
-	// too large to relay that it could not acknowledge - leaves them where they are.
+	// or ended by the term it was held to (its bound or its end), keeps the pull and its frames,
+	// since the run can still lose its session before its next restart starts a pull
+	// (relayRun.lost, sessionRelays.relay); one that ended for any other reason of its own - the
+	// stream's identity unread, a frame it could not publish, a message too large to relay that
+	// it could not acknowledge - leaves them where they are.
 	endedByPull := false
 	defer func() {
 		if ctx.Err() == nil {

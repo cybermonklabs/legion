@@ -948,8 +948,9 @@ const (
 // adopt serves status's term on the subscription this pod received on without a lease, which the
 // lease that joined took over (joinTerm): it subscribes nothing and drops nothing. It records in
 // the lease what begin records for a term it subscribes, the deliver subject and the term
-// receiving, and hands the relays this term, bounded by the lease's loss deadline
-// (lease.UntilLoss), in place of the one without a lease they followed, so each relay goes on
+// receiving, and hands the relays this term again under termCtx: joinTerm already bounded them by
+// the lease's loss deadline (lease.UntilLoss) when the lease took the record, so the adopt changes
+// only the context they follow, from the receive loop's to the term's, and each relay goes on
 // pulling with no restart. The holder-only loops start under the term (receive), as they do for
 // any term.
 //
