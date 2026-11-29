@@ -529,8 +529,16 @@ const claimWalkTimeout = 500 * time.Millisecond
 
 // boundClaimWalk is the statement the claim's walk opens its savepoint with: the walk is bounded
 // by claimWalkTimeout, unless a test set a bound of its own (server.claimWalkBound).
+//
+// The bound is written rounded up to whole milliseconds. Postgres counts statement_timeout in
+// whole milliseconds and reads 0 as no timeout at all, so a bound under a millisecond truncated
+// to 0 would let the walk it was set to cut off run to its end; rounded up, every bound stays a
+// bound, at most a millisecond longer. A unit finer than ms does not help: the server rounds a
+// '500us' to the nearest millisecond, which is 0 again. claimWalkTimeout is whole milliseconds,
+// so production's statement is unchanged.
 func (s *server) boundClaimWalk() string {
-	return fmt.Sprintf("set local statement_timeout = '%dms'", cmp.Or(s.claimWalkBound, claimWalkTimeout).Milliseconds())
+	bound := cmp.Or(s.claimWalkBound, claimWalkTimeout)
+	return fmt.Sprintf("set local statement_timeout = '%dms'", int64((bound+time.Millisecond-1)/time.Millisecond))
 }
 
 // claimLegionManagedStatus answers whether Legion owns key's status for a claim answer, or nil
