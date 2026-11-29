@@ -71,6 +71,13 @@ const (
 	// RowSecurityRepositories (R-repo): the repository rule, dispatch_repo_visible(repo); a row
 	// with an issue goes through issues.
 	RowSecurityRepositories RowSecurityClass = "R-repo"
+	// RowSecurityProjectCounters (PC): the search coverage counters by project: the project rule
+	// by project_key, or project_key '' (an item of no project) to an open viewer alone, since
+	// dispatch_sees_project('') is false.
+	RowSecurityProjectCounters RowSecurityClass = "PC"
+	// RowSecurityNoPrivilege (X): no policy, row security off, and no privilege for dispatch_app,
+	// which the role migration revokes: the old build's deployment-wide coverage counters.
+	RowSecurityNoPrivilege RowSecurityClass = "X"
 	// RowSecurityNone (N): no policy; row security stays off.
 	RowSecurityNone RowSecurityClass = "N"
 )
@@ -99,6 +106,12 @@ const (
 	reasonListenerAnswer  = "the listener's answer, one row of every session's projects: an open viewer reads it, and the rule functions read it as the owner"
 	reasonRepository      = "the repository rule (dispatch_repo_visible); a row with an issue goes through issues"
 	reasonMachinery       = "machinery or identity, no content of a project"
+	reasonCoverageProject = "its own project_key, through dispatch_sees_project; a row of project_key '' counts items of no project " +
+		"(a conversation's file, a message on no issue) and passes an open viewer alone, never a limited member's credential " +
+		"(plan departure 16, dispatch://INFRA-6168/comment/13cf7988-37c2-4a4b-8e81-b56aaf9f6284)"
+	reasonMainCoverage = "main's deployment-wide search coverage counts, which only the release before this one reads and writes, " +
+		"as the owner, while both builds run: dispatch_app holds no privilege on it (the role migration revokes it), so no request " +
+		"reads a total of every project (plan departure 16)"
 )
 
 // RowSecurityClasses is plan D4's class list: every table of schema public, each in exactly one
@@ -112,31 +125,33 @@ const (
 // the test fails on it until it is reviewed.
 var RowSecurityClasses = map[string]RowSecurityTable{
 	// P: own project column.
-	"projects":                  {RowSecurityProject, "its own key and visibility: the key is one the viewer sees, or the viewer is open and the project is public"},
-	"issues":                    {RowSecurityProject, reasonOwnProject},
-	"repo_projects":             {RowSecurityProject, reasonOwnProject},
-	"architecture_sources":      {RowSecurityProject, reasonOwnProject},
-	"architecture_snapshots":    {RowSecurityProject, reasonOwnProject},
-	"components":                {RowSecurityProject, reasonOwnProject},
-	"component_depends":         {RowSecurityProject, reasonOwnProject},
-	"issue_component_members":   {RowSecurityProject, reasonOwnProject},
-	"component_facts":           {RowSecurityProject, reasonOwnProject},
-	"related_checks":            {RowSecurityProject, reasonOwnProject},
-	"search_term_stats":         {RowSecurityProject, reasonOwnProject},
-	"search_term_totals":        {RowSecurityProject, reasonOwnProject},
-	"near_copy_checks":          {RowSecurityProject, reasonOwnProject},
-	"spec_check_results":        {RowSecurityProject, reasonOwnProject},
-	"project_access":            {RowSecurityProject, reasonOwnProject},
-	"project_role_holder_marks": {RowSecurityProject, reasonOwnProject},
-	"legion_settings":           {RowSecurityProject, reasonOwnProject},
-	"legion_reads":              {RowSecurityProject, reasonOwnProject},
-	"legion_observations":       {RowSecurityProject, reasonOwnProject},
-	"legion_current":            {RowSecurityProject, reasonOwnProject},
-	"legion_event_cursors":      {RowSecurityProject, reasonOwnProject},
-	"legion_event_parts":        {RowSecurityProject, reasonOwnProject},
-	"going_requests":            {RowSecurityProject, reasonGoingRequests},
-	"search_text_versions":      {RowSecurityProject, reasonOwnProject},
-	"user_threads":              {RowSecurityProject, reasonOwnProject},
+	"projects":                       {RowSecurityProject, "its own key and visibility: the key is one the viewer sees, or the viewer is open and the project is public"},
+	"issues":                         {RowSecurityProject, reasonOwnProject},
+	"repo_projects":                  {RowSecurityProject, reasonOwnProject},
+	"architecture_sources":           {RowSecurityProject, reasonOwnProject},
+	"architecture_snapshots":         {RowSecurityProject, reasonOwnProject},
+	"components":                     {RowSecurityProject, reasonOwnProject},
+	"component_depends":              {RowSecurityProject, reasonOwnProject},
+	"issue_component_members":        {RowSecurityProject, reasonOwnProject},
+	"component_facts":                {RowSecurityProject, reasonOwnProject},
+	"related_checks":                 {RowSecurityProject, reasonOwnProject},
+	"search_term_stats":              {RowSecurityProject, reasonOwnProject},
+	"search_term_totals":             {RowSecurityProject, reasonOwnProject},
+	"near_copy_checks":               {RowSecurityProject, reasonOwnProject},
+	"spec_check_results":             {RowSecurityProject, reasonOwnProject},
+	"project_access":                 {RowSecurityProject, reasonOwnProject},
+	"project_role_holder_marks":      {RowSecurityProject, reasonOwnProject},
+	"legion_settings":                {RowSecurityProject, reasonOwnProject},
+	"legion_reads":                   {RowSecurityProject, reasonOwnProject},
+	"legion_observations":            {RowSecurityProject, reasonOwnProject},
+	"legion_current":                 {RowSecurityProject, reasonOwnProject},
+	"legion_event_cursors":           {RowSecurityProject, reasonOwnProject},
+	"legion_event_parts":             {RowSecurityProject, reasonOwnProject},
+	"going_requests":                 {RowSecurityProject, reasonGoingRequests},
+	"search_text_versions":           {RowSecurityProject, reasonOwnProject},
+	"user_threads":                   {RowSecurityProject, reasonOwnProject},
+	"search_coverage_project_counts": {RowSecurityProjectCounters, reasonCoverageProject},
+	"search_coverage_project_deltas": {RowSecurityProjectCounters, reasonCoverageProject},
 
 	// I: through an issue.
 	"issue_external_links":    {RowSecurityIssue, reasonThroughIssue},
@@ -149,6 +164,7 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"embedding_issue_sources": {RowSecurityIssue, reasonThroughIssue},
 	"user_issue_state":        {RowSecurityIssue, reasonThroughIssue},
 	"pull_request_heads":      {RowSecurityIssue, "the issue it names (issue_key), else the repository rule (dispatch_repo_visible)"},
+	"search_coverage_issues":  {RowSecurityIssue, "the issue its key names, under the row security of issues"},
 
 	// L: two issues.
 	"issue_links": {RowSecurityTwoIssues, "both issues it names (issue_key and target_key), each under the row security of issues"},
@@ -190,6 +206,7 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"comment_block_state":     {RowSecurityThroughComment, reasonThroughComment},
 	"comment_block_refs":      {RowSecurityThroughComment, reasonThroughComment},
 	"comment_fallback_copies": {RowSecurityThroughComment, reasonThroughComment},
+	"comment_thread_follows":  {RowSecurityThroughComment, "the thread's root comment it names (comment_id), under the row security of comments"},
 
 	// K: through an ask.
 	"ask_followers":   {RowSecurityThroughAsk, reasonThroughAsk},
@@ -325,4 +342,8 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"text_tree_rebuild":               {RowSecurityNone, reasonMachinery},
 	"text_trees":                      {RowSecurityNone, "an accepted residual (plan departure 9, D13): a row is found only by the sha256 of a text its reader has already read under row security"},
 	"schema_migrations":               {RowSecurityNone, reasonMachinery},
+	"search_coverage_counts":          {RowSecurityNoPrivilege, reasonMainCoverage},
+	"search_coverage_deltas":          {RowSecurityNoPrivilege, reasonMainCoverage},
+	"search_coverage_filled":          {RowSecurityNoPrivilege, reasonMainCoverage},
+	"search_coverage_project_filled":  {RowSecurityNone, "the fill marker of the search coverage counts by project: one row, the moment the fill ended, with no project column for a predicate to read"},
 }

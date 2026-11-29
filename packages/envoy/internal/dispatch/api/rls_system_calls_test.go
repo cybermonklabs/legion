@@ -81,6 +81,7 @@ var apiOwnWork = map[string]apiWorkSite{
 	"event_stream_relay.go server.horizon System#2":               {apiSystemWork, "the Horizon side pool, which also answers /auth/whoami's event_head"},
 	"delivery_live_hub.go newDeliveryHub System#1":                {apiSystemWork, "the delivery hub's Listener dial"},
 	"test_hooks_fanout.go testHookFanout.dial System#1":           {apiSystemWork, "the test hooks' Listener dial"},
+	"search.go server.search System#1":                            {apiSystemWork, "the keyword table's reach at a search's cut (TextVersionsAt): the fill's row, the newest event and the open transactions, the deployment's machinery and no content of the caller's, which the request role reads under the caller's viewer and so computes no reach while the newest event is hidden from it"},
 
 	// The reads of D11 that run under a viewer on a context taken from a lifetime, and the one
 	// that stays system work until the step that gives it its viewer.

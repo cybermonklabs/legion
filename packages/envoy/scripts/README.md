@@ -2080,7 +2080,7 @@ cd packages/envoy && COVERAGE_SCALE_SCRATCH=/scratch COVERAGE_SCALE_SERVE=1 DISP
 
 At S, once the corpus is loaded, analyzed, its issues' sources recorded and the corpus checked, and before the window indexes are built again or anything is counted,
 the test closes every connection to that scale's database and copies it (`create database <name>_serve template <name> strategy file_copy`).
-The load ran with its tables' triggers off, so the copy holds the corpus with every vector and no row of `search_coverage_filled`, `search_coverage_counts`, `search_coverage_deltas` or `search_coverage_issues`:
+The load ran with its tables' triggers off, so the copy holds the corpus with every vector and no row of `search_coverage_project_filled`, `search_coverage_project_counts`, `search_coverage_project_deltas` or `search_coverage_issues`:
 `done_at` is unset, as the first deploy of the counts finds production.
 On a connection of its own, closed before the test goes on, it makes the copy what a production database is beside that:
 autovacuum on `embeddings` as the migrations leave it, every session committing synchronously,

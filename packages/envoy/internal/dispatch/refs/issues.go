@@ -172,14 +172,29 @@ func IssueDescendantRows(ctx context.Context, q Queryer, key string) ([]IssueDes
 // bound leaves out no issue that takes its priority from it. The key itself is not in the answer.
 // An issue with no such child, an issue no row has, and the empty key answer [].
 //
-// It binds no visibility predicate and takes no acting person, for the reason IssueAncestors
-// gives: it is a rule of a write, which must reach every issue whose resolved priority the write
-// moves, seen or not, and it answers no reader. Each of those issues takes its priority from the
-// key's issue whatever project it is in, and a set that skipped one its writer may not see would
-// leave that issue's resolved priority, to every reader that keeps one from the issue's events, as
-// it was before the write. It names none of them to the writer.
+// It binds no visibility predicate, takes no acting person, and reads as the owner, for the
+// reason IssueAncestors gives: it is a rule of a write, which must reach every issue whose
+// resolved priority the write moves, seen or not, and it answers no reader. Each of those issues
+// takes its priority from the key's issue whatever project it is in, and a set that skipped one
+// its writer may not see would leave that issue's resolved priority, to every reader that keeps
+// one from the issue's events, as it was before the write. It names none of them to the writer:
+// the write appends the event of an issue its writer does not see as the owner and neither answers
+// nor publishes it (api's queueInheritedPriorityEvents).
 func IssueInheritingDescendantRows(ctx context.Context, q Queryer, key string) ([]IssueDescendant, error) {
-	return readIssueDescendantRows(ctx, q, key, issueInheritingDescendantRowsStatement, " that take its priority")
+	if key == "" {
+		return []IssueDescendant{}, nil
+	}
+	var descendants []IssueDescendant
+	if err := store.InTransaction(ctx, q, func(tx pgx.Tx) error {
+		return store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
+			var err error
+			descendants, err = readIssueDescendantRows(ctx, tx, key, issueInheritingDescendantRowsStatement, " that take its priority")
+			return err
+		})
+	}); err != nil {
+		return nil, err
+	}
+	return descendants, nil
 }
 
 // IssueInheritingDescent is the recursive term, named term, of the descent from seeds to every

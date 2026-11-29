@@ -65,22 +65,30 @@ func planCacheStore(t *testing.T, database *store.Store, mode string, connection
 }
 
 // forcedPlan is a server over database whose pool holds one connection, which runs every
-// statement under plan_cache_mode = mode: store is the server's own pool, the one connection
-// every read of handler runs on, and trace sees what a counted request sends.
+// statement under plan_cache_mode = mode: requests is the server's request store, opened beside
+// that pool on its settings (store.OpenRequestPoolForTest) and of one connection too, the one
+// connection every read of handler runs on, as production's reads run on the request pool;
+// viewed is alice's viewer, the one the reads run under, under which explain reads that
+// connection, since a request pool hands out no connection (requestBackend); and trace sees what
+// a counted request sends.
 type forcedPlan struct {
-	mode    string
-	handler http.Handler
-	store   *store.Store
-	trace   *speedTrace
+	mode     string
+	handler  http.Handler
+	requests *store.Store
+	viewed   context.Context
+	trace    *speedTrace
 }
 
 func newForcedPlan(t *testing.T, database *store.Store, mode string) forcedPlan {
 	t.Helper()
 	trace := &speedTrace{}
-	handler, served, _, _ := newRegisteredTestServer(t, testServerOptions{
+	handler, served, deps, _ := newRegisteredTestServer(t, testServerOptions{
 		store: planCacheStore(t, database, mode, 1), tracer: trace, identity: headerIdentity(database),
 	})
-	return forcedPlan{mode: mode, handler: handler, store: served, trace: trace}
+	return forcedPlan{
+		mode: mode, handler: handler, requests: deps.Store,
+		viewed: testViewer(t, context.Background(), personViewer(t, served, "alice")), trace: trace,
+	}
 }
 
 // read is one GET of target as alice, held to 200 OK.
@@ -108,19 +116,15 @@ type forcedPlanReading struct {
 // explain reads statement's plan on the forced plan's connection, with the arguments it was sent
 // with, and stops the test unless the connection ran it at least runs times, every time under the
 // plan it forces: a reading of another plan or of another connection is no reading of this one.
+// Each of its statements runs on the request store's one connection under alice's viewer, so the
+// plan is the one the reads ran, with the row security policies they meet.
 func (p forcedPlan) explain(t *testing.T, statement speedStatement, runs int) forcedPlanReading {
 	t.Helper()
-	ctx := context.Background()
-	connection, err := p.store.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("take the forced plan's connection: %v", err)
-	}
-	defer connection.Release()
 	var reading forcedPlanReading
-	if err := connection.QueryRow(ctx, "select current_setting('jit'), current_setting('plan_cache_mode')").Scan(&reading.jit, &reading.mode); err != nil {
+	if err := p.requests.Pool.QueryRow(p.viewed, "select current_setting('jit'), current_setting('plan_cache_mode')").Scan(&reading.jit, &reading.mode); err != nil {
 		t.Fatalf("read the connection's settings: %v", err)
 	}
-	if err := connection.QueryRow(ctx, "select generic_plans, custom_plans from pg_prepared_statements where statement = $1",
+	if err := p.requests.Pool.QueryRow(p.viewed, "select generic_plans, custom_plans from pg_prepared_statements where statement = $1",
 		statement.sql).Scan(&reading.generic, &reading.custom); err != nil {
 		t.Fatalf("read how the connection planned the listing: %v", err)
 	}
@@ -132,16 +136,16 @@ func (p forcedPlan) explain(t *testing.T, statement speedStatement, runs int) fo
 		t.Fatalf("the connection runs plan_cache_mode = %s and ran the listing under %d generic and %d custom plans, want %s and all of %d runs under the plan it names: the runs were not all on that connection under that plan",
 			reading.mode, reading.generic, reading.custom, p.mode, runs)
 	}
-	if _, err := connection.Exec(ctx, "prepare forced_plan_statement as "+statement.sql); err != nil {
+	if _, err := p.requests.Pool.Exec(p.viewed, "prepare forced_plan_statement as "+statement.sql); err != nil {
 		t.Fatalf("prepare the listing: %v", err)
 	}
 	defer func() {
-		if _, err := connection.Exec(ctx, "deallocate forced_plan_statement"); err != nil {
+		if _, err := p.requests.Pool.Exec(p.viewed, "deallocate forced_plan_statement"); err != nil {
 			t.Errorf("deallocate the listing: %v", err)
 		}
 	}()
 	var raw []byte
-	if err := connection.QueryRow(ctx, "explain (analyze, buffers, format json) execute forced_plan_statement"+speedLiterals(t, statement.arguments)).Scan(&raw); err != nil {
+	if err := p.requests.Pool.QueryRow(p.viewed, "explain (analyze, buffers, format json) execute forced_plan_statement"+speedLiterals(t, statement.arguments)).Scan(&raw); err != nil {
 		t.Fatalf("explain the listing under %s: %v", p.mode, err)
 	}
 	var plans []struct {
