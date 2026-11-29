@@ -80,7 +80,14 @@ export function useRowReveal({
   readonly root: TreeNode;
   readonly unfoldPath: (above: readonly string[]) => void;
 }): RowReveal {
-  const [pending, setPending] = useState<Pending | undefined>(undefined);
+  // What the hook waits for, in a ref: the landing itself - the focus on the row, the wait ended
+  // or moved on - changes nothing the outline draws, so it sets no state and the outline draws no
+  // commit of its own for it (R1). `asked` asks the effect again where no change of the tree
+  // would: at the start of a wait, and where a fold was opened to draw the row. Each rides in the
+  // batch of a change that is drawn anyway - the store's at the press or at the answer, and the
+  // fold's - so neither adds a commit.
+  const pending = useRef<Pending | undefined>(undefined);
+  const [asked, setAsked] = useState(0);
   const acts = useRef<AbortController | undefined>(undefined);
   const deleting = useRef<DeleteWatch | undefined>(undefined);
   useEffect(
@@ -90,39 +97,44 @@ export function useRowReveal({
     },
     []
   );
+  // `asked` is in the list below and in no line of this effect: it is the tick that asks the
+  // effect again where no change of the tree does - the start of a wait, and a fold opened to
+  // draw the row.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the tick above
   useEffect(() => {
     deleting.current?.update(root);
-    if (pending === undefined) return;
+    const waiting = pending.current;
+    if (waiting === undefined) return;
     const rowOf = (key: string) => body.current?.querySelector<HTMLElement>(rowSelectorOf(key));
     // The node's row, drawn as `key`, takes the focus; the row of a write refused or dropped
     // (`kept`, its node's id) is followed on from there, to each other key it is drawn under.
     const land = (row: HTMLElement, key: string, kept: string | undefined) => {
       if (kept === undefined) {
         acts.current?.abort();
-        setPending(undefined);
+        pending.current = undefined;
       } else {
-        setPending({ from: key, id: kept, kind: "kept" });
+        pending.current = { from: key, id: kept, kind: "kept" };
       }
       moveToRow(row);
     };
-    if (pending.kind === "focus") {
-      const row = rowOf(pending.key);
+    if (waiting.kind === "focus") {
+      const row = rowOf(waiting.key);
       if (row !== null && row !== undefined) {
-        land(row, pending.key, pending.kept);
+        land(row, waiting.key, waiting.kept);
         return;
       }
       acts.current?.abort();
-      setPending(undefined);
+      pending.current = undefined;
       return;
     }
-    const path = ownPathTo(root, pending.id);
+    const path = ownPathTo(root, waiting.id);
     const node = path?.at(-1);
     const parent = path?.at(-2);
     if (path === undefined || node === undefined || parent === undefined) {
       // A read that lacks the node: its row leaves, and the drop rule gives the focus on.
-      if (pending.kind === "kept") {
+      if (waiting.kind === "kept") {
         acts.current?.abort();
-        setPending(undefined);
+        pending.current = undefined;
       }
       return;
     }
@@ -133,26 +145,32 @@ export function useRowReveal({
     const shared = path.some((one) => one.alsoUnder.length > 0);
     const key = rowKeyOf({ kind: "node", level: path.length, node, shared, trail });
     // The issue is the tree's root, which the read names by its key, its `TreeNode.id`.
-    if (pending.kind === "moved" && !pending.parents.includes(parent.readId ?? parent.id)) return;
-    if (pending.kind === "kept" && key === pending.from) return;
-    const kept = pending.kind === "kept" ? pending.id : undefined;
+    if (waiting.kind === "moved" && !waiting.parents.includes(parent.readId ?? parent.id)) return;
+    if (waiting.kind === "kept" && key === waiting.from) return;
+    const kept = waiting.kind === "kept" ? waiting.id : undefined;
     const row = rowOf(key);
     if (row !== null && row !== undefined) {
       land(row, key, kept);
       return;
     }
+    // The row is not drawn: the fold above it is opened and its place named, and the effect is
+    // asked again in that same batch, since the tree it reads is the tree it read.
     unfoldPath(trail);
     // `drawTo` names the row by its place, which is what the drawing reads (`IssueTree.tsx`).
     drawTo(placeOf(trail, node.id));
-    setPending({ key, kind: "focus", ...(kept === undefined ? {} : { kept }) });
-  }, [body, drawTo, pending, root, unfoldPath]);
+    pending.current = { key, kind: "focus", ...(kept === undefined ? {} : { kept }) };
+    setAsked((held) => held + 1);
+  }, [asked, body, drawTo, root, unfoldPath]);
   const latest = useRef({ body, reach, root });
   latest.current = { body, reach, root };
   return useMemo((): RowReveal => {
     const wait = (next: Pending) => {
       acts.current?.abort();
-      acts.current = abortOnReaderAct(() => setPending(undefined));
-      setPending(next);
+      acts.current = abortOnReaderAct(() => {
+        pending.current = undefined;
+      });
+      pending.current = next;
+      setAsked((held) => held + 1);
     };
     return {
       deleting: (readId) => {

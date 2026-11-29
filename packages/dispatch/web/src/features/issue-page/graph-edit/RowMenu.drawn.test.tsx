@@ -1485,6 +1485,115 @@ test("the confirm's press draws the delete in one commit, after its DELETE has g
   await act(async () => out.resolve());
 });
 
+/** What the outline drew at the commits `commits` holds, from a press or an answer on, read as
+ *  one drawing: the first commit's, and then each later commit that drew something else. A change
+ *  is the work of one commit where this holds one drawing alone - the first commit drew it whole,
+ *  and no commit after it drew anything else. (A reader's act draws the page once more with
+ *  nothing of its own, whatever the act: a fold does it too.) */
+function oneDrawing(commits: readonly string[]): readonly string[] {
+  const first = commits[0];
+  return first === undefined ? [] : [first, ...new Set(commits.filter((each) => each !== first))];
+}
+
+/** The menu opened on the third statement with its dry run answered, as `confirmDialog` opens it
+ *  before picking Delete. */
+async function menuWithCount(view: RenderResult, user: UserEvent): Promise<void> {
+  await openMenu(view, user);
+  await waitFor(() =>
+    expect(entry(view, CONTROL_LABELS.edit_delete).textContent).toContain(
+      CONTROL_LABELS.delete_rows
+    )
+  );
+}
+
+// R1: a move picked from the node menu is drawn in one commit of the outline, at the press of its
+// entry - the row under its new parent, with the focus on it - and the outline draws nothing else
+// for that move until its PATCH answers. The reads of the tree are held out, so the drawing is
+// the held read with the move drawn over it, and the PATCH is left out.
+test("a menu Indent is one commit at its press", async () => {
+  const user = userEvent.setup();
+  holdTreeReads();
+  const out = Promise.withResolvers<void>();
+  answerNodeRoutes({
+    deletes: [deleted.dry_run],
+    patches: [{ ...moved.indent, gate: out.promise }],
+  });
+  const heard = { current: undefined as (() => void) | undefined };
+  const commits: string[] = [];
+  const live = drawLive(undefined, undefined, converted, () => heard.current?.());
+  await menuWithCount(live.view, user);
+  // At each commit from the press on: where the row stands, and whether the focus is on it. The
+  // record is marked by a listener of the entry's own, which hears the press before React does.
+  const indent = entry(live.view, CONTROL_LABELS.edit_indent);
+  indent.addEventListener(
+    "click",
+    () => {
+      heard.current = () =>
+        commits.push(
+          [
+            rowUnder(live.view, STATEMENT_2, STATEMENT_3) === null ? "row held" : "row moved",
+            focusedRow() === rowId(STATEMENT_3) ? "focused" : "focus off",
+          ].join(", ")
+        );
+    },
+    { capture: true, once: true }
+  );
+  await user.click(indent);
+  await waitFor(() => expect(rowUnder(live.view, STATEMENT_2, STATEMENT_3)).not.toBeNull());
+  await waitInAct(50);
+  // The press's commit draws the move whole; the one after it is the second commit this page
+  // draws after any reader act, with nothing of its own, which this issue leaves (a fold draws
+  // ["folded", "folded"] the same way). Before this issue's R1 the landing added a third.
+  expect(commits, "the press drew the move in more than one commit").toEqual([
+    "row moved, focused",
+    "row moved, focused",
+  ]);
+  await act(async () => out.resolve());
+});
+
+// R2: a move the server refuses draws its row back at its held place in one commit of the
+// outline - the row under the criterion, its line on it and the focus kept on it - and the
+// outline draws nothing else for that refusal. The 412 is the fixture's, and the read of the
+// loaded pages it starts is held out, as every tree read here is.
+test("a refused move draws its row back in one commit at its answer", async () => {
+  const user = userEvent.setup();
+  holdTreeReads();
+  const out = Promise.withResolvers<void>();
+  const precondition = fixture.refused.PRECONDITION_FAILED;
+  answerNodeRoutes({
+    deletes: [deleted.dry_run],
+    patches: [{ ...precondition, gate: out.promise }],
+  });
+  const heard = { current: undefined as (() => void) | undefined };
+  const commits: string[] = [];
+  const live = drawLive(undefined, undefined, converted, () => heard.current?.());
+  await menuWithCount(live.view, user);
+  await user.click(entry(live.view, CONTROL_LABELS.edit_indent));
+  const pressed = await drawnUnder(live.view, STATEMENT_2, STATEMENT_3);
+  await waitFor(() => expect(document.activeElement, "the press left the row").toBe(pressed));
+  // At each commit from the answer on: where the row stands, whether it draws the refusal's line,
+  // and whether the focus is on it.
+  heard.current = () => {
+    const back = rowUnder(live.view, CRITERION, STATEMENT_3);
+    commits.push(
+      [
+        back === null ? "row at its new place" : "row back",
+        (back ?? pressed).textContent?.includes(ANSWER_LINES.refused_precondition_failed) === true
+          ? "line drawn"
+          : "no line",
+        focusedRow() === rowId(STATEMENT_3) ? "focused" : "focus off",
+      ].join(", ")
+    );
+  };
+  out.resolve();
+  const back = await drawnUnder(live.view, CRITERION, STATEMENT_3);
+  await waitInAct(50);
+  expect(oneDrawing(commits), "the refusal drew its row back in more than one commit").toEqual([
+    "row back, line drawn, focused",
+  ]);
+  expect(document.activeElement, "the focus did not stay on the row").toBe(back);
+});
+
 /** Keeps the address the router holds in `into`, its path and its search, at each draw. */
 function AddressOf({ into }: { readonly into: { current: string } }): ReactNode {
   const { pathname, search } = useLocation();
@@ -2116,6 +2225,7 @@ test("in Graph Tab in a list item indents the node", async () => {
   expect(blocksOf(view), "the list's items changed").toEqual(blocks);
   expect(editorsFrom(live, TREE_ID), "the move let the document's editor go").toEqual([TREE_ID]);
 });
+
 /** The fixture's converted read with `count` ranked blocks of the issue's own fragment placed
  *  under `HEADING`, so a move that puts `LIST` after them lands it past `HEADING`'s first 50
  *  drawn children (part T's `CHILD_PAGE`). Answers the read and the last block's id. */
