@@ -394,6 +394,22 @@ test("each declared chart of the four evals draws what their readings hold @eval
     const declared = logged.locator(`[data-declared="${staged.slug}"]`);
     await expect(declared, staged.slug).toBeVisible();
     const every = numbersOf(await readingsOf(staged.slug, window, ""));
+    // The eval's answer, the read's `answer_so_far` the Job stages with its charts, draws above
+    // its charts (k21): the paragraph holds it, and comes before the first chart in the page.
+    const answer = staged.register.answer;
+    expect(answer, `${staged.slug} is staged with its answer`).toBeDefined();
+    const answerText = declared.locator("[data-answer]");
+    await expect(answerText, `${staged.slug}'s answer`).toHaveText(answer ?? "");
+    const firstChart = declared.locator("section[data-declared-chart]").first();
+    expect(
+      await answerText.evaluate(
+        (paragraph, chart) =>
+          chart !== null &&
+          (paragraph.compareDocumentPosition(chart) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
+        await firstChart.elementHandle()
+      ),
+      `${staged.slug}'s answer comes before its first chart`
+    ).toBe(true);
 
     for (const spec of staged.register.charts) {
       const id = String(spec.id ?? "");
