@@ -36,7 +36,7 @@ This page uses the words of [Admission and the `legion` label](/legion/legion/co
   Without such a change, a pass would decide what the pass before it decided.
   While the rule is off every hold is 0, so a report runs no pass, and a turn's start or end runs one only where it moves the idle share by its step.
   A turn of an issue that holds no slot runs no pass, since the idle share counts the slot holders alone.
-  Where a signal would cross its limit with no event, as when a kill leaves its hour, the daemon keeps one timer for the project, set to the next moment at which a signal with a limit would cross it.
+  While the rule is on, where a signal would cross its limit with no event, as when a kill leaves its hour, the daemon keeps one timer for the project, set to the next moment at which a signal with a limit would cross it.
   Each event sets the timer again, and its firing runs a pass.
   It never fires on a period.
 
