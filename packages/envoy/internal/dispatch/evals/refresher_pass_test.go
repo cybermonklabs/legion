@@ -106,16 +106,16 @@ func TestAChangeLandingBetweenTwoPagesOfAPassIsWritten(t *testing.T) {
 }
 
 // TestAPrunedCursorChangeIsNoLossAndAVanishedYoungOneIs: once every walk is done, the change the
-// cursors rest on passes its 24 hours and is pruned, as the refresher's own prune takes it on a day
-// with no newer change, and the next pass begins no rebuild and writes no day. The change the
-// cursors rest on leaving the log
+// cursors rest on (the day rows' and the stored figures', which a pass judges apart) passes its 24
+// hours and is pruned, as the refresher's own prune takes it on a day with no newer change, and the
+// next pass begins no rebuild and writes no day. The change the cursors rest on leaving the log
 // younger than its retention, as a reset log or a delete by hand takes it, is a loss no one can
 // name, and the pass after it begins a rebuild of every family, whose walk builds the days of each.
 // So is the change they rest on pruned after its retention when no pass had committed for longer
 // than the retention: while the refresher stood still the prune may have taken changes after the
 // cursors that no pass read, and its control is the same state with the last pass recent, which
 // begins no rebuild. Each case is judged by the rebuilds the pass began (eval_rebuilds) as well as
-// by the days it wrote.
+// by the days it wrote, since a rebuild of the stored figures alone writes no day.
 func TestAPrunedCursorChangeIsNoLossAndAVanishedYoungOneIs(t *testing.T) {
 	t.Parallel()
 	r := newRefresherRig(t)
@@ -138,7 +138,7 @@ func TestAPrunedCursorChangeIsNoLossAndAVanishedYoungOneIs(t *testing.T) {
 		t.Helper()
 		r.exec(t, "age the log past its retention", `update delivery_changes set at = now() - interval '25 hours'`)
 		r.exec(t, "age the cursors' changes with it", `update eval_days_cursor set at = now() - interval '25 hours' where name = any($1)`,
-			[]string{changesCursor})
+			[]string{changesCursor, figuresCursor})
 		pruned, err := delivery.PruneChanges(ctx, r.database.Pool)
 		if err != nil {
 			t.Fatalf("prune the log: %v", err)
@@ -641,6 +641,52 @@ func TestAProjectMadeAfterAPassLoadedItsProjectsGetsTheDaysOfTheInputThatCountsF
 	if rows := r.count(t, `select count(*) from eval_days where project_key = 'NEWP' and day = $1 and n > 0`, day); rows == 0 {
 		t.Errorf("NEWP holds no day row with input on %s, where it counts %s", day.Format(time.DateOnly), PullRequestMember(moved.Repo, moved.Number))
 	}
+}
+
+// TestAProjectMadeAfterAPassLoadedItsProjectsHasItsFiguresFoldedByThatPass: the stored figures'
+// read of the change log (figureChanges) judges each change by the projects the pass loaded, and
+// the cursor passes the change once the read commits, so a project made since, whose figures
+// another process's pass has built, would have the figures of a write of no figures never folded.
+// Over a Legion history of EVAL, a pass loads its projects; project NEWP is then made and the
+// passes of another process (settle) seed it and build its figures; a build that writes no figures
+// writes a day row of NEWP's legion-work-time (upsertDays); and the first pass's read of the log
+// folds it: the stored figures are the fold of the day rows that stand.
+func TestAProjectMadeAfterAPassLoadedItsProjectsHasItsFiguresFoldedByThatPass(t *testing.T) {
+	t.Parallel()
+	r := newRefresherRig(t)
+	history := r.seedLegionEval(t)
+	r.settle(t)
+	r.pass(t)
+	ctx := t.Context()
+	stale := r.registry.newRefresh(r.build, r.now, r.batch)
+	if err := stale.load(ctx, r.seeds); err != nil {
+		t.Fatalf("load the pass: %v", err)
+	}
+	r.exec(t, "make project NEWP", `insert into projects (key, name, default_assignee) values ('NEWP', 'Made mid-pass', 'alice')`)
+	r.settle(t)
+	moved := r.day(t, EvalID("EVAL", SlugLegionWorkTime), metrics.SeriesHours, "", history.d1)
+	moved.ProjectKey, moved.EvalID = "NEWP", EvalID("NEWP", SlugLegionWorkTime)
+	tx, err := r.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the write of NEWP's day row: %v", err)
+	}
+	if err := upsertDays(ctx, tx, []DayRow{moved}, "a-build-that-writes-no-figures"); err != nil {
+		_ = tx.Rollback(ctx)
+		t.Fatalf("write NEWP's day row: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit NEWP's day row: %v", err)
+	}
+	if _, err := delivery.DrainPending(ctx, r.database.Pool); err != nil {
+		t.Fatalf("move the change into the log: %v", err)
+	}
+	if err := stale.figureChanges(ctx, refresherPage); err != nil {
+		t.Fatalf("the first pass's read of the figures' changes: %v", err)
+	}
+	if r.count(t, `select count(*) from eval_day_figures where project_key = 'NEWP'`)+r.count(t, `select count(*) from eval_range_figures where project_key = 'NEWP'`) == 0 {
+		t.Error("the stored figures hold none of NEWP, whose day row was written with none folded")
+	}
+	expectTruth(t, "after the pass that loaded its projects before NEWP was made read NEWP's change", r.storedFigures(t), r.truthFigures(t))
 }
 
 // shippedMembersReads records the statements the registry sends that read the pull requests runs

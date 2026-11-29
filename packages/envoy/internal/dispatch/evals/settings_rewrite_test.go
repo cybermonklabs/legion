@@ -83,16 +83,22 @@ func isDeliveryEval(evalID string) bool {
 	return slices.Contains(deliveryDaySlugs, evalID[strings.LastIndex(evalID, "/")+1:])
 }
 
-// walkCut is what two databases' rows of one family compare by (expectCutAsWalk): its rows (row),
-// and the rows' name in a failure.
+// walkCut is what two databases' rows and stored figures of one family compare by
+// (expectCutAsWalk): its rows (row), its stored figures by eval id (figure), and the rows' name in
+// a failure.
 type walkCut struct {
-	name string
-	row  func(DayRow) bool
+	name   string
+	row    func(DayRow) bool
+	figure func(evalID string) bool
 }
 
 var (
-	deliveryCut = walkCut{name: "day rows", row: func(row DayRow) bool { return isDeliveryEval(row.EvalID) }}
-	legionCut   = walkCut{name: "Legion day rows", row: func(row DayRow) bool { return familyOf(row) == walkLegion }}
+	deliveryCut = walkCut{name: "day rows", row: func(row DayRow) bool { return isDeliveryEval(row.EvalID) }, figure: isDeliveryEval}
+	legionCut   = walkCut{name: "Legion day rows", row: func(row DayRow) bool { return familyOf(row) == walkLegion },
+		figure: func(evalID string) bool {
+			_, slug, _ := strings.Cut(evalID, "/")
+			return slices.Contains(legionDaySlugs, slug)
+		}}
 )
 
 // valuesOf is every stored row of cut, by rowKey, without the moment and the build of its last
@@ -127,6 +133,19 @@ func (r *refresherRig) memberLines(t *testing.T) map[string]string {
 		t.Fatalf("read the members: %v", err)
 	}
 	return members
+}
+
+// figureValuesOf is the fold key and figures of each stored figures row of cut, by its line: what
+// two databases' figures compare by, since the oldest updated_at and the stamp a row records are
+// each database's own moments.
+func figureValuesOf(stored map[string]figureRow, cut walkCut) map[string]string {
+	values := map[string]string{}
+	for line, row := range stored {
+		if cut.figure(line[strings.LastIndex(line, " ")+1:]) {
+			values[line] = fmt.Sprintf("%d %x", row.foldKey, row.figures)
+		}
+	}
+	return values
 }
 
 // xmins is the transaction that last wrote each row query reads, by the row's name: the query's
@@ -239,7 +258,8 @@ func (r *refresherRig) expectSameAsWalk(t *testing.T, what string, walk *refresh
 	r.expectCutAsWalk(t, what, deliveryCut, walk)
 }
 
-// expectCutAsWalk checks that r holds the day rows of cut and the members walk holds.
+// expectCutAsWalk checks that r holds the day rows of cut, the members and the stored figures of
+// cut walk holds, and that r's stored figures are the fold of its rows.
 func (r *refresherRig) expectCutAsWalk(t *testing.T, what string, cut walkCut, walk *refresherRig) {
 	t.Helper()
 	if differ := sameValues(r.valuesOf(t, cut), walk.valuesOf(t, cut), rowFacts); len(differ) > 0 {
@@ -247,6 +267,11 @@ func (r *refresherRig) expectCutAsWalk(t *testing.T, what string, cut walkCut, w
 	}
 	if differ := sameValues(r.memberLines(t), walk.memberLines(t), func(at string) string { return at }); len(differ) > 0 {
 		t.Errorf("%s: the members differ from the whole walk's, first ones:\n\t%s", what, strings.Join(differ, "\n\t"))
+	}
+	stored := r.storedFigures(t)
+	expectTruth(t, what, stored, r.truthFigures(t))
+	if differ := sameValues(figureValuesOf(stored, cut), figureValuesOf(walk.storedFigures(t), cut), func(figures string) string { return figures }); len(differ) > 0 {
+		t.Errorf("%s: the stored figures differ from the whole walk's, first ones:\n\t%s", what, strings.Join(differ, "\n\t"))
 	}
 }
 
@@ -290,7 +315,7 @@ func (r *refresherRig) rebuildChanges(t *testing.T, seq int64, who string) map[s
 // the apply step named, and cleared. One pass of the first then rewrites what the change moves and
 // begins no walk, while the second begins its delivery walk again from no record of the settings
 // its rows stand built under, and walks every day. After each, the two hold the same delivery and
-// CI day rows and the same members;
+// CI day rows, the same members and the same stored figures, the first's the fold of its rows;
 // every eval whose rows moved is one settingsMoves names; and each, as the projects that read it
 // read it (an owner key's under each project that reads the key, readerEvals), has exactly one
 // eval_days change of the pass, and no other eval one. Then the deploy repository is moved to one
@@ -405,6 +430,53 @@ func TestASettingsChangeRewritesInOnePassWhatAWholeWalkWrites(t *testing.T) {
 	}
 }
 
+// TestASettingsRewriteFoldsTheFirstPaintOnlyIfAllMarkedEvalsAreComputed covers two cuts with
+// refolds still owed. The rewrite folds the standing computed eval as well as the staging gate
+// it moves, but defers the paint of the cut whose standing mark names a logged eval.
+func TestASettingsRewriteFoldsTheFirstPaintOnlyIfAllMarkedEvalsAreComputed(t *testing.T) {
+	t.Parallel()
+	r, deliveries := newSettingsHistory(t, walkBatch)
+	project, repo := deliveries.Project, deliveries.DeployRepo
+	r.logReviews(t, project, refresherToday.AddDate(0, 0, -1), repo)
+	r.settle(t)
+
+	own, named := staleCut{project: project}, staleCut{project: project, repo: repo}
+	gate, other := EvalID(project, SlugStagingE2E), EvalID(project, SlugDeployFrequency)
+	logged := EvalID(project, "review-latency")
+	// Both cuts already owe a paint, just as after a mark that has not been refolded yet.
+	r.exec(t, "leave first paints owed for a computed eval and a logged eval", `
+		insert into eval_figure_cuts_stale (project_key, repo, generation, evals)
+		values ($1, '', 1, array[$2::text]), ($1, $3, 1, array[$4::text])`, project, other, repo, logged)
+	r.exec(t, "leave the computed eval's range figures older than its rows", `
+		update eval_range_figures set oldest_updated_at = oldest_updated_at - interval '1 day'
+		where project_key = $1 and repo = '' and eval_id = $2`, project, other)
+
+	settings := deliveries.Settings
+	settings.StagingE2EJobName = new("no-such-job")
+	r.putSettings(t, settings, alice)
+	r.pageAlone(t)
+
+	marks := r.staleMarks(t)
+	through := refresherToday.AddDate(0, 0, FigureLead)
+	computed := []string{other, gate}
+	mixed := []string{logged, gate}
+	if mark := marks[own]; mark.generation != 2 || mark.ready == nil || !mark.ready.Equal(through) || mark.next != nil || !slices.Equal(mark.evals, computed) {
+		t.Errorf("the rewrite's own cut has %s, want generation 2 with %v and its first paint folded", mark, computed)
+	}
+	if mark := marks[named]; mark.generation != 2 || mark.ready != nil || mark.next != nil || !slices.Equal(mark.evals, mixed) {
+		t.Errorf("the rewrite's repository cut has %s, want generation 2 with %v and its first paint owed", mark, mixed)
+	}
+	expectPaintTruth(t, "the settings rewrite's computed first paint", through, map[staleCut][]string{own: computed}, r.storedFigures(t), r.truthFigures(t))
+	want := map[staleCut][]string{own: computed, named: mixed}
+	r.expectReads(t, "after the settings rewrite", want, readsOf(moveShapes()), func(cut staleCut) bool { return cut == own })
+	r.wokenPass(t)
+	if marks := r.staleMarks(t); len(marks) != 0 {
+		t.Errorf("the refold left stale cuts %v, want none", marks)
+	}
+	expectTruth(t, "after the settings refold", r.storedFigures(t), r.truthFigures(t))
+	r.expectReads(t, "after the settings refold", want, readsOf(moveShapes()), func(staleCut) bool { return true })
+}
+
 // dayRowXmins and memberXmins read the transaction that last wrote each day row and each member,
 // by its key (xmins).
 const (
@@ -447,7 +519,7 @@ func (r *refresherRig) keyedRead(t *testing.T, project, deployRepo string) []str
 // staging gate renamed from one name the production rule follows to the other (a name two cards
 // follow counts for the first, the production card), logs its settings change, and the pass after
 // it builds no delivery day (its report holds none: the rewrite records there each day it builds
-// and writes, as the walk does), writes no day row or member, logs no eval_days
+// and writes, as the walk does), writes no day row, member or stored figure, logs no eval_days
 // change of an eval, begins no walk, and leaves the settings the rows stand built under agreeing
 // with the new ones on every field a day row reads. Where the change moves one of those fields, the
 // pass logs one eval_days change of no project that the settings are recorded
@@ -1085,19 +1157,23 @@ func builtDeliveryDays(report refreshed) []string {
 	return slices.Sorted(maps.Keys(days))
 }
 
-// writtenState is the transaction that last wrote each day row and each member, by its key: what a
-// pass that writes nothing leaves as it was.
+// writtenState is the transaction that last wrote each day row, each member and each stored
+// figures row, by its key: what a pass that writes nothing leaves as it was.
 type writtenState struct {
-	rows, members map[string]string
+	rows, members, figures map[string]string
 }
 
 func (r *refresherRig) writtenState(t *testing.T) writtenState {
 	t.Helper()
-	return writtenState{rows: r.xmins(t, dayRowXmins), members: r.xmins(t, memberXmins)}
+	figures := map[string]string{}
+	for line, row := range r.storedFigures(t) {
+		figures[line] = row.xmin
+	}
+	return writtenState{rows: r.xmins(t, dayRowXmins), members: r.xmins(t, memberXmins), figures: figures}
 }
 
-// expectUnwritten checks that r holds every day row and member before held, each as the
-// transaction before names last wrote it, and no other.
+// expectUnwritten checks that r holds every day row, member and stored figures row before held,
+// each as the transaction before names last wrote it, and no other.
 func (r *refresherRig) expectUnwritten(t *testing.T, what string, before writtenState) {
 	t.Helper()
 	after := r.writtenState(t)
@@ -1108,6 +1184,7 @@ func (r *refresherRig) expectUnwritten(t *testing.T, what string, before written
 	}{
 		{"day rows", before.rows, after.rows},
 		{"members", before.members, after.members},
+		{"stored figures", before.figures, after.figures},
 	} {
 		if differ := sameValues(table.after, table.before, show); len(differ) > 0 {
 			t.Errorf("%s: the pass wrote %s, first ones:\n\t%s", what, table.name, strings.Join(differ, "\n\t"))
@@ -1115,16 +1192,18 @@ func (r *refresherRig) expectUnwritten(t *testing.T, what string, before written
 	}
 }
 
-// deliveryState is what a database's delivery and CI evals hold: their day rows (valuesOf) and the
-// members, each of deliveryCut, none with the moment or the build of its write.
+// deliveryState is what a database's delivery and CI evals hold: their day rows (valuesOf), the
+// members and their stored figures (figureValuesOf), each of deliveryCut, none with the moment or
+// the build of its write.
 type deliveryState struct {
 	rows    map[string]DayRow
 	members map[string]string
+	figures map[string]string
 }
 
 func (r *refresherRig) deliveryState(t *testing.T) deliveryState {
 	t.Helper()
-	return deliveryState{rows: r.valuesOf(t, deliveryCut), members: r.memberLines(t)}
+	return deliveryState{rows: r.valuesOf(t, deliveryCut), members: r.memberLines(t), figures: figureValuesOf(r.storedFigures(t), deliveryCut)}
 }
 
 // The jobs and the step of the history a series of production rule changes runs over
@@ -1280,9 +1359,9 @@ func ruleChanges(t *testing.T, rng *rand.Rand, settings delivery.DeliverySetting
 // cleared) is saved in both, one after another; the test prints the seed, and
 // EVALS_RULE_CHANGES_SEED draws a series again. After each change one pass of the first rewrites
 // what it moves, and the second walks every day again from no record of its rows' settings; the
-// first then holds the same day rows and members as the second (expectSameAsWalk).
+// first then holds the same day rows, members and stored figures as the second (expectSameAsWalk).
 // A change after which the whole walk holds what it held before moves no verdict and no card's
-// part: its pass builds no day (its report holds none) and writes no day row or member.
+// part: its pass builds no day (its report holds none) and writes no day row, member or figure.
 // Each change is logged with the days its pass built and the day rows it wrote.
 func TestASeededSeriesOfProductionRuleChangesRewritesWhatAWholeWalkWrites(t *testing.T) {
 	t.Parallel()
@@ -1451,11 +1530,90 @@ func TestAStagingGateRenamedToAJobSomePushRunsHoldRewritesWhatAWholeWalkWrites(t
 	t.Logf("the staging gate renamed to %s: the pass built the days %v and wrote %d day rows", renamed, built, len(moved))
 }
 
+// TestAParallelFoldOfTheStoredFiguresWritesWhatOneWorkerWrites: over a settled history of thirty
+// days, foldMovedDays folds the stored figures of every day of every eval, cut and deploy
+// repository of a project that holds a listed row it reads (its own rows, repo "", and each
+// repository's, its own or an owner key's it reads, eval_project_owners), once on one worker and
+// once on figureFoldWorkers, and the two answer the same rows, byte for byte, in the order
+// writeFigures sends them (sortByKey): a group's folds share its rows and parts and write into
+// neither (figurePlan.fold). Run it under -race, by name, which fails a fold that writes into what
+// the others read. The history holds no row stored under legionfacts.DefaultRepo, so each row's
+// cut is its repository.
+func TestAParallelFoldOfTheStoredFiguresWritesWhatOneWorkerWrites(t *testing.T) {
+	t.Parallel()
+	r := newRefresherRig(t)
+	deliveries := deliverytest.Seed(t, r.database.Pool, deliveryseed.Spec{Days: 30})
+	r.settle(t)
+	ctx, project := t.Context(), deliveries.Project
+	scope, folded, err := readFigureScope(ctx, r.database.Pool, r.build, project)
+	if err != nil || !folded {
+		t.Fatalf("read how far the figures of %s are folded: folded %t, %v", project, folded, err)
+	}
+	entries, err := readEntries(ctx, r.database.Pool, project, nil)
+	if err != nil {
+		t.Fatalf("read the evals of %s: %v", project, err)
+	}
+	rows, err := r.database.Pool.Query(ctx, `
+		select distinct o.project_key || substr(d.eval_id, length(o.owner) + 1), d.deploy_repo, d.repo, d.day
+		from eval_project_owners o join eval_days d on d.project_key = o.owner
+		where o.project_key = $1 and d.listed and d.day < $2
+	`, project, scope.through)
+	if err != nil {
+		t.Fatalf("read the days of %s's listed rows: %v", project, err)
+	}
+	moved := map[figureGroupKey]map[time.Time]bool{}
+	var group figureGroupKey
+	var day time.Time
+	if _, err := pgx.ForEachRow(rows, []any{&group.eval, &group.deployRepo, &group.repo, &day}, func() error {
+		if moved[group] == nil {
+			moved[group] = map[time.Time]bool{}
+		}
+		moved[group][day.UTC()] = true
+		return nil
+	}); err != nil {
+		t.Fatalf("read the days of %s's listed rows: %v", project, err)
+	}
+	fold := func(workers int) figureWrites {
+		t.Helper()
+		writes, err := foldMovedDays(ctx, r.database.Pool, scope, entriesByID(entries), moved, workers)
+		if err != nil {
+			t.Fatalf("fold the figures of %s on %d workers: %v", project, workers, err)
+		}
+		writes.sortByKey()
+		return writes
+	}
+	one, parallel := fold(1), fold(figureFoldWorkers)
+	if !reflect.DeepEqual(parallel, one) {
+		t.Errorf("on %d workers the fold answers %d ranges, %d gone ranges, %d days and %d gone days, and on one %d, %d, %d and %d, or other bytes",
+			figureFoldWorkers, len(parallel.ranges), len(parallel.goneRanges), len(parallel.days), len(parallel.goneDays),
+			len(one.ranges), len(one.goneRanges), len(one.days), len(one.goneDays))
+		for index := range min(len(one.ranges), len(parallel.ranges)) {
+			if !reflect.DeepEqual(parallel.ranges[index], one.ranges[index]) {
+				t.Errorf("the first range that differs: %+v on %d workers, %+v on one", parallel.ranges[index], figureFoldWorkers, one.ranges[index])
+				break
+			}
+		}
+	}
+	ranges := map[figureGroupKey]int{}
+	for _, row := range one.ranges {
+		ranges[figureGroupKey{eval: row.eval, figureCut: figureCut{repo: row.repo, deployRepo: row.deployRepo}}]++
+	}
+	most := 0
+	for _, count := range ranges {
+		most = max(most, count)
+	}
+	if most < 200 {
+		t.Errorf("the group of most ranges folds %d, and the check needs a group of many", most)
+	}
+	t.Logf("%d groups folded %d ranges (at most %d in a group) and %d days on one worker and on %d",
+		len(moved), len(one.ranges), most, len(one.days), figureFoldWorkers)
+}
+
 // TestARepositoryThatNeverDeployedHoldsWhatAWholeWalkHoldsOnceItsFirstRunsArrive: over a settled
 // history, the deploy repository moves to the history's second repository, which holds pull
 // requests and no run, and that repository then gets its first deploy runs (the deploy
 // repository's of the history's first three days, copied). The passes after them leave the
-// database holding the delivery and CI rows and the members of a second
+// database holding the delivery and CI rows, the members and the stored figures of a second
 // database that held the same runs and settings before its first walk: every day of the new
 // repository from its start on, the lead times of the days after its last deploy among them, and
 // its members of every pull request it counts. The change that brings the runs names their days
@@ -1491,8 +1649,8 @@ func TestARepositoryThatNeverDeployedHoldsWhatAWholeWalkHoldsOnceItsFirstRunsArr
 // TestAnUnmappedRepositorysFirstRunsKeepWhatAWholeWalkKeeps: over a settled history, a repository
 // with no pull request gets deploy runs (the deploy repository's, copied), which ship none of its
 // pull requests (it has none) and count for no project, so the change that brings them
-// writes no day. The passes after them leave the database holding the delivery and CI rows and the
-// members of a second database that held the same runs before its first
+// writes no day. The passes after them leave the database holding the delivery and CI rows, the
+// members and the stored figures of a second database that held the same runs before its first
 // walk: the members of every project's pull requests under that repository from its start on,
 // which the walk keeps for every repository that holds a run. The repositories that hold runs move
 // (syncKept), and the page builds the new repository's members of every day from its start on in
@@ -1518,7 +1676,7 @@ func TestAnUnmappedRepositorysFirstRunsKeepWhatAWholeWalkKeeps(t *testing.T) {
 // TestASeriesWhoseFirstDayLosesItsInputBeginsWhereAWholeWalkBeginsIt: over a settled history,
 // every pull request merged on the first day of the main project's pr-open-to-merge is merged a
 // day later, so that day holds no input of it. The passes after it leave the database holding the
-// delivery and CI rows and the members of a second database that made the
+// delivery and CI rows, the members and the stored figures of a second database that made the
 // same move before its first walk: the series begins on the next day with input, and the day that
 // lost its input holds no row of it, where it kept its zero row before (the store's first day of
 // the series was that day itself). The page drops the zero row and, in the same commit, the
@@ -1553,10 +1711,11 @@ func TestASeriesWhoseFirstDayLosesItsInputBeginsWhereAWholeWalkBeginsIt(t *testi
 	t.Logf("%s's pr-open-to-merge began on %s and holds rows of %v after", main, first.Format(time.DateOnly), after)
 }
 
-// recordWrites makes every transaction that writes a day row or a member record itself as it
-// commits: a constraint trigger deferred to the commit on eval_days and eval_day_members notes the
-// transaction's id beside the table. It answers the tables each transaction recorded since the
-// last call wrote, by transaction id. The table and the triggers are the test database's alone.
+// recordWrites makes every transaction that writes a day row, a member or a stored figure record
+// itself as it commits: a constraint trigger deferred to the commit on eval_days, eval_day_members,
+// eval_range_figures and eval_day_figures notes the transaction's id beside the table. It answers
+// the tables each transaction recorded since the last call wrote, by transaction id. The table and
+// the triggers are the test database's alone.
 func recordWrites(t *testing.T, r rig) func() map[int64][]string {
 	t.Helper()
 	statements := []string{
@@ -1567,7 +1726,7 @@ func recordWrites(t *testing.T, r rig) func() map[int64][]string {
 			return null;
 		end $$`,
 	}
-	for _, table := range []string{"eval_days", "eval_day_members"} {
+	for _, table := range []string{"eval_days", "eval_day_members", "eval_range_figures", "eval_day_figures"} {
 		statements = append(statements, `create constraint trigger evals_test_record_write after insert or update or delete on `+table+`
 			deferrable initially deferred for each row execute function evals_test_record_write()`)
 	}
@@ -1601,19 +1760,23 @@ const dayRowsAndMembersPrint = `
 		coalesce((select string_agg(md5(d::text), '' order by d.project_key, d.eval_id, d.writer, d.deploy_repo, d.series, d.repo, d.day) from eval_days d), '') || '|' ||
 		coalesce((select string_agg(md5(m::text), '' order by m.project_key, m.family, m.deploy_repo, m.row_key) from eval_day_members m), '')`
 
-// storedPrint is one fingerprint of every stored day row and member, read by one statement, so of
-// one snapshot: what a reader of that moment can see of them.
+// storedPrint is one fingerprint of every stored day row, member and stored figure, read by one
+// statement, so of one snapshot: what a reader of that moment can see of them.
 const storedPrint = `
-	select md5(` + dayRowsAndMembersPrint + `)`
+	select md5(` + dayRowsAndMembersPrint + ` || '|' ||
+		coalesce((select string_agg(md5(f::text), '' order by md5(f::text)) from eval_range_figures f), '') || '|' ||
+		coalesce((select string_agg(md5(f::text), '' order by md5(f::text)) from eval_day_figures f), ''))`
 
 // storedSettingsPrint fingerprints the rows, members and recorded settings in one snapshot.
+// Use readSettingsSnapshot beside it: a settings rewrite can leave raw stored figures stale.
 const storedSettingsPrint = `
 	select md5(` + dayRowsAndMembersPrint + `) || ' ' || coalesce((
 		select md5(s::text) from (
 			select production_job_names, production_apply_step_name, staging_e2e_job_name, staging_apply_job_name, deploy_repo
 			from eval_days_settings) s), 'none')`
 
-// readSettingsSnapshot fingerprints the day rows, members and recorded settings in one snapshot.
+// readSettingsSnapshot fingerprints the day rows, members and recorded settings beside what
+// the project's own and deploy repository cuts answer, not the raw figures of marked evals.
 func readSettingsSnapshot(t *testing.T, registry *Store, project, repo string) string {
 	t.Helper()
 	ctx := t.Context()
@@ -1628,7 +1791,22 @@ func readSettingsSnapshot(t *testing.T, registry *Store, project, repo string) s
 		t.Errorf("read the day rows, members and settings: %v", err)
 		return ""
 	}
-	return print
+	page, err := CurrentIn(ctx, tx, []string{project}, "", 200, 0)
+	if err != nil {
+		t.Errorf("read %s's evals in the settings snapshot: %v", project, err)
+		return ""
+	}
+	first, past := moveShapes()[0], pastShapes()[0]
+	var out strings.Builder
+	out.WriteString(print)
+	for _, repos := range [][]string{nil, {repo}} {
+		state := readListStateIn(t, tx, project, repos, page.Items, first.window, first.compare, past.window, past.compare)
+		for _, shape := range []readShape{first, past} {
+			stated, _, _ := state.values(t, shape.window, &shape.compare)
+			fmt.Fprint(&out, " ", stated)
+		}
+	}
+	return out.String()
 }
 
 // commitPrints records what snapshot reads (or storedPrint by default) on the rig's own pool
@@ -1780,16 +1958,16 @@ func (r *refresherRig) walkRecord(t *testing.T) string {
 // walk two days each, so a walk moved back would need several, each of spanChanges is made, and
 // then one pass. That pass:
 //
-//   - commits every day row and member it writes in one transaction (recordWrites);
+//   - commits every day row, member and stored figure it writes in one transaction (recordWrites);
 //   - logs one eval_days change of each eval whose rows moved, as the projects that read it read
 //     it (readerEvals: an owner key's under each project that reads the key, none where no
 //     project does), and none of any other eval, each carrying the rebuild's mark
 //     (delivery.EvalDaysWrittenByRebuild);
 //   - leaves no reader a state other than the one before it and the one after it: the fingerprint
-//     of the rows and members read after each of its commits (commitPrints) is one of the
+//     of the rows, members and figures read after each of its commits (commitPrints) is one of the
 //     two;
 //   - leaves the delivery walk's record as it stood, and no walk with days to build;
-//   - and leaves the database holding the delivery and CI rows and the members
+//   - and leaves the database holding the delivery and CI rows, the members and the stored figures
 //     of a second database that made the same change before its first walk (expectSameAsWalk).
 func TestARewoundSpanLandsInOneCommitAsAWholeWalkHoldsIt(t *testing.T) {
 	t.Parallel()
@@ -2041,8 +2219,8 @@ type spanSeriesChange struct {
 // gone, E and C together) is made in both, one after another; the test prints the seed, and
 // EVALS_SPAN_CHANGES_SEED draws a series again. After each change one pass of the first rebuilds
 // what it moves and leaves no walk with days to build, and the second walks every day again from
-// no record of its rows' settings; the first then holds the same day rows and members as the
-// second (expectSameAsWalk).
+// no record of its rows' settings; the first then holds the same day rows, members and stored
+// figures as the second (expectSameAsWalk).
 func TestASeededSeriesOfSpanChangesLandsInOnePassEachAsAWholeWalkHoldsThem(t *testing.T) {
 	t.Parallel()
 	seed := rand.Uint64()
@@ -2410,8 +2588,9 @@ func TestAPullRequestLeavingTheDaysBeforeItsRepositorysHistoryRewritesTheDeployT
 // takes (DeployRepoIn's deploy repository, BuiltSettingsIn's every field eval_days_settings
 // records) at the old settings until the refresher's pass commits, and at the new ones once it
 // has: the record moves in the commit that brings the rows to the settings, not at the save. And
-// no reader sees the one move without the other: at each commit of the pass, the rows, members
-// and recorded settings all agree with the state before the pass or the state after it.
+// no reader sees the one move without the other: at each commit of the pass, the rows, members,
+// recorded settings and the answers of a first paint and an older window all agree with the
+// state before the pass or the state after it. Raw stored figures can change during the refold.
 func TestTheReadsSettingsMoveWithTheCommitThatBringsTheRowsToThem(t *testing.T) {
 	t.Parallel()
 	r, deliveries := newSettingsRig(t, walkBatch)
@@ -2452,6 +2631,7 @@ func TestTheReadsSettingsMoveWithTheCommitThatBringsTheRowsToThem(t *testing.T) 
 		}
 		rowsBefore, before := rows.read(), prints.read()
 		r.pass(t)
+		expectTruth(t, change.name, r.storedFigures(t), r.truthFigures(t))
 		after := prints.read()
 		if repo, built := read(change.name + ", after the pass"); repo != settings.DeployRepo || !sameBuiltSettings(built, settings) {
 			t.Errorf("%s: after the pass a read takes the deploy repository %s and the production jobs %v, want the new ones, %s and %v",
@@ -2474,7 +2654,7 @@ func TestTheReadsSettingsMoveWithTheCommitThatBringsTheRowsToThem(t *testing.T) 
 // of the evals takes (DeployRepoIn): none after the production rule moved, whose rewrite moves rows
 // and logs a change of each eval it moved, under that eval's project; exactly one after the deploy
 // repository moved alone, which moves no row; and exactly one after both moved back together,
-// beside the rewrite's own changes.
+// beside the rewrite's own changes. After each, the stored figures are the fold of the day rows.
 func TestASettingsChangeSaysTheRowsStandAtItWhereItMovesTheDeployRepository(t *testing.T) {
 	t.Parallel()
 	r, deliveries := newSettingsRig(t, walkBatch)
@@ -2522,6 +2702,7 @@ func TestASettingsChangeSaysTheRowsStandAtItWhereItMovesTheDeployRepository(t *t
 		if (ofEvals > 0) != change.rows {
 			t.Errorf("%s: the pass logged %d eval_days changes of an eval, and the change moves rows is %t", change.name, ofEvals, change.rows)
 		}
+		expectTruth(t, change.name, r.storedFigures(t), r.truthFigures(t))
 		t.Logf("%s: the pass logged %d eval_days changes of an eval and %d of no eval", change.name, ofEvals, applied)
 	}
 }

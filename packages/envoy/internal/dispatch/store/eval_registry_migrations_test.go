@@ -593,20 +593,23 @@ func TestAnUpdateThatMovesADayRowsDayLogsBothDays(t *testing.T) {
 	}
 }
 
-// TestTheTablesARewriteUpdatesHoldTheOptionsThatKeepTheirSize: eval_days is created with
-// fillfactor 80 (migration 20261117100006). A write of day rows updates each row it sends whose
-// values moved (the upserts' `is distinct from` leaves the rest) and moves no column an index
-// holds, so the fifth of each page left free keeps each update of a day row on its page (HOT),
-// writing no index entry; at the default of 100 almost none is, and the table grows with every
-// write until a vacuum. eval_days is also vacuumed after every 1,000 inserts, with its index pass,
-// since a write of a day deletes and inserts rows of it too and an insert reuses a deleted row's
-// space only after a vacuum records it: at autovacuum's defaults the table grew with every write
-// and was never vacuumed. The test reads the options the table holds, not its size.
+// TestTheTablesARewriteUpdatesHoldTheOptionsThatKeepTheirSize: eval_days, eval_range_figures and
+// eval_day_figures are created with fillfactor 80 (migrations 20261117100006 and 20261120072042).
+// A write of day rows or of stored figures updates each row it sends whose values moved (the
+// upserts' `is distinct from` leaves the rest) and moves no column an index holds, so the fifth of
+// each page left free keeps each update on its page (HOT), writing no index entry; at the default
+// of 100 almost none is, and each table grows with every write until a vacuum. eval_days is also
+// vacuumed after every 1,000 inserts, with its index pass, since a write of a day deletes and
+// inserts rows of it too and an insert reuses a deleted row's space only after a vacuum records
+// it: at autovacuum's defaults the table grew with every write and was never vacuumed. The test
+// reads the options each table holds, not its size.
 func TestTheTablesARewriteUpdatesHoldTheOptionsThatKeepTheirSize(t *testing.T) {
 	ctx := context.Background()
 	store := migratedEmptyStore(t)
 	want := map[string][]string{
-		"eval_days": {"fillfactor=80", "autovacuum_vacuum_insert_threshold=1000", "autovacuum_vacuum_insert_scale_factor=0", "vacuum_index_cleanup=on"},
+		"eval_days":          {"fillfactor=80", "autovacuum_vacuum_insert_threshold=1000", "autovacuum_vacuum_insert_scale_factor=0", "vacuum_index_cleanup=on"},
+		"eval_range_figures": {"fillfactor=80"},
+		"eval_day_figures":   {"fillfactor=80"},
 	}
 	for table, options := range want {
 		var held []string

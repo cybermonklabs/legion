@@ -3,6 +3,7 @@ package evals
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -284,6 +285,120 @@ func TestALargeRegistryReadBoundsItsSeriesStatements(t *testing.T) {
 	}
 }
 
+func TestARequestForAnotherSpellingReadsTheOneStoredCutAndItsMark(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	ctx, pool := t.Context(), r.database.Pool
+	const storedRepo, requestedRepo = "Acme/Web", "acme/web"
+	window := Range{From: at(4, 0, 0), To: at(11, 0, 0)}
+	catalogued := entryOf(t, SlugPROpenToMerge)
+	entry := Entry{Definition: catalogued.definition, Series: catalogued.series}
+	entry.Definition.ProjectKey = r.project
+	entry.Definition.EvalID = EvalID(r.project, SlugPROpenToMerge)
+	if _, err := pool.Exec(ctx, `
+		insert into eval_days (project_key, eval_id, series, repo, day, listed, n, samples, built_by)
+		values ($1, $2, 'minutes', $3, $4, true, 1, '{12}', 'test')`,
+		r.project, entry.Definition.EvalID, storedRepo, window.From); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `insert into eval_figures_built (project_key, through, built_by) values ($1, $2, 'test')`, r.project, window.To); err != nil {
+		t.Fatal(err)
+	}
+	figures := encodeFigures(map[string]Statistics{"minutes": {"median": new(12.0)}}, nil)
+	if _, err := pool.Exec(ctx, `
+		insert into eval_range_figures (project_key, repo, days, end_day, eval_id, fold_key, figures, oldest_updated_at, built_by)
+		values ($1, $2, 7, $3, $4, $5, $6, now(), 'test')`,
+		r.project, storedRepo, window.To, entry.Definition.EvalID, foldKeyOf(entry), figures); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		insert into eval_day_figures (project_key, repo, day, eval_id, fold_key, figures, rows_stamp, built_by)
+		values ($1, $2, $3, $4, $5, $6, 0, 'test')`,
+		r.project, storedRepo, window.From, entry.Definition.EvalID, foldKeyOf(entry), figures); err != nil {
+		t.Fatal(err)
+	}
+	read := func(repo string) ([]SeriesValues, bool) {
+		t.Helper()
+		repos, err := StoredRepos(ctx, pool, []string{r.project}, []string{repo})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(repos, []string{storedRepo}) || !FiguresOffered(repos, window, nil) {
+			t.Fatalf("%q resolved to %v, want the one stored cut %q", repo, repos, storedRepo)
+		}
+		got, err := ReadStoredFiguresIn(ctx, pool, []string{r.project}, []Entry{entry}, "", repos, window, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		values, _, served := got.SeriesValues(entry, map[string]time.Time{"minutes": window.From}, window, nil)
+		return values, served
+	}
+	for _, repo := range []string{storedRepo, requestedRepo} {
+		values, served := read(repo)
+		if !served || len(values) != 1 || showValue(values[0].Window["median"]) != "12" || len(values[0].Days) != 1 {
+			t.Errorf("%q: cached read served=%t with %+v, want median 12 and one day", repo, served, values)
+		}
+	}
+	if _, err := pool.Exec(ctx, `
+		insert into eval_figure_cuts_stale (project_key, repo, generation) values ($1, $2, 1)`, r.project, storedRepo); err != nil {
+		t.Fatal(err)
+	}
+	if _, served := read(requestedRepo); served {
+		t.Errorf("%q was served despite the stale mark on %q", requestedRepo, storedRepo)
+	}
+}
+
+func TestARepositoryReadFoldsBothStoredSpellingsAndThePublishedDefault(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	ctx, pool := t.Context(), r.database.Pool
+	const published, delivered = "acme/web", "Acme/Web"
+	owner := OwnerKey(delivered, nil, nil)
+	day := at(4, 0, 0)
+	window := Range{From: day, To: day.AddDate(0, 0, 7)}
+	if _, err := pool.Exec(ctx, `insert into eval_days_defaults (project_key, repo) values ($1, $2)`, r.project, published); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		insert into eval_days (project_key, eval_id, series, repo, day, listed, n, sum, built_by)
+		values ($1, $2, 'hours', $3, $7, true, 1, 4, 'test'),
+		       ($4, $5, 'minutes', $6, $7, true, 2, 7, 'test')
+	`, r.project, EvalID(r.project, SlugLegionWorkTime), legionfacts.DefaultRepo,
+		owner, EvalID(owner, SlugPROpenToMerge), delivered, day); err != nil {
+		t.Fatal(err)
+	}
+	entries := []Entry{
+		{Definition: Definition{ProjectKey: r.project, EvalID: EvalID(r.project, SlugLegionWorkTime), Source: SourceFoldWorkTime}},
+		{Definition: Definition{ProjectKey: r.project, EvalID: EvalID(r.project, SlugPROpenToMerge), Source: SourceFoldLeadTime}},
+	}
+	projects := []string{r.project}
+	for _, repo := range []string{published, delivered, "ACME/WEB"} {
+		repos, err := StoredRepos(ctx, pool, projects, []string{repo})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(repos, []string{delivered, published}) || FiguresOffered(repos, window, nil) {
+			t.Errorf("%q resolved to %v, want both stored spellings and a day-row fold", repo, repos)
+		}
+		rows, err := DayWindowIn(ctx, pool, projects, entries, "", repos, window, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]int{}
+		for _, row := range rows {
+			got[row.EvalID] += row.Part.N
+		}
+		if len(got) != 2 || got[entries[0].Definition.EvalID] != 1 || got[entries[1].Definition.EvalID] != 2 {
+			t.Errorf("window for %q counted %v, want one Legion and two delivery samples", repo, got)
+		}
+	}
+	missing := []string{"No/Such-Repository"}
+	repos, err := StoredRepos(ctx, pool, projects, missing)
+	if err != nil || !slices.Equal(repos, missing) {
+		t.Errorf("resolve an unknown name: %v, %v; want the name as given", repos, err)
+	}
+}
+
 func TestStoredReposProbesOneIndexEntryPerRepository(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
@@ -353,6 +468,114 @@ func dayLabels(days []WindowRow) []string {
 	}
 	sort.Strings(labels)
 	return labels
+}
+
+// TestTheListReadsOfAFullPageOfTheLargestEvalsSendBoundedStatements: the reads the list read makes
+// of a full page of evals (200, the most a page holds), each a logged eval of MaxEvalSeries series
+// folded as quantiles whose names and slug are the largest a key holds, over a window and a compare
+// range: the day rows (DayWindowIn), the series' first days (FirstDaysIn) and the stored figures
+// of a project whose figures are built through both ranges (ReadStoredFiguresIn, its range and day
+// figures reads among them), each on the pool, send statements that each take at most
+// statementBytes of parameters as pgx encodes them, the day rows' in several; and the day rows of
+// the three evals that hold some come back once each, each with its samples, and their first days
+// with them.
+func TestTheListReadsOfAFullPageOfTheLargestEvalsSendBoundedStatements(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	const page = 200
+	day := at(3, 0, 0)
+	largest := func(prefix string, index int) string {
+		head := fmt.Sprintf("%s%04d-", prefix, index)
+		return head + strings.Repeat("x", maxKeyBytes-len(head))
+	}
+	entries := make([]Entry, page)
+	for index := range entries {
+		slug := largest("e", index)
+		evalID := EvalID(r.project, slug)
+		entry := Entry{Definition: Definition{EvalID: evalID, ProjectKey: r.project, Slug: slug, Source: SourceLogged}}
+		for series := range MaxEvalSeries {
+			entry.Series = append(entry.Series, Series{EvalID: evalID, Series: largest("s", series),
+				SeriesComputation: SeriesComputation{Role: RoleHeadline, Listed: true, Agg: AggQuantile}})
+		}
+		entries[index] = entry
+	}
+	// Three of the evals hold day rows on day: two values of their first series and one of their last.
+	held := []int{0, page / 2, page - 1}
+	for _, index := range held {
+		var rows []json.RawMessage
+		for at, reading := range []struct {
+			series int
+			value  float64
+		}{{0, 1}, {0, 2}, {MaxEvalSeries - 1, 3}} {
+			rows = append(rows, row(t, map[string]any{"series": largest("s", reading.series), "row_kind": "run", "row_key": fmt.Sprint(at),
+				"value": reading.value, "measured_at": day.Add(time.Duration(at) * time.Hour)}))
+		}
+		r.write(t, largest("e", index), alice, rows...)
+	}
+	if _, err := r.database.Pool.Exec(t.Context(), `insert into eval_figures_built (project_key, through, built_by) values ($1, $2, 'test')`,
+		r.project, day.AddDate(0, 0, 1)); err != nil {
+		t.Fatalf("mark %s's stored figures built: %v", r.project, err)
+	}
+	statements := &sentStatements{}
+	traced := New(storetest.TracedStore(t, r.database, statements), r.documents, r.registry.events, r.registry.attributor)
+	window, compare := Range{From: day, To: day.AddDate(0, 0, 1)}, Range{From: day.AddDate(0, 0, -7), To: day.AddDate(0, 0, -6)}
+	days, err := DayWindowIn(t.Context(), traced.database.Pool, []string{r.project}, entries, "", nil, window, &compare)
+	if err != nil {
+		t.Fatalf("read the day rows of %d evals: %v", page, err)
+	}
+	firsts, err := FirstDaysIn(t.Context(), traced.database.Pool, entries, "")
+	if err != nil {
+		t.Fatalf("read the first days of %d evals: %v", page, err)
+	}
+	if _, err := ReadStoredFiguresIn(t.Context(), traced.database.Pool, []string{r.project}, entries, "", nil, window, &compare); err != nil {
+		t.Fatalf("read the stored figures of %d evals: %v", page, err)
+	}
+	sent := r.measured(t, statements.take())
+	windows := 0
+	figures := map[string]bool{}
+	for _, statement := range sent {
+		for _, table := range []string{"eval_range_figures", "eval_day_figures"} {
+			if strings.Contains(statement.sql, "from "+table) {
+				figures[table] = true
+			}
+		}
+		if statement.bytes > statementBytes {
+			t.Errorf("the list's reads sent %.80q with %d bytes of parameters as pgx encodes them, past %d", strings.Join(strings.Fields(statement.sql), " "), statement.bytes, statementBytes)
+		}
+		if strings.Contains(statement.sql, "then samples end") {
+			windows++
+		}
+	}
+	if windows < 2 {
+		t.Errorf("the day rows of %d evals of %d series were read in %d statements, and the check needs them cut", page, MaxEvalSeries, windows)
+	}
+	if len(figures) != 2 {
+		t.Errorf("the stored figures of %d evals were read from %v, and the check needs both their range and their day figures read", page, slices.Sorted(maps.Keys(figures)))
+	}
+	var want, got []string
+	for _, index := range held {
+		evalID := entries[index].Definition.EvalID
+		want = append(want, fmt.Sprintf("%.6s %.6s 2", evalID[len(r.project)+1:], largest("s", 0)), fmt.Sprintf("%.6s %.6s 1", evalID[len(r.project)+1:], largest("s", MaxEvalSeries-1)))
+		for _, series := range []string{largest("s", 0), largest("s", MaxEvalSeries-1)} {
+			if first, ok := firsts[evalID][series]; !ok || !first.Equal(day) {
+				t.Errorf("the first day of %.6s's series %.6s is %v (%t), want %s", evalID[len(r.project)+1:], series, first, ok, day.Format(time.DateOnly))
+			}
+		}
+	}
+	for _, one := range days {
+		if one.Range != RangeWindow || !one.Part.Day.Equal(day) || one.Part.N != len(one.Part.Samples) {
+			t.Errorf("a day row of %.6s's series %.6s answers %s on %s with n %d and samples %v, want the window's day and its samples",
+				one.EvalID[len(r.project)+1:], one.Part.Series, one.Range, one.Part.Day.Format(time.DateOnly), one.Part.N, one.Part.Samples)
+		}
+		got = append(got, fmt.Sprintf("%.6s %.6s %d", one.EvalID[len(r.project)+1:], one.Part.Series, len(one.Part.Samples)))
+	}
+	slices.Sort(want)
+	slices.Sort(got)
+	if !slices.Equal(got, want) {
+		t.Errorf("the day rows read are %v, want %v", got, want)
+	}
+	largestBytes, what := largestStatement(sent)
+	t.Logf("%d statements, %d of the day rows; the largest %d bytes of parameters (%s), of %d", len(sent), windows, largestBytes, what, statementBytes)
 }
 
 // listedValues is each of project's evals' values over window and compare (nil for none) as the
@@ -572,9 +795,4 @@ func TestAWindowTheWalkHasNotBuiltReadsNoDataUntilItHas(t *testing.T) {
 		t.Logf("%s: the first pass built %s's days through %s; %d reads of its %s evals checked", one.walk, one.project,
 			one.next.AddDate(0, 0, -1).Format(time.DateOnly), checked, one.walk)
 	}
-}
-
-// daysText is r's days as a message names them.
-func daysText(r Range) string {
-	return r.From.Format(time.DateOnly) + ".." + r.To.Format(time.DateOnly)
 }

@@ -633,6 +633,41 @@ func TestAChangedShippingMemberOwesTheOldRunUnderAnotherOwner(t *testing.T) {
 	}
 }
 
+func TestALargeNamedFigureReadBoundsItsDefinitionStatements(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	ids := make([]string, 600)
+	for i := range ids {
+		slug := fmt.Sprintf("eval-%03d-", len(ids)-i) + strings.Repeat("x", 500)
+		ids[i] = EvalID(r.project, slug)
+		if i == 0 || i == len(ids)-1 {
+			r.write(t, slug, alice, row(t, map[string]any{
+				"series": "minutes", "row_kind": "run", "row_key": "one", "value": 1, "measured_at": at(3, 9, 0),
+			}))
+		}
+	}
+	trace := &sentStatements{}
+	pool := storetest.TracedStore(t, r.database, trace).Pool
+	entries, err := readEntries(t.Context(), pool, r.project, append(ids, ids[0]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, entry := range entries {
+		got = append(got, entry.Definition.EvalID)
+		if len(entry.Series) != 1 || entry.Series[0].Series != "minutes" {
+			t.Errorf("entry %.13q has %v, want the minutes series", entry.Definition.EvalID, entry.Series)
+		}
+	}
+	if !slices.Equal(got, []string{ids[len(ids)-1], ids[0]}) {
+		t.Error("the read did not return exactly the two stored entries in slug order")
+	}
+	largest, _ := largestStatement(r.measured(t, trace.take()))
+	if largest > 256<<10 {
+		t.Errorf("definition read sent %d parameter bytes, past 256 KiB", largest)
+	}
+}
+
 // encodedBytes is the bytes args, the arguments of a statement, take as pgx sends them as the
 // types oids: each encoded as its parameter's type, in the format pgx sends it in (a string as
 // text, as pgx's ExtendedQueryBuilder chooses, any other argument in its type's format), with 4
@@ -660,10 +695,10 @@ func encodedBytes(t *testing.T, oids []uint32, args []any) int {
 
 // paramEstimate is the most bytes args, the arguments of a statement, take as pgx encodes them,
 // estimated from the arguments as statementChunks' callers estimate a statement's (paramBytes,
-// and dayRowBytes or dayUpdateBytes): 4 bytes of length before each argument, a string's bytes,
-// and an array's header and, for each element, 4 bytes of length and its bytes, a string's or a
-// byte slice's length (none for a null string), 1 for a bool and at most 8 for a number, a date
-// or a time, null or not.
+// and upsertBytes, deleteBytes, dayRowBytes or dayUpdateBytes): 4 bytes of length before each
+// argument, a string's bytes, and an array's header and, for each element, 4 bytes of length and
+// its bytes, a string's or a byte slice's length (none for a null string), 1 for a bool and at
+// most 8 for a number, a date or a time, null or not.
 func paramEstimate(t *testing.T, args []any) int {
 	t.Helper()
 	bytes := 4 * len(args)
@@ -800,7 +835,7 @@ func largestStatement(statements []sentStatement) (int, string) {
 }
 
 // keyOrderOf is the positions, from 0, of the n keys the arrays args hold, in the byte order
-// query (dayRowKeyOrder or dayKeyOrder) answers them in.
+// query (rangeKeyOrder, dayFigureKeyOrder, dayRowKeyOrder or dayKeyOrder) answers them in.
 func keyOrderOf(t *testing.T, q delivery.Querier, n int, query string, args ...any) []int {
 	t.Helper()
 	rows, err := q.Query(t.Context(), query, args...)
