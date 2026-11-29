@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -31,6 +32,12 @@ const (
 	testAccount  = "system:serviceaccount:example-ns:example-worker"
 )
 
+// testStart is the moment each row's fake clock starts at, which the issuer and every verifier of
+// the row read. It lies in the wall clock's past, so a moment left on the wall clock fails its row:
+// a verifier that read it would find each token expired, and an issuer that read it would stamp a
+// token or a device grant that the fake's moments judge wrongly.
+var testStart = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+
 // lockedBuffer is the command's stderr, read by the test while the command still writes it.
 type lockedBuffer = logtest.Buffer
 
@@ -39,48 +46,49 @@ var listening = regexp.MustCompile(`issuer listening url=(\S+)`)
 // awaitListening waits for the command to log its URL on stderr and answers it.
 func awaitListening(t *testing.T, stderr *lockedBuffer) string {
 	t.Helper()
-	var url string
-	if !testwait.Holds(10*time.Second, 10*time.Millisecond, func() bool {
-		match := listening.FindStringSubmatch(stderr.String())
-		if match == nil {
-			return false
-		}
-		url = match[1]
-		return true
-	}) {
-		t.Fatalf("the issuer never logged its URL:\n%s", stderr.String())
-	}
-	return url
+	line := testwait.Next(t, "the issuer's line naming its URL", stderr.Stream(), listening.MatchString)
+	return listening.FindStringSubmatch(line)[1]
+}
+
+// endedContext is a context ended before the command runs, for a row that pins a usage refusal:
+// a refusal exits 2 before any issuer runs, and a flag the command wrongly takes reaches serve,
+// which writes its files and returns 0 at its first select, an exit the row reports.
+func endedContext() context.Context {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	return ctx
 }
 
 // TestTheTokenFileVerifiesAgainstTheIssuerAndIsRewrittenBeforeItLapses runs the issuer with a
 // lifetime of seconds: the file it writes before it reports its URL holds a token the broker's own
 // verifier accepts for the account and audience asked for, bound to a pod and living exactly the
 // lifetime, and four fifths of the way through that life the file holds a new token for the same
-// pod, as a kubelet rewrites a projected token.
+// pod, as a kubelet rewrites a projected token. The issuer and the verifier read one clock, the
+// row's fake, which starts at testStart: a verifier on the wall clock would refuse each token as
+// expired, so the row passes only with issuance and expiry on the one fake.
 func TestTheTokenFileVerifiesAgainstTheIssuerAndIsRewrittenBeforeItLapses(t *testing.T) {
-	// Long enough that the rewrite at four fifths of the life has real slack on a loaded
-	// machine: a shorter one let the first token lapse between the rewriter waking and the
-	// test's next read, which the read below would have called a token that does not verify.
+	// The row's own lifetime, not tokenLifetime: a minter that minted its own whatever serve is
+	// given fails the life read below.
 	const lifetime = 6 * time.Second
+	fake := clocktest.New(testStart)
 	file := filepath.Join(t.TempDir(), "token")
 	var stderr lockedBuffer
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan int, 1)
 	go func() {
-		done <- serve(ctx, []tokenSpec{{audience: testAudience, account: testAccount, file: file}}, nil, codeFlow{}, lifetime, &stderr)
+		done <- serve(ctx, fake, []tokenSpec{{audience: testAudience, account: testAccount, file: file}}, nil, codeFlow{}, lifetime, &stderr)
 	}()
 	t.Cleanup(func() {
 		cancel()
-		if code := <-done; code != 0 {
+		if code := testwait.Receive(t, "serve's return once its context ended", done); code != 0 {
 			t.Errorf("serve returned %d after its context ended, want 0\n%s", code, stderr.String())
 		}
 	})
 
 	issuerURL := awaitListening(t, &stderr)
-	verifier, err := oidc.New(context.Background(), issuerURL, testAudience)
+	verifier, err := oidc.NewOn(context.Background(), issuerURL, testAudience, fake)
 	if err != nil {
-		t.Fatalf("oidc.New(%s): %v", issuerURL, err)
+		t.Fatalf("oidc.NewOn(%s): %v", issuerURL, err)
 	}
 	readRaw := func() string {
 		t.Helper()
@@ -105,6 +113,10 @@ func TestTheTokenFileVerifiesAgainstTheIssuerAndIsRewrittenBeforeItLapses(t *tes
 		t.Fatalf("the token names subject %q, pod %q and a life of %s, want %s, a pod, and %s",
 			claims.Subject, claims.PodUID, claims.Expiry.Sub(claims.IssuedAt), testAccount, lifetime)
 	}
+	if !claims.IssuedAt.Equal(testStart) || !claims.Expiry.Equal(testStart.Add(lifetime)) {
+		t.Fatalf("the first token is issued at %s and expires at %s, want %s and %s: minted as serve began, on its clock",
+			claims.IssuedAt.UTC(), claims.Expiry.UTC(), testStart, testStart.Add(lifetime))
+	}
 	info, err := os.Stat(file)
 	if err != nil {
 		t.Fatal(err)
@@ -113,19 +125,31 @@ func TestTheTokenFileVerifiesAgainstTheIssuerAndIsRewrittenBeforeItLapses(t *tes
 		t.Fatalf("the token file's mode is %v, want 0600: it is a credential", info.Mode().Perm())
 	}
 
-	var second string
-	if !testwait.Holds(3*lifetime, 20*time.Millisecond, func() bool {
-		// Only the rewritten token is verified: the first one is allowed to lapse while this
-		// loop waits, and verifying it again would make a slow machine look like a broken
-		// issuer.
-		second = readRaw()
-		return second != first
-	}) {
-		t.Fatalf("the token file still holds its first token %s after it was minted, want it rewritten before it lapses", 3*lifetime)
+	// The rewrite comes before the lapse: its tick is armed four fifths of the way through the
+	// first token's life, and until the clock reaches it the file holds the first token.
+	rewriteAt := testStart.Add(lifetime * 4 / 5)
+	fake.AwaitArmedAt(t, "the token file's rewrite, four fifths of the way through the first token's life", rewriteAt)
+	if raw := readRaw(); raw != first {
+		t.Fatalf("the token file holds %s before its rewrite's moment, want its first token %s", raw, first)
+	}
+	fake.Set(rewriteAt)
+	// clock.Ticker arms the tick after the rewrite only once the rewrite has returned, so once it
+	// is armed the file holds the new token.
+	fake.AwaitArmedAt(t, "the tick after the rewrite, armed once the rewrite is done", testStart.Add(lifetime*8/5))
+	second := readRaw()
+	if second == first {
+		t.Fatalf("the token file still holds its first token %s once its rewrite at %s is done", first, rewriteAt)
 	}
 	rewritten := verify(second)
 	if rewritten.PodUID != claims.PodUID || rewritten.Subject != testAccount {
 		t.Fatalf("the rewritten token names %s's pod %q, want %s's pod %q kept across rewrites", rewritten.Subject, rewritten.PodUID, testAccount, claims.PodUID)
+	}
+	// The issuer writes whole Unix seconds (mintToken's now.Unix()): the rewrite at start + 4.8 s
+	// is issued at start + 4 s, and its expiry, start + 10.8 s, is written start + 10 s.
+	wantIssued, wantExpiry := testStart.Add(4*time.Second), testStart.Add(10*time.Second)
+	if !rewritten.IssuedAt.Equal(wantIssued) || !rewritten.Expiry.Equal(wantExpiry) || rewritten.Expiry.Sub(rewritten.IssuedAt) != lifetime {
+		t.Fatalf("the rewritten token is issued at %s and expires at %s, a life of %s; want %s, %s and %s",
+			rewritten.IssuedAt.UTC(), rewritten.Expiry.UTC(), rewritten.Expiry.Sub(rewritten.IssuedAt), wantIssued, wantExpiry, lifetime)
 	}
 }
 
@@ -134,10 +158,10 @@ func TestTheTokenFileVerifiesAgainstTheIssuerAndIsRewrittenBeforeItLapses(t *tes
 func TestRunRefusesATokenItCannotMint(t *testing.T) {
 	for _, tc := range []struct{ value, says string }{
 		{"legion-broker-dev=" + testAccount, "want <audience>=<service account>=<file>"},
-		{"legion-broker-dev=ada@example.com=/tmp/token", `service account "ada@example.com" is not system:serviceaccount:<namespace>:<name>`},
+		{"legion-broker-dev=ada@example.com=" + filepath.Join(t.TempDir(), "token"), `service account "ada@example.com" is not system:serviceaccount:<namespace>:<name>`},
 	} {
 		var stderr lockedBuffer
-		if code := run(context.Background(), []string{"--token", tc.value}, &stderr); code != exitUsageError || !strings.Contains(stderr.String(), tc.says) {
+		if code := run(endedContext(), clocktest.New(testStart), []string{"--token", tc.value}, &stderr); code != exitUsageError || !strings.Contains(stderr.String(), tc.says) {
 			t.Errorf("--token %s: exit %d, stderr %q; want %d saying %q", tc.value, code, stderr.String(), exitUsageError, tc.says)
 		}
 	}
@@ -164,24 +188,24 @@ const (
 // issuer sends the browser.
 var noRedirects = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
-// startRun runs the command on args until the test ends, and answers the URL it logs.
-func startRun(t *testing.T, args ...string) string {
+// startRun runs the command on c with args until the test ends, and answers the URL it logs.
+func startRun(t *testing.T, c *clocktest.Fake, args ...string) string {
 	t.Helper()
-	url, _ := startRunLogging(t, args...)
+	url, _ := startRunLogging(t, c, args...)
 	return url
 }
 
 // startRunLogging is startRun that answers the command's stderr too, which the test reads while
 // the command still writes it.
-func startRunLogging(t *testing.T, args ...string) (string, *lockedBuffer) {
+func startRunLogging(t *testing.T, c *clocktest.Fake, args ...string) (string, *lockedBuffer) {
 	t.Helper()
 	var stderr lockedBuffer
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan int, 1)
-	go func() { done <- run(ctx, args, &stderr) }()
+	go func() { done <- run(ctx, c, args, &stderr) }()
 	t.Cleanup(func() {
 		cancel()
-		if code := <-done; code != 0 {
+		if code := testwait.Receive(t, "run's return once its context ended", done); code != 0 {
 			t.Errorf("run returned %d after its context ended, want 0\n%s", code, stderr.String())
 		}
 	})
@@ -309,14 +333,15 @@ func idTokenClaims(t *testing.T, raw string) map[string]any {
 // Dispatch's domain rule and its sign-in pool group rule read; a person queued at
 // /_dev/sign-in-as is the next authorization's, once; and a code exchanged with another secret is
 // refused. The last sign-in goes through Dispatch's own client and both its rules, which name the
-// default person.
+// default person. Every ID token is verified on the row's fake, the issuer's clock.
 func TestTheCodeFlowSignsInTheDefaultPersonUntilAnotherIsQueued(t *testing.T) {
 	ctx := context.Background()
+	fake := clocktest.New(testStart)
 	// The trailing newline is the file's, not the secret's.
-	issuerURL := startRun(t, "--code-flow", testClientID+"="+secretFile(t, testClientSecret+"\n")+"="+testCallback, "--sign-in-as", "Alice@D.example", "--sign-in-group", "dispatch-members")
+	issuerURL := startRun(t, fake, "--code-flow", testClientID+"="+secretFile(t, testClientSecret+"\n")+"="+testCallback, "--sign-in-as", "Alice@D.example", "--sign-in-group", "dispatch-members")
 
 	authorizeEndpoint, tokenEndpoint := discoveryEndpoints(t, issuerURL)
-	verifier, err := oidc.New(ctx, issuerURL, testClientID)
+	verifier, err := oidc.NewOn(ctx, issuerURL, testClientID, fake)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -373,6 +398,7 @@ func TestTheCodeFlowSignsInTheDefaultPersonUntilAnotherIsQueued(t *testing.T) {
 	}
 
 	flow := oidc.NewCodeFlow(issuerURL, testClientID, testClientSecret, testDomain)
+	flow.VerifyTokensOn(fake)
 	authURL, err := flow.AuthURL(ctx, testRedirect, "state-3", "nonce-3")
 	if err != nil {
 		t.Fatal(err)
@@ -397,7 +423,7 @@ func TestTheCodeFlowSignsInTheDefaultPersonUntilAnotherIsQueued(t *testing.T) {
 // that is not loopback: it is refused 403 and queues nobody, so the issuer, which has no default
 // person, still refuses the next authorization.
 func TestTheSignInControlRefusesACallerOffLoopback(t *testing.T) {
-	issuer := oidctest.New(t)
+	issuer := oidctest.NewOn(t, clocktest.New(testStart))
 	issuer.EnableCodeFlow(issuer.PublishKey(t, "signing-key"), testClientID, testClientSecret, testCallback)
 	request := httptest.NewRequest(http.MethodPost, "/_dev/sign-in-as", strings.NewReader(`{"sub":"mallory","email":"mallory@d.example","email_verified":true,"hd":"d.example"}`))
 	request.RemoteAddr = "192.0.2.1:40000"
@@ -423,7 +449,7 @@ func TestTheSignInControlRefusesACallerOffLoopback(t *testing.T) {
 // redirected there, and one naming any other address is refused 400 and sends the browser
 // nowhere.
 func TestTheCodeFlowRedirectsOnlyToTheRegisteredCallback(t *testing.T) {
-	issuerURL := startRun(t, "--code-flow", testClientID+"="+secretFile(t, testClientSecret)+"="+testCallback, "--sign-in-as", "alice@d.example")
+	issuerURL := startRun(t, clocktest.New(testStart), "--code-flow", testClientID+"="+secretFile(t, testClientSecret)+"="+testCallback, "--sign-in-as", "alice@d.example")
 	authorizeEndpoint, _ := discoveryEndpoints(t, issuerURL)
 	authorize(t, authorizeURL(authorizeEndpoint, testClientID, "state-1", "nonce-1"), "state-1")
 
@@ -448,7 +474,8 @@ func TestTheCodeFlowRedirectsOnlyToTheRegisteredCallback(t *testing.T) {
 // other's secret.
 func TestOneIssuerServesTwoClients(t *testing.T) {
 	ctx := context.Background()
-	issuerURL := startRun(t,
+	fake := clocktest.New(testStart)
+	issuerURL := startRun(t, fake,
 		"--code-flow", testClientID+"="+secretFile(t, testClientSecret)+"="+testCallback,
 		"--code-flow", brokerClientID+"="+secretFile(t, brokerClientSecret)+"="+testCallback,
 		"--sign-in-as", "alice@d.example")
@@ -464,7 +491,7 @@ func TestOneIssuerServesTwoClients(t *testing.T) {
 		if err := json.Unmarshal(body, &tokens); status != http.StatusOK || err != nil {
 			t.Fatalf("%s's token exchange: status %d, body %s, want 200 with an ID token", clientID, status, body)
 		}
-		verifier, err := oidc.New(ctx, issuerURL, clientID)
+		verifier, err := oidc.NewOn(ctx, issuerURL, clientID, fake)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -522,12 +549,8 @@ func TestRunRefusesACodeFlowItCannotServe(t *testing.T) {
 		{[]string{"--device-flow", testClientID + "=" + secret, "--device-flow", testClientID + "=" + secret}, "--device-flow names client " + testClientID + " twice"},
 		{[]string{"--code-flow", client, "--device-flow", testClientID + "=" + secret}, "--device-flow names client " + testClientID + ", which --code-flow serves"},
 	} {
-		// A flag the command wrongly takes starts an issuer that serves until its context
-		// ends: the deadline makes that an exit 0 this case reports, rather than a hang.
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		var stderr lockedBuffer
-		code := run(ctx, tc.args, &stderr)
-		cancel()
+		code := run(endedContext(), clocktest.New(testStart), tc.args, &stderr)
 		if code != exitUsageError || !strings.Contains(stderr.String(), tc.says) {
 			t.Errorf("%q: exit %d, stderr %q; want %d saying %q", tc.args, code, stderr.String(), exitUsageError, tc.says)
 		}
@@ -609,14 +632,16 @@ func approveDeviceCode(t *testing.T, issuerURL, userCode string) (int, string) {
 // /_dev/approve-device-code signs in --sign-in-as's person, whom the next poll's ID token names
 // for this client; and a person queued at /_dev/sign-in-as is the next approval's. A device code
 // the issuer never issued, one redeemed already and a user code nothing waits on are each
-// refused.
+// refused, and a grant polled once its advertised life has passed on the issuer's clock, the
+// row's fake, is expired_token.
 func TestTheDeviceFlowSignsInOnceTheUserCodeIsApproved(t *testing.T) {
 	ctx := context.Background()
+	fake := clocktest.New(testStart)
 	// The trailing newline is the file's, not the secret's.
-	issuerURL := startRun(t, "--device-flow", deviceClientID+"="+secretFile(t, deviceClientSecret+"\n"), "--sign-in-as", "Alice@D.example")
+	issuerURL := startRun(t, fake, "--device-flow", deviceClientID+"="+secretFile(t, deviceClientSecret+"\n"), "--sign-in-as", "Alice@D.example")
 	_, tokenEndpoint := discoveryEndpoints(t, issuerURL)
 	endpoint := deviceEndpoint(t, issuerURL)
-	verifier, err := oidc.New(ctx, issuerURL, deviceClientID)
+	verifier, err := oidc.NewOn(ctx, issuerURL, deviceClientID, fake)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -695,6 +720,15 @@ func TestTheDeviceFlowSignsInOnceTheUserCodeIsApproved(t *testing.T) {
 	if claims := signedIn(next.DeviceCode); claims["email"] != "bob@d.example" {
 		t.Errorf("the second ID token's email is %#v, want bob@d.example, the person queued at /_dev/sign-in-as", claims["email"])
 	}
+
+	// A grant lapses on the issuer's clock: once the fake has moved by the life the device
+	// authorization advertised, its poll is expired_token. A grant issued, approved or polled for
+	// on another clock than the fake's fails this step or the ones above.
+	lapsing := ask()
+	fake.Advance(time.Duration(lapsing.ExpiresIn) * time.Second)
+	if status, body := pollDevice(t, tokenEndpoint, deviceClientID, lapsing.DeviceCode, deviceClientSecret); status != http.StatusBadRequest || !strings.Contains(string(body), "expired_token") {
+		t.Errorf("the poll once the grant's advertised life of %ds has passed: status %d, body %s, want 400 expired_token", lapsing.ExpiresIn, status, body)
+	}
 }
 
 // TestTheDeviceGrantIsAbsentWithoutTheFlag runs the command with --code-flow alone: its client
@@ -702,7 +736,7 @@ func TestTheDeviceFlowSignsInOnceTheUserCodeIsApproved(t *testing.T) {
 // as Google refuses a client not registered for limited-input devices. The approval control is
 // not mounted at all.
 func TestTheDeviceGrantIsAbsentWithoutTheFlag(t *testing.T) {
-	issuerURL := startRun(t, "--code-flow", testClientID+"="+secretFile(t, testClientSecret)+"="+testCallback, "--sign-in-as", "alice@d.example")
+	issuerURL := startRun(t, clocktest.New(testStart), "--code-flow", testClientID+"="+secretFile(t, testClientSecret)+"="+testCallback, "--sign-in-as", "alice@d.example")
 	if status, body := deviceAuthorize(t, issuerURL+"/device_authorization", testClientID); status != http.StatusUnauthorized || !strings.Contains(string(body), "invalid_client") {
 		t.Errorf("a device authorization for a code-flow client: status %d, body %s, want 401 invalid_client", status, body)
 	}
@@ -715,7 +749,7 @@ func TestTheDeviceGrantIsAbsentWithoutTheFlag(t *testing.T) {
 // from an address that is not loopback: it is refused 403, as the sign-in control is, and
 // approves nothing.
 func TestTheDeviceApprovalControlRefusesACallerOffLoopback(t *testing.T) {
-	issuer := oidctest.New(t)
+	issuer := oidctest.NewOn(t, clocktest.New(testStart))
 	issuer.EnableDeviceFlow(issuer.PublishKey(t, "signing-key"), deviceClientID, deviceClientSecret)
 	issuer.SignInByDefault(map[string]any{"sub": "alice", "email": "alice@d.example"})
 	response, err := http.PostForm(issuer.URL()+"/device_authorization", url.Values{"client_id": {deviceClientID}})
@@ -790,13 +824,16 @@ func askActions(t *testing.T, requestURL, audience, bearer string) (int, string,
 // asks GitHub's (packages/envoy/internal/cipherclient/testdata/github-actions-token.json). With
 // the request token the file holds, the answer is 200 application/json whose one key is value: a
 // token the issuer's own keys verify for the audience asked for, carrying the claims the broker's
-// exchange reads of a workflow run, a new jti at each request and an exp ten minutes on. With no
-// audience the token is for https://github.com/<owner>, as GitHub's is. With another bearer, or
-// none, the answer is GitHub's 401 shape, with this issuer as its source, and holds no token.
+// exchange reads of a workflow run, a new jti at each request, iat and nbf the issuer's present
+// and an exp ten minutes on, each read exactly on the row's fake, which the verifier reads too.
+// With no audience the token is for https://github.com/<owner>, as GitHub's is. With another
+// bearer, or none, the answer is GitHub's 401 shape, with this issuer as its source, and holds no
+// token.
 func TestTheActionsTokenRequestAnswersInGitHubsShapes(t *testing.T) {
 	ctx := context.Background()
+	fake := clocktest.New(testStart)
 	file := filepath.Join(t.TempDir(), "actions-request-token")
-	issuerURL, stderr := startRunLogging(t, "--actions-token", testRepository+"="+testWorkflow+"="+testRef+"="+file)
+	issuerURL, stderr := startRunLogging(t, fake, "--actions-token", testRepository+"="+testWorkflow+"="+testRef+"="+file)
 
 	logged := stderr.String()
 	match := actionsLine.FindStringSubmatch(logged)
@@ -834,7 +871,7 @@ func TestTheActionsTokenRequestAnswersInGitHubsShapes(t *testing.T) {
 		if len(answer) != 1 || !isString || value == "" {
 			t.Fatalf("the token request for %q answered %s, want the key value alone, holding a token", audience, body)
 		}
-		verifier, err := oidc.New(ctx, issuerURL, verifiedFor)
+		verifier, err := oidc.NewOn(ctx, issuerURL, verifiedFor, fake)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -844,9 +881,7 @@ func TestTheActionsTokenRequestAnswersInGitHubsShapes(t *testing.T) {
 		return idTokenClaims(t, value)
 	}
 
-	before := time.Now()
 	first := minted(testGitHubAudience, testGitHubAudience)
-	after := time.Now()
 	for claim, want := range map[string]any{
 		"iss": issuerURL, "aud": testGitHubAudience, "sub": "repo:" + testRepository + ":ref:" + testRef,
 		"repository": testRepository, "repository_owner": testOwner,
@@ -856,9 +891,12 @@ func TestTheActionsTokenRequestAnswersInGitHubsShapes(t *testing.T) {
 			t.Errorf("the token's %s is %#v, want %#v", claim, first[claim], want)
 		}
 	}
-	exp, _ := first["exp"].(float64)
-	if expiry := time.Unix(int64(exp), 0); expiry.Before(before.Add(10*time.Minute-time.Second)) || expiry.After(after.Add(10*time.Minute)) {
-		t.Errorf("the token expires at %v, want ten minutes after it was asked for, between %v and %v", expiry, before.Add(10*time.Minute), after.Add(10*time.Minute))
+	// Nothing moves the fake, so the token is issued at its start, iat and nbf both, and expires
+	// ten minutes on.
+	for claim, want := range map[string]time.Time{"iat": testStart, "nbf": testStart, "exp": testStart.Add(10 * time.Minute)} {
+		if at, _ := first[claim].(float64); at != float64(want.Unix()) {
+			t.Errorf("the token's %s is %v, want %d (%s)", claim, first[claim], want.Unix(), want)
+		}
 	}
 	firstID, _ := first["jti"].(string)
 	second := minted(testGitHubAudience, testGitHubAudience)
@@ -890,10 +928,11 @@ func TestTheActionsTokenRequestAnswersInGitHubsShapes(t *testing.T) {
 // request token, from an address that is not loopback: it is refused 403 and holds no token, as
 // the control routes refuse such a caller, while the same request from loopback is answered one.
 func TestTheActionsTokenRequestRefusesACallerOffLoopback(t *testing.T) {
-	issuer := oidctest.New(t)
+	fake := clocktest.New(testStart)
+	issuer := oidctest.NewOn(t, fake)
 	var stderr lockedBuffer
 	spec := actionsSpec{repository: testRepository, workflow: testWorkflow, ref: testRef, requestToken: "the-request-token"}
-	handler := actionsTokenHandler(issuer, issuer.PublishKey(t, "signing-key"), &process{stderr: &stderr}, spec)
+	handler := actionsTokenHandler(fake, issuer, issuer.PublishKey(t, "signing-key"), &process{stderr: &stderr}, spec)
 	for _, caller := range []struct {
 		remote string
 		want   int
@@ -932,12 +971,8 @@ func TestRunRefusesAnActionsTokenItCannotServe(t *testing.T) {
 		{testRepository + "=" + testWorkflow + "=main=" + file, `ref "main" is not refs/<kind>/<name>`},
 		{testRepository + "=" + testWorkflow + "=refs/heads/=" + file, `ref "refs/heads/" is not refs/<kind>/<name>`},
 	} {
-		// A value the command wrongly takes starts an issuer that serves until its context ends:
-		// the deadline makes that an exit 0 this case reports, rather than a hang.
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		var stderr lockedBuffer
-		code := run(ctx, []string{"--actions-token", tc.value}, &stderr)
-		cancel()
+		code := run(endedContext(), clocktest.New(testStart), []string{"--actions-token", tc.value}, &stderr)
 		if code != exitUsageError || !strings.Contains(stderr.String(), tc.says) {
 			t.Errorf("--actions-token %s: exit %d, stderr %q; want %d saying %q", tc.value, code, stderr.String(), exitUsageError, tc.says)
 		}

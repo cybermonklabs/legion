@@ -8,12 +8,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // MaxPayload is the max payload of the server SmallPayloadNATS starts: far under the 1 MiB
@@ -70,15 +70,24 @@ func LiveKeys(t *testing.T, kv natsgo.KeyValue) map[string]natsgo.KeyValueOp {
 		t.Fatalf("watch the bucket: %v", err)
 	}
 	defer func() { _ = watcher.Stop() }()
+	// The scan runs under the shared wait: one that ends with its nil returns the keys, one whose
+	// channel closes before that nil fails, and one that never ends fails at the wait's give-up,
+	// where the deferred Stop closes the channel and ends the scan's goroutine.
 	ops := map[string]natsgo.KeyValueOp{}
-	for entry := range watcher.Updates() {
-		if entry == nil {
-			return ops
+	complete := false
+	testwait.Returns(t, "the bucket's scan to deliver every key and its end", func() {
+		for entry := range watcher.Updates() {
+			if entry == nil {
+				complete = true
+				return
+			}
+			ops[entry.Key()] = entry.Operation()
 		}
-		ops[entry.Key()] = entry.Operation()
+	})
+	if !complete {
+		t.Fatal("the bucket's scan ended before it had delivered every key")
 	}
-	t.Fatal("the bucket's scan ended before it had delivered every key")
-	return nil
+	return ops
 }
 
 // LeaderReadAnswer is the size of the answer the stream's leader sends to a read of key from bucket
@@ -88,7 +97,7 @@ func LiveKeys(t *testing.T, kv natsgo.KeyValue) map[string]natsgo.KeyValueOp {
 func LeaderReadAnswer(t *testing.T, conn *natsgo.Conn, bucket, key string) int {
 	t.Helper()
 	request := fmt.Sprintf(`{"last_by_subj":"$KV.%s.%s"}`, bucket, key)
-	answer, err := conn.Request("$JS.API.STREAM.MSG.GET.KV_"+bucket, []byte(request), 10*time.Second)
+	answer, err := conn.RequestWithContext(testwait.Context(t), "$JS.API.STREAM.MSG.GET.KV_"+bucket, []byte(request))
 	if err != nil {
 		t.Fatalf("read %s from the stream's leader: %v", key, err)
 	}

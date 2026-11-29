@@ -41,8 +41,11 @@
 // Both of the SDK's retry layers are off, and this package retries once itself: on a transport
 // error or an outage status (a 408, a 429, a 5xx), decided from the response status before any of
 // the body is read, and
-// only while Bounds.Time is left. A stream that breaks after its first byte is FaultProviderError
-// and is never retried, so a caller's OnText never sees the same text twice.
+// only while Bounds.Time is left. The wait before the retry runs on the request's clock, the one
+// its Bounds.Time runs on, which is the wall clock for every caller outside this package, and the
+// retry is made only where both the run's end on that clock and any deadline of the caller's own
+// context leave more than the wait. A stream that breaks after its first byte is
+// FaultProviderError and is never retried, so a caller's OnText never sees the same text twice.
 //
 // # The provider's own chunks
 //
