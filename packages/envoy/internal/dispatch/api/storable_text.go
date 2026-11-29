@@ -6,7 +6,6 @@ import (
 	"net/url"
 	"slices"
 	"strings"
-	"sync"
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -72,24 +71,12 @@ func unstorableForm(values map[string][]string) *apiError {
 	return nil
 }
 
-var patternWildcardCache sync.Map // pattern -> []string
-
-// cachedPatternWildcards reads only the pattern, no Deps or options. Nothing writes a slice after
-// it is stored.
-func cachedPatternWildcards(pattern string) []string {
-	if names, ok := patternWildcardCache.Load(pattern); ok {
-		return names.([]string)
-	}
-	names, _ := patternWildcardCache.LoadOrStore(pattern, patternWildcards(pattern))
-	return names.([]string)
-}
-
 // refuseUnstorableParameters serves handler only when none of the request's path or query
 // parameters holds text unstorableText refuses: a parameter reaches a query as text, where
 // PostgreSQL refuses it on a read as on a write. pattern is the route's ServeMux pattern, whose
 // wildcards name the path parameters.
 func (s *server) refuseUnstorableParameters(pattern string, handler http.HandlerFunc) http.HandlerFunc {
-	wildcards := cachedPatternWildcards(pattern)
+	wildcards := patternWildcards(pattern)
 	return func(w http.ResponseWriter, r *http.Request) {
 		if refusal := unstorableParameter(r, wildcards); refusal != nil {
 			s.writeHandlerError(w, r, refusal)

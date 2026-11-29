@@ -1160,10 +1160,10 @@ func dropThenForce(name, what string) string {
 // has passed the tests' bound is a second (TimeoutUntil's floor), which a loaded server's login
 // outlasts, failing the run and leaving the database and its template on the server. Two costs
 // follow. A drop holds a pool connection for up to two minutes while its login is held, so drops
-// a test's cleanups start can fill the pool's four; a test's own statement then fails by name at
-// end (createDatabase), as it did when the drops had the tests' bound, and no drop leaks. And a drop
-// that starts late, where the tests end near -timeout, can take longer than Run waits: Run's wait
-// ends at its bound, testdb.TeardownGrace past -timeout from the tests' start, before cmd/go's
+// a test's cleanups start can fill the pool's four. A test's own statement then fails by name at
+// end (createDatabase), and no drop leaks. A drop that starts late, where the tests end near
+// -timeout, can take longer than Run waits. Run's wait ends at its bound, testdb.TeardownGrace
+// past -timeout from the tests' start, before cmd/go's
 // kill (testdb.TeardownGrace says when that comes), and names each drop still in flight, so a
 // database such a drop leaves on the server is named. Without bounded (no deadline) raw's bound
 // stands, pgxpool's two minutes where raw names none.

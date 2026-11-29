@@ -12,7 +12,7 @@ import (
 // ends at deadline, the test binary's give-up, or has no end under -timeout 0, rather than after
 // the duration the runner asks: those bounds guard work that load on the machine only slows, such
 // as pgmigrate's one-second restore of the session settings, and in a test process the give-up is
-// the one bound that may end it (INFRA-3149). Its timers, pauses and ticks are the wall clock's, so
+// the one bound that may end it. Its timers, pauses and ticks are the wall clock's, so
 // a lock-timeout retry still pauses pgmigrate.LockTimeoutRetryPause and goes on, and the lock watch
 // still ticks. A deployment's Store.Migrate keeps every bound on the wall clock.
 type templateMigrationClock struct {

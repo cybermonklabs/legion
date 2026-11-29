@@ -262,29 +262,10 @@ const asOfThreadPageAtACut = "At a cut, from as_of or from a token, order is 400
 // past time (dispatch://INFRA-4071/spec R2), so every row holds no history but GET /api/v2/me,
 // which describes the caller now as GET /api/v1/whoami does (asOfCaller). The INFRA-979 rows hold
 // no history at both paths, as their /api/v1 route files said on main before they became rows.
-func v2ReadClasses() map[string]readEntry {
-	if len(routeRegistry) == len(initialRouteRegistry) &&
-		(len(routeRegistry) == 0 || &routeRegistry[0] == &initialRouteRegistry[0]) {
-		return declaredV2ReadClasses()
-	}
-	// A test that plants its own registry (read_only_token_test.go) reads the classes that
-	// registry gives, so its negative control checks the table it planted.
-	return buildV2ReadClasses()
-}
-
-// initialRouteRegistry is routeRegistry as the route files' package-level declareRoute calls left it.
-// It is set in init, after every package variable, since an initializer could run before a later
-// file's declarations. v2ReadClasses serves its cached classes only while routeRegistry is still
-// this slice.
-var initialRouteRegistry []routeDecl
-
-func init() {
-	initialRouteRegistry = routeRegistry
-}
-
-// declaredV2ReadClasses reads the route file declarations, no Deps or options. Nothing writes
-// the map after it is built; mounting copies its entries onto the server's own routes.
-var declaredV2ReadClasses = sync.OnceValue(buildV2ReadClasses)
+//
+// The map reads only the route files' declarations, no Deps or options. Nothing writes the map
+// after it is built. A test that plants its own registry swaps this function too (withRouteRegistry).
+var v2ReadClasses = sync.OnceValue(buildV2ReadClasses)
 
 func buildV2ReadClasses() map[string]readEntry {
 	read := readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory}

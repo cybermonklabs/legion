@@ -16,8 +16,8 @@ import (
 // TestATemplateBuildOutlastsTheRunnersOneSecondRestoreBound builds Open's template as
 // migrateWithThisTree does, on a database whose first restore of the session settings after a
 // non-transactional migration is held past pgmigrate's one-second cleanup bound of wall time: on the
-// template clock that bound ends at the give-up, so the build succeeds (INFRA-6408, R6). On the
-// real clock it fails with "restore session settings: timeout".
+// template clock that bound ends at the give-up, so the build succeeds. On the real clock it fails
+// with "restore session settings: timeout".
 func TestATemplateBuildOutlastsTheRunnersOneSecondRestoreBound(t *testing.T) {
 	t.Parallel()
 	config, err := pgxpool.ParseConfig(Empty(t))

@@ -36,9 +36,9 @@ type Store struct {
 	// clock is the clock of the store's lock discipline (locking) and of its wait for the migration
 	// key, read through clk: the runner's pause between two attempts, its lock watch, the bounds of
 	// a holder's diagnosis and lockMigrations' pause between two tries of the advisory key run on
-	// it. closeBounded's bound does not read it and runs on the time package. Nil, which every Store
-	// Open makes leaves it, is the real clock. Only a test sets it, to a clocktest.Fake that it
-	// moves past the timer it waits out, so how long the machine takes decides nothing.
+	// it. closeBounded's bound does not read it and runs on the time package. A test sets it to a
+	// fake it moves past the timer it waits for. MigrateOn sets it on a copy for storetest's
+	// template build. Every Store Open returns leaves it nil, which means it keeps the real clock.
 	clock clock.Clock
 	// lockTimeout is the Timeout of the store's lock discipline (locking): the lock_timeout each
 	// lock wait of the runner and of the store's census runs under. Zero, which every Store Open
@@ -49,7 +49,7 @@ type Store struct {
 }
 
 // clk is the clock the store's lock discipline and its wait for the migration key run on (clock):
-// the clock a test set, or clock.Real where none is set, as in every Store Open returns.
+// the clock a test or MigrateOn set, or clock.Real where none is set, as in every Store Open returns.
 func (s *Store) clk() clock.Clock {
 	if s.clock == nil {
 		return clock.Real()

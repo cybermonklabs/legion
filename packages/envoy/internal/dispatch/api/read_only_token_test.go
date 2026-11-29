@@ -512,9 +512,13 @@ func registerRefusal(t *testing.T) (refusal string) {
 // that reads the registry.
 func withRouteRegistry(t *testing.T, routes []routeDecl) {
 	t.Helper()
-	kept := routeRegistry
+	keptRegistry, keptReadClasses := routeRegistry, v2ReadClasses
 	routeRegistry = routes
-	t.Cleanup(func() { routeRegistry = kept })
+	v2ReadClasses = buildV2ReadClasses
+	t.Cleanup(func() {
+		routeRegistry = keptRegistry
+		v2ReadClasses = keptReadClasses
+	})
 }
 
 // routeChange is one change a negative control makes to the declaration of route, named

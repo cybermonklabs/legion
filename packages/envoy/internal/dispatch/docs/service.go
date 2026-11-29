@@ -1476,14 +1476,13 @@ func (s *Service) Shutdown(ctx context.Context) error {
 	// owed is whether each room's document owed a settlement; a room missing from it could
 	// not read that. When leaving settlements owed, rooms stays empty so a context error
 	// names no documents.
-	var owed map[string]bool
 	if !s.leaveOwedOnStop {
 		rooms = make([]string, 0, len(loaded))
 		for _, room := range loaded {
 			rooms = append(rooms, room.name)
 		}
-		owed = make(map[string]bool, len(rooms))
 	}
+	owed := make(map[string]bool, len(rooms))
 	var (
 		mu sync.Mutex
 		// drainErr is a durable append the budget did not see through, which Shutdown cannot
@@ -1547,9 +1546,7 @@ func (s *Service) Shutdown(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return settlementsUnconfirmed(err, owed, rooms)
 	}
-	if !s.leaveOwedOnStop {
-		s.reportShutdownSettlements(ctx, owed, rooms, drainCtx.Err() != nil)
-	}
+	s.reportShutdownSettlements(ctx, owed, rooms, drainCtx.Err() != nil)
 	if drainErr != nil {
 		return drainErr
 	}
