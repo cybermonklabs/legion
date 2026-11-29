@@ -6,10 +6,11 @@ package daemon
 // Claim.PassedOverByRound), runs no process and no turn in the pod. The round does not ask it,
 // wait for its answer, wake it or resume it. Before replacing the pod, the daemon reads the
 // workspace through a role process or the pod's launcher (R6 and R7 of #5285). A read that finds
-// work or fails keeps the pod and ends a non-breaking round. A breaking-drift round replaces the
-// pod and tells the architect what it took, unless the work hold stopped a claim that can have
-// work on the pod's disk. That hold can keep a breaking round open past its bound, as an
-// operator's suspension can.
+// work or fails keeps the pod and ends a round that does not break the pod, which since
+// dispatch://INFRA-4754 is the round the project's controller asks for alone. A breaking-drift
+// round replaces the pod and tells the architect what it took, unless the work hold stopped a
+// claim that can have work on the pod's disk. That hold can keep a breaking round open past its
+// bound, as an operator's suspension can.
 //
 // These cases drive the pod-update rig of podupdate_test.go. The suspended claims are seeded in
 // the store and restored as a boot restores them (newPodUpdateRig's sup.restore).
@@ -410,8 +411,10 @@ func TestWorkHoldAnUpdateRoundKeepsThePodWhileTheWorkspaceHoldsTheHeldWork(t *te
 	}
 }
 
-// A non-breaking round uses the R7 decline even if the work hold stopped a worker.
-// Ending the round releases every answered role's task without a hold notice or a re-ask.
+// A round that does not break the pod uses the R7 decline even if the work hold stopped a worker.
+// Ending the round releases every answered role's task without a hold notice or a re-ask. A drift
+// that only drains opens no round (dispatch://INFRA-4754), so the round here is the one the
+// project's controller asks for (answerControllersRound).
 func TestWorkHoldANonBreakingUpdateRoundKeepsThePodAndEnds(t *testing.T) {
 	t.Parallel()
 	const held = claim.RolePlanner
@@ -419,7 +422,7 @@ func TestWorkHoldANonBreakingUpdateRoundKeepsThePodAndEnds(t *testing.T) {
 	rig := newPodUpdateRig(t, readyWorker(roles[0]), readyWorker(roles[1]),
 		suspendedRole(held, supervise.SuspendedByHold))
 	rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundUnpushed)
-	rig.answerRound(podUpdateDrift, roles...)
+	rig.answerControllersRound(roles...)
 	rig.awaitRound(held, podUpdateRound)
 	for _, role := range roles {
 		rig.handle(role, supervise.RequestDeliver{Claim: rig.tokens[role], ID: roundHeldTask, Task: "Continue your work.", Generation: 1})

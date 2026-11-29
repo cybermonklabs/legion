@@ -3,7 +3,8 @@ custom:
   Issue: pr4661
 body: |-
   Before the daemon replaces a pod, it reads the workspace through a role or the pod's launcher.
-  For non-breaking drift, a read that finds unpushed work or fails keeps the pod and ends the round.
+  Drift that does not break the pod opens no round. In the round that the project's controller
+  asks for, a read that finds unpushed work or fails keeps the pod and ends the round.
   Roles that answered get the tasks that the round held.
 
   For breaking drift under `gates.hold: work`, the round stays open if a stopped worker can have

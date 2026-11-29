@@ -48,15 +48,23 @@ const (
 	// heldRoundGrace is the round's bound in these cases: longer than every drain of the rig's
 	// outbox moves the clock (65 seconds a pass), so no bound decides what a case does not name.
 	heldRoundGrace = 24 * time.Hour
-	// Spell the marker literally so H47's controls compile before #5285.
-	heldAccountDrift  = "[breaks the pod] account default, now legion-worker"
-	heldExchangeDrift = "[breaks the pod] agent-secrets-exchange (unset), now audience=legion-broker-exchange expiry=3600s path=token"
 	// heldRoundWaits is what a claim whose answer the hold lifted is told on its role's topic.
 	heldRoundWaits = "This pod update round waits until the tree's work hold ends. Go on with your work: the daemon asks you again before it replaces the pod."
 	// heldRoundAsk is the first sentence of the round's ask (supervise.UpdateTask).
 	heldRoundAsk = "The daemon must replace the pod that runs this issue's roles."
 	// heldRoundRemedy is the setting the broker state's notice names as its remedy.
 	heldRoundRemedy = "dispatch_token_transition_file"
+)
+
+var (
+	// heldAccountDrift is a drift of the pod's service account as the Sandbox runtime gives it
+	// (runtime.AccountDriftReason), of a kind that breaks the pod (runtime.DriftAccount), so it
+	// opens H47's round at once.
+	heldAccountDrift = runtime.AccountDriftReason("default", "legion-worker")
+	// heldExchangeDrift is a drift of the pod's exchange identity under which a launch into the pod
+	// is refused until its round replaces it (runtime.DriftExchangeIdentity), which breaks the pod.
+	heldExchangeDrift = runtime.DriftReason{Kind: runtime.DriftExchangeIdentity,
+		Text: "agent-secrets-exchange (unset), now audience=legion-broker-exchange expiry=3600s path=token"}
 )
 
 // heldRound is the round of the pod every role of the held tree runs in.
@@ -186,7 +194,7 @@ func (h *heldRoundRig) runNow() {
 }
 
 // opensOver scripts drift through each live role, then sweeps until the round opens.
-func (h *heldRoundRig) opensOver(drift string, roles ...claim.Role) {
+func (h *heldRoundRig) opensOver(drift runtime.DriftReason, roles ...claim.Role) {
 	h.t.Helper()
 	for _, role := range roles {
 		h.rt.ScriptPodDrift(h.token(role), drift)
@@ -826,6 +834,24 @@ func TestWorkHoldKeepsTheRoundsPodAndHoldsNoTaskOfAClaimItDoesNotStop(t *testing
 	})
 }
 
+// controllerOpens has the project's controller ask for the round over the tree's pod
+// (requestPodUpdate): the one round that does not break the pod, since a drift that only drains
+// opens no round (dispatch://INFRA-4754).
+func (h *heldRoundRig) controllerOpens() {
+	h.t.Helper()
+	answer, err := h.s.requestPodUpdate(h.ctx, h.tree.key)
+	if err != nil || answer.Round != heldRound || !answer.Opened || answer.Reasons != requestedPodUpdateReasons {
+		h.t.Fatalf("the controller's pod update answered %+v, %v; want the round %s opened with the controller's reasons", answer, err, heldRound)
+	}
+	h.settle()
+}
+
+// The work hold changes only a round over a drift that breaks the pod (H47, decision 17). A round
+// that does not break the pod ends as main's keep ends a round: a read that finds the unpushed
+// commit of the claim the hold stopped keeps the pod and ends the round, the answered architect
+// gets the task the round held, and no role is told of the hold or asked again. A drift that only
+// drains opens no round (dispatch://INFRA-4754), so the round of these cases is the one the
+// project's controller asks for (controllerOpens).
 func TestWorkHoldNonBreakingRoundKeepsThePodAndEnds(t *testing.T) {
 	t.Parallel()
 	const architect, implementer = claim.RoleArchitect, claim.RoleImplementer
@@ -835,7 +861,7 @@ func TestWorkHoldNonBreakingRoundKeepsThePodAndEnds(t *testing.T) {
 		h.liveInPod(architect)
 		h.closeOverAWorkingImplementer()
 		h.unpushed()
-		h.opensOver(podUpdateDrift, architect)
+		h.controllerOpens()
 		h.asked(architect)
 		h.answers(architect)
 		const task = "A person answered your question: keep the field optional."
@@ -845,7 +871,7 @@ func TestWorkHoldNonBreakingRoundKeepsThePodAndEnds(t *testing.T) {
 		}
 		h.until("the non-breaking round to end with no replacement", func() bool {
 			h.sweep()
-			h.wantNotReplaced("over a non-breaking drift")
+			h.wantNotReplaced("over a round that does not break the pod")
 			return h.machine(architect).Claim().UpdateRound == ""
 		})
 		h.takesHeldTask(architect, task, "the task from the finished round")
@@ -861,7 +887,7 @@ func TestWorkHoldNonBreakingRoundKeepsThePodAndEnds(t *testing.T) {
 		h.liveInPod(architect)
 		h.liveInPod(implementer)
 		h.unpushed()
-		h.opensOver(podUpdateDrift, architect, implementer)
+		h.controllerOpens()
 		h.asked(architect)
 		h.answers(architect)
 		h.handle(architect, supervise.RequestSuspend{Claim: h.token(architect), By: supervise.SuspendedByReleased,
