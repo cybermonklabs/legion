@@ -30,6 +30,7 @@ import { expectConsecutiveLinksClear, expectUncovered } from "./layout";
 import { connect, watchLiveSockets } from "./live-socket-watch";
 import { FRONT_LIVE_VIEW, frontLiveView } from "./live-views";
 import { selectMention } from "./mention";
+import { keyboardFollowsFocus } from "./phone-keyboard";
 import { MESSAGE_REFUSED, navigateInApp, refusePosts } from "./sends";
 import { expect, type Locator, type Page, type TestInfo, test } from "./test";
 import { asUser } from "./users";
@@ -378,46 +379,6 @@ async function rebuildThroughResubscribe(
 /** What a phone's keyboard leaves of the `iphone` project's 664 px page: about half of it, as a
  *  phone's keyboard with its row of suggestions takes. */
 const KEYBOARD_LEAVES = 328;
-
-/** The page's one keyboard, as iOS Safari raises it, tied to focus as on the phone: up as a
- *  textarea takes focus, and down a task after none has one, as a real keyboard closes after the
- *  blur and never inside it. Only the visual viewport changes: it is `height` px tall, panned
- *  `offsetTop` px down the page, as Safari pans it to show a low box. A later call changes the
- *  keyboard the next focus raises. */
-async function keyboardFollowsFocus(page: Page, height: number, offsetTop = 0): Promise<void> {
-  await page.evaluate(
-    (keyboard) => {
-      const viewport = window.visualViewport;
-      if (viewport === null) throw new Error("no visualViewport");
-      const held = window as unknown as { __keyboard?: { height: number; offsetTop: number } };
-      const installed = held.__keyboard !== undefined;
-      held.__keyboard = keyboard;
-      if (installed) return;
-      const follow = () => {
-        const now = held.__keyboard;
-        if (document.activeElement instanceof HTMLTextAreaElement && now !== undefined) {
-          Object.defineProperty(viewport, "height", { configurable: true, get: () => now.height });
-          Object.defineProperty(viewport, "offsetTop", {
-            configurable: true,
-            get: () => now.offsetTop,
-          });
-        } else {
-          Reflect.deleteProperty(viewport, "height");
-          Reflect.deleteProperty(viewport, "offsetTop");
-        }
-        viewport.dispatchEvent(new Event("resize"));
-      };
-      // A focus that goes to a textarea raises the keyboard at once; any other focus change
-      // closes it a task later, after the tap that made it has landed.
-      document.addEventListener("focusin", (event) => {
-        if (event.target instanceof HTMLTextAreaElement) follow();
-        else setTimeout(follow);
-      });
-      document.addEventListener("focusout", () => setTimeout(follow));
-    },
-    { height, offsetTop }
-  );
-}
 
 /** iOS Safari's keyboard comes up as the composer takes focus. In the same task as its resize
  *  event (a deferred write would leave a frame with the composer behind the keyboard), `<main>`

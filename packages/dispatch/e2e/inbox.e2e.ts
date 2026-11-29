@@ -31,8 +31,18 @@ import {
   openFilterFields,
   pickAssignee,
 } from "./inbox-filter";
-import { askCard, askControls, backToList, inboxList, inboxPane, inboxRow } from "./inbox-pane";
-import { expectInboxCount } from "./inbox-threads";
+import {
+  askCard,
+  askControls,
+  backToList,
+  inboxList,
+  inboxPane,
+  inboxRow,
+  paneScroller,
+  readingView,
+} from "./inbox-pane";
+import { expectInboxCount, replyRowId, seedCommentThread } from "./inbox-threads";
+import { keyboardFollowsFocus } from "./phone-keyboard";
 import { setCreatedAt } from "./seed";
 import { navigateInApp } from "./sends";
 import { expect, type Locator, test } from "./test";
@@ -1969,6 +1979,135 @@ test("on a phone a question is asked back, another snoozed and a third declined 
     await expect(inboxRow(page, snoozed.id)).toHaveCount(0);
     await expect(inboxList(page).getByRole("button", { name: "Later (1)" })).toBeVisible();
     await assertPageFits(page);
+  } finally {
+    await alice.close();
+  }
+});
+
+/** A phone's whole screen, as a person holds one: `iphone`'s own page is the 664 px a browser's
+ *  bars leave of it. */
+const PHONE_SCREEN = { height: 844, width: 390 };
+/** What a phone's keyboard, with its row of suggestions, takes of that screen. */
+const PHONE_KEYBOARD = 336;
+/** Where an opened item's own words start on a phone: under the one line of Back, the title, the
+ *  arrows and More, each 44 px, and the page's 4 px inset. */
+const ONE_LINE = 64;
+
+/** Where an element's edges are on the screen. */
+function edges(locator: Locator): Promise<{ bottom: number; top: number }> {
+  return locator.evaluate((element) => {
+    const box = element.getBoundingClientRect();
+    return { bottom: box.bottom, top: box.top };
+  });
+}
+
+// The phone's own Inbox (dispatch://INFRA-5200): a row says who wrote, about what, and what they
+// wrote; an opened item keeps one line above its own words, with no Dispatch bar, no Inbox
+// heading and no Select; its arrows step to the next and the previous item; and with the keyboard
+// up the line, the question and the box stay on screen and the box takes what is typed. The
+// screenshots it takes are the design's record on the pull request.
+// SLOW(>=2s): two questions and a thread seeded, then the list, three opened items and the
+// keyboard.
+test("on a phone a row says who wrote and what, and an opened item keeps one line above it, steps to the next and the previous item, and keeps its question and box above the keyboard @phone @phone-only @pr", async ({
+  browser,
+}, testInfo) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const lease = await createIssue({ project: "CORE", title: "Lease handover" });
+  const question = "Ship the lease handover before the freeze, or hold it for the audit?";
+  const ask = await createAsk(lease.key, { question }, session);
+  const replay = await createIssue({ project: "CORE", title: "Replay budget" });
+  await createAsk(replay.key, { question: "How far back does a replay go?" }, session);
+  const thread = replyRowId(
+    await seedCommentThread(
+      replay.key,
+      "Which window suits the replay?",
+      "Two hours from tonight, after the freeze lifts."
+    )
+  );
+
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize(PHONE_SCREEN);
+    await page.goto("/");
+    const rows = page.locator("[data-inbox-row]");
+    await expect(rows).toHaveCount(3);
+
+    // A question's row names who asked on its first line, and shows the question; a thread's row
+    // shows the reply's writer and its words.
+    const askRow = inboxRow(page, ask.id);
+    await expect(askRow).toContainText("e2e-session-title");
+    await expect(askRow.locator("[data-inbox-row-text]")).toContainText(question);
+    await expect(inboxRow(page, thread).locator("[data-inbox-row-text]")).toContainText(
+      "Two hours from tonight, after the freeze lifts."
+    );
+    await assertPageFits(page);
+    await page.screenshot({ path: testInfo.outputPath("phone-inbox-list.png") });
+
+    // An opened item keeps one line above its own words.
+    await askRow.locator("time").first().click();
+    const view = readingView(page);
+    await expect(view).toHaveAttribute("data-inbox-reading-row", ask.id);
+    const box = view.getByTestId(`ask-${ask.id}`).getByRole("textbox", { name: "Your answer" });
+    await expect(box).toBeVisible();
+    await expect(page.getByRole("button", { exact: true, name: "Open navigation" })).toHaveCount(0);
+    await expect(page.getByRole("heading", { exact: true, level: 1, name: "Inbox" })).toHaveCount(
+      0
+    );
+    await expect(view.getByRole("checkbox", { name: /^Select / })).toHaveCount(0);
+    expect((await edges(paneScroller(page))).top).toBeLessThanOrEqual(ONE_LINE);
+    await assertPageFits(page);
+    await page.screenshot({ path: testInfo.outputPath("phone-inbox-question.png") });
+
+    // The arrows step through the rows in the order the list draws them, each in place.
+    const order = await rows.evaluateAll((drawn) =>
+      drawn.map((row) => row.getAttribute("data-inbox-row") ?? "")
+    );
+    const at = order.indexOf(ask.id);
+    const next = view.getByRole("button", { exact: true, name: "Next item" });
+    const previous = view.getByRole("button", { exact: true, name: "Previous item" });
+    for (const id of order.slice(at + 1)) {
+      await next.click();
+      await expect(view).toHaveAttribute("data-inbox-reading-row", id);
+    }
+    await expect(next).toBeDisabled();
+    for (const id of order.slice(0, -1).reverse()) {
+      await previous.click();
+      await expect(view).toHaveAttribute("data-inbox-reading-row", id);
+    }
+    await expect(previous).toBeDisabled();
+
+    // The thread opened, with its controls under More.
+    await backToList(page);
+    await inboxRow(page, thread).locator("time").first().click();
+    await expect(view).toHaveAttribute("data-inbox-reading-row", thread);
+    expect((await edges(paneScroller(page))).top).toBeLessThanOrEqual(ONE_LINE);
+    await page.screenshot({ path: testInfo.outputPath("phone-inbox-thread.png") });
+    await view.getByRole("button", { exact: true, name: "More" }).click();
+    await expect(
+      view.locator(`[data-inbox-more-menu] [data-inbox-dismiss="${thread}"]`)
+    ).toBeVisible();
+    await page.screenshot({ path: testInfo.outputPath("phone-inbox-thread-more.png") });
+
+    // With the keyboard up the top line, the question and the box stay on what is left of the
+    // screen, and the box takes what is typed.
+    await backToList(page);
+    await askRow.locator("time").first().click();
+    await expect(box).toBeVisible();
+    const above = PHONE_SCREEN.height - PHONE_KEYBOARD;
+    await keyboardFollowsFocus(page, above);
+    await box.click();
+    await box.pressSequentially("Hold it for the audit.");
+    await expect(box).toHaveValue("Hold it for the audit.");
+    await expect.poll(async () => (await edges(box)).bottom).toBeLessThanOrEqual(above);
+    expect((await edges(view.locator("[data-inbox-reading-bar]"))).top).toBeGreaterThanOrEqual(0);
+    const words = view.getByTestId(`ask-${ask.id}`).getByText(question);
+    expect((await edges(words)).top).toBeGreaterThanOrEqual(0);
+    expect((await edges(words)).bottom).toBeLessThanOrEqual(above);
+    await page.screenshot({
+      clip: { height: above, width: PHONE_SCREEN.width, x: 0, y: 0 },
+      path: testInfo.outputPath("phone-inbox-keyboard.png"),
+    });
   } finally {
     await alice.close();
   }
