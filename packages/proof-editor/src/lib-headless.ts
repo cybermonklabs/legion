@@ -14,7 +14,7 @@
  */
 
 import { Editor, editorViewCtx, marksCtx, nodesCtx, remarkStringifyOptionsCtx } from '@milkdown/core';
-import { schema as commonmarkSchema } from '@milkdown/preset-commonmark';
+import { schema as commonmarkSchema, linkSchema } from '@milkdown/preset-commonmark';
 import { type BlockIdGenerator, blockIdSchemas, mintBlockId, withBlockIds } from './editor/schema/block-ids';
 import { withoutLeafMarks } from './editor/schema/leaf-marks';
 import {
@@ -183,6 +183,12 @@ export async function createHeadlessProof(options: HeadlessProofOptions = {}): P
   } as never);
 
   const plugins = [
+    // First, as the live editor uses it (./lib.ts), so `link` is the first mark the schema ranks.
+    // ProseMirror nests a text's marks in the order the schema ranks them, so with `link` first a
+    // link whose words hold emphasis, strong, code or strikethrough is one link mark around them,
+    // drawn as one anchor, rather than an anchor for each run. Go's markdown writer ranks `link` 0
+    // too (`renderMarkRank` in packages/envoy/internal/dispatch/pmdoc/marks.go).
+    ...linkSchema,
     ...commonmarkSchema,
     ...gfmSchema,
     // Frontmatter must be registered after commonmark so `---` parses as YAML.
@@ -195,7 +201,10 @@ export async function createHeadlessProof(options: HeadlessProofOptions = {}): P
     ...dispatchMarkPlugins,
   ].flat();
 
-  for (const plugin of plugins) {
+  // Each plugin runs once, at its first place, as the live editor's `use` keeps a plugin used
+  // twice: the preset's own `linkSchema` in `commonmarkSchema` registers nothing new, and `link`
+  // keeps rank 0.
+  for (const plugin of new Set(plugins)) {
     const runner = plugin(ctx);
     if (typeof runner === 'function') {
       // Schema plugins are async but typically complete synchronously.
