@@ -43,7 +43,7 @@ type WokenLoop struct {
 	// Clock is the time the loop's one timer and its gaps run on (MinGap, a pass's due time, a
 	// held attempt's Retry wait): clock.Real when nil, and production runs on the real clock. A
 	// test sets a clocktest.Fake, which moves the loop past a gap or a due time only when the test
-	// moves it. A pass that answers a due time reads it from this clock too, so the two agree.
+	// moves it.
 	Clock clock.Clock
 	// Waiting, when set, is told each time the loop is about to wait: at is the moment its one
 	// timer is armed for, with ok true; or the zero time with ok false when nothing is owed or
