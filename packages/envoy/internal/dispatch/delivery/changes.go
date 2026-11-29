@@ -286,10 +286,10 @@ const drainBatch = 250
 // drains move rows in, not the order their writers committed in; every seq is still drawn under
 // the lock (lockChangesStatement), so a reader's cursor never skips a moved row. Its callers:
 // each Legion facts pass, right after its commit; the live hub, before each read of the log; the refresher, at
-// the start of each pass; and the server's boot, before it serves. An eval write, the registry's
-// and the refresher's, drains one batch instead (DrainAfterCommit), so a route that answers after
-// its drain waits for one batch at most, whatever backlog another writer left: those callers move
-// the rest.
+// the start of each pass; and the server's boot, before it serves. A writer whose changes wait in
+// the outbox drains one batch instead, after its commit (DrainAfterCommit, which names each one), so
+// a route that answers after its drain waits for one batch at most, whatever backlog another
+// writer left: those callers move the rest.
 //
 // A writer killed between its commit and its drain loses no change: its pending rows committed
 // with its write, and the next drain of any process moves them, whichever runs first:
@@ -338,7 +338,13 @@ func DrainPendingBatch(ctx context.Context, pool *store.Pool) (int64, bool, erro
 // does when its drain fails. A failed drain fails nothing and logs warning, the caller's own text,
 // unless ctx has ended: the rows committed with the write, and the next drain of any process moves
 // them, or else the next process's boot before it serves (DrainPending states the bound). Its
-// callers are every eval write (evals' drainChanges), with its own warning.
+// callers, each with its own warning: every eval write (evals' drainChanges); the record's writes,
+// a production event's write where it made the row and a failure's state write (prodevents' Write
+// and SetState); the automatic signals' write of a failure where it made the row and the reject of
+// a retracted check's check_fail (signals' writeSignal and RejectRetractedCheck); the GitHub
+// adapter's pass, once after the last of its deploy row writes and drops and not once a row
+// (signals' apply); and the eval fixture's save of its delivery settings (evalfixture's
+// SaveSettings).
 func DrainAfterCommit(ctx context.Context, pool *store.Pool, warning string) {
 	if _, _, err := DrainPendingBatch(ctx, pool); err != nil && ctx.Err() == nil {
 		slog.Warn(warning, "error", err)

@@ -326,7 +326,23 @@ func deriveChanged(ctx context.Context, pool *store.Pool, rule delivery.Delivery
 // not written), and drops each row of stored whose run is not one of them
 // (prodevents.DropGitHubDeploy: kept, with its failures rejected), naming the rule in each reason.
 // A row dropped already stays as it is.
+//
+// Those writes drain nothing (prodevents.UpsertGitHubDeploy, prodevents.DropGitHubDeploy): apply
+// drains once (delivery.DrainAfterCommit), after its last write whatever ended it, so the rows
+// committed before a failed write are drained too, and only where an upsert wrote its row or a
+// drop ran. One drain for all of apply's writes and not one a row, so a pass that moves every
+// deploy row of a repository, as a rule change does (deriveRepository), takes the change log's
+// lock once, and the live hub's drain before each read of the log waits behind no drain a row.
+// The drain moves one batch; the hub, the refresher and the Legion facts pass move the rest, each
+// woken by the rows' notification on delivery_changes, which each row's commit sends
+// (delivery_change_log_pending), and each draining before it reads the log.
 func apply(ctx context.Context, pool *store.Pool, rule delivery.DeliverySettings, desired []delivery.DeployRow, stored []prodevents.Event, at time.Time) error {
+	var wrote bool
+	defer func() {
+		if wrote {
+			delivery.DrainAfterCommit(ctx, pool, "drain the change rows of the GitHub deploy rows' writes")
+		}
+	}()
 	wanted := make(map[string]bool, len(desired))
 	var counted string
 	if len(desired) > 0 {
@@ -335,9 +351,11 @@ func apply(ctx context.Context, pool *store.Pool, rule delivery.DeliverySettings
 	for _, row := range desired {
 		event := deployEvent(rule, row)
 		wanted[event.SourceRef] = true
-		if _, _, err := prodevents.UpsertGitHubDeploy(ctx, pool, event, counted, at); err != nil {
+		_, moved, err := prodevents.UpsertGitHubDeploy(ctx, pool, event, counted, at)
+		if err != nil {
 			return err
 		}
+		wrote = wrote || moved
 	}
 	for _, old := range stored {
 		if wanted[old.SourceRef] || old.Dropped() {
@@ -346,6 +364,7 @@ func apply(ctx context.Context, pool *store.Pool, rule delivery.DeliverySettings
 		if err := prodevents.DropGitHubDeploy(ctx, pool, old.ProjectKey, old.ID, dropReason(rule, old, at), at); err != nil {
 			return err
 		}
+		wrote = true
 	}
 	return nil
 }

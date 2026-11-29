@@ -26,8 +26,9 @@ import (
 // changed rule), its project with the rest, and drops it, keeping it, where the rule no longer
 // calls the run a deploy (prodevents/signals). So every failure that blames a row, and every
 // restore that names it, keeps it whatever moves. Every write is a transaction of its own that
-// takes the delivery change log's lock nowhere; its change rows wait in the outbox, and the write
-// drains them after its commit.
+// takes the delivery change log's lock nowhere and drains nothing: its change rows wait in the
+// outbox for its caller's drain, which the adapter's pass runs once after its last write (signals'
+// apply), not once a row.
 
 // StatusSucceeded is the status of a GitHub deploy row: OTel's deployment.status of a deploy that
 // reached production, which the production job's success under the rule says it did.
@@ -71,7 +72,8 @@ func RejectedByDrop(failure Event) bool {
 // that a drop rejected (RejectedByDrop): it is counted again with reason, by event's actor at at. A
 // failure a person or a controller rejected or counted stays as they left it. A row whose fields
 // would not move is not written, so a second write of one run writes nothing, logs no change, and
-// answers no row and false.
+// answers no row and false. It drains nothing: the change rows of its write wait in the outbox for
+// its caller's drain (signals' apply, once after its last write).
 func UpsertGitHubDeploy(ctx context.Context, pool *store.Pool, event Event, reason string, at time.Time) (Event, bool, error) {
 	if event.Kind != KindDeploy || event.Source != SourceGitHub {
 		return Event{}, false, refuse(CodeInput, "the GitHub adapter writes deploys of source github alone")
@@ -129,7 +131,6 @@ func UpsertGitHubDeploy(ctx context.Context, pool *store.Pool, event Event, reas
 	if err := tx.Commit(ctx); err != nil {
 		return Event{}, false, fmt.Errorf("commit production event %s of %s: %w", event.SourceRef, event.ProjectKey, err)
 	}
-	delivery.DrainAfterCommit(ctx, pool, "drain the change rows of a GitHub deploy row write")
 	return stored, true, nil
 }
 
@@ -162,7 +163,8 @@ func runRow(ctx context.Context, tx pgx.Tx, event Event) (string, bool, error) {
 // it again (UpsertGitHubDeploy): its status is StatusDropped and its note reason, and each counted
 // failure that blames it is rejected with reason, by DropWriter at at. The row is locked first, so a
 // failure written against it meanwhile waits for this write and then finds it as it left it. A row
-// already dropped with this reason writes nothing.
+// already dropped with this reason writes nothing. It drains nothing, as UpsertGitHubDeploy does:
+// the change rows of the drop wait in the outbox for its caller's drain.
 func DropGitHubDeploy(ctx context.Context, pool *store.Pool, project, id, reason string, at time.Time) error {
 	by, err := json.Marshal(DropWriter.Recorded())
 	if err != nil {
@@ -202,7 +204,6 @@ func DropGitHubDeploy(ctx context.Context, pool *store.Pool, project, id, reason
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit the drop of production event %s: %w", id, err)
 	}
-	delivery.DrainAfterCommit(ctx, pool, "drain the change rows of a GitHub deploy row drop")
 	return nil
 }
 
