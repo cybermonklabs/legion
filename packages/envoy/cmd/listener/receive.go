@@ -135,13 +135,13 @@ import (
 // receive stop. Past it the shutdown goes on to the relays and the HTTP stop with no time left,
 // then to the NATS drains and os.Exit(1), while the hand-back may still be running; client.Drain
 // ends the subscription of a hand-back still lingering or draining, and os.Exit(1) ends only a
-// mark write still in flight, and the next holder then settles at its 7 s cap, as it does after
-// any stop that wrote no mark. The record a stop releases carries the ack wait its term still owes
-// (lease.ackWaitOwed): a term that must settle owes one until its settle hold ends, so a stop
-// before that leaves the next holder's hold to wait an ack wait. A release the lease's loop
-// outlasts records that debt before it gives up (lease.Release), and the stop writes no mark: the
-// linger before it read an unreleased record, ended "timeout" at its floor and let go of the
-// deliver subject, so nothing vouches for the release that lands after it.
+// mark write still in flight, and the next holder then holds until its messages settle or its
+// 7 s cap, as it does after any stop that wrote no mark. The record a stop releases carries the
+// ack wait its term still owes (lease.ackWaitOwed): a term that must settle owes one until its
+// settle hold ends, so a stop before that leaves the next holder's hold to wait an ack wait. A
+// release the lease's loop outlasts records that debt before it gives up (lease.Release), and the
+// stop writes no mark: the linger before it read an unreleased record, ended "timeout" at its floor
+// and let go of the deliver subject, so nothing vouches for the release that lands after it.
 const (
 	durableTakeoverAlarmLine  = "lease holder cannot deliver from the durable"
 	durableTakeoverAlarmAfter = 135 * time.Second

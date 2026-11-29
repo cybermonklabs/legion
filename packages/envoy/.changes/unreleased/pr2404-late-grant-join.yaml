@@ -8,7 +8,7 @@ body: |-
     on its lease connection, logging `listener state bucket refused by the NATS grant; delivering
     without a lease and retrying` at ERROR at each try with the bucket, the grant, the refused
     subject, the server's text and `retry_in`, which starts at 2 s and doubles up to 30 s; the
-    start's own ERROR carries the first `retry_in`, 1 s. Once the bucket opens, the pod tries to
+    first try waits 1 s, a wait no line names. Once the bucket opens, the pod tries to
     take the lease before it gives anything up. A record that is absent or released it takes,
     keeping its durable subscription, its queue and the message in hand as the holder's, so no
     message waits for the switch; `/healthz` drops `lease` and names it `active`. A record another pod holds ends

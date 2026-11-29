@@ -55,7 +55,7 @@ each entry holds `boot`, `stopped` and `released`.
 `stopped` is not the time that boot stopped holding the lease.
 It is the server time of the write that took the lease from that boot, the `acquired_at` of the record that write made (`acquire`, `lease.go`).
 `released` is `true` when that boot released the record, and is left out when a standby took the record after it expired.
-Each acquisition adds the boot of the record it replaces, and keeps only the boots that stopped less than 70 s before it (`leaseFormerBootAge`), at most the newest 16 (`leaseFormerBootsMax`).
+Each acquisition adds the boot of the record it replaces, unless that boot is the acquiring pod's own, and keeps of the list before it only the other boots that stopped less than 70 s before it (`leaseFormerBootAge`), at most the newest 16 (`leaseFormerBootsMax`) (`formerBoots`, `lease_record.go`).
 So the 70 s counts from that take, not from the release.
 A boot that released the record long before a pod took it is still named, and each successor whose record names it waits for its settle (`FormerHolder`, `FormerSettleWait`), as for a recent release.
 A renewal and a release leave the list as it stands.
@@ -63,7 +63,7 @@ A renewal and a release leave the list as it stands.
 Beside the lease, a pod that stopped gracefully writes one key per hand-over it saw through:
 `handback.<durable>.<revision>` (`bus.ListenerHandBackPrefix`), the clean-hand-back mark, named for the revision of the lease record its own release wrote.
 Its value is JSON: `instance`, `boot` and `revision`.
-The pod that takes that very revision reads it inside its settle hold and ends the hold at the hand-back delay instead of an ack wait ("Take-over" below).
+The pod that takes that very revision reads it inside its settle hold and ends the hold at the first settle poll (250 ms) at or after the hand-back delay and a second (3 s, `handBackSettleCap`), where with no mark it holds until every outstanding message is in its hands or its 7 s cap ("Take-over" below).
 Nothing deletes a mark: the bucket's 20 minute `MaxAge` drops it, no pod reads a mark for a revision it did not replace, and revisions never repeat, so an old mark is never read as a newer hand-over's.
 
 | Constant (`lease.go`) | Value | What it does |
@@ -221,7 +221,7 @@ On SIGTERM or SIGINT, once `/v1` serves (`shutdownListener`):
    Past it the shutdown goes on to the relays and the HTTP stop with no time left, then to the NATS drains and `os.Exit(1)`, while the hand-back may still be running.
    The listener's own shutdown, not the runtime's kill, cuts that hand-back off:
    `client.Drain` ends the subscription of a hand-back still lingering or draining, and `os.Exit(1)` ends only a mark write still in flight on the lease's own connection.
-   So a longer grace period in the runtime keeps no mark, and the next holder then settles at its 7 s cap, as it does after any stop that wrote none.
+   So a longer grace period in the runtime keeps no mark, and the next holder then holds until its messages settle or its 7 s cap, as it does after any stop that wrote none.
    A listener without a lease drains its subscription and NAKs what it has not handled at once, in stream order;
 
 3. each relay the term's end stopped settles the frame it had unanswered, up to 750 ms (`relaySettleGrace`), out of what the receive stop left of the budget, then returns to the server, with a nak, every message it still holds, the frames the settle left in doubt among them (`sessionRelays.release`), so the pod that receives the durable next is delivered them at once;

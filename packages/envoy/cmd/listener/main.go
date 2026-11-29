@@ -1693,11 +1693,11 @@ func bucketSubject(subject, bucket string) bool {
 // take in its cluster's present state is tried again after waitOutClusterState, and an open that
 // fails for want of a connection, or for any other cause, every startRetry, so a NATS that answers
 // late does not end the start. An open the NATS user's grant refuses (errListenerStateRefused)
-// returns no lease, and the connection, after one ERROR naming the bucket, the missing grant and
-// the wait before the next try: the listener then delivers without a lease, as the machine's one
-// deliverer receiving only while no other subscriber holds the durable, says so in /healthz, and
-// tries the bucket again on that connection until a grant lets it open it (joinDeliveryLease). ctx
-// is the start's (openListenerState).
+// returns no lease, and the connection, after one ERROR naming the bucket and the missing grant:
+// the listener then delivers without a lease, as the machine's one deliverer receiving only while
+// no other subscriber holds the durable, says so in /healthz, and tries the bucket again on that
+// connection, first durableBindPoll after that ERROR, until a grant lets it open it
+// (joinDeliveryLease). ctx is the start's (openListenerState).
 func openDeliveryLease(ctx context.Context, urls []string, replicas int, machineID, instance string, logger *logging.Logger) (*lease, *nats.Conn) {
 	var conn *nats.Conn
 	clusterWait := clusterStateWait{next: durableBindPoll}
@@ -3390,8 +3390,8 @@ func shutdownListener(logger *logging.Logger, parts listenerParts, loops listene
 	// cuts that hand-back off: client.Drain ends the subscription of a hand-back still lingering
 	// or draining, and os.Exit(1) ends only a mark write still in flight on the lease's own
 	// connection. So a longer grace period in the runtime keeps no mark, and the next holder
-	// then settles at its 7 s cap, as it does after any stop that wrote none. HTTP keeps serving
-	// meanwhile.
+	// then holds until its messages settle or its 7 s cap, as it does after any stop that wrote
+	// none. HTTP keeps serving meanwhile.
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), stopHTTPGrace)
 	defer cancel()
 	loops.receiver.Stop(shutdownCtx)

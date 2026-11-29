@@ -47,7 +47,7 @@ related_issues:
   own check), each with a `noMark*` reason. `lease_handback.go:54` (`MarkHandBack`) writes
   `handback.<durable>.<revision>` for the revision this term's own release wrote, and `:79`
   (`HandBackMarked`) is the one read. `receive_term.go:419` (`readHandBackMark`) returns false on a
-  read error, so the hold runs to its 7 s cap.
+  read error, so the hold goes on until its messages settle or its 7 s cap.
 - Review rounds 4 to 6 of #2404 each closed one timing path of the inferred hand-back: the linger's
   `timeout` exit, a slow or failed subscribe flush, and a late release after a `Release` that timed
   out. Each time the next path still gave a 3 s hold with nothing bridging to it. The explicit mark
