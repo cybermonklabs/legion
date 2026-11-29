@@ -220,8 +220,11 @@ func (s *Store) OpenPausePodHolds(ctx context.Context, project string) ([]PauseP
 //   - no claim of the issue may still run in the pod (claimMayRun, the store's one statement of
 //     such a claim: a state outside suspended, failed and retired, or a locator still recorded);
 //   - no outbox row of the issue that a pause held is still queued (outbox.held_by_pause), of any
-//     kind. A held row keeps the pod here and nowhere else: the waiting rows of the idle rules
-//     (idleWaitingRow) leave held rows to this predicate;
+//     kind. For a held row that the idle rules' waiting rows (idleWaitingRow) leave out — a start
+//     for news alone or one that waits for its slot, a hook prompt or a phase-ended message whose
+//     role no claim answers, and a row of a kind outside idleWaitingKinds, a role message among
+//     them — this is the one rule that keeps the pod; a held notice or a plain held start keeps it
+//     by both;
 //   - no resume of any pause still owes a role of the issue a launch: no first turn, close or
 //     ready stamped it (pod_resumes.first_turn_at, closed_at, pod_ready_at). It reads the resumes
 //     of every pause, not only those of the pause whose hold stands, since a later pause opens no

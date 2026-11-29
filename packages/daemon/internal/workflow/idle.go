@@ -161,9 +161,9 @@ const (
 	// (UnownedPodRelease, IdleHoldUnownedPauseHeld).
 	IdleHoldPauseHeld
 	// IdleHoldUnownedPauseHeld: a pause's hold stands on a pod no claim can use now, and the pod
-	// is still needed: pods.IdleView.PauseUnused is false (a pause of the project is in force, a
-	// row a pause held still waits for delivery, or a pause owes a role of the pod a launch), or
-	// a claim of the issue records an open update round, which decides the pod itself.
+	// is still needed: pods.IdleView.PauseUnused is false (the store's unusedPausePod says what
+	// needs it), or a claim of the issue records an open update round, which decides the pod
+	// itself.
 	IdleHoldUnownedPauseHeld
 
 	// IdleHoldUnownedUnpushedWork: the hold of a pod with no live claim whose disk a decline of the
@@ -715,11 +715,10 @@ func leftUnderRunningTree(view pods.IdleView) bool {
 //     the mark would stand while the teardown waited for a process nothing is going to stop;
 //
 //   - no pause's hold still needs the pod (IdleHoldUnownedPauseHeld). Where a hold stands
-//     (pods.IdleView.PauseHeld), the store reads it unused (pods.IdleView.PauseUnused: no pause of
-//     the project is in force, no claim of the issue may run, no row a pause held waits for
-//     delivery, and no pause owes a role of the pod a launch), and no claim records an open
-//     update round, which decides the pod itself. This rule reads no disk: where the release
-//     reads the disk of a held pod (Read), the daemon asks the launcher for its all-heads read
+//     (pods.IdleView.PauseHeld), the store reads it unused (pods.IdleView.PauseUnused, the store's
+//     unusedPausePod), and no claim records an open update round, which decides the pod itself.
+//     This rule reads no disk: where the release reads the disk of a held pod (Read), the daemon
+//     asks the launcher for its all-heads read
 //     (workspace.ReadAllWork, through record.IssueWorkspaceCheck.AllHeads in internal/daemon's
 //     unownedReleaseRows), and a read that finds work, cannot be made, or comes from a launcher
 //     that cannot make it keeps the pod and its hold;

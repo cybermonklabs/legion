@@ -4570,7 +4570,7 @@ func (r *outbox) releaseIssue(ctx context.Context, row record.OutboxRow, payload
 		}
 		switch {
 		case wrote && decision.SuspendsNoRole:
-			r.log.Info("outbox: released the pod of an issue no role can use; the release suspended no role, so no session is waiting for a wake",
+			r.log.Info("outbox: released the pod of an issue no role can use; the release suspended no role, and a role that a pause or an earlier release stopped comes back at its own next wake, in a new pod",
 				"issue", row.Issue, "tree", payload.Tree, "generation", payload.Generation,
 				"sandbox", sandboxName, "claims", claims)
 		case wrote:

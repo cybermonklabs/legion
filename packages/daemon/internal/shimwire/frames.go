@@ -945,11 +945,9 @@ type WorkspaceWork struct {
 	ID        string `json:"id"`
 	Issue     string `json:"issue"`
 	TimeoutMs int    `json:"timeoutMs"`
-	// AllHeads asks for the read of a disk a project's pause holds unused (workspace.ReadAllWork)
-	// in place of the ordinary one: every visible jj commit, every commit Git reaches from a ref
-	// other than refs/jj/* or from a Git worktree's HEAD, and every entry of refs/stash's reflog,
-	// less what origin's branches and tags reach. jj's hidden commits and refs/jj/* are not read.
-	// Only a pod's launcher makes this read, and its result affirms it (WorkspaceWorkResult.AllHeads).
+	// AllHeads asks for the read of a disk a project's pause holds unused (workspace.ReadAllWork,
+	// which says what it counts) in place of the ordinary one. Only a pod's launcher makes this
+	// read, and its result affirms it (WorkspaceWorkResult.AllHeads).
 	AllHeads bool `json:"allHeads,omitempty"`
 }
 

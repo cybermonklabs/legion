@@ -283,11 +283,10 @@ type IdleView struct {
 	// pod live, when a role of it becomes ready, or when something takes the pod, the release of
 	// an unused held pod after the resume included (store.PausePodHoldEnd).
 	PauseHeld bool
-	// PauseUnused is whether nothing a pause left still needs the held pod (store's
-	// unusedPausePod, the predicate the update round's read of the hold shares): no pause of the
-	// project is in force, no claim of the issue may run, no outbox row of the issue is still held
-	// by a pause, and no pause owes a role of the pod a launch. It says nothing of the disk: the
-	// release of such a pod reads the disk first (workflow.UnownedPodRelease).
+	// PauseUnused is whether nothing a pause left still needs the held pod, as the store's
+	// unusedPausePod reads it (the predicate the update round's read of the hold shares). It says
+	// nothing of the disk: the release of such a pod reads the disk first
+	// (workflow.UnownedPodRelease).
 	PauseUnused bool
 	// Holding is whether a hold streak of this pod is running (store's pod_holds). The rule
 	// never reads it: it is here because the daemon's pass needs it to know whether it has a

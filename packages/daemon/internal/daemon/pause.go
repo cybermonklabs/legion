@@ -579,11 +579,11 @@ func (p *projectPause) applyResumePass(ctx context.Context, ended store.Pause) {
 // transaction of its own under its issue's lock, and the live role is read under that lock, so a
 // stop transaction of a role of the same pod commits first and the read sees it. A hold whose pod
 // has no live role stays, and so does the pod with its disk. That hold ends when a role of the pod
-// becomes ready, or when something takes the pod: an update round that replaces it, and, once no
-// claim, held delivery or owed launch needs the pod, the release of an unused held pod, which
-// takes it only after the launcher's all-heads read of its disk (workspace.ReadAllWork) finds
-// nothing that origin lacks (workflow.UnownedPodRelease). A failed end is logged and the hold
-// stays.
+// becomes ready, or when something takes the pod: an update round that replaces it, or, once
+// nothing needs the pod (store's unusedPausePod), the release of an unused held pod
+// (workflow.UnownedPodRelease), which, for a pod-owned disk, takes the pod only after the
+// launcher's all-heads read of its disk (workspace.ReadAllWork) finds nothing that origin lacks.
+// A failed end is logged and the hold stays.
 func (p *projectPause) endLiveHolds(ctx context.Context, ended store.Pause) {
 	holds, err := p.store.OpenPausePodHolds(ctx, p.project)
 	if err != nil {

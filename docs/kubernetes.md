@@ -9950,7 +9950,7 @@ A start inside the idle period therefore finds the workspace as the stopped role
 
 Of the reasons that hold such a pod past the idle period, the daemon writes five to its hold records, each under a name of its own:
 a claim of the issue still records a process (`unowned_claim_process`), a suspension that holds — the operator's or the controller's — is over a claim (`unowned_operator_suspended`, a name that says the operator's alone and stands for both), a task, notice, message or start waits for delivery to a role of the issue (`unowned_delivery_waiting`), a decline or the launcher's read says the disk holds unpushed work (`unowned_unpushed_work`), and the launcher could not read the disk (`unowned_workspace_unread`).
-A project's pause adds a sixth, `unowned_pause_held`, for a pod a pause holds while that pod is still needed: a pause of the project is in force, a row a pause held still waits for delivery, a pause still owes a role of the pod a launch, or an update round is open over the pod (`UnownedPodRelease`, `internal/workflow/idle.go`).
+A project's pause adds a sixth, `unowned_pause_held`, for a pod a pause holds while that pod is still needed, which [Pausing a project](#pausing-a-project) defines, or while an update round is open over the pod (`UnownedPodRelease`, `internal/workflow/idle.go`).
 A held pod whose claim is live or queued is answered `unowned_claim_live` first, which writes no record, and one whose claim records a process is recorded under `unowned_claim_process`.
 The daemon records a pod that is not held, and that this rule would release while the project is paused, under `paused` ([Pausing a project](#pausing-a-project)).
 Once nothing keeps a held pod under `unowned_pause_held`, the rule decides it as any other pod no claim owns, with one more step in the read.
@@ -10536,7 +10536,7 @@ A held pod keeps its disk, with the work that its roles did not push.
 These rules pass over it:
 
 - the idle release takes no pod of a project that is paused (`paused`) and no held pod (`pause_held`), and the release of a pod no claim owns takes no held pod while that pod is still needed (`unowned_pause_held`).
-  A held pod is still needed while a pause of the project is in force, a claim of the issue may run, a row a pause held still waits for delivery (a role message whose publish failed among them), or a pause still owes a role of the pod a launch.
+  A held pod is still needed while a pause of the project is in force, a claim of the issue may run, a row a pause held still waits for delivery (a role message whose publish failed among them), or a pause still owes a role of the pod a launch (`unusedPausePod`, `internal/store/pause_pod_holds.go`, the one statement of that rule).
   The release of a pod no claim owns also leaves a held pod alone while an update round is open over it.
   The daemon writes each of the three names to its hold records ([Idle release](#idle-release)).
   After the resume, the release of a pod no claim owns takes a held pod that nothing needs, with that rule's quiet period and its delivery and suspension checks, and starts none of its roles.
@@ -10548,13 +10548,15 @@ These rules pass over it:
   jj's hidden commits, the rewritten, abandoned and undone ones that only `refs/jj/*` keep, are not counted, and go with the disk.
   A commit that a fetch left visible after origin rewrote or deleted a branch counts too, since the read cannot tell it from a side head a role made, so a disk that holds one keeps its pod (`unowned_unpushed_work`).
   The launcher runs Git's plumbing alone for that read, with no pager, no signature check, no file monitor and no lazy fetch, so no program that a role writes into the clone's Git configuration runs as the launcher.
+  It reads each commit's parents from the commit's own object, so a replace ref, an entry of `info/grafts` or of `shallow`, or a commit-graph file in the clone hides no commit from it (`gitReadOptions`, `internal/workspace/work.go`).
   A read that finds work, or that cannot be made, keeps the pod and its hold and tells no role, and the daemon logs why.
   A launcher that cannot make the read, as on a worker image older than it, is a read that cannot be made.
   Such a pod goes when one of its roles runs again: resume one role of it (`legion claims resume --claim <token>`) when the model budget allows, a few claims a minute, or let the issue's next work start one;
 
 - an update round neither replaces a held pod nor reaches its bound while the pod is still needed.
   The round waits and tells nobody, and no round opens over such a pod, the one the controller's `replace_pod` asks for included.
-  While the project is paused that request is refused 409 `PROJECT_PAUSED` before the daemon is asked, and over such a pod it is refused 409 `POD_HELD_BY_PAUSE` (`openPodUpdateUnderLimits`, `internal/daemon/podupdate.go`, and `postRequestedPodUpdate`, `internal/daemon/podupdate_request.go`).
+  While the project is paused that request is refused 409 `PROJECT_PAUSED` before the daemon is asked.
+  Over such a pod it is refused 409 `POD_HELD_BY_PAUSE` where a claim of the issue records the pod, by its process or a launch that waits on the pod, and 404 `NO_POD` where no claim records it (`openPodUpdateUnderLimits`, `internal/daemon/podupdate.go`, and `postRequestedPodUpdate`, `internal/daemon/podupdate_request.go`).
   After the resume, a held pod that nothing needs holds no round: a round that was open goes on, and the controller's request opens one, and neither starts a role.
   Such a round replaces the pod only after the same all-heads read finds nothing on it that origin lacks, whatever drift opened the round.
   A read that finds work, or that cannot be made, keeps the pod, ends the round and tells no role.

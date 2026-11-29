@@ -145,12 +145,11 @@ import (
 // Neither ends a round, pauses one, or holds back the ask of one: the gate stands only where
 // a new round would open, so a change reaches a few pods first and the rest as those finish.
 //
-// A pause holds its pod while the project is paused or the pod still has a live
-// claim, recorded process, held delivery or owed launch. Its round waits and its
-// bound excludes the held span. After resume, an unused held pod can enter or
-// finish a round, but its disk needs the complete all-head clean proof before
-// replacement. The clock excludes the pause up to resume or the last owed launch
-// (roundBound).
+// A pause holds its pod while the store does not read it as unused (podHolds.held; the store's
+// unusedPausePod says what still needs a held pod). Its round waits and its bound excludes the held
+// span. After the resume, an unused held pod can enter or finish a round, but its disk needs the
+// all-heads read's clean answer before the replacement. The clock excludes the pause up to the
+// resume or the last owed launch (roundBound).
 // A role still owed a launch is a claim the round asks once its agent is ready and waits for, although the pause suspended
 // it, by the one exception (podHolds.owes, roundClock.passesOver). The sweep reads the claims from
 // memory, so it reads the project's holds once, here, rather than once per issue (podPauseHolds),
@@ -298,10 +297,9 @@ func (s *supervision) podUpdateGroups(claims []supervise.Claim) ([]string, map[s
 type podHolds []store.PausePodHold
 
 // held is whether a hold that stands on the pod still keeps it now: the store does not read the
-// pod as unused (store.PausePodHold.UnusedSince zero), because a pause of the project stands, a
-// claim of the issue may still run in the pod, a row a pause held is still queued, or a pause
-// still owes a role of the issue a launch (the store's unusedPausePod). A round over such a pod
-// waits, and no round opens over it. A hold that stands over an unused pod (unused) is not held.
+// pod as unused (store.PausePodHold.UnusedSince zero; the store's unusedPausePod says what still
+// needs a held pod). A round over such a pod waits, and no round opens over it. A hold that stands
+// over an unused pod (unused) is not held.
 func (h podHolds) held() bool {
 	for _, hold := range h {
 		if hold.EndedAt.IsZero() && hold.UnusedSince.IsZero() {
@@ -312,12 +310,11 @@ func (h podHolds) held() bool {
 }
 
 // unused is whether a hold stands on the pod while the store reads the pod as unused
-// (store.PausePodHold.UnusedSince): no pause of the project stands, no claim of the issue may run
-// in the pod, no row a pause held is still queued, and no pause owes a role of the issue a launch.
-// Such a hold keeps no round from opening or going on. The round's read before its replacement is
-// then the read of every head of the disk (readPodWorkspace's allHeads), which keeps the pod where
-// it finds work or fails (roundKeeps), and a last word replaces the pod only over that read's clean
-// answer (unusedDiskRefusal).
+// (store.PausePodHold.UnusedSince, from the store's unusedPausePod). Such a hold keeps no round
+// from opening or going on. The round's read before its replacement is then the read of every
+// head of the disk (readPodWorkspace's allHeads), which keeps the pod where it finds work or fails
+// (roundKeeps), and a last word replaces the pod only over that read's clean answer
+// (unusedDiskRefusal).
 func (h podHolds) unused() bool {
 	return slices.ContainsFunc(h, func(hold store.PausePodHold) bool { return !hold.UnusedSince.IsZero() })
 }

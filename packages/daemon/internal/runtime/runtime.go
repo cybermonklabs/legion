@@ -564,9 +564,8 @@ type WorkspaceWorkReader interface {
 // PodWorkspaceReader asks the issue pod's launcher, which runs in the pod whether or not a role
 // process does, to read the issue workspace. Normally it makes WorkspaceWorkReader's read;
 // allHeads asks instead for the read of a disk a project's pause holds unused
-// (workspace.ReadAllWork: every visible jj commit, every commit Git reaches from a ref other than
-// refs/jj/* or from a Git worktree's HEAD, and every entry of refs/stash's reflog), and a reply
-// that does not affirm that read is an error.
+// (workspace.ReadAllWork, which says what it counts), and a reply that does not affirm that read is
+// an error.
 // The release of a pod no claim owns and the close of a left pod
 // with no live claim make it before they delete a disk, and an update round before a replacement
 // it makes by issue or at a launch, since no role's shim runs there to read

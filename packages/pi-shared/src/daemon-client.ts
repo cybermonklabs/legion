@@ -273,12 +273,13 @@ export interface LegionDaemonClient {
    * that waits more than the daemon's bound (30 s) for a sweep's walk over the project's issues
    * opens nothing (`POD_UPDATE_BUSY`, 503), and its sentence names when to ask again; this client
    * reads no response header. While the project is paused it is refused (`PROJECT_PAUSED`, with
-   * the pause that stands), and so is a pod a pause holds while the hold is still needed
-   * (`POD_HELD_BY_PAUSE`): a pause that began after the daemon read the project as running, a
-   * claim of the issue that may run, a delivery the pause held that still waits, or a launch a
-   * pause owes a role of the pod. A held pod that nothing needs after the resume is not refused:
-   * its round replaces it only after the launcher's read of its disk finds nothing that origin
-   * lacks (`LegionPodUpdateRequest`). */
+   * the pause that stands), and so is a pod a pause holds that a claim of the issue records while
+   * the hold is still needed (`POD_HELD_BY_PAUSE`): a pause that began after the daemon read the
+   * project as running, or, after the resume, that claim, which may still run. A held pod that no
+   * claim records is `NO_POD` while a delivery the pause held or a launch a pause owes still needs
+   * it. A held pod that nothing needs after the resume is not refused: its round replaces it only
+   * after the launcher's read of its disk finds nothing that origin lacks
+   * (`LegionPodUpdateRequest`). */
   readonly issuePodUpdate: (
     input: z.input<typeof LegionPodUpdateRequest>
   ) => Promise<z.output<typeof LegionPodUpdateResponse>>;

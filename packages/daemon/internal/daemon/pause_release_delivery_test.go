@@ -12,10 +12,11 @@ import (
 )
 
 // A role_message a pause held, whose post-resume publish failed, still owes the paused role its
-// message. A held row keeps the pod by the pause's rule alone (store's unusedPausePod), and the
-// rows that wait for a role do not count it (store's idleWaitingRow), so the unowned release keeps
-// the pod under unowned_pause_held rather than unowned_delivery_waiting, and marks no release that
-// would take the pod and make the retry look unowed.
+// message. The held row keeps the pod by the pause's rule (store's unusedPausePod), and the unowned
+// release reads the pause's hold before the rows that wait for a role (workflow.UnownedPodRelease),
+// so it keeps the pod under unowned_pause_held whatever idleWaitingRow counts, and marks no release
+// that would take the pod and make the retry look unowed. That such a row keeps the pod used though
+// no waiting rule counts it is store's TestAHeldRowKeepsItsPodUsedThoughNoWaitingRuleCountsIt.
 func TestAPauseHeldRoleMessageKeepsItsPodAfterAPublishFails(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRig(t)
