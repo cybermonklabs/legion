@@ -129,16 +129,16 @@ jobs:
       # (every job of dispatch-browser.yaml that runs the suite needs contracts built for the
       # same reason and carries a `Build contracts for dispatch e2e` step of its own, which that
       # file's shard job explains).
-      # `build:dispatch` bundles only the contracts entries Dispatch aliases or imports, fourteen
-      # of them: the package itself and the twelve subpaths that
-      # `packages/dispatch/web/vite.config.ts#alias` aliases to their sources, thirteen aliases in
+      # `build:dispatch` bundles only the contracts entries Dispatch imports, thirteen of them:
+      # the package itself and the eleven subpaths that
+      # `packages/dispatch/web/vite.config.ts#alias` aliases to their sources, twelve aliases in
       # all, and ./legion-api. The SPA's sources import ./legion-api as types only
       # (`packages/dispatch/web/src/features/dashboard/phase-track.ts#LegionPhase` and
       # `packages/dispatch/web/src/features/dashboard/role-words.ts#LegionClaimState`), so the
       # SPA build removes the import and vite needs no alias for it. The e2e seed imports
       # `packages/dispatch/e2e/dashboard-seed.ts#LEGION_CLAIM_STATES` as a value, which
       # Playwright's Node run reads from dist/legion-api.js, and that is why the script builds
-      # this fourteenth entry; packages/dispatch/e2e/__tests__/contracts-build-entries.test.ts
+      # this thirteenth entry; packages/dispatch/e2e/__tests__/contracts-build-entries.test.ts
       # holds the script to every contracts subpath the dashboard and the proof editor import. The
       # dashboard's tsc program compiles ./legion-api through those imports, so the build
       # compiles no module outside the set the dashboard's tsc programs compile, which is what

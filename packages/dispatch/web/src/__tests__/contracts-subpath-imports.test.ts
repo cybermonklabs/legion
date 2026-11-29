@@ -8,7 +8,7 @@ const ROOT = join(import.meta.dir, "..", "..", "..", "..", "..");
 
 const CONTRACTS_SRC = join(ROOT, "packages", "contracts", "src");
 
-/** The nine schema-free contracts modules that `packages/contracts/package.json` exports by their
+/** The eight schema-free contracts modules that `packages/contracts/package.json` exports by their
  *  own subpath so a dashboard file can read their names without loading the package index's
  *  schemas. These are the subpaths this test holds the listed files to, not every subpath. */
 const SUBPATH_MODULES = [
@@ -18,7 +18,6 @@ const SUBPATH_MODULES = [
   "dispatch-block-ref",
   "dispatch-constants",
   "dispatch-href",
-  "dispatch-text-references",
   "dispatch-text-rules",
   "related-forms",
 ] as const;
@@ -186,7 +185,7 @@ function namesFromPackageIndex(source: ts.SourceFile): string[] {
   return names;
 }
 
-test("each of the nine subpath modules exports names this test reads", () => {
+test("each of the eight subpath modules exports names this test reads", () => {
   const empty = SUBPATH_MODULES.filter((module) => NAMES_BY_MODULE.get(module)?.size === 0);
   expect(empty).toEqual([]);
 });

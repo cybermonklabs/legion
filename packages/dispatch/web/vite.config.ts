@@ -116,7 +116,7 @@ export default defineConfig({
     dedupe: ["prosemirror-model"],
     alias: {
       "decode-named-character-reference": characterReferenceDecoder,
-      // One alias per subpath of `@legion/contracts` the web may import, listed alphabetically
+      // One alias per subpath of `@legion/contracts` the web imports, listed alphabetically
       // with the bare `@legion/contracts` after all of them: Vite matches a string alias by
       // prefix, so the bare one would otherwise swallow every subpath, and that is the only order
       // here that decides anything. The bare `@legion/proof-editor` below comes after its
@@ -145,9 +145,6 @@ export default defineConfig({
       ),
       "@legion/contracts/dispatch-snippet": fileURLToPath(
         new URL("../../contracts/src/dispatch-snippet.ts", import.meta.url)
-      ),
-      "@legion/contracts/dispatch-text-references": fileURLToPath(
-        new URL("../../contracts/src/dispatch-text-references.ts", import.meta.url)
       ),
       "@legion/contracts/dispatch-text-rules": fileURLToPath(
         new URL("../../contracts/src/dispatch-text-rules.ts", import.meta.url)
