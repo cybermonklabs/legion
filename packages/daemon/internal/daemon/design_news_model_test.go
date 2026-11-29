@@ -46,48 +46,53 @@ import (
 //
 // Two steps reach what one claim alone cannot. In a hand-over, the child's next run after a re-entry
 // stops in testing while a person approves a version that changes the work, its tester takes the
-// phase task that tells it and completes in that turn, a person approves another version, and the
-// reviewer's phase start tells that one from the version the tester's credit gave, which is not
-// final while the tester's turn runs. A seed makes two: the first tester's turn ends in a provider
-// error once the reviewer has taken that news to its result, which gives the tester's credit back
-// under a credit counted from it; the second tester's turn runs on to the end of the drive, under
-// whatever clear comes, so a credit of a run that ended stands in the next. And the tree root's
-// architect is handed the task of a new entry that names two decisions a person made while nobody
-// could hear them and carries the architect's news, and a newer decision replaces one of the two
-// before the task is sent, so its send narrows it to the decision that stays (supervise's
-// currentRootTask, the daemon's rootTask) and renders its news again under the narrowed text; the
-// architect takes that task to its result.
+// phase task that tells it and completes in that turn, and the reviewer, a fresh agent of the run,
+// starts from the tester's record as every reader reads it, the tester's credit counted though it is
+// not final while the tester's turn runs (record.Store.BaselineTold); a person approves another
+// version, and the reviewer's phase start tells that one from there. A seed makes two: the first
+// tester's turn ends in a provider error once the reviewer has taken that news to its result, which
+// gives the tester's credit back on the tester's record alone; the second tester's turn runs on to
+// the end of the drive, under whatever clear comes, so a credit of a run that ended stands in the
+// next. And the tree root's architect is handed the task of a new entry that names two decisions a
+// person made while nobody could hear them and carries the architect's news, and a newer decision
+// replaces one of the two before the task is sent, so its send narrows it to the decision that stays
+// (supervise's currentRootTask, the daemon's rootTask) and renders its news again under the narrowed
+// text; the architect takes that task to its result.
 //
-// The test injects every failure itself, so the model knows what each step did. It follows two told
-// rows — the child's holder row, credited by whichever of the child's reviewer and tester holds its
-// phase, and the root's architect row, credited by the root's architect — and, for each claim, what
-// its agent was given, read from each prompt's own text, and which of those prompts it read; and what
-// the claim store credits each row with, read from the writes the store let through
-// (newsModelStore): a confirmed copy whose turn's result landed is final, the copy a confirmed
-// delivery holds stands until then, and the reconcile raises past a pair that changed nothing of the
-// work exactly where the record says it does (newsModel.settled). After every step each told row is
-// held to it:
+// The test injects every failure itself, so the model knows what each step did. Each agent owns its
+// own record of what it took (spec v8 R12 of dispatch://INFRA-4113, record.DesignTold.Agent), so the
+// model follows each record of two told rows: of the child's holder row the reviewer's record, the
+// tester's, and the issue's own, which an agent whose entry wrote it no record of its own in the run
+// reads and credits (record.ToldRow); and the root's architect row, credited by the root's
+// architect. For each claim it follows what its agent was given, read from each prompt's own text,
+// which record each prompt told, and which of those prompts it read; and what the claim store
+// credits each record with, read from the writes the store let through (newsModelStore): a confirmed
+// copy whose turn's result landed is final, the copy a confirmed delivery holds stands until then,
+// and the reconcile raises past a pair that changed nothing of the work exactly where the record says
+// it does (newsModel.settled). After every step each record is held to it:
 //
-//   - exactly: the version the row says its holder took is the one the run's baseline, the raises
-//     and the credits the claim store holds reach (the SQL function design_news_known), counting
-//     only news rendered for the run the issue stands in (design_news_current), and the row owes the
-//     opening that stands exactly when no role message told it, no final credit settled it and no
-//     standing credit carried it (design_news_opening_told, design_news_told_in);
-//   - never ahead of what the holder was told: the record never says it took a version no prompt
-//     its holders read told it, beyond versions that changed only decision blocks, and never says an
-//     opening told that no message and no prompt they read told (told twice, never lost);
-//   - level with what its holders read: everything they read is credited, but a prompt a newer task
-//     took the place of in its turn (a supersede) and one whose final credit a refused write lost,
-//     and the record owes an opening exactly when no message and no prompt whose credit stands told
-//     it;
+//   - exactly: the version a record says its agent took is the one its start in the run, the raises
+//     and the credits the claim store holds on it reach (the SQL function design_news_known),
+//     counting only news rendered for the run the issue stands in (design_news_current), and the
+//     record owes the opening that stands exactly when no role message told it, no final credit
+//     settled it and no standing credit carried it (design_news_opening_told, design_news_told_in);
+//   - never ahead of what its agent was told: the record never says it took a version past its start
+//     that no prompt told it and its agent read, beyond versions that changed only decision blocks,
+//     and never says an opening told that no message and no prompt it read told (told twice, never
+//     lost);
+//   - level with what its agent read: everything it read is credited, but a prompt a newer task took
+//     the place of in its turn (a supersede) and one whose final credit a refused write lost, and the
+//     record owes an opening exactly when no message and no prompt whose credit stands told it;
 //   - the news a delivery records is the news its prompt carried (invariant 1): the news the delivery
 //     holds when its prompt goes, and the copy its acknowledgement writes, which its confirmation
 //     credits, name the start's own text the prompt carries, exactly the version pairs the prompt's
-//     text names, and the opening it says opened, rendered for the run the prompt was sent in;
-//   - a clear empties what the issue's holders took: the next run starts from its own baseline —
-//     the version approved when its first phase started, or, after a re-admission of the tree, the
-//     version the review history names once the reconcile has read it — and counts only what a
-//     prompt sent in that run told;
+//     text names, and the opening it says opened, each on the record its agent reads, rendered for
+//     the run the prompt was sent in;
+//   - a clear empties what the issue's agents took: the next run's records start from their entries
+//     — the first at the version approved when it started, each after it from the record of the
+//     agent before it, or, after a re-admission of the tree, the issue's own record at the version
+//     the review history names once the reconcile has read it — and count only what a prompt sent in
+//     that run told;
 //   - and, once the run quiesces, the reviewer has taken the approved version and owes no opening.
 //
 // A refused write leaves the claim store behind the machine until the machine's next write of the
@@ -280,8 +285,8 @@ func (s *newsModelStore) RetireDelivery(ctx context.Context, c supervise.Claim, 
 	return nil
 }
 
-// newsModelUnknown is the version a run's holder started from where nothing has said it yet
-// (newsModelRow.base), and the version a closure reaches from it while no credit reaches it.
+// newsModelUnknown is the version a record started its run from where nothing has said it yet
+// (newsModelRecord.base), and the version a closure reaches from it while no credit reaches it.
 const newsModelUnknown = -1
 
 // newsModelAny is the earlier version of a credit told with none (record.DeliveryNewsItem.From
@@ -319,14 +324,17 @@ func newsModelClosure(base int, links []newsModelLink) (int, bool) {
 }
 
 // newsModelPrompt is one prompt a holder was given, as its own text says it: the text, the run it
-// was sent in (its row's run, and the generations of the row's issue and its tree's root then), each
-// version pair it names, and the opening it said opened, by the number the row held for the opening
-// that stood when it was sent (newsModelNoOpening for none). entry is the entry of the task it
-// carried, as its claim held that task when the model read the prompt, 0 for a task of no entry.
+// was sent in (its row's run, and the generations of the row's issue and its tree's root then), the
+// record it tells (record, the agent of the record its agent read and credited when it was sent:
+// newsModelRow.reads), each version pair it names, and the opening it said opened, by the number
+// that record held for the opening that stood when it was sent (newsModelNoOpening for none). entry
+// is the entry of the task it carried, as its claim held that task when the model read the prompt,
+// 0 for a task of no entry.
 type newsModelPrompt struct {
 	text         string
 	run          int
 	gen, treeGen uint64
+	record       claim.Agent
 	pairs        []newsModelLink
 	opening      int
 	entry        int64
@@ -335,30 +343,50 @@ type newsModelPrompt struct {
 // tells says whether p told any news: a version pair or the opening.
 func (p *newsModelPrompt) tells() bool { return len(p.pairs) > 0 || p.opening != newsModelNoOpening }
 
-// newsModelRow is one told row the model follows, the claims whose deliveries credit it, and what
-// the model says the record holds of it.
+// newsModelRow is one told row the model follows, an audience of one issue: the claims whose
+// deliveries credit it, the record of each of its agents the model follows (records), and the
+// prompts its claims were given.
 type newsModelRow struct {
 	name     string
 	issue    string
 	audience record.DesignAudience
 	agents   []*newsModelAgent
-	// run counts the clears of a generation the row has been through, and base is the version the
-	// run's holder started from: the baseline its first phase took, the version the architect took
-	// at a registration, or, after a re-admission of the tree, newsModelUnknown until the reconcile
-	// has read it from the review history.
-	run  int
-	base int
-	// final is every credit of this run the record folded into the row: each confirmed copy whose
-	// turn's result landed in the claim store, and each raise of the reconcile. cleared is each
-	// opening, by its number, such a fold settled.
-	final   []newsModelLink
-	cleared map[int]bool
-	// told is every opening number of this run a role message told, and openSeq the number of the
-	// opening that stands now.
-	told    map[int]bool
-	openSeq int
+	// run counts the clears of a generation the row has been through.
+	run int
+	// records is each record of the row the model follows, by its agent (record.DesignTold.Agent):
+	// of the child's holder row the issue's own record (agent ""), the reviewer's and the tester's;
+	// of the root's architect row its one record (agent "").
+	records []*newsModelRecord
 	// prompts is every prompt the row's claims were given, by delivery id.
 	prompts map[string]*newsModelPrompt
+}
+
+// newsModelRecord is one agent's record of a told row (record.DesignTold.Agent), and what the model
+// says the record holds of it.
+type newsModelRecord struct {
+	agent claim.Agent
+	// written says an entry of the agent wrote its own record in the run, which its agent then reads
+	// and credits; an agent with none reads and credits the issue's own record (record.ToldRow, the
+	// SQL function design_news_recipient). The issue's own record is never written so: it is there
+	// from the seed, or once a write for an agent with no record of its own makes it.
+	written bool
+	// base is the version the record started the run from: for an agent's own record what its entry
+	// wrote (record.Store.BaselineTold), the version approved then for the first entry of a run and
+	// the record of the agent before it as every reader read it for each later one; for the
+	// architect's, the version it took at a registration; for the issue's own record, newsModelUnknown
+	// until the reconcile has read it from the review history after a re-admission of the tree, and
+	// for a record the run has not written, newsModelUnknown.
+	base int
+	// final is every credit of this run the record folded into it: each confirmed copy whose turn's
+	// result landed in the claim store, and each raise of the reconcile. cleared is each opening, by
+	// its number, such a fold settled.
+	final   []newsModelLink
+	cleared map[int]bool
+	// told is every opening number of this run that a role message told, or that never reached the
+	// record (an opening settles the record of the agent of each open step alone, tellGateMoved),
+	// and openSeq the number of the opening that stands now.
+	told    map[int]bool
+	openSeq int
 }
 
 // newsModelAgent is one claim whose agent the model follows: what it was given and did, and what
@@ -402,10 +430,50 @@ type newsModelAgent struct {
 	lagged  bool
 }
 
-// newNewsModelRow is issue's audience row starting from version 4 of the spec, its opening told.
-func newNewsModelRow(name, issue string, audience record.DesignAudience) *newsModelRow {
-	return &newsModelRow{name: name, issue: issue, audience: audience, base: 4, cleared: map[int]bool{}, told: map[int]bool{},
-		prompts: map[string]*newsModelPrompt{}}
+// newNewsModelRow is issue's audience row following a record for each of agents.
+func newNewsModelRow(name, issue string, audience record.DesignAudience, agents ...claim.Agent) *newsModelRow {
+	row := &newsModelRow{name: name, issue: issue, audience: audience, prompts: map[string]*newsModelPrompt{}}
+	for _, agent := range agents {
+		row.record(agent)
+	}
+	return row
+}
+
+// record is the record of agent the row follows, which it starts to follow, knowing no version and
+// written by no entry, where it follows none yet.
+func (r *newsModelRow) record(agent claim.Agent) *newsModelRecord {
+	for _, rec := range r.records {
+		if rec.agent == agent {
+			return rec
+		}
+	}
+	rec := &newsModelRecord{agent: agent, base: newsModelUnknown, cleared: map[int]bool{}, told: map[int]bool{}}
+	r.records = append(r.records, rec)
+	return rec
+}
+
+// reads is the record agent reads and credits now (record.ToldRow): of a holder row, its own record
+// where an entry wrote it in the run, and the issue's own otherwise; of the architect's row, its one
+// record.
+func (r *newsModelRow) reads(agent claim.Agent) *newsModelRecord {
+	if r.audience == record.AudienceHolder {
+		if own := r.record(agent); own.written {
+			return own
+		}
+	}
+	return r.record("")
+}
+
+// recordName is rec as a failure and the trace name it: the row's name, and of a holder row whose
+// record it is.
+func (r *newsModelRow) recordName(rec *newsModelRecord) string {
+	switch {
+	case r.audience != record.AudienceHolder:
+		return r.name
+	case rec.agent == "":
+		return r.name + " (the issue's own record)"
+	}
+	return fmt.Sprintf("%s (the %s's record)", r.name, rec.agent)
 }
 
 // agent adds role's claim on r's issue to the claims crediting r.
@@ -416,9 +484,13 @@ func (r *newsModelRow) agent(t *testing.T, name string, role claim.Role) *newsMo
 	return a
 }
 
-// readPrompts is every prompt of the row's run its agents read, or read in the turn that runs, that
-// keep keeps: a prompt sent before a clear told the run that clear ended, whenever its turn ran.
-func (r *newsModelRow) readPrompts(keep func(a *newsModelAgent, id string) bool) []*newsModelPrompt {
+// reads is the record a's agent reads and credits now (newsModelRow.reads).
+func (a *newsModelAgent) reads() *newsModelRecord { return a.row.reads(claim.Agent(a.role)) }
+
+// readPrompts is every prompt of the row's run that told rec and that its agents read, or read in
+// the turn that runs, that keep keeps: a prompt sent before a clear told the run that clear ended,
+// whenever its turn ran.
+func (r *newsModelRow) readPrompts(rec *newsModelRecord, keep func(a *newsModelAgent, id string) bool) []*newsModelPrompt {
 	var read []*newsModelPrompt
 	for _, a := range r.agents {
 		ids := slices.Clone(a.took)
@@ -426,7 +498,7 @@ func (r *newsModelRow) readPrompts(keep func(a *newsModelAgent, id string) bool)
 			ids = append(ids, a.turn)
 		}
 		for _, id := range ids {
-			if p := r.prompts[id]; p != nil && p.run == r.run && keep(a, id) {
+			if p := r.prompts[id]; p != nil && p.run == r.run && p.record == rec.agent && keep(a, id) {
 				read = append(read, p)
 			}
 		}
@@ -434,15 +506,15 @@ func (r *newsModelRow) readPrompts(keep func(a *newsModelAgent, id string) bool)
 	return read
 }
 
-// toldPrompts is every prompt the record may count as told to the row's holders: each they read,
-// and, while the claim store lags a machine, each whose turn ended in a provider error, whose
-// take-back is a write the store still owes.
-func (r *newsModelRow) toldPrompts(lagging bool) []*newsModelPrompt {
-	told := r.readPrompts(func(*newsModelAgent, string) bool { return true })
+// toldPrompts is every prompt the record may count as told to rec's agent: each it read, and, while
+// the claim store lags a machine, each whose turn ended in a provider error, whose take-back is a
+// write the store still owes.
+func (r *newsModelRow) toldPrompts(rec *newsModelRecord, lagging bool) []*newsModelPrompt {
+	told := r.readPrompts(rec, func(*newsModelAgent, string) bool { return true })
 	if lagging {
 		for _, a := range r.agents {
 			for id := range a.errored {
-				if p := r.prompts[id]; p != nil && p.run == r.run {
+				if p := r.prompts[id]; p != nil && p.run == r.run && p.record == rec.agent {
 					told = append(told, p)
 				}
 			}
@@ -451,10 +523,10 @@ func (r *newsModelRow) toldPrompts(lagging bool) []*newsModelPrompt {
 	return told
 }
 
-// creditedPrompts is every prompt the row's holders read whose credit the steps leave standing:
-// each they read but one a supersede gave back and one a refused write lost.
-func (r *newsModelRow) creditedPrompts() []*newsModelPrompt {
-	return r.readPrompts(func(a *newsModelAgent, id string) bool { return !a.superseded[id] && !a.lost[id] })
+// creditedPrompts is every prompt that told rec and that its agent read whose credit the steps leave
+// standing: each it read but one a supersede gave back and one a refused write lost.
+func (r *newsModelRow) creditedPrompts(rec *newsModelRecord) []*newsModelPrompt {
+	return r.readPrompts(rec, func(a *newsModelAgent, id string) bool { return !a.superseded[id] && !a.lost[id] })
 }
 
 // newsModelHolderPair and newsModelHolderUnchanged are how a holder's news names a version pair
@@ -561,7 +633,7 @@ type newsModel struct {
 	reviewer, tester, architect *newsModelAgent
 	// reviewed says the reviewer has taken to its result a prompt of the run that told it a version
 	// since the first hand-over, while that hand-over's tester credit stood: a credit counted from
-	// the version the tester's gave (newsModel.result).
+	// the version its record took from the tester's at its entry (newsModel.result).
 	reviewed bool
 	// ticks is how many admission passes the sweep has made, entry the newest entry the root
 	// architect was handed, and spent how many refusals the claim store had spent at the last check
@@ -623,15 +695,15 @@ func (m *newsModel) storedClaims() ([]supervise.Claim, map[claim.Token]*supervis
 }
 
 // toldRows is every told row of the tree as every reader reads it (record.Store.TreeTold), by its
-// issue and audience: a row the record does not hold reads as the zero row, as newsPathRig.toldOf
-// answers it. A check and a trace line each read it once.
+// issue, audience and agent: a record the record does not hold reads as the zero row. A check and a
+// trace line each read it once.
 func (m *newsModel) toldRows() map[toldKey]record.DesignTold {
 	m.t.Helper()
 	rows := map[toldKey]record.DesignTold{}
 	m.r.inTx(func(tx pgx.Tx) error {
 		told, err := m.r.records.TreeTold(m.r.ctx, tx, m.r.root)
 		for _, row := range told {
-			rows[toldKey{row.Issue, row.Audience}] = row
+			rows[toldKey{row.Issue, row.Audience, row.Agent}] = row
 		}
 		return err
 	})
@@ -640,9 +712,11 @@ func (m *newsModel) toldRows() map[toldKey]record.DesignTold {
 
 // newNewsModel builds seed's run: the root in implementing and its child in testing at version 4
 // of the root's spec, every audience having taken 4, the child's reviewer brought into reviewing
-// and between turns, holding nothing. The child's tester and the root's architect have no claim
-// until a step starts one. The review history names, for each version, the one below it: every
-// version of a run is approved when it is saved.
+// and between turns, holding nothing. The reviewer's entry wrote its own record from the child's
+// own, at 4 (record.Store.BaselineTold: no step of its task ran before it), and the tester has none.
+// The child's tester and the root's architect have no claim until a step starts one. The review
+// history names, for each version, the one below it: every version of a run is approved when it is
+// saved.
 func newNewsModel(t *testing.T, seed int64) *newsModel {
 	t.Helper()
 	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Implementing},
@@ -654,8 +728,9 @@ func newNewsModel(t *testing.T, seed int64) *newsModel {
 	if !ok {
 		t.Fatalf("the rig's claim store is %T, want the daemon's", r.sup.deps.Store)
 	}
-	child := newNewsModelRow("child's holder", pathChild, record.AudienceHolder)
-	root := newNewsModelRow("root's architect", pathRoot, record.AudienceArchitect)
+	child := newNewsModelRow("child's holder", pathChild, record.AudienceHolder, "", claim.Agent(claim.RoleReviewer),
+		claim.Agent(claim.RoleTester))
+	root := newNewsModelRow("root's architect", pathRoot, record.AudienceArchitect, "")
 	m := &newsModel{t: t, seed: seed, rng: rand.New(rand.NewPCG(uint64(seed), uint64(seed))), r: r, clock: &heldClock{},
 		latest: 4, decisionOnly: map[int]bool{}, childGen: 1, rootGen: 1, child: child, root: root, ran: map[string]int{}, kinds: map[string]bool{}}
 	m.reviewer = child.agent(t, "reviewer", claim.RoleReviewer)
@@ -670,14 +745,42 @@ func newNewsModel(t *testing.T, seed int64) *newsModel {
 	m.reviewer.machine, m.reviewer.conn, _ = r.reviewerBetweenTurns(pathChild)
 	m.reviewer.seen = len(m.reviewer.conn.Prompts())
 	m.claims.drain()
+	child.record("").base, root.record("").base = 4, 4
+	reviewer := child.record(claim.Agent(claim.RoleReviewer))
+	reviewer.written, reviewer.base = true, 4
+	m.markOpenings(m.rows()...)
 	for _, row := range m.rows() {
-		row.openSeq = r.toldOf(row.issue, row.audience).Opening
-		row.told[row.openSeq] = true
 		for _, a := range row.agents {
 			a.messages = len(r.publishedTo(a.token))
 		}
 	}
 	return m
+}
+
+// markOpenings reads the opening number each record of rows holds now, and takes the opening that
+// stands as one nothing owes it: a record an entry wrote, or a clear emptied, owes no opening.
+func (m *newsModel) markOpenings(rows ...*newsModelRow) {
+	m.t.Helper()
+	told := m.toldRows()
+	for _, row := range rows {
+		for _, rec := range row.records {
+			rec.openSeq = told[toldKey{row.issue, row.audience, rec.agent}].Opening
+			rec.told[rec.openSeq] = true
+		}
+	}
+}
+
+// stepRecord is the record of the agent of the child's running step (record.Issue.Running) as that
+// agent reads it (newsModelRow.reads): the one record of the child an opening of the gate settles
+// (tellGateMoved, workflow.OpenStepsOf) and the reconcile weighs and settles (record.OwedNews), the
+// tester's while the child stands in testing and the reviewer's while it stands in reviewing.
+func (m *newsModel) stepRecord() *newsModelRecord {
+	m.t.Helper()
+	child := readIssue(m.t, m.r.pool, pathChild)
+	if child == nil || len(child.Running) == 0 {
+		m.fail("%s runs no step, want the step of its tester or its reviewer: %+v", pathChild, child)
+	}
+	return m.child.reads(child.Running[0].Agent)
 }
 
 // rows is the two told rows the model follows, and agents every claim that credits one.
@@ -751,18 +854,20 @@ func (m *newsModel) drive(steps int) {
 	}
 }
 
-// state is what a step left, for the trace: of each row, what the record and the model say its
-// holder took, and of each claim, what it holds and what its agent holds.
+// state is what a step left, for the trace: of each record, what the record and the model say its
+// agent took, and of each claim, what it holds and what its agent holds.
 func (m *newsModel) state() string {
 	_, stored := m.storedClaims()
 	rows := m.toldRows()
 	parts := []string{fmt.Sprintf("approved %d", m.latest)}
 	for _, row := range m.rows() {
-		told := rows[toldKey{row.issue, row.audience}]
-		took, known := told.Took(record.DesignStepSpec)
-		links, _ := m.standing(row, stored)
-		parts = append(parts, fmt.Sprintf("%s took %s owed %t (opening %d); run %d base %d final %v standing %v",
-			row.name, versionWords(took, known), told.OpeningOwed, told.Opening, row.run, row.base, row.final, links))
+		for _, rec := range row.records {
+			told := rows[toldKey{row.issue, row.audience, rec.agent}]
+			took, known := told.Took(record.DesignStepSpec)
+			links, _ := m.standing(row, rec, stored)
+			parts = append(parts, fmt.Sprintf("%s took %s owed %t (opening %d); run %d written %t base %d final %v standing %v",
+				row.recordName(rec), versionWords(took, known), told.OpeningOwed, told.Opening, row.run, rec.written, rec.base, rec.final, links))
+		}
 	}
 	for _, a := range m.agents() {
 		if a.machine == nil {
@@ -795,22 +900,23 @@ func (m *newsModel) observe() {
 }
 
 // observeAgent reads each prompt a was given since the model last looked: what its text names, the
-// run it was sent in, and the opening it said opened, which is the one standing at its send. The
-// news the delivery records for the prompt it sent is held to that text (invariant 1).
+// run it was sent in, the record it told, the one a's agent reads now (newsModelAgent.reads), and
+// the opening it said opened, which is the one standing on that record at its send. The news the
+// delivery records for the prompt it sent is held to that text (invariant 1).
 func (m *newsModel) observeAgent(a *newsModelAgent) {
 	m.t.Helper()
 	if a.conn == nil {
 		return
 	}
-	row := a.row
+	row, rec := a.row, a.reads()
 	prompts := a.conn.Prompts()
 	gen, treeGen := m.gens(row)
 	for _, prompt := range prompts[a.seen:] {
-		told := &newsModelPrompt{text: prompt.Message, run: row.run, gen: gen, treeGen: treeGen, opening: newsModelNoOpening}
+		told := &newsModelPrompt{text: prompt.Message, run: row.run, gen: gen, treeGen: treeGen, record: rec.agent, opening: newsModelNoOpening}
 		var opened bool
 		told.pairs, opened = row.named(prompt.Message)
 		if opened {
-			told.opening = row.openSeq
+			told.opening = rec.openSeq
 		}
 		row.prompts[prompt.DeliveryID] = told
 		a.next = prompt.DeliveryID
@@ -831,8 +937,9 @@ func (m *newsModel) observeAgent(a *newsModelAgent) {
 // carried: the start's own text it names is in the prompt (for a reviewer's task that ends with the
 // daemon's two sentences of its round, the text before them is, and the prompt ends with them,
 // after the news: renderNews), it carries exactly the version pairs the prompt's text names and
-// the opening it said opened, each to row, and each marked with the run the prompt was sent in.
-// Otherwise it says what differs.
+// the opening it said opened, each to the record of row p told (record.DeliveryNewsItem.Agent,
+// record.DeliveryOpening.Agent), and each marked with the run the prompt was sent in. Otherwise it
+// says what differs.
 func (m *newsModel) namesExactly(row *newsModelRow, p *newsModelPrompt, encoded []byte) string {
 	var news record.DeliveryNews
 	if len(encoded) > 0 {
@@ -847,8 +954,9 @@ func (m *newsModel) namesExactly(row *newsModelRow, p *newsModelPrompt, encoded 
 	}
 	var pairs []newsModelLink
 	for _, item := range news.Items {
-		if item.Issue != row.issue || item.Audience != row.audience || item.Step != record.DesignStepSpec {
-			return fmt.Sprintf("it carries an item of the %s of %s's %s row, which is not the row of the %s", item.Step, item.Issue, item.Audience, row.name)
+		if item.Issue != row.issue || item.Audience != row.audience || item.Agent != p.record || item.Step != record.DesignStepSpec {
+			return fmt.Sprintf("it carries an item of the %s of the record of agent %q of %s's %s row, which is not the record the prompt told, of the %s",
+				item.Step, item.Agent, item.Issue, item.Audience, row.recordName(row.record(p.record)))
 		}
 		if item.Generation != p.gen || item.TreeGeneration != p.treeGen {
 			return fmt.Sprintf("it marks its item with generation %d of %s in generation %d of its tree, but the prompt was sent in %d of %d",
@@ -860,6 +968,10 @@ func (m *newsModel) namesExactly(row *newsModelRow, p *newsModelPrompt, encoded 
 	for _, carried := range news.Openings {
 		if carried.Issue != row.issue || carried.Audience != row.audience || carried.Closed {
 			continue
+		}
+		if carried.Agent != p.record {
+			return fmt.Sprintf("it carries the opening %d on the record of agent %q, which is not the record the prompt told, of the %s",
+				carried.Seq, carried.Agent, row.recordName(row.record(p.record)))
 		}
 		if carried.Generation != p.gen || carried.TreeGeneration != p.treeGen {
 			return fmt.Sprintf("it marks its opening with generation %d in generation %d of its tree, but the prompt was sent in %d of %d",
@@ -928,10 +1040,11 @@ func (m *newsModel) quiesce() {
 		m.observe()
 		m.check()
 		m.trace = append(m.trace, "quiesce round → "+m.state()+"; outbox "+m.outboxRows())
+		// The record the reviewer reads, as the rig and the model each name it.
 		told := m.r.toldOf(pathChild, record.AudienceHolder)
 		took, _ := told.Took(record.DesignStepSpec)
 		if rev.turn == "" && rev.next == "" && rev.machine.Claim().Pending == nil && took == m.latest && !told.OpeningOwed {
-			if upper := m.truth(m.child, m.child.toldPrompts(false), true); upper != m.latest {
+			if upper := m.truth(rev.reads(), m.child.toldPrompts(rev.reads(), false), true); upper != m.latest {
 				m.fail("at quiescence the record says version %d and the model %d", took, upper)
 			}
 			return
@@ -945,7 +1058,7 @@ func (m *newsModel) quiesce() {
 		return err
 	})
 	held := rev.machine.Claim()
-	m.fail("the run did not quiesce: the child's holder row is %+v, the approved version %d, the reviewer's claim holds %+v (state %s, given entry %d), its agent holds %q in a turn and %q not started; owed %+v",
+	m.fail("the run did not quiesce: the record the child's reviewer reads is %+v, the approved version %d, the reviewer's claim holds %+v (state %s, given entry %d), its agent holds %q in a turn and %q not started; owed %+v",
 		told, m.latest, held.Pending, held.State, held.GivenEntry, rev.turn, rev.next, owed)
 }
 

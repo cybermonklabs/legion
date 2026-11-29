@@ -1003,7 +1003,7 @@ func TestReadmissionClearsTheGenerationOfEveryIssueOfTheTree(t *testing.T) {
 			t.Fatalf("seed the child's gate: %v", err)
 		}
 		// What the child's holders took of the old generation's gate goes with that gate.
-		if err := records.RaiseTold(context.Background(), tx, "LEGION-CHILD", record.AudienceHolder,
+		if err := records.RaiseTold(context.Background(), tx, "LEGION-CHILD", record.AudienceHolder, "",
 			[]record.NewsItem{{Step: record.DesignStepSpec, To: 2}}, fixedNow); err != nil {
 			t.Fatalf("seed what the child's holder took: %v", err)
 		}

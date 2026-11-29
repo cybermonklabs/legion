@@ -37,11 +37,12 @@ import (
 //     every other item is dropped from the text and from the news the delivery carries, so its
 //     confirmation credits only what was told;
 //   - an item or an opening told to the holder audience of a member stands only while the claim
-//     the task is held for holds that member's phase now (newsClaims.holderOf): the claim of the
-//     role its phase names, or, for a member in accepting, the architect that owns it. The
-//     confirmation credits the member's holder row, which records what the session holding its
-//     phase took. So an architect's task does not tell a member that its architect signed off
-//     while the task waited: the member's next holder is told it;
+//     the task is held for holds the step of the agent the item names now
+//     (record.DeliveryNewsItem.Agent, newsClaims.holderOf): the claim of that agent's running step,
+//     or, for a member in accepting, the architect that owns it. The confirmation credits that
+//     agent's record, which records what that agent took. So an architect's task does not tell a
+//     member that its architect signed off while the task waited: the member's next holder is told
+//     it;
 //   - an opening stands while the told row of its audience still owes it and the standing gate is
 //     open, under the opening number that row holds now (record.DesignTold.Opening), which the
 //     task carries with it (record.DeliveryOpening.Seq). A row that owes the opening while the gate
@@ -212,34 +213,37 @@ type newsAtSend struct {
 	dropped   []string
 }
 
-// newsListener is one audience of one issue a delivery speaks to: the items it tells that
-// audience, by their place in the delivery's news, and the opening it carries it, nil for none.
+// newsListener is one audience of one issue a delivery speaks to, for the holder audience the
+// record of one agent (record.DeliveryNewsItem.Agent): the items it tells that record, by their
+// place in the delivery's news, and the opening it carries it, nil for none.
 type newsListener struct {
 	issue    string
 	audience record.DesignAudience
+	agent    claim.Agent
 	items    []int
 	opening  *record.DeliveryOpening
 }
 
-// listenersOf is each audience of each issue news speaks to, in the order the news first names it.
+// listenersOf is each record of each audience of each issue news speaks to, in the order the news
+// first names it.
 func listenersOf(news record.DeliveryNews) []*newsListener {
 	var listeners []*newsListener
-	find := func(issue string, audience record.DesignAudience) *newsListener {
+	find := func(issue string, audience record.DesignAudience, agent claim.Agent) *newsListener {
 		for _, listener := range listeners {
-			if listener.issue == issue && listener.audience == audience {
+			if listener.issue == issue && listener.audience == audience && listener.agent == agent {
 				return listener
 			}
 		}
-		listener := &newsListener{issue: issue, audience: audience}
+		listener := &newsListener{issue: issue, audience: audience, agent: agent}
 		listeners = append(listeners, listener)
 		return listener
 	}
 	for i, item := range news.Items {
-		listener := find(item.Issue, item.Audience)
+		listener := find(item.Issue, item.Audience, item.Agent)
 		listener.items = append(listener.items, i)
 	}
 	for _, opening := range news.Openings {
-		find(opening.Issue, opening.Audience).opening = &opening
+		find(opening.Issue, opening.Audience, opening.Agent).opening = &opening
 	}
 	return listeners
 }
@@ -273,9 +277,9 @@ type newsListened struct {
 // the moment the clock now gives, read for the claim whose token is reader, and renders it
 // (designNews). An item, an opening or a listener whose issue the record does not hold is dropped:
 // nothing can say what the gate of a tree the record does not know stands at. So is the architect
-// of a tree that lingers, items, opening and summary alike. A holder listener whose member's phase
-// reader does not hold now (newsClaims.holderOf) is dropped too, items and opening: its told row is
-// what the session holding that phase took, and that session is another claim now, whose own task
+// of a tree that lingers, items, opening and summary alike. A holder listener whose agent's
+// step reader does not hold now (newsClaims.holderOf) is dropped too, items and opening: its told row
+// is the record of that agent, and the claim that holds its step is another now, whose own task
 // tells it. An item dropped as an item of such a listener, as one that no longer stands, or as one
 // the record cannot tell yet names its tree among the dropped, for the reconcile its caller queues.
 // An item dropped because the record does not hold its issue or its tree, or because it is to the
@@ -310,13 +314,13 @@ func readNewsAtSend(ctx context.Context, tx pgx.Tx, records record.Store, steps 
 			continue
 		}
 		heard := newsListened{listener: listener, issue: *issue, tree: tree,
-			told: record.ToldRow(tree.told, listener.issue, listener.audience)}
+			told: record.ToldRow(tree.told, listener.issue, listener.audience, listener.agent)}
 		if listener.audience == record.AudienceHolder {
-			holder, held, err := tree.claims.holderOf(ctx, tx, records, *issue)
+			held, err := tree.claims.holdsRecord(ctx, tx, records, *issue, tree.told, listener.agent, reader)
 			if err != nil {
 				return newsAtSend{}, err
 			}
-			if !held || holder.token != reader {
+			if !held {
 				listened = append(listened, heard)
 				continue
 			}
@@ -421,7 +425,7 @@ func (heard *newsListened) openingAtSend() *record.DeliveryOpening {
 	generation, treeGeneration := heard.issue.Generation, heard.tree.root.Generation
 	switch {
 	case open && heard.told.OpeningOwed:
-		return &record.DeliveryOpening{Issue: listener.issue, Audience: listener.audience, Seq: heard.told.Opening,
+		return &record.DeliveryOpening{Issue: listener.issue, Audience: listener.audience, Agent: listener.agent, Seq: heard.told.Opening,
 			Generation: generation, TreeGeneration: treeGeneration}
 	case !open && listener.opening != nil:
 		closed := *listener.opening
@@ -549,33 +553,38 @@ func (n newsRecorded) carriedChange(item record.DeliveryNewsItem) (workflow.News
 }
 
 // memberDraft is one member of a tree as the root architect's summary reads it before the change
-// sets are read: its record, how it is told (memberTelling: its state, and the issue whose
-// architect holds it in accepting where that is not the tree root's), for a member owed news, the
-// items its holder is owed now (record.OwedNews) and whether its holder row owes the opening, and,
-// for a member the root architect answers itself (workflow.NewsYouAnswer), the phases a move back
-// of it reaches (moveBackOf), which its line names.
+// sets are read, once for each of its agents owed news and once where none is: its record, the
+// agent its line speaks of (agent, record.MemberNews.Agent), how it is told (memberTelling: its
+// state, and the issue whose architect holds it in accepting where that is not the tree root's),
+// for an agent owed news, the items its record is owed now (record.OwedNews) and whether its record
+// owes the opening, and, for a member the root architect answers itself (workflow.NewsYouAnswer),
+// the phases a move back of it reaches (moveBackOf), which its line names.
 type memberDraft struct {
 	memberTelling
 	issue       record.Issue
+	agent       claim.Agent
 	owed        []record.NewsItem
 	openingOwed bool
 	back        []phase.Phase
 }
 
 // told is the member as the summary names it, given what is recorded: its owed items with their
-// change sets, or with the review history that could not say which version its holder took, or
-// told nothing, for that reason, where the reconcile raises what its holder took and sends nothing
+// change sets, or with the review history that could not say which version its agent took, or
+// told nothing, for that reason, where the reconcile raises what its agent took and sends nothing
 // (settlementOf's settleRaise): every item it is owed is recorded as changing nothing of the work
-// (record.DesignChanges.WorkUnchanged: decision blocks alone, or nothing at all), and its holder
-// row owes no opening. A member whose row owes the opening is sent a task with it, so it is named
-// with its items and how its holder is told. An owed item the record cannot tell yet
+// (record.DesignChanges.WorkUnchanged: decision blocks alone, or nothing at all), and its record
+// owes no opening. A record that owes the opening is sent a task with it, so the member is named
+// with its items and how its agent is told. An owed item the record cannot tell yet
 // (newsRecorded.change) is named by none.
 func (m memberDraft) told(recorded newsRecorded) workflow.NewsMember {
-	// The role the summary names is the one of the member's running step at its phase
-	// (record.Issue.RunningAt), the first in task id order, and of the phase itself where no step
-	// runs there (phase.RoleFor), as the state's entry reads it.
+	// The role the summary names is the one of the agent's running step (record.Issue.Running), and
+	// for a member none of whose steps the agent runs, the role of its running step at its phase,
+	// the first in task id order, and of the phase itself where no step runs there (phase.RoleFor),
+	// as the state's entry reads it.
 	role := phase.RoleFor(m.issue.Phase)
-	if steps := m.issue.RunningAt(m.issue.Phase); len(steps) != 0 {
+	if at := slices.IndexFunc(m.issue.Running, func(step record.RunningStep) bool { return step.Agent == m.agent }); at >= 0 {
+		role = m.issue.Running[at].Role
+	} else if steps := m.issue.RunningAt(m.issue.Phase); len(steps) != 0 {
 		role = steps[0].Role
 	}
 	member := workflow.NewsMember{Issue: m.issue.Key, Phase: m.issue.Phase, Role: role, State: m.state, Architect: m.architect, Back: m.back}
@@ -592,31 +601,32 @@ func (m memberDraft) told(recorded newsRecorded) workflow.NewsMember {
 }
 
 // readTreeMembers is every member of the tree whose holders claims names, the root first, as its
-// root architect's summary names it: what OwedNews owes each now, read from the facts that rule
-// reads (record.TreeNewsFacts), and what each is told. claims is the send's own for the tree
-// (newsTree.claims), so a holder item of the same send and this read share one read of the tree's
-// architect claims, and each member is read through it (newsClaims.member).
+// root architect's summary names it: what OwedNews owes each agent of each member now, read from the
+// facts that rule reads (record.TreeNewsFacts), one line for each agent owed news, and what each is
+// told. claims is the send's own for the tree (newsTree.claims), so a holder item of the same send
+// and this read share one read of the tree's architect claims, and each member is read through it
+// (newsClaims.member).
 //
-// A member owed news is told by a task now (workflow.NewsSentNow) when its holder's claim was
+// An agent owed news is told by a task now (workflow.NewsSentNow) when the claim of its step was
 // given its phase's current entry, runs and holds no task its worker has not taken yet — the claim
 // the reconcile queues a news-only start for (holderTold). A claim that a news-only start reaches
-// but that holds such a task gets no start until a turn takes that task, so the member's news
-// waits for it (workflow.NewsWaitsForTask). Otherwise the next start of its phase tells it
+// but that holds such a task gets no start until a turn takes that task, so the agent's news waits
+// for it (workflow.NewsWaitsForTask). Otherwise the next start of its phase tells it
 // (workflow.NewsAtNextStart): a claim owed its phase start (workflow.OwedEntry), none at all, one
 // retired or failed, or one a suspension that holds (the operator's or the controller's) is
 // over. A member in accepting is answered by the architect that owns it (newsClaims.holderOf, the
 // owner walk): the root architect itself
 // (workflow.NewsYouAnswer), or a child's architect, whose claim is told as any holder's is
 // (holderTold) and which the summary names as the one told (memberTelling.architect). Who holds
-// each member is the one answer the reconcile and the start read too (readOwedHolders).
+// each agent's step is the one answer the reconcile and the start read too (readOwedHolders).
 //
-// A member owed nothing is told nothing, for the reason OwedNews gives (record.TreeNews.Untold),
-// as the summary says it (untoldReason). A member that reason says OwedNews holds back
-// (record.UntoldHeldBack) is one whose news the standing gate holds, closed again before the
-// summary was sent: OwedNews owes no member anything while it is closed, so no task carries any
-// member's news and no start will, and each such member is told nothing yet, for that reason
-// (workflow.NewsGateClosed), rather than said to be told now or at its next start. The summary of
-// a lingering tree is never sent.
+// A member none of whose agents is owed anything is told nothing, for the reason OwedNews gives
+// (record.TreeNews.Untold), as the summary says it (untoldReason), on one line. A member that
+// reason says OwedNews holds back (record.UntoldHeldBack) is one whose news the standing gate
+// holds, closed again before the summary was sent: OwedNews owes no member anything while it is
+// closed, so no task carries any member's news and no start will, and each such member is told
+// nothing yet, for that reason (workflow.NewsGateClosed), rather than said to be told now or at
+// its next start. The summary of a lingering tree is never sent.
 func readTreeMembers(ctx context.Context, tx pgx.Tx, records record.Store, steps []record.DesignStep, claims *newsClaims) ([]memberDraft, error) {
 	facts, err := record.TreeNewsFacts(ctx, records, tx, steps, claims.root.Key)
 	if err != nil {
@@ -636,18 +646,25 @@ func readTreeMembers(ctx context.Context, tx pgx.Tx, records record.Store, steps
 	}
 	drafts := make([]memberDraft, 0, len(members))
 	for _, member := range members {
-		draft := memberDraft{issue: member, openingOwed: record.ToldRow(facts.Told, member.Key, record.AudienceHolder).OpeningOwed}
-		if news, owes := owed.Member(member.Key); owes {
-			draft.owed, draft.memberTelling = news.Items, told[member.Key]
-		} else {
-			draft.state = untoldReason(owed.Untold[member.Key])
+		reason, untold := owed.Untold[member.Key]
+		if untold {
+			drafts = append(drafts, memberDraft{issue: member, memberTelling: memberTelling{state: untoldReason(reason)}})
+			continue
 		}
-		if draft.state == workflow.NewsYouAnswer {
-			if draft.back, err = moveBackOf(ctx, tx, records, member); err != nil {
-				return nil, err
+		for _, news := range owed.Members {
+			if news.Issue != member.Key {
+				continue
 			}
+			key := toldKey{news.Issue, record.AudienceHolder, news.Agent}
+			draft := memberDraft{memberTelling: told[key], issue: member, agent: news.Agent, owed: news.Items,
+				openingOwed: record.ToldRow(facts.Told, member.Key, record.AudienceHolder, news.Agent).OpeningOwed}
+			if draft.state == workflow.NewsYouAnswer {
+				if draft.back, err = moveBackOf(ctx, tx, records, member); err != nil {
+					return nil, err
+				}
+			}
+			drafts = append(drafts, draft)
 		}
-		drafts = append(drafts, draft)
 	}
 	return drafts, nil
 }
@@ -679,34 +696,34 @@ type memberTelling struct {
 	architect string
 }
 
-// readMemberClaims is how each member owed news is told, by its key, from the claim that holds its
-// phase as the reconcile names it (readOwedHolders): a member the root architect holds, in
-// accepting, is answered by the root architect itself, and any other holder's claim is told as the
-// reconcile treats it (holderTold), a child's architect that owns a member in accepting included,
-// which is named with it. A member whose holder cannot be named is told at its next start
-// (newsClaims.holderOf).
-func readMemberClaims(ctx context.Context, tx pgx.Tx, records record.Store, claims *newsClaims, owed record.TreeNews) (map[string]memberTelling, error) {
+// readMemberClaims is how each agent of a member owed news is told, by its told row, from the
+// claim that holds its step as the reconcile names it (readOwedHolders): a member the root
+// architect holds, in accepting, is answered by the root architect itself, and any other holder's
+// claim is told as the reconcile treats it (holderTold), a child's architect that owns a member in
+// accepting included, which is named with it. An agent whose holder cannot be named is told at its
+// next start (newsClaims.holderOf).
+func readMemberClaims(ctx context.Context, tx pgx.Tx, records record.Store, claims *newsClaims, owed record.TreeNews) (map[toldKey]memberTelling, error) {
 	keys := make([]toldKey, 0, len(owed.Members))
 	for _, news := range owed.Members {
-		keys = append(keys, toldKey{news.Issue, record.AudienceHolder})
+		keys = append(keys, toldKey{news.Issue, record.AudienceHolder, news.Agent})
 	}
 	holders, err := readOwedHolders(ctx, tx, records, claims, keys)
 	if err != nil {
 		return nil, err
 	}
 	rootArchitect, _ := claims.rootArchitect()
-	told := make(map[string]memberTelling, len(owed.Members))
-	for _, news := range owed.Members {
-		holder, held := holders[toldKey{news.Issue, record.AudienceHolder}]
+	told := make(map[toldKey]memberTelling, len(keys))
+	for _, key := range keys {
+		holder, held := holders[key]
 		switch {
 		case !held:
-			told[news.Issue] = memberTelling{state: workflow.NewsAtNextStart}
+			told[key] = memberTelling{state: workflow.NewsAtNextStart}
 		case holder.token == rootArchitect.token:
-			told[news.Issue] = memberTelling{state: workflow.NewsYouAnswer}
+			told[key] = memberTelling{state: workflow.NewsYouAnswer}
 		case holder.role == claim.RoleArchitect:
-			told[news.Issue] = memberTelling{state: holderTold(holder.run, holder.entry), architect: holder.issue.Key}
+			told[key] = memberTelling{state: holderTold(holder.run, holder.entry), architect: holder.issue.Key}
 		default:
-			told[news.Issue] = memberTelling{state: holderTold(holder.run, holder.entry)}
+			told[key] = memberTelling{state: holderTold(holder.run, holder.entry)}
 		}
 	}
 	return told, nil

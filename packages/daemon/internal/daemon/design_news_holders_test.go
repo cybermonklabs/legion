@@ -33,7 +33,7 @@ func (noPhaseRows) Phases(context.Context, pgx.Tx, string) ([]record.PhaseRow, e
 // role works names none. A member in reviewing names its reviewer's claim, the worker of its role
 // where the issue's phases rows name no step's agent. Each member is read as the store reads an
 // issue whose run has no plan rows, with the one running step of the task default at its phase
-// (record.RunningOf), which is how every member reaches phaseHolder (newsClaims.member).
+// (record.IssueStanding), which is how every member reaches phaseHolder (newsClaims.member).
 func TestOnlyAPhaseWorkerHoldsAMembersPhase(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -46,9 +46,8 @@ func TestOnlyAPhaseWorkerHoldsAMembersPhase(t *testing.T) {
 		{phase.Reviewing, claim.RoleReviewer},
 		{phase.Merging, claim.RoleMerger},
 	} {
-		member := record.Issue{Key: "LEGION-801", Phase: tc.phase}
-		member.Running = record.RunningOf(member, false, nil)
-		holder, held, err := phaseHolder(context.Background(), nil, noPhaseRows{}, "legion", member)
+		member := record.IssueStanding("LEGION-801", tc.phase, "", false, nil)
+		holder, held, err := phaseHolder(context.Background(), nil, noPhaseRows{}, "legion", member, claim.Agent(tc.role))
 		if err != nil {
 			t.Fatalf("the holder of a member in %s: %v", tc.phase, err)
 		}
@@ -75,7 +74,7 @@ func TestAMemberIsNamedByItsRealPhaseWhenItsCallerHandedNoIssueOver(t *testing.T
 	root := r.member(reconcileRoot, "", phase.Implementing)
 	r.member(reconcileChild, reconcileRoot, phase.Testing)
 	tester := r.holder(reconcileChild, claim.RoleTester, supervise.StateIdle, "", 1)
-	child := toldKey{reconcileChild, record.AudienceHolder}
+	child := toldKey{reconcileChild, record.AudienceHolder, claim.Agent(claim.RoleTester)}
 
 	var holders map[toldKey]owedHolder
 	r.inTx(func(tx pgx.Tx) error {
@@ -95,7 +94,7 @@ func TestAMemberIsNamedByItsRealPhaseWhenItsCallerHandedNoIssueOver(t *testing.T
 	const unknown = "LEGION-699"
 	err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := readOwedHolders(ctx, tx, r.records, newNewsClaims(root, nil),
-			[]toldKey{{unknown, record.AudienceHolder}})
+			[]toldKey{{unknown, record.AudienceHolder, claim.Agent(claim.RoleTester)}})
 		return err
 	})
 	if err == nil || !strings.Contains(err.Error(), "the record holds no issue "+unknown) {
@@ -130,7 +129,7 @@ func TestAMemberInAcceptingIsHeldByItsParentsArchitectWhateverItsCallerHandedOve
 				facts = &read
 			}
 			var err error
-			holder, held, err = newNewsClaims(root, facts).holderOf(r.ctx, tx, r.records, accepting)
+			holder, held, err = newNewsClaims(root, facts).holderOf(r.ctx, tx, r.records, accepting, claim.Agent(claim.RoleArchitect))
 			return err
 		})
 		if !held || holder.token != own || holder.issue.Key != reconcileChild || holder.role != claim.RoleArchitect {
@@ -166,7 +165,7 @@ func TestADesignNewsOfAStepAKeyedAgentWorksReachesThatAgentsClaim(t *testing.T) 
 		return err
 	})
 
-	member := toldKey{reconcileRoot, record.AudienceHolder}
+	member := toldKey{reconcileRoot, record.AudienceHolder, claim.Agent(claim.RoleTester)}
 	var holders map[toldKey]owedHolder
 	r.inTx(func(tx pgx.Tx) error {
 		var err error

@@ -151,6 +151,15 @@ var roleForReaders = map[roleForSite]roleForReader{
 	// The requester's role, twice, and the roles of the two earlier places that run as step.
 	{file: "internal/workflow/engine.go", fn: "backwardRefusal"}: {calls: 4, tests: []string{
 		"TestArchitectUnchangedByABackwardMoveFromAdmitted", "TestABackwardMoveToStepNamesWhichStep", "TestADeploymentRoleMovesItsTaskBack"}},
+	// The agent of an accepting member's architect step (record.Issue.RunningAt of accepting), whose
+	// record the gate's opening settles where an architect holds the member in the holder form
+	// (Engine.tellGateMoved, Engine.settleChildArchitectOpenings). It reads accepting's own step
+	// alone, and both readers ask it only of a member standing in accepting, so it is never asked at
+	// admitted, where no step runs and it would answer none. At accepting it answers the architect
+	// for an issue with no plan rows, the agent record.RunningOf names for that step.
+	{file: "internal/workflow/gate.go", fn: "acceptingStepAgent"}: {calls: 1, tests: []string{
+		"TestTheOpeningIsOwedToAnAcceptingChildsRowOnlyWhereAChildsArchitectHoldsIt",
+		"TestAMoveIntoAcceptingWritesTheRecordOfTheAcceptingStepsAgent"}},
 	// The retro's role, the merge's, and the role a step's role runs as.
 	{file: "internal/workflow/line.go", fn: "Walk.RoleAt"}: {calls: 3, tests: []string{"TestADeploymentRoleOfAnyTypeStartsAndReports"}},
 	// The role whose step a move ends (Engine.transition, Engine.arrive, Engine.holdBeforeRetro and
@@ -192,15 +201,25 @@ var roleForReaders = map[roleForSite]roleForReader{
 		"TestAKeyedAgentsStepOfAnotherRoleCountsOnlyThatRolesLaunch"}},
 	{file: "internal/workflow/steps.go", fn: "Engine.upgradedStart"}: {calls: 1, tests: []string{
 		"TestAnIssueAtAdmittedRunsNoStep", "TestATaskMovesToItsRowsPlaceAndCountsItsReturn"}},
-	// The holder of a member's phase that design news reaches, the reason a member is owed none,
-	// and the role the root architect's summary names as the member's holder: each reads the role
-	// of the running step at step (record.Issue.RunningAt).
-	{file: "internal/daemon/design_news_holders.go", fn: "phaseHolder"}: {calls: 1, tests: []string{
-		"TestOnlyAPhaseWorkerHoldsAMembersPhase", "TestDesignNewsReachesTheRoleOfARunningDeploymentStep"}},
+	// The agent whose record of the approved design an entry writes (Engine.baselineTold, read by
+	// Engine.enter and by startNamedStep's start of accepting's step) and the agents of the task's
+	// earlier step runs: at a step of the plan the step's agent, and otherwise the agent of the role
+	// that works the place, as record.RunningStep.Agent names it (the retro's role, the merge's, and
+	// the role a step's role runs as). It reads only the places of a task's steps, its retro and its
+	// merge, which admitted never is: an entry the walk places nowhere names its role's agent instead,
+	// and no step stands at admitted (TestAnIssueAtAdmittedRunsNoStep). At accepting it answers the
+	// architect for an issue with no plan rows, the agent record.RunningOf names for that step.
+	{file: "internal/workflow/steps.go", fn: "agentOf"}: {calls: 3, tests: []string{
+		"TestAMoveIntoAcceptingWritesTheRecordOfTheAcceptingStepsAgent", "TestAnIssueAtAdmittedRunsNoStep",
+		"TestALaterEntryKeepsTheHolderRowItsFirstEntryWrote", "TestAFreshAgentStartsFromTheAgentBeforeItOnItsTask"}},
 	// The role of a held claim's start that meets its phase waiting on it, read with the issue, so
 	// at step it is the role of the running step.
 	{file: "internal/daemon/outbox.go", fn: "outbox.heldStartRefused"}: {calls: 1, tests: []string{
 		"TestAStartRowLaunchesTheAgentOfAHeldClaimAgainOnlyWhenSomeoneDecidedIt"}},
+	// The reason a member is owed none, and the role the root architect's summary names as an
+	// agent's holder: each reads the role of the running step at the member's phase
+	// (record.Issue.RunningAt). The holder of an agent's step that design news reaches reads the
+	// running steps whole (phaseHolder), which TestEveryReaderOfTheRunningStepsNamesItsTest holds.
 	{file: "internal/daemon/design_news_send.go", fn: "memberDraft.told"}: {calls: 2, tests: []string{
 		"TestTheRootArchitectsSummaryNamesEachMemberAsTheRecordStandsAtItsSend", "TestDesignNewsReachesTheRoleOfARunningDeploymentStep"}},
 	{file: "internal/record/design_news.go", fn: "untold"}: {calls: 2, tests: []string{

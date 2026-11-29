@@ -3,26 +3,29 @@ package record
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-const toldColumns = `issue, audience, versions, opening_owed, opening_seq, told_at`
+const toldColumns = `issue, audience, agent, session, versions, opening_owed, opening_seq, told_at`
 
 // scanTold reads a design_news_told row in the shape the writers below keep it.
 func scanTold(row scanner) (DesignTold, error) {
 	var told DesignTold
-	var audience string
+	var audience, agent string
 	var versions []byte
 	var at *time.Time
-	if err := row.Scan(&told.Issue, &audience, &versions, &told.OpeningOwed, &told.Opening, &at); err != nil {
+	if err := row.Scan(&told.Issue, &audience, &agent, &told.Session, &versions, &told.OpeningOwed, &told.Opening, &at); err != nil {
 		return DesignTold{}, err
 	}
-	told.Audience = DesignAudience(audience)
+	told.Audience, told.Agent = DesignAudience(audience), claim.Agent(agent)
 	if err := json.Unmarshal(versions, &told.Versions); err != nil {
-		return DesignTold{}, fmt.Errorf("decode the versions %s's %s took: %w", told.Issue, audience, err)
+		return DesignTold{}, fmt.Errorf("decode the versions %s's %s %s took: %w", told.Issue, audience, agent, err)
 	}
 	if at != nil {
 		told.ToldAt = at.UTC()
@@ -30,14 +33,14 @@ func scanTold(row scanner) (DesignTold, error) {
 	return told, nil
 }
 
-// TreeTold is every told row of the issues of tree, by issue and then audience, as each audience
+// TreeTold is every told row of the issues of tree, by issue, audience and agent, as each audience
 // took it: what OwedNews weighs the tree's gate against, in one read. It reads the rows through
 // the SQL function design_news_told_in, which counts beside each row's own versions the credit of
 // every confirmed delivery whose turn's result has not yet made it final (the claim store's
-// carried_news), each item and opening of it only while the record still holds the run it was
-// rendered in (DeliveryNewsItem.Generation and TreeGeneration), so every reader of a told row —
-// OwedNews, the reconcile's settlement and raise, a start and a send — weighs the same answer, and
-// the give-back of a credit needs no write here.
+// carried_news), each item and opening of it on the record of the agent it names, and only while
+// the record still holds the run it was rendered in (DeliveryNewsItem.Generation and
+// TreeGeneration), so every reader of a told row — OwedNews, the reconcile's settlement and raise,
+// a start and a send — weighs the same answer, and the give-back of a credit needs no write here.
 func (s *Postgres) TreeTold(ctx context.Context, tx pgx.Tx, tree string) ([]DesignTold, error) {
 	rows, err := tx.Query(ctx, `select `+toldColumns+` from design_news_told_in($1)`, tree)
 	if err != nil {
@@ -50,49 +53,121 @@ func (s *Postgres) TreeTold(ctx context.Context, tx pgx.Tx, tree string) ([]Desi
 	return told, nil
 }
 
-// BaselineTold writes issue's audience row at the approved version of each step whose gate row
-// root holds an approval, when issue holds no such row yet. A row already there is left as it
-// stands: the baseline is the version the work started from, and a later baseline would hide the
-// news of every version approved since. A step whose row holds no approval is left out, which is
-// a version the record does not know (DesignTold.Took).
+// ToldAgent is the agent whose holder record an entry writes (Store.BaselineTold): its name in the
+// issue's generation (RunningStep.Agent), the session of its claim the entry runs it in (Session, ""
+// where no session is known yet, or where its claim leaves the one it records,
+// SuperviseRequest.LeaveSession), and the agent of the step of its task that ran last before it
+// (Before, where Prior says the task ran one). The architect's audience takes the zero ToldAgent.
+type ToldAgent struct {
+	Name    claim.Agent
+	Session string
+	Before  claim.Agent
+	Prior   bool
+}
+
+// BaselineTold writes the record an entry starts from. For the architect's audience it is the
+// approved version of each step whose gate row root holds an approval, written where issue holds no
+// such row yet, and a row already there is left as it stands: the baseline is the version the work
+// started from, and a later baseline would hide the news of every version approved since. A step
+// whose row holds no approval is left out, which is a version the record does not know
+// (DesignTold.Took). The versions are read in the statement that writes them, from the rows the
+// caller's transaction holds, so the baseline is the gate as that transaction leaves it: the write
+// that opens the tree's gate for the first time (workflow's putGateTold), or the hand-over of a
+// gate to a re-admitted root (admit's readmit).
 //
-// The versions are read in the statement that writes them, from the rows the caller's transaction
-// holds, so the baseline is the gate as that transaction leaves it: the transition that starts the
-// work (workflow's Engine.enter), or the write that opens the tree's gate for the first time
-// (workflow's putGateTold).
-func (s *Postgres) BaselineTold(ctx context.Context, tx pgx.Tx, issue string, audience DesignAudience, root string, at time.Time) error {
-	if _, err := tx.Exec(ctx, `insert into design_news_told (issue, audience, versions, opening_owed, told_at)
-		select $1::text, $2::text,
-			coalesce(jsonb_object_agg(step, approved_version) filter (where approved_version is not null), '{}'::jsonb),
-			false, $4::timestamptz
-		from design_gates where issue = $3::text
-		on conflict (issue, audience) do nothing`, issue, string(audience), root, at); err != nil {
-		return fmt.Errorf("write the baseline %s's %s takes from %s's gate: %w", issue, audience, root, err)
+// For the holder audience it is the fresh agent's rule (spec v8 R12 of dispatch://INFRA-4113),
+// at the entry of a step of agent (workflow's Engine.enter and the start of an accepting step). An
+// agent whose record was written for its session, or before its session was known, keeps its
+// record, which then names agent.Session where it named none: an agent that comes back to its task
+// is owed what its own record lacks. An agent is fresh when it has no record, or its record was
+// written for another session (a name NameAgents gives to a new session; a keyed agent whose
+// session was lost), and its record is then written, replaced where it stands, from what the agent
+// of its task's step that ran last before it took (agent.Before, read as TreeTold reads it, its
+// standing credits counted); where its task ran none, or that agent has no record, from the issue's
+// own record (agent "", DesignTold.Agent); and where there is none either, from the approved
+// versions root's gate holds now, as the architect's is. So a name a new session takes never
+// inherits what the old session took, and a fresh agent starts from what the agent before it on its
+// task took, as a new holder of an issue's phase does on the release before.
+func (s *Postgres) BaselineTold(ctx context.Context, tx pgx.Tx, issue string, audience DesignAudience, agent ToldAgent, root string, at time.Time) error {
+	if audience != AudienceHolder {
+		if _, err := tx.Exec(ctx, `insert into design_news_told (issue, audience, versions, opening_owed, told_at)
+			select $1::text, $2::text,
+				coalesce(jsonb_object_agg(step, approved_version) filter (where approved_version is not null), '{}'::jsonb),
+				false, $4::timestamptz
+			from design_gates where issue = $3::text
+			on conflict (issue, audience, agent) do nothing`, issue, string(audience), root, at); err != nil {
+			return fmt.Errorf("write the baseline %s's %s takes from %s's gate: %w", issue, audience, root, err)
+		}
+		return nil
+	}
+	var session string
+	switch err := tx.QueryRow(ctx, `select session from design_news_told where issue = $1 and audience = 'holder' and agent = $2 for update`,
+		issue, string(agent.Name)).Scan(&session); {
+	case errors.Is(err, pgx.ErrNoRows):
+	case err != nil:
+		return fmt.Errorf("read the record of %s's agent %s: %w", issue, agent.Name, err)
+	case session == agent.Session:
+		return nil
+	case session == "":
+		if _, err := tx.Exec(ctx, `update design_news_told set session = $3 where issue = $1 and audience = 'holder' and agent = $2`,
+			issue, string(agent.Name), agent.Session); err != nil {
+			return fmt.Errorf("name the session of the record of %s's agent %s: %w", issue, agent.Name, err)
+		}
+		return nil
+	}
+	// The first of the agent before it, the issue's own record, and the gate's approved versions
+	// that the record holds, as every reader reads it.
+	before := ""
+	if agent.Prior && agent.Before != agent.Name {
+		before = string(agent.Before)
+	}
+	if _, err := tx.Exec(ctx, `with source as (
+			select told.versions, told.opening_owed, told.opening_seq, 0 as rank from design_news_told_in($6::text) told
+			where told.issue = $1::text and told.audience = 'holder' and told.agent = $4::text and $4::text <> ''
+				and exists (select 1 from design_news_told stored where stored.issue = $1::text and stored.audience = 'holder'
+					and stored.agent = $4::text)
+			union all
+			select told.versions, told.opening_owed, told.opening_seq, 1 from design_news_told_in($6::text) told
+			where told.issue = $1::text and told.audience = 'holder' and told.agent = '' and $2::text <> ''
+			union all
+			select coalesce(jsonb_object_agg(step, approved_version) filter (where approved_version is not null), '{}'::jsonb),
+				false, 0, 2
+			from design_gates where issue = $6::text)
+		insert into design_news_told (issue, audience, agent, session, versions, opening_owed, opening_seq, told_at)
+		select $1::text, 'holder', $2::text, $3::text, source.versions, source.opening_owed, source.opening_seq, $5::timestamptz
+		from source order by source.rank limit 1
+		on conflict (issue, audience, agent) do update set session = excluded.session, versions = excluded.versions,
+			opening_owed = excluded.opening_owed, opening_seq = excluded.opening_seq, told_at = excluded.told_at,
+			unreached = '[]'::jsonb`,
+		issue, string(agent.Name), agent.Session, before, at, root); err != nil {
+		return fmt.Errorf("write the record %s's fresh agent %s starts from: %w", issue, agent.Name, err)
 	}
 	return nil
 }
 
-// RaiseTold raises issue's audience row past each of items, which names the pair it is raised over
-// (From, nil for none) and the version it is raised to (To), writing the row when there is none.
-// Each is folded as a final credit counted from its From (the SQL function design_news_folded,
-// which the claim store's fold of a delivery whose turn ran calls too): a step the row takes at or
-// above From rises to To, or keeps a greater version, and a step the row does not reach From of
-// yet keeps the credit waiting until it does. So a raise read off a version an unfinal delivery's
-// credit gave the row (TreeTold) reaches nothing if that credit is given back, and the news of the
-// pair before it stays owed. An item with no From raises the step whatever the row holds. A raise
-// never lowers a version and never forgets one, and a step items do not name keeps what the row
-// holds. The owed opening is left as it stands.
-func (s *Postgres) RaiseTold(ctx context.Context, tx pgx.Tx, issue string, audience DesignAudience, items []NewsItem, at time.Time) error {
+// RaiseTold raises the record of agent of issue's audience past each of items, which names the pair
+// it is raised over (From, nil for none) and the version it is raised to (To), writing the record
+// when there is none; a holder agent with no record of its own raises the issue's
+// (design_news_recipient). Each is folded as a final credit counted from its From (the SQL function
+// design_news_folded, which the claim store's fold of a delivery whose turn ran calls too): a step
+// the record takes at or above From rises to To, or keeps a greater version, and a step the record
+// does not reach From of yet keeps the credit waiting until it does. So a raise read off a version
+// an unfinal delivery's credit gave the record (TreeTold) reaches nothing if that credit is given
+// back, and the news of the pair before it stays owed. An item with no From raises the step
+// whatever the record holds. A raise never lowers a version and never forgets one, and a step items
+// do not name keeps what the record holds. The owed opening is left as it stands, and so is the
+// session the record names.
+func (s *Postgres) RaiseTold(ctx context.Context, tx pgx.Tx, issue string, audience DesignAudience, agent claim.Agent, items []NewsItem, at time.Time) error {
 	links := make([]toldCredit, len(items))
 	for i, item := range items {
 		links[i] = toldCredit{Step: item.Step, From: item.From, To: item.To}
 	}
 	encoded, err := json.Marshal(links)
 	if err != nil {
-		return fmt.Errorf("encode the versions %s's %s took: %w", issue, audience, err)
+		return fmt.Errorf("encode the versions %s's %s %s took: %w", issue, audience, agent, err)
 	}
-	if _, err := tx.Exec(ctx, `select design_news_folded($1, $2, $3, $4)`, issue, string(audience), encoded, at); err != nil {
-		return fmt.Errorf("raise the versions %s's %s took: %w", issue, audience, err)
+	if _, err := tx.Exec(ctx, `select design_news_folded($1, $2, $3, '', $4, $5)`, issue, string(audience), string(agent), encoded, at); err != nil {
+		return fmt.Errorf("raise the versions %s's %s %s took: %w", issue, audience, agent, err)
 	}
 	return nil
 }
@@ -105,61 +180,62 @@ type toldCredit struct {
 	To   int        `json:"to"`
 }
 
-// SettleOpening settles the gate's opening on issue's audience row as the opening reaches it now:
-// owed, where the gate opened while the audience is owed news, so the task that carries that news
-// leads with the opening (writing a row that knows no version where there is none); or not owed,
-// where the opened role message told it. Either way the row takes its next opening number
-// (DesignTold.Opening), so a delivery that carried an earlier opening neither clears this one when
-// its credit is folded nor owes it again where that credit is given back. The rule is the SQL
-// function design_news_opening_settled, the gate's settlement, which the close calls too
+// SettleOpening settles the gate's opening on the record of agent of issue's audience as the
+// opening reaches it now: owed, where the gate opened while the agent is owed news, so the task that
+// carries that news leads with the opening (writing a record that knows no version where there is
+// none); or not owed, where the opened role message told it. Either way the record takes its next
+// opening number (DesignTold.Opening), so a delivery that carried an earlier opening neither clears
+// this one when its credit is folded nor owes it again where that credit is given back. The rule is
+// the SQL function design_news_opening_settled, the gate's settlement, which the close calls too
 // (CloseOpenings); a delivery settles the opening it carried through design_news_opening_told
 // alone (the claim store's settleDesignNews). Outside tests it has two callers, both the opening's
-// own, in workflow: tellGateMoved, for each holder and the root's architect it addresses, and
-// settleChildArchitectOpenings, as owed, for each member in accepting below the root that a
-// child's architect holds.
-func (s *Postgres) SettleOpening(ctx context.Context, tx pgx.Tx, issue string, audience DesignAudience, owed bool) error {
-	if _, err := tx.Exec(ctx, `select design_news_opening_settled($1, $2, $3)`, issue, string(audience), owed); err != nil {
-		return fmt.Errorf("settle the opening on %s's %s: %w", issue, audience, err)
+// own, in workflow: tellGateMoved, for the agent of each open step and the root's architect it
+// addresses, and settleChildArchitectOpenings, as owed, for the accepting step's agent of each
+// member in accepting below the root that a child's architect holds.
+func (s *Postgres) SettleOpening(ctx context.Context, tx pgx.Tx, issue string, audience DesignAudience, agent claim.Agent, owed bool) error {
+	if _, err := tx.Exec(ctx, `select design_news_opening_settled($1, $2, $3, $4)`, issue, string(audience), string(agent), owed); err != nil {
+		return fmt.Errorf("settle the opening on %s's %s %s: %w", issue, audience, agent, err)
 	}
 	return nil
 }
 
-// CloseOpenings settles the gate's close on every told row of tree's issues: no audience is owed
-// an opening once the gate has closed, since each holder is told the close and the next opening
-// decides afresh how each is told that one (workflow's openingDelivery). Each row takes its next
-// opening number, as at SettleOpening, through the same function, so a task that carried the
-// opening before the close says closed when it is sent after it, and its credit clears nothing of
-// a reopening that follows.
+// CloseOpenings settles the gate's close on every told row of tree's issues, the record of each
+// agent among them: no audience is owed an opening once the gate has closed, since each holder is
+// told the close and the next opening decides afresh how each is told that one (workflow's
+// openingDelivery). Each row takes its next opening number, as at SettleOpening, through the same
+// function, so a task that carried the opening before the close says closed when it is sent after
+// it, and its credit clears nothing of a reopening that follows.
 func (s *Postgres) CloseOpenings(ctx context.Context, tx pgx.Tx, tree string) error {
-	if _, err := tx.Exec(ctx, `select design_news_opening_settled(told.issue, told.audience, false)
+	if _, err := tx.Exec(ctx, `select design_news_opening_settled(told.issue, told.audience, told.agent, false)
 		from design_news_told told join issues owner on owner.key = told.issue where owner.tree = $1`, tree); err != nil {
 		return fmt.Errorf("settle the close of tree %s's gate on its told rows: %w", tree, err)
 	}
 	return nil
 }
 
-// FillTold writes each step of versions on issue's audience row where the row knows no version of
-// that step, writing the row when there is none, and leaves every step the row knows as it stands:
-// a known version is never lowered or overwritten, and a step versions does not name keeps what
-// the row holds. It is how a version the record did not know is resolved into it — the reconcile
-// reads it from Dispatch's review history (dispatch.Client.ApprovedVersionBefore) — so that every
-// later reader of the row names the same pair of versions, where a version read again at each send
-// could name another. Only a read that answered fills: a history that could not be read is
-// recorded as such (DesignHistoryUnread), never as a version. A row already there keeps its owed
-// opening and its ToldAt.
-func (s *Postgres) FillTold(ctx context.Context, tx pgx.Tx, issue string, audience DesignAudience, versions map[DesignStep]int, at time.Time) error {
+// FillTold writes each step of versions on the record of agent of issue's audience where the
+// record knows no version of that step, writing the record when there is none, and leaves every
+// step the record knows as it stands: a known version is never lowered or overwritten, and a step
+// versions does not name keeps what the record holds. A holder agent with no record of its own
+// fills the issue's (design_news_recipient). It is how a version the record did not know is
+// resolved into it — the reconcile reads it from Dispatch's review history
+// (dispatch.Client.ApprovedVersionBefore) — so that every later reader of the record names the same
+// pair of versions, where a version read again at each send could name another. Only a read that
+// answered fills: a history that could not be read is recorded as such (DesignHistoryUnread),
+// never as a version. A record already there keeps its owed opening, its session and its ToldAt.
+func (s *Postgres) FillTold(ctx context.Context, tx pgx.Tx, issue string, audience DesignAudience, agent claim.Agent, versions map[DesignStep]int, at time.Time) error {
 	if len(versions) == 0 {
 		return nil
 	}
 	encoded, err := json.Marshal(versions)
 	if err != nil {
-		return fmt.Errorf("encode the versions %s's %s is taken to have worked from: %w", issue, audience, err)
+		return fmt.Errorf("encode the versions %s's %s %s is taken to have worked from: %w", issue, audience, agent, err)
 	}
-	if _, err := tx.Exec(ctx, `insert into design_news_told (issue, audience, versions, opening_owed, told_at)
-		values ($1, $2, $3, false, $4)
-		on conflict (issue, audience) do update set versions = excluded.versions || design_news_told.versions`,
-		issue, string(audience), encoded, at); err != nil {
-		return fmt.Errorf("write the versions %s's %s is taken to have worked from: %w", issue, audience, err)
+	if _, err := tx.Exec(ctx, `insert into design_news_told (issue, audience, agent, versions, opening_owed, told_at)
+		values ($1, $2, design_news_recipient($1, $2, $3), $4, false, $5)
+		on conflict (issue, audience, agent) do update set versions = excluded.versions || design_news_told.versions`,
+		issue, string(audience), string(agent), encoded, at); err != nil {
+		return fmt.Errorf("write the versions %s's %s %s is taken to have worked from: %w", issue, audience, agent, err)
 	}
 	return nil
 }

@@ -434,7 +434,7 @@ func seedTold(t *testing.T, pool *pgxpool.Pool, issue string, audience record.De
 		items = append(items, record.NewsItem{Step: step, To: version})
 	}
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		return record.NewStore().RaiseTold(t.Context(), tx, issue, audience, items, time.Date(2026, 9, 22, 0, 0, 0, 0, time.UTC))
+		return record.NewStore().RaiseTold(t.Context(), tx, issue, audience, "", items, time.Date(2026, 9, 22, 0, 0, 0, 0, time.UTC))
 	})
 }
 

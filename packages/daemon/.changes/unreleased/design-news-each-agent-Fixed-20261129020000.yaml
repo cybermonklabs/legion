@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'Each agent that holds a step of an issue now keeps its own record of the approved design it took, so a delivery of news to one agent no longer clears what another agent of the same issue never took (dispatch://INFRA-5760). An agent that comes back to its task is told an approved change it never took, and a fresh agent starts from what the agent before it on its task took. The store migration `20261129005419_design_news_agents` adds `design_news_told.agent` and `session`, keys the table by issue, audience and agent, gives each holder row to the agent that holds its issue''s phase, names the agent of each pending delivery''s news, and replaces the news functions of `20261119203047_design_news`. Its way back is the last paragraph of its header, run with every daemon of the database stopped, as docs/kubernetes.md says under "Rolling back the release that tells a holder of an approved new version".'
+time: 2026-11-29T02:00:00.000000000Z
+custom:
+    Issue: design-news-each-agent

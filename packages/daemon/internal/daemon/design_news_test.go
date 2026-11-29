@@ -136,8 +136,17 @@ func (r *newsReconcileRig) member(key, parent string, at phase.Phase) record.Iss
 
 // told records that issue's audience took version of the spec, replacing whatever the row held
 // (the rig's default for the architect among it), where a raise would keep the greater; a negative
-// version is a row that knows no version of it.
+// version is a row that knows no version of it. A holder row it writes is the issue's own record
+// (record.DesignTold.Agent ""), which every agent of the issue with no record of its own reads and
+// writes.
 func (r *newsReconcileRig) told(issue string, audience record.DesignAudience, version int) {
+	r.t.Helper()
+	r.toldAgent(issue, audience, "", version)
+}
+
+// toldAgent records that agent's record of issue's audience took version of the spec, as told
+// does for the issue's own record.
+func (r *newsReconcileRig) toldAgent(issue string, audience record.DesignAudience, agent claim.Agent, version int) {
 	r.t.Helper()
 	versions := map[record.DesignStep]int{}
 	if version >= 0 {
@@ -148,17 +157,17 @@ func (r *newsReconcileRig) told(issue string, audience record.DesignAudience, ve
 		r.t.Fatal(err)
 	}
 	r.inTx(func(tx pgx.Tx) error {
-		_, err := tx.Exec(r.ctx, `insert into design_news_told (issue, audience, versions, opening_owed, told_at)
-			values ($1, $2, $3, false, now()) on conflict (issue, audience) do update set versions = excluded.versions`,
-			issue, string(audience), encoded)
+		_, err := tx.Exec(r.ctx, `insert into design_news_told (issue, audience, agent, versions, opening_owed, told_at)
+			values ($1, $2, $3, $4, false, now()) on conflict (issue, audience, agent) do update set versions = excluded.versions`,
+			issue, string(audience), string(agent), encoded)
 		return err
 	})
 }
 
-// owesOpening records that the opening is owed to issue's audience.
+// owesOpening records that the opening is owed to issue's audience, on the issue's own record.
 func (r *newsReconcileRig) owesOpening(issue string, audience record.DesignAudience) {
 	r.t.Helper()
-	r.inTx(func(tx pgx.Tx) error { return r.records.SettleOpening(r.ctx, tx, issue, audience, true) })
+	r.inTx(func(tx pgx.Tx) error { return r.records.SettleOpening(r.ctx, tx, issue, audience, "", true) })
 }
 
 // holder records role as the holder of issue's phase at entry 1, and its claim as the record holds
@@ -239,20 +248,26 @@ func (r *newsReconcileRig) historyUnread(question record.DesignHistoryQuestion) 
 	return unread, held
 }
 
-// toldOf is issue's audience row as the record holds it, the zero row where there is none.
+// toldOf is issue's audience row as the record holds it, the zero row where there is none: for the
+// holder audience the issue's own record (record.DesignTold.Agent ""), which every agent of the
+// issue with no record of its own reads and writes.
 func (r *newsReconcileRig) toldOf(issue string, audience record.DesignAudience) record.DesignTold {
 	r.t.Helper()
-	var found record.DesignTold
+	return r.recordOf(issue, audience, "")
+}
+
+// recordOf is agent's record of issue's audience as every reader reads it (record.ToldRow over
+// record.Store.TreeTold): its own row, the issue's own record where it has none, and the zero row
+// where there is neither.
+func (r *newsReconcileRig) recordOf(issue string, audience record.DesignAudience, agent claim.Agent) record.DesignTold {
+	r.t.Helper()
+	var rows []record.DesignTold
 	r.inTx(func(tx pgx.Tx) error {
-		rows, err := r.records.TreeTold(r.ctx, tx, reconcileRoot)
-		for _, row := range rows {
-			if row.Issue == issue && row.Audience == audience {
-				found = row
-			}
-		}
+		var err error
+		rows, err = r.records.TreeTold(r.ctx, tx, reconcileRoot)
 		return err
 	})
-	return found
+	return record.ToldRow(rows, issue, audience, agent)
 }
 
 // newsStarts is every news-only start the outbox holds (record.SuperviseRequest.News), oldest first,
@@ -851,10 +866,10 @@ func TestTheSweepQueuesTheReconcileOfATreeOwedNewsAndOfNoOther(t *testing.T) {
 			LatestVersion: 5, ApprovedVersion: new(5), EverOpened: true}); err != nil {
 			return err
 		}
-		if err := r.records.RaiseTold(r.ctx, tx, quiet, record.AudienceHolder, raisedTo(map[record.DesignStep]int{record.DesignStepSpec: 5}), time.Now()); err != nil {
+		if err := r.records.RaiseTold(r.ctx, tx, quiet, record.AudienceHolder, "", raisedTo(map[record.DesignStep]int{record.DesignStepSpec: 5}), time.Now()); err != nil {
 			return err
 		}
-		return r.records.RaiseTold(r.ctx, tx, quiet, record.AudienceArchitect, raisedTo(map[record.DesignStep]int{record.DesignStepSpec: 5}), time.Now())
+		return r.records.RaiseTold(r.ctx, tx, quiet, record.AudienceArchitect, "", raisedTo(map[record.DesignStep]int{record.DesignStepSpec: 5}), time.Now())
 	})
 	sweeper := &workflowRuntime{pool: r.pool, records: r.records, gatedSteps: config.DesignGateRootIssues.Steps(), dispatchProject: "LEGION",
 		log: quietLogger()}

@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
@@ -295,5 +296,34 @@ func TestOwedNewsOwesEachHolderTheVersionsItHasNotTaken(t *testing.T) {
 				t.Fatalf("OwedNews = %+v, want %+v", got, tc.want)
 			}
 		})
+	}
+}
+
+// Each agent that holds a step of a member is owed what its own record lacks (spec v8 R12 of
+// dispatch://INFRA-4113, dispatch://INFRA-5760): a member whose two running tasks are worked by
+// agents p and q, each with a holder record of its own, the spec approved at version 5, p's record
+// at version 4 and q's at 5, owes one entry, p's, from 4 to 5, and q, which took 5, nothing. Read as
+// one row for each issue and audience, as the release before keeps them, the row the later credit
+// wrote stands at 5 and the member owes nothing, so p is never told.
+func TestOwedNewsOwesEachAgentWhatItHasNotTaken(t *testing.T) {
+	member := newsMember(newsRoot, phase.Step)
+	member.Running = []RunningStep{
+		{Task: "a", Place: TaskPlace{Kind: PlaceStep, Position: 1}, Role: "checker", Phase: phase.Step, Agent: "p"},
+		{Task: "b", Place: TaskPlace{Kind: PlaceStep, Position: 1}, Role: "critic", Phase: phase.Step, Agent: "q"},
+	}
+	took := func(agent claim.Agent, version int) DesignTold {
+		told := holderTook(newsRoot, map[DesignStep]int{DesignStepSpec: version})
+		told.Agent = agent
+		return told
+	}
+	facts := NewsFacts{Steps: []DesignStep{DesignStepSpec}, Gates: newsRows(newsGate(DesignStepSpec, 5, 5)), Members: []Issue{member},
+		Told: []DesignTold{architectTook(map[DesignStep]int{DesignStepSpec: 5}), took("p", 4), took("q", 5)}}
+
+	want := TreeNews{Members: []MemberNews{{Issue: newsRoot, Agent: "p", Phase: phase.Step, Items: []NewsItem{specNews(new(4), 5)}}}}
+	if got := OwedNews(facts); !reflect.DeepEqual(got, want) {
+		t.Fatalf("OwedNews = %+v, want %+v: p's record lacks version 5 and q's holds it", got, want)
+	}
+	if got, owed := OwedNews(facts).MemberOf(newsRoot, "q"); owed {
+		t.Fatalf("q is owed %+v, want nothing: its own record took version 5", got)
 	}
 }

@@ -549,7 +549,7 @@ func (e *Engine) startStandingStep(ctx context.Context, tx pgx.Tx, issue record.
 	if !ok {
 		return nil
 	}
-	return e.startNamedStep(ctx, tx, issue, step)
+	return e.startNamedStep(ctx, tx, issue, w, step)
 }
 
 // reviveArchitect queues the start of the architect of issue, a child, when the store records its
@@ -1222,14 +1222,18 @@ func startOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, issue string
 // the sweep's send of such an entry again renders the resume from at its send. Every raise writes
 // it, so a raise that names no wait clears the one an earlier entry's resume left.
 //
-// It also takes the baseline of what the issue's holder knows of the approved design: an issue
-// with no holder row (record.DesignTold) is starting its first working phase of its generation —
-// the row goes with the generation (record.Store.ClearGeneration), and the upgrade's seed aside,
-// this is where it is first written — so its row is written at the versions its tree's gate stands
-// approved at now (record.Store.BaselineTold). Its work starts from those versions, so nothing of
-// them is news to it, and a member released after an approval is owed nothing of it. A row
-// already there is left as it stands: a later entry's holder inherits what the issue's earlier
-// holders took, and is owed what was approved since (record.OwedNews).
+// It also writes the record of what the step's agent knows of the approved design, by the fresh
+// agent's rule (baselineTold, record.Store.BaselineTold, spec v8 R12 of dispatch://INFRA-4113):
+// each agent of the issue owns its own record (record.DesignTold.Agent). An agent with a record of
+// the session its claim runs keeps it, so an agent that comes back to its task is owed what it
+// never took (record.OwedNews). An agent with none, or with one of another session, is fresh: its
+// record is written from what the agent of its task's step that ran last before it took, so a fresh
+// agent inherits what the agent before it took and is owed what was approved since, as the release
+// before's next holder inherited the issue's one row; where the task ran no step of another agent,
+// from the issue's own record; and where there is none either — the first working phase of the
+// issue's generation, since the records go with the generation (record.Store.ClearGeneration) —
+// at the versions its tree's gate stands approved at now. Its work starts from those versions, so
+// nothing of them is news to it, and a member released after an approval is owed nothing of it.
 //
 // A root architect's entry (EnterArchitect) takes no such baseline. It is no working phase of its
 // root: the root's holder is the worker of its first phase past admitted, which the news holds to
@@ -1316,7 +1320,8 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, issue record.Issue, w *Wa
 	if !worker {
 		return row.Entry, row.EntryTask, nil
 	}
-	if err := e.store.BaselineTold(ctx, tx, issue.Key, record.AudienceHolder, issue.Tree, e.now()); err != nil {
+	place, placed := w.placeIn(record.StandsAt(issue))
+	if err := e.baselineTold(ctx, tx, issue, *w, place, placed, role, agent); err != nil {
 		return 0, "", err
 	}
 	// Every entry a phase worker is handed is the start of a run of its step: a transition's start

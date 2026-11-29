@@ -35,8 +35,11 @@ var runningStepsReaders = map[roleForSite]roleForReader{
 	{file: "internal/api/handoff.go", fn: "heldTaskNotCurrent"}:      {calls: 1, tests: []string{"TestAHeldStepTaskBacksOnlyTheRunningStepsRole"}},
 	{file: "internal/api/owed.go", fn: "owedBy"}: {calls: 1, tests: []string{
 		"TestClaimOwedAtAStepIsTheRunningStepsRoles", "TestTheOwedRouteAtAStepOwesTheRunningStepsRoleItsWork"}},
-	{file: "internal/daemon/design_news_holders.go", fn: "phaseHolder"}:   {calls: 1, tests: []string{"TestDesignNewsReachesTheRoleOfARunningDeploymentStep"}},
-	{file: "internal/daemon/design_news_send.go", fn: "memberDraft.told"}: {calls: 1, tests: []string{"TestDesignNewsReachesTheRoleOfARunningDeploymentStep"}},
+	{file: "internal/daemon/design_news_holders.go", fn: "phaseHolder"}: {calls: 2, tests: []string{
+		"TestDesignNewsReachesTheRoleOfARunningDeploymentStep", "TestTwoTaskAgentsOfOneIssueEachGetTheApprovedDesignNews"}},
+	{file: "internal/daemon/design_news_holders.go", fn: "newsClaims.holdsRecord"}: {calls: 1, tests: []string{
+		"TestTwoTaskAgentsOfOneIssueEachGetTheApprovedDesignNews"}},
+	{file: "internal/daemon/design_news_send.go", fn: "memberDraft.told"}: {calls: 3, tests: []string{"TestDesignNewsReachesTheRoleOfARunningDeploymentStep"}},
 	{file: "internal/daemon/idle.go", fn: "checkClaim"}: {calls: 1, tests: []string{
 		"TestAnIdleReleaseAtAStepReadsThroughTheRoleOfTheStep", "TestAStepWorkspaceDeclineReachesItsWorkerBesideAnOlderRoleClaim"}},
 	{file: "internal/daemon/outbox.go", fn: "outbox.heldStartRefused"}: {calls: 1, tests: []string{
@@ -50,6 +53,8 @@ var runningStepsReaders = map[roleForSite]roleForReader{
 	{file: "internal/projection/project.go", fn: "Project"}: {calls: 1, tests: []string{"TestTheServedStateNamesTheRunningDeploymentRole"}},
 	{file: "internal/record/design_news.go", fn: "untold"}: {calls: 1, tests: []string{
 		"TestOwedNewsOwesEachHolderTheVersionsItHasNotTaken", "TestDesignNewsReachesTheRoleOfARunningDeploymentStep"}},
+	{file: "internal/record/design_news.go", fn: "newsAgents"}: {calls: 1, tests: []string{
+		"TestOwedNewsOwesEachAgentWhatItHasNotTaken", "TestOwedNewsOwesEachHolderTheVersionsItHasNotTaken"}},
 	{file: "internal/record/observed.go", fn: "ObservationOf"}: {calls: 1, tests: []string{"TestTheServedStateNamesTheRunningDeploymentRole"}},
 	{file: "internal/record/outbox.go", fn: "MergeForwardWorker"}: {calls: 1, tests: []string{
 		"TestClaimOwedAtAStepIsNothingWhileAMergeForwardHoldsTheStepsRole"}},
@@ -74,6 +79,9 @@ var runningStepsReaders = map[roleForSite]roleForReader{
 		"TestABackwardMoveToStepNamesWhichStep", "TestADeploymentRoleMovesItsTaskBack"}},
 	{file: "internal/workflow/gate.go", fn: "Engine.tellGateMoved"}: {calls: 1, tests: []string{
 		"TestTheWorkflowsOtherReadersNameTheRunningDeploymentRole"}},
+	{file: "internal/workflow/gate.go", fn: "acceptingStepAgent"}: {calls: 1, tests: []string{
+		"TestTheOpeningIsOwedToAnAcceptingChildsRowOnlyWhereAChildsArchitectHoldsIt",
+		"TestAMoveIntoAcceptingWritesTheRecordOfTheAcceptingStepsAgent"}},
 	{file: "internal/workflow/idle.go", fn: "idlePhaseOpen"}: {calls: 1, tests: []string{
 		"TestTheIdleReleaseTakesNoClaimOfARunningStep", "TestAPhaseReminderIsArmedOnlyForTheClaimTheStepNames"}},
 	{file: "internal/workflow/line.go", fn: "Engine.moveTask"}: {calls: 2, tests: []string{"TestAMoveOfTheTaskSetsTheRoleOfItsStep"}},
