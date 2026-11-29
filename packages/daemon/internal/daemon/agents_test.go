@@ -392,6 +392,58 @@ func TestAnIssueThatRanUnderTheReleaseBeforeKeepsItsClaims(t *testing.T) {
 	r.holdsClaimsOf(claim.RoleArchitect, claim.RoleImplementer, claim.RoleMerger, claim.RoleReviewer)
 }
 
+// A start the release before queued to leave a key's session starts its agent in a session of its
+// own after the upgrade. That release gives the agent of a default step with no key the name a
+// key's agent held, and gives the step the session the name's claim recorded, the key's, to leave
+// (workflow's leaveKeySessions at 3d609a87d27f): the step's row holds it as
+// plan_steps.leave_session, and each start of the step's agent carries it as leaveSession and names
+// no agent. The plan `implementer tester:k` walks to testing, where key k's agent, `…-tester`,
+// takes its task in a session of its own; the owner stops the task there, and the outbox suspends
+// the claim (stopAtTestingOn). The daemon stops, and the store is put where that release leaves it:
+// the way back of the drop adds leave_session again; the tester's step is written as that release
+// writes a default step whose agent took key k's name, with no key and the claim's session to
+// leave; the claim records the agent 20261128190001's fill gives it, that step's (`step:2:a`); the
+// task's stop is lifted, as TestABootResumesNoStoppedStepAndNoHeldParent's control lifts it; and
+// the start that release's boot queues for the suspended claim, the phase's resume task, waits with
+// leaveSession and no agent. This release then boots, migrates the drop again and runs that start:
+// it must spawn the claim, which resumes no session, rather than resume key k's. The fault: the
+// drop took the leave away, and the start resumed the session it was written to leave.
+func TestAStartTheReleaseBeforeQueuedToLeaveAKeysSessionSpawnsAfterTheUpgrade(t *testing.T) {
+	t.Parallel()
+	r := newAgentsRig(t)
+	stopped := r.stopAtTestingOn("implementer", "tester:k")
+	tester := r.tokenOf(stopped, claim.RoleTester)
+	var left string
+	r.restartWith(func() {
+		r.exec(r.headerTransaction(planStepLeaveSessionDroppedMigration))
+		if err := r.st.Pool().QueryRow(context.Background(), `select session from claims where token = $1`, string(tester)).Scan(&left); err != nil || left == "" {
+			t.Fatalf("the session %s records = %q, %v; want the session key k's agent ran in", tester, left, err)
+		}
+		r.exec(`update issues set phase = 'testing', held_from = null where key = $1`, stopped)
+		r.exec(`update plan_steps set agent_key = '', leave_session = $2 where issue = $1 and role = 'tester'`, stopped, left)
+		r.exec(`update claims set session_agent = 'step:2:a' where token = $1`, string(tester))
+		start, err := json.Marshal(map[string]any{"op": "start", "tree": stopped, "role": string(claim.RoleTester),
+			"task": "Continue " + stopped + ". Phase: testing. Resume the existing phase work.", "generation": 1, "phase": string(phase.Testing),
+			"resumeTask": true, "ruleResume": true, "needsSlot": true, "leaveSession": left})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.exec(`insert into outbox (kind, issue, payload, attempts, next_at, last_error) values ('supervise', $1, $2::jsonb, 0, now(), '')`,
+			stopped, string(start))
+	})
+	r.awaitLaunch(tester)
+	for _, call := range r.rt.Calls() {
+		if (call.Method != "Spawn" && call.Method != "Resume") || call.Spec.Claim != tester {
+			continue
+		}
+		if call.Method != "Spawn" || call.Spec.ResumeSessionID != "" || call.Spec.ResumeSessionFile != "" {
+			t.Fatalf("the start the release before queued made a %s of %s resuming the session %q (file %q), want a Spawn in a session of its own: "+
+				"%s is key k's session, which the start was written to leave", call.Method, tester, call.Spec.ResumeSessionID, call.Spec.ResumeSessionFile, left)
+		}
+		return
+	}
+}
+
 // releaseBeforesPhasesKey is the key of phases a release before the key of a phases row by its
 // step writes its rows by, and thisReleasesPhasesKey the key this release writes them by.
 const (

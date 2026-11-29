@@ -9,10 +9,10 @@
 --
 -- plan_steps.leave_session is record.PlanStep.LeaveSession: the session the claim of the step's
 -- agent recorded when the step was written, where that agent takes a name a key's agent held in an
--- earlier generation, so its claim's session is that key's. No writer sets it now, since
--- record.NameAgents gives no agent a name a key held; every start of the step's agent carries it
--- (record.SuperviseRequest.LeaveSession), and the claim leaves it where it still records it. Each
--- row is written with the empty string, which every row the table already holds takes too.
+-- earlier generation, so its claim's session is that key's. Only the project's default steps
+-- write one (workflow's leaveKeySessions); every start of the step's agent carries it
+-- (record.SuperviseRequest.LeaveSession), and the claim leaves it where it still records it. Every
+-- other row holds the empty string, and so does every row the table already holds.
 --
 -- plan_key_names is record.KeyName, the lasting record of every name a key's agent held on an
 -- issue: record.PutPlan writes one row for each step of a key (but the owner's), and

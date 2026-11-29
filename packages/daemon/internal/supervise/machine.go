@@ -5326,17 +5326,15 @@ func (m *Machine) sessionGone(ctx context.Context) {
 // It is the one place a claim leaves its session behind, so every start, retry or resume of a
 // claim relaunches the session the claim records — by its file, or by its id where it records no
 // file (start) — unless that launch forgets the session here, and a claim starts in a new session
-// only after this ran. It has seven callers: the launch's startFresh, for a session no store holds
+// only after this ran. It has six callers: the launch's startFresh, for a session no store holds
 // any more, one the pod's launcher could not look up and Oh My Pi did not resume by its id, and
 // one a Claude Code claim records with no transcript file; the launch's replaceEndedSession, for
 // the project controller's session whose launches keep ending before it finishes a turn
 // (SessionRun); the launch's replaceAgedSession, for the project controller's session older than
 // its age at a daemon-driven relaunch; retry, when freshSession says the retry needs a new session;
 // the start of a step's agent whose session the claim does not hold (revive), in a spawn, a resume
-// by rule or a retry; the start that leaves the session a key's agent ran in, where its step's
-// agent took that key's name in an earlier generation (revive, leaves); and the forget of a
-// recorded session (forgetSession, the table's): the operator's forget-session, which
-// `legion claims retry --fresh-session` runs too, and the
+// by rule or a retry; and the forget of a recorded session (forgetSession, the table's): the
+// operator's forget-session, which `legion claims retry --fresh-session` runs too, and the
 // controller's own forget, which its fresh_session sends (api's forgetRecordedSession;
 // RequestForgetSession.By names which, forgottenBy). None of them changes the agent the claim
 // records as its session's (Claim.SessionAgent): the start of another agent records its own once

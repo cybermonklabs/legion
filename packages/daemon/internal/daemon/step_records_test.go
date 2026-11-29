@@ -490,8 +490,9 @@ func (r *stepRecordsRig) headerTransaction(suffix string) string {
 // agent.
 const planStepAgentMigration = "_plan_step_agent.up.sql"
 
-// planStepLeaveSessionDroppedMigration is the migration that drops plan_steps.leave_session, the
-// session a step's agent left, which nothing writes; its way back adds the column again.
+// planStepLeaveSessionDroppedMigration is the migration that carries plan_steps.leave_session, the
+// session the release before gives a step's agent to leave, into the claim and the queued start,
+// then drops it; its way back adds the column again.
 const planStepLeaveSessionDroppedMigration = "_plan_step_leave_session_dropped.up.sql"
 
 // phaseStepKeyMigration is the migration that keys a phases row by its step, so a role that
