@@ -4,7 +4,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"strings"
 	"testing"
 
 	"github.com/nats-io/nkeys"
@@ -159,7 +158,10 @@ func TestEachProviderLoadsItsVariablesAsConfigDid(t *testing.T) {
 		good           map[string]string
 		read           func(*testing.T, config.Config)
 		bad            map[string]string
-		refusal        []string
+		// refusal is the whole sentence today's broker refuses that value with, taken from
+		// main's own config.Load at the branch's base and compared byte for byte: a sentence
+		// that still holds the words but reads differently is a changed operator interface.
+		refusal string
 	}{
 		{
 			variable: "BROKER_K8S_OIDC_ISSUER",
@@ -170,7 +172,7 @@ func TestEachProviderLoadsItsVariablesAsConfigDid(t *testing.T) {
 				}
 			},
 			bad:     map[string]string{"BROKER_K8S_OIDC_ISSUER": varIssuer},
-			refusal: []string{"BROKER_K8S_OIDC_ISSUER", "BROKER_K8S_OIDC_AUDIENCE"},
+			refusal: "BROKER_K8S_OIDC_AUDIENCE is required when BROKER_K8S_OIDC_ISSUER is set",
 		},
 		{
 			variable: "BROKER_K8S_OIDC_AUDIENCE",
@@ -182,7 +184,7 @@ func TestEachProviderLoadsItsVariablesAsConfigDid(t *testing.T) {
 				}
 			},
 			bad:     cluster(map[string]string{"BROKER_K8S_OIDC_AUDIENCE": varAudience + " " + varAudience}),
-			refusal: []string{"BROKER_K8S_OIDC_AUDIENCE", "twice"},
+			refusal: "BROKER_K8S_OIDC_AUDIENCE lists the audience \"agent-secrets\" twice; list each audience once",
 		},
 		{
 			variable: "BROKER_EXCHANGE_K8S_AUDIENCE",
@@ -193,7 +195,7 @@ func TestEachProviderLoadsItsVariablesAsConfigDid(t *testing.T) {
 				}
 			},
 			bad:     map[string]string{"BROKER_EXCHANGE_K8S_AUDIENCE": varExchangeAud},
-			refusal: []string{"BROKER_EXCHANGE_K8S_AUDIENCE needs BROKER_K8S_OIDC_ISSUER, the cluster whose pods carry it"},
+			refusal: "BROKER_EXCHANGE_K8S_AUDIENCE needs BROKER_K8S_OIDC_ISSUER, the cluster whose pods carry it",
 		},
 		{
 			variable: "BROKER_EXCHANGE_ACCOUNTS",
@@ -208,7 +210,7 @@ func TestEachProviderLoadsItsVariablesAsConfigDid(t *testing.T) {
 				}
 			},
 			bad:     map[string]string{"BROKER_EXCHANGE_ACCOUNTS": varAccount + "=" + varProject + "=" + varPerson},
-			refusal: []string{"BROKER_EXCHANGE_ACCOUNTS needs BROKER_K8S_OIDC_ISSUER and BROKER_EXCHANGE_K8S_AUDIENCE, whose tokens its pods present"},
+			refusal: "BROKER_EXCHANGE_ACCOUNTS needs BROKER_K8S_OIDC_ISSUER and BROKER_EXCHANGE_K8S_AUDIENCE, whose tokens its pods present",
 		},
 		{
 			variable: "BROKER_EXCHANGE_READ_ACCOUNTS",
@@ -223,7 +225,7 @@ func TestEachProviderLoadsItsVariablesAsConfigDid(t *testing.T) {
 				}
 			},
 			bad:     map[string]string{"BROKER_EXCHANGE_READ_ACCOUNTS": varReadAccount + "=example-reader=read-session"},
-			refusal: []string{"BROKER_EXCHANGE_READ_ACCOUNTS needs BROKER_K8S_OIDC_ISSUER and BROKER_EXCHANGE_K8S_AUDIENCE, whose tokens its pods present"},
+			refusal: "BROKER_EXCHANGE_READ_ACCOUNTS needs BROKER_K8S_OIDC_ISSUER and BROKER_EXCHANGE_K8S_AUDIENCE, whose tokens its pods present",
 		},
 		{
 			variable: "BROKER_EXCHANGE_JOB_ACCOUNTS",
@@ -238,7 +240,7 @@ func TestEachProviderLoadsItsVariablesAsConfigDid(t *testing.T) {
 				}
 			},
 			bad:     map[string]string{"BROKER_EXCHANGE_JOB_ACCOUNTS": varJobAccount + "=" + varProject},
-			refusal: []string{"BROKER_EXCHANGE_JOB_ACCOUNTS needs BROKER_K8S_OIDC_ISSUER and BROKER_EXCHANGE_K8S_AUDIENCE, whose tokens its pods present"},
+			refusal: "BROKER_EXCHANGE_JOB_ACCOUNTS needs BROKER_K8S_OIDC_ISSUER and BROKER_EXCHANGE_K8S_AUDIENCE, whose tokens its pods present",
 		},
 		{
 			variable: "BROKER_NATS_K8S_AUDIENCE",
@@ -250,7 +252,7 @@ func TestEachProviderLoadsItsVariablesAsConfigDid(t *testing.T) {
 				}
 			},
 			bad:     map[string]string{"BROKER_NATS_K8S_AUDIENCE": varNATSK8sAud},
-			refusal: []string{"BROKER_NATS_K8S_AUDIENCE needs BROKER_K8S_OIDC_ISSUER, whose projected tokens a service presents to the NATS auth service"},
+			refusal: "BROKER_NATS_K8S_AUDIENCE needs BROKER_K8S_OIDC_ISSUER, whose projected tokens a service presents to the NATS auth service",
 		},
 		{
 			variable: "BROKER_POD_REGISTRATION_AUDIENCE",
@@ -261,7 +263,7 @@ func TestEachProviderLoadsItsVariablesAsConfigDid(t *testing.T) {
 				}
 			},
 			bad:     cluster(map[string]string{"BROKER_POD_REGISTRATION_AUDIENCE": varAudience}),
-			refusal: []string{"BROKER_POD_REGISTRATION_AUDIENCE is", "BROKER_K8S_OIDC_AUDIENCE lists too"},
+			refusal: "BROKER_POD_REGISTRATION_AUDIENCE is \"agent-secrets\", which BROKER_K8S_OIDC_AUDIENCE lists too: a token of the registration audience is accepted at POST /v1/oauth/exchange/pod-sessions alone, so give it an audience no other setting names",
 		},
 		{
 			variable: "BROKER_EXCHANGE_GITHUB_ISSUER",
@@ -272,7 +274,7 @@ func TestEachProviderLoadsItsVariablesAsConfigDid(t *testing.T) {
 				}
 			},
 			bad:     map[string]string{"BROKER_EXCHANGE_GITHUB_ISSUER": varGitHubIssuer},
-			refusal: []string{"BROKER_EXCHANGE_GITHUB_ISSUER", "BROKER_EXCHANGE_GITHUB_AUDIENCE"},
+			refusal: "BROKER_EXCHANGE_GITHUB_AUDIENCE is required when BROKER_EXCHANGE_GITHUB_ISSUER is set",
 		},
 		{
 			variable: "BROKER_EXCHANGE_GITHUB_AUDIENCE",
@@ -283,7 +285,7 @@ func TestEachProviderLoadsItsVariablesAsConfigDid(t *testing.T) {
 				}
 			},
 			bad:     map[string]string{"BROKER_EXCHANGE_GITHUB_AUDIENCE": varGitHubAud},
-			refusal: []string{"BROKER_EXCHANGE_GITHUB_ISSUER", "BROKER_EXCHANGE_GITHUB_AUDIENCE"},
+			refusal: "BROKER_EXCHANGE_GITHUB_ISSUER is required when BROKER_EXCHANGE_GITHUB_AUDIENCE is set",
 		},
 		{
 			variable: "BROKER_EXCHANGE_WORKFLOWS",
@@ -297,7 +299,7 @@ func TestEachProviderLoadsItsVariablesAsConfigDid(t *testing.T) {
 				}
 			},
 			bad:     map[string]string{"BROKER_EXCHANGE_WORKFLOWS": varRepository + "=" + varWorkflow + "=" + varRef + "=" + varProject + "=" + varPerson},
-			refusal: []string{"BROKER_EXCHANGE_WORKFLOWS needs BROKER_EXCHANGE_GITHUB_ISSUER and BROKER_EXCHANGE_GITHUB_AUDIENCE, whose tokens its runs present"},
+			refusal: "BROKER_EXCHANGE_WORKFLOWS needs BROKER_EXCHANGE_GITHUB_ISSUER and BROKER_EXCHANGE_GITHUB_AUDIENCE, whose tokens its runs present",
 		},
 		{
 			variable: "BROKER_EXCHANGE_JOB_WORKFLOWS",
@@ -311,7 +313,7 @@ func TestEachProviderLoadsItsVariablesAsConfigDid(t *testing.T) {
 				}
 			},
 			bad:     map[string]string{"BROKER_EXCHANGE_JOB_WORKFLOWS": varRepository + "=" + varWorkflow + "=" + varRef + "=" + varProject},
-			refusal: []string{"BROKER_EXCHANGE_JOB_WORKFLOWS needs BROKER_EXCHANGE_GITHUB_ISSUER and BROKER_EXCHANGE_GITHUB_AUDIENCE, whose tokens its runs present"},
+			refusal: "BROKER_EXCHANGE_JOB_WORKFLOWS needs BROKER_EXCHANGE_GITHUB_ISSUER and BROKER_EXCHANGE_GITHUB_AUDIENCE, whose tokens its runs present",
 		},
 		{
 			variable: "BROKER_EXCHANGE_RESULT_WORKFLOWS",
@@ -326,7 +328,7 @@ func TestEachProviderLoadsItsVariablesAsConfigDid(t *testing.T) {
 				}
 			},
 			bad:     map[string]string{"BROKER_EXCHANGE_RESULT_WORKFLOWS": varRepository + "=" + varWorkflow + "=refs/heads/*=" + varProject + "=" + varPerson},
-			refusal: []string{"BROKER_EXCHANGE_RESULT_WORKFLOWS needs BROKER_EXCHANGE_GITHUB_ISSUER and BROKER_EXCHANGE_GITHUB_AUDIENCE, whose tokens its runs present"},
+			refusal: "BROKER_EXCHANGE_RESULT_WORKFLOWS needs BROKER_EXCHANGE_GITHUB_ISSUER and BROKER_EXCHANGE_GITHUB_AUDIENCE, whose tokens its runs present",
 		},
 		{
 			variable: "BROKER_GOOGLE_OIDC_ISSUER",
@@ -337,7 +339,7 @@ func TestEachProviderLoadsItsVariablesAsConfigDid(t *testing.T) {
 				}
 			},
 			bad:     withFleet(map[string]string{"BROKER_GOOGLE_OIDC_ISSUER": "https://user:secret@accounts.example"}),
-			refusal: []string{"BROKER_GOOGLE_OIDC_ISSUER"},
+			refusal: "BROKER_GOOGLE_OIDC_ISSUER cannot be read: it holds a user name or a password, which no issuer URL has",
 		},
 		{
 			variable: "BROKER_GOOGLE_OIDC_AUDIENCE",
@@ -348,7 +350,7 @@ func TestEachProviderLoadsItsVariablesAsConfigDid(t *testing.T) {
 				}
 			},
 			bad:     map[string]string{"BROKER_GOOGLE_OIDC_AUDIENCE": varGoogleAud},
-			refusal: []string{"BROKER_GOOGLE_OIDC_AUDIENCE needs a Google caller"},
+			refusal: "BROKER_GOOGLE_OIDC_AUDIENCE needs a Google caller: a google: entry in BROKER_API_ACCOUNTS, a VM service in BROKER_VM_SERVICES or a google: edge-listener entry in BROKER_NATS_SERVICES; with none, no Google identity token for that audience could ever be accepted",
 		},
 		{
 			variable: "BROKER_VM_SERVICES",
@@ -360,7 +362,7 @@ func TestEachProviderLoadsItsVariablesAsConfigDid(t *testing.T) {
 				}
 			},
 			bad:     map[string]string{"BROKER_GOOGLE_OIDC_AUDIENCE": varGoogleAud, "BROKER_VM_SERVICES": varFleet + "=123456789-compute@developer.gserviceaccount.com"},
-			refusal: []string{"BROKER_VM_SERVICES", "names a project's default service account"},
+			refusal: "BROKER_VM_SERVICES names a project's default service account, got \"example-fleet=123456789-compute@developer.gserviceaccount.com\": the project's workloads run as it by default, so it proves nothing about which VMs are a service's; name a dedicated account",
 		},
 		{
 			variable: "BROKER_VM_PROJECTS",
@@ -372,7 +374,7 @@ func TestEachProviderLoadsItsVariablesAsConfigDid(t *testing.T) {
 				}
 			},
 			bad:     withFleet(map[string]string{"BROKER_VM_PROJECTS": "unlisted-fleet@example-project.iam.gserviceaccount.com=example-project", "BROKER_VM_INSTANCES": "unlisted-fleet@example-project.iam.gserviceaccount.com=example-vm-*"}),
-			refusal: []string{"BROKER_VM_PROJECTS", "BROKER_VM_SERVICES does not list it"},
+			refusal: "BROKER_VM_PROJECTS names unlisted-fleet@example-project.iam.gserviceaccount.com, got \"unlisted-fleet@example-project.iam.gserviceaccount.com=example-project\", but BROKER_VM_SERVICES does not list it; a project or instance entry must name a listed VM account",
 		},
 		{
 			variable: "BROKER_VM_INSTANCES",
@@ -384,7 +386,7 @@ func TestEachProviderLoadsItsVariablesAsConfigDid(t *testing.T) {
 				}
 			},
 			bad:     withFleet(map[string]string{"BROKER_VM_INSTANCES": "unlisted-fleet@example-project.iam.gserviceaccount.com=example-vm-*", "BROKER_VM_PROJECTS": "unlisted-fleet@example-project.iam.gserviceaccount.com=example-project"}),
-			refusal: []string{"BROKER_VM_SERVICES does not list it"},
+			refusal: "BROKER_VM_PROJECTS names unlisted-fleet@example-project.iam.gserviceaccount.com, got \"unlisted-fleet@example-project.iam.gserviceaccount.com=example-project\", but BROKER_VM_SERVICES does not list it; a project or instance entry must name a listed VM account",
 		},
 		{
 			variable: "BROKER_VM_EXCHANGE_ACCOUNTS",
@@ -396,7 +398,7 @@ func TestEachProviderLoadsItsVariablesAsConfigDid(t *testing.T) {
 				}
 			},
 			bad:     withFleet(map[string]string{"BROKER_VM_EXCHANGE_ACCOUNTS": "unlisted-fleet@example-project.iam.gserviceaccount.com=" + varProject + "=" + varPerson}),
-			refusal: []string{"BROKER_VM_EXCHANGE_ACCOUNTS", "BROKER_VM_SERVICES does not list it"},
+			refusal: "BROKER_VM_EXCHANGE_ACCOUNTS names unlisted-fleet@example-project.iam.gserviceaccount.com, got \"unlisted-fleet@example-project.iam.gserviceaccount.com=EXAMPLE=ada@example.com\", but BROKER_VM_SERVICES does not list it; a person and a project are given to a listed VM account",
 		},
 		{
 			variable: "BROKER_VM_EXCHANGE_JOB_ACCOUNTS",
@@ -408,7 +410,7 @@ func TestEachProviderLoadsItsVariablesAsConfigDid(t *testing.T) {
 				}
 			},
 			bad:     withFleet(map[string]string{"BROKER_VM_EXCHANGE_JOB_ACCOUNTS": "unlisted-fleet@example-project.iam.gserviceaccount.com=" + varProject}),
-			refusal: []string{"BROKER_VM_EXCHANGE_JOB_ACCOUNTS", "BROKER_VM_SERVICES does not list it"},
+			refusal: "BROKER_VM_EXCHANGE_JOB_ACCOUNTS names unlisted-fleet@example-project.iam.gserviceaccount.com, got \"unlisted-fleet@example-project.iam.gserviceaccount.com=EXAMPLE\", but BROKER_VM_SERVICES does not list it; a job's projects are given to a listed VM account",
 		},
 		{
 			variable: "BROKER_SIGNIN_DEVICE_AUDIENCE",
@@ -419,7 +421,7 @@ func TestEachProviderLoadsItsVariablesAsConfigDid(t *testing.T) {
 				}
 			},
 			bad:     map[string]string{"BROKER_SIGNIN_DEVICE_AUDIENCE": varDeviceAud, "BROKER_GOOGLE_OIDC_AUDIENCE": varGoogleAud, "BROKER_API_ACCOUNTS": "listener=google:" + varFleetAccount},
-			refusal: []string{"BROKER_SIGNIN_DEVICE_AUDIENCE needs BROKER_VM_SERVICES: a person's device sign-in requires a listed machine's Google identity token as its actor"},
+			refusal: "BROKER_SIGNIN_DEVICE_AUDIENCE needs BROKER_VM_SERVICES: a person's device sign-in requires a listed machine's Google identity token as its actor",
 		},
 		{
 			variable: "BROKER_NATS_GOOGLE_AUDIENCE",
@@ -436,7 +438,7 @@ func TestEachProviderLoadsItsVariablesAsConfigDid(t *testing.T) {
 			// natscallout.RequireAudiences' at boot before the move.
 			badWithoutNATS: true,
 			bad:            map[string]string{"BROKER_NATS_GOOGLE_AUDIENCE": varNATSGoogleAud},
-			refusal:        []string{"a BROKER_NATS_* setting is set, and BROKER_NATS_URLS is not"},
+			refusal:        "a BROKER_NATS_* setting is set, and BROKER_NATS_URLS is not: the NATS auth service needs the hub it answers",
 		},
 	} {
 		t.Run(c.variable, func(t *testing.T) {
@@ -454,12 +456,10 @@ func TestEachProviderLoadsItsVariablesAsConfigDid(t *testing.T) {
 			c.read(t, cfg)
 			_, err = loadWith(t, bad)
 			if err == nil {
-				t.Fatalf("Load with %s refused nothing, want the refusal naming %q", c.variable, c.refusal)
+				t.Fatalf("Load with %s refused nothing, want %q", c.variable, c.refusal)
 			}
-			for _, words := range c.refusal {
-				if !strings.Contains(err.Error(), words) {
-					t.Errorf("Load refused with %q, which does not hold %q", err, words)
-				}
+			if err.Error() != c.refusal {
+				t.Errorf("Load refused with\n  %q\nwant the sentence this broker gave before the move\n  %q", err.Error(), c.refusal)
 			}
 		})
 	}
