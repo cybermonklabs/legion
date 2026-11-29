@@ -194,9 +194,10 @@ func TestMigrateTransactionalFailureStillRollsBackTheWholeMigration(t *testing.T
 // step frees the key with pg_advisory_unlock before it returns (unlockMigrations,
 // freeKeyThenClose). A close alone frees it only once Postgres has ended the connection's backend,
 // which pgx's Close does not wait for. Before INFRA-6349's fix a concurrent build freed the key that
-// way, and a reading of pg_locks the moment migrate returned found the build's session still
-// holding it in 64 of 300 runs in the pod, without -race; a boot that tried the key then was
-// refused it and waited a pause of lockMigrations, which on a fake clock that no test moved hung
+// way, and this test's concurrent-build row, run 300 times in the pod without -race (-count=300),
+// found the build's session still holding the key the moment migrate returned in 13 of them, and
+// in none of 300 after the fix; a boot that tried the key then was refused it and waited a pause of
+// lockMigrations, which on a fake clock that no test moved hung
 // TestSearchMigrationsLockOneTableAtATime in CI.
 //
 // Each row reads pg_locks on a connection of its own, opened before migrate starts, the moment

@@ -10,14 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// liveProofAhead is how far past the database's clock a row that leaves judgeAt nil dates the
-// expiry of a proof whose record must still stand at a later presentation or a sweep: the record
-// lasts until that expiry and jtiRetentionMargin more, judged by the database's now(). It is staged
-// state, not a wait: longer than any go test -timeout this package runs under, so the record still
-// stands however long a loaded machine takes. A row that judges a record 1 s from its end names the
-// instant the store judges at instead (judgeAt).
-const liveProofAhead = 24 * time.Hour
-
 // proofFixture is a migrated database of the test's own, the replay store on it, and the
 // database's clock read once (databaseNow), so each expiry a row dates, and each instant it names
 // for the store to judge at (judgeAt), is dated on that clock rather than this process's.
@@ -25,6 +17,26 @@ func proofFixture(t *testing.T) (*DPoPProofs, time.Time) {
 	t.Helper()
 	database := openMigratedTestStore(t, latestVersion)
 	return NewDPoPProofs(database.Pool), databaseNow(t, database.Pool)
+}
+
+// windowProofURI is the target URI of the record a window row on the database's clock stages
+// (recordEndingAfter) and presents or sweeps.
+const windowProofURI = "https://dispatch.test/window"
+
+// recordEndingAfter stages the record of jti against windowProofURI, over any record of that key,
+// so it ends span past the database's clock as the staging statement reads it (clock_timestamp()),
+// and answers that end as the database holds it: the stage of a window row on the database's clock
+// (judgedAroundTheCall).
+func recordEndingAfter(t *testing.T, proofs *DPoPProofs, jti string, span time.Duration) time.Time {
+	t.Helper()
+	var end time.Time
+	if err := proofs.pool.QueryRow(context.Background(), `insert into dpop_proofs (jti, htu, expires_at)
+		values ($1, $2, clock_timestamp() + make_interval(secs => $3))
+		on conflict (jti, htu) do update set expires_at = excluded.expires_at
+		returning expires_at`, jti, windowProofURI, span.Seconds()).Scan(&end); err != nil {
+		t.Fatalf("stage the record of %s ending %s past the database's clock: %v", jti, span, err)
+	}
+	return end
 }
 
 // The first presentation of a proof is not a replay and the second is, and a proof reusing a
@@ -122,7 +134,16 @@ func TestTwoPresentationsOfOneProofAtOnceLeaveExactlyOneUnused(t *testing.T) {
 // database's clock (judgeAt nil, as every deployment runs) a record past its end by a margin is
 // taken over. At the instants the row names (judgeAt), the record of the fresh proof that took it
 // over, which stands until fresh and jtiRetentionMargin more, refuses a later proof of its key 1 s
-// before that and is taken over by it 1 s after.
+// before that and is taken over by it 1 s after. On the database's clock again, judged around
+// each call (judgedAroundTheCall), a record of a key of its own, staged afresh to end a span past
+// that clock, refuses a later proof of its key where the clock read just after the call is still
+// before that end, and is taken over by it where the clock read just before the call is at or
+// past it.
+//
+// Control: the check-and-set judging its record's end at now() + interval '1 minute', or '1 hour',
+// and the row around the call fails naming the later proof not used where the bracket ends before
+// the record does; at now() - interval '1 minute', it fails naming the proof used where the
+// bracket begins at the record's end or past it.
 func TestAnExpiredRecordIsTakenOver(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -149,13 +170,35 @@ func TestAnExpiredRecordIsTakenOver(t *testing.T) {
 	if used, err := proofs.CheckAndSetDPoPProofUsed(ctx, "jti-expired", "jkt", "", "GET", "https://dispatch.test/a", later); err != nil || used {
 		t.Fatalf("a later proof of the key 1 s after the fresh proof's record ended: used = %v, err = %v; want not used", used, err)
 	}
+
+	proofs.judgeAt = nil
+	judgedAroundTheCall(t, proofs.pool, "CheckAndSetDPoPProofUsed on the database's clock", func(span time.Duration) time.Time {
+		return recordEndingAfter(t, proofs, "jti-window", span)
+	}, func() string {
+		used, err := proofs.CheckAndSetDPoPProofUsed(ctx, "jti-window", "jkt", "", "GET", windowProofURI, later)
+		if err != nil {
+			t.Fatalf("a later proof of the staged record's key: %v", err)
+		}
+		if used {
+			return "used"
+		}
+		return "not used"
+	}, "used", "not used")
 }
 
 // The sweep deletes what can no longer be presented and keeps what can, so the table holds the
 // last few minutes of proofs rather than every proof ever presented. At an instant the row names
 // (judgeAt), 1 s after two records end, it deletes them and keeps a third that ends 1 s later; 1 s
 // after that one ends, it deletes it too. On the database's clock (judgeAt nil, as every deployment
-// runs) it deletes records a margin past their end and keeps one liveProofAhead from it.
+// runs) it deletes records a margin past their end; and judged around each call
+// (judgedAroundTheCall), with the table emptied and one record staged afresh to end a span past
+// that clock, it keeps the record where the clock read just after the call is still before that
+// end, and deletes it where the clock read just before the call is at or past it.
+//
+// Control: the sweep judging at now() + interval '1 minute', or '1 hour', and the row around the
+// call fails naming the record deleted where the bracket ends before the record does; at now() -
+// interval '1 minute', it fails naming the record kept where the bracket begins at the record's
+// end or past it.
 func TestSweepDeletesOnlyTheRecordsThatCanNoLongerBePresented(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -198,13 +241,25 @@ func TestSweepDeletesOnlyTheRecordsThatCanNoLongerBePresented(t *testing.T) {
 			t.Fatalf("record %s: %v", jti, err)
 		}
 	}
-	if _, err := proofs.CheckAndSetDPoPProofUsed(ctx, "jti-ahead", "jkt", "", "GET", "https://dispatch.test/a", now.Add(liveProofAhead)); err != nil {
-		t.Fatalf("record the proof liveProofAhead ahead: %v", err)
-	}
 	if deleted, err := proofs.Sweep(ctx); err != nil || deleted != 2 {
 		t.Fatalf("Sweep on the database's clock deleted %d records, %v; want the 2 a margin past their end", deleted, err)
 	}
-	if used, err := proofs.CheckAndSetDPoPProofUsed(ctx, "jti-ahead", "jkt", "", "GET", "https://dispatch.test/a", now.Add(liveProofAhead)); err != nil || !used {
-		t.Fatalf("after the sweep on the database's clock the record liveProofAhead ahead: used = %v, err = %v; want used", used, err)
-	}
+	judgedAroundTheCall(t, proofs.pool, "Sweep on the database's clock", func(span time.Duration) time.Time {
+		if _, err := proofs.pool.Exec(ctx, `delete from dpop_proofs`); err != nil {
+			t.Fatalf("empty the table before staging a record: %v", err)
+		}
+		return recordEndingAfter(t, proofs, "jti-window", span)
+	}, func() string {
+		deleted, err := proofs.Sweep(ctx)
+		if err != nil {
+			t.Fatalf("Sweep: %v", err)
+		}
+		switch deleted {
+		case 0:
+			return "kept the record"
+		case 1:
+			return "deleted the record"
+		}
+		return fmt.Sprintf("deleted %d records of a table holding one", deleted)
+	}, "kept the record", "deleted the record")
 }

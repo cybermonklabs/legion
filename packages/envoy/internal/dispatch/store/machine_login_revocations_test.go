@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -31,13 +32,23 @@ func recordedMachineLoginRevocation(t *testing.T, database *Store, email string)
 	}
 }
 
-// openClaimWindow is the window a row that leaves judgeAt nil gives Claim or Sendable where its
-// verdict needs a claim the database's clock still judges inside that window. It is staged state,
-// not a wait: longer than any go test -timeout this package runs under, so the claim reads inside
-// it however long a loaded machine takes, as liveProofAhead is for a DPoP proof's expiry. A row
-// that judges a claim 1 s from its window's end names the instant instead (judgeAt), and one that
-// needs a claim past its window on the database's clock ages tried_at back.
-const openClaimWindow = 24 * time.Hour
+// claimEndingAfter stages email's claim so the window of the given length from it ends span past
+// the database's clock as the staging statement reads it (clock_timestamp()): it sets tried_at to
+// that clock, less window, plus span, and answers the window's end, tried_at and window, as the
+// database reads it. It is the stage of a window row on the database's clock for Claim's retry
+// window and Sendable's (judgedAroundTheCall), and stages afresh what a claim stamped since.
+func claimEndingAfter(t *testing.T, database *Store, email string, window, span time.Duration) time.Time {
+	t.Helper()
+	var end time.Time
+	if err := database.Pool.QueryRow(context.Background(), `
+		update machine_login_revocations set tried_at = clock_timestamp() + make_interval(secs => $2) - make_interval(secs => $3)
+		where email = $1
+		returning tried_at + make_interval(secs => $3)
+	`, email, span.Seconds(), window.Seconds()).Scan(&end); err != nil {
+		t.Fatalf("stage %s's claim so its %s window ends %s past the database's clock: %v", email, window, span, err)
+	}
+	return end
+}
 
 // TestARemovalRecordedAgainIsNotSettledByAnEarlierClaim: a machine-login revocation recorded in a
 // removal's transaction is owed from its commit, claimed once within the retry window, and settled
@@ -54,11 +65,18 @@ const openClaimWindow = 24 * time.Hour
 // database's clock read once after the removal: the first claim stamps tried_at with it, and the
 // row is not claimed again 1 s before the retry window has passed and is 1 s after. The rest judges
 // on the database's clock (judgeAt nil, as every deployment runs), which writes the recorded_at of
-// the removal recorded again: Settle passes only a claim that came after it.
+// the removal recorded again: Settle passes only a claim that came after it. There the row the
+// later claim took is claimed again, judged around each call (judgedAroundTheCall): its claim
+// staged afresh so the minute's retry window ends a span past the database's clock, Claim takes
+// nothing where the clock read just after the call is still before that end, and takes the row
+// where the clock read just before the call is at or past it.
 //
 // Control: Settle without its generation and without its recorded_at bound, and the earlier claim
 // settles the later removal and the row fails naming it settled. Settle without only one of them
-// leaves this row passing.
+// leaves this row passing. Claim judging the retry window at now() + interval '1 minute', or
+// '1 hour', and the claim around the call fails naming the row claimed where the bracket ends
+// before the window does; at now() - interval '1 minute', it fails naming nothing claimed where
+// the bracket begins at the window's end or past it.
 func TestARemovalRecordedAgainIsNotSettledByAnEarlierClaim(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -109,11 +127,21 @@ func TestARemovalRecordedAgainIsNotSettledByAnEarlierClaim(t *testing.T) {
 	if err != nil || len(next) != 1 || next[0].Generation != claimed[0].Generation+1 {
 		t.Fatalf("Claim after the window = %+v, %v; want the later generation", next, err)
 	}
-	// Far inside its window on the database's clock: the claim just made is younger than
-	// openClaimWindow however long the machine takes.
-	if again, err := revocations.Claim(ctx, openClaimWindow, 5); err != nil || len(again) != 0 {
-		t.Fatalf("Claim inside openClaimWindow on the database's clock = %+v, %v; want nothing", again, err)
-	}
+	judgedAroundTheCall(t, database.Pool, "Claim on the database's clock", func(span time.Duration) time.Time {
+		return claimEndingAfter(t, database, email, time.Minute, span)
+	}, func() string {
+		again, err := revocations.Claim(ctx, time.Minute, 5)
+		if err != nil {
+			t.Fatalf("Claim: %v", err)
+		}
+		switch {
+		case len(again) == 0:
+			return "claimed nothing"
+		case len(again) == 1 && again[0].Email == email && again[0].Generation == next[0].Generation:
+			return "claimed the row"
+		}
+		return fmt.Sprintf("claimed %+v", again)
+	}, "claimed nothing", "claimed the row")
 	if settled, err := revocations.Settle(ctx, next[0], 0); err != nil || !settled {
 		t.Fatalf("Settle of the later claim = %t, %v; want it settled", settled, err)
 	}

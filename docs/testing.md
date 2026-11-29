@@ -1188,7 +1188,19 @@ database judges, such as an expiry or a stamp of `now()`, is read off the databa
 (`select clock_timestamp()`), never off the test process's. A window the database judges in a
 statement, such as a DPoP proof's record or a claim's retry window, is checked at an instant the
 test reads once off that clock and names to the store (`judgeAt` of `DPoPProofs` and
-`MachineLoginRevocations`, nil in every deployment), 1 s inside and 1 s past its cutoff.
+`MachineLoginRevocations`, nil in every deployment), 1 s inside and 1 s past its cutoff; and
+beside those rows, with `judgeAt` nil, against that clock as it read around the call
+(`judgedAroundTheCall`): each try stages the cutoff a span past the clock, reads the clock just
+before and just after the call, and asserts the inside verdict where that bracket ends before the
+cutoff, the outside verdict where it begins at or past it, and nothing where it straddles it,
+until both are asserted. The outside tries stage a span of zero, which the bracket begins past on
+any machine; the inside tries start at 10 ms and double after each try that does not reach the
+inside verdict, up to a minute. A slow machine changes which verdict a try asserts, never whether
+it holds. A statement that judges later than the database's clock by the span that reached the
+inside verdict, a minute at most, fails the row on any machine, and one that judges earlier by
+more than the time from the staging to the call fails it too: either way the row catches a shift
+of a minute wherever the call starts within a minute of the staging, about the shift main's rows
+caught, which dated a cutoff a minute from the clock.
 
 A pgx pool a daemon test opens holds four connections, unless `LEGION_TEST_PG_DSN` sets a size of
 its own (`pool_max_conns`), which it keeps. pgx sizes a pool with no size of its own at the greater
