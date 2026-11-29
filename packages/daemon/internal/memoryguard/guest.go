@@ -33,7 +33,7 @@ import (
 // classifier does not protect is left as it is. A write that fails is counted, logged once for
 // that process (its pid with its start time) and not tried again for as long as it lives. A
 // process Oh My Pi starts as a tool process (its bash tool's external programs, the eval kernels,
-// `direnv`) writes 1000 into its own oom_score_adj before its first instruction from Oh My Pi
+// `direnv`) writes 1000 into its own oom_score_adj as it starts from Oh My Pi
 // 18.18.6-sami.20261128-225428 on (`packages/utils/src/oom-score.ts` there), so the scan finds it
 // raised already; any other external program runs at its parent's score until the next scan,
 // guestInterval at most.

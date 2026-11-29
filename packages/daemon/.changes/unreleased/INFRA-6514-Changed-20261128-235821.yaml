@@ -3,10 +3,11 @@ body: |-
     The worker image carries Oh My Pi `18.18.6-sami.20261128-225428` of cybermonklabs/oh-my-pi,
     which `.omp-pin` names, in place of `18.18.6-sami.20261127-055727`. Its sessions run each
     extension's `session_stop` handlers once at every end of a main-session turn they do not
-    continue, a turn that ends while a speculative handoff runs among them, so each such turn of a
-    role sends its activity report; a turn that waits on background work gets that pass when the
-    wait ends without a wake, and then a second, terminal `agent_end` for the same run, which the
-    Legion plugin counts as one turn. Its tool processes (the bash tool's commands, the eval
+    continue, except one that `AgentSession.abort()`, disposal or a session transition ends, a turn
+    that ends while a speculative handoff runs among them, so each such turn of a role sends its
+    activity report; a turn that waits on background work gets that pass when the wait ends without
+    a wake, and then a second, terminal `agent_end` for the same run, which the Legion plugin counts
+    as one turn. Its tool processes (the bash tool's commands, the eval
     kernels, `direnv`) start at `oom_score_adj` 1000 on Linux, as the launcher's memory watch
     raises them. Recovered retries, compaction stamps and elide passes append `entry_patch`
     records to the transcript instead of rewriting it, which no part of Legion reads. Its SQL

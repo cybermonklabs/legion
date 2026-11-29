@@ -267,7 +267,7 @@ test("a republished async-wait end does not post another outcome", async () => {
   expect(debugged).toContain("legion: skipped a republished turn end");
 });
 
-test("a republished clean continuation end retires the prompt without spending a sequence", async () => {
+test("a republished clean continuation end closes the prompt without spending a sequence", async () => {
   const { report, inputArrived, runStarted, posted } = rig();
   inputArrived(SESSION, { text: "Continue the task.", source: "rpc" });
   runStarted(SESSION);
