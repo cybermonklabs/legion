@@ -21,6 +21,7 @@ import { AssignToMe } from "./AssignToMe";
 import { askIssueKey } from "./ask-name";
 import { DismissControl } from "./DismissControl";
 import { threadReferenceRoute } from "./list-row";
+import { PaneHead } from "./reading-view-slots";
 import { SnoozeControl } from "./SnoozeControl";
 import { isUnassigned } from "./sections";
 import { isSnoozed } from "./snooze";
@@ -180,7 +181,13 @@ export function ReadingPaneHead({
     approvalState !== undefined && approvalState !== "draft" && approvalState !== "approved";
 
   return (
-    <header className="flex flex-wrap items-center gap-x-2 gap-y-1">
+    <PaneHead
+      mark={
+        artifact === undefined || approval === undefined ? undefined : (
+          <ApprovalChip artifact={artifact} size="compact" />
+        )
+      }
+    >
       <InboxOwnerLink ask={ask} rowOwner />
       {page === undefined ? null : (
         <Link className={`text-sm ${linkText} ${linkHoverText}`} to={page}>
@@ -223,7 +230,7 @@ export function ReadingPaneHead({
           {approveDrawn ? null : <EarlierApproval approval={approval} />}
         </>
       )}
-    </header>
+    </PaneHead>
   );
 }
 
@@ -271,7 +278,7 @@ export function ThreadPaneHead({
           sectionBlockId ?? questionDocument.blockId
         );
   return (
-    <header className="flex flex-wrap items-center gap-x-2 gap-y-1">
+    <PaneHead>
       <ThreadOwnerLine
         className={`min-w-0 truncate text-sm font-semibold ${textMutedOnCanvas}`}
         thread={thread}
@@ -281,6 +288,6 @@ export function ThreadPaneHead({
       </Link>
       {reference === undefined ? null : <CopyRefButton route={reference} />}
       <DismissControl shown thread={thread} />
-    </header>
+    </PaneHead>
   );
 }

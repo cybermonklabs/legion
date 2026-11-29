@@ -101,11 +101,27 @@ export async function askCard(page: Page, askId: string): Promise<Locator> {
   return inboxPane(page).getByTestId(`ask-${askId}`);
 }
 
-/** The box holding a question's own controls - its priority, "Assign to me", its Snooze and the
- *  owner link beside them: the pane's head, at either width. */
+/** The width below which the Inbox draws a phone's reading view (`PHONE_VIEWPORT_QUERY`). */
+const PHONE_WIDTH = 768;
+
+/** The open row's head: the box holding its controls - a question's priority, "Assign to me",
+ *  its Snooze and the owner link beside them, a thread's Open page, copy button and Dismiss. In
+ *  the pane at either width; on a phone under the reading view's More, which this presses open
+ *  when it is closed. */
+export async function headControls(page: Page): Promise<Locator> {
+  if ((page.viewportSize()?.width ?? PHONE_WIDTH) >= PHONE_WIDTH) {
+    return inboxPane(page).locator("header").first();
+  }
+  const more = readingView(page).getByRole("button", { exact: true, name: "More" });
+  if ((await more.getAttribute("aria-expanded")) !== "true") await more.click();
+  await expect(more).toHaveAttribute("aria-expanded", "true");
+  return readingView(page).locator("[data-inbox-more-menu] header");
+}
+
+/** A question's own head (`headControls`), once its row is picked. */
 export async function askControls(page: Page, askId: string): Promise<Locator> {
   await selectRow(page, askId);
-  return inboxPane(page).locator("header").first();
+  return headControls(page);
 }
 
 /** The box the Inbox's rows scroll in: the list column, which scrolls in itself beside the

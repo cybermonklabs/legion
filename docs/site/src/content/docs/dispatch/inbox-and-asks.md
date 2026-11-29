@@ -60,8 +60,8 @@ would show takes the place of the list, full width: the same head with **Priorit
 me**, **Snooze** and the copy button, then the question's card, the document or the thread.
 
 **← Inbox**, above it, goes back to the list, at the row you opened, and so do the browser's
-**Back** and `Escape`; a screen reader names it "Back to the Inbox list". The checkbox beside
-**← Inbox** ticks that row, as the row's own checkbox does. Answering, snoozing or dismissing the
+**Back** and `Escape`; a screen reader names it "Back to the Inbox list". The opened row has no
+checkbox: `x` ticks it. Answering, snoozing or dismissing the
 row opens the next one, as the right column does; after the last one you are back at the list. A
 row that leaves your Inbox while you read it - the agent withdraws it, or it is answered
 elsewhere - takes you back to the list at its place, which says "This item left your Inbox."
@@ -431,10 +431,17 @@ Inbox page itself, since the page already shows everything the drawer would.
 
 ## On a phone
 
-The Inbox works the same on a phone as below 1280 px: the same bar, the same bands, one short row
-for each question and thread. Tap a row to open it full width, with its own controls — a
-question with its options, **Assign to me** and **Snooze**, a thread with its messages and
-**Dismiss** — and **← Inbox** to go back.
+On a phone each row says who wrote, what it is about and the first two lines of what they wrote:
+a question names who asked on its first line and shows the question under its issue or
+document, and a thread shows the reply's writer and its first line under its subject.
+
+Tap a row to open it. One line stays at the top of the screen: **←** back to the list, the
+item's issue, document or agent on one line, the item's approval state where it has one, **‹**
+and **›** to the previous and the next item, and **⋯**, the menu that holds the item's
+controls: **Open page**, **Priority**, **Assign to me**, **Snooze**, the copy button,
+**Dismiss**, and **Approve** and **Request changes** for an approval. The Dispatch bar and the
+Inbox heading are not shown while an item is open, so the item and its answer box have the rest
+of the screen, also while the keyboard is up.
 
 ![The Inbox on a phone in dark mode: one question open full width, under the Inbox control that goes back to the list.](/legion/media/dispatch/inbox-phone.png)
 

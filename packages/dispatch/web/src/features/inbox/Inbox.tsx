@@ -50,7 +50,7 @@ import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import { type KeymapScope, takesTypedText, useKeymap, useKeymapScope } from "../shell/keymap";
 import { closestMatching, focusedMatching, roveFocus } from "../shell/roving";
-import { READING_PANE_QUERY, useMediaQuery } from "../shell/useDialog";
+import { PHONE_VIEWPORT_QUERY, READING_PANE_QUERY, useMediaQuery } from "../shell/useDialog";
 import { ViewportAnchor } from "../shell/ViewportAnchor";
 import { useThreadOrder } from "../threads/thread-order";
 import { AskCard } from "./AskCard";
@@ -240,6 +240,9 @@ interface ShortRowProps {
   /** The reader's pick of this row: beside the reading column it selects the row, and below
    *  that width it opens the row's reading view in place of the list. */
   onSelect: (id: string) => void;
+  /** Whether the row is drawn on a phone, where it shows who wrote, what it is about and its
+   *  text (`ShortRowFrame`). */
+  phone: boolean;
   /** Whether this is the row the reading column is showing. */
   selected: boolean;
 }
@@ -259,6 +262,10 @@ interface ShortRowProps {
  * neither the marks, the key nor a control is ever cut. A second line too narrow for Marks at
  * their smallest and the Actions beside them gives way a whole group at a time: the Actions move
  * to a line of their own.
+ *
+ * On a phone (`text` given) a third group follows, **Text**: what the row's writer wrote, on
+ * at most two lines that end in an ellipsis. With who wrote (on line one for a question, in the
+ * text for a thread) and what it is about (the owner), the row says what it holds unopened.
  */
 function ShortRowFrame({
   actions,
@@ -271,8 +278,9 @@ function ShortRowFrame({
   row,
   section,
   selected,
+  text,
   title,
-}: ShortRowProps & {
+}: Omit<ShortRowProps, "phone"> & {
   /** The row's own controls, drawn at the right of line two; undefined for a row with none. */
   actions?: ReactNode;
   /** When the row was last written in, as its own kind reads a time. */
@@ -285,6 +293,9 @@ function ShortRowFrame({
   owner: ReactNode;
   row: InboxListRow;
   section: InboxSection;
+  /** On a phone, what the row's writer wrote, under line two; undefined at every other width. */
+  text?: ReactNode;
+  /** What line one names: the row's subject, or on a phone who wrote it. */
   title: ReactNode;
 }): ReactNode {
   return (
@@ -296,7 +307,7 @@ function ShortRowFrame({
       section={section}
       selected={selected}
     >
-      <div className="flex flex-col gap-0.5 py-1.5">
+      <div className={`flex flex-col py-1.5 ${text === undefined ? "gap-0.5" : "gap-1"}`}>
         <div className="flex items-center gap-2">
           {check}
           <RowKindIcon type={rowType(row)} />
@@ -323,13 +334,19 @@ function ShortRowFrame({
             </div>
           )}
         </div>
+        {text === undefined ? null : (
+          <div className="min-w-0 pl-6 text-sm" data-inbox-row-text="">
+            {text}
+          </div>
+        )}
       </div>
     </InboxRowShell>
   );
 }
 
 /** An open question on the Inbox page: its first line, how long it has waited, and the issue or
- *  document it belongs to. */
+ *  document it belongs to. On a phone, line one is who asked, and the question's first two lines
+ *  follow the issue or document. */
 function AskShortRow({
   ask,
   group: groupKey,
@@ -338,6 +355,7 @@ function AskShortRow({
   onRelease,
   onSelect,
   ordinal,
+  phone,
   row,
   section,
   selected,
@@ -365,23 +383,43 @@ function AskShortRow({
       row={row}
       section={section}
       selected={selected}
-      title={
-        // Main's title span, as main drew the question's words: its size, its place in the row
-        // and the line it cuts (`truncate`). The preview is that span's inline text (`inline`),
-        // so the ellipsis falls where main's did, and its type is the span's, since
-        // `.dispatch-markdown` takes its size and its line from the element around it
-        // (styles.css). `fullTitle` gives the line it cuts its whole text as a title.
-        <span className="min-w-0 grow truncate text-sm">
+      text={
+        phone ? (
           <MarkdownPreview
-            className="inline"
             fullTitle
-            lines={1}
+            lines={2}
             markdown={ask.question}
             source={textSourceOf("ask", ask.id, ask.issue_key)}
             surface="inbox-ask-row"
             tree={ask.question_tree}
           />
-        </span>
+        ) : undefined
+      }
+      title={
+        phone ? (
+          <AgentName
+            actor={ask.author}
+            className="min-w-0 grow truncate text-sm font-semibold"
+            kind="static"
+          />
+        ) : (
+          // Main's title span, as main drew the question's words: its size, its place in the row
+          // and the line it cuts (`truncate`). The preview is that span's inline text (`inline`),
+          // so the ellipsis falls where main's did, and its type is the span's, since
+          // `.dispatch-markdown` takes its size and its line from the element around it
+          // (styles.css). `fullTitle` gives the line it cuts its whole text as a title.
+          <span className="min-w-0 grow truncate text-sm">
+            <MarkdownPreview
+              className="inline"
+              fullTitle
+              lines={1}
+              markdown={ask.question}
+              source={textSourceOf("ask", ask.id, ask.issue_key)}
+              surface="inbox-ask-row"
+              tree={ask.question_tree}
+            />
+          </span>
+        )
       }
     />
   );
@@ -390,13 +428,15 @@ function AskShortRow({
 /** A Reply or an Agent row on the Inbox page: the thread's subject as a link to the
  *  thread itself, when it was last written in, whose it is, and - in the Actions group - its
  *  Copy reference and the **Dismiss** that takes it out of the list, drawn while the reader's
- *  hand is on the row, always on the selected one, and always where no pointer hovers. */
+ *  hand is on the row, always on the selected one, and always where no pointer hovers. On a
+ *  phone the reply's writer and its first line follow, on at most two lines. */
 function ThreadShortRow({
   group: groupKey,
   marked,
   onMark,
   onRelease,
   onSelect,
+  phone,
   row,
   section,
   selected,
@@ -431,6 +471,15 @@ function ThreadShortRow({
       row={row}
       section={section}
       selected={selected}
+      text={
+        phone && thread.reply.first_line !== "" ? (
+          <p className="line-clamp-2 break-words">
+            <AgentName actor={thread.reply.author} className="font-semibold" kind="static" />
+            {": "}
+            {thread.reply.first_line}
+          </p>
+        ) : undefined
+      }
       title={
         <ThreadTitle
           className="min-w-0 grow truncate text-sm"
@@ -701,6 +750,8 @@ export function Inbox({
   // place of the list; the drawer is the list of cards at every width.
   const wideEnoughForPane = useMediaQuery(READING_PANE_QUERY);
   const columns = pane && wideEnoughForPane;
+  // On a phone a short row shows who wrote, what it is about and what they wrote.
+  const phone = useMediaQuery(PHONE_VIEWPORT_QUERY);
   // One inbox query, shared with the nav badge, the sidebar, the agents page and the margin; the
   // list below is a client-side partition of it, so an answered row leaves every surface at once.
   const inbox = useQuery(inboxQuery());
@@ -1902,6 +1953,18 @@ export function Inbox({
   // with it and mounting a fresh one a commit later.
   const page = (listColumn: ReactNode, subject: InboxListRow | undefined): ReactNode => {
     const readingView = mode === "reading" && subject !== undefined;
+    // The rows beside the open one, in the order the list draws them. A row held past the list
+    // (an unsent answer) stands nowhere in it, and the step reads its place from the rows it
+    // stood between (`PaneSelection.step`), so both ways are open.
+    const at = presented.current.findIndex(({ row }) => rowId(row) === paneSelection.id);
+    const steps = {
+      next:
+        presented.current.length > 0 && (at === -1 || at < presented.current.length - 1)
+          ? () => paneSelection.step(1)
+          : undefined,
+      previous:
+        presented.current.length > 0 && at !== 0 ? () => paneSelection.step(-1) : undefined,
+    };
     // The row's reading pane: the same one beside the list and in the reading view.
     const readingPane =
       subject === undefined ? null : (
@@ -1976,10 +2039,9 @@ export function Inbox({
                 <div hidden={readingView}>{listColumn}</div>
                 {readingView ? (
                   <ReadingView
-                    marked={marked.has(rowId(subject))}
                     onBack={paneSelection.close}
-                    onMark={onMark}
                     row={subject}
+                    steps={steps}
                     viewRef={holdPane}
                   >
                     {readingPane}
@@ -2070,6 +2132,7 @@ export function Inbox({
           ask={row.ask}
           key={id}
           onSelect={openRow}
+          phone={phone}
           selected={id === paneSelection.id}
         />
       ) : (
@@ -2077,6 +2140,7 @@ export function Inbox({
           {...shared}
           key={id}
           onSelect={openRow}
+          phone={phone}
           selected={id === paneSelection.id}
           thread={row.thread}
           titleOpensRow={mode !== "columns"}

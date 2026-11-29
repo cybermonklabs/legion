@@ -1,13 +1,23 @@
-import { type ReactNode, type RefCallback, type RefObject, useLayoutEffect, useRef } from "react";
+import {
+  type ReactNode,
+  type RefCallback,
+  type RefObject,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
-import type { InboxRow } from "../../api/types";
-import { focusVisibleRing, linkHoverText, linkText } from "../../theme/classes";
+import { borderDefault, focusVisibleRing, linkHoverText, linkText } from "../../theme/classes";
 import { COPY_REF_SELECTOR } from "../refs/CopyRefButton";
 import { closestMatching } from "../shell/roving";
+import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
+import { type KeyboardWrites, useKeyboardFrame } from "../shell/useKeyboardFit";
+import { InboxOwnerLink, ThreadOwnerLine } from "./AskOwnerLink";
 import { ROW_SELECTOR } from "./inbox-row";
 import { type InboxListRow, rowId } from "./list-row";
-import { MarkCheckbox, ThreadMarkCheckbox } from "./MarkCheckbox";
-import { useControlName } from "./useControlName";
+import { ReadingViewSlotsContext } from "./reading-view-slots";
 
 /** The reading column's own scroller: `l` hands it focus and Escape takes it back to the list. */
 export const PANE_SCROLLER_SELECTOR = '[data-testid="inbox-pane-scroller"]';
@@ -123,54 +133,199 @@ export function useReadingViewLanding({
   };
 }
 
-/** The reading view's own mark for a question, named as the question's row names it
- *  (`useControlName`): the question's plain-text line, with `reads` mounted beside it to read the
- *  names of the references it holds. */
-function AskReadingViewMark({
-  ask,
-  marked,
-  onMark,
-}: {
-  ask: InboxRow;
-  marked: boolean;
-  onMark: (id: string) => void;
-}): ReactNode {
-  const { name, reads } = useControlName(ask, undefined);
+/** The reading view's way to the rows beside the open one, in the order the list draws them:
+ *  undefined where the open row is the first or the last. */
+export interface ReadingViewSteps {
+  readonly next: (() => void) | undefined;
+  readonly previous: (() => void) | undefined;
+}
+
+/** The phone reading view's square controls: 44 px, a glyph and no word. */
+const squareControl = `inline-flex size-11 shrink-0 items-center justify-center rounded-lg text-lg outline-none focus-visible:ring-2 disabled:opacity-40 ${focusVisibleRing} ${linkText} ${linkHoverText}`;
+
+/** The open item's title on a phone's top line: the issue, document or session it belongs to,
+ *  as the list's row names it, on one line that ends in an ellipsis. */
+function ReadingViewTitle({ row }: { row: InboxListRow }): ReactNode {
   return (
-    <>
-      {reads}
-      <MarkCheckbox caption="Select" id={ask.id} marked={marked} name={name} onMark={onMark} />
-    </>
+    <div className="flex min-w-0 flex-1 items-center" data-inbox-reading-title="">
+      {row.kind === "ask" ? (
+        <InboxOwnerLink ask={row.ask} rowOwner={false} />
+      ) : (
+        <ThreadOwnerLine className="min-w-0 truncate text-sm font-semibold" thread={row.thread} />
+      )}
+    </div>
+  );
+}
+
+/** With the keyboard up, the box the reader types in stays in the part of the body they can
+ *  see. The shell caps `<main>` at the keyboard's top edge (`useKeyboardFit`), which shortens
+ *  the body under the box; the frame after that cap scrolls the box back into the body. A frame
+ *  and not the event's own task: the shell's write is a listener of the same event, and this one
+ *  must run after it. */
+function keepTypingInView(): KeyboardWrites {
+  let frame = 0;
+  return {
+    clear: () => cancelAnimationFrame(frame),
+    write: (typing) => {
+      if (!typing) return;
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        const box = document.activeElement;
+        if (box instanceof HTMLTextAreaElement) box.scrollIntoView({ block: "nearest" });
+      });
+    },
+  };
+}
+
+/**
+ * On a phone, the row the reader opened, in three groups in this order:
+ *
+ * - **Top line**, one line that never wraps: Back, the item's title, which is the one element
+ *   that shortens, the pane head's mark (an approval's state), the previous and the next item,
+ *   and **More**, which shows and hides the pane head's controls (`PaneHead`). Each control is a
+ *   glyph with no word.
+ * - **More**: the pane head's controls, under the top line while More is pressed, and gone
+ *   again at its next press or the next row. It pushes the body down rather than lying over it,
+ *   so a tap on the body lands where the reader sees it, and a refusal or a dialog a control
+ *   opens stays up.
+ * - **Body**: the row's reading pane (`children`), in every pixel of the height left, scrolling
+ *   in itself, the answer box with it.
+ */
+function PhoneReadingView({
+  children,
+  onBack,
+  row,
+  steps,
+  viewRef,
+}: {
+  children: ReactNode;
+  onBack: () => void;
+  row: InboxListRow;
+  steps: ReadingViewSteps;
+  viewRef: RefCallback<HTMLDivElement>;
+}): ReactNode {
+  const id = rowId(row);
+  const menuId = useId();
+  const [mark, setMark] = useState<HTMLElement | null>(null);
+  const [menu, setMenu] = useState<HTMLElement | null>(null);
+  const slots = useMemo(() => ({ mark, menu }), [mark, menu]);
+  // More is open for one row: a step to another row closes it.
+  const [menuFor, setMenuFor] = useState<string | undefined>(undefined);
+  const menuOpen = menuFor === id;
+  const body = useRef<HTMLDivElement>(null);
+  useKeyboardFrame(body, true, keepTypingInView);
+  // The next row opens at its top, not where the reader left the last one: the pane's scroller
+  // outlives the row. Set before the step, so a flow that places its row (a decision block at
+  // its section) places it after this.
+  const step = (go: (() => void) | undefined) =>
+    go === undefined
+      ? undefined
+      : () => {
+          const scroller = body.current?.querySelector<HTMLElement>(PANE_SCROLLER_SELECTOR);
+          if (scroller !== null && scroller !== undefined) scroller.scrollTop = 0;
+          go();
+        };
+  const previous = step(steps.previous);
+  const next = step(steps.next);
+  return (
+    <div
+      className="grid min-h-0 min-w-0 flex-1 grid-rows-[auto_auto_minmax(0,1fr)]"
+      data-inbox-reading-row={id}
+      data-testid="inbox-reading-view"
+      ref={viewRef}
+    >
+      <div className="flex min-w-0 items-center gap-1" data-inbox-reading-bar="">
+        <button
+          aria-label="Back to the Inbox list"
+          className={`-ml-2 ${squareControl}`}
+          data-inbox-back=""
+          onClick={onBack}
+          type="button"
+        >
+          <span aria-hidden="true">←</span>
+        </button>
+        <ReadingViewTitle row={row} />
+        <span className="flex shrink-0 items-center empty:hidden" ref={setMark} />
+        <button
+          aria-label="Previous item"
+          className={squareControl}
+          data-inbox-previous=""
+          disabled={previous === undefined}
+          onClick={previous}
+          type="button"
+        >
+          <span aria-hidden="true">‹</span>
+        </button>
+        <button
+          aria-label="Next item"
+          className={squareControl}
+          data-inbox-next=""
+          disabled={next === undefined}
+          onClick={next}
+          type="button"
+        >
+          <span aria-hidden="true">›</span>
+        </button>
+        <button
+          aria-controls={menuId}
+          aria-expanded={menuOpen}
+          aria-label="More"
+          className={`-mr-2 ${squareControl}`}
+          data-inbox-more=""
+          onClick={() => setMenuFor(menuOpen ? undefined : id)}
+          type="button"
+        >
+          <span aria-hidden="true">⋯</span>
+        </button>
+      </div>
+      <div
+        className={`mb-2 border-b pb-2 ${borderDefault}`}
+        data-inbox-more-menu=""
+        hidden={!menuOpen}
+        id={menuId}
+        ref={setMenu}
+      />
+      <div className="min-h-0 min-w-0" ref={body}>
+        <ReadingViewSlotsContext value={slots}>{children}</ReadingViewSlotsContext>
+      </div>
+    </div>
   );
 }
 
 /**
- * Below 1280 px, the row the reader opened, read in place of the list and its header, in three
- * named groups in this order:
+ * Below 1280 px, the row the reader opened, read in place of the list and its header. On a phone
+ * it is `PhoneReadingView`. From 768 px it is two named groups in this order:
  *
  * - **Back**: the Inbox control, which returns to the list at the row the reader left, as the
  *   browser's Back and Escape do.
- * - **Mark**: the row's own checkbox, which `x` ticks here as on the row. Back and Mark share the
- *   first line; too narrow for both, Mark moves whole to a line of its own.
  * - **Body**: the row's reading pane (`children`), the same one the column beside the list draws
- *   from 1280 px, in the height left under the first line, scrolling in itself.
+ *   from 1280 px, in the height left under Back, scrolling in itself.
+ *
+ * Neither draws the row's checkbox: the opened item is the one row there is, and `x` marks it.
  */
 export function ReadingView({
   children,
-  marked,
   onBack,
-  onMark,
   row,
+  steps,
   viewRef,
 }: {
   children: ReactNode;
-  marked: boolean;
   onBack: () => void;
-  onMark: (id: string) => void;
   row: InboxListRow;
+  /** The previous and the next row, which a phone's top line steps to. */
+  steps: ReadingViewSteps;
   /** The view's box, where the Inbox's keys act while it shows (`holdPane`). */
   viewRef: RefCallback<HTMLDivElement>;
 }): ReactNode {
+  const phone = useMediaQuery(PHONE_VIEWPORT_QUERY);
+  if (phone) {
+    return (
+      <PhoneReadingView onBack={onBack} row={row} steps={steps} viewRef={viewRef}>
+        {children}
+      </PhoneReadingView>
+    );
+  }
   return (
     // Two rows, the view's own line and `minmax(0, 1fr)` for the body, for the reason the
     // columns' grid has one: the body scrolls in itself.
@@ -180,7 +335,7 @@ export function ReadingView({
       data-testid="inbox-reading-view"
       ref={viewRef}
     >
-      <div className="flex flex-wrap items-center gap-x-4">
+      <div className="flex items-center">
         <button
           aria-label="Back to the Inbox list"
           className={`inline-flex min-h-11 items-center gap-1 rounded text-sm font-medium outline-none focus-visible:ring-2 ${focusVisibleRing} ${linkText} ${linkHoverText}`}
@@ -191,17 +346,6 @@ export function ReadingView({
           <span aria-hidden="true">←</span>
           Inbox
         </button>
-        {row.kind === "ask" ? (
-          <AskReadingViewMark ask={row.ask} marked={marked} onMark={onMark} />
-        ) : (
-          <ThreadMarkCheckbox
-            caption="Select"
-            marked={marked}
-            onMark={onMark}
-            row={row}
-            thread={row.thread}
-          />
-        )}
       </div>
       <div className="min-h-0 min-w-0">{children}</div>
     </div>

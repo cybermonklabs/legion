@@ -11,7 +11,7 @@ import {
 } from "./api";
 import { documentEditor } from "./editor";
 import { handTo } from "./hand-on";
-import { inboxList, inboxPane, selectedRow, selectRow } from "./inbox-pane";
+import { headControls, inboxList, inboxPane, selectedRow, selectRow } from "./inbox-pane";
 import {
   ADDED_WORD,
   ANCHORED_QUESTION,
@@ -620,18 +620,17 @@ test("on a phone the reading view answers a decision block, steps and approves a
   try {
     const page = await alice.newPage();
     const pane = inboxPane(page);
-    const head = pane.locator("header").first();
     await page.goto(INBOX);
     await expect(inboxList(page).locator("[data-inbox-row]")).toHaveCount(6);
     await expect(pane).toHaveCount(0);
     await assertPageFits(page);
 
-    // A decision block opens as its document; Skip to the answer brings the block into the view,
-    // and two taps answer it.
+    // A decision block opens as its document; Skip to the answer, under the view's More, brings
+    // the block into the view, and two taps answer it.
     await selectRow(page, seed.decisionAskId);
     const block = pane.locator(`[data-dispatch-ask-block="${DECISION_BLOCK}"]`);
     await expect(block).toContainText(DECISION_QUESTION);
-    await pane.getByRole("button", { name: "Skip to the answer" }).click();
+    await (await headControls(page)).getByRole("button", { name: "Skip to the answer" }).click();
     await expect(block).toBeInViewport();
     const card = block.locator("article[data-testid^=ask-]");
     await card.getByRole("radio", { exact: true, name: "Ledger first" }).click();
@@ -645,6 +644,7 @@ test("on a phone the reading view answers a decision block, steps and approves a
     await expect(page.locator(`[data-inbox-reading-row="${seed.approvalAskId}"]`)).toBeVisible();
     await expect(pane.getByRole("region", { name: "Document version 4" })).toBeVisible();
     await expect(pane.locator(".dispatch-change-block")).toHaveCount(CHANGED_BLOCKS);
+    const head = await headControls(page);
     await head.getByRole("button", { exact: true, name: "Next change" }).click();
     await expect(pane.locator(".dispatch-change-block").first()).toBeInViewport();
     await assertPageFits(page);
@@ -655,7 +655,9 @@ test("on a phone the reading view answers a decision block, steps and approves a
 
     // Request changes on the first request asks for a reason, and sends it.
     await selectRow(page, seed.firstApprovalAskId);
-    await head.getByRole("button", { exact: true, name: "Request changes" }).click();
+    await (await headControls(page))
+      .getByRole("button", { exact: true, name: "Request changes" })
+      .click();
     const reason = page.getByRole("dialog", { name: "Request changes" });
     await reason.getByLabel("Reason").fill("Name the rollback path.");
     await reason.getByRole("button", { exact: true, name: "Request changes" }).click();
