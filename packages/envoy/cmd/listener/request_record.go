@@ -90,6 +90,12 @@ const (
 	// outcomeBusUnavailable: the bus was never asked, so an operator reading the record looks at the
 	// stream's subjects, a hub move's quiesce or an edit of them, not for an outage.
 	outcomeSubjectNotDeployed requestOutcome = "subject_not_deployed"
+	// outcomePrivateProjectsUnconfirmed is a publish of a topic that names a project, or a send
+	// that names a project or comes from a token held to one, answered 503
+	// private_projects_unconfirmed while the listener's view of envoy_private_projects has failed
+	// closed (refuseUnconfirmed, private_projects.go). It is not outcomeBusUnavailable: nothing was
+	// asked of the bus, and an operator reading the record looks at the view's last confirmation.
+	outcomePrivateProjectsUnconfirmed requestOutcome = "private_projects_unconfirmed"
 )
 
 // requestRecord is this listener's record of one inbound send or publish, and the only way either

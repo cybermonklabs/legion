@@ -129,6 +129,11 @@ type listenerDeps struct {
 	// left of the test binary's deadline here, so the budget does not count the test's work, which
 	// a loaded machine slows as it slows the bus.
 	registrationBudget time.Duration
+	// privateProjects is the listener's view of envoy_private_projects (private_projects.go):
+	// which projects are closing or private and who sees them. The publish and send routes answer
+	// a project's message 503 private_projects_unconfirmed while it has failed closed. nil, in a
+	// test that builds the handlers without it, is an all-public listener that is always current.
+	privateProjects *privateProjects
 }
 
 // registrationBudgetOr is the registration's budget (registrationBudget): sendRequestBudget unless
@@ -920,7 +925,11 @@ const webhookBodyRefusedMetric = "envoy_webhook_body_refused_total"
 // Every route publishes through the rename publisher, which costs the Slack and the Ghost Wispr
 // routes nothing: a pair names a GitHub repository, and a subject that is not
 // `notifications.github.<owner>.<name>.…` names none, so those two publish exactly as they did.
-func webhookRoutes(cfg *webhook.WebhookConfig, refused *metrics.Counter) []webhookRoute {
+//
+// The Slack route answers every event 503 private_projects_unconfirmed while view, the listener's
+// view of envoy_private_projects, has failed closed (refuseUnconfirmed): a channel's event may be
+// a private project's, which only a current view can tell. nil is an all-public listener.
+func webhookRoutes(cfg *webhook.WebhookConfig, refused *metrics.Counter, view *privateProjects) []webhookRoute {
 	bodies := webhook.NewBodyBudget(cfg.BodyBudget, refused)
 	var routes []webhookRoute
 	if github := cfg.GitHub; github != nil {
@@ -930,7 +939,13 @@ func webhookRoutes(cfg *webhook.WebhookConfig, refused *metrics.Counter) []webho
 	}
 	if slack := cfg.Slack; slack != nil {
 		routes = append(routes, webhookRoute{"/webhook/slack", func(publisher webhook.Publisher, _ *cistore.Store) http.Handler {
-			return webhook.SlackHandler(slack.Secret, publisher, bodies)
+			events := webhook.SlackHandler(slack.Secret, publisher, bodies)
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if refuseUnconfirmed(w, view, nil) {
+					return
+				}
+				events.ServeHTTP(w, r)
+			})
 		}})
 	}
 	if ghostWispr := cfg.GhostWispr; ghostWispr != nil {
@@ -1307,8 +1322,15 @@ func runListener(credentialWait time.Duration) {
 	// only /healthz reads. The webhook paths reach their gate bare. /v1 reaches its gate through
 	// v1API, which answers the closed gate before apiAuth judges any credential, so a starting
 	// listener spends no request's DPoP proof.
-	webhookGate, v1Gate := newStartingGate("webhook", logger), newStartingGate("v1", logger)
-	hooks := webhookRoutes(webhookCfg, met.NewCounter(webhookBodyRefusedMetric, "Webhook deliveries answered 503 because their body found no room in the listener's webhook body budget within the route's room wait, by route path"))
+	//
+	// Both gates also wait for the first answer of the listener's view of envoy_private_projects
+	// (private_projects.go), which starts once NATS is connected (Phase 5): a refusal, a missing
+	// bucket or its copy's first complete read. A request or a webhook event before it gets the
+	// gate's "service starting", never the view's fail-closed 503 private_projects_unconfirmed.
+	privateProjects := newPrivateProjects(logger)
+	webhookGate := newStartingGate("webhook", logger, privateProjects.answeredCh())
+	v1Gate := newStartingGate("v1", logger, privateProjects.answeredCh())
+	hooks := webhookRoutes(webhookCfg, met.NewCounter(webhookBodyRefusedMetric, "Webhook deliveries answered 503 because their body found no room in the listener's webhook body budget within the route's room wait, by route path"), privateProjects)
 	for _, hook := range hooks {
 		mux.Handle(hook.path, webhookGate)
 	}
@@ -1359,6 +1381,11 @@ func runListener(credentialWait time.Duration) {
 		// operator looks for in the hub's authorization (startFailureLine); err names the step.
 		log.Fatal(startFailureLine(err, start, os.LookupEnv))
 	}
+	// The view of envoy_private_projects starts on the connected client, beside the rest of the
+	// start, so its first answer, which both gates wait for, comes while the stores below open. An
+	// edge listener's grant refuses the bucket, which the view reads as no project closing or
+	// private (D15 of dispatch://INFRA-6179). The client's drain ends its watcher.
+	privateProjects.start(client)
 	// starting is the context the bucket opens below run under, and it is context.Background() on
 	// purpose: do not replace it with a context a signal ends. The opens wait on the cluster until
 	// it answers them (a bucket's create, a raise's copies, a member applying a create, a stream's
@@ -1863,6 +1890,7 @@ func runListener(credentialWait time.Duration) {
 		dispatchPrincipal:   dispatchPrincipal,
 		relaySockets:        sockets,
 		repositories:        repositories,
+		privateProjects:     privateProjects,
 	}
 	openV1Routes(v1Gate, ready, &v1Deps, cfg.MachineID, logger, listeningAt)
 

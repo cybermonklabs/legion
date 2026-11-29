@@ -955,6 +955,14 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, err.Error())
 			return
 		}
+		// A send that names a project (request.Project), or comes from a token held to one
+		// project, waits on the view of envoy_private_projects, which says whether that project's
+		// messages take the private form: while the view has failed closed, it is the 503
+		// private_projects_unconfirmed, before the sender limit's take or any read
+		// (refuseUnconfirmed). A send that names no project is served.
+		if (strings.TrimSpace(request.Project) != "" || heldProject(r) != "") && refuseUnconfirmed(w, d.privateProjects, record) {
+			return
+		}
 		charge, admitted := d.senderLimit.admit(w, r, record, item)
 		if !admitted {
 			return
@@ -1546,6 +1554,14 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, err.Error(), "topic")
 				return
 			}
+		}
+		// A topic that names a project, public or not, waits on the view of
+		// envoy_private_projects, which says whether that project's messages take the private
+		// form: while the view has failed closed, such a publish is the 503
+		// private_projects_unconfirmed, before the sender limit's take, and a topic that names no
+		// project (a team topic) is served (refuseUnconfirmed).
+		if topicProject(request.Topic) != "" && refuseUnconfirmed(w, d.privateProjects, record) {
+			return
 		}
 		charge, admitted := d.senderLimit.admit(w, r, record, item)
 		if !admitted {

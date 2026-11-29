@@ -72,7 +72,7 @@ func newBodyLimitRig(t *testing.T) *bodyLimitRig {
 		Slack:      &webhook.SlackWebhook{Secret: webhookSecret},
 		GhostWispr: &webhook.GhostWisprWebhook{Secret: webhookSecret},
 		BodyBudget: webhook.DefaultBodyBudget,
-	}, nil)
+	}, nil, nil)
 	gate := newStartingGate("webhook", logging.New("test"))
 	openWebhooks(gate, hooks, client, ciStore)
 	var webhookPaths []string
