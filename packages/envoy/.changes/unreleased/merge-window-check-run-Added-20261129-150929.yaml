@@ -1,0 +1,23 @@
+kind: Added
+body: |-
+  Dispatch posts the merge window's `merge-window` check run, through its App, to the head of each
+  open pull request of `DISPATCH_MERGE_WINDOW_REPOS` that is approved at any commit or queued: a
+  failure, `Held by #<n>`, while its merge would add a conflict to a ready pull request of higher
+  delivery rank (the issue's resolved priority, then its board rank), and `Not judged: <fact>`
+  while a fact the verdict needs was not read; a success otherwise, and at once for a queued pull
+  request and a merge group's commit. A head several pull requests share is judged at its
+  highest-ranked ready pull request. The evaluator runs under the lease `merge-window` when the
+  window's facts or any Dispatch event change, and every five minutes; it asks the conflict worker
+  at `DISPATCH_MERGE_WINDOW_WORKER_URL` (required beside `DISPATCH_MERGE_WINDOW_REPOS`), keeps
+  what it posted in `merge_window_verdicts`, posts a new run only when a conclusion or title
+  changes and patches a summary otherwise, and makes at most 60 creates and patches a minute per
+  repository. A token without Checks at write posts nothing and logs an error each pass. The lease
+  pool grows from 30 to 31 connections, so a process opens at most 122.
+
+  The App's manifest asks for Checks at write, Merge queues at read and the `merge_group` event:
+  each installation owner accepts them before the window posts. Neither the listener nor Dispatch
+  records a check suite of an App that cannot hold a head (only GitHub Actions' or a suite naming
+  no App), so the window's own run settles a head once.
+time: 2026-11-29T15:09:29Z
+custom:
+    Issue: merge-window-check-run
