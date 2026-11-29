@@ -9940,8 +9940,10 @@ The wakes are these:
   The second is one that holds a task of news alone of the issue's run and phase that no turn has confirmed, whatever it owes and whatever entry it serves; a confirmed news task, or one of another run or another phase, gets none (`holdsUndeliveredNewsTask`).
   The daemon sends such news to a worker level with its row's entry whatever it completed, such as a reviewer whose approval stands (`newsClaimTakes`, `internal/daemon/design_news_holders.go`).
   Once a send of it fails before any turn, no news reconcile, repair or silence sweep sends it again, so for such a worker the backstop is the one wake that delivers it.
-  The implementer of a fix that runs beside the issue's step owes that fix whatever its phases row records, as the daemon's answer of what a claim owes says, so it gets the backstop while it serves the issue's run (`getsBackstop`), and a past-due reminder wake it reported holds its pod (`IdleRelease`, `internal/workflow/idle.go`).
   A worker also gets no backstop when a wake of it came while the release ran, since that wake already brings the worker back in the new pod.
+
+- the backstop for the implementer of a fix that runs beside the issue's step, at the same time after the release.
+  That implementer owes its fix whatever its phases row records, as the daemon's answer of what a claim owes says, so it gets the backstop while it serves the issue's run (`getsBackstop`), and a past-due reminder wake it reported holds its pod (`IdleRelease`, `internal/workflow/idle.go`).
 
 The run and the entry a worker serves are the ones the daemon's answer of what a claim owes reads (`Claim.ServingAt`, `internal/supervise/machine.go`), and the release, a pause's stop, a paused cancel of a release, a workspace check's paused decline of a release and the reminder hold read them the same way.
 A fresh claim whose first task is not yet delivered serves that task's run and entry, so it owes its phase: it gets the backstop, and a past-due reminder wake it reported holds its pod.
