@@ -16,7 +16,8 @@ In this release it holds one `plan_task` block, the issue's one task:
 :::plan_task{#a steps="implementer reviewer"}
 What the task must deliver. What the steps after the first need to know, since no planner step
 writes it for them. For every step, `acceptance:owner` included where the task has it, the agent
-the work needs (a fresh agent, or the agent of a named earlier step of this or an earlier issue)
+the work needs (for the owner's own `acceptance:owner` step, the owner; for each other step, a
+fresh agent, or the agent of a named earlier step of this or an earlier issue)
 and why: what it knows or must not know (the model or model family it runs on is no reason, and
 neither is what the step does or checks; your own `acceptance:owner` step is yours, not a fresh
 agent's or an earlier step's agent's).
