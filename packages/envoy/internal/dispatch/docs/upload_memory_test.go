@@ -19,7 +19,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // roomAllowance is what a room in use may hold beyond the bytes its writes add to the store: the
@@ -161,6 +160,8 @@ func newLoadAgent(t *testing.T) (*loadAgent, time.Time) {
 	t.Helper()
 	start := time.Now()
 	service, artifactID := newTestService(t)
+	// The settle delay is an hour, so no timer settles the room: measureRoom runs its settlement.
+	service.settle = time.Hour
 	holdRoomsResident(t, service)
 	r := rand.New(rand.NewPCG(715, 1))
 	spec, quotes, paragraphs := docstest.LoadSpec(r, "LOAD-1", 25_000)
@@ -289,27 +290,19 @@ type roomMemory struct {
 	heap, stored int64
 }
 
-// measureRoom waits for every write to reach the store and the room's settlement to finish, then
-// reads the heap (the least of three readings, each after two collections, since a sync.Pool's
-// contents survive the first and anything else allocating meanwhile only adds) and the stored
-// bytes. The room must still be resident at both ends, or the heap would not hold it.
+// measureRoom waits for every write to reach the store and runs the room's settlement, then reads
+// the heap (the least of three readings, each after two collections, since a sync.Pool's contents
+// survive the first and anything else allocating meanwhile only adds) and the stored bytes. The
+// room must still be resident at both ends, or the heap would not hold it.
 func measureRoom(t *testing.T, agent *loadAgent) roomMemory {
 	t.Helper()
 	service, artifactID := agent.service, agent.artifactID
-	ctx := testwait.Context(t)
 	waitForLandedAppends(t, service, artifactID)
 	// Every write that changed the document left its pending-settlement row with its append
-	// (appendWrites, updateOwedStatement), and only a settlement that has read every update
-	// deletes the row, in its commit (clearSettlementPending). So once the appends have landed this
-	// wait sees the row until the settlement after the last write, armed service.settle (20ms)
-	// after it, has run, however late a loaded machine starts it.
-	testwait.Until(t, "the document's settlement to clear its pending-settlement row", func() (string, bool) {
-		owed, err := settlementPending(ctx, service.store.Pool, artifactID)
-		if err != nil {
-			return fmt.Sprintf("the document's pending settlement unread: %v", err), false
-		}
-		return fmt.Sprintf("a settlement owed: %t", owed), !owed
-	})
+	// (appendWrites, updateOwedStatement), and only a settlement that has read every update deletes
+	// the row, in its commit (clearSettlementPending). The settlement the last write armed, an hour
+	// away, runs here in its timer's place, and the row is gone when it returns (runSettlementNow).
+	runSettlementNow(t, service, artifactID)
 	waitForLandedAppends(t, service, artifactID)
 	if service.srv.GetDoc(artifactID) == nil {
 		t.Fatal("the room is not resident")

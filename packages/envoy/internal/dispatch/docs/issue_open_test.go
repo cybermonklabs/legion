@@ -2486,29 +2486,46 @@ func awaitNotifiedClose(t *testing.T, handled <-chan struct{}) {
 }
 
 // settleTheDocumentNow loads artifactID's document on service and runs its settlement at once,
-// rather than at the end of service's settle window, and waits for the pending-settlement row the
-// settlement takes to be gone: a settlement deletes that row whether or not it writes a version
-// (SettleNow, clearSettlementPending). The window is 20 ms while it runs, as it is in every test
-// that drives a settlement to completion on a service whose window is an hour, so a try that
-// stops short is retried at once rather than an hour from now (retrySettleLocked); the service's
-// own window is back on return, so an edit a test makes after it leaves its settlement unrun.
+// rather than at the end of service's settle window (runSettlementNow), which returns once the
+// settlement has taken the document's pending-settlement row. The window stays the service's own,
+// so an edit a test makes after it leaves its settlement unrun.
 func settleTheDocumentNow(t *testing.T, service *Service, artifactID string) {
 	t.Helper()
-	window := service.settle
-	service.settle = 20 * time.Millisecond
-	defer func() { service.settle = window }()
 	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
 		t.Fatalf("load %s for its settlement: %v", artifactID, err)
 	}
-	service.SettleNow(artifactID)
-	testwait.Until(t, "the settlement of "+artifactID+" to take its pending-settlement row (whether the document owes one)", func() (string, bool) {
-		owed, _, err := readOwedSettlement(context.Background(), service.store.Pool, artifactID)
+	runSettlementNow(t, service, artifactID)
+}
+
+// runSettlementNow runs artifactID's settlement on service in the test's own goroutine, at the
+// room's current generation and in place of the timer armed for it, if one is: it takes that timer
+// (takeSettleTimer) and releases the settleWG count the timer held once the settlement returns, so
+// no settlement is left armed. A settlement that stops short arms its retry a settle delay away
+// (retrySettle), and the next try takes and runs it, up to maxSettleFailures tries, the count at
+// which the service fails the room. It then fails t unless the document owes no settlement: a
+// settlement deletes the pending-settlement row in its commit whether or not it writes a version
+// (clearSettlementPending).
+func runSettlementNow(t *testing.T, service *Service, artifactID string) {
+	t.Helper()
+	for try := 1; ; try++ {
+		state := service.room(artifactID)
+		state.mu.Lock()
+		generation := state.roomGeneration
+		taken := service.takeSettleTimer(state.settle)
+		state.mu.Unlock()
+		service.settleRoom(artifactID, generation)
+		if taken {
+			service.settleWG.Done()
+		}
+		owed, err := settlementPending(context.Background(), service.store.Pool, artifactID)
 		if err != nil {
 			t.Fatalf("read the pending settlement of %s: %v", artifactID, err)
 		}
-		if owed {
-			return "owed", false
+		if !owed {
+			return
 		}
-		return "settled", true
-	})
+		if try == maxSettleFailures {
+			t.Fatalf("the document %s still owes a settlement after %d tries of it", artifactID, try)
+		}
+	}
 }

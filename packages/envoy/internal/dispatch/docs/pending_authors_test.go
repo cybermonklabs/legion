@@ -413,8 +413,8 @@ func playTwoProcesses(t *testing.T, seed int64) {
 
 // arrangeNoVersionSettlement has alice's browser type "x" and delete it, then runs the settlement
 // her edits armed, which writes no version: the document reads as its latest version again. The
-// settlement runs on its own timer, which this sets to 20 ms, and the wait for it ends on its
-// commit: the document owes no settlement.
+// settle delay is an hour, so no timer runs that settlement: the test runs it in the timer's place
+// once her appends have landed, and it has committed when that returns (runSettlementNow).
 func arrangeNoVersionSettlement(t *testing.T, service *Service, artifactID string, alice model.Actor) {
 	t.Helper()
 	service.settle = time.Hour
@@ -427,15 +427,7 @@ func arrangeNoVersionSettlement(t *testing.T, service *Service, artifactID strin
 		return tree
 	})
 	waitForLandedAppends(t, service, artifactID)
-	service.settle = 20 * time.Millisecond
-	service.ScheduleSettlement(artifactID)
-	testwait.Until(t, "the no-version settlement to commit", func() (string, bool) {
-		owed, err := settlementPending(context.Background(), service.store.Pool, artifactID)
-		if err != nil {
-			return fmt.Sprintf("the document's pending settlement unread: %v", err), false
-		}
-		return fmt.Sprintf("a settlement owed: %t", owed), !owed
-	})
+	runSettlementNow(t, service, artifactID)
 	if latest := latestVersionNumber(t, service, artifactID); latest != before {
 		t.Fatalf("latest version = %d after alice typed and deleted, want %d: the settlement wrote one", latest, before)
 	}
