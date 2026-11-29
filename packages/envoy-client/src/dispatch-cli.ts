@@ -483,6 +483,17 @@ export async function runDispatchCli(
     ledgerRefusal(text, tool, askgate);
     return code;
   };
+  /** Refuses, exit 2, a call this process has no session or no Dispatch for: the refusal of
+   *  `hostSessionDirectory`, `hostedDispatch`, `unhostedDispatch` or a CI job's
+   *  `ownIdentityDispatch`. Such a process is often no session's shell (a systemd unit, a cron
+   *  job), and what runs it often reads standard output without the exit status, so the refusal
+   *  goes to standard error alone, where it cannot read as an answer, and to the ledger as
+   *  `refuse` writes it. */
+  const refuseUnset = (text: string, tool?: string): number => {
+    io.stderr(text.endsWith("\n") ? text : `${text}\n`);
+    ledgerRefusal(text, tool);
+    return USAGE;
+  };
 
   // No Dispatch tool spec defines `dispatch proxy`: its own parser takes `--` and the command
   // after it, and it prints every line of its own on standard error, since its command's
@@ -576,7 +587,7 @@ export async function runDispatchCli(
     if (read.kind === "passed") pathBytes = read.bytes;
   }
 
-  if (job) return await jobResultCommand(parsed, env, io, print, refuse);
+  if (job) return await jobResultCommand(parsed, env, io, print, refuse, refuseUnset);
 
   // `dispatch api` also runs where no host is found (`commandHost`), as in a GitHub Actions job,
   // like `dispatch login`: it reads Dispatch from the environment alone (`unhostedDispatch`),
@@ -602,7 +613,7 @@ export async function runDispatchCli(
       return OK;
     }
     const resolved = await unhostedDispatch(env);
-    if ("problem" in resolved) return refuse(resolved.problem, USAGE, parsed.tool);
+    if ("problem" in resolved) return refuseUnset(resolved.problem, parsed.tool);
     const { url, credential } = resolved.config;
     try {
       const client = new DispatchClient(url, credential, io.fetchImpl ?? fetch, {
@@ -624,7 +635,7 @@ export async function runDispatchCli(
   }
 
   const hosted = hostSessionDirectory(ledgerHost(), env);
-  if ("problem" in hosted) return refuse(hosted.problem, USAGE, parsed.tool);
+  if ("problem" in hosted) return refuseUnset(hosted.problem, parsed.tool);
   const { host, sessionId, file, dir } = hosted;
 
   if (parsed.dryRun && !dryRunAsksDispatch(parsed.tool, parsed.args)) {
@@ -708,9 +719,13 @@ export async function runDispatchCli(
     else if (parsed.tool === "dispatch_api") held.push(line);
     else print(line);
   };
-  // A checkout's OpenCode-era file, which is not read, is said on every call while it is there.
+  // A checkout's OpenCode-era file, which is not read, is said on every call while it is there:
+  // on standard error beside a refusal, which leaves standard output empty.
+  if ("problem" in resolved) {
+    for (const line of resolved.warnings) io.stderr(`${line}\n`);
+    return refuseUnset(resolved.problem, parsed.tool);
+  }
   for (const line of resolved.warnings) note(line);
-  if ("problem" in resolved) return refuse(resolved.problem, USAGE, parsed.tool);
   const { config } = resolved;
   // The fields the executeDispatchTool calls below share,
   // named once so that a field added here reaches them. A function rather than a value, so the

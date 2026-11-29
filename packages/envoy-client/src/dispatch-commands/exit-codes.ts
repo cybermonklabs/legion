@@ -22,5 +22,7 @@ export const REFUSED = 1;
  *  a command or not, and a session or a configuration the command cannot use: a refusal of
  *  hostSession (DISPATCH_HOST or the session id unset), of hostedDispatch (Dispatch turned off, an
  *  envoy.json it cannot read) or of unhostedDispatch (`dispatch api` where no host runs it, with
- *  no Dispatch or no credential set), and a corrupted state.json. */
+ *  no Dispatch or no credential set), a CI job's `dispatch result --project` with no Dispatch set,
+ *  and a corrupted state.json. A refusal of a session or a Dispatch the process lacks is printed on
+ *  standard error alone, so standard output stays empty (`refuseUnset` in dispatch-cli.ts). */
 export const USAGE = 2;
