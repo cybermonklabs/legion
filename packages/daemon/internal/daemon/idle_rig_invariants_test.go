@@ -37,8 +37,8 @@ func (w *idleRigCheckWatch) ReleaseIssue(ctx context.Context, issue, tree string
 	return w.releaser.ReleaseIssue(ctx, issue, tree, authorize, writing)
 }
 
-func (w *idleRigCheckWatch) IssuePodRunsConfiguredImage(issue string) bool {
-	return w.pods.IssuePodRunsConfiguredImage(issue)
+func (w *idleRigCheckWatch) IssuePodImage(issue string) runtime.PodImage {
+	return w.pods.IssuePodImage(issue)
 }
 
 func (w *idleRigCheckWatch) IssueSandbox(issue string) (string, bool) {
