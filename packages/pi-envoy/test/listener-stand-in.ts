@@ -141,11 +141,14 @@ Object.defineProperty(globalThis, "fetch", {
 });
 
 /**
- * The row whose body runs now, as its `rowGeneration`. Every row of `extensions/envoy.test.ts` is
- * registered through `test` below, which runs its body inside this scope, so what the body reaches
- * after an await still names its row once bun has abandoned the row at its guard and started the
- * next. `rowCheck` reads it: a clock helper that an abandoned body calls for the first time after
- * its row ended throws, rather than take the next row's timers.
+ * The row whose body runs now, as its `rowGeneration`. The files that import `test` from this
+ * module register their rows through it, and `test` runs each row's body inside this scope, so
+ * what the body reaches after an await still names its row once bun has abandoned the row at its
+ * guard and started the next. `rowCheck` reads it: a clock helper that an abandoned body calls for
+ * the first time after its row ended throws, rather than take the next row's timers. A row
+ * registered with bun's own `test` (`extensions/envoy.test.ts` among them) runs outside this
+ * scope, so `rowCheck` there reads the row running now, and a session such a row boots carries its
+ * row only when it boots inside `rowScope.run(currentRow, …)` (below).
  */
 const rowBody = new AsyncLocalStorage<number>();
 
@@ -195,13 +198,14 @@ export function stillOn(ownRow: () => boolean, what: string): void {
 }
 
 /**
- * Whether the code running now is the work of a row that has ended (`rowBody`). A session a row
- * boots runs in that row's scope, so what it goes on to do (a delivery, a person's `!command` and
- * its answer) carries the row that booted it. Bun fails a row at its timeout and starts the next
- * while that row's session still runs (bun kills the row's dangling child, and the command it was
- * running then answers), so a frame such a session writes afterwards on NATS is dropped, and a
- * request it sends through `globalThis.fetch` is refused (`recordingFetch`), rather than read as
- * the next row's.
+ * Whether the code running now is the work of a row that has ended (`rowBody`). A session booted
+ * in a row's scope (by a row's body that `test` runs, or inside `rowScope.run(currentRow, …)`)
+ * carries that row in what it goes on to do (a delivery, a person's `!command` and its answer).
+ * Bun fails a row at its timeout and starts the next while that row's session still runs (bun
+ * kills the row's dangling child, and the command it was running then answers), so a frame such a
+ * session writes afterwards on NATS is dropped, and a request it sends through `globalThis.fetch`
+ * is refused (`recordingFetch`), rather than read as the next row's. Work outside every row's
+ * scope reads as the row running now, so this never holds for it.
  */
 export function fromEndedRow(): boolean {
   return !rowCheck()();
@@ -216,6 +220,15 @@ export function fromEndedRow(): boolean {
 export function runInRow<T>(generation: number, body: () => T): T {
   return rowBody.run(generation, body);
 }
+
+/**
+ * The names `extensions/envoy.test.ts` reads in its present form: its `bootDirectSession` runs its
+ * session's start in `rowScope.run(currentRow, …)`, which is `runInRow(rowGeneration, …)`.
+ * `currentRow` is `rowGeneration` itself, so it reads the generation `advanceRowGeneration` last
+ * set. They stay until that file registers its rows through this module's `test` and calls
+ * `runInRow` (dispatch://INFRA-1580).
+ */
+export { rowBody as rowScope, rowGeneration as currentRow };
 
 /** Registers a row, as bun's `test` does, with its body run in its row's scope (`rowBody`). */
 export function test(name: string, body: () => Promise<unknown>, timeout?: number): void {
