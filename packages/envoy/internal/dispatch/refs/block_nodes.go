@@ -679,7 +679,9 @@ type blockParentDifference struct {
 // function that is not leakproof, as || is, out of graph_tuples' index condition and tests it
 // after the policy, so each block walked every block's part_of tuple of the deployment and asked
 // the policy's node rules of each one; compared with the outer value, the probe keeps
-// from_kind, from_id and kind in the index condition, as the owner's does.
+// from_kind, from_id and kind in the index condition, as the owner's does. The address of the
+// parent the render gives is built in the same subquery, so the lateral compares held.to_id with
+// a value of the outer row there too.
 //
 // The comparison is the statement's: a block answers a row only where the store asserts a far
 // end the render does not give, or asserts none the render does, so an edit that moved nothing
@@ -698,14 +700,15 @@ func heldBlockParentDifferences(
 		       array_agg(current.to_id) filter (where not current.wanted),
 		       coalesce(bool_or(current.wanted), false)
 		from (
-			select b.ordinality, b.parent, $7 || '#' || b.id as address
+			select b.ordinality, b.parent, $7 || '#' || b.id as address,
+			       case when b.parent is null then $7 else $7 || '#' || b.parent end as parent_address
 			from unnest($1::text[], $2::text[]) with ordinality as b (id, parent)
 			offset 0
 		) block
 		left join lateral (
 			select held.to_kind, held.to_id,
 			       held.to_kind = case when block.parent is null then $6 else $3 end
-			       and held.to_id = case when block.parent is null then $7 else $7 || '#' || block.parent end
+			       and held.to_id = block.parent_address
 			         as wanted
 			from (
 				`+graphstore.CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_kind, t.to_id, t.asserted`,

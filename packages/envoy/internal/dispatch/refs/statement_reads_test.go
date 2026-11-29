@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -153,8 +154,22 @@ func loadFixture(t testing.TB, pool *store.Pool, tables []copyTable, rows map[st
 	}
 }
 
+// planViewer is the viewer a plan test reads under on a request store (storetest.Request), whose
+// statements run as dispatch_app: open, and seeing every project the fixtures of this package
+// write, in a deployment that holds a private project, so every policy tests each row it reads
+// rather than passing all by the open viewer's fast path, and the plan is the one a request of
+// such a deployment gets.
+var planViewer = model.Viewer{Open: true, Sees: []string{"CORE", "OPS", "OUT"}, AnyPrivate: true}
+
+// planContext is a context that carries planViewer, which a request store needs to run any
+// statement (store.ErrNoViewer) and the system store ignores.
+func planContext() context.Context {
+	return store.WithViewer(context.Background(), planViewer)
+}
+
 // explainAnalyzed is the plan statement ran under, from explain (analyze, format json), in a
-// transaction of its own that runs each of settings first (each a `set local`) and rolls back.
+// transaction of its own that runs each of settings first (each a `set local`) and rolls back. On
+// a request store the transaction runs as dispatch_app under planViewer.
 func explainAnalyzed(t testing.TB, pool *store.Pool, statement recordedStatement, settings ...string) json.RawMessage {
 	t.Helper()
 	plan, err := explainAnalyzedWith(t, pool, "analyze, format json", statement, settings...)
@@ -170,7 +185,7 @@ func explainAnalyzed(t testing.TB, pool *store.Pool, statement recordedStatement
 // past it with SQLSTATE 57014.
 func explainAnalyzedWith(t testing.TB, pool *store.Pool, options string, statement recordedStatement, settings ...string) (json.RawMessage, error) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := planContext()
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the plan's transaction: %v", err)

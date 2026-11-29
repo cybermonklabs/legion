@@ -21,8 +21,9 @@ type tableRowSecurity struct {
 // each table of the classes P to R-repo has row security enabled and not forced (the owner, the
 // old build and the read login meet no policy), with its policy named viewer, for all commands and
 // to public, so it can be made before dispatch_app exists; each table of class N has row security
-// off. An entry whose reason is still UNREVIEWED fails until it is reviewed. graph_edges, the one
-// view, reads its base tables under its caller's row security (security_invoker).
+// off. An entry whose reason is still UNREVIEWED fails until it is reviewed. The two views,
+// graph_edges and graph_edge_links, read their base tables under their caller's row security
+// (security_invoker).
 func TestEveryTableIsClassedForRowSecurity(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -148,22 +149,27 @@ func TestEveryTableIsClassedForRowSecurity(t *testing.T) {
 		}
 	}
 
-	t.Run("graph_edges_is_security_invoker", func(t *testing.T) {
-		var kind string
-		var invoker bool
-		if err := store.Pool.QueryRow(ctx, `
-			select c.relkind::text, coalesce((select o.option_value::boolean from pg_options_to_table(c.reloptions) o
-				where o.option_name = 'security_invoker'), false)
-			from pg_class c where c.oid = 'public.graph_edges'::regclass`).Scan(&kind, &invoker); err != nil {
-			t.Fatalf("read graph_edges: %v", err)
-		}
-		if kind != "v" {
-			t.Fatalf("graph_edges is a relation of relkind %q, want the view (v)", kind)
-		}
-		if !invoker {
-			t.Errorf("graph_edges does not set security_invoker: its arms read their base tables as the view's owner, past the caller's row security (plan D4: alter view public.graph_edges set (security_invoker = on))")
-		}
-	})
+	// Each view reads its base tables under its caller's row security: graph_edges (plan D4) and
+	// graph_edge_links, the arms of graph_edges whose edge kind is a column, which the keyed edge
+	// reads take in its place (departure 17).
+	for _, view := range []string{"graph_edges", "graph_edge_links"} {
+		t.Run(view+"_is_security_invoker", func(t *testing.T) {
+			var kind string
+			var invoker bool
+			if err := store.Pool.QueryRow(ctx, `
+				select c.relkind::text, coalesce((select o.option_value::boolean from pg_options_to_table(c.reloptions) o
+					where o.option_name = 'security_invoker'), false)
+				from pg_class c where c.oid = ('public.' || $1)::regclass`, view).Scan(&kind, &invoker); err != nil {
+				t.Fatalf("read %s: %v", view, err)
+			}
+			if kind != "v" {
+				t.Fatalf("%s is a relation of relkind %q, want the view (v)", view, kind)
+			}
+			if !invoker {
+				t.Errorf("%s does not set security_invoker: its arms read their base tables as the view's owner, past the caller's row security (plan D4, departure 17: each view is made or stated with security_invoker = on)", view)
+			}
+		})
+	}
 }
 
 // functionSecurity is how a function of schema public runs under the request role: as its owner
@@ -238,10 +244,61 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"dispatch_person_words_to":        definer("a session's answers: arraycontains (@>) and the predicate's ->> are not leakproof, so only the owner reads events_person_words_destinations; it answers the ids of the events events' policy passes (dispatch_event_row_visible), which the statement reads by key under row security"),
 	"dispatch_person_words_to_at_cut": definer("a session's answers at a past time: dispatch_person_words_to's read bounded by the cut too, which the events shadow cannot give a function that reads public.events; it answers the ids of the events events' policy passes (dispatch_event_row_visible), which the statement reads by key under row security"),
 
-	// Plan D6's owner lookup by visible keys (form F2, 20261129015910): it is given only keys of
-	// rows the caller read under row security, applies no rule, and answers keys alone, which the
-	// statement reads under row security.
-	"dispatch_ask_answered_events": definer("a session's answers count an ask's answers: the payload id's ->> is not leakproof, so only the owner reads events_ask_payload_id; it is given the ids of the asks the events the caller read under row security name, and answers the ids of those asks' ask.answered events, which the statement reads by key under row security"),
+	// Plan D6's owner lookups by visible keys (form F2, 20261129015910, 20261129165558 and
+	// 20261129170856): each is given only keys of rows the caller read under row security, applies
+	// no rule, and answers keys alone, which the statement reads under row security.
+	"dispatch_ask_answered_events":  definer("a session's answers count an ask's answers: the payload id's ->> is not leakproof, so only the owner reads events_ask_payload_id; it is given the ids of the asks the events the caller read under row security name, and answers the ids of those asks' ask.answered events, which the statement reads by key under row security"),
+	"dispatch_ask_edit_events":      definer("an ask node's last editor (refs.loadAskNodes): the payload id's ->> is not leakproof, so only the owner reads events_ask_payload_id; it is given the id of an ask the caller read under row security, and answers the ids of that ask's ask.edited events, which the statement reads by key under row security"),
+	"dispatch_block_refs_by_source": definer("heldByABlock's probe of block_refs: the document's uuid cast to text, which block_refs_to_source keys, calls uuid_out, which is not leakproof, so only the owner reads that index by all three columns; it is given the target and the from_id of a mention edge the caller read under row security, and answers the primary keys of that document's links to the target, which the probe reads by block_refs_pkey under row security"),
+
+	// The api readers' lookups (plan D6 groups D and E, 20261129182417). Each F2 one is given a key
+	// of a row the caller read under row security and answers the keys of that row's indexed rows;
+	// each F3 one applies the table's own rule function to every row it answers. The statement
+	// reads every row they answer by key under row security.
+	"dispatch_issue_backlog_move":     definer("the priorities read's backlog fault and the issue listing's ?moved=true (api's backlogMoveLateral): events_backlog_moves's predicate is not leakproof; it is given the key of an issue the caller read under row security, and answers that issue's newest move into a parked status with its actor"),
+	"dispatch_document_block_anchors": definer("a document's block reference counts (api's blockReferences): the anchors spell the block's document as text, which only the owner reads through asks_anchor_block_id_idx and comments_anchor_block_id_idx; it is given the id of a document the caller read under row security, and answers the kind and id of each comment and ask anchored to its blocks"),
+	"dispatch_session_open_asks":      definer("the agents list's open ask counts (api's agentOpenAskCounts): it is given the sessions the list answers the viewer, and answers the ids of their open asks through asks_session_author_created_at_id_idx, which the statement reads by key under row security"),
+	"dispatch_session_last_event":     definer("the agents list's last activity and the known sessions (api's agentLastActivityQuery, knownSessionsStatement): it reads events_session_actor_created_at_idx as the owner and answers the newest event of the session that events' own rule function passes (F3)"),
+	"dispatch_person_answer_events":   definer("a person's answers (api's readMyAnswers): it reads events_ask_answered_by_user as the owner by the canonical login, and answers the ask.answered events that events' own rule function passes (F3)"),
+	"dispatch_person_ask_replies":     definer("a person's answers (api's readMyAnswers): it reads comments_ask_replies_by_user as the owner by the canonical login, and answers the replies that comments' own rule function passes (F3)"),
+	"dispatch_person_direct_roots":    definer("a person's Agent replies (api's unreadDirectRepliesCTE, myAgentRootFilter's reads): it reads messages_direct_roots as the owner by the lower-cased login, of one session or of every one, and answers the roots that messages' own rule function passes (F3)"),
+
+	// The reads at a past time (plan D6, "Reads at a past time", 20261129182417): each shadow reads
+	// its present rows under row security and each row's events at the cut through a function
+	// given that row's values alone (form F2), which reads the event log as the owner: the
+	// payload's ->> keys of the partial indexes events_ask_state, events_comment_state,
+	// events_message_state, events_ask_follower and events_artifact_renamed are not leakproof, and
+	// a read of events by its owner under row security runs the events rule for each event. Each
+	// answers only what the row's own events say of that row.
+	"dispatch_issue_state_at":               definer("the issues shadow and the shadows of an issue's links and attachment: it is given the key of an issue the caller read under row security and a cut, and answers that issue's newest whole-issue event at the cut (events_issue_state)"),
+	"dispatch_issue_claim_at":               definer("the issues shadow's claim: it is given the key of an issue the caller read under row security and a cut, and answers that issue's newest claim event at the cut (events_issue_claim)"),
+	"dispatch_issue_changed_at":             definer("the issues shadow's updated_at: it is given the key of an issue the caller read under row security and a cut, and answers the latest created_at of that issue's events at the cut (events_issue_activity, events_issue_state)"),
+	"dispatch_issue_activity_seq_at":        definer("the issues shadow's last_seq: it is given the key of an issue the caller read under row security and a cut, and answers the newest seq of that issue's other events at the cut (events_issue_activity)"),
+	"dispatch_project_issues_created_after": definer("the projects shadow's next_number: it is given the key of a project the caller read under row security and a cut, and answers how many of that project's issues were created after the cut"),
+	"dispatch_project_last_seq_at":          definer("the projects shadow's last_seq: it is given the key of a project the caller read under row security and a cut, and answers the newest seq of that project's own events at the cut"),
+	"dispatch_project_default_assignee_at":  definer("the projects shadow's default assignee: it is given the key of a project the caller read under row security and a cut, and answers that project's newest default assignee at the cut and whether a later one exists (events_project_setting)"),
+	"dispatch_project_settings_at":          definer("the projects shadow's gated steps, default repository and proven sessions: it is given the key of a project the caller read under row security and two times, and answers that project's newest project.created or project.updated payloads at the cut and whether a later one exists (events_project_setting)"),
+	"dispatch_repo_project_mapped":          definer("the repo_projects shadow's rows no event names: it is given the repository of a mapping the caller read under row security, and answers whether any settings.repo_project.updated names it (events_repo_project)"),
+	"dispatch_ask_state_at":                 definer("the asks shadow and the statements of an ask's wording and anchor at a cut: it is given the id of an ask the caller read under row security and a cut, and answers that ask's newest state event at the cut (events_ask_state)"),
+	"dispatch_ask_state_after":              definer("the statements of an ask's wording and anchor at a cut: it is given the id of an ask the caller read under row security and a cut, and answers that ask's first state event after the cut (events_ask_state)"),
+	"dispatch_ask_handed_back_at":           definer("the asks shadow's handed_back_reply_id: it is given the id of an ask the caller read under row security and a cut, and answers the id of that ask's newest hand-back at the cut (events_ask_state)"),
+	"dispatch_ask_opened_by_session_at":     definer("the ask_followers shadow: it is given the id of an ask the caller read under row security and a cut, and answers the session that opened it, if a session did, at the cut (events_ask_state)"),
+	"dispatch_ask_follows_at":               definer("the ask_followers shadow: it is given the id of an ask the caller read under row security and a cut, and answers that ask's follows and unfollows at the cut (events_ask_follower)"),
+	"dispatch_comment_created_at":           definer("the shadows of comments, asks, ask followers and comment deliveries: it is given the id of a comment the caller read under row security, or of the reply a delivery the caller read names, and a cut, and answers that comment's creating event at the cut (events_comment_state)"),
+	"dispatch_comment_state_at":             definer("the comments shadow and the statements of a comment's body and anchor at a cut: it is given the id of a comment the caller read under row security and a cut, and answers that comment's newest state event at the cut (events_comment_state)"),
+	"dispatch_comment_state_after":          definer("the statements of a comment's anchor at a cut: it is given the id of a comment the caller read under row security and a cut, and answers that comment's first state event after the cut (events_comment_state)"),
+	"dispatch_comment_rewrite_after":        definer("the comments shadow's body and the statement of a comment's body at a cut: it is given the id of a comment the caller read under row security and a cut, and answers that comment's first edit or delete after the cut (events_comment_state)"),
+	"dispatch_comment_rewrites_at":          definer("the comments shadow's body and a comment's history at a cut: it is given the id of a comment the caller read under row security and a cut, and answers how many of that comment's edits and deletes since post_body_history began are at the cut (events_comment_state)"),
+	"dispatch_message_state_at":             definer("the messages shadow: it is given the id of a message the caller read under row security and a cut, and answers that message's newest state event at the cut (events_message_state)"),
+	"dispatch_message_rewrite_after":        definer("the messages shadow's body: it is given the id of a message the caller read under row security and a cut, and answers that message's first edit or delete after the cut (events_message_state)"),
+	"dispatch_message_rewrites_at":          definer("the messages shadow's body and a message's history at a cut: it is given the id of a message the caller read under row security and a cut, and answers how many of that message's edits and deletes since post_body_history began are at the cut (events_message_state)"),
+	"dispatch_comment_delivery_at":          definer("the comment_deliveries shadow: it is given the comment, target and attempt of a delivery the caller read under row security, the owner of that delivery's comment and a cut, and answers that attempt's newest receipt at the cut"),
+	"dispatch_message_delivery_at":          definer("the message_deliveries shadow: it is given the message and attempt of a delivery the caller read under row security, that message's issue and a cut, and answers that attempt's newest receipt at the cut"),
+	"dispatch_artifact_renamed_after":       definer("the artifacts shadow's name: it is given the id of a document the caller read under row security and a cut, and answers the name that document's first rename after the cut replaced (events_artifact_renamed)"),
+	"dispatch_artifact_last_seq_at":         definer("the artifacts shadow's last_seq: it is given the id of a document the caller read under row security and a cut, and answers the newest seq of that document's own events at the cut"),
+	// A repository mapping deleted since the cut has no row the caller can read, so its read is form
+	// F3: it applies repo_projects' own policy to each mapping it answers.
+	"dispatch_repo_project_mappings_at": definer("the repo_projects shadow's mappings from events: settings.repo_project.updated's payload keys are not leakproof, and a mapping deleted since the cut has no row to key by, so it reads the mappings at the cut as the owner and answers only those repo_projects' policy passes for the viewer (the fast path, then the viewer's list or dispatch_sees_project of the mapping's project)"),
 
 	// The search coverage counts' functions (20261124011834, replaced by 20261128230939, plan
 	// departure 16). The refresh and the three that write delta rows run inside a request's write
