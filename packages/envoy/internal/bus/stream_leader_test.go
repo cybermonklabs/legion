@@ -8,6 +8,7 @@ package bus
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -258,7 +259,7 @@ func TestAStartAtOneCopyWhoseCreateMeetsAnotherStartsCreateAnswersOnceItHasALead
 		t.Fatalf("listen for the other start's create: %v", err)
 	}
 	t.Cleanup(func() { _ = creates.Unsubscribe() })
-	if err := conn.Flush(); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the listener: %v", err)
 	}
 	var abandon context.CancelFunc
@@ -353,32 +354,51 @@ func TestAStartThatFindsAJustRaisedStreamAnswersOnceItHasALeader(t *testing.T) {
 	}
 }
 
-// earlyAnswerJetStream loses the answer to a start's first create: that send goes out through a
-// context of a millisecond, so the server takes the create and the answer, which the server gives
-// only at the stream's first leader election, finds nobody waiting. The start sends the create
-// again, and the server answers that equal create at once, while the stream has no leader: the
-// order a slow election makes, forced without holding the election.
+// earlyAnswerJetStream loses the answer to a start's first create: that send is published on conn
+// to the create's API subject with a reply subject nobody reads, and conn is flushed, so the server
+// has taken the create before the start is told its send drew no answer (context.DeadlineExceeded).
+// The server answers that create only at the stream's first leader election, and the answer finds
+// nobody waiting. The start sends the create again, through the real context on the same
+// connection, and the server answers that equal create at once, while the stream has no leader:
+// the order a slow election makes, forced without holding the election and without a clock.
 type earlyAnswerJetStream struct {
 	nats.JetStreamContext
-	sent int
+	conn *nats.Conn
+	// flush is the context the first send's flush waits under (testnats.Context), made on the test
+	// goroutine, since the start makes its sends on a goroutine of its own (Bounded).
+	flush context.Context
+	sent  int
 }
 
 func (js *earlyAnswerJetStream) AddStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
-	if js.sent++; js.sent == 1 {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
-		defer cancel()
-		return js.JetStreamContext.AddStream(cfg, append(slices.Clone(opts), nats.Context(ctx))...)
+	if js.sent++; js.sent > 1 {
+		return js.JetStreamContext.AddStream(cfg, opts...)
 	}
-	return js.JetStreamContext.AddStream(cfg, opts...)
+	create, err := json.Marshal(cfg)
+	if err != nil {
+		return nil, err
+	}
+	if err := js.conn.PublishRequest("$JS.API.STREAM.CREATE."+cfg.Name, js.conn.NewInbox(), create); err != nil {
+		return nil, err
+	}
+	if err := js.conn.FlushWithContext(js.flush); err != nil {
+		return nil, err
+	}
+	return nil, context.DeadlineExceeded
 }
 
 // A start whose create of the stream at three copies is answered before the stream's first
 // election ends answers only once the stream has a leader.
 func TestAStartWhoseStreamCreateIsAnsweredEarlyAnswersOnceItHasALeader(t *testing.T) {
 	t.Parallel()
-	cluster, js := startClusterJetStream(t)
+	cluster := testnats.StartCluster(t, 3)
+	conn := clusterConn(t, cluster)
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
 	cfg := parseConnectOptions([]ConnectOption{WithReplicas(3)}).streamConfig()
-	early := &earlyAnswerJetStream{JetStreamContext: js}
+	early := &earlyAnswerJetStream{JetStreamContext: js, conn: conn, flush: testnats.Context(t)}
 	if _, err := ensureStreamWithConfig(t.Context(), slog.Default(), early, &cfg, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("a start whose create's first answer was lost: %v", err)
 	}
@@ -396,8 +416,17 @@ func TestAStartWhoseStreamCreateIsAnsweredEarlyAnswersOnceItHasALeader(t *testin
 // state, and a run that ended at the ensure would leave every cache it rewatches stale. It once
 // waited the 36 s guard, failed the run with "the stream had no leader when the wait ended", and
 // ran no hook after the ensure. Here two of the stream's three members are stopped, so the one the
-// client is connected to answers the stream's read with no leader for as long as the row runs.
+// client is connected to answers the stream's read with no leader for as long as the row runs, and
+// no election can end a wait for one. The proof is the run's answer and the hook it ran, not a
+// time: a run that waits for that election ends only at its hang guard, with that error, and never
+// reaches the hook after the ensure.
+//
+// The row's own wait is for the remaining member to answer the read at all: nats-server's member
+// answers a read of a group it sees with no leader only once its JetStream has run past a startup
+// threshold of 10 s (isGroupLeaderless, v2.15.1 server/jetstream_cluster.go), and leaves it
+// unanswered before then, so the row takes about that long whatever the run does.
 func TestAReconnectRunThatFindsTheStreamWithNoLeaderRunsTheHooksAfterIt(t *testing.T) {
+	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
 	cluster.AwaitReady(t)
 	client, err := ConnectOwningStream([]string{cluster.Servers[0].URL()}, WithReplicas(3))
@@ -412,20 +441,14 @@ func TestAReconnectRunThatFindsTheStreamWithNoLeaderRunsTheHooksAfterIt(t *testi
 	})
 	cluster.Servers[1].Stop(t)
 	cluster.Servers[2].Stop(t)
-	testwait.UntilPolling(t, 100*time.Millisecond, "the remaining member to answer the stream's read with no leader, which this row needs", func() (string, bool) {
+	testwait.Until(t, "the remaining member to answer the stream's read with no leader, which this row needs", func() (string, bool) {
 		info, err := client.JS().StreamInfo(Stream)
 		none := err == nil && leaderless(info)
 		return fmt.Sprintf("read error %v, no leader %t", err, none), none
 	})
 
-	started := time.Now()
-	err = client.runReconnectHooks(client.Conn)
-	took := time.Since(started)
-	if err != nil || !after.Load() {
-		t.Fatalf("a run that found the stream with no leader = %v after %s, the hook after the ensure ran: %t; want nil and the hook run",
-			err, took.Round(time.Millisecond), after.Load())
-	}
-	if took > 10*time.Second {
-		t.Fatalf("the run took %s, want it to wait for no election it did not cause", took.Round(time.Millisecond))
+	if err := client.runReconnectHooks(client.Conn); err != nil || !after.Load() {
+		t.Fatalf("a run that found the stream with no leader = %v, the hook after the ensure ran: %t; want nil and the hook run, which a run that waits for an election it did not cause reaches neither",
+			err, after.Load())
 	}
 }

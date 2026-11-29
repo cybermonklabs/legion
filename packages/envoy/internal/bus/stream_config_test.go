@@ -80,17 +80,25 @@ func (js *streamInfoJetStream) ConsumerNames(_ string, _ ...nats.JSOpt) <-chan s
 
 // silentServers is how many listeners TestConnectWithContextBoundsMultipleUnresponsiveServers
 // walks: each accepts and never answers, so nats.go waits its whole per-server timeout at each,
-// the 5 s the outer deadline cuts connectTimeout to, and a walk of them all takes about 30 s.
+// which connectTrying cuts to what is left of the row's outer deadline, and a walk of them all
+// takes six times that deadline. That six to one is the margin by which the row tells a connect
+// its deadline ended from one that waited out its attempt.
 const silentServers = 6
 
 // A connect whose outer deadline passes while nats.go walks silent servers returns that deadline,
-// and returns it while the walk is still under way. The row tells the two apart by the order of two
-// facts, not by a time: the connect's return against the walk reaching the last of silentServers
-// listeners. A connect that waited out its attempt, as one that no longer selects on its context
-// during the attempt does, returns only after the walk has dialed every server, the last of them
-// about 25 s after the first, and then still returns context.DeadlineExceeded from its later
-// checks; so the deadline's error alone cannot tell it from a bounded one.
+// and returns it while the walk is still under way. The row tells the two apart by which servers
+// the connect had reached when it returned, not by a time, and no assertion reads how long it
+// took. The walk takes six times the deadline (silentServers): a connect that waited out its
+// attempt, as one that no longer selects on its context during the attempt does, returns only
+// after the walk has reached all six, and then still returns context.DeadlineExceeded from its
+// later checks, so the deadline's error alone cannot tell it from a bounded one; a bounded connect
+// returns at its deadline, with at most the first one or two reached.
+//
+// The deadline is a real context.WithTimeout of 500 ms. It is the caller's deadline under test,
+// which connectTrying cuts nats.go's per-server timeout to and which nats.go compares with the wall
+// clock as it dials each server and waits for its greeting, so no fake clock can carry it.
 func TestConnectWithContextBoundsMultipleUnresponsiveServers(t *testing.T) {
+	t.Parallel()
 	accepted := make(chan net.Conn, 4*silentServers)
 	var reached atomic.Int32
 	urls := make([]string, 0, silentServers)
@@ -125,10 +133,9 @@ func TestConnectWithContextBoundsMultipleUnresponsiveServers(t *testing.T) {
 		}
 	})
 
-	// The bound under test, not a wait: the connect must end at this outer deadline, given it as a
-	// real context over a dial that reaches real sockets, and not with its ten attempts run out,
-	// which the row asserts below.
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	// The bound under test, not a wait (see above): the connect must end at this outer deadline,
+	// and not with its ten attempts run out, which the row asserts below.
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
 	type ended struct {
 		err     error
@@ -280,6 +287,7 @@ func TestEnsureStreamWithConfigPurgesRoleMessagesPublishedDuringMigration(t *tes
 }
 
 func TestConnectOwningStreamPurgesLegacyRoleMessagesBeforeDurableConsumerRestart(t *testing.T) {
+	t.Parallel()
 	uri := testnats.URL(t)
 	legacyConn := testnats.Connect(t, uri)
 	legacyJS, err := legacyConn.JetStream()
@@ -304,7 +312,7 @@ func TestConnectOwningStreamPurgesLegacyRoleMessagesBeforeDurableConsumerRestart
 	if err != nil {
 		t.Fatalf("start legacy durable consumer: %v", err)
 	}
-	if err := legacyConn.Flush(); err != nil {
+	if err := legacyConn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush legacy durable consumer: %v", err)
 	}
 	if _, err := legacyJS.Publish("notifications.role.legion-replay", []byte("legacy role message")); err != nil {
@@ -671,6 +679,7 @@ func TestEnsureStreamWithConfigStartsWhenADeployedSubjectOverlapsItsOwn(t *testi
 		{name: "narrow", deployed: wide, start: narrow},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			uri := testnats.URL(t)
 			conn := testnats.Connect(t, uri)
 			t.Cleanup(conn.Close)

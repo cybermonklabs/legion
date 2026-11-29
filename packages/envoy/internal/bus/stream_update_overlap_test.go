@@ -15,7 +15,9 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Every nats-server before v2.12.5 can refuse the later of two updates of one stream as
@@ -96,16 +98,36 @@ const otherWriterMaxBytes = 7 << 20
 
 // An update the server never answers is sent again, each send waiting the caller's JetStream wait,
 // until ctx ends, and the step then ends naming the update and ctx's cause: only the caller's
-// context, which every caller bounds by a hang guard, ends it, and no send's own wait does.
+// context, which every caller bounds by a hang guard, ends it, and no send's own wait does. The
+// caller's context here is a deadline on a clocktest.Fake that the row moves past once the update
+// has been sent twice, so nothing but that move can end the step: a step that went on sending past
+// the end of its context never returns, and the row's receive of its error gives up naming that,
+// and a step that returned before the fake moved fails the row at that return.
 func TestAnUpdateTheServerNeverAnswersIsSentAgainUntilTheWaitEnds(t *testing.T) {
+	t.Parallel()
 	js := &scriptedUpdateJetStream{config: nats.StreamConfig{Name: Stream, Replicas: 1}, neverAnswers: true}
-	// A window, not a wait: the server never answers the update, and the step must end when these
-	// 300 ms end, with context.DeadlineExceeded.
-	ctx, cancel := context.WithTimeout(countedReads(t.Context()), 300*time.Millisecond)
+	info := &nats.StreamInfo{Config: js.config}
+	const wait = 300 * time.Millisecond
+	fake := clocktest.New(time.Now())
+	ctx, cancel := fake.WithTimeout(countedReads(t.Context()), wait)
 	defer cancel()
+	ended := make(chan error, 1)
+	go func() {
+		_, err := updateStream(ctx, slog.Default(), js, info, raisedToThree, func(again *nats.StreamInfo) bool { return again.Config.Replicas >= 3 })
+		ended <- err
+	}()
 
-	_, err := updateStream(ctx, slog.Default(), js, &nats.StreamInfo{Config: js.config}, raisedToThree, func(again *nats.StreamInfo) bool { return again.Config.Replicas >= 3 })
-
+	testwait.Until(t, "the update to be sent again while its wait lasts (the last read is the updates sent)", func() (int, bool) {
+		sent, _ := js.counts()
+		select {
+		case err := <-ended:
+			t.Fatalf("an update the server never answers = %v after %d sends, before its wait ended: want it sent again for as long as the wait lasts", err, len(sent))
+		default:
+		}
+		return len(sent), len(sent) >= 2
+	})
+	fake.Advance(wait)
+	err := testwait.Receive(t, "the update to end once the fake passed its wait's deadline", ended)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("an update the server never answers = %v, want it to end with the wait's context.DeadlineExceeded", err)
 	}
@@ -140,6 +162,7 @@ func TestALostUpdateIsNotSentAgainOntoANewerBuildsStream(t *testing.T) {
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			js := streamTestJetStream(t)
 			own := parseConnectOptions([]ConnectOption(nil)).streamConfig()
 			if _, err := ensureStreamWithConfig(t.Context(), slog.Default(), js, &own, capsAnUnsetStream, atStart); err != nil {
