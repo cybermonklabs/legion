@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/tlstimeout"
 	"github.com/sjawhar/envoy/tlstimeout/tlstimeouttest"
@@ -48,6 +49,60 @@ func TestABrokerThatNeverAnswersTLSIsRecordedAndRefusedAsBefore(t *testing.T) {
 	for _, word := range []string{"/v1", "req-1", "wait"} {
 		if strings.Contains(stderr.String(), word) {
 			t.Errorf("the record holds %q of the call: %q", word, stderr.String())
+		}
+	}
+}
+
+// R11 of dispatch://INFRA-3562, agent-secrets' other clients: once main's setup has run
+// (recordTLSTimeouts), the client internal/cipherclient makes for every trade, sign-in and machine
+// identity exchange (cipherclient.HTTPClient) sends a call to a peer that takes the connection and
+// never answers TLS into net/http's own TLS handshake timeout after http.DefaultTransport's 10 s,
+// the error the same client made before the setup gives the same call, and the record under it
+// (brokerTLSTimeouts) writes one line naming agent-secrets, the host and port alone and the
+// handshake timeout as its event, with neither the token the call carried nor its path or query.
+func TestTheTradeAndSignInClientRecordsATLSHandshakeTimeout(t *testing.T) {
+	// Not parallel: it sets the package variable brokerTLSTimeouts, and the transport of every client internal/cipherclient makes in the process (cipherclient.SetTransport).
+	var stderr logtest.Buffer
+	dir := t.TempDir()
+	previous := brokerTLSTimeouts
+	brokerTLSTimeouts = &tlstimeout.Recorder{
+		Client: "agent-secrets", Stderr: &stderr, Bound: time.Second,
+		StampDir: filepath.Join(dir, "stamps"), Curl: filepath.Join(dir, "no-curl"),
+	}
+	t.Cleanup(func() { brokerTLSTimeouts = previous })
+	host := tlstimeouttest.Silent(t)
+	bare := cipherclient.HTTPClient()
+	t.Cleanup(func() { cipherclient.SetTransport(nil) })
+	recordTLSTimeouts()
+	const token = "invented-subject-token-not-a-secret"
+	call := func(client *http.Client) error {
+		req, err := http.NewRequest(http.MethodGet, "https://"+host+"/v1/token?audience=example-audience", nil)
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		response, err := client.Do(req)
+		if response != nil {
+			_ = response.Body.Close()
+		}
+		return err
+	}
+	// The same call through the client made before the setup, beside it, so the two wait out their
+	// 10 s at once.
+	unrecorded := make(chan error, 1)
+	go func() { unrecorded <- call(bare) }()
+	recorded := call(cipherclient.HTTPClient())
+	before := <-unrecorded
+	if !tlstimeout.IsTimeout(recorded) || before == nil || recorded.Error() != before.Error() {
+		t.Errorf("the call answered %v, want net/http's TLS handshake timeout, as the client made before the setup answered: %v", recorded, before)
+	}
+	written := stderr.String()
+	if strings.Count(written, "\n") != 1 || !strings.HasPrefix(written, "agent-secrets: tls handshake timeout recorded: host="+host+" event=handshake_timeout ") {
+		t.Errorf("the client wrote %q, want one record line naming agent-secrets, host=%s and event=handshake_timeout", written, host)
+	}
+	for _, word := range []string{token, "Authorization", "Bearer", "/v1", "audience"} {
+		if strings.Contains(written, word) {
+			t.Errorf("the record holds %q of the call: %q", word, written)
 		}
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/tlstimeout"
 	"github.com/sjawhar/envoy/tlstimeout/tlstimeouttest"
@@ -66,6 +67,88 @@ func TestTheDaemonsGitHubRESTClientRecordsATLSHandshakeTimeout(t *testing.T) {
 		t.Errorf("the client wrote %q, want one record line naming legion, host=%s and event=handshake_timeout", written, host)
 	}
 	for _, word := range []string{token, "Authorization", "/repos", "pulls"} {
+		if strings.Contains(written, word) {
+			t.Errorf("the record holds %q of the call: %q", word, written)
+		}
+	}
+}
+
+// R11 of dispatch://INFRA-3562, the daemon's agent-secrets login: a call of the client
+// newSecretsLogin hands its login (secretsBrokerClient) to a broker that takes the connection and
+// never answers TLS fails after http.DefaultTransport's 10 s with the error the same client gives
+// on http.DefaultTransport with no record, and the record under it (tlsTimeouts) writes one line
+// naming legion, the host and port alone and the handshake timeout as its event, with neither the
+// proof the call carried nor its path.
+func TestTheDaemonsAgentSecretsLoginClientRecordsATLSHandshakeTimeout(t *testing.T) {
+	// Not parallel: it sets the package variable tlsTimeouts.
+	stderr := swapTLSTimeouts(t)
+	recorded := secretsBrokerClient()
+	bare := *recorded
+	bare.Transport = http.DefaultTransport
+	checkBrokerCallRecorded(t, stderr, recorded, &bare)
+}
+
+// R11 of dispatch://INFRA-3562, the daemon's Dispatch credential: a call of the client
+// daemonBrokerClient trades the daemon's pod identity on (daemonBrokerHTTP) to a broker that takes
+// the connection and never answers TLS fails after http.DefaultTransport's 10 s with the error
+// cipherclient.HTTPClient, the client it traded on before, gives, and the record under it
+// (tlsTimeouts) writes one line naming legion, the host and port alone and the handshake timeout
+// as its event, with neither the proof the call carried nor its path.
+func TestTheDaemonsDispatchCredentialTradeClientRecordsATLSHandshakeTimeout(t *testing.T) {
+	// Not parallel: it sets the package variable tlsTimeouts.
+	stderr := swapTLSTimeouts(t)
+	checkBrokerCallRecorded(t, stderr, daemonBrokerHTTP(), cipherclient.HTTPClient())
+}
+
+// swapTLSTimeouts gives the test a tlsTimeouts of its own, restored when it ends: its line goes to
+// the buffer it answers, its stamps to a directory of the test's own, it runs no curl and each
+// probe has a second.
+func swapTLSTimeouts(t *testing.T) *testlog.Buffer {
+	t.Helper()
+	stderr := &testlog.Buffer{}
+	dir := t.TempDir()
+	previous := tlsTimeouts
+	tlsTimeouts = &tlstimeout.Recorder{
+		Client: "legion", Stderr: stderr, Bound: time.Second,
+		StampDir: filepath.Join(dir, "stamps"), Curl: filepath.Join(dir, "no-curl"),
+	}
+	t.Cleanup(func() { tlsTimeouts = previous })
+	return stderr
+}
+
+// checkBrokerCallRecorded sends one call to a broker that takes the connection and never answers
+// TLS through recorded and, beside it so the two wait out their 10 s at once, through bare, the
+// same client with no record, and holds recorded to net/http's TLS handshake timeout, bare's same
+// error, and one record line in stderr naming legion, the host and port alone and the handshake
+// timeout, holding nothing of the call's proof or path.
+func checkBrokerCallRecorded(t *testing.T, stderr *testlog.Buffer, recorded, bare *http.Client) {
+	t.Helper()
+	host := tlstimeouttest.Silent(t)
+	const proof = "invented-proof-not-a-secret"
+	call := func(client *http.Client) error {
+		req, err := http.NewRequest(http.MethodPost, "https://"+host+"/v1/enrollments/pod", strings.NewReader("{}"))
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Proof", proof)
+		response, err := client.Do(req)
+		if response != nil {
+			_ = response.Body.Close()
+		}
+		return err
+	}
+	unrecorded := make(chan error, 1)
+	go func() { unrecorded <- call(bare) }()
+	got := call(recorded)
+	want := testwait.Receive(t, "the call through the same client with no record", unrecorded)
+	if !tlstimeout.IsTimeout(got) || want == nil || got.Error() != want.Error() {
+		t.Errorf("the call answered %v, want net/http's TLS handshake timeout, as the client with no record answered: %v", got, want)
+	}
+	written := stderr.String()
+	if strings.Count(written, "\n") != 1 || !strings.HasPrefix(written, "legion: tls handshake timeout recorded: host="+host+" event=handshake_timeout ") {
+		t.Errorf("the client wrote %q, want one record line naming legion, host=%s and event=handshake_timeout", written, host)
+	}
+	for _, word := range []string{proof, "Proof", "/v1", "enrollments"} {
 		if strings.Contains(written, word) {
 			t.Errorf("the record holds %q of the call: %q", word, written)
 		}

@@ -61,16 +61,21 @@ const (
 // answers; IdentityProvider is the cluster's identity provider,
 // `https://container.googleapis.com/v1/projects/<project>/locations/<location>/clusters/<cluster>`,
 // which with the pool makes the token exchange's audience. address, tokenFile, tokenURL,
-// readTimeout and idleTimeout are a test's, which only this package's tests set: the zero value of
-// each is MetadataAddress, which a pod always listens on, the token the daemon mounts
+// readTimeout, idleTimeout and tlsTimeouts are a test's, which only this package's tests set: the
+// zero value of each is MetadataAddress, which a pod always listens on, the token the daemon mounts
 // (WorkloadIdentityDirName under the roles directory in an issue pod's container and under
 // FixedRoot in the controller's pod: Config.servedMetadata), Google's security token service,
-// metadataReadTimeout and metadataIdleTimeout. A test listens on a port of its own
-// (`127.0.0.1:0`), so no test holds the pod's, and names bounds short enough to wait out.
+// metadataReadTimeout, metadataIdleTimeout, and the exchange's record of a TLS handshake timeout
+// as a pod makes it (newMetadataServer). A test listens on a port of its own (`127.0.0.1:0`), so no
+// test holds the pod's, and names bounds short enough to wait out.
 type MetadataConfig struct {
 	WorkloadPool, IdentityProvider string
 	address, tokenFile, tokenURL   string
 	readTimeout, idleTimeout       time.Duration
+	// tlsTimeouts is a test's Stderr, StampDir, Curl and Bound of the exchange's record: its Client
+	// is always legion, its Start always the launcher's, and its Stderr, where unset, the
+	// launcher's standard error.
+	tlsTimeouts tlstimeout.Recorder
 }
 
 // listenAddress is where the endpoint listens.
@@ -261,8 +266,12 @@ func metadataJSON(v any) []byte {
 func newMetadataServer(ctx context.Context, cfg MetadataConfig, start procgroup.Starter, logf func(format string, args ...any)) *metadataServer {
 	accounts := []string{"default/", cfg.WorkloadPool + "/"}
 	slices.Sort(accounts)
-	exchange := &http.Client{Timeout: exchangeTimeout, Transport: tlstimeout.Transport(http.DefaultTransport,
-		&tlstimeout.Recorder{Client: "legion", Stderr: os.Stderr, Start: start})}
+	record := cfg.tlsTimeouts
+	record.Client, record.Start = "legion", start
+	if record.Stderr == nil {
+		record.Stderr = os.Stderr
+	}
+	exchange := &http.Client{Timeout: exchangeTimeout, Transport: tlstimeout.Transport(http.DefaultTransport, &record)}
 	return &metadataServer{
 		ctx:       context.WithValue(ctx, oauth2.HTTPClient, exchange),
 		pool:      cfg.WorkloadPool,

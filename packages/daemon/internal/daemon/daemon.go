@@ -29,6 +29,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/cipherclient"
+	"github.com/sjawhar/envoy/tlstimeout"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -1194,12 +1195,23 @@ func daemonBrokerClient(cfg config.Config, getenv func(string) string, log *slog
 	}
 	client, err := cipherclient.New(cipherclient.Config{
 		BrokerURL: broker, Key: key, Subject: identity, Session: dispatch.DaemonSession(cfg.Project),
-		NoLauncherCredential: true, HTTP: cipherclient.HTTPClient(), Log: log,
+		NoLauncherCredential: true, HTTP: daemonBrokerHTTP(), Log: log,
 	})
 	if err != nil {
 		return nil, cipheraddr.Address{}, fmt.Errorf("dispatch_token_broker: %w", err)
 	}
 	return client, broker, nil
+}
+
+// daemonBrokerHTTP is the HTTP client of the daemon's trade at the secrets broker
+// (daemonBrokerClient): cipherclient.HTTPClient's, its timeout on each call kept, over its
+// transport with a record of each TLS handshake timeout it meets (tlsTimeouts), which hands the
+// call the transport's own error. The daemon sets no cipherclient transport, so that transport is
+// http.DefaultTransport.
+func daemonBrokerHTTP() *http.Client {
+	client := cipherclient.HTTPClient()
+	client.Transport = tlstimeout.Transport(client.Transport, tlsTimeouts)
+	return client
 }
 
 // tradeTransient is every failed trade but a refusal no retry cures

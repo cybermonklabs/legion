@@ -75,13 +75,15 @@ const rateReadingKeyless = "github rate reading: the App is on token_command and
 // and wrote nothing from one that never ran.
 const rateReadingStarts = "github rate reading: reading the GitHub rate counters of each installation of each App the daemon holds a key for"
 
-// tlsTimeouts is the record the daemon writes to its standard error when a GitHub call through its
-// REST client (countingTokens) meets `net/http: TLS handshake timeout` (tlstimeout.Recorder.Record):
-// the host, the phases of a fresh Go handshake and a curl handshake to it, this process's CPU and
-// the cgroup's, at most once a minute. Its curl starts through procgroup.NoReaper: the daemon
-// reaps no child it did not start. The Dispatch client records none: its own 10 s bound on each
-// request (dispatch's requestTimeout) ends a call before http.DefaultTransport's 10 s handshake
-// timer, which starts only once the connection is made, could. A test replaces it.
+// tlsTimeouts is the record the daemon writes to its standard error when a call through its GitHub
+// REST client (countingTokens) or one of its two clients of the secrets broker, its agent-secrets
+// login's (secretsBrokerClient) and its Dispatch credential's trade (daemonBrokerHTTP), meets
+// `net/http: TLS handshake timeout` (tlstimeout.Recorder.Record): the host, the phases of a fresh
+// Go handshake and a curl handshake to it, this process's CPU and the cgroup's, at most once a
+// minute. Its curl starts through procgroup.NoReaper: the daemon reaps no child it did not start.
+// The Dispatch client records none: its own 10 s bound on each request (dispatch's
+// requestTimeout) ends a call before http.DefaultTransport's 10 s handshake timer, which starts
+// only once the connection is made, could. A test replaces it.
 var tlsTimeouts = &tlstimeout.Recorder{Client: "legion", Stderr: os.Stderr, Start: procgroup.NoReaper}
 
 // countingTokens is the daemon's own token manager for apps at the GitHub root githubAPI (empty is

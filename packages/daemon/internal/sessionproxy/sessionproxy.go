@@ -537,6 +537,10 @@ type googleEndpoints struct {
 	iam http.RoundTripper
 	// stsURL is the token URL of the writer token's exchange. "" is STSTokenURL.
 	stsURL string
+	// tlsTimeouts is a test's Stderr, StampDir, Curl and Bound of the writer token's record of a
+	// TLS handshake timeout (connectorOptions): its Client is always legion, its Start always
+	// startCurl, and its Stderr, where unset, the proxy's standard error.
+	tlsTimeouts tlstimeout.Recorder
 }
 
 // connectorOptions are the Cloud SQL connector's options for a pod. The connector uses automatic
@@ -590,10 +594,14 @@ func connectorOptions(ctx context.Context, signer Signer, google googleEndpoints
 	var iam []option.ClientOption
 	switch {
 	case signer.WriterAudience != "":
-		tlsTimeouts := &tlstimeout.Recorder{Client: "legion", Stderr: os.Stderr, Start: startCurl}
+		tlsTimeouts := google.tlsTimeouts
+		tlsTimeouts.Client, tlsTimeouts.Start = "legion", startCurl
+		if tlsTimeouts.Stderr == nil {
+			tlsTimeouts.Stderr = os.Stderr
+		}
 		// The exchange takes its HTTP client from the context (oauth2.HTTPClient), as the
 		// metadata endpoint's does, so the bound reaches it there.
-		exchange := context.WithValue(ctx, oauth2.HTTPClient, &http.Client{Timeout: writerCallTimeout, Transport: tlstimeout.Transport(http.DefaultTransport, tlsTimeouts)})
+		exchange := context.WithValue(ctx, oauth2.HTTPClient, &http.Client{Timeout: writerCallTimeout, Transport: tlstimeout.Transport(http.DefaultTransport, &tlsTimeouts)})
 		federated, err := externalaccount.NewTokenSource(exchange, externalaccount.Config{
 			Audience:         signer.WriterAudience,
 			SubjectTokenType: JWTTokenType,
@@ -608,7 +616,7 @@ func connectorOptions(ctx context.Context, signer Signer, google googleEndpoints
 		// oauth2.Transport's own nil Base was (tlstimeout.Transport).
 		iam = []option.ClientOption{option.WithHTTPClient(&http.Client{Timeout: writerCallTimeout, Transport: &oauth2.Transport{
 			Source: oauth2.ReuseTokenSourceWithExpiry(nil, federated, writerTokenEarlyRefresh),
-			Base:   tlstimeout.Transport(google.iam, tlsTimeouts),
+			Base:   tlstimeout.Transport(google.iam, &tlsTimeouts),
 		}})}
 	case google.iam != nil:
 		iam = []option.ClientOption{option.WithHTTPClient(&http.Client{Transport: google.iam})}
