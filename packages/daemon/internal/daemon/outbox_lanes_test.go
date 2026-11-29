@@ -832,10 +832,12 @@ func TestTheLaneWritesOneIssuesStatusesInOrderWhenTheOlderFailsFirst(t *testing.
 }
 
 // Two notices of one tree for one architect, from two issues, reach it in the order they were
-// written though they run on two lanes: the newer finds the older unfinished and waits
-// (errNoticeWaits) on its first backoff, and once the older has gone and that backoff's timer
-// fires, the newer is published — after the older, never before it.
-func TestANewerNoticeOnAnotherLaneWaitsBehindTheOlderAndFollowsItAfterOneBackoff(t *testing.T) {
+// written though they run on two lanes: the newer finds the older unfinished and waits for that
+// notice's end (record.WaitForRow, the newest earlier notice to its architect), its lane's backoff
+// armed, and the older's finish makes it due at once and wakes its lane (finishedWaits,
+// dispatch://INFRA-4131/spec#b-r-wait-event): the newer is published right after the older, with
+// the clock where it stood and no timer fired — after the older, never before it.
+func TestANewerNoticeOnAnotherLaneWaitsBehindTheOlderAndFollowsItsEnd(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	noticeTree(t, pool, record.NewStore(), false)
@@ -862,15 +864,13 @@ func TestANewerNoticeOnAnotherLaneWaitsBehindTheOlderAndFollowsItAfterOneBackoff
 	}
 
 	publisher.gate.open()
-	testwait.Eventually(t, "the older notice was published and finished", func() bool {
-		_, delivered := publisher.snapshot()
-		return len(delivered) == 1 && outboxRows(t, pool) == 1
+	at := clock.Now()
+	testwait.Eventually(t, "the older notice was published and finished, and the newer followed it", func() bool {
+		return outboxRows(t, pool) == 0
 	})
-	clock.advance(backoff)
-	if fired := clock.fire(backoff); fired != 1 {
-		t.Fatalf("backoff timers fired = %d, want the newer notice's lane's", fired)
+	if now := clock.Now(); !now.Equal(at) {
+		t.Fatalf("the clock moved from %s to %s, want the newer published at the older's end with no timer fired", at, now)
 	}
-	testwait.Eventually(t, "the newer notice followed", func() bool { return outboxRows(t, pool) == 0 })
 	_, delivered := publisher.snapshot()
 	messages := make([]string, len(delivered))
 	for i, published := range delivered {

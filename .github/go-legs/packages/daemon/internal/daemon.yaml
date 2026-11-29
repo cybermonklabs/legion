@@ -727,7 +727,7 @@
   - TestAKeptAndARelayedChangesRequestStandAlikeOnceTheGateLeavesTheirDocument  # 0.4 s
   - TestAKeptApprovalAndANewsItemAgreeOnThePersonsWord  # 0.7 s
   - TestAKeptDecisionIsToldOnceWhenACatchUpOutlivesItsLease  # 2.1 s
-  - TestAKeptDecisionIsToldOnceWhenAReHeldCatchUpOutlivesItsLease  # 1.7 s
+  - TestAKeptDecisionIsToldOnceWhenAnUnconfirmedCatchUpOutlivesItsLease  # 1.7 s
   - TestAKeptPodGetsARoundOverADriftThatBreaksIt  # 0.3 s
   - TestAKeptPodsMomentFallsBeforeATurnThatStartedAsItsRoundRead  # 0.3 s
   - TestAKeptPodsNoticeGoesToTheControllerWhenNoArchitectWillHearIt  # 0.6 s
@@ -763,7 +763,7 @@
   - TestAMintGitHubRefusesIsRefusedWithTheMintSentence  # 0.7 s
   - TestAMoveDecidedOnAnOlderReadKeepsTheNewerHeadHandedOver  # 0.0 s
   - TestANeverOpenedTreesLingerClosesFinishWithoutRetrying  # 0.4 s
-  - TestANewerNoticeOnAnotherLaneWaitsBehindTheOlderAndFollowsItAfterOneBackoff  # 0.2 s
+  - TestANewerNoticeOnAnotherLaneWaitsBehindTheOlderAndFollowsItsEnd  # 0.2 s
   - TestANewsOnlyStartForAMemberWhosePhaseMovedFinishesWithoutActing  # 0.1 s
   - TestANewsOnlyStartForAnAcceptingMemberReachesItsOwningArchitectInTheHolderForm  # 0.1 s
   - TestANewsOnlyStartIsQueuedForALiveReviewer  # 0.1 s
