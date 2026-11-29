@@ -634,6 +634,21 @@ func (s *Store) issueRelease(ctx context.Context, project string, release IssueR
 		if !may {
 			return nil
 		}
+		// The post-pause repair must not take a round's pod. If a round
+		// appeared after its workspace read, cancel rather than reusing that
+		// read after the round replaces the pod.
+		if decision.SuspendsNoRole {
+			var updating bool
+			if err := tx.QueryRow(ctx, `select exists (select 1 from claims c
+				join project_pause_pod_holds h on lower(h.project) = c.project and h.issue = c.issue and h.ended_at is null
+				where c.project = $1 and c.issue = $2 and c.update_round <> '')`, project, release.Issue).Scan(&updating); err != nil {
+				return err
+			}
+			if updating {
+				decision.Cause = ReleaseCauseOvertaken
+				return nil
+			}
+		}
 		// The release's own check is its workspace-check row inside the mark's range, the range
 		// holds reads; a check below it is an earlier release's and holds no pod of this one. The
 		// row's kind keeps the name of the save it replaced (record.OutboxKindIssueBundle

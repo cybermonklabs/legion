@@ -9870,7 +9870,7 @@ A start inside the idle period therefore finds the workspace as the stopped role
 
 Of the reasons that hold such a pod past the idle period, the daemon writes five to its hold records, each under a name of its own:
 a claim of the issue still records a process (`unowned_claim_process`), a suspension that holds — the operator's or the controller's — is over a claim (`unowned_operator_suspended`, a name that says the operator's alone and stands for both), a task, notice, message or start waits for delivery to a role of the issue (`unowned_delivery_waiting`), a decline or the launcher's read says the disk holds unpushed work (`unowned_unpushed_work`), and the launcher could not read the disk (`unowned_workspace_unread`).
-A project's pause adds a sixth, `unowned_pause_held`, for a pod the pause holds, and the daemon records a pod this rule would release while the project is paused under `paused` ([Pausing a project](#pausing-a-project)).
+A project's pause adds a sixth, `unowned_pause_held`, while the pause is active or a held pod still has a live or queued claim, a recorded process or an open update round. After resume, other held pods pass through the same workspace check as any unowned pod. The daemon records a pod this rule would release while the project is paused under `paused` ([Pausing a project](#pausing-a-project)).
 The rule answers six reasons more, which the daemon counts in the per-pass line of its log and writes to no record:
 the issue's Sandbox has gone already (`unowned_sandbox_gone`), the issue or its tree root has left the workflow or lingers (`unowned_tree_not_live`), a release of the pod is already running (`unowned_releasing`), a live claim holds the pod again (`unowned_claim_live`), the record holds no claim of the issue at all (`unowned_no_claim`), and the pod did something inside the period (`unowned_not_idle`).
 `unowned_sandbox_gone` is the word an operator reads most, and it is no fault.
@@ -10447,8 +10447,11 @@ From the moment the pause stops one role of a pod, it holds that pod (`project_p
 A held pod keeps its disk, with the work that its roles did not push.
 These rules pass over it:
 
-- the idle release takes no pod of a project that is paused (`paused`) and no held pod (`pause_held`), and the release of a pod no claim owns takes no held pod (`unowned_pause_held`).
-  The daemon writes each of the three names to its hold records ([Idle release](#idle-release));
+- the idle release takes no pod of a project that is paused (`paused`) and no held pod (`pause_held`).
+  After the pause ends, the unowned-pod pass can release a held pod whose claims all stopped, record no process and have no open update round.
+  It applies its usual quiet period, delivery and suspension checks, and reads a pod-owned disk through its launcher before deletion.
+  Unpushed work or an unreadable disk keeps the pod and its pause hold; a Sandbox-owned volume stays with its suspended Sandbox.
+  The daemon records `paused`, `pause_held` or `unowned_pause_held` while that pause condition keeps the pod; after resume it records the delivery, workspace or other condition that keeps an unused pod ([Idle release](#idle-release));
 
 - an update round neither replaces a held pod nor reaches its bound.
   The round waits and tells nobody, and no round opens over a held pod, the one the controller's `replace_pod` asks for included: while the project is paused that request is refused 409 `PROJECT_PAUSED` before the daemon is asked, and over a held pod it is refused 409 `POD_HELD_BY_PAUSE`, for the hold of a pause that began after that check as for a hold the resume left on a pod none of whose roles runs yet (`openPodUpdateUnderLimits`, `internal/daemon/podupdate.go`, and `postRequestedPodUpdate`, `internal/daemon/podupdate_request.go`).
@@ -10470,10 +10473,10 @@ A hold ends in one of three ways, and its record says which (`project_pause_pod_
 
 - `ready`: a role of the pod became ready again, at a launch the resume released or at any later wake;
 
-- `deleted`: a close, a park, a linger, the end of a production check's look or a tree's teardown deleted the pod.
-  Each of these deletes a pod during a pause as it does at any other time.
+- `deleted`: a close, a park, a linger, the end of a production check's look, a tree's teardown or a successful post-pause unowned release took the pod.
+  A post-pause release ends the hold only after teardown succeeds; the other paths act during a pause as they do at any other time.
 
-So a pod whose roles were all stopped stays after the resume until a role of it runs again, and it holds its reservation for that long.
+A stopped pod stays after resume until a role runs again or the unowned-pod pass proves it safe to release.
 Once its hold has ended, the idle release decides the pod as it decides any other.
 
 **Wakes and messages while the project is paused.**
@@ -10610,7 +10613,7 @@ A later roll forward would then read that open pause, and hold every launch, tas
 A project that is not paused answers `PROJECT_NOT_PAUSED`, and this step is done.
 
 **Resume one role of each pod that a pause still holds.**
-A pod's hold stands after the resume until a role of the pod runs again ([Pausing a project](#pausing-a-project)), and an earlier release reads no hold.
+A pod's hold can stand after resume until a role of the pod runs again or its disk is proven safe to release ([Pausing a project](#pausing-a-project)); an earlier release reads no hold.
 To that release, a held pod in which no role is live is a pod no claim owns, and it deletes such a pod after the idle period, with the disk and the unpushed work on it, and saves nothing ([Idle release](#idle-release)).
 List the pods that are still held, with the project's Dispatch key in place of `<KEY>`:
 

@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+    Release unused issue pods after a project pause ends without waking idle roles.
+    The existing launcher read keeps pod-owned disks with unpushed or unreadable
+    work; Sandbox-owned volumes stay with their suspended Sandbox. Queued launches,
+    recorded processes and open update rounds keep their pods.
+time: 2026-11-29T08:46:10Z
+custom:
+    Issue: INFRA-6576
