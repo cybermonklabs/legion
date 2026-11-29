@@ -57,7 +57,6 @@ export function NameVersionDialog({
   };
 
   const handleInputKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
-    // The Enter that confirms an input method's word is the input method's, not the save.
     if (event.key !== "Enter" || inputMethodKey(event)) {
       return;
     }

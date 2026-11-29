@@ -408,7 +408,6 @@ export function InPlaceField({
       timer.current = window.setTimeout(save, SAVE_AFTER_MS);
     },
     onKeyDown: (event: KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
-      // The Enter that ends an input method's composition is no Enter of the reader's.
       if (event.key !== "Enter" || inputMethodKey(event)) return;
       event.preventDefault();
       save();

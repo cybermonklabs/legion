@@ -259,8 +259,7 @@ export function OpenedRecord({
         // page's keys never hear it: the record takes the caret out here, and marks the press
         // handled so the page's Escape does not close the record on it as well. A field holds
         // the caret where it takes typed text as the page's keys read it (`takesTypedText`), so
-        // Escape on a checkbox or a button is the page's. The Escape that drops an input method's
-        // composition is the input method's, and the caret stays (`inputMethodKey`).
+        // Escape on a checkbox or a button is the page's.
         if (event.key !== "Escape" || inputMethodKey(event)) return;
         if (!(event.target instanceof HTMLElement) || !takesTypedText(event.target)) return;
         event.preventDefault();

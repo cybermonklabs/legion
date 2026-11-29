@@ -302,8 +302,7 @@ function UnassignedRow({
         <form className="flex flex-wrap items-end gap-2" onSubmit={declareNone}>
           {/* The form lays its boxes out in a row, so the label the field wraps the box in is
               what flexes. An empty reason is refused by `declareNone` rather than by the
-              browser, the box being the shared field now. Enter writes a line; Ctrl/Cmd+Enter
-              saves, through the form's own submit. */}
+              browser, the box being the shared field now. */}
           <MentionField
             body={reason}
             className="min-h-11! text-sm"

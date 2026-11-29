@@ -520,8 +520,6 @@ export function RepoControl({
                   focusHeld.current = true;
                 }}
                 onKeyDown={(event) => {
-                  // The Enter that confirms an input method's word is the input method's, not
-                  // the write, and so is the Escape that ends its composition, not the restore.
                   if (inputMethodKey(event)) return;
                   if (event.key === "Enter") {
                     event.preventDefault();

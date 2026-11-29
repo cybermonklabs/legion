@@ -494,7 +494,7 @@ test("Escape closes the open card", async () => {
   }
 });
 
-// The Escape that ends an IME composition is the composition's (decision 325), marked
+// The Escape that ends an IME composition is the composition's, marked
 // `isComposing`, or sent unmarked with keyCode 229 after the composition's end, as Safari sends it
 // (WebKit bug 165004): the open card stays open and the key goes on to the page, which the card's
 // capture listener on `document` would stop. An Escape after the composition closes the card and

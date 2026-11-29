@@ -7,8 +7,9 @@ import { inputMethodKey } from "./inputMethodKey";
  * adds a line, which this function leaves to the textarea. A new text box calls it from its
  * `onKeyDown` rather than reading Enter itself, so every box answers the same keys.
  *
- * The live view's composer is the one exception: there Enter alone sends, as it does in a chat
- * (`ComposerPrimitive` in `features/agent-view/AgentThread.tsx`).
+ * Enter alone sends in two boxes, against that rule: the live view's composer (`ComposerPrimitive`
+ * in `features/agent-view/AgentThread.tsx`) and the box at the foot of the new issue page
+ * (`sendOnEnter` in `features/conversation/MentionComposer.tsx`).
  *
  * A field whose draft is still taking a picture passes `disabled` while the upload is out, and
  * the key then submits nothing: a draft sent before its upload lands would go without the picture.

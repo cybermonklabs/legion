@@ -282,6 +282,9 @@ const SHOWN_COMMANDS = 50;
  *  search again and put its highlight back on the first row at every frame the view renders. */
 const NO_COMMANDS: readonly AgentStreamCommand[] = [];
 
+/** The character that opens the slash list and starts the token a pick replaces or drops. */
+const SLASH = "/";
+
 /** Where the `/name` token that starts at `offset` ends: at the first space after the slash,
  *  else at the end of the message. The span a command pick replaces (`slashAtCaret`) and a mode
  *  pick drops. */
@@ -493,7 +496,7 @@ function ModePicks({
         if (mode === undefined) return false;
         const text = aui.composer.getState().text;
         const offset = triggerOffset.current;
-        const end = commandNameEnd(text, offset, "/");
+        const end = commandNameEnd(text, offset, SLASH);
         const resume = text[end] === " " ? end + 1 : end;
         aui.composer.setText(text.slice(0, offset) + text.slice(resume));
         setCursorPosition(offset);
@@ -537,7 +540,7 @@ function SlashCommands({
     <ComposerPrimitive.Unstable_TriggerPopover
       adapter={adapter}
       aria-label="Slash commands"
-      char="/"
+      char={SLASH}
       className={`absolute right-0 bottom-full left-0 z-10 mb-2 flex max-h-72 flex-col gap-1 overflow-y-auto rounded-lg border p-1 shadow-lg ${card}`}
       matcher={matcher}
     >
@@ -661,7 +664,6 @@ export function AgentThread({
   const upload = useDraftUpload((text) =>
     aui.composer.setText(appendToDraft(aui.composer.getState().text, text))
   );
-  const uploadOwner = useMemo(() => ({ session: sessionId }), [sessionId]);
   // The picture is in the draft only once the upload lands, so a message sent before that would
   // go without it and the picture's line would join whatever is typed next. Send says the upload
   // is what holds it and the form refuses the send under it, so neither way out of this box
@@ -783,8 +785,8 @@ export function AgentThread({
           // the text the browser would have pasted never reaches the box. `onDragOver` is what
           // makes the form a drop target at all - without it the browser opens the file.
           onDragOver={(event) => event.preventDefault()}
-          onDrop={(event) => upload.drop(event, uploadOwner)}
-          onPaste={(event) => upload.paste(event, uploadOwner)}
+          onDrop={(event) => upload.drop(event, { session: sessionId })}
+          onPaste={(event) => upload.paste(event, { session: sessionId })}
           // Where both ways out of this box arrive - the button's press and Enter, which
           // assistant-ui's input turns into this form's own submit - so this is the one place a
           // picture still uploading holds the message: the composer root runs its send only

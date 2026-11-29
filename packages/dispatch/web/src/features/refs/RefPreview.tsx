@@ -778,8 +778,6 @@ export function RefPreviewHost(_props: { surface?: DispatchReadingSurface }): Re
     // layer, so Escape dismisses it alone and leaves the dialog beneath (the search palette)
     // open. With no open card the key passes through untouched.
     const onKeyDown = (event: KeyboardEvent) => {
-      // The Escape that ends an input method's composition is the input method's, and the open
-      // card stays (`inputMethodKey`).
       if (inputMethodKey(event)) return;
       if (event.key === "Escape" && state?.phase === "open") {
         event.stopPropagation();

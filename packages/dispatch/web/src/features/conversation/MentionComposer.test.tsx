@@ -2304,7 +2304,7 @@ test("Ctrl+Enter sends while Enter, whitespace, and IME composition leave the dr
     await user.click(field);
     await user.keyboard("{Control>}a{/Control}");
     await user.paste("still composing");
-    pressInputMethodKey(field, "Enter", COMPOSING);
+    pressInputMethodKey(field, "Enter", COMPOSING, { ctrlKey: true });
     expect(createComment).not.toHaveBeenCalled();
     field.focus();
     await user.keyboard("{Control>}{Enter}{/Control}");

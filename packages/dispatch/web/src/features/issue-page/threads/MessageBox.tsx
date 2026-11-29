@@ -169,8 +169,6 @@ export function MessageBox({
           }}
           onKeyDown={(event) => {
             if (submitOnModifiedEnter(event)) return;
-            // The Escape that drops an input method's composition gives up the composition, not
-            // the box (`inputMethodKey`).
             if (event.key === "Escape" && onLeave !== undefined && !inputMethodKey(event)) {
               event.preventDefault();
               event.stopPropagation();

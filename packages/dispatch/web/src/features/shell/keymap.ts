@@ -554,8 +554,6 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
       return [...described.values()];
     },
     handleKeyDown(event) {
-      // The registry passes over every input method's key, Safari's keyCode 229 included
-      // (`inputMethodKey`), as it passes over a key already handled and a modifier on its own.
       if (event.defaultPrevented || inputMethodKey(event) || MODIFIER_KEYS[event.key] === true) {
         return;
       }

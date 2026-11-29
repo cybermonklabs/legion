@@ -30,8 +30,6 @@ export function usePanelDismiss({
   useEffect(() => {
     if (!open) return;
     const closeOnEscape = (event: KeyboardEvent) => {
-      // The Escape that ends an input method's composition is the input method's, and the
-      // panel stays open (`inputMethodKey`).
       if (inputMethodKey(event)) return;
       if (event.key !== "Escape") return;
       // The panel is what Escape acts on while it stands open, not the view behind it.
