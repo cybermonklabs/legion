@@ -601,7 +601,7 @@ func (p *projectPause) endLiveHolds(ctx context.Context, ended store.Pause) {
 // own, the context claimCall makes for it of ctx (plan.claimCall at boot).
 func (p *projectPause) askBootStops(ctx context.Context, open store.Pause, claimCall func(context.Context, string) (context.Context, context.CancelFunc)) error {
 	at := p.now().UTC()
-	asking, endAsking := claimCall(ctx, "ask live pause stops")
+	asking, endAsking := claimCall(ctx, askLivePauseStopsCall)
 	err := store.Transact(asking, p.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		asked, err := p.store.AskLivePauseStops(ctx, open.ID, at, pause.StopRow)
 		if err != nil || len(asked) == 0 {
@@ -617,7 +617,7 @@ func (p *projectPause) askBootStops(ctx context.Context, open store.Pause, claim
 	if err != nil {
 		return err
 	}
-	expediting, endExpediting := claimCall(ctx, "expedite pause stops")
+	expediting, endExpediting := claimCall(ctx, expeditePauseStopsCall)
 	defer endExpediting()
 	return store.Transact(expediting, p.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		again, err := p.store.ExpeditePauseStops(ctx, open.ID, at)

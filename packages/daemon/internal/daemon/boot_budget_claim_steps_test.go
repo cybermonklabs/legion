@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -30,7 +31,6 @@ const lockPoll = 50 * time.Millisecond
 // names for a statement that waits on it.
 type testLock struct {
 	what string
-	conn *pgx.Conn
 	tx   pgx.Tx
 	pid  int
 }
@@ -69,7 +69,7 @@ func holdLock(t *testing.T, poolConfig *pgxpool.Config, what, statement string, 
 	if _, err := tx.Exec(ctx, statement, args...); err != nil {
 		t.Fatalf("take the lock on %s: %v", what, err)
 	}
-	l := &testLock{what: what, conn: conn, tx: tx}
+	l := &testLock{what: what, tx: tx}
 	if err := tx.QueryRow(ctx, "select pg_backend_pid()").Scan(&l.pid); err != nil {
 		t.Fatalf("read the backend that holds the lock on %s: %v", what, err)
 	}
@@ -119,11 +119,9 @@ func waiterOn(ctx context.Context, pool *store.Pool, like string, locks ...*test
 			return lockWaiter{}, false, err
 		}
 		for _, l := range locks {
-			for _, blocker := range blockers {
-				if int(blocker) == l.pid {
-					w.lock = l
-					return w, true, nil
-				}
+			if slices.Contains(blockers, int32(l.pid)) {
+				w.lock = l
+				return w, true, nil
 			}
 		}
 	}
@@ -183,7 +181,7 @@ type heldWrite struct {
 func holdEachWrite(t *testing.T, pool *store.Pool, done <-chan error, logs *syncBuffer, hold time.Duration, locks ...*testLock) []heldWrite {
 	t.Helper()
 	ctx := testwait.Context(t)
-	pending := append([]*testLock(nil), locks...)
+	pending := slices.Clone(locks)
 	var held []heldWrite
 	for len(pending) > 0 {
 		w := awaitWaiter(t, pool, done, logs, fmt.Sprintf("a write of the daemon's (%d of %d)", len(held)+1, len(locks)), "%", pending...)
@@ -207,12 +205,8 @@ func holdEachWrite(t *testing.T, pool *store.Pool, done <-chan error, logs *sync
 				w.lock.what, time.Since(w.began), err, errors.Is(err, context.DeadlineExceeded), logs)
 		}
 		held = append(held, heldWrite{waiter: w, committed: w.lock.commit(t)})
-		for i, l := range pending {
-			if l == w.lock {
-				pending = append(pending[:i], pending[i+1:]...)
-				break
-			}
-		}
+		i := slices.Index(pending, w.lock)
+		pending = slices.Delete(pending, i, i+1)
 	}
 	return held
 }
@@ -246,12 +240,10 @@ func seedUnfinishedLaunches(t *testing.T, cfg config.Config, issues ...string) [
 	if err != nil {
 		t.Fatal(err)
 	}
+	mint := projectTokens(t, project)
 	tokens := make([]claim.Token, len(issues))
 	for i, issue := range issues {
-		token, err := claim.NewToken(project, issue, claim.RoleReviewer)
-		if err != nil {
-			t.Fatal(err)
-		}
+		token := mint(issue, claim.RoleReviewer)
 		putClaim(t, cfg, supervise.Claim{
 			Token: token, Project: project, Tree: "LEGION-1", Issue: issue, Role: claim.RoleReviewer,
 			Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)),
@@ -282,10 +274,11 @@ func holdClaimRows(t *testing.T, poolConfig *pgxpool.Config, tokens ...claim.Tok
 // cleanly.
 //
 // The test reads which claim a write waits on from the transaction pg_blocking_pids names, so it
-// needs no order of the claims. It reads the first write's start from PostgreSQL
-// (pg_stat_activity.query_start) and the second's end as no earlier than the test's commit of the
-// second lock, so the two writes outlasted bootTimeout by what the test read, not by how long it
-// slept.
+// needs no order of the claims. It reads each write's start from PostgreSQL
+// (pg_stat_activity.query_start) and requires the second to have begun only after the test let
+// the first go: with holdEachWrite's check that each still waited on its lock just before the
+// test let it go, that proves the two writes ran one after the other and each waited the whole
+// hold, more than bootTimeout together, by what the test read, not by how long it slept.
 //
 // The control: the shared budget the boot ran its steps on before this change (bootBudget, from
 // which starting was derived). The second write meets that budget's deadline at about 30 s while
@@ -308,9 +301,9 @@ func TestBootBudgetClaimStepsLongerThanOneBoundTogetherStillStart(t *testing.T) 
 	awaitStarted(t, done, logs)
 
 	first, second := writes[0], writes[1]
-	if took := second.committed.Sub(first.waiter.began); took <= bootTimeout {
-		t.Errorf("the test let the second write (on %s) go %s after the first (on %s) began, want more than bootTimeout (%s): the two writes did not outlast one budget",
-			second.waiter.lock.what, took, first.waiter.lock.what, bootTimeout)
+	if !second.waiter.began.After(first.committed) {
+		t.Errorf("the second write (on %s) began at %s, no later than the test let the first (on %s) go at %s: the two calls overlapped, so one budget could have covered both",
+			second.waiter.lock.what, second.waiter.began.UTC().Format(time.RFC3339Nano), first.waiter.lock.what, first.committed.UTC().Format(time.RFC3339Nano))
 	}
 	stopRun(t, cancel, done, logs, stopHangGuard(stopBudget))
 }

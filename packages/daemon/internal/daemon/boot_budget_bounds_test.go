@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,31 +24,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
-
-// The names bootCallBegan is told the boot's bounded calls by (plan.bootCallContext), one for each
-// row of the boot's calls table the tests here read; restoreWriteCall, stopControllerCall and
-// suspendCall name a call by the claim it is made for.
-const (
-	heldCatchUpsRestoreCall      = "restore held catch-ups"
-	pauseReadCall                = "pause read"
-	startStoppedResumeClocksCall = "start stopped resume clocks"
-	holdRecordedSessionsCall     = "hold recorded sessions"
-	askLivePauseStopsCall        = "ask live pause stops"
-	expeditePauseStopsCall       = "expedite pause stops"
-	readControllerRecordCall     = "read controller record"
-	mintControllerCall           = "mint controller"
-	readSessionConflictsCall     = "read session conflicts"
-)
-
-// restoreWriteCall is the name of the restore's write of the claim token (supervisor.restore).
-func restoreWriteCall(token claim.Token) string { return "restore write " + string(token) }
-
-// stopControllerCall is the name of the boot's stop of the controller's claim token, the
-// Handle(RequestStop) of stopLaunchedController.
-func stopControllerCall(token claim.Token) string { return "stop controller " + string(token) }
-
-// suspendCall is the name of the boot's suspension of the claim token (suspendSessionConflicts).
-func suspendCall(token claim.Token) string { return "suspend " + string(token) }
 
 // boundSlack is how far the bound a call was given may be from the one a test expects: the
 // moment bootCallContext reads the clock and the deadline context.WithTimeout sets are a few
@@ -284,10 +260,7 @@ func openTestStore(t *testing.T, cfg config.Config) *store.Store {
 // order of issues.
 func seedSessionTakers(t *testing.T, cfg config.Config, issues ...string) []claim.Token {
 	t.Helper()
-	project, err := claim.ProjectToken(cfg.Project)
-	if err != nil {
-		t.Fatal(err)
-	}
+	project := claimProjectOf(t, cfg)
 	token := projectTokens(t, project)
 	holder := token("LEGION-900", claim.RoleImplementer)
 	rows := []conflictRow{{holder, "LEGION-900", "ses_held", "/sessions/900.jsonl", supervise.StateIdle}}
@@ -485,13 +458,14 @@ func TestBootBudgetAStopDuringAClaimStepEndsTheBootAtOnce(t *testing.T) {
 // No single fixed budget covers two or more of the boot's claim steps, nor a loop over claims:
 // each call has a bound of its own (dispatch://INFRA-6261/spec#b-r-claim-steps). In each subtest
 // two calls each take hold, more than half of one bound and less than all of it, so each ends
-// inside its own bound and the two together outlast one; the daemon must start, the second call
-// must end more than one bound after the first began, and each call's report must give it its
-// bound.
+// inside its own bound and the two together outlast one; the daemon must start, the two calls
+// must have run one after the other, each waiting its whole hold, and each call's report must
+// give it its bound.
 //
 //   - two suspensions, at the production scale: the session-conflict loop suspends two claims,
 //     each of which waits 18 s (three fifths of bootTimeout) in the runtime on its context
-//     (heldSuspend), so the two pass 30 s together, each inside its own bootCallBound.
+//     (heldSuspend), so the two pass 30 s together, each inside its own bootCallBound; the second
+//     must end more than bootTimeout after the first began, as heldSuspend times them.
 //     TestBootBudgetClaimStepsLongerThanOneBoundTogetherStillStart holds the restore's loop at
 //     that scale.
 //   - two restore writes, at the seam's scale (bootCall 5 s, hold 3 s): the restore's loop writes
@@ -499,6 +473,11 @@ func TestBootBudgetAStopDuringAClaimStepEndsTheBootAtOnce(t *testing.T) {
 //   - two steps, at the seam's scale: holdRecordedSessions' insert waits on the test's uncommitted
 //     claim_sessions row of a name it inserts (TestARestoredClaimTakesNoSessionBeforeTheBootHoldsIt's
 //     seed), then the restore's write waits on the test's row lock of the claim it repairs.
+//
+// In the two subtests at the seam's scale, the second call's statement must begin
+// (pg_stat_activity.query_start) only after the test let the first go: with holdEachWrite's check
+// that each still waited on its lock just before the test let it go, that proves the two calls
+// ran one after the other and each waited the whole hold, more than bootCall together.
 //
 // The control: one budget around both calls, the shared budget the boot ran its steps on before
 // this change, or a fixed budget around the loop even with a bound of its own on each call. The
@@ -558,9 +537,9 @@ func TestBootBudgetEachCallOfALoopOrAStepHasItsOwnBound(t *testing.T) {
 
 		writes := holdEachWrite(t, st.Pool(), done, logs, hold, locks...)
 		awaitStarted(t, done, logs)
-		if took := writes[1].committed.Sub(writes[0].waiter.began); took <= bound {
-			t.Errorf("the test let the second write (on %s) go %s after the first (on %s) began, want more than bootCall (%s)",
-				writes[1].waiter.lock.what, took, writes[0].waiter.lock.what, bound)
+		if !writes[1].waiter.began.After(writes[0].committed) {
+			t.Errorf("the second write (on %s) began at %s, no later than the test let the first (on %s) go at %s: the two calls overlapped, so one budget could have covered both",
+				writes[1].waiter.lock.what, writes[1].waiter.began.UTC().Format(time.RFC3339Nano), writes[0].waiter.lock.what, writes[0].committed.UTC().Format(time.RFC3339Nano))
 		}
 		for _, token := range tokens {
 			calls.requireBound(t, restoreWriteCall(token), bound)
@@ -585,9 +564,9 @@ func TestBootBudgetEachCallOfALoopOrAStepHasItsOwnBound(t *testing.T) {
 		if steps[0].waiter.lock != names {
 			t.Errorf("the first call of the boot to wait on the test's locks waited on %s, want holdRecordedSessions' insert waiting on %s", steps[0].waiter.lock.what, names.what)
 		}
-		if took := steps[1].committed.Sub(steps[0].waiter.began); took <= bound {
-			t.Errorf("the test let the second call (on %s) go %s after the first (on %s) began, want more than bootCall (%s)",
-				steps[1].waiter.lock.what, took, steps[0].waiter.lock.what, bound)
+		if !steps[1].waiter.began.After(steps[0].committed) {
+			t.Errorf("the second call (on %s) began at %s, no later than the test let the first (on %s) go at %s: the two calls overlapped, so one budget could have covered both",
+				steps[1].waiter.lock.what, steps[1].waiter.began.UTC().Format(time.RFC3339Nano), steps[0].waiter.lock.what, steps[0].committed.UTC().Format(time.RFC3339Nano))
 		}
 		calls.requireBound(t, holdRecordedSessionsCall, bound)
 		calls.requireBound(t, restoreWriteCall(launch), bound)
@@ -624,7 +603,8 @@ type lockOnCall struct {
 	// ended is the test's own context: a call still waiting for the lock when the test ends goes
 	// on without it.
 	ended context.Context
-	once  sync.Once
+	// called is set by the first call of take, the one that asks.
+	called atomic.Bool
 }
 
 func newLockOnCall(t *testing.T) *lockOnCall {
@@ -634,9 +614,7 @@ func newLockOnCall(t *testing.T) *lockOnCall {
 // take asks the test for its lock and waits until the test holds it. Only the first call asks;
 // a later one takes nothing.
 func (l *lockOnCall) take() {
-	first := false
-	l.once.Do(func() { first = true })
-	if !first {
+	if !l.called.CompareAndSwap(false, true) {
 		return
 	}
 	l.asked <- struct{}{}
@@ -671,7 +649,8 @@ type rowRuntime struct {
 	lock   *lockOnCall
 	began  chan time.Time
 	ended  chan runtimeCallEnded
-	once   sync.Once
+	// called is set by the row's call, the first call of method on the row's claim (rowCall).
+	called atomic.Bool
 }
 
 func newRowRuntime(t *testing.T, base *fake.Runtime, method string, token claim.Token, lock *lockOnCall) *rowRuntime {
@@ -704,9 +683,7 @@ func (r *rowRuntime) rowCall(method string, token claim.Token) bool {
 	if method != r.method || token != r.claim {
 		return false
 	}
-	first := false
-	r.once.Do(func() { first = true })
-	return first
+	return r.called.CompareAndSwap(false, true)
 }
 
 // heldCall is the row's call: it has the test take the row's lock, or waits on ctx.
@@ -866,8 +843,10 @@ func awaitLogged(t *testing.T, logs *syncBuffer, msg, instead string, until time
 		if line := logLine(log, msg); line != "" {
 			return lineTime(t, line)
 		}
-		if line := logLine(log, instead); instead != "" && line != "" {
-			t.Fatalf("the daemon logged %q before %q: %s; log:\n%s", instead, msg, line, log)
+		if instead != "" {
+			if line := logLine(log, instead); line != "" {
+				t.Fatalf("the daemon logged %q before %q: %s; log:\n%s", instead, msg, line, log)
+			}
 		}
 		if time.Now().After(until) {
 			t.Fatalf("the daemon had not logged %q by %s; log:\n%s", msg, until.UTC().Format(time.RFC3339Nano), log)
@@ -1044,7 +1023,7 @@ func TestBootBudgetEachClaimStepCallEndsAtItsOwnBound(t *testing.T) {
 	// inside a Handle.
 	const bound, inside = 5 * time.Second, 2 * time.Second
 	for _, row := range []struct {
-		row, call string
+		row, name string
 		run       func(t *testing.T)
 	}{
 		{"1", "pause read", func(t *testing.T) {
@@ -1220,9 +1199,7 @@ func TestBootBudgetEachClaimStepCallEndsAtItsOwnBound(t *testing.T) {
 		}},
 		{"11b", "suspension claim write", func(t *testing.T) {
 			// The Suspend takes the lock; between it and the suspension's write the boot makes the
-			// activity read, which a row lock does not block, and the clean stop's ask of the hold,
-			// which writes claim_sessions alone (store.HoldSessions; it has no foreign key to
-			// claims).
+			// activity read alone, which a row lock does not block.
 			cfg := testConfig(t)
 			taker := seedSessionTakers(t, cfg, "LEGION-901")[0]
 			st := openTestStore(t, cfg)
@@ -1258,7 +1235,7 @@ func TestBootBudgetEachClaimStepCallEndsAtItsOwnBound(t *testing.T) {
 		}},
 		{"11e", "suspension pending delivery write", func(t *testing.T) {
 			// The Suspend takes the lock; between it and settle's write the suspension reads the
-			// activity, asks the hold (claim_sessions) and writes the suspended claim alone.
+			// activity and writes the suspended claim alone.
 			cfg := testConfig(t)
 			taker := seedSessionTakers(t, cfg, "LEGION-901")[0]
 			st := openTestStore(t, cfg)
@@ -1321,7 +1298,7 @@ func TestBootBudgetEachClaimStepCallEndsAtItsOwnBound(t *testing.T) {
 			stopRun(t, b.cancel, b.done, b.logs, stopHangGuard(stopBudget))
 		}},
 	} {
-		t.Run(row.row+" "+row.call, func(t *testing.T) {
+		t.Run(row.row+" "+row.name, func(t *testing.T) {
 			t.Parallel()
 			row.run(t)
 		})

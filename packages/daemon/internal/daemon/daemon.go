@@ -140,12 +140,14 @@ const (
 	// stop of the daemon ends. The reconciliation is the one step of that start which ends without
 	// failing the boot when its time runs out: it answers false, the unfinished launches stay
 	// uncertain, and the relaunch pass retries it at the orphan sweep's cadence
-	// (relaunchUnfinished). When the boot's steps still ran on one shared budget, a reconciliation
-	// could spend all of it and still let the boot go on, handing the step after it an expired
-	// context, as INFRA's boot of 2026-11-27 did, whose sweep of the repository caches ran inside
-	// the reconciliation for 28 of its 30 seconds (dispatch://INFRA-4131/spec#b-r-boot-budget). Half
-	// of bootTimeout is many times what a reconciliation takes that reads its stores and deletes a
-	// few orphans; one that waits longer ends there.
+	// (relaunchUnfinished). starting has no deadline (run), so with no bound of its own a
+	// reconciliation that does not answer would hold the boot until the daemon's stop. When the
+	// boot's steps still ran on one shared budget, a reconciliation could spend all of it and still
+	// let the boot go on, handing the step after it an expired context, as INFRA's boot of
+	// 2026-11-27 did, whose sweep of the repository caches ran inside the reconciliation for 28 of
+	// its 30 seconds (dispatch://INFRA-4131/spec#b-r-boot-budget). Half of bootTimeout is many
+	// times what a reconciliation takes that reads its stores and deletes a few orphans; one that
+	// waits longer ends there.
 	bootOrphanReconcileBound = bootTimeout / 2
 	// launchBackoffFirst is the machines' first wait before a launch is tried again after a
 	// charged launch failure (supervise.Timeouts.LaunchBackoff), doubled for each one after it: a
@@ -934,19 +936,19 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	failed := make(chan error, 1)
 	lived := make(chan error, 1)
 	// The restore of the held catch-ups and the replay are the boot's steps after supervision's
-	// start has run its own on starting, and each fails the boot, so each runs on a budget of its
-	// own on ctx. When the claim steps ran on one shared budget, the orphan reconciliation before
-	// them could spend it whole and end without failing the boot (reconcileBootOrphans), and a
-	// restore on that budget then failed the boot with `read held catch-ups: context deadline
-	// exceeded`, as INFRA's did on 2026-11-27 (dispatch://INFRA-4131/spec#b-r-boot-budget). The
-	// restore takes bootTimeout (bootCallContext; a test's bootCall where one is set); the replay
-	// takes a budget per fact (replayTerminal), since one budget would end it on the number of
-	// facts no daemon applied. ctx ends at the signal, as starting does, and both are more of the
-	// boot's sequential steps, on start's goroutine, so their contexts carry a hold mark.
+	// start has run its own on starting. ctx carries no deadline and each fails the boot, so each
+	// runs on a bound of its own on ctx: the restore takes bootTimeout (bootCallContext; a test's
+	// bootCall where one is set), and the replay a budget per fact (replayTerminal), since one
+	// budget would end it on the number of facts no daemon applied. When the claim steps ran on one
+	// shared budget, a restore on what the orphan reconciliation before it had left of that budget
+	// failed the boot with `read held catch-ups: context deadline exceeded`, as INFRA's did on
+	// 2026-11-27 (dispatch://INFRA-4131/spec#b-r-boot-budget). ctx ends at the signal, as starting
+	// does, and both are more of the boot's sequential steps, on start's goroutine, so their
+	// contexts carry a hold mark.
 	var settle func() error
 	if workflow != nil {
 		settle = func() error {
-			restoring, endRestoring := plan.bootCallContext(store.WithTransactionTracking(ctx), "restore held catch-ups", cmp.Or(plan.bootCall, bootTimeout))
+			restoring, endRestoring := plan.bootCallContext(store.WithTransactionTracking(ctx), heldCatchUpsRestoreCall, cmp.Or(plan.bootCall, bootTimeout))
 			err := workflow.catchUps.restore(restoring, workflow.records, cfg.Project)
 			endRestoring()
 			if err != nil {
@@ -1652,19 +1654,45 @@ func (p plan) claimCallBound() time.Duration {
 	return cmp.Or(p.bootCall, bootCallBound)
 }
 
+// The names bootCallBegan is told the boot's bounded calls by (plan.bootCallContext), one for each
+// row of the calls table of dispatch://INFRA-6261/artifact/plan-md; restoreWriteCall,
+// stopControllerCall and suspendCall name a call by the claim it is made for.
+const (
+	heldCatchUpsRestoreCall      = "restore held catch-ups"
+	pauseReadCall                = "pause read"
+	startStoppedResumeClocksCall = "start stopped resume clocks"
+	holdRecordedSessionsCall     = "hold recorded sessions"
+	askLivePauseStopsCall        = "ask live pause stops"
+	expeditePauseStopsCall       = "expedite pause stops"
+	readControllerRecordCall     = "read controller record"
+	mintControllerCall           = "mint controller"
+	readSessionConflictsCall     = "read session conflicts"
+)
+
+// restoreWriteCall is the name of the restore's write of the claim token (supervisor.restore).
+func restoreWriteCall(token claim.Token) string { return "restore write " + string(token) }
+
+// stopControllerCall is the name of the boot's stop of the controller's claim token, the
+// Handle(RequestStop) of stopLaunchedController.
+func stopControllerCall(token claim.Token) string { return "stop controller " + string(token) }
+
+// suspendCall is the name of the boot's suspension of the claim token (suspendSessionConflicts).
+func suspendCall(token claim.Token) string { return "suspend " + string(token) }
+
 // bootCallContext is the context one bounded call of the boot runs on, and its cancel: parent
 // bounded by bound, made just before the call and cancelled as soon as it returns, so the bound is
-// that call's alone and never a budget over the calls after it. call names the call (the boot's
-// calls table: `restore write <token>`, `suspend <token>`, `restore held catch-ups` …), which a
-// test's bootCallBegan is told with the moment the context was made and its deadline before this
-// returns.
+// that call's alone and never a budget over the calls after it. call names the call (a row of the
+// calls table of dispatch://INFRA-6261/artifact/plan-md:
+// `restore write <token>`, `suspend <token>`, `restore held catch-ups` …), which a test's
+// bootCallBegan is told with the moment the context was made and its deadline before this returns.
 func (p plan) bootCallContext(parent context.Context, call string, bound time.Duration) (context.Context, context.CancelFunc) {
+	if p.bootCallBegan == nil {
+		return context.WithTimeout(parent, bound)
+	}
 	began := time.Now()
 	ctx, cancel := context.WithTimeout(parent, bound)
-	if p.bootCallBegan != nil {
-		deadline, _ := ctx.Deadline()
-		p.bootCallBegan(call, began, deadline)
-	}
+	deadline, _ := ctx.Deadline()
+	p.bootCallBegan(call, began, deadline)
 	return ctx, cancel
 }
 
@@ -2801,7 +2829,7 @@ func (s *supervision) start(starting context.Context, settle func() error) error
 	paused := false
 	if s.pauses != nil {
 		var err error
-		reading, endReading := s.plan.claimCall(starting, "pause read")
+		reading, endReading := s.plan.claimCall(starting, pauseReadCall)
 		open, paused, err = s.pauses.service.Load(reading)
 		endReading()
 		if err != nil {
@@ -2809,7 +2837,7 @@ func (s *supervision) start(starting context.Context, settle func() error) error
 		}
 		// Before any claim is restored, so the machines that park a launch again stop its
 		// resume's clock after this has started it (projectPause.startStoppedResumeClocks).
-		clocks, endClocks := s.plan.claimCall(starting, "start stopped resume clocks")
+		clocks, endClocks := s.plan.claimCall(starting, startStoppedResumeClocksCall)
 		err = s.pauses.startStoppedResumeClocks(clocks)
 		endClocks()
 		if err != nil {

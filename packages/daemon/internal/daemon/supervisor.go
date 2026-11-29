@@ -50,9 +50,9 @@ type supervisor struct {
 	// each event (add); nil runs nothing. It is set before the first machine is added.
 	beforeDecision func(claim.Token, supervise.Event)
 	// claimCall makes the context of one dependency call of the boot's claim steps that the
-	// supervisor makes, named call, and its cancel (plan.claimCall, which openSupervision sets): each
-	// write restore makes. nil, for a supervisor a test builds, bounds the call by bootCallBound and
-	// reports it to no one.
+	// supervisor makes, named call, and its cancel: each write restore makes. newSupervisor gives it
+	// the production bound, bootCallBound, reported to no one (a zero plan's claimCall), and
+	// openSupervision sets the plan's (plan.claimCall).
 	claimCall func(ctx context.Context, call string) (context.Context, context.CancelFunc)
 
 	mu       sync.RWMutex
@@ -75,8 +75,9 @@ type member struct {
 func newSupervisor(ctx context.Context, st *store.Store, project, stateDir string, log *slog.Logger) *supervisor {
 	return &supervisor{
 		ctx: ctx, store: st, project: project, stateDir: stateDir, log: log,
-		restored: make(chan struct{}),
-		machines: map[claim.Token]*member{},
+		restored:  make(chan struct{}),
+		machines:  map[claim.Token]*member{},
+		claimCall: plan{}.claimCall,
 	}
 }
 
@@ -247,12 +248,6 @@ func (s *supervisor) Step(ctx context.Context, token claim.Token) (supervise.Ste
 func (s *supervisor) restore(ctx context.Context, claims []supervise.Claim) ([]claim.Token, error) {
 	var unfinished []claim.Token
 	live := supervise.LiveStates()
-	claimCall := s.claimCall
-	if claimCall == nil {
-		claimCall = func(parent context.Context, _ string) (context.Context, context.CancelFunc) {
-			return context.WithTimeout(parent, bootCallBound)
-		}
-	}
 	for i, c := range claims {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -269,7 +264,7 @@ func (s *supervisor) restore(ctx context.Context, claims []supervise.Claim) ([]c
 		enrollment, normalized := supervise.NormalizeClaim(&c)
 		normalized = normalized || repaired || dropped
 		if normalized {
-			writing, endWriting := claimCall(ctx, "restore write "+string(c.Token))
+			writing, endWriting := s.claimCall(ctx, restoreWriteCall(c.Token))
 			err := s.deps.Store.PutClaim(writing, supervise.StoredClaim(c))
 			endWriting()
 			if err != nil {

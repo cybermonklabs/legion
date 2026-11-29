@@ -315,7 +315,7 @@ func (s *supervision) stopLaunchedController(ctx context.Context) error {
 	if state := m.Claim().State; state != supervise.StateRetired {
 		s.log.Warn("controller: stopping the controller an earlier boot under controller: daemon launched; this daemon leaves the controller to its operator",
 			"claim", token, "state", state)
-		stopping, endStopping := s.plan.claimCall(ctx, "stop controller "+string(token))
+		stopping, endStopping := s.plan.claimCall(ctx, stopControllerCall(token))
 		err := m.Handle(stopping, supervise.RequestStop{Claim: token, By: supervise.SuspendedByOperator})
 		endStopping()
 		if err != nil {
@@ -339,7 +339,7 @@ func (s *supervision) stopLaunchedController(ctx context.Context) error {
 // alone the comparison would let the two empty sessions through, which the guard refuses. It runs
 // at boot, before the API serves, so no registration can come between the read and the mint.
 func (s *supervision) endLaunchedRegistration(ctx context.Context, c supervise.Claim) error {
-	reading, endReading := s.plan.claimCall(ctx, "read controller record")
+	reading, endReading := s.plan.claimCall(ctx, readControllerRecordCall)
 	record, found, err := s.supervisor.store.Controller(reading, s.plan.project)
 	endReading()
 	if err != nil {
@@ -350,7 +350,7 @@ func (s *supervision) endLaunchedRegistration(ctx context.Context, c supervise.C
 	}
 	s.log.Warn("controller: ending the registration of the controller an earlier boot under controller: daemon launched; this daemon leaves the controller to its operator",
 		"claim", c.Token, "session", c.Session)
-	minting, endMinting := s.plan.claimCall(ctx, "mint controller")
+	minting, endMinting := s.plan.claimCall(ctx, mintControllerCall)
 	_, err = s.supervisor.store.MintController(minting, s.plan.project, controller.UnheldCapability())
 	endMinting()
 	if err != nil {

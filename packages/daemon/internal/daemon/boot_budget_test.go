@@ -218,25 +218,14 @@ func TestBootBudgetAFailingReadOfHeldCatchUpsStillFailsTheBoot(t *testing.T) {
 	rt := &outboxLockedAtBootReconcile{Runtime: fake.NewRuntime(), pool: st.Pool(), taking: testwait.Context(t), locked: make(chan outboxLock, 1)}
 	_, done, logs := runLogging(t, cfg, heldCatchUpOverrides(t, rt))
 
-	var lock outboxLock
-	select {
-	case lock = <-rt.locked:
-	case err := <-done:
-		t.Fatalf("run returned %v before its boot reconciled orphans; log:\n%s", err, logs)
-	case <-testwait.Context(t).Done():
-		t.Fatalf("the boot never reconciled orphans; log:\n%s", logs)
-	}
-	if lock.err != nil {
-		t.Fatalf("lock the outbox against the boot's read of the held catch-ups: %v", lock.err)
-	}
+	lock := awaitOutboxLock(t, rt, done, logs)
 	unlock := func() { _ = lock.tx.Rollback(context.Background()) }
-	t.Cleanup(unlock)
 	// The read waits on the outbox's lock while pg_locks holds its ungranted request
 	// (lockwaittest.Waiting, whose package comment says why not from the wait event).
 	pid := testwait.Until(t, "the boot's read of the held catch-ups to wait on the outbox's lock", func() (int, bool) {
 		var pid int
 		err := st.Pool().QueryRow(context.Background(), `select pid from pg_stat_activity
-			where datname = current_database() and `+lockwaittest.Waiting+` and query like '%next_at > $2 and split_part(issue%'`).Scan(&pid)
+			where datname = current_database() and `+lockwaittest.Waiting+` and query like $1`, heldCatchUpsRead).Scan(&pid)
 		return pid, err == nil
 	})
 	var cancelled bool
