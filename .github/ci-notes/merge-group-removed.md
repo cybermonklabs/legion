@@ -124,6 +124,9 @@ A planted removal proves one cancel end to end, on the production queue:
    `gh run list --repo cybermonklabs/legion --workflow ci.yaml --event merge_group --json databaseId,headBranch,status --jq '.[] | select(.headBranch | test("/pr-<n>-")) | select(.status == "in_progress")'`.
 4. Read `date -u`, then take it out of the queue while that run is still going:
    `gh api graphql -f query='mutation($id: ID!) { dequeuePullRequest(input: {id: $id}) { clientMutationId } }' -f id="$(gh pr view <n> --repo cybermonklabs/legion --json id --jq .id)"`.
-5. Run the report with `<since>` a minute before step 4. It passes when the group's run concluded
-   `cancelled`, the report prints its row, and the row's processing is at most 45 s or names its
-   cause.
+5. Run the report with `<since>` a minute before step 2, since the report finds a group by its run's
+   creation and that run can wait many minutes before it starts, and at least 600 s after the
+   cancelled run's last update, since the report judges only a deletion that old. It passes when the
+   group's run concluded `cancelled`, the report prints its row, and the row's processing is at
+   most 45 s or names its cause. The act never reads why a group was removed, so a person's dequeue
+   proves the conflict case too.

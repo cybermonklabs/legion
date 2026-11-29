@@ -86,8 +86,8 @@ if [ "\$route" = logs ] && [ -z "\$escapes" ]; then
 fi
 if [ -n "\$include" ]; then
   printf 'HTTP/2.0 200 OK\r\nContent-Type: application/json; charset=utf-8\r\n'
-  printf 'X-Ratelimit-Limit: 15000\r\nX-Ratelimit-Remaining: %s\r\nX-Ratelimit-Reset: 1795946115\r\n\r\n' \
-    "\$(cat "$work/budget" 2> /dev/null || echo 10000)"
+  printf 'X-Ratelimit-Limit: %s\r\nX-Ratelimit-Remaining: %s\r\nX-Ratelimit-Reset: 1795946115\r\n\r\n' \
+    "\$(cat "$work/budget-limit" 2> /dev/null || echo 15000)" "\$(cat "$work/budget" 2> /dev/null || echo 10000)"
 fi
 [ -e "$work/\$route.body" ] || exit 0
 if [ -n "\$filter" ]; then
@@ -266,6 +266,7 @@ cp "$work/out" "$work/act.one-cancel"
 check "the act ends green" "$(is "$status" 0)"
 check "it force-cancels that run" "$(is "$(calls "runs/45500000100/force-cancel")" 1)"
 check "and nothing else" "$(is "$(calls force-cancel)" 1)"
+check "it logs cancelled <id> once the force-cancel succeeded" "$(is "$(lines 'cancelled 45500000100')" 1)"
 
 echo "case: removed: each POST is logged as cancel <id>"
 fresh
@@ -335,6 +336,8 @@ refuses cancel always "gh: Cannot cancel a workflow run that is completed. (HTTP
 run_removed
 check "the act ends green" "$(is "$status" 0)"
 check "it warns, naming the run" "$(contains "$out" '^::warning::.*run 45500000100.*409')"
+check "it logs no cancelled line for a run it did not cancel" "$(is "$(lines 'cancelled 45500000100')" 0)"
+cp "$work/out" "$work/act.cancel-409"
 
 echo "case: removed: cancel 403"
 fresh
@@ -556,12 +559,29 @@ check "the second run calls neither the jobs nor the log route" \
   "$(is "$(reads jobs)/$(reads logs)" "$jobs_before/$logs_before")"
 check "and still prints the row" "$(contains "$out" "^$removed_ref run=45500000100 ")"
 
-echo "case: report: budget below 5,000"
+echo "case: report: budget below 5,000 of a 15,000 limit"
 one_cancel
 echo 4999 > "$work/budget"
 run_report "$since"
 check "it is UNKNOWN" "$(is "$status" 3)"
-check "it names the budget" "$(contains "$out" '^UNKNOWN: GitHub API budget at 4999, below 5,000; run the report again after ')"
+check "it names the budget, the limit and the floor" \
+  "$(contains "$out" '^UNKNOWN: GitHub API budget at 4999 of 15000, below 5000; run the report again after ')"
+
+echo "case: report: budget below half of a 5,000 limit"
+one_cancel
+echo 5000 > "$work/budget-limit"
+echo 2499 > "$work/budget"
+run_report "$since"
+check "it is UNKNOWN" "$(is "$status" 3)"
+check "it names the floor of 2,500" "$(contains "$out" '^UNKNOWN: GitHub API budget at 2499 of 5000, below 2500; ')"
+
+echo "case: report: a 5,000-call token with 4,999 left"
+one_cancel
+echo 5000 > "$work/budget-limit"
+echo 4999 > "$work/budget"
+run_report "$since"
+check "it ends green" "$(is "$status" 0)"
+check "it prints the row" "$(contains "$out" "^$removed_ref run=45500000100 ")"
 
 echo "case: report: run at a window boundary"
 one_cancel
@@ -639,5 +659,31 @@ check "it ends green" "$(is "$status" 0)"
 check "it prints no row" "$(is "$(grep -c "^$removed_ref run=" <<<"$out")" 0)"
 check "it counts no cancel" "$(contains "$out" '^cancels 0$')"
 check "it says no removal cancelled a run" "$(contains "$out" "^UNKNOWN: no removal since $since cancelled a run\$")"
+
+echo "case: report: cancel answered 409"
+# The act's log of a force-cancel GitHub answered 409: another act ended that run first.
+one_cancel
+job_log "$work/act.cancel-409" > "$work/logs.body"
+run_report "$since"
+check "it prints no row" "$(is "$(grep -c "^$removed_ref run=" <<<"$out")" 0)"
+check "it counts no cancel" "$(contains "$out" '^cancels 0$')"
+
+echo "case: report: non-queue run too recent to judge"
+# A non-queue deletion's canceller created a minute before read 3 may not have concluded yet.
+one_cancel
+answers cancellers "$(list "$(canceller_run 46000000100 "$removed_ref" success "$(iso "$canceller_created")")" \
+  "$(canceller_run 46000000300 feature/b-branch '' "$(ago 60)")")"
+run_report "$since"
+check "it ends green" "$(is "$status" 0)"
+check "it leaves that run out" "$(contains "$out" '^non-queue deletions: 0 skipped, 0 other$')"
+
+echo "case: report: read 3 comes after read 1"
+# A branch deleted after read 3's last window and before read 1 would have its canceller run
+# outside read 3, and count as missing.
+one_cancel
+run_report "$since"
+refs_line=$(grep -n -m 1 'git ls-remote' "$work/calls" | cut -d: -f1)
+cancellers_line=$(grep -n -m 1 'workflow merge-group-removed.yaml' "$work/calls" | cut -d: -f1)
+check "it reads the refs before the canceller's runs" "$(is "$([ "${refs_line:-0}" -gt 0 ] && [ "${refs_line:-0}" -lt "${cancellers_line:-0}" ] && echo yes)" yes)"
 
 summary "cancel-started-act.sh: the started act's read of the run list, the removal act and the report"

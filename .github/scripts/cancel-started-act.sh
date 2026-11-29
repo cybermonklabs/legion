@@ -28,8 +28,9 @@
 # merged when the base's tip at the second read contains its head (the compare API answers
 # `identical` or `ahead`), and hands the list, both reads and the merged heads to
 # merge-group-cancels.sh's removal mode. Before each force-cancel it writes `cancel <run id>` on a
-# line of its own, which is how `.github/scripts/cancel-started-act.sh report` tells this act's
-# cancels from other ones; DRY_RUN=1 prints `would cancel <run id>` instead and makes no write. A
+# line of its own, and after GitHub accepted it `cancelled <run id>`, which is how
+# `.github/scripts/cancel-started-act.sh report` tells this act's cancels from other ones; DRY_RUN=1
+# prints `would cancel <run id>` instead and makes no write. A
 # list or a read GitHub still refuses after the ladder ends the job red with
 # `::error::UNKNOWN: read refused: <the read>` and cancels nothing, and so does a read that lists
 # no base branch. A force-cancel answered 409 warns (the run completed between the list and the
@@ -50,19 +51,20 @@
 #   read 2  ci.yaml's merge-group runs created since <since>, in --created windows of 12 hours
 #           (GitHub returns at most 1,000 runs for a filtered list, so a window that returns 1,000
 #           is UNKNOWN); a range includes both its ends, so runs are counted once, by databaseId;
-#   read 3  the canceller's runs, in the same windows and under the same rules, each titled with
-#           the ref it was started for (its `run-name`);
 #   read 1  the refs of $GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git: refs/heads/main and every
-#           gh-readonly-queue branch. It is made after reads 2 and 3, so a group the queue built
-#           after the run list was read is never counted as deleted; a read that lists no
+#           gh-readonly-queue branch. It is made after read 2, so a group the queue built after
+#           the run list was read is never counted as deleted; a read that lists no
 #           refs/heads/main saw nothing and is UNKNOWN;
+#   read 3  the canceller's runs, in the same windows and under the same rules, the last window
+#           ending after read 1, so every branch read 1 no longer lists had its deletion's run
+#           created inside it; each run is titled with the ref it was started for (its `run-name`);
 #   read 4  for each cancelled ci.yaml run whose branch has a canceller run that concluded
 #           `success`, and for each canceller run that concluded `failure` on a judged branch: its
 #           job and the job's log. A finished job never changes, so each answer gh returned with
 #           exit 0 is kept under ${XDG_CACHE_HOME:-$HOME/.cache}/legion/cancel-report/ and read
 #           from there first. The first call the store does not answer is made with `gh api -i`,
-#           and an X-RateLimit-Remaining below 5,000 is UNKNOWN: the installation's budget is
-#           shared with every other session.
+#           and an X-RateLimit-Remaining below the smaller of 5,000 and half its X-RateLimit-Limit
+#           is UNKNOWN: the installation's budget is shared with every other session.
 # A read GitHub still refuses after the ladder is UNKNOWN, naming the read and gh's words: a read
 # 3 of a workflow that is not on the default branch is GitHub's 404, never a list of no runs.
 #
@@ -72,15 +74,16 @@
 # each judged branch whose canceller runs all concluded otherwise, with each conclusion and, for a
 # `failure`, the job log's first `##[error]` line (the runner's form of `::error::`), a `missing`
 # line for each judged branch with no canceller run, `non-queue deletions: <s> skipped, <o>
-# other` with each run of the other kind (the canceller's `if:` must skip a branch that is no
-# queue branch), and one row per cancel the act made, found by the act's `cancel <run id>` line
-# in the canceller's log: `<branch> run=<id> acquisition=<s> processing=<s> latency=<s>`
+# other` over the canceller runs created 600 s or more before read 3 (a newer one may not have
+# concluded), with each run of the other kind (the canceller's `if:` must skip a branch that is
+# no queue branch), and one row per cancel the act made, found by the act's `cancelled <run id>`
+# line in the canceller's log: `<branch> run=<id> acquisition=<s> processing=<s> latency=<s>`
 # (acquisition: job started minus canceller run created; processing: the cancelled run's
 # updatedAt minus job started). A row whose processing is above 45 s also names its cause, the
 # log's first `##[warning]` line (gh-read.sh's wait for a budget) or first line naming a
 # timeout, or says NO CAUSE. Then `cancels <k>` and the median latency, the median processing and
 # the maximum processing; with no cancel, `UNKNOWN: no removal since <since> cancelled a run`.
-# Its exit, the first that applies: 3 when a read is refused, the budget is below 5,000, read 1
+# Its exit, the first that applies: 3 when a read is refused, the budget is below its floor, read 1
 # lists no refs/heads/main, a window returns 1,000 runs, read 2 is empty, or no deletion can be
 # judged yet; 1 when deletions were judged and none has a canceller run (the delete trigger
 # starts no run); 2 when a judged branch is not acted or missing, a non-queue deletion's run did
@@ -166,6 +169,7 @@ removal_act() {
       "repos/$GITHUB_REPOSITORY/actions/runs/$id/force-cancel" < /dev/null || refused=$?
     cat "$words" >&2
     if [ "$refused" = 0 ]; then
+      echo "cancelled $id"
       continue
     elif grep -q 'HTTP 409' "$words"; then
       echo "::warning::force-cancel of run $id was answered 409: the run completed between the list and the call"
@@ -209,9 +213,10 @@ report_keep() {
 }
 
 # report_probe <canceller run id>: the first read-4 call the store does not answer, the run's jobs
-# with `gh api -i`, whose X-RateLimit-Remaining must be 5,000 or more. Keeps the jobs answer.
+# with `gh api -i`, whose X-RateLimit-Remaining must reach the smaller of 5,000 and half its
+# X-RateLimit-Limit, the calls an hour the shared budget keeps for other sessions. Keeps the jobs answer.
 report_probe() {
-  local header remaining='' reset=''
+  local header limit='' remaining='' reset='' floor
   report_read "read 4 (the job of $report_canceller run $1)" "$report_dir/probe" \
     gh api -i "repos/$GITHUB_REPOSITORY/actions/runs/$1/jobs" --jq "$report_job_jq"
   report_probed=1
@@ -220,18 +225,22 @@ report_probe() {
       header=${header%$'\r'}
       [ -n "$header" ] || break
       case ${header,,} in
+        x-ratelimit-limit:*) limit=${header#*:} ;;
         x-ratelimit-remaining:*) remaining=${header#*:} ;;
         x-ratelimit-reset:*) reset=${header#*:} ;;
       esac
     done
     cat > "$report_dir/job"
   } < "$report_dir/probe"
-  remaining=${remaining// /} reset=${reset// /}
-  [[ $remaining =~ ^[0-9]+$ ]] ||
-    report_unknown "read 4's first answer (the job of $report_canceller run $1) carried no X-RateLimit-Remaining header, so the API budget is unread"
-  if [ "$remaining" -lt 5000 ]; then
+  limit=${limit// /} remaining=${remaining// /} reset=${reset// /}
+  [[ $remaining =~ ^[0-9]+$ && $limit =~ ^[0-9]+$ ]] ||
+    report_unknown "read 4's first answer (the job of $report_canceller run $1) carried no X-RateLimit-Limit and X-RateLimit-Remaining, so the API budget is unread"
+  # The smaller of 5,000 and half the hour's limit: 5,000 for a 15,000-call installation token,
+  # 2,500 for a 5,000-call one.
+  floor=$((limit / 2 < 5000 ? limit / 2 : 5000))
+  if [ "$remaining" -lt "$floor" ]; then
     [[ $reset =~ ^[0-9]+$ ]] && reset=$(utc "$reset") || reset="its reset"
-    report_unknown "GitHub API budget at $remaining, below 5,000; run the report again after $reset"
+    report_unknown "GitHub API budget at $remaining of $limit, below $floor; run the report again after $reset"
   fi
   report_keep "$report_dir/job" "$report_store/run-$1.job"
 }
@@ -299,7 +308,7 @@ def acted: any(.runs[]; .conclusion == "success");
     acted: [$judged[] | select(acted) | .branch],
     not_acted: [$judged[] | select((.runs | length) > 0 and (acted | not))],
     missing: [$judged[] | select((.runs | length) == 0) | .branch],
-    nonqueue: [$cancellers[] | select(.displayTitle | queue | not)
+    nonqueue: [$cancellers[] | select((.displayTitle | queue | not) and (.createdAt | ts) <= $read3 - 600)
                | {id: .databaseId, conclusion: (.conclusion // "none yet"), title: .displayTitle}],
     candidates: [$runs[] | select(.conclusion == "cancelled") | . as $run
                  | {branch: .headBranch, id: .databaseId, updated: (.updatedAt | ts),
@@ -348,7 +357,16 @@ report() {
   [ "$(jq length "$report_dir/ci.json")" -gt 0 ] ||
     report_unknown "read 2 holds no ci.yaml merge-group run created since $since, so it names no branch to count"
 
+  report_read "read 1 (the refs of $remote)" "$report_dir/refs" \
+    timeout 30 git ls-remote "$remote" refs/heads/main 'refs/heads/gh-readonly-queue/*'
+  grep -q $'\trefs/heads/main$' "$report_dir/refs" ||
+    report_unknown "read 1 (the refs of $remote) listed no refs/heads/main, so it saw nothing, and every branch the queue holds would count as deleted"
+  sed -n 's|^[0-9a-f]*\trefs/heads/||p' "$report_dir/refs" > "$report_dir/listed"
+
+  # Read 3's last window ends now, after read 1, so a branch deleted between read 2 and read 1
+  # has its canceller run inside it.
   read3=$(date -u +%s)
+  windows[${#windows[@]} - 1]=${windows[-1]%..*}..$(utc "$read3")
   n=0
   echo '[]' > "$report_dir/cancellers.0"
   for window in "${windows[@]}"; do
@@ -360,12 +378,6 @@ report() {
       report_unknown "read 3 returned 1,000 runs for $window, the most GitHub returns for a filtered run list, so it may hold only part of that window"
   done
   jq -n '[inputs[]] | unique_by(.databaseId)' "$report_dir"/cancellers.* > "$report_dir/cancellers.json"
-
-  report_read "read 1 (the refs of $remote)" "$report_dir/refs" \
-    timeout 30 git ls-remote "$remote" refs/heads/main 'refs/heads/gh-readonly-queue/*'
-  grep -q $'\trefs/heads/main$' "$report_dir/refs" ||
-    report_unknown "read 1 (the refs of $remote) listed no refs/heads/main, so it saw nothing, and every branch the queue holds would count as deleted"
-  sed -n 's|^[0-9a-f]*\trefs/heads/||p' "$report_dir/refs" > "$report_dir/listed"
 
   summary=$(jq -n --slurpfile ci "$report_dir/ci.json" --slurpfile cancellers "$report_dir/cancellers.json" \
     --rawfile listed "$report_dir/listed" --argjson read3 "$read3" "$report_program")
@@ -401,7 +413,7 @@ report() {
       report_job "$id" || report_unknown "read 4 (the job of $report_canceller run $id) answered no job for a run that concluded success"
       report_log "$id" "$job_id"
       # No line anchor: each line of a stored log starts with its timestamp.
-      grep -q -E "cancel $run_id([^0-9]|\$)" "$log_file" || continue
+      grep -q -E "cancelled $run_id([^0-9]|\$)" "$log_file" || continue
       started=$(date -u -d "$job_started" +%s)
       acquisition=$((started - created)) processing=$((updated - started))
       row="$branch run=$run_id acquisition=$acquisition processing=$processing latency=$((acquisition + processing))"
