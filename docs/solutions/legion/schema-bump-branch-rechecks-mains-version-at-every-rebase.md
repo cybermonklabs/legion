@@ -134,9 +134,9 @@ rather than a rebase, so the approved SHAs stay real —
 `long-lived-branch-mechanics-jj-new-and-merge-not-rebase.md` §2 — and say what the merge
 renumbered in the PR body's "Merge with main" note.
 
-## The daemon/plugin contract integer is no serial a branch holds (LEGION-52, dispatch://INFRA-1569)
+## The daemon/plugin contract integer is no serial a branch holds (LEGION-52)
 
-Until dispatch://INFRA-1569 `LEGION_DAEMON_API_VERSION` and the plugin manifest's contract field
+Until a later change `LEGION_DAEMON_API_VERSION` and the plugin manifest's contract field
 were a third serial of this kind, with another remedy: LEGION-52 (#1018) bumped it 1 → 2, LEGION-20
 (#975) took 2 on `main` first with a release that already carried LEGION-52's behaviour, and the
 branch dropped its bump rather than renumber

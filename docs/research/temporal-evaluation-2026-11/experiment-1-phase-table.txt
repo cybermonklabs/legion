@@ -1,6 +1,6 @@
 Experiment 1, Temporal: the phase table as a workflow.
 Recorded 2026-11-07T22:39:42Z by docs/research/temporal-evaluation-2026-11/run.sh,
-from the branch of dispatch://INFRA-1546 based on commit 09bf32cc0298db50261183a12e129ad324b03cee,
+from the branch of dispatch://ALPHA-1546 based on commit 09bf32cc0298db50261183a12e129ad324b03cee,
 in one Legion worker pod, against a real server or a real PostgreSQL.
 This is a transcript of one run, not a golden file: nothing re-records it.
 ------------------------------------------------------------------------------
@@ -18,12 +18,12 @@ testing-entries: 2
 history-event-count: 92
 history-signal-events: 12
 history-activity-scheduled-events: 10
-workflow-source-file: /legion/workspaces/cybermonklabs/legion/infra-1546/docs/research/temporal-evaluation-2026-11/prototype/internal/exp1/exp1.go
+workflow-source-file: /legion/workspaces/cybermonklabs/legion/alpha-1546/docs/research/temporal-evaluation-2026-11/prototype/internal/exp1/exp1.go
 workflow-lines-of-go: 27
-legion-repo-root: /legion/workspaces/cybermonklabs/legion/infra-1546
-legion-table-go-path: /legion/workspaces/cybermonklabs/legion/infra-1546/packages/daemon/internal/workflow/table.go
+legion-repo-root: /legion/workspaces/cybermonklabs/legion/alpha-1546
+legion-table-go-path: /legion/workspaces/cybermonklabs/legion/alpha-1546/packages/daemon/internal/workflow/table.go
 legion-table-go-lines: 129
-legion-engine-go-path: /legion/workspaces/cybermonklabs/legion/infra-1546/packages/daemon/internal/workflow/engine.go
+legion-engine-go-path: /legion/workspaces/cybermonklabs/legion/alpha-1546/packages/daemon/internal/workflow/engine.go
 legion-engine-go-lines: 1165
 legion-phase-machine-lines-total: 1294
 limit: one issue, one happy path with one rejection, on one dev server: it shows the lifecycle fits in a workflow, not that Legion's scale of issues, guards, effects and statuses does

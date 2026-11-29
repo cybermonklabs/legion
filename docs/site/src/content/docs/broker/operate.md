@@ -495,7 +495,7 @@ no key keeps the one the registration names, unless that registrar released the 
 A Legion daemon's `exchange_audience` waits for three changes of plan E, and this release holds all
 three. In the daemon and its worker image, t-e-53 makes a role trade with its own key, and t-e-39
 has the daemon choose each Oh My Pi role's session id rather than take its agent's report. Before
-t-e-53, a role's own trade is refused. In this broker, t-e-41 (dispatch://INFRA-4424) is the
+t-e-53, a role's own trade is refused. In this broker, t-e-41 is the
 registrar list above, and the session-name binding and the release below. Before t-e-41, any
 `BROKER_SERVICE_LOGINS` account can register a pod, its own daemon's among them, for another
 claim's session. So a deployment sets `exchange_audience` only once its daemon, the daemon's worker

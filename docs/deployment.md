@@ -807,8 +807,8 @@ The agent-secrets helper holds a credential of its own: the machine login a pers
 (`packages/envoy/internal/cipher/helper/broker.go`) and asks the broker for no Dispatch token. The
 broker can exchange such a login's access token for one (`docs/kubernetes.md`, "The Dispatch
 identity the broker can issue"), and nothing on this box does that at this release.
-`dispatch://INFRA-267` is where the daemon and its workers get Dispatch tokens of their own, a dev
-box session writing under an approved machine login included, and `dispatch://INFRA-264` is where
+One change is where the daemon and its workers get Dispatch tokens of their own, a dev
+box session writing under an approved machine login included, and a change is where
 Dispatch accepts a broker token.
 
 A job entry of the broker is how such a token names its writer's own account and no person.

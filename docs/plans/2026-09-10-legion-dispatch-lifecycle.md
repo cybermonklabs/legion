@@ -136,7 +136,7 @@ GitHub lane does (`nats-transport.ts:41-60`). **Produces:** `reduceDispatchEvent
 `{type: EventType, key: IssueKey, payload: unknown, eventId: string}` decoded from the envelope
 (`payload` is a JSON string of the Dispatch `Event`; `event_id` is `dispatch-<id>`).
 - [ ] Test: a JetStream message on `notifications.dispatch.issue.LEGION-7.issue.updated` for project
-      `LEGION` reaches the reducer; the same for key `OPS-3` is acked and ignored (project filter on
+      `LEGION` reaches the reducer; the same for key a change is acked and ignored (project filter on
       key prefix until the `project` header lands — then prefer the header).
 - [ ] Test: reducer throw after mutation → fatal (same contract as the GitHub lane); decode failure →
       term + log (poison).

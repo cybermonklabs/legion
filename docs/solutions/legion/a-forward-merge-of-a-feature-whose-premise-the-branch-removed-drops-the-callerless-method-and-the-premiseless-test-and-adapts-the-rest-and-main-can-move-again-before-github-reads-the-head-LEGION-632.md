@@ -45,7 +45,7 @@ Extends docs/solutions/legion/a-forward-merge-into-a-branch-that-moved-files-por
   mergeable,mergeStateStatus`) about thirty seconds later; when `main` moved meanwhile, merge again
   at once with `jj new legion/<KEY> main@origin` rather than waiting for a round to be sent back.
   #1842's round 9 needed two merges minutes apart (#1860, then #1853); the first head got no run.
-- Until dispatch://INFRA-1569 each forward merge also re-read `main`'s contract number and moved the
+- Until a later change each forward merge also re-read `main`'s contract number and moved the
   branch's when `main`'s had passed it: #1842 renumbered 16 → 17 → 18 at two of four merges
   (docs/solutions/legion/daemon-api-contract-collision-renumber-when-the-release-declaring-the-number-lacks-your-shapes.md).
   A contract change adds an entry since, which a forward merge leaves as it is.

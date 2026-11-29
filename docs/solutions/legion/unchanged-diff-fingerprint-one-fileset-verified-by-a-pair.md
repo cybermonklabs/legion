@@ -112,7 +112,7 @@ it without anyone editing a line of the branch:
   the bundle on the pinned Bun (1.3.14) inside its own commit; the fingerprint changed through
   those files and nothing else. Keeping the three in one one-concern commit
   (`chore(claude-envoy-bridge): rebuild …`) is what made each such rebase a mechanical resolve.
-  Since dispatch://INFRA-1569 a contract change adds an entry file and touches no committed
+  A contract change adds an entry file and touches no committed
   manifest field, so a release commit is no conflict for it.
 - **Changed through documentation rows another PR also edited (rebase 3, `e91450b4 → 86bcf5e8`,
   `8dd84c1f… → b383c0c5…`).** LEGION-81 (#1108) landed underneath, editing the same two

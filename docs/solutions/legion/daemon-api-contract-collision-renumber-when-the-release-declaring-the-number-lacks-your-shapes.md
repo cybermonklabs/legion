@@ -9,7 +9,7 @@ tags:
   - serial-numbers
   - testing
 date: 2026-09-13
-status: superseded by dispatch://INFRA-1569 — no branch picks a contract number since then; a contract change adds an entry with scripts/daemon-contract-entry.sh and a build numbers its entries in main's merge order; the note stays as the history that the numbered entries of packages/daemon/internal/api/version.go cite
+status: superseded by a later change — no branch picks a contract number since then; a contract change adds an entry with scripts/daemon-contract-entry.sh and a build numbers its entries in main's merge order; the note stays as the history that the numbered entries of packages/daemon/internal/api/version.go cite
 module: contracts
 related_issues:
   - "LEGION-16"
@@ -18,7 +18,6 @@ related_issues:
   - "sjawhar/legion#961"
   - "sjawhar/legion#975"
   - "sjawhar/legion#1018"
-  - "INFRA-1569"
 symptoms:
   - "the branch daemon boots against main's released plugin and passes the contract gate, although the branch changed request and response shapes the plugin does not know"
   - "two open pull requests both bump LEGION_DAEMON_API_VERSION 1 -> 2 for different reasons"
@@ -26,7 +25,7 @@ symptoms:
 
 # Two branches took contract 2 for different shapes; the second to land renumbered to 3
 
-This is history. Until dispatch://INFRA-1569 a branch that changed the daemon API picked its own
+This is history. Until a later change a branch that changed the daemon API picked its own
 contract number, and this note recorded the rule by which it did; each numbered entry of
 `packages/daemon/internal/api/version.go` that cites it took its number by that rule. No branch
 picks a number since: a contract change adds an entry with `bash scripts/daemon-contract-entry.sh
@@ -64,7 +63,7 @@ branch daemon refused 1.23.1 and 1.24.0 by name (`speaks daemon API contract 2; 
 requires 3`), refused a contract-1 build, booted against the plugin built from the branch, and
 `main`'s schema rejected the state that daemon served.
 
-## The rule the branches followed until INFRA-1569
+## The rule the branches followed until a later change
 
 LEGION-52 had bumped 1 → 2 so a daemon would refuse plugin releases without the credential file;
 LEGION-20 took 2 first, and release 1.23.0 — the first to declare 2 — already wrote the credential

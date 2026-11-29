@@ -11,7 +11,6 @@ date: 2026-11-02
 status: active
 module: packages/daemon
 related_issues:
-  - "INFRA-484"
   - "sjawhar/legion#2538"
 ---
 
@@ -39,12 +38,12 @@ about the other class, the one where the derived spelling hides the defect it ex
 
 The pin is for a numbered entry, whose number is released and frozen at 275 or below: a constant
 derived from a released serial — a numbered contract, a wire schema version — equals that serial
-exactly. A constant of a contract entry added since dispatch://INFRA-1569 is the entry's id, and
+exactly. A constant of a contract entry added is the entry's id, and
 code compares through the entry's number (`entryNumber(<x>Contract)`), which is its place in
 `main`'s merge order and stands in no source line. A test cannot pin that number to a literal: it
 compares one entry's number with another's, or bounds it by `DaemonAPIVersion()`.
 
-## Evidence (INFRA-484, sjawhar/legion#2538)
+## Evidence (sjawhar/legion#2538)
 
 `supervise.PodUpdateContract` names the contract that introduced the `ready_for_update` operation.
 `api/version_test.go` asserted only `supervise.PodUpdateContract <= DaemonAPIVersion`. A forward

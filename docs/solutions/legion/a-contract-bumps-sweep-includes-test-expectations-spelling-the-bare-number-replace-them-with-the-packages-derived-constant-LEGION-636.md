@@ -12,7 +12,6 @@ module: packages/daemon/cmd/legion, packages/daemon/internal/daemon
 related_issues:
   - "LEGION-636"
   - "sjawhar/legion#1984"
-  - "INFRA-1569"
 ---
 
 # A test's expectation of the daemon's own contract spells the package's derived value, never the bare number
@@ -22,7 +21,7 @@ Extends docs/solutions/legion/a-contract-numbers-prose-is-declaration-history-or
 - That document's rule for prose holds for a test's expected output, which a prose search does not
   match: `PluginContract: 24` in a fake daemon's `supervise.Deps`, a golden stdout line
   `… architect LEGION-208 suspended 1 24\n`, a sentence `this daemon requires 24`. Each states the
-  daemon's own contract, a current value, and since dispatch://INFRA-1569 that value moves at every
+  daemon's own contract, a current value, and that value moves at every
   contract entry `main` merges, with no edit on the branch that holds the test.
 - Spell each as the derived value: `api.DaemonAPIVersion()` where an int is wanted, and the
   package's derived string where the expectation is text (`cmd/legion/probe_image_test.go`'s

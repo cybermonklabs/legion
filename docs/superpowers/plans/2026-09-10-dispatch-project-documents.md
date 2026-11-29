@@ -288,7 +288,7 @@ func migrateThrough(t *testing.T, s *Store, maxVersion int) {
 	}
 }
 
-// seedGraphAt0007 writes projects CORE and OPS; issues CORE-1, CORE-2, OPS-1 (each with a primary `spec`);
+// seedGraphAt0007 writes projects CORE and OPS; issues CORE-1, CORE-2, PHI-1 (each with a primary `spec`);
 // an image `diagram-png` on CORE-2; one open ask and one comment on CORE-1; issue.created events (seq 1);
 // refs: (comment, <id>, artifact, 'CORE-2/diagram-png'), (artifact, <CORE-1 spec id>, artifact, 'CORE-2/spec'), (ask, <id>, issue, 'CORE-2').
 func seedGraphAt0007(t *testing.T, s *Store) (commentID string)

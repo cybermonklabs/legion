@@ -38,8 +38,8 @@ Extends docs/solutions/legion/a-stacked-branchs-retarget-is-two-forward-merges-t
   pushes nothing of the merge.
 - The merge's own commit is the one place for what the merge moves, a migration rename and every
   prose site it moves (the CHANGELOGs, `AGENTS.md`, the TS contract comments) among them: one
-  commit above the approved head, nothing of the branch's content rewritten. Until
-  dispatch://INFRA-1569 that included a contract renumber and its collision note; a contract change
+  commit above the approved head, nothing of the branch's content rewritten. Until a later change
+   that included a contract renumber and its collision note; a contract change
   adds an entry since, which no merge moves.
 
 ## Evidence

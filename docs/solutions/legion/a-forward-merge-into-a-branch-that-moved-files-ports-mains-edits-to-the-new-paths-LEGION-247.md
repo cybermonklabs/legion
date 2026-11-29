@@ -37,8 +37,8 @@ Extends docs/solutions/legion/long-lived-branch-mechanics-jj-new-and-merge-not-r
 - Main's serials win: take main's manifest versions and lockfile, then regenerate the lockfile
   (`bun install`) and set the copies your branch made (a second manifest that must match the
   first) to the same values. A plan that pinned a number main has since moved is overtaken, not
-  departed from; record it in the handoff. A contract number was one of those serials until
-  dispatch://INFRA-1569; no manifest commits one since, and a contract change adds an entry.
+  departed from; record it in the handoff. A contract number was one of those serials until a later change
+  no manifest commits one since, and a contract change adds an entry.
 - The merged head is a new head: re-run the real-surface proof and the real-binary suites there,
   on the pinned binary the merged tree names, and record the fingerprint before and after
   (`changed` is the expected answer when main's edits were ported).

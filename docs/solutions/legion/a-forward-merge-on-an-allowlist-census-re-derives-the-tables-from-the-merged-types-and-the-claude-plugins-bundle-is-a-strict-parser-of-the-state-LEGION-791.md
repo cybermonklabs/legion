@@ -9,7 +9,7 @@ tags:
   - check-dist
   - contract-change-census
 date: 2026-10-21
-status: superseded in part by sjawhar/legion#2423 — a contract change no longer budgets a bundle rebuild, and a pull request runs no `check-dist`; main's Rebuild Claude Envoy plugin workflow commits the bundle after each merge; and by dispatch://INFRA-1569 — a contract change adds an entry with scripts/daemon-contract-entry.sh and no file declares its number, so the plan's number and the four declarers went; that the bundle is a strict parser of the state and the re-census at a forward merge stand
+status: superseded in part by sjawhar/legion#2423 — a contract change no longer budgets a bundle rebuild, and a pull request runs no `check-dist`; main's Rebuild Claude Envoy plugin workflow commits the bundle after each merge; and by a later change — a contract change adds an entry with scripts/daemon-contract-entry.sh and no file declares its number, so the plan's number and the four declarers went; that the bundle is a strict parser of the state and the re-census at a forward merge stand
 module: packages/daemon/internal/api
 related_issues:
   - "LEGION-791"
@@ -18,7 +18,7 @@ related_issues:
 
 # A forward merge on an allowlist census re-derives the tables from the merged types, and the Claude plugin's committed bundle is a strict parser of the state
 
-Extends docs/solutions/legion/a-long-branch-loses-the-serial-number-it-reserved-INFRA-31.md.
+Extends docs/solutions/legion/a-long-branch-loses-the-serial-number-it-reserved.md.
 
 That note gives the forward-merge discipline. The delta:
 
@@ -30,8 +30,8 @@ That note gives the forward-merge discipline. The delta:
   message instead of a reading exercise.
 - `packages/claude-envoy`'s committed `dist/` bundle is a fourth strict parser of the state
   document: a new required member of `LegionStateResponse` migrates inside the bundle, and only
-  `bun run build` on the pinned Bun moves it; lint and typecheck cannot see a stale bundle. Until
-  dispatch://INFRA-1569 a contract change also wrote its number into four declarers
+  `bun run build` on the pinned Bun moves it; lint and typecheck cannot see a stale bundle. Until a later change
+   a contract change also wrote its number into four declarers
   (`version.go`, `fixtures/daemon-api/version.json`, `pi-legion/package.json`,
   `claude-envoy/package.json`); it adds an entry since, and no file declares its number.
 - Re-run the same live predicate set at the pre-merge head, the merge head and the fix head, so the

@@ -14,12 +14,11 @@ module: packages/daemon
 related_issues:
   - "LEGION-578"
   - "sjawhar/legion#1846"
-  - "INFRA-1569"
 ---
 
 # A contract number's prose is history or current: write history as the released number, current as a pointer and a new entry by its id, and sweep docs/solutions too
 
-Rewritten for dispatch://INFRA-1569. Before it a branch picked its own contract number, and this
+Rewritten. Before it a branch picked its own contract number, and this
 note also listed the files that declared the number and how to sweep them at a renumber. Since it,
 no committed file declares a number above 275: a contract change adds an entry with
 `bash scripts/daemon-contract-entry.sh <slug>`, and a build's number is 275 plus its count of

@@ -66,7 +66,7 @@ resumed the session under the installed plugin. Two consequences for a worker th
 the panes already running would not pick it up; and "contract stays N" in a pull-request body was
 a claim about `main` at the last rebase, re-read every time — this branch bumped nothing, and
 the number it did not bump moved from 4 to 5 under it (LEGION-16), which is how the body's
-"contract stays 4" went stale by review time. Since dispatch://INFRA-1569 a body says which
+"contract stays 4" went stale by review time. A body says which
 contract entry the branch adds, if any, and names no number, and since LEGION-164 the daemon's
 first boot on a new contract relaunches every claim onto the release's plugin.
 
@@ -96,7 +96,7 @@ rerun <run> --failed`, no commit — a push onto a red verdict would count as a 
 the flake and the evidence in the pull request's CI line, and **file it** (LEGION-174) so the
 pattern is visible the second time. A rerun with no record is how a flake becomes folklore.
 
-**Superseded 2026-10-23 (dispatch://INFRA-83):** only the clause that records the flake and the
+**Superseded 2026-10-23:** only the clause that records the flake and the
 evidence in the pull request's CI line is gone: the body carries no `CI:` line
 (`skills/legion-worker/references/pr-body.md`), and no role records a check result for a later step
 to trust — the tester and the reviewer each read CI on GitHub at the head they are judging and
