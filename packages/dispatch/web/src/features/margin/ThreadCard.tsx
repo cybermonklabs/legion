@@ -219,10 +219,12 @@ function CommentBody({
   const reference = itemRoute("comment", comment, owner.kind === "document" ? owner : undefined);
   let orphanNotice: ReactNode = null;
   if (showOrphan && anchor?.orphaned) {
+    const item = { id: comment.id, kind: "comment" } as const;
     const originalPath =
       comment.issue_key === null
         ? owner.kind === "document"
           ? buildProjectPath({
+              item,
               kind: "document",
               project: owner.project,
               slug: owner.slug,
@@ -232,6 +234,7 @@ function CommentBody({
         : artifactSlug === undefined
           ? undefined
           : buildIssuePath({
+              item,
               key: comment.issue_key,
               kind: "artifact",
               slug: artifactSlug,
@@ -241,7 +244,7 @@ function CommentBody({
       originalPath === undefined ? null : (
         <p className={`mb-2 text-xs font-medium ${inlineWarningText}`}>
           Text changed.{" "}
-          <Link className="underline" to={`${originalPath}&comment=${comment.id}`}>
+          <Link className="underline" to={originalPath}>
             View original text
           </Link>
         </p>

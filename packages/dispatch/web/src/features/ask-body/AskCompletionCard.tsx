@@ -255,12 +255,13 @@ export function OrphanedAnchorNotice({
       {ask.issue_key === null ? null : (
         <Link
           className="underline"
-          to={`${buildIssuePath({
+          to={buildIssuePath({
+            item: { id: ask.id, kind: "ask" },
             key: ask.issue_key,
             kind: "artifact",
             slug: artifactSlug,
             version: anchor.version,
-          })}&ask=${ask.id}`}
+          })}
           {...marks?.pageChrome}
         >
           {ASK_LINK_WORDS.view_original}
