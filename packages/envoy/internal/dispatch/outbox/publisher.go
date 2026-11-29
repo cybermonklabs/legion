@@ -137,9 +137,11 @@ type Deps struct {
 	// current hold to lapse, and the kept lanes' probes: the bound of each read through
 	// KeptLanes and the expiry pass's wait for its probe (probeTimeout both). Nil is the real
 	// clock, as cmd/dispatch leaves it; a test outside this package sets a fake here and moves
-	// it. Three run elsewhere: the ticker of the expiry pass that runs while nothing wakes the
-	// holder (keptExpiryReadEvery) is on the wall clock, and the publisher hold's deadline and the
-	// role forward's fence are read on clocks of their own (Outbox.holdClock, clock below).
+	// it. The ticker of the expiry pass that runs while nothing wakes the holder
+	// (keptExpiryReadEvery) and the bounds of the outbox's database statements (recordTimeout,
+	// claimTimeout, through context.WithTimeout) run on the wall clock, and the publisher hold's
+	// deadline and the role forward's fence are read on clocks of their own (Outbox.holdClock,
+	// clock below).
 	Clock clock.Clock
 	// held is the fallback copies this process's passes found waiting behind an earlier event of
 	// their owner, which the gauges read and which logs one WARN for a copy held past

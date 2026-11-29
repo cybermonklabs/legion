@@ -168,9 +168,9 @@ type Outbox struct {
 
 // New returns an outbox for deps, with an instance id of its own. Run starts it. It makes the
 // record of the fallback copies its passes find held behind an earlier event (heldCopies) and
-// registers that record's gauges on deps.Metrics when it is set, it runs its timers on
-// deps.Clock (the real clock when that is nil), and it bounds each read through deps.KeptLanes
-// at probeTimeout (boundedKeptLanes).
+// registers that record's gauges on deps.Metrics when it is set, it runs the timers that
+// Deps.Clock names on deps.Clock (the real clock when that is nil), and it bounds each read
+// through deps.KeptLanes at probeTimeout (boundedKeptLanes).
 func New(deps Deps) *Outbox {
 	host, err := os.Hostname()
 	if err != nil {
