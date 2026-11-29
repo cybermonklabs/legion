@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1698,8 +1699,8 @@ func requireImmediateRelayNaks(t *testing.T, delays <-chan time.Duration, count 
 	}
 }
 
-// This test reads three deliveries from NATS and the delays the live relay requests
-// when the session refuses them. TestTheNakDelayClimbsWithTheMessagesDeliveryCount
+// Read the NAKs that reach NATS to check that the delay doubles with each delivery of the
+// refused frame, without timing the redeliveries. TestTheNakDelayClimbsWithTheMessagesDeliveryCount
 // checks the full ladder at production durations.
 func TestARefusedFrameComesBackOnTheLadderRatherThanEverySecond(t *testing.T) {
 	t.Parallel()
@@ -1708,6 +1709,21 @@ func TestARefusedFrameComesBackOnTheLadderRatherThanEverySecond(t *testing.T) {
 	rig.relays.nakDelay = firstDelay
 	rig.relays.setOwned(true)
 	const sessionID = "ses_nak_relay_ladder"
+	name, ok := bus.SessionConsumerName(sessionID)
+	if !ok {
+		t.Fatalf("no consumer name for %s", sessionID)
+	}
+	conn := rig.harness.client.Conn
+	acks := make(chan *natsgo.Msg, 16)
+	sub, err := conn.ChanSubscribe("$JS.ACK."+bus.Stream+"."+name+".>", acks)
+	if err != nil {
+		t.Fatalf("watch %s's consumer acknowledgments: %v", sessionID, err)
+	}
+	t.Cleanup(func() { _ = sub.Unsubscribe() })
+	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatalf("start watching %s's consumer acknowledgments: %v", sessionID, err)
+	}
+
 	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 	stored, seq := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
@@ -1721,11 +1737,36 @@ func TestARefusedFrameComesBackOnTheLadderRatherThanEverySecond(t *testing.T) {
 		if got := frame.msg.Header.Get(relayHeaderDelivered); got != strconv.Itoa(i+1) {
 			t.Fatalf("frame %d carries %s = %q, want %d", i+1, relayHeaderDelivered, got, i+1)
 		}
-		delays := recordRelayNaks(t, rig, frames)
 		standIn.reply(frame, relayReplyReceived)
 		standIn.reply(frame, relayReplyNak)
-		if got, want := testwait.Receive(t, "the relay's nak delay", delays), firstDelay<<i; got != want {
-			t.Fatalf("the nak of delivery %d asked the server for %s, want %s", i+1, got, want)
+		for {
+			msg := testwait.Receive(t, "the NAK sent to NATS", acks)
+			kind, body, hasBody := bytes.Cut(msg.Data, []byte(" "))
+			if string(kind) != "-NAK" {
+				continue
+			}
+			ack := *msg
+			ack.Reply = msg.Subject // Metadata reads the delivery's reply address.
+			meta, err := ack.Metadata()
+			if err != nil {
+				t.Fatalf("read the delivery named by NAK %q: %v", msg.Subject, err)
+			}
+			if meta.NumDelivered != uint64(i+1) || meta.Sequence.Stream != seq {
+				t.Fatalf("NAK names delivery %d of stream sequence %d, want delivery %d of %d", meta.NumDelivered, meta.Sequence.Stream, i+1, seq)
+			}
+			var payload struct {
+				Delay time.Duration `json:"delay"`
+			}
+			// A bare -NAK requests immediate redelivery.
+			if hasBody {
+				if err := json.Unmarshal(body, &payload); err != nil {
+					t.Fatalf("decode the NAK body for delivery %d: %v", i+1, err)
+				}
+			}
+			if want := firstDelay << i; payload.Delay != want {
+				t.Fatalf("the NAK of delivery %d asked the server for %s, want %s", i+1, payload.Delay, want)
+			}
+			break
 		}
 	}
 }
