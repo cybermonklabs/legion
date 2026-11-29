@@ -9,13 +9,16 @@
 #          when GitHub refuses the label a large pull request needs.
 #   lead   runs the suites unless an older run of the workflow at the same head has a ci-ok
 #          still open or passed, which it follows; a run of another workflow, a newer run and a
-#          failed one are no reason to follow, and a refused read runs the suites.
+#          failed one are no reason to follow, and a refused read runs the suites. A head that
+#          holds more than 32 earlier runs fails the step, naming the count, before any of their
+#          jobs is read; one of 32 is read whole.
 #   hold   the job named ci-ok of large-pr-lanes.yaml concludes exactly as `approval / ci-ok`
 #          does, waits while that job is absent, and while it is queued or running through any
 #          number of reads with every other job ended, reads an earlier attempt's verdict only
 #          when nothing else re-ran, and fails a run that ends with no verdict; when `approval` is
 #          skipped it concludes as the ci-ok of the run it follows, or fails when no run is left
-#          to follow; and it fails when the caller never starts.
+#          to follow; it fails when the caller never starts; and it fails, naming the wait, once
+#          its wait reaches its deadline, wherever that falls among its reads.
 #
 # Each case runs the real script with a stand-in `gh` first on PATH, which answers each read of
 # the jobs and runs routes from a JSON answer through the script's own `--jq`, as gh does, the
@@ -25,7 +28,8 @@
 # seconds it was asked for, and the timeout records the bound of each gh attempt and runs the
 # real one. A case reads the ladder off the three: five calls, each bounded at 30 s, with waits
 # of 10, 20, 40 and 80 s between them. The waits themselves are ci-retry.test.sh's to prove, by
-# measuring them; here they would add 150 s to each case whose read or write GitHub refuses.
+# measuring them; here they would add 150 s to each case whose read or write GitHub refuses. A
+# stand-in `date` is the hold's clock in the cases that set one (clock, below).
 #
 # Run from anywhere: .github/scripts/large-pr-lanes.test.sh
 # CI runs it in ci.yaml's test job.
@@ -130,11 +134,34 @@ exec "$real_timeout" "\$@"
 TIMEOUT
 chmod +x "$work/bin/timeout"
 
+# The stand-in `date`: with a clock file, `date +%s` answers the clock's reading and moves it on by
+# the clock's step (clock, below); any other call, and every call with no clock file, runs the
+# real date. gh-read.sh reads the clock only after a refusal for a rate limit, which no case here
+# makes, so in a case with a clock every reading is the hold's own.
+real_date=$(command -v date)
+cat > "$work/bin/date" <<DATE
+#!/usr/bin/env bash
+if [ "\$*" = +%s ] && [ -e "$work/clock" ]; then
+  read -r at step < "$work/clock"
+  echo "\$((at + step)) \$step" > "$work/clock"
+  echo "\$at"
+  exit 0
+fi
+exec "$real_date" "\$@"
+DATE
+chmod +x "$work/bin/date"
+
 reset() {
   rm -rf "$work/calls" "$work/writes" "$work/write-fails" "$work/pull-size" "$work"/reads-* \
-    "$work"/read-count-* "$work/runs-fail" "$work/runs-count" "$work/output" "$work/slept" "$work/bounds"
+    "$work"/read-count-* "$work/runs-fail" "$work/runs-count" "$work/output" "$work/slept" "$work/bounds" \
+    "$work/clock"
   printf '{"workflow_runs": []}\n' > "$work/head-runs.json"
 }
+# clock <start> <step>: the hold's clock for the case: `date +%s` reads <start> first, and <step>
+# seconds more at each reading after. The hold reads it once as it begins, to set its deadline,
+# and once before each read and each sleep of its wait, so a case puts the deadline where it
+# likes among the reads.
+clock() { echo "$1 $2" > "$work/clock"; }
 writes() { [ -e "$work/writes" ] && tr '\n' ' ' < "$work/writes" || echo ""; }
 call_count() { [ -e "$work/calls" ] && wc -l < "$work/calls" | tr -d ' ' || echo 0; }
 # calls_of <text>: how many calls the stand-in gh got whose arguments hold that text.
@@ -306,12 +333,23 @@ head_runs() {
     jq -n --arg id "${spec%%=*}" --arg path "${spec#*=}" '{id: ($id | tonumber), path: $path}'
   done | jq -s '{workflow_runs: .}' > "$work/head-runs.json"
 }
+# many_runs <count>: that many earlier runs at the head, ids 1 to <count>, each with a ci-ok that
+# failed.
+many_runs() {
+  local i ids=()
+  for ((i = 1; i <= $1; i++)); do
+    ids+=("$i")
+    reads_of "$i" "ci-ok|completed|failure|1"
+  done
+  head_runs "${ids[@]}"
+}
 
 run_hold() {
   set +e
   PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=41 HEAD_SHA=abc \
     GITHUB_RUN_ATTEMPT=${1:-1} CALLER=approval LARGE_PR_HOLD_POLL_SECONDS=0 \
-    LARGE_PR_HOLD_START_SECONDS=${START:-3600} timeout 30 "$script_dir/large-pr-lanes.sh" hold \
+    LARGE_PR_HOLD_START_SECONDS=${START:-3600} LARGE_PR_HOLD_WAIT_SECONDS=${WAIT:-10800} \
+    timeout 30 "$script_dir/large-pr-lanes.sh" hold \
     > "$work/stdout" 2> "$work/stderr"
   status=$?
   set -e
@@ -417,6 +455,26 @@ check "runs the suites rather than follow a run it could not read" "$(is "$(outp
 check "after the ladder's five attempts" "$(is "$(reads_made 39)" 5)"
 check "and reads no run after the one refused" "$(is "$(calls_of 'actions/runs/40/')" 0)"
 check "and warns" "$(contains "$out" '^::warning::GitHub refused the approval-time runs at abc at every attempt retry_fetch made')"
+
+echo "case: lead at a head that holds 33 earlier runs, one more than its step's limit is priced at"
+reset
+many_runs 33
+run_lead
+check "fails the step" "$(is "$status" 1)"
+check "naming the count, the bound and its reason" \
+  "$(contains "$out" '^::error::abc holds 33 earlier runs of this workflow, more than the 32 whose jobs this script reads: the lead step.s limit is priced at 32 such reads, the most measured over 660 heads ')"
+check "and what to do" "$(contains "$out" 'so approve a new head: a push starts one that holds none.$')"
+check "having read the runs at the head once" "$(is "$(calls_of 'actions/runs?event=pull_request_review&head_sha=abc')" 1)"
+check "and the jobs of none of them" "$(is "$(calls_of '/jobs?filter=latest')" 0)"
+check "deciding nothing: GitHub skips the caller of a lead that failed" "$(is "$(output)" "")"
+
+echo "case: lead at a head that holds 32 earlier runs, the most its step's limit is priced at"
+reset
+many_runs 32
+run_lead
+check "exits 0" "$(is "$status" 0)"
+check "reading the jobs of each of them" "$(is "$(calls_of '/jobs?filter=latest')" 32)"
+check "and runs the suites, since each of their ci-oks failed" "$(is "$(output)" "run=true ")"
 
 self='ci-ok|in_progress|-|1'
 lead_done='lead|completed|success|1'
@@ -646,6 +704,72 @@ check "once, for the ladder's five attempts" "$(is "$(warnings)" 1)"
 check "then reads the runs once more" "$(is "$(calls_of 'actions/runs?event=pull_request_review&head_sha=abc')" 6)"
 check "then follows the run and concludes as its ci-ok" "$(contains "$out" '^the ci-ok of run 40 concluded success: ')"
 check "exits 0" "$(is "$status" 0)"
+
+echo "case: the caller is skipped at a head that holds 33 earlier runs"
+# Its lead failed at the stop, so GitHub skipped the caller, and the hold reads the same runs.
+reset
+many_runs 33
+reads "$follower"
+run_hold
+check "fails" "$(is "$status" 1)"
+check "with lead's line" "$(contains "$out" '^::error::abc holds 33 earlier runs of this workflow, more than the 32 whose jobs this script reads')"
+check "reading no job list but this run's own" "$(is "$(calls_of '/jobs?filter=latest')" 1)"
+
+echo "case: the wait's deadline, before the caller lists a job"
+# The hold begins at 1000, so the deadline is 1250; the clock reads 1100 before the first read,
+# 1200 before the sleep after it and 1300 before the second read, which is past the deadline.
+reset
+reads "$self;lead|in_progress|-|1"
+clock 1000 100
+WAIT=250 run_hold
+check "fails" "$(is "$status" 1)"
+check "naming the wait and the deadline" \
+  "$(contains "$out" "^::error::this hold's wait for a job of approval reached its deadline, 250 s after it began (LARGE_PR_HOLD_WAIT_SECONDS), with no verdict, so this ci-ok fails here rather than at its step's limit")"
+check "after one read, the next starting past the deadline" "$(is "$(reads_made)" 1)"
+check "with a remedy that reads nothing more" \
+  "$(contains "$out" "(this hold's wait has reached its deadline, after which it reads nothing, so they are not named here), then gh run rerun 41 --failed (this run)")"
+check "and no read of the runs at the head" "$(is "$(calls_of 'actions/runs?event=pull_request_review')" 0)"
+
+echo "case: the wait's deadline, before the caller's verdict"
+# Deadline 1250: 1100 before the first read, which lists the caller's jobs, 1200 before the sleep
+# after it, 1300 before the second read.
+reset
+reads "$self;$lead_done;approval / changes|in_progress|-|1"
+clock 1000 100
+WAIT=250 run_hold
+check "fails" "$(is "$status" 1)"
+check "naming the verdict it waited for" "$(contains "$out" "^::error::this hold's wait for approval / ci-ok reached its deadline, 250 s after it began")"
+check "after one read" "$(is "$(reads_made)" 1)"
+
+echo "case: the wait's deadline, among the reads of the runs at the head"
+# Deadline 1350: 1100 before this run's read, which shows the caller skipped, 1200 before the read
+# of the runs at the head, 1300 before run 38's jobs, 1400 before run 39's, past the deadline.
+reset
+head_runs 38 39 40
+reads_of 38 "ci-ok|completed|failure|1"
+reads_of 39 "ci-ok|in_progress|-|1"
+reads_of 40 "ci-ok|in_progress|-|1"
+reads "$follower"
+clock 1000 100
+WAIT=350 run_hold
+check "fails" "$(is "$status" 1)"
+check "naming the runs it was reading" "$(contains "$out" "^::error::this hold's wait for the approval-time runs at abc reached its deadline, 350 s after it began")"
+check "having read run 38's jobs" "$(is "$(reads_made 38)" 1)"
+check "and neither run 39's nor run 40's" "$(is "$(($(calls_of 'actions/runs/39/') + $(calls_of 'actions/runs/40/')))" 0)"
+check "and warns of no refusal: the reads it did not make were not refused" "$(is "$(warnings)" 0)"
+
+echo "case: the wait's deadline, before the run it follows concludes"
+# Deadline 1450: 1100 before this run's read, 1200 before the runs at the head, 1300 before run
+# 40's jobs, 1400 before the second read of them, 1500 before the sleep after it.
+reset
+head_runs 40
+reads_of 40 "ci-ok|in_progress|-|1"
+reads "$follower"
+clock 1000 100
+WAIT=450 run_hold
+check "fails" "$(is "$status" 1)"
+check "naming the run it follows" "$(contains "$out" "^::error::this hold's wait for the ci-ok of run 40 reached its deadline, 450 s after it began")"
+check "after two reads of that run's jobs" "$(is "$(reads_made 40)" 2)"
 
 echo "case: an input the step did not set"
 reset
