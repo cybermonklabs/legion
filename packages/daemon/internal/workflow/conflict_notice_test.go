@@ -92,3 +92,39 @@ func TestConfirmedConflictTellsTheCurrentRoleOncePerHead(t *testing.T) {
 		}})
 	})
 }
+
+func TestDroppingAMergeRequestTellsTheImplementerOfTheConflict(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	pool := seedConflictIssue(t, phase.Reviewing, "needs_review", record.PullRequest{})
+	rules := &record.BaseRules{Required: []string{"ci"}}
+	applyRefusingNothing(t, pool, readsAfter(0), conflictingRead(rules))
+	applyRefusingNothing(t, pool, readsAfter(30*time.Second), intake.HandoffComplete{
+		Generation: 1, Issue: key, Role: claim.RoleReviewer, Claim: "reviewer-claim",
+		Commit: conflictHead, Summary: "technical review finished", HandoffRecord: "review-1", HandoffVersion: 1,
+	})
+	applyRefusingNothing(t, pool, readsAfter(time.Minute), conflictingRead(rules))
+	pr := recordedPR(t, pool, key)
+	if ask, owed := record.OwedMergeForward(pr, phase.Reviewing); !owed || ask.Asked() != claim.RoleImplementer {
+		t.Fatalf("merge request = %+v, owed = %t; want a request that covers the conflict", ask, owed)
+	}
+	assertRoleMessages(t, pool, key, nil)
+
+	seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
+	applyRefusingNothing(t, pool, readsAfter(2*time.Minute), intake.PullRequestReview{
+		Repo: pr.Repo, Number: pr.Number, ID: 1, State: "changes_requested", CommitID: conflictHead,
+		Author: testReviewApp, Body: reviewBody("fix the defect in the change", conflictHead),
+		SubmittedAt: firstConflictRead.Add(2 * time.Minute),
+	})
+	if got := issuePhase(t, pool); got != phase.Implementing {
+		t.Fatalf("phase after requesting changes = %s, want implementing", got)
+	}
+	pr = recordedPR(t, pool, key)
+	if pr.MergeForward != nil || pr.ConflictingHead != conflictHead {
+		t.Fatalf("after the move back, merge request = %+v, conflict = %q; want a conflict with no request", pr.MergeForward, pr.ConflictingHead)
+	}
+	want := []record.RoleMessage{{Role: treeRoleToken(t, key, claim.RoleImplementer), Body: record.ConflictNotice(&pr)}}
+	assertRoleMessages(t, pool, key, want)
+	applyRefusingNothing(t, pool, readsAfter(3*time.Minute), conflictingRead(&record.BaseRules{}))
+	assertRoleMessages(t, pool, key, want)
+}

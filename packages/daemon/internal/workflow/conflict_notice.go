@@ -74,14 +74,6 @@ func (e *Engine) tellConfirmedConflict(ctx context.Context, tx pgx.Tx, issue rec
 	return e.enqueue(ctx, tx, to.issue, record.RoleMessage{Role: string(to.token), Body: record.ConflictNotice(pr), Conflict: &notice})
 }
 
-// carryConflictNotice gives an undelivered notice to the owner of the phase just entered.
-func (e *Engine) carryConflictNotice(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest) error {
-	if pr == nil || conflictNoticeOf(pr, issue.Generation) == nil {
-		return nil
-	}
-	return e.tellConfirmedConflict(ctx, tx, issue, pr)
-}
-
 func matchesConflictNotice(pr *record.PullRequest, notice record.ConflictDelivery, token claim.Token) bool {
 	state := conflictNoticeOf(pr, notice.Generation)
 	return pr.Repo == notice.Repo && pr.Number == notice.Number && pr.HeadSHA == notice.Head &&

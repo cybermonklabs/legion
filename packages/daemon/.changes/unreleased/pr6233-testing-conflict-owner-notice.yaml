@@ -9,6 +9,8 @@ body: |-
     the notice until the phase owner can receive it. It tells each launch once for that head
     and drops the notice when the conflict no longer applies. An undelivered notice moves
     to the next phase owner if the conflict still stands.
+    If a move back drops the merge request before anyone received the notice, the implementer
+    receives the notice without waiting for another conflict read.
     If the daemon does not request a merge after a technical handoff, it tells the architect
     that the reviewer completed without an approval or request for changes.
     A backward move counts and can fire `work_back` hooks unless an open merge request

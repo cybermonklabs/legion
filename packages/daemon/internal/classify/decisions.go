@@ -1,7 +1,6 @@
 package classify
 
 import (
-	"slices"
 	"sort"
 	"time"
 
@@ -1564,11 +1563,17 @@ func ReviewedConflictingHead(reviewer *record.PhaseRow, pr *record.PullRequest) 
 }
 
 func hasCheckResultAtHead(pr *record.PullRequest, required string) bool {
-	return slices.ContainsFunc(pr.CheckRuns, func(run record.AttemptRun) bool {
-		return run.Name == required && run.Head == pr.HeadSHA
-	}) || slices.ContainsFunc(pr.Statuses, func(status record.CommitStatus) bool {
-		return status.Context == required && status.StampedWith(pr.HeadSHA)
-	})
+	for _, run := range pr.CheckRuns {
+		if run.Name == required && run.Head == pr.HeadSHA {
+			return true
+		}
+	}
+	for _, status := range pr.Statuses {
+		if status.Context == required && status.StampedWith(pr.HeadSHA) {
+			return true
+		}
+	}
+	return false
 }
 
 // MergeComesNext says whether the merge is the next step for issue, whose task walks line (one
