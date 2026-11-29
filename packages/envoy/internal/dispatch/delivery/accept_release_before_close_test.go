@@ -13,8 +13,10 @@ import (
 //
 // During a roll the release before serves beside this build and, with delivery settings, writes
 // each `pull_request` envelope's head, state and time, including an envelope GitHub never sent
-// (any Envoy /v1 bearer can publish one). This build has read the pull request: open, marked. The
-// release before then writes "closed" from an envelope. The trigger pull_request_heads_unread_write
+// (GitHub signs its webhook and since #4194 Envoy's /v1 publish route refuses GitHub's topics,
+// but a session on a host's shared NATS user can still store one, dispatch://INFRA-840). This
+// build has read the pull request: open, marked. The release before then writes "closed" from an
+// envelope. The trigger pull_request_heads_unread_write
 // takes the mark away, and cmd/dispatch/README.md says of such a row "so the reconcile reads it
 // again". The open arm of the reconcile reads open rows and its facts line open and merged rows,
 // so a closed row is read by neither: it stays closed, against GitHub's open, until the pull

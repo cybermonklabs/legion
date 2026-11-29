@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+    A reopened pull request whose read GitHub still answers as closed is read again. GitHub's API
+    can lag its own webhook, so the intake's read of a `reopened` event can answer the copy from
+    before the reopen, and the reconcile reads no closed row again. Where GitHub's answer is of an
+    earlier second than the event it was read for, the intake now owes the pull request a read,
+    which the reconcile makes at its next pass, whatever the stored state. Until then the pull
+    request's head is no basis of its issue's checks. An event GitHub answers for owes nothing.
+time: 2026-11-29T02:53:43.000000000Z
+custom:
+    Issue: pr4209

@@ -54,9 +54,11 @@ package delivery
 // repository (githubIntakeSubject), so no repository leaves its rule and ends a read either. A
 // read that answers the other way moves the row to the other kind (recordOwedReadOutcome).
 //
-// The two budgets are what keep a forged envelope from costing a real one its head. Any bearer of
-// Envoy's /v1 publish route can name a pull request GitHub never had, and each such envelope owes
-// a refusal. Outside a GitHub outage, refusals take
+// The two budgets are what keep a forged envelope from costing a real one its head. An envelope
+// can name a pull request GitHub never had: GitHub signs its webhook and Envoy's /v1 publish route
+// has refused GitHub's topics since #4194, but a session on a host's shared NATS user can still
+// store one under GitHub's lane (natsgrant/lanes.go, dispatch://INFRA-840), and each such envelope
+// owes a refusal. Outside a GitHub outage, refusals take
 // no read from a failure. During an outage, a pass reads up to RefusedReadsPerPass refusals and
 // each read fails, so each such row becomes a failure with fewer reads than the real failure and
 // goes before it: after the outage, each PullRequestHeadBatch of such rows can delay the real head

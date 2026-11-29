@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The listener's `pull_request` envelope now carries `state`, GitHub's `open` or `closed` for the
+  pull request when the event happened. Dispatch stores no state from an envelope: its intake reads
+  the pull request from GitHub (the intake entry of #4209).
+time: 2026-11-28T14:49:46Z
+custom:
+    Issue: INFRA-3992

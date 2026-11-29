@@ -156,8 +156,10 @@ func (b *absenceBudget) take() bool {
 // installation a repository resolved to, but no refusal: its answer that the App is not installed
 // on a repository is asked of GitHub again at every read, each one signed by the App JWT under the
 // App's own budget, which every token mint shares (githubapp.AppScope). A pass reads up to
-// RefusedReadsPerPass owed rows, and any bearer of Envoy's /v1 publish route can owe rows of a
-// repository the App is not installed on. So the first read of a
+// RefusedReadsPerPass owed rows, and an envelope that names a repository the App is not installed
+// on owes such rows. Since #4194 Envoy's /v1 publish route refuses GitHub's topics, and the path
+// left to a publisher other than GitHub's signed webhook is a session on a host's shared NATS user
+// (natsgrant/lanes.go, dispatch://INFRA-840). So the first read of a
 // repository in a pass looks its installation up, the reads of it beside that one wait for that
 // answer, and a repository the App is not installed on costs the pass no further call: each of its
 // rows is read as the refusal it is, and stays owed. It is a memory of work and nothing more: it

@@ -246,9 +246,11 @@ func TestPR2808EveryWriterGivesTheBranchsIssue(t *testing.T) {
 // complete read to the envelope writer of the builds that wrote what the envelope says: the
 // branch's candidate is gone, so the body's first key wins at rank 4 and the write may replace
 // the stored issue. GitHub's own webhook always carries head_ref (contracts' githubPayload), so
-// only another publisher of `notifications.github.` subjects sends this; any Envoy /v1 bearer
-// may. This build writes nothing the envelope says and reads the pull request from GitHub, so
-// #2808 still gets the issue that GitHub's answer names in its branch.
+// only another publisher of `notifications.github.` subjects sends this. Since #4194 Envoy's /v1
+// publish route refuses those topics and every NATS grant but the webhook listener's denies the
+// lane, so that is a session on a host's shared NATS user (natsgrant/lanes.go,
+// dispatch://INFRA-840). This build writes nothing the envelope says and reads the pull request
+// from GitHub, so #2808 still gets the issue that GitHub's answer names in its branch.
 func TestPR2808AnEnvelopeWithoutItsBranchStillGivesTheBranchsIssue(t *testing.T) {
 	fastPageRetries(t)
 	pool, ctx := deliveryTestPool(t)

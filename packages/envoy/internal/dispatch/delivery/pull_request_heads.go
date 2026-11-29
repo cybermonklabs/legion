@@ -1484,9 +1484,12 @@ func (a *Attributor) pullRequestHeld(ctx context.Context, q refs.Queryer, canoni
 // carries no state, only the action, and GitHub sends `labeled`, `edited` and `assigned` for a
 // closed pull request too, so a state read from the action stored a closed pull request as open
 // again and a pass at its head stood. And an envelope on a `notifications.github.` subject is not
-// proof GitHub sent it: any Envoy /v1 bearer can publish one, which is why handleWorkflowEnvelope
-// reads its run from GitHub too, and a head a caller
-// set would be what a `before_merge` pass is judged against.
+// proof GitHub sent it: the webhook route checks GitHub's signature, Envoy's /v1 publish route has
+// refused GitHub's topics by name since #4194, and every NATS grant but the webhook listener's
+// denies that lane, but a session on a host's shared NATS user can still store one there through a
+// subject transform (natsgrant/lanes.go, dispatch://INFRA-840). That is why handleWorkflowEnvelope
+// reads its run from GitHub too, and a head such a publisher set would be what a `before_merge`
+// pass is judged against.
 // A pull request GitHub does not know (404 or 410) and a repository the App cannot read write
 // no row: there is no answer of GitHub's to write, and nothing an envelope says is one. Both
 // are acknowledged, and both record that the pull request is owed a read
@@ -1514,6 +1517,16 @@ func (a *Attributor) pullRequestHeld(ctx context.Context, q refs.Queryer, canoni
 // stream's backlog on a first start, or a burst of events a stopped process missed — cost one read
 // of that pull request rather than one each, and one more for the events of the second GitHub's
 // answer holds, since an answer of the event's own second may be one GitHub gave before the event.
+//
+// An answer older than the event it was read for — its updated_at an earlier second than the
+// envelope's — has not answered for that event. GitHub's API can lag its own webhook, so the read
+// of a `reopened` event can still answer the closed copy of the close before it, and no later pass
+// reads a closed row (ListStalePullRequestHeads). So such a write owes the pull request a read of
+// kind failure (owePullRequestRead, oweOlderAnswer), which the reconcile's next pass makes
+// whatever the row's state. An answer of the event's own second owes nothing: that is the second
+// a normal read of the event answers. Two cases stay open: a close and a reopen in one second,
+// whose stale answer carries the event's own second; and a lag longer than one pass, since an
+// owed read settles on the next answer whatever its time.
 //
 // The envelope's own `repo` comes from outside — the topic a publisher built — so it is
 // canonicalised before anything is read or written (Attributor.canonical), and no row is ever
@@ -1596,6 +1609,25 @@ func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]
 				"repo", repoFull, "number", number, "error", err)
 		}
 	}
+	return in.oweOlderAnswer(ctx, read, repoFull, number, envelopeTime(payload["updated_at"]))
+}
+
+// oweOlderAnswer owes repoFull's pull request number a read of kind failure where GitHub's answer
+// that read holds is of an earlier second than eventAt, the time of the event it was read for
+// (recordPullRequestHead), and answers read as it is. A record that could not be written is a head
+// not stored, which Intake.deliver owes the read for in its place, or hands the envelope back.
+func (in *Intake) oweOlderAnswer(ctx context.Context, read headRead, repoFull string, number int, eventAt *time.Time) (headRead, error) {
+	if read.pull == nil || read.pull.UpdatedAt == nil || eventAt == nil ||
+		!read.pull.UpdatedAt.Truncate(time.Second).Before(eventAt.Truncate(time.Second)) {
+		return read, nil
+	}
+	answered := read.pull.UpdatedAt.UTC().Format(time.RFC3339)
+	if err := in.attributor.owePullRequestRead(ctx, in.pool, repoFull, number, owedFailure, ""); err != nil {
+		return read, markHeadNotStored(fmt.Errorf("GitHub answered %s#%d as of %s, before its event of %s, and the read that owes could not be recorded: %w",
+			repoFull, number, answered, eventAt.UTC().Format(time.RFC3339), err))
+	}
+	logging.FromContext(ctx).Info("dispatch delivery: GitHub's answer is older than its event; the reconcile reads the pull request again",
+		"repo", repoFull, "number", number, "answered", answered, "event", eventAt.UTC().Format(time.RFC3339))
 	return read, nil
 }
 

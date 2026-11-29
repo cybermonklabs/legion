@@ -289,6 +289,59 @@ func TestALateWriteOfASnapshotCoversNoLaterEventOfItsSecond(t *testing.T) {
 	}
 }
 
+// A reopen whose read GitHub answers with its copy from before the reopen, closed at the close's
+// second, as GitHub's API can answer while it lags its own webhook, is read again. That answer is
+// of an earlier second than the reopen's event, so the write owes a read, and the reconcile's next
+// pass, which reads no closed row of its own accord (ListStalePullRequestHeads), reads it and
+// stores GitHub's open. The control's GitHub answers the reopen at once: the row is open at the
+// event and nothing is owed, so a read that answers its event costs no further read.
+func TestAReopenWhoseReadAnswersTheCloseBeforeItIsReadAgain(t *testing.T) {
+	for _, lags := range []bool{true, false} {
+		t.Run(map[bool]string{true: "github_lags_its_webhook", false: "github_answers_the_reopen"}[lags], func(t *testing.T) {
+			fastPageRetries(t)
+			pool, ctx := deliveryTestPool(t)
+			const number = 88605
+			issue := seedHeadIssue(t, ctx, pool, number)
+			head, branch, body := fmt.Sprintf("%040x", number), "legion/"+issue, "Dispatch: "+issue
+			closedAt := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+			reopenedAt := closedAt.Add(time.Minute)
+			fake := newFakeGitHub(t)
+			github := serveGitHubPulls(t, fake, "acme/widgets")
+			client := fake.newTestClient()
+			intake := newIntake(tuningFor(t), nil, pool, nil, client, nil, nil, unrenamed())
+			handle := func(action string, at time.Time) {
+				t.Helper()
+				if _, err := intake.handlePullRequestEnvelope(ctx, nil, prEnvelope("acme/widgets", number, action, head, branch, body, at)); err != nil {
+					t.Fatalf("handle the %s event: %v", action, err)
+				}
+			}
+			github.set("acme/widgets", number, "closed", head, branch, body, closedAt)
+			handle("closed", closedAt)
+			if !lags {
+				github.set("acme/widgets", number, "open", head, branch, body, reopenedAt)
+			}
+			handle("reopened", reopenedAt)
+			atEvent := readHead(t, unrenamed(), ctx, pool, "acme/widgets", number)
+			owed := owedCount(t, ctx, pool, "acme/widgets", number)
+			github.set("acme/widgets", number, "open", head, branch, body, reopenedAt)
+			NewReconcile(pool, client, events.NewBroker(), unrenamed()).runOnce(ctx)
+			got := readHead(t, unrenamed(), ctx, pool, "acme/widgets", number)
+			basis, err := unrenamed().HeadAttributedTo(ctx, pool, issue, head)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("lags=%v state_at_event=%s owed_at_event=%d pull_reads=%d state_after_pass=%s basis=%v",
+				lags, atEvent.State, owed, github.reads.Load(), got.State, basis)
+			if want := map[bool]int{true: 1, false: 0}[lags]; owed != want {
+				t.Errorf("after the reopen's event GitHub answered as of %s, %d reads are owed, want %d", map[bool]string{true: "the close", false: "the reopen"}[lags], owed, want)
+			}
+			if got.State != "open" || !basis {
+				t.Errorf("after the reopen's event and the reconcile's next pass the row is %s and its head is a basis = %v, want GitHub's open and a basis", got.State, basis)
+			}
+		})
+	}
+}
+
 // A snapshot of GitHub that lands after a newer answer of its own second leaves the pull request
 // owed a read (cell 16 of the interleavings in the report of this change). Intake A reads the
 // close of a pull request, and GitHub reopens it in the same second as soon as it has taken that

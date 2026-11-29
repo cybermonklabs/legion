@@ -223,7 +223,9 @@ func (g *githubPulls) set(repo string, number int, state, head, branch, body str
 	}
 }
 
-// prEnvelope is a `pull_request` envelope's payload as Envoy's normalizer builds it.
+// prEnvelope is a `pull_request` envelope's payload as Envoy's normalizer builds it, less the
+// `state` field, as a listener before #6055 sends it. The intake writes neither shape's state
+// (recordPullRequestHead); a test of the shape a listener sends now sets `state` itself.
 func prEnvelope(repo string, number int, action, head, branch, body string, updatedAt time.Time) map[string]string {
 	return map[string]string{
 		"kind": "pr", "action": action, "repo": repo, "number": strconv.Itoa(number),
@@ -245,11 +247,12 @@ func headRowCount(t *testing.T, ctx context.Context, intake *Intake, repo string
 
 // A pull request that closed without a merge stays closed through every later event of it.
 // GitHub sends `labeled`, `unlabeled`, `edited`, `assigned` and other actions for a closed pull
-// request too, and the envelope carries no state of its own, so a head row written from such an
-// event must not read as open: an open row's head is a basis of the issue's `before_merge` check
-// (HeadAttributedTo), so a pass at the head of a closed pull request would stand again
-// (acceptance of cybermonklabs/legion#4209, defect 1). The state is GitHub's: the fake answers
-// the pull request as GitHub holds it after each event.
+// request too, and the state an envelope carries is GitHub's copy at its event, or none from a
+// listener before #6055, so a head row written from such an event must not read as open: an open
+// row's head is a basis of the issue's `before_merge` check (HeadAttributedTo), so a pass at the
+// head of a closed pull request would stand again (acceptance of cybermonklabs/legion#4209,
+// defect 1). The state is GitHub's: the fake answers the pull request as GitHub holds it after
+// each event.
 func TestALaterEventOfAClosedPullRequestLeavesItClosed(t *testing.T) {
 	fastPageRetries(t)
 	pool, ctx := deliveryTestPool(t)
@@ -289,10 +292,11 @@ func TestALaterEventOfAClosedPullRequestLeavesItClosed(t *testing.T) {
 
 // An envelope GitHub never sent moves nothing: its head, its state and its updated_at are a
 // caller's fields, and the row is GitHub's answer about the pull request the envelope names
-// (acceptance of cybermonklabs/legion#4209, defect 2). A synchronize naming an older commit, an
-// hour ahead of GitHub's own clock, leaves the head where GitHub has it; a close of an open pull
-// request leaves it open; and an envelope naming a pull request GitHub does not have writes no
-// row at all.
+// (acceptance of cybermonklabs/legion#4209, defect 2). Each forged envelope has the shape a
+// listener sends now, `state` included. A synchronize naming an older commit, an hour ahead of
+// GitHub's own clock, leaves the head where GitHub has it; a close of an open pull request that
+// says `state` closed leaves it open; and an envelope naming a pull request GitHub does not have
+// writes no row at all.
 func TestAnEnvelopeWritesGitHubsHeadAndStateAndNotItsOwn(t *testing.T) {
 	fastPageRetries(t)
 	pool, ctx := deliveryTestPool(t)
@@ -314,13 +318,15 @@ func TestAnEnvelopeWritesGitHubsHeadAndStateAndNotItsOwn(t *testing.T) {
 		t.Fatalf("HeadAttributedTo(%s, GitHub's head) = %v, %v; want true (the control)", issue, attributed, err)
 	}
 
-	for _, step := range []struct{ action, head string }{{"synchronize", forged}, {"closed", real}} {
-		if _, err := intake.handlePullRequestEnvelope(ctx, nil, prEnvelope("acme/widgets", 72, step.action, step.head, branch, body, opened.Add(time.Hour))); err != nil {
+	for _, step := range []struct{ action, head, state string }{{"synchronize", forged, "open"}, {"closed", real, "closed"}} {
+		forgedEnvelope := prEnvelope("acme/widgets", 72, step.action, step.head, branch, body, opened.Add(time.Hour))
+		forgedEnvelope["state"] = step.state
+		if _, err := intake.handlePullRequestEnvelope(ctx, nil, forgedEnvelope); err != nil {
 			t.Fatalf("handle the %s envelope GitHub never sent: %v", step.action, err)
 		}
 		got := readHead(t, unrenamed(), ctx, pool, "acme/widgets", 72)
 		if got.HeadSHA != real || got.State != "open" {
-			t.Errorf("#72 after a %s envelope naming %s = head %s, state %s; want GitHub's %s, open", step.action, step.head[:12], got.HeadSHA, got.State, real)
+			t.Errorf("#72 after a %s envelope naming %s with state %s = head %s, state %s; want GitHub's %s, open", step.action, step.head[:12], step.state, got.HeadSHA, got.State, real)
 		}
 		if attributed, err := unrenamed().HeadAttributedTo(ctx, pool, issue, forged); err != nil || attributed {
 			t.Errorf("HeadAttributedTo(%s, the envelope's head) after the %s = %v, %v; want false", issue, step.action, attributed, err)
