@@ -33,6 +33,8 @@ IDENT = r'[A-Za-z_][A-Za-z0-9_]*'
 LEAN_THEOREM = r'\s*(?:private\s+)?theorem\s+([^\s\[({:]+)'
 DURATION_PART = r'(\d+(?:\.\d*)?|\.\d+)(ns|us|µs|μs|ms|s|m|h)'
 CHECK_TIMEOUT = 600
+JOB_IMAGE = ('docker.io/library/debian:bookworm-slim@sha256:'
+             'e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e')
 
 
 class UsageError(ValueError):
@@ -378,14 +380,18 @@ def quint_problem(output):
     return None
 
 
+def tlc_completed(text):
+    return (re.search(r'^Model checking completed\. No error has been found\.', text, re.M)
+            and re.search(r'\b[1-9][0-9]* distinct states found\b', text))
+
+
 def quint_verdict(output, prop, *, tlc=False):
     if problem := quint_problem(output):
         return problem
     name, kind = prop['name'], prop['kind']
     text = output.text
     quoted = re.escape(name)
-    tlc_done = (re.search(r'^Model checking completed\. No error has been found\.', text, re.M)
-                and re.search(r'\b[1-9][0-9]* distinct states found\b', text))
+    tlc_done = tlc and tlc_completed(text)
     checked = tlc_done if tlc else re.search(r'^\[ok\] No violation found\b', text, re.M)
     if kind == 'witness':
         if (not tlc or re.search(r'\bInvariant q_noObservation0 is violated\b', text)) and re.search(
@@ -396,7 +402,7 @@ def quint_verdict(output, prop, *, tlc=False):
             return Verdict('FAIL', f'no trace reached {name}', text, True)
     else:
         if tlc:
-            # Quint passes one property per run. verify.js wraps it in q::inv, or q::temporalProps.
+            # For a single property, Quint wraps it in q::inv or q::temporalProps.
             # The TLC inside Apalache 0.62.4's jar names the one temporal property it found violated
             # ("Error: Temporal property q_temporalProps was violated."); other TLC builds print
             # "Error: Temporal properties were violated." Both are a counterexample of this run's one property.
@@ -413,6 +419,22 @@ def quint_verdict(output, prop, *, tlc=False):
         if checked:
             return Verdict('FAIL' if kind == 'violate' else 'PASS', f'no violation of {name} found')
     return noresult(output, f'no checker result for {name} (exit {output.code})')
+
+
+def quint_hold_verdicts(output, props):
+    if len(props) == 1:
+        prop = props[0]
+        return {prop['name']: quint_verdict(output, prop, tlc=True)}
+    if problem := quint_problem(output):
+        return {prop['name']: problem for prop in props}
+    # Quint 0.35.0 joins --invariants into q::inv. A violation does not identify
+    # which property failed, so leave verdicts unset to trigger single runs.
+    if re.search(r'^Error: Invariant q_inv is violated\b', output.text, re.M):
+        return {}
+    if tlc_completed(output.text):
+        return {p['name']: Verdict('PASS', f"no violation of {p['name']} found") for p in props}
+    verdict = noresult(output, f'no checker result for combined invariants (exit {output.code})')
+    return {prop['name']: verdict for prop in props}
 
 
 def typecheck_verdict(output, result_file):
@@ -903,6 +925,19 @@ class Runner:
             main_file = bounds.get('main', config['main'])
             module = bounds.get('module', config['module'])
             limits += f' main={main_file} module={module}'
+
+            def run_check(scratch, flags):
+                cwd = scratch / model['dir']
+                return capture([quint, *opts, str(cwd / main_file), '--main', module, *flags],
+                               cwd, self.env, timeout=1800 if tlc else CHECK_TIMEOUT)
+
+            hold_verdicts = {}
+            if tlc and self.java:
+                holds = [p for p in props if p['kind'] == 'hold' and not p.get('temporal') and 'go_test' not in p]
+                if holds:
+                    output = run_check(tree, ['--invariants', *(p['name'] for p in holds)])
+                    hold_verdicts = quint_hold_verdicts(output, holds)
+
             for prop in props:
                 if 'go_test' in prop or (not tlc and prop.get('temporal')):
                     continue
@@ -922,12 +957,9 @@ class Runner:
                     flags = [f'--{flag}={name}']
 
                 def check(scratch):
-                    cwd = scratch / model['dir']
-                    output = capture([quint, *opts, str(cwd / main_file), '--main', module, *flags],
-                                     cwd, self.env, timeout=1800 if tlc else CHECK_TIMEOUT)
-                    return quint_verdict(output, prop, tlc=tlc)
+                    return quint_verdict(run_check(scratch, flags), prop, tlc=tlc)
 
-                verdict = check(tree)
+                verdict = hold_verdicts.get(name) or check(tree)
                 self.record(model, [prop], stage, verdict, backend, limits, seed)
                 if fault_here:
                     if verdict.status == 'PASS':
@@ -941,7 +973,7 @@ class Runner:
     def exhaustive_notrun(self, model):
         return Verdict('NOTRUN', 'exhaustive runs TLC on a JDK only in CI (formal-models) or in a build Job: '
                        f"python3 tests/models/models.py job {model['id']} --depth {self.args.depth} "
-                       '--stage exhaustive --image <an image with python3, git and curl> '
+                       f'--stage exhaustive --image {JOB_IMAGE} '
                        '| kubectl -n <the build namespace> create -f -')
 
     def lean(self, model, props, stages, tree):
@@ -1102,10 +1134,13 @@ def tool_field(root, row, field):
     return output.text.strip()
 
 
-def job_manifest(model, depth, image, sha):
-    """A Kubernetes Job that runs the exhaustive stage with the pinned JRE, on any cluster: it holds
-    no credential and names no service account, node class or runtime, which the deployment that
-    starts it adds where its build namespace asks for them."""
+def job_manifest(model, depth, image, sha, *, node_selector=None, runtime_class=None, labels=None):
+    """Run the exhaustive stage in a Debian or Ubuntu Job with the pinned JRE.
+
+    Install Python, Git, curl, CA certificates and patch from signed distribution packages.
+    Install PyYAML because the pinned tools installer reads its pins with it.
+    The Job has no credentials or explicit service account.
+    """
     bounds = model['depths'][depth]['exhaustive']
     heap = bounds['heap'].lower()
     heap_mib = int(heap[:-1]) * {'g': 1024, 'm': 1, 'k': 1 / 1024}[heap[-1]]
@@ -1116,6 +1151,8 @@ def job_manifest(model, depth, image, sha):
         'volumeMounts': [{'name': 'scratch', 'mountPath': '/scratch'}],
         'resources': {'requests': resources, 'limits': resources},
         'command': ['sh', '-ec',
+                    'apt-get update\n'
+                    'apt-get install -y --no-install-recommends python3 python3-yaml git curl ca-certificates patch\n'
                     'git clone --no-checkout https://github.com/cybermonklabs/legion repo\n'
                     'cd repo\n'
                     'git checkout --detach "$1"\n'
@@ -1124,10 +1161,23 @@ def job_manifest(model, depth, image, sha):
         'args': [sha, model['id'], depth],
     }
     pod = {'activeDeadlineSeconds': 7200, 'restartPolicy': 'Never', 'automountServiceAccountToken': False,
+           'terminationGracePeriodSeconds': 30,
            'containers': [container], 'volumes': [{'name': 'scratch', 'emptyDir': {}}]}
+    if node_selector:
+        pod['nodeSelector'] = node_selector
+    if runtime_class:
+        pod['runtimeClassName'] = runtime_class
+    pod_labels = {'app.kubernetes.io/name': 'formal-model', **(labels or {})}
     return {'apiVersion': 'batch/v1', 'kind': 'Job', 'metadata': {'generateName': f"model-{model['id'][:45]}-"},
             'spec': {'backoffLimit': 0, 'activeDeadlineSeconds': 7200, 'ttlSecondsAfterFinished': 86400,
-                     'template': {'metadata': {'labels': {'app.kubernetes.io/name': 'formal-model'}}, 'spec': pod}}}
+                     'template': {'metadata': {'labels': pod_labels}, 'spec': pod}}}
+
+
+def key_value(value):
+    key, separator, val = value.partition('=')
+    if not key or not separator:
+        raise argparse.ArgumentTypeError('expected KEY=VALUE')
+    return key, val
 
 
 def arguments(argv):
@@ -1148,11 +1198,17 @@ def arguments(argv):
     run.add_argument('--changed-since', metavar='REV')
     run.add_argument('--report', type=Path)
     run.add_argument('--summary', type=Path)
-    job = commands.add_parser('job')
+    job = commands.add_parser('job', formatter_class=argparse.RawDescriptionHelpFormatter,
+                              epilog=f'Example --image: {JOB_IMAGE}')
     job.add_argument('model')
     job.add_argument('--depth', required=True, choices=('ci', 'deep'))
     job.add_argument('--stage', required=True, choices=('exhaustive',))
-    job.add_argument('--image', required=True)
+    job.add_argument('--image', required=True, help='Debian or Ubuntu image')
+    job.add_argument('--node-selector', metavar='KEY=VALUE', action='append', type=key_value, default=[],
+                     help='pod node selector (repeatable)')
+    job.add_argument('--runtime-class', metavar='NAME', help='pod runtime class')
+    job.add_argument('--label', metavar='KEY=VALUE', action='append', type=key_value, default=[],
+                     help='pod template label (repeatable)')
     job.add_argument('--commit', metavar='SHA')
     return parser.parse_args(argv)
 
@@ -1251,7 +1307,9 @@ def main(argv=None, root=ROOT):
             sha = args.commit or git_output(root, 'rev-parse', 'HEAD').strip()
             if not matches(r'[0-9a-fA-F]{40}|[0-9a-fA-F]{64}', sha):
                 raise UsageError('job: --commit must be a full commit SHA')
-            print(json.dumps(job_manifest(model, args.depth, args.image, sha), indent=2))
+            manifest = job_manifest(model, args.depth, args.image, sha, node_selector=dict(args.node_selector),
+                                    runtime_class=args.runtime_class, labels=dict(args.label))
+            print(json.dumps(manifest, indent=2))
         else:
             return run_models(root, args, run_selection(root, catalog, args))
     except UsageError as err:

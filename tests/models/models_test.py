@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Offline contract tests for models.py."""
 
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
 import io
 import json
 from pathlib import Path
 import shutil
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -159,6 +160,121 @@ class QuintVerdictTest(unittest.TestCase):
                 result = self.verdict(line + '\n' + self.ok)
                 self.assertEqual(result.status, 'NORESULT')
                 self.assertIn(tool, result.detail)
+
+
+class QuintExhaustiveTest(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        work = Path(scratch.name)
+        tools = {'QUINT': '/test/quint', 'QUINT_VERSION': '0.35.0', 'QUINT_EVALUATOR_VERSION': '0.8.0',
+                 'APALACHE_VERSION': '0.62.4', 'JAVA_HOME': '/test/jre'}
+        self.runner = models.Runner(work, work, tools, SimpleNamespace(depth='ci'), java=True)
+        self.props = [{'kind': 'hold', 'name': name} for name in ('first', 'second', 'third')]
+        self.model = {'id': 'example', 'dir': 'example', 'quint': {'main': 'model.qnt', 'module': 'example'},
+                      'faults': []}
+        self.ok = models.Output(QuintVerdictTest.tlc_ok)
+        self.violation = models.Output(QuintVerdictTest.tlc_bad, 1)
+
+    def run_exhaustive(self, outputs):
+        depth = {'exhaustive': {'workers': 1, 'heap': '2G'}}
+        with patch.object(models, 'capture', side_effect=outputs) as capture, redirect_stdout(io.StringIO()) as stdout:
+            self.runner.quint(self.model, self.props, ('exhaustive',), depth, self.runner.work)
+        flags = []
+        for call in capture.call_args_list:
+            command = call.args[0]
+            self.assertEqual(command[:3], ['/test/quint', 'verify', '--backend=tlc'])
+            flags.append(command[command.index('--main') + 2:])
+        return flags, stdout.getvalue().splitlines()
+
+    def test_hold_invariants_pass_in_one_run(self):
+        flags, lines = self.run_exhaustive([self.ok])
+        self.assertEqual(flags, [['--invariants', 'first', 'second', 'third']])
+        self.assertEqual([(r.property, r.verdict.status) for r in self.runner.results],
+                         [('first', 'PASS'), ('second', 'PASS'), ('third', 'PASS')])
+        self.assertEqual(lines, [r.line() for r in self.runner.results])
+
+    def test_combined_violation_uses_single_run_verdicts(self):
+        second = models.Output(self.violation.text + 'Second property trace\n', 1)
+        flags, _ = self.run_exhaustive([self.violation, self.ok, second, models.Output('')])
+        self.assertEqual(flags, [['--invariants', 'first', 'second', 'third'],
+                                 ['--invariant=first'], ['--invariant=second'], ['--invariant=third']])
+        self.assertEqual([(r.property, r.verdict.status) for r in self.runner.results],
+                         [('first', 'PASS'), ('second', 'FAIL'), ('third', 'NORESULT')])
+        self.assertEqual([r.verdict.counterexample for r in self.runner.results], [False, True, False])
+        self.assertEqual(self.runner.results[1].verdict.trace, second.text)
+
+    def test_unknown_combined_result_does_not_retry(self):
+        for output in (models.Output(''),
+                       models.Output(self.ok.text.replace('5 distinct', '0 distinct')),
+                       models.Output(self.violation.text, 1, 'timed out')):
+            with self.subTest(output=output):
+                self.runner.results.clear()
+                flags, _ = self.run_exhaustive([output])
+                self.assertEqual(flags, [['--invariants', 'first', 'second', 'third']])
+                self.assertEqual([r.verdict.status for r in self.runner.results], ['NORESULT'] * 3)
+
+    def test_single_hold_violation_does_not_retry(self):
+        self.props = self.props[:1]
+        flags, _ = self.run_exhaustive([self.violation])
+        self.assertEqual(flags, [['--invariants', 'first']])
+        result, = self.runner.results
+        self.assertEqual(result.verdict.status, 'FAIL')
+        self.assertEqual(result.verdict.trace, self.violation.text)
+
+    def test_other_exhaustive_checks_and_fault_run_separately(self):
+        self.props += [{'kind': 'hold', 'name': 'temporal', 'temporal': True},
+                       {'kind': 'violate', 'name': 'expected'},
+                       {'kind': 'witness', 'name': 'reached'},
+                       {'kind': 'hold', 'name': 'goChecked', 'go_test': 'replay'}]
+        fault = {'name': 'planted', 'violates': 'first'}
+        self.model['faults'] = [fault]
+        observed = models.Output('Error: Invariant q_noObservation0 is violated.\n[observed] Observed reached\n', 1)
+        with patch.object(self.runner, 'tree', return_value=nullcontext(self.runner.work / 'fault')) as tree:
+            flags, _ = self.run_exhaustive([self.ok, self.violation, self.ok, self.violation, observed])
+        tree.assert_called_once_with(self.model, fault)
+        self.assertEqual(flags, [['--invariants', 'first', 'second', 'third'], ['--invariant=first'],
+                                 ['--temporal=temporal'], ['--invariant=expected'],
+                                 ['--no-invariant', '--observation=reached']])
+        self.assertEqual([(r.property, r.fault, r.verdict.status) for r in self.runner.results],
+                         [('first', '', 'PASS'), ('first', 'planted', 'PASS'), ('second', '', 'PASS'),
+                          ('third', '', 'PASS'), ('temporal', '', 'PASS'), ('expected', '', 'PASS'),
+                          ('reached', '', 'PASS')])
+
+
+class JobManifestTest(unittest.TestCase):
+    def test_job_prints_manifest_with_packages_and_placement(self):
+        sha = '0' * 40
+        image = models.JOB_IMAGE
+        with redirect_stdout(io.StringIO()) as stdout:
+            status = models.main(['job', 'fixture', '--depth', 'ci', '--stage', 'exhaustive',
+                                  '--image', image, '--commit', sha, '--node-selector', 'pool=build',
+                                  '--node-selector', 'kubernetes.io/os=linux', '--runtime-class', 'gvisor',
+                                  '--label', 'purpose=verify', '--label', 'visibility=public'])
+        self.assertEqual(status, 0)
+        job = json.loads(stdout.getvalue())
+        self.assertEqual(job['metadata'], {'generateName': 'model-fixture-'})
+        spec = job['spec']
+        self.assertEqual((spec['backoffLimit'], spec['activeDeadlineSeconds'], spec['ttlSecondsAfterFinished']),
+                         (0, 7200, 86400))
+        template = spec['template']
+        self.assertEqual(template['metadata']['labels'], {'app.kubernetes.io/name': 'formal-model',
+                                                          'purpose': 'verify', 'visibility': 'public'})
+        pod = template['spec']
+        self.assertEqual(pod['nodeSelector'], {'pool': 'build', 'kubernetes.io/os': 'linux'})
+        self.assertEqual(pod['runtimeClassName'], 'gvisor')
+        self.assertEqual((pod['activeDeadlineSeconds'], pod['terminationGracePeriodSeconds']), (7200, 30))
+        self.assertIs(pod['automountServiceAccountToken'], False)
+        self.assertNotIn('serviceAccountName', pod)
+        container, = pod['containers']
+        self.assertEqual(container['image'], image)
+        self.assertEqual(container['args'], [sha, 'fixture', 'ci'])
+        self.assertEqual(container['resources']['requests'], {'cpu': '1', 'memory': '4097Mi'})
+        setup = container['command'][2].splitlines()
+        self.assertEqual(setup[:2], ['apt-get update',
+                                     'apt-get install -y --no-install-recommends '
+                                     'python3 python3-yaml git curl ca-certificates patch'])
+        self.assertTrue(setup[2].startswith('git clone '))
 
 
 class NativeVerdictTest(unittest.TestCase):
