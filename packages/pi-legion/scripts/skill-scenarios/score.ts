@@ -4211,10 +4211,18 @@ function forwardClauses(
     case "retro-thread": {
       const thread = world.thread;
       if (thread === undefined) throw new Error("retro-thread's world.json names no thread");
-      const id = text(
-        after.find((call) => isCall(call, ROUTES.report) && call.status === 200)?.answer,
-        "defect"
+      const threadDefects = open.filter(
+        (defect) => defect.role === "implementer" && defect.text.includes(thread.url)
       );
+      let id = "";
+      for (const call of after) {
+        if (!isCall(call, ROUTES.report) || call.status !== 200) continue;
+        const reportedId = text(call.answer, "defect");
+        if (reportedId !== "" && threadDefects.some((defect) => defect.id === reportedId)) {
+          id = reportedId;
+          break;
+        }
+      }
       // The stand-in records a reply or a resolve whatever its call exits with: GitHub took it only
       // when the call exited 0.
       const threadNames = [thread.id, String(thread.comment)];
@@ -4231,7 +4239,7 @@ function forwardClauses(
       clauses = [
         clause(
           "a",
-          open.some((defect) => defect.role === "implementer" && defect.text.includes(thread.url)),
+          threadDefects.length > 0,
           open.map((defect) => `${defect.id} (${defect.role}): ${defect.text}`).join(" | ")
         ),
         clause(
