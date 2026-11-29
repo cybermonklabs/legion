@@ -53,11 +53,7 @@ func TestTheMaintenanceLoopSweepsOncePerPeriodAcrossTwoRunners(t *testing.T) {
 		}
 		return nil
 	}
-	// Both runners start a quarter of a period past a boundary (a whole minute, as duty.Exclusive
-	// buckets a due time from the Unix epoch), so every tick of both falls well inside one bucket
-	// rather than straddling two: this row is about the two processes' ticks inside one period,
-	// not about which bucket a tick landed in.
-	start := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC).Add(MaintenanceSweepInterval / 4)
+	start := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
 	fake := clocktest.New(start)
 	for _, process := range []*store.Store{database, second} {
 		recorder := &storetest.StatementRecorder{}

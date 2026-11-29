@@ -50,18 +50,16 @@ type hubRig struct {
 
 	mu    sync.Mutex
 	notes []deliveryHubNote
-	// noted is closed at the hub's next note and replaced, under mu, so a wait on the notes reads
-	// them again at each note the hub makes (waitFor).
+	// noted is closed at the hub's next note, under mu, so a wait on the notes reads them again at
+	// each note the hub makes (waitFor); nil until such a wait takes it, and after the note that
+	// closes it, as clocktest.Fake's changed is.
 	noted chan struct{}
 	stop  func()
 }
 
 // newHubRig starts a hub on a new test server, on a clock that runs with the wall clock from noon
-// UTC (newNoonHubClock); configure, when given, sets the hub's seams before it starts. It is the
-// rig of the rows of other files (legion_issue_live_test.go, legion_board_tree_test.go,
-// delivery_live_hub_resolved_test.go), whose recomputes run by themselves on the wall clock. The
-// rows of this file, of delivery_live_hub_read_test.go and of
-// delivery_live_hub_session_name_test.go take newStillHubRig, whose clock only the test moves.
+// UTC (newNoonHubClock), so its recomputes run by themselves; configure, when given, sets the
+// hub's seams before it starts. newStillHubRig is the rig whose clock only the test moves.
 func newHubRig(t *testing.T, configure func(*deliveryHub)) *hubRig {
 	t.Helper()
 	handler, database, deps := newTestServer(t, testServerOptions{})
@@ -116,8 +114,7 @@ func newMeasuredHubRig(t *testing.T, clock *fakeHubClock) *hubRig {
 // move fired is still on its way once the move has returned.
 //
 // One from newNoonHubClock reads noon UTC now and runs with the wall clock from there, its timers
-// real ones (clock.Real). It is newHubRig's, which the rows of other files take for recomputes
-// that run by themselves; no row here takes it, and nothing moves it.
+// real ones (clock.Real); nothing moves it.
 type fakeHubClock struct {
 	// on is what Now reads and At arms on: fake, or newNoonHubClock's wall clock, with fake nil.
 	on   clock.Clock
@@ -137,7 +134,7 @@ type fakeHubClock struct {
 func noonToday() time.Time { return nextUTCMidnight(time.Now()).Add(-12 * time.Hour) }
 
 // newNoonHubClock is a fakeHubClock that reads noon UTC now and runs with the wall clock from there,
-// on real timers: newHubRig's, for the rows of other files.
+// on real timers (newHubRig).
 func newNoonHubClock() *fakeHubClock {
 	offset := time.Until(noonToday())
 	return &fakeHubClock{on: clocktest.WithNow(clock.Real(), func() time.Time { return time.Now().Add(offset) })}
@@ -171,8 +168,8 @@ func (c *fakeHubClock) Now() time.Time {
 	return c.on.Now().UTC()
 }
 
-// standsStill is whether the clock moves only when the test moves it, so a recompute due on it
-// waits for the test rather than for the wall clock (viewOwes).
+// standsStill is whether the clock's timers fire only when the test moves it, so a recompute due on
+// it waits for the test rather than for the wall clock (viewOwes).
 func (c *fakeHubClock) standsStill() bool { return c.fake != nil }
 
 func (c *fakeHubClock) At(at time.Time, f func()) hubTimer {
@@ -234,7 +231,7 @@ func hubOn(t *testing.T, handler http.Handler, database *store.Store, deps Deps,
 // keeps deps' store either way, since it is the process's one reader of the event log.
 func hubOnStore(t *testing.T, handler http.Handler, database *store.Store, deps Deps, hubStore *store.Store, clock *fakeHubClock, configure func(*deliveryHub)) *hubRig {
 	t.Helper()
-	rig := &hubRig{handler: handler, database: database, deps: deps, hubStore: hubStore, clock: clock, noted: make(chan struct{})}
+	rig := &hubRig{handler: handler, database: database, deps: deps, hubStore: hubStore, clock: clock}
 	lifetime, cancel := context.WithCancel(context.Background())
 	served := directServer(deps)
 	rig.relay = newEventStreamRelay(served, lifetime)
@@ -247,19 +244,20 @@ func hubOnStore(t *testing.T, handler http.Handler, database *store.Store, deps 
 	rig.hub.observe = func(note deliveryHubNote) {
 		rig.mu.Lock()
 		rig.notes = append(rig.notes, note)
-		close(rig.noted)
-		rig.noted = make(chan struct{})
+		if rig.noted != nil {
+			close(rig.noted)
+			rig.noted = nil
+		}
 		rig.mu.Unlock()
 	}
 	if configure != nil {
 		configure(rig.hub)
 	}
-	// The cancel runs once; the waits run on every call, outside the once, so a wait that gives up
-	// ends the test as any wait's does. A second call, the cleanup's after a row's own stop, finds
-	// both already returned.
-	stopping := sync.OnceFunc(cancel)
+	// The waits run on every call, so a wait that gives up ends the test as any wait's does. A
+	// second call, the cleanup's after a row's own stop, cancels nothing more (a context's cancel
+	// does nothing after its first call) and finds both already returned.
 	rig.stop = func() {
-		stopping()
+		cancel()
 		testwait.Returns(t, "the hub's goroutines (each generation's listener, intake, worker and feed subscribe) to return once its lifetime ended", rig.hub.wait)
 		testwait.Returns(t, "the relay's goroutines (each generation's listener and run) to return once its lifetime ended", rig.relay.wait)
 	}
@@ -553,9 +551,12 @@ func (r *hubRig) waitFor(t *testing.T, since int, what string, match func(delive
 	testwait.UntilChanged(t, what+" (a note of the hub's)", func() (string, bool, <-chan struct{}) {
 		r.mu.Lock()
 		defer r.mu.Unlock()
+		if r.noted == nil {
+			r.noted = make(chan struct{})
+		}
 		for _, note := range r.notes[since:] {
 			if match(note) {
-				return fmt.Sprintf("%+v", note), true, r.noted
+				return "", true, r.noted
 			}
 		}
 		return notesSince(r.notes[since:]), false, r.noted
@@ -587,9 +588,8 @@ func recomputeBegin(cause string) func(deliveryHubNote) bool {
 	}
 }
 
-// fakeLiveConn is a socket as the hub sees it, recording every frame it is sent and when (sentFrame:
-// legion_issue_live_test.go judges a delta by the moment the hub sent it, deltaSent; no row of this
-// file reads that moment).
+// fakeLiveConn is a socket as the hub sees it, recording every frame it is sent and when (sentFrame,
+// deltaSent).
 type fakeLiveConn struct {
 	frames chan sentFrame
 	full   atomic.Bool
@@ -630,9 +630,9 @@ func (c *fakeLiveConn) eventNext(t *testing.T, database *store.Store, what strin
 	return horizontest.WaitInProcess(t, what, c.frames, database).frame
 }
 
-// none fails when the conn is sent a frame within within: a span on the wall clock, kept for the
-// rows of legion_issue_live_test.go that call it. No row of this file calls it: each proves an
-// absence from the hub's state (requireNothingSent, requireNothingSentPastQuiet).
+// none fails when the conn is sent a frame within within, a span on the wall clock. A row on a clock
+// standing still proves an absence from the hub's state instead (requireNothingSent,
+// requireNothingSentPastQuiet).
 func (c *fakeLiveConn) none(t *testing.T, within time.Duration, after string) {
 	t.Helper()
 	select {
@@ -1283,7 +1283,7 @@ func TestAReconnectCatchesUpWhatTheListenerMissed(t *testing.T) {
 	conn.empty(t, "a merge the listener could not hear")
 	reconnecting := rig.mark()
 	blind.Store(false)
-	rig.waitFor(t, reconnecting, "the listener's reconnection", func(note deliveryHubNote) bool { return note.what == "connected" })
+	rig.waitFor(t, reconnecting, "the listener's reconnection", noteIs("connected"))
 	// The intake catches the change log up as the listener connects, before it makes the note.
 	if seq := rig.changeCursor(); seq < merge {
 		t.Fatalf("the hub's change cursor once the listener reconnected = %d, want the merge's %d, which the reconnection's catch-up reads", seq, merge)

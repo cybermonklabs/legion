@@ -252,13 +252,13 @@ func TestTheDeliverySweepFinishesEveryDeliveringRouteOnce(t *testing.T) {
 			// first try: a held send's call window runs out, and a try that fails after the move
 			// starts no backoff (takeoverRetry.again). A row that passed leaves no sender waiting.
 			t.Cleanup(func() {
-				past := start.Add(listenerTakeoverWindow)
-				for _, at := range clock.Armed() {
-					if at.After(past) {
-						past = at
+				clock.SetWhen(func(_ time.Time, armed []time.Time) (time.Time, bool) {
+					past := start.Add(listenerTakeoverWindow)
+					if n := len(armed); n > 0 && armed[n-1].After(past) {
+						past = armed[n-1]
 					}
-				}
-				clock.Set(past)
+					return past, true
+				})
 			})
 
 			ctx, abort := context.WithCancel(context.Background())

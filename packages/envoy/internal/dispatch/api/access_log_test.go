@@ -420,13 +420,19 @@ func awaitSafeHorizon(t *testing.T, served *server) {
 // (store.TextVersionsReach) is at or past cut, so a search at cut reads the table and is not
 // refused (store.TextVersionsAt). The reach stays a second behind the database's clock, and behind
 // every transaction still open that can write an event, so a cut read from that clock is reached
-// only once that clock, which no test moves, has gone a second past it. The wait is the shared one
-// (testwait.Until), at its pace and to its bound, and its failure names the cut and the reach it
-// last read; the fill and the read run on testwait.Context, so a fill that waits on a horizon that
-// never comes safe ends at the same bound. It is fillTextVersionsPast (search_as_of_test.go)
-// without that helper's own pace and thirty-second bound.
+// only once that clock, which no test moves, has gone a second past it: the helper waits for that
+// first, with one read of the clock a try, and only then runs the fill, whose tries before it
+// could not reach the cut. Each wait is the shared one (testwait.Until), at its pace and to its
+// bound, and its failure names the cut and the reading it last took; the fill and the read run on
+// testwait.Context, so a fill that waits on a horizon that never comes safe ends at the same bound.
+// It is fillTextVersionsPast (search_as_of_test.go) without that helper's own pace and
+// thirty-second bound.
 func awaitTextVersionsPast(t *testing.T, database *store.Store, cut asof.Cut) {
 	t.Helper()
+	testwait.Until(t, "the database's clock to read a second past the cut "+cut.String()+" (the clock last read)", func() (asof.Cut, bool) {
+		now := databaseCut(t, database)
+		return now, now.Time().After(cut.Time().Add(time.Second))
+	})
 	ctx := testwait.Context(t)
 	testwait.Until(t, "the keyword table's reach to come to the cut "+cut.String()+" (the reach last read)", func() (string, bool) {
 		if err := textversions.FillToHorizon(ctx, database, events.NewHorizon(database.Pool)); err != nil {
