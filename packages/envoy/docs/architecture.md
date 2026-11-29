@@ -637,8 +637,11 @@ last copy it walked when there is none; a copy waiting inside its hour keeps the
 and one interval behind the stream's end. The first pass of a listener process walks every kept
 copy the stream holds, and so does a pass that reads a stream identity other than the last
 (`envoy_stream_id`), since a stream created again numbers its messages from 1; a pass that reads no
-identity; and a pass that reads a last sequence below where its walk would start less one, as a
-stream restored from an older snapshot under the same identity has (the last two at WARN).
+identity; a pass that reads a last sequence below where its walk would start less one; and a pass
+that reads back the copy the last walk was left at (one read near the stream's end) and finds the
+stream no longer holds it at its sequence with its stored time, as a stream restored from an older
+snapshot under the same identity does even once it has stored past the old start (the last three at
+WARN).
 `envoy_role_kept_sweep_walked_total` counts the copies the walks read, and
 `envoy_role_kept_sweep_hold_age_seconds` is the age of the copy the next walk starts at, 0 when none
 holds it back; a pass held at a copy two hours old or older names the role whose lane holds it at

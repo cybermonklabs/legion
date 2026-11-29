@@ -79,8 +79,9 @@ func readableLaneHead(t *testing.T, client *bus.Client, role string) {
 // head and the cursor of each lane it found there and of no other. The first pass finds 500 lanes,
 // each holding one copy its cursor has passed, and reads every lane's head and cursor, the control
 // that the wire reading sees those reads; the next pass, after 5 of those lanes took one more copy
-// each and their cursors passed it too, sends 6 reads of the next kept copy of any role, which the
-// walk alone sends, and reads the head or the cursor of none of the 495 other lanes. A sweep that
+// each and their cursors passed it too, sends 7 reads of the next kept copy of any role, which the
+// sweep alone sends - the read back of the copy the last walk ended at (walkStartStands), the 5 new
+// copies and the one read past them - and reads the head or the cursor of none of the 495 other lanes. A sweep that
 // lists every lane the stream holds a copy on and reads each one's head and cursor, as it did
 // before, sends no such read and reads all 500 lanes' heads and cursors again in that pass. The reads
 // are counted off the wire by what each asks for (takeoverWire). A handover's passes read a lane's
@@ -127,9 +128,9 @@ func TestASweepPassWalksOnlyTheKeptCopiesNoPassOfItsLoopFinished(t *testing.T) {
 	second := pass()
 	freshHeads, otherHeads := headsOf(second, roles[:fresh]), headsOf(second, roles[fresh:])
 	t.Logf("the pass after %d lanes took one more ended copy each sent %d walk reads, %d head and cursor reads of those lanes and %d of the other %d", fresh, second.walks, freshHeads, otherHeads, lanes-fresh)
-	if second.walks != fresh+1 || otherHeads != 0 {
-		t.Fatalf("the pass after %d lanes took one more copy each sent %d reads of the next kept copy and read the heads and cursors of the %d other lanes %d times, want the %d copies and one read past them (%d), and none of the other lanes",
-			fresh, second.walks, lanes-fresh, otherHeads, fresh, fresh+1)
+	if second.walks != fresh+2 || otherHeads != 0 {
+		t.Fatalf("the pass after %d lanes took one more copy each sent %d reads of the next kept copy and read the heads and cursors of the %d other lanes %d times, want the read back of the last walked copy, the %d copies and one read past them (%d), and none of the other lanes",
+			fresh, second.walks, lanes-fresh, otherHeads, fresh, fresh+2)
 	}
 	if freshHeads < 2*fresh {
 		t.Fatalf("the pass after %d lanes took one more copy each read those lanes' heads and cursors %d times, want each lane's head and cursor at least once (%d)", fresh, freshHeads, 2*fresh)
@@ -417,6 +418,45 @@ func TestAWalkStartPastTheStreamsEndUnderTheSameIdentityWalksFromTheFirstCopy(t 
 	held := keepOnNewStream(t, rig, role, sender, "a copy kept on the stream restored under its identity")
 	if last := streamLastSeq(t, rig.client()); last+1 >= sweep.from {
 		t.Fatalf("the restored stream ends at %d, the walk left at %d; want the walk's start past the stream's end", last, sweep.from)
+	}
+	rig.moveClock(roleKeepWindow + time.Minute)
+	sweepAgain(t, cfg, sweep)
+	if sweep.stream != walkedIn {
+		t.Fatalf("the pass read the stream under identity %q, want %q, the identity it walked before", sweep.stream, walkedIn)
+	}
+	rig.waitDeadLetter(held)
+	rig.waitPassed(role, held.sequence)
+}
+
+// A stream whose sequences went back under the same identity and that stored past where the
+// sweep's last pass left its walk before the next pass: its last sequence is past that start, so
+// only the read back of the copy the walk ended at (walkStartStands) tells the pass that the stream
+// is not the one it walked. The next pass walks it from its first copy, so a copy kept on it below
+// the old start is ended at the end of its hour, with a dead letter to its sender. Before the stream
+// goes, a pass walks ten copies their cursors have passed; after it, the stream stores the copy
+// and then more messages than the old start.
+func TestARestoredStreamThatGrewPastTheWalkStartIsWalkedFromItsFirstCopy(t *testing.T) {
+	t.Parallel()
+	rig := newHourRig(t)
+	const (
+		role   = "sweep-restored-grown"
+		sender = "ses_sweep_restored_grown_sender"
+	)
+	cfg := rig.listeners[0].cfg
+	for i := range 10 {
+		keepEnded(t, rig.client(), "sweep-before-grown-restore-"+strconv.Itoa(i), 0)
+	}
+	sweep := newKeptRoleSweep()
+	sweepAgain(t, cfg, sweep)
+	walkedIn := sweep.stream
+
+	recreateStreamUnderItsIdentity(t, rig.client())
+	held := keepOnNewStream(t, rig, role, sender, "a copy kept on the restored stream below the old walk start")
+	for i := range 12 {
+		keepEnded(t, rig.client(), "sweep-after-grown-restore-"+strconv.Itoa(i), 0)
+	}
+	if last := streamLastSeq(t, rig.client()); held.sequence >= sweep.from || last+1 < sweep.from {
+		t.Fatalf("the copy on the restored stream is at %d and the stream ends at %d, the walk left at %d; want the copy below it and the stream's end past it", held.sequence, last, sweep.from)
 	}
 	rig.moveClock(roleKeepWindow + time.Minute)
 	sweepAgain(t, cfg, sweep)
