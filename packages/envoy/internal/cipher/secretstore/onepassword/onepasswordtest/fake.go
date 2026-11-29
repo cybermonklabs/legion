@@ -52,8 +52,10 @@ type Fake struct {
 	// title, as a vault with no unique titles can end up holding. It is the control of the
 	// contract's lost-answer create cases: with it armed those cases must fail.
 	CreateTwiceOnLostAnswer bool
-	deny                    map[string]string
-	dropSection             bool
+	// denyAll, when set, refuses every call (DenyAll).
+	denyAll     string
+	deny        map[string]string
+	dropSection bool
 }
 
 // Hold makes item an item of the vault, or replaces the one of its ID, as another writer, such
@@ -126,6 +128,14 @@ func (f *Fake) LoseNextAnswer(call string) (fired func() bool) {
 	done := &atomic.Bool{}
 	f.lost[call] = done
 	return done.Load
+}
+
+// DenyAll makes every call the fake is asked from now on refused as onepassword.ErrDenied, with
+// message as 1Password's own words, as a deleted or revoked service account would be refused.
+func (f *Fake) DenyAll(message string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.denyAll = message
 }
 
 // DenyNext makes the next call of kind call do nothing and answer an error wrapping
@@ -251,6 +261,9 @@ func (f *Fake) begin(ctx context.Context, call string) error {
 		cost = 1
 	}
 	f.requests += cost
+	if f.denyAll != "" {
+		return fmt.Errorf("%w: %s", onepassword.ErrDenied, f.denyAll)
+	}
 	if message, ok := f.deny[call]; ok {
 		delete(f.deny, call)
 		return fmt.Errorf("%w: %s", onepassword.ErrDenied, message)

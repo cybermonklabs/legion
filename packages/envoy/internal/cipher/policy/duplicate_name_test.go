@@ -22,8 +22,8 @@ import (
 // A single-name reread answers the same way as the full load, since the policy rereads one name
 // on every reload and must not start serving what the load refused.
 //
-// Control: TestANameTwoSecretsHoldIsServedWithoutTheRefusal, below, runs the same store through a
-// loader whose duplicate branch is gone, and fails if the name is served.
+// Control: TestANameTwoSecretsHoldIsServedWithoutTheRefusal, below, turns the duplicate branch off
+// and shows the ambiguous name is then served, which is what the refusal prevents.
 func TestANameTwoSecretsHoldIsRefusedNamingBoth(t *testing.T) {
 	t.Parallel()
 	store, sources := duplicatedNameStore(t)
@@ -68,18 +68,23 @@ func TestANameTwoSecretsHoldIsRefusedNamingBoth(t *testing.T) {
 }
 
 // TestANameTwoSecretsHoldIsServedWithoutTheRefusal is the control: with the loader's duplicate
-// branch gone (policy.RefuseDuplicatesForTest(false)), the same store serves the ambiguous name,
-// which is what the refusal prevents. It fails if the name is still refused, so the refusal's
-// test above cannot pass for another reason.
+// branch gone (policy.RefuseDuplicatesForTest(false)), a name two secrets hold is served, which is
+// the fault the refusal exists to stop, since the loader then hands out one of the two as if it
+// were the secret asked for. The secret here carries valid tags, unlike the one above, so nothing
+// but the duplicate branch could refuse it: with the branch off it must be served.
 func TestANameTwoSecretsHoldIsServedWithoutTheRefusal(t *testing.T) {
 	policy.RefuseDuplicatesForTest(t, false)
-	store, _ := duplicatedNameStore(t)
+	store := duplicating{
+		Store:   memory.New(policytest.Secret("TWO_ITEMS", owner, policy.TierAgent, "v")),
+		id:      policytest.ID("TWO_ITEMS"),
+		sources: []string{"onepassword:vault0000000000000000000aa/fakeitem000000000000000001", "onepassword:vault0000000000000000000aa/fakeitem000000000000000002"},
+	}
 	set, err := policytest.Loader(store).Load(context.Background())
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if got := set.Refused[policytest.ID("TWO_ITEMS")]; got.Reason == policy.ReasonNameDuplicated {
-		t.Fatalf("control: with the duplicate branch gone the loader still refuses the name as duplicated, so the refusal's test proves nothing")
+	if _, served := set.Secrets["TWO_ITEMS"]; !served {
+		t.Fatalf("control: with the duplicate branch off the loader did not serve TWO_ITEMS (refused %+v), so the refusal's test cannot show what the refusal prevents", set.Refused[policytest.ID("TWO_ITEMS")])
 	}
 }
 

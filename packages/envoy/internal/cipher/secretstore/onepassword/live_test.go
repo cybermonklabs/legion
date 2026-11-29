@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	sdk "github.com/1password/onepassword-sdk-go"
 	"maps"
 	"os"
 	"sync"
@@ -38,20 +39,45 @@ import (
 // does not count, so the spend is read with `op service-account ratelimit` before and after).
 
 // liveVault is the vault the live tests write, or the test is skipped. The token is the SDK's own
-// OP_SERVICE_ACCOUNT_TOKEN, which NewSDKClient reads.
+// OP_SERVICE_ACCOUNT_TOKEN, which NewSDKClient reads. Before any item operation it resolves the
+// vault's ID to its title through the SDK's read-only vault list and refuses the protected vault,
+// by name or by ID, and a vault it cannot identify (guardLiveVault).
 func liveVault(t *testing.T) string {
 	t.Helper()
 	vault := os.Getenv("BROKER_ONEPASSWORD_LIVE_VAULT")
 	if vault == "" {
 		t.Skip("BROKER_ONEPASSWORD_LIVE_VAULT is not set")
 	}
-	if os.Getenv("OP_SERVICE_ACCOUNT_TOKEN") == "" {
+	token := os.Getenv("OP_SERVICE_ACCOUNT_TOKEN")
+	if token == "" {
 		t.Skip("OP_SERVICE_ACCOUNT_TOKEN is not set")
 	}
-	if vault == "Agent" {
-		t.Fatal("BROKER_ONEPASSWORD_LIVE_VAULT names the vault Agent, which holds the agents' website logins; make a vault of its own for these tests")
+	if err := guardLiveVault(testwait.Context(t), vault, sdkVaultTitle(token)); err != nil {
+		t.Fatal(err)
 	}
 	return vault
+}
+
+// sdkVaultTitle resolves a vault ID to its title with the SDK, signed in with token: it lists the
+// vaults the token can see, a read-only call that touches no item, and answers the title of the
+// one whose ID is id, or an error where the token sees none.
+func sdkVaultTitle(token string) func(ctx context.Context, id string) (string, error) {
+	return func(ctx context.Context, id string) (string, error) {
+		client, err := sdk.NewClient(ctx, sdk.WithServiceAccountToken(token), sdk.WithIntegrationInfo("cipher live test", "1"))
+		if err != nil {
+			return "", fmt.Errorf("sign in to list the vaults: %w", err)
+		}
+		vaults, err := client.Vaults().List(ctx)
+		if err != nil {
+			return "", fmt.Errorf("list the vaults: %w", err)
+		}
+		for _, v := range vaults {
+			if v.ID == id {
+				return v.Title, nil
+			}
+		}
+		return "", fmt.Errorf("the token sees no vault with id %q", id)
+	}
 }
 
 // livePrefix is a title prefix of this run's own, so two runs never meet.
@@ -162,7 +188,7 @@ func TestOnePasswordLiveRunsTheWriterContract(t *testing.T) {
 			// connection that drops after 1Password acted: arms.lose does it between the writer
 			// and the client (liveArms).
 			LoseNextAnswer: liveLoseNextAnswer(arms),
-			DenyNext:       liveDenyNext(t),
+			DenyNext:       liveDenyNext(arms),
 			Retag: func(t *testing.T, id string, tags map[string]string) {
 				t.Helper()
 				liveRetag(t, other, id, tags)
@@ -187,10 +213,12 @@ var liveCalls = map[string]string{
 }
 
 // liveArm is one armed fault: lose throws the call's answer away once it has been made, and fired
-// records that it happened, which the contract's cases read.
+// records that it happened, which the contract's cases read; deny, when set, refuses the call as
+// access denied before it is made, with deny as 1Password's own words.
 type liveArm struct {
 	lose  bool
 	fired *atomic.Bool
+	deny  string
 }
 
 // liveArms are the faults armed on the live client, one per call name.
@@ -221,6 +249,19 @@ type armed struct {
 	arms *liveArms
 }
 
+// before answers the denial the rig armed for call, if any, which refuses the call before it is
+// made; any other arm stays for after.
+func (a armed) before(call string) error {
+	a.arms.mu.Lock()
+	defer a.arms.mu.Unlock()
+	arm, armed := a.arms.arms[call]
+	if !armed || arm.deny == "" {
+		return nil
+	}
+	delete(a.arms.arms, call)
+	return fmt.Errorf("%w: %s", onepassword.ErrDenied, arm.deny)
+}
+
 // after makes the call's answer the loss the rig armed, once the call itself has been made.
 func (a armed) after(call string, err error) error {
 	arm, armed := a.arms.take(call)
@@ -232,16 +273,25 @@ func (a armed) after(call string, err error) error {
 }
 
 func (a armed) Create(ctx context.Context, item onepassword.Item) (onepassword.Item, error) {
+	if err := a.before("Create"); err != nil {
+		return onepassword.Item{}, err
+	}
 	made, err := a.Client.Create(ctx, item)
 	return made, a.after("Create", err)
 }
 
 func (a armed) Put(ctx context.Context, item onepassword.Item) (onepassword.Item, error) {
+	if err := a.before("Put"); err != nil {
+		return onepassword.Item{}, err
+	}
 	put, err := a.Client.Put(ctx, item)
 	return put, a.after("Put", err)
 }
 
 func (a armed) Archive(ctx context.Context, id string) error {
+	if err := a.before("Archive"); err != nil {
+		return err
+	}
 	return a.after("Archive", a.Client.Archive(ctx, id))
 }
 
@@ -260,13 +310,16 @@ func liveLoseNextAnswer(arms *liveArms) func(call string) func() bool {
 	}
 }
 
-// liveDenyNext is the one hook a real vault cannot be asked for: the token this rig signs in with
-// may write, and 1Password offers no way to make one call refuse. The read-only token's denial is
-// its own live case, so the contract's denial case is skipped by name, with its reason, rather
-// than passed.
-func liveDenyNext(t interface{ Skipf(string, ...any) }) func(call, message string) {
+// liveDenyNext is the rig's denial: the next call of its kind is refused as access denied before
+// it reaches 1Password, carrying message as 1Password's own words, exactly as the fake refuses one
+// (onepasswordtest.Fake.DenyNext). A real vault cannot be asked to refuse one call of a token that
+// may write, so the refusal is made at the client's edge rather than skipped: the contract's
+// denial case judges what the writer does with a denial, and the writer cannot tell this one from
+// the service's. Every live run must run every case, none skipped (R3 of this store's approved
+// requirements), and the read-only token's real denial is its own live case besides.
+func liveDenyNext(arms *liveArms) func(call, message string) {
 	return func(call, message string) {
-		t.Skipf("a live 1Password vault cannot be made to deny one %s call: the rig's token may write, and the service offers no per-call refusal. The read-only token's denial is checked by the live permission case instead.", call)
+		arms.set(liveCalls[call], liveArm{deny: message})
 	}
 }
 

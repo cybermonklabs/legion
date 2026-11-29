@@ -20,8 +20,9 @@ import (
 // first live run would fail for the rig's reasons rather than 1Password's, which is what a
 // no-op hook does.
 //
-// Every case the rig claims to run must pass, and the one case a real vault cannot produce must
-// skip by name with its reason rather than pass. Both halves are checked here.
+// Every case must run and pass, and none may skip: a live run counts only when each contract case
+// passes and none is skipped (R3 of this store's approved requirements). The denial case runs too,
+// its refusal made at the client's edge as the fake makes one.
 func TestTheLiveWriterRigsHooksWorkBeforeAVaultExists(t *testing.T) {
 	secretstoretest.WriterContract(t, "onepassword-live-adapter", func(t *testing.T) secretstoretest.WriterRig {
 		fake := &onepasswordtest.Fake{}
@@ -40,7 +41,7 @@ func TestTheLiveWriterRigsHooksWorkBeforeAVaultExists(t *testing.T) {
 		return secretstoretest.WriterRig{
 			Writer: w, Prefix: "cipher-",
 			LoseNextAnswer: liveLoseNextAnswer(arms),
-			DenyNext:       liveDenyNext(t),
+			DenyNext:       liveDenyNext(arms),
 			Retag: func(t *testing.T, id string, tags map[string]string) {
 				t.Helper()
 				liveRetag(t, fake, id, tags)
@@ -77,30 +78,27 @@ func TestTheLiveRigsLossReachesTheServiceAndThrowsItsAnswerAway(t *testing.T) {
 	}
 }
 
-// TestTheLiveRigsDenialSkipsItsCaseByName: a real vault cannot be made to refuse one call of a
-// token that may write, so the rig skips that case rather than passing it. The skip names the
-// call and says why, and the read-only token's denial is the live permission case instead.
-func TestTheLiveRigsDenialSkipsItsCaseByName(t *testing.T) {
-	skipped := &skipRecorder{T: t}
-	liveDenyNext(skipped)("set", "access denied")
-	if !skipped.skipped {
-		t.Fatal("the rig's DenyNext did not skip its case; a hook that does nothing makes the case fail for the rig's reason, not the service's")
-	}
-	for _, want := range []string{"set", "cannot be made to deny", "read-only token"} {
-		if !strings.Contains(skipped.message, want) {
-			t.Errorf("the skip's reason is %q, which does not say %q", skipped.message, want)
-		}
-	}
-}
+// TestTheLiveRigsDenialIsRefusedBeforeTheCallReachesTheVault: the rig's denial is not a skip. The
+// armed call is refused as access denied, carrying the given words, and it never reaches the
+// client, so on a real vault nothing is written by a call the case expects to be refused.
+func TestTheLiveRigsDenialIsRefusedBeforeTheCallReachesTheVault(t *testing.T) {
+	fake := &onepasswordtest.Fake{}
+	arms := &liveArms{arms: map[string]liveArm{}}
+	client := armed{Client: fake, arms: arms}
 
-// skipRecorder records a Skipf rather than skipping, so a test can read what the rig said.
-type skipRecorder struct {
-	*testing.T
-	skipped bool
-	message string
-}
-
-func (s *skipRecorder) Skipf(format string, args ...any) {
-	s.skipped = true
-	s.message = sprintf(format, args...)
+	liveDenyNext(arms)("create", "the service account may not create items in this vault")
+	_, err := client.Create(context.Background(), onepassword.Item{Title: "cipher-refused", Credential: "v"})
+	if !errors.Is(err, onepassword.ErrDenied) || !strings.Contains(err.Error(), "may not create items") {
+		t.Fatalf("the denied Create = %v; want onepassword.ErrDenied carrying the given words", err)
+	}
+	if calls := fake.Calls()[onepasswordtest.CallCreate]; calls != 0 {
+		t.Fatalf("the denied Create reached the client %d times; a refusal must come before the call", calls)
+	}
+	if items := fake.Items(); len(items) != 0 {
+		t.Fatalf("the vault holds %+v after a refused Create", items)
+	}
+	// It refuses once: the call after it reaches the client.
+	if _, err := client.Create(context.Background(), onepassword.Item{Title: "cipher-allowed", Credential: "v"}); err != nil {
+		t.Fatalf("the Create after the refused one: %v", err)
+	}
 }

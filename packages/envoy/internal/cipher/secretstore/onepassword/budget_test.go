@@ -214,8 +214,10 @@ func TestALowBudgetHoldsListsAndDescribesOnly(t *testing.T) {
 // 1,440 in a rolling day, which 1Password's hard account limit does not forgive. The clock here
 // starts mid-hour, which the day-long cases do not do, so the partly overlapping row is real.
 //
-// Control: the same case against the window that counts only the 24 newer rows admits the second
-// 720 and fails, which is what TestTheWindowDropsTheOldestHourAnHourEarly below shows.
+// Control: run against the window that counts only the 24 newer rows (`hour > $1`, as it was
+// before this test), the case fails, the List spending past the 720 because the window dropped
+// them early. That run was made by hand and is not a test of its own here, since the shape it
+// checks is the query's one comparison.
 func TestTheOldestPartlyOverlappingHourStaysInTheWindow(t *testing.T) {
 	r := newBudgetRig(t, 900)
 	// Mid-hour, so the oldest row of the window is the one the day's edge falls inside.
@@ -232,8 +234,8 @@ func TestTheOldestPartlyOverlappingHourStaysInTheWindow(t *testing.T) {
 	// 720 requests late in this hour, the budget's four fifths of metadata.
 	r.setCount(t, 720)
 
-	// A day later, at the start of the hour 24 hours on, those 720 are 23 hours 50 minutes old:
-	// not yet a day, so they must still count, and a metadata call must hold.
+	// The next day, at 09:00, those 720 were spent at 09:50 the day before, 23 hours 10 minutes
+	// ago: not yet a day, so they must still count, and a metadata call must hold.
 	r.clock.now = time.Date(2026, 11, 24, 9, 0, 0, 0, time.UTC)
 	if _, err := store.List(ctx, testPrefix, secretstore.ReadOptions{}); err != nil {
 		t.Fatalf("the List an hour-boundary later: %v", err)
@@ -242,7 +244,7 @@ func TestTheOldestPartlyOverlappingHourStaysInTheWindow(t *testing.T) {
 		t.Fatalf("the shared count is %d, want the 720 still inside the day: the List spent %d more, so the window dropped them", spent, spent-720)
 	}
 	if held := r.log.Lines(heldLine); held == "" {
-		t.Fatalf("no %q line: with 720 of a 900 budget spent 23h50m ago, a metadata call is past four fifths and must hold:\n%s", heldLine, r.log.String())
+		t.Fatalf("no %q line: with 720 of a 900 budget spent 23h10m ago, a metadata call is past four fifths and must hold:\n%s", heldLine, r.log.String())
 	}
 
 	// Once they are a full day old, the window lets them go and the call runs.
@@ -342,12 +344,22 @@ func TestAnArchiveUnderAHeldBudgetIsStillServed(t *testing.T) {
 		t.Fatalf("past the read lag under a held budget the Read = %q, %v; want ErrNotFound, since a value read is never held", got, err)
 	}
 
-	// Once the window has room the archive takes effect, so the hold delays revocation and does
-	// not prevent it.
-	r.clock.Add(time.Hour)
+	// The hold lifts only once the window's requests age out: the count was set in this hour, so
+	// it stays counted for the current hour and the 24 after it (Budget's window), and lifts at
+	// the 25th. The value read above already refreshed what the store lists, so a List that leaves
+	// the archive out proves nothing about the hold: the hold has lifted only when the List makes
+	// a call of 1Password again and the replica logs that it resumed.
+	r.clock.Add(25 * time.Hour)
+	before := r.fake.Calls()[onepasswordtest.CallList]
 	resumed, err := store.List(ctx, testPrefix, secretstore.ReadOptions{})
 	if err != nil {
 		t.Fatalf("the List once the window had room: %v", err)
+	}
+	if after := r.fake.Calls()[onepasswordtest.CallList]; after != before+1 {
+		t.Fatalf("the List once the window had room made %d Lists of 1Password, want 1: a List that makes none is still held, answering its last result", after-before)
+	}
+	if r.log.Lines(resumedLine) == "" {
+		t.Fatalf("no %q line once the window had room, so the replica never resumed:\n%s", resumedLine, r.log.String())
 	}
 	for _, ls := range resumed {
 		if ls.ID == id {

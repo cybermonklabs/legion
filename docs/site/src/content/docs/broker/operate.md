@@ -276,9 +276,16 @@ full only the items that changed since the replica last read them, and a value r
 item the replica keeps for up to six minutes after its last list, one reload and a minute: an item
 changed or archived in that time is released as it was until the next reload, which drops or
 refreshes its grants.
-Revoking a secret on this store takes one reload while the budget is not held.
-While it is held, revocation is split: the held reload answers the replica's last list, so the archived secret keeps being listed and its grants keep being released until the hold lifts at the next hourly window, but its value stops flowing within six minutes, because a value read is never held and the vault no longer holds the item, so the read fails instead.
-To end the grants as well, raise `BROKER_ONEPASSWORD_DAILY_REQUESTS`, or wait for the window, or delete the 1Password service account, which stops every read at once.
+Revoking a leaked secret on this store, by archiving or deleting its item, works like this.
+
+- Its value stops flowing within six minutes, held budget or not: a value read is never held, so once the replica's kept copy is older than that, the read asks the vault, which no longer holds the item, and fails.
+- Its grants end at the first reload while the budget is not held, as on any store.
+- While the budget is held, its grants last longer: a held reload answers the replica's last list, so the secret keeps being listed and its grants kept, and a session that asks for it gets a read failure rather than the value. The hold lasts until enough of the window's requests age out to bring the count under four fifths of the budget, which can be up to a day and an hour, not the next hour.
+
+To end the grants at once under a hold, raise `BROKER_ONEPASSWORD_DAILY_REQUESTS` above the count and restart the broker: a restarted replica holds no earlier list, so it reads the vault afresh.
+Weigh the new number against the account's own daily limit, which 1Password enforces whatever the broker counts.
+Deleting the 1Password service account does not end either sooner: a read inside the six minutes answers the replica's kept copy without a call, a held list answers its last result without a call, and a broker started afterwards cannot read the vault at all.
+The one step that stops every read at once is to stop every broker replica: the kept copies live in each replica's memory, and go with it.
 Lists and rereads hold at four fifths of the budget, and a held call answers
 its last result; a replica that holds no earlier result, such as one starting during a hold,
 spends from the last fifth, and past the whole budget its start fails as on any store failure.

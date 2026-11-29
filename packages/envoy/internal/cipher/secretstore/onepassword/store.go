@@ -43,14 +43,19 @@ const maxNameLength = 255
 //     as on a store that reads each value: revocation is bounded by one reload.
 //   - While the budget holds (Budget, at four fifths for lists and rereads), the reload's list is
 //     held and answers the store's last one, so the archived secret keeps being listed and its
-//     grant keeps being released, until the hold lifts at the next hourly window. Its value stops
-//     flowing sooner: a value read is never held, so within this lag it answers what the store
-//     kept, and after it the read asks the vault and answers ErrNotFound. So a hold delays the
-//     grant, not the secret, and a session holding the grant gets a read failure rather than the
-//     revoked value. An operator who wants the grant gone too must raise
-//     BROKER_ONEPASSWORD_DAILY_REQUESTS, or wait for the window, or delete the 1Password service
-//     account, which stops every read at once. TestAnArchiveUnderAHeldBudgetIsStillServed pins
-//     each of these.
+//     grant keeps being released. That lasts until enough of the window's requests age out to
+//     bring the count under four fifths, which is not the next hour but can be up to a day and an
+//     hour (Budget's window). Its value stops flowing within this lag all the same: a value read
+//     is never held, so within it the read answers what the store kept, and after it the read asks
+//     the vault and answers ErrNotFound. So a hold delays the grant, not the secret.
+//
+// An operator revoking a leaked credential under a hold reads what to do in operate.md: the value
+// stops within this lag whatever they do, and the grant ends at once only by raising
+// BROKER_ONEPASSWORD_DAILY_REQUESTS above the count and restarting the broker, whose replicas then
+// hold no earlier result and read the vault afresh. Deleting the 1Password service account ends
+// neither sooner: a read inside this lag answers what the replica kept without a call, a held
+// list answers its last result without a call, and a broker started after it cannot read the
+// vault at all. TestAnArchiveUnderAHeldBudgetIsStillServed pins the split, and the resumption.
 const ReadLag = 5*time.Minute + time.Minute
 
 // Store is the 1Password store: the agent secrets are the items of one vault. Each List of the
@@ -361,6 +366,12 @@ func (s *Store) Describe(ctx context.Context, id string, opts secretstore.ReadOp
 // otherwise it lists the vault, and reads the item in full only where its UpdatedAt moved. It is
 // never held: its calls spend past the budget where they must. ErrNotFound for a source of another
 // vault, an item the vault no longer holds, one in its Archive, and one with no credential.
+//
+// So a value the store kept is answered with no call to 1Password for up to ReadLag after the
+// List that read it, whatever has happened since to the item or to the service account: an
+// archived item, or a service account deleted or refused, is not seen until the kept copy
+// expires. Expiry ends the kept value; it removes no grant record, which only the policy's
+// reload does (TestAWarmStoreAnswersItsKeptValueWhileTheServiceRefusesEverything).
 func (s *Store) Read(ctx context.Context, source string, opts secretstore.ReadOptions) (string, error) {
 	rest, ok := strings.CutPrefix(source, sourcePrefix)
 	vault, id, cut := strings.Cut(rest, "/")
