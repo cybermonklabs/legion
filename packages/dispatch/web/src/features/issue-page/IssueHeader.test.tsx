@@ -49,6 +49,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildDispatchReference, DECISIONS_DOCUMENT_SLUG, parseIssuePath } from "../refs/routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap, useKeymapScope } from "../shell/keymap";
+import { ShellNavigationContext } from "../shell/shell-navigation";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { writesOf } from "../writes/write-store";
 import { ACTION_WORDS } from "./approval-chip-box";
@@ -56,7 +57,6 @@ import { LABELS_MEASURE } from "./IssuePropertiesRow";
 import { HEADER_SCROLLS_QUERY } from "./identity-block";
 import { CONTROL_LABELS } from "./page-words";
 import { PULL_REQUEST_STATE_WORDS } from "./page-words-n";
-import { ShellNavigationContext } from "./shell-navigation";
 import { HeaderSlot } from "./slots/header";
 import { titleWrittenElsewhere } from "./title-elsewhere-fixture";
 
@@ -780,7 +780,9 @@ test("the header draws no character the page's typeface lacks", async () => {
   const queryClient = headerClient();
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
   const view = render(
-    <ShellNavigationContext.Provider value={{ onOpen: () => {}, open: false }}>
+    <ShellNavigationContext.Provider
+      value={{ hold: () => () => {}, onOpen: () => {}, open: false }}
+    >
       {headerTree("/issues/CORE-1/conversation", queryClient)}
     </ShellNavigationContext.Provider>
   );
