@@ -87,9 +87,9 @@ func firstRequest(r *http.Request) *http.Request {
 	return r
 }
 
-// ListIssues reads GET /api/v1/issues?project=<project>: every issue of the project, in Dispatch's
-// rank order. It keeps those whose status is one of statuses, every issue where statuses is empty,
-// and keeps that order.
+// ListIssues reads GET /api/v1/issues?project=<project>: every issue of the project, in the order
+// Dispatch lists them (by lifecycle status, then rank). It keeps those whose status is one of
+// statuses, every issue where statuses is empty, and keeps that order.
 func (c *HTTPClient) ListIssues(ctx context.Context, project string, statuses []string) ([]IssueSummary, error) {
 	query := url.Values{}
 	query.Set("project", project)
