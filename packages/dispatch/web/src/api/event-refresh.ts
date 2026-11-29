@@ -314,6 +314,7 @@ function eventDocument(event: DispatchEvent): string | undefined {
     case "ask.opened":
     case "ask.edited":
     case "ask.handed_back":
+    case "ask.asked_of":
     case "ask.answered":
     case "ask.resolved":
     case "ask.anchor_refreshed":

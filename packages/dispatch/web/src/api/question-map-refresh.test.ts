@@ -113,6 +113,28 @@ test("an ask event in a block of a document reads that document's map and each m
   expect(acceptsMapHolding(holders, [])).toBe(false);
 });
 
+// Every ask event carries the ask's own payload, its block's document among it, so each of them
+// reads that document's map and the maps that hold the ask, never every document's.
+test("each ask event of the ask rule in a block of a document reads that document's map, not every document's", () => {
+  for (const type of [
+    "ask.anchor_refreshed",
+    "ask.answered",
+    "ask.asked_of",
+    "ask.edited",
+    "ask.handed_back",
+    "ask.opened",
+    "ask.resolved",
+  ] as const) {
+    const targets = questionMapTargets(
+      eventOf(type, { block_artifact: { id: "doc-d" }, block_id: "q2", id: "ask-1" })
+    );
+    expect(targets.map(shapeOf), type).toEqual([
+      { exact: true, queryKey: ["references", "questions", "artifact", "doc-d"], tested: false },
+      { exact: false, queryKey: ["references", "questions", "artifact"], tested: true },
+    ]);
+  }
+});
+
 test("an ask event anchored to a document reads that document's map", () => {
   const targets = questionMapTargets(
     eventOf("ask.edited", { anchor: { artifact_id: "doc-a" }, block_id: null, id: "ask-1" })
