@@ -326,7 +326,7 @@ SEARCH_COVERAGE_FOLD_BEHIND 503 # #5293, the coverage route reads kept counts
 SEARCH_COVERAGE_NOT_FILLED 503 # #5293, the coverage route reads kept counts
 SEARCH_COVERAGE_TIMEOUT 503 # #4378, the search coverage route reads two indexes under a 10 s bound
 SEARCH_TIMEOUT 503 # #5293, search bounds each statement at 15 s
-SESSION_OUTSIDE_PROJECT 403 # INFRA-6668, a write that gives a session work of a project, or sends it one of the project's items, is refused when the session does not see that project
+SESSION_OUTSIDE_PROJECT 403 # #6343, a write that gives a session work of a project, or sends it one of the project's items, is refused when the session does not see that project
 SPEC_FILES_REFUSED 409 # #4184, a CI run's token writes its project's results and nothing else
 SPEC_FORM 409 # #4179, refuse an approval request that breaks the form of The Spec
 STATUS_CHANGE_INPUT 400 # #4631, an invalid status-change request
