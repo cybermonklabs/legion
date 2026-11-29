@@ -21,6 +21,7 @@ import { outlineQuery, type TreeAnswer } from "../tree-read/tree-read";
 import { fixture, renamed, signedIn } from "./graph-edit-fixtures";
 import {
   drawNewRow,
+  dropNewRow,
   heldWithNewRows,
   NEW_ROW_READ_MS,
   type NewRowAsk,
@@ -45,8 +46,8 @@ import { openOf, placementOf } from "./placement";
  * criterion, whose placing `PATCH` the fixture also captured (`fixture.moved.after_gone`).
  *
  * Each case hands the events of the issue to the page as its one live feed hands each event it
- * reads to the readers that listen (`api/feed-listeners.ts`' `tellFeedEvent`); the last runs the
- * page's own feed (`useEventFeed`) over a socket it opens. The interface this file expects of
+ * reads to the readers that listen (`api/feed-listeners.ts`' `tellFeedEvent`); the last three run
+ * the page's own feed (`useEventFeed`) over a socket it opens. The interface this file expects of
  * `new-rows.ts`:
  *
  * - `drawNewRow(client, issue, ask)` and `typeNewRow(client, issue, blockId, words)`: a row is
@@ -57,6 +58,10 @@ import { openOf, placementOf } from "./placement";
  * - the prose read is also sent each `NEW_ROW_READ_MS` of the page's clock from the first
  *   character, for at most 2 minutes, while the last prose read - Graph's held read before one -
  *   names the tree artifact among `owed_documents`.
+ * - from a row's first character until no typed row of the issue waits for its node - its placing
+ *   sent, the row dropped (`dropNewRow`) or unsent, or past its 2 minutes - the tree artifact is
+ *   held open in the page's room (`api/own-writes.ts`' `holdOpenInRoom`), whether or not a row's
+ *   editor holds it.
  * - the first prose read that holds the node with a rank and a `placement_seq` sends the placing
  *   `PATCH` under that `placement_seq`, and the taken answer writes the node, as the prose read gave
  *   it, into Graph's held read at the body's place (`heldRead`); Graph's read in the cache is not
@@ -478,4 +483,45 @@ test("while a new row waits, a version of the tree document written by the reade
   await waitInAct(1_500);
   expect(reads.prose(), "the reader's version sent other than one prose read").toBe(1);
   expect(reads.outline(), "the reader's version read the outline").toBe(0);
+});
+
+// R3 and the Design's "Versions of the room": the reader types a new row and leaves it with
+// Escape, so the row's editor ends and lets its record of the tree artifact go before the room
+// settles and the server publishes the version. The new row holds the tree artifact open in the
+// room itself from its first character while it waits for its placing, so that version - no write
+// key, the signed-in reader as its actor with no `act` - sends the prose read and reads no page of
+// the outline.
+test("a version of the tree document written by the reader after the new row's editor ends sends the prose read and no outline page", async () => {
+  const reads = answerTreeReads(owing);
+  const { client, hear } = drawPage({ feed: true });
+  const editor = holdOpenInRoom(client, KEY, TREE);
+  typed(client, underCriterion());
+  editor();
+  hear(versionOf(TREE, "alice"));
+  await waitFor(() => expect(reads.prose(), "the reader's version sent no prose read").toBe(1));
+  await waitInAct(1_500);
+  expect(reads.prose(), "the reader's version sent other than one prose read").toBe(1);
+  expect(reads.outline(), "the reader's version read the outline").toBe(0);
+});
+
+// The hold of the tree artifact ends with the last wait: while one of two typed rows still waits,
+// the other dropped and no editor holding the artifact, the reader's version reads no page of the
+// outline; once neither waits, the reader's version reads the outline, and sends no prose read.
+test("the new rows of an issue hold the tree document open in the room until none of them waits", async () => {
+  const reads = answerTreeReads(owing);
+  const { client, hear } = drawPage({ feed: true });
+  const second = "<typed-prose-2>";
+  typed(client, underCriterion());
+  typed(client, underCriterion(second));
+  act(() => dropNewRow(client, KEY, TYPED));
+  hear(versionOf(TREE, "alice"));
+  await waitFor(() => expect(reads.prose(), "the reader's version sent no prose read").toBe(1));
+  await waitInAct(1_500);
+  expect(reads.outline(), "the reader's version read the outline while a row waits").toBe(0);
+  act(() => dropNewRow(client, KEY, second));
+  hear(versionOf(TREE, "alice"));
+  await waitFor(() =>
+    expect(reads.outline(), "the reader's version once no row waits read no outline").toBe(1)
+  );
+  expect(reads.prose(), "a prose read went once no row waits").toBe(1);
 });

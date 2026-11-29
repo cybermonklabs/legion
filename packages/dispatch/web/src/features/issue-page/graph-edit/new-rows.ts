@@ -3,7 +3,7 @@ import { useCallback, useEffect, useSyncExternalStore } from "react";
 
 import { api } from "../../../api/client";
 import { subscribeFeedEvents } from "../../../api/feed-listeners";
-import { letOwnWritesGo } from "../../../api/own-writes";
+import { holdOpenInRoom, letOwnWritesGo } from "../../../api/own-writes";
 import type { Actor, DispatchEvent, DisplayTree } from "../../../api/types";
 import type { TreeNode } from "../issue-tree";
 import { editWords } from "../own-act";
@@ -57,11 +57,15 @@ import {
  * (`listen`, `api/feed-listeners.ts`), and one each 30 s of the page's clock, the period of the
  * block index's reconcile tick, for at most 2 minutes, while the last prose read - or Graph's held
  * read, before one answers - names that artifact among `owed_documents` (`readOwed`). It sends no
- * other tree read for its node: no read of Graph's outline and no next page. The first prose read
- * within those 2 minutes that holds the node so sends the one `PATCH` to the row's place
- * (`placingOf`) on the node's chain (`node-writes.ts`' `placeNode`), with the node as the prose
- * read gave it, which the page draws at that place from then on, whether or not Graph's read holds
- * it; the row is `placing` from then on. A taken answer
+ * other tree read for its node: no read of Graph's outline and no next page. While a row waits it
+ * holds that artifact open in the page's room as well (`listen`, `api/own-writes.ts`'
+ * `holdOpenInRoom`), as a row editing a block of it does, so a version of it the reader wrote
+ * through that room reads no page of the outline though the row's editor ended - the reader left
+ * the row with Escape - before the room settled: the prose read is the one read of the outline
+ * that version starts. The first prose read within those 2 minutes that holds the node so sends
+ * the one `PATCH` to the row's place (`placingOf`) on the node's chain (`node-writes.ts`'
+ * `placeNode`), with the node as the prose read gave it, which the page draws at that place from
+ * then on, whether or not Graph's read holds it; the row is `placing` from then on. A taken answer
  * is written over Graph's read at the body's place, as a move's is (`node-writes.ts`'
  * `heldRead`), the node as the prose read gave it, and the row leaves this store once the held
  * read holds the node where the taken `PATCH` put it: at once where the answer is drawn so, else
@@ -187,7 +191,8 @@ interface IssueRows {
   prose: TreeAnswer | undefined;
   asked: number;
   answered: number;
-  /** The end of the listener of the page's feed, while a row waits (`listen`). */
+  /** The end of the listener of the page's feed and of the hold of the tree artifact open in the
+   *  page's room, while a row waits (`listen`). */
   unlisten: (() => void) | undefined;
   /** The moves pressed on each row before its placing went, by block id, in press order. */
   readonly queued: Map<string, readonly QueuedMove[]>;
@@ -371,7 +376,10 @@ function unwatchIdle(held: IssueRows): void {
  * `artifact.version` of the issue's tree artifact, whoever wrote it, and each `artifact.indexed`
  * that names that artifact, sends the prose read (`readProse`), whatever the feed reads for them.
  * A gap in the feed is the feed's own: it refreshes everything after one it did not replay, and
- * the 30 s tick goes on (`readOwed`).
+ * the 30 s tick goes on (`readOwed`). For as long, the tree artifact is held open in the page's
+ * room (`api/own-writes.ts`' `holdOpenInRoom`), where a read names it (`treeOf`): the row's editor
+ * lets its own hold go as the reader leaves the row, before the room settles and the version of
+ * the reader's words comes, which so reads no page of the outline.
  */
 function listen(client: QueryClient, issue: string, held: IssueRows): void {
   if (held.waits.size === 0) {
@@ -379,10 +387,24 @@ function listen(client: QueryClient, issue: string, held: IssueRows): void {
     held.unlisten = undefined;
     return;
   }
-  held.unlisten ??= subscribeFeedEvents(client, (event) => {
-    const tree = held.prose?.tree ?? serverRead(client, issue)?.tree;
-    if (typeof tree === "string" && namesTree(event, tree)) readProse(client, issue);
+  if (held.unlisten !== undefined) return;
+  const unsubscribe = subscribeFeedEvents(client, (event) => {
+    const tree = treeOf(client, issue, held);
+    if (tree !== undefined && namesTree(event, tree)) readProse(client, issue);
   });
+  const tree = treeOf(client, issue, held);
+  const close = tree === undefined ? undefined : holdOpenInRoom(client, issue, tree);
+  held.unlisten = () => {
+    unsubscribe();
+    close?.();
+  };
+}
+
+/** The issue's tree artifact, as the last prose read of `held` names it, else Graph's read;
+ *  undefined where neither does. */
+function treeOf(client: QueryClient, issue: string, held: IssueRows): string | undefined {
+  const tree = held.prose?.tree ?? serverRead(client, issue)?.tree;
+  return typeof tree === "string" ? tree : undefined;
 }
 
 /** Whether `event` is a version of the artifact `tree` or an index that caught up on it: an
@@ -439,8 +461,9 @@ export function subscribeRefusedPlacings(
   };
 }
 
-/** Ends the wait of the row `blockId`, and the issue's reads, its listener of the feed
- *  (`listen`) and its watch where no row is placed either (`unwatchIdle`) with the last wait. */
+/** Ends the wait of the row `blockId`, and the issue's reads, its listener of the feed and its
+ *  hold of the room (`listen`), and its watch where no row is placed either (`unwatchIdle`), with
+ *  the last wait. */
 function stopWait(client: QueryClient, issue: string, held: IssueRows, blockId: string): void {
   window.clearTimeout(held.deadlines.get(blockId));
   held.deadlines.delete(blockId);
@@ -686,8 +709,8 @@ function letPlacedGo(client: QueryClient, issue: string): void {
 }
 
 /** Lets every row of `issue` go, with each of its timers, its watch, its listener of the feed and
- *  the moves pressed on its rows, which end dropped, and the records of the page's own change
- *  writes of `issue` (`api/own-writes.ts`). */
+ *  its hold of the room (`listen`), the moves pressed on its rows, which end dropped, and the
+ *  records of the page's own change writes of `issue` (`api/own-writes.ts`). */
 function endIssue(client: QueryClient, issue: string): void {
   letOwnWritesGo(client, issue);
   const { issues } = stateOf(client);
