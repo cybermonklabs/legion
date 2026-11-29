@@ -182,13 +182,16 @@ func (p *legionIssuePage) mark(t *testing.T) int {
 // begin" note. A store that moves nothing the view shows sends the page nothing even where the hub
 // marks the view for it, since the recompute finds no change; so the page's silence alone could
 // not tell a hub that filtered the store's notification from one that did not, and the hub's state
-// and its notes can.
+// and its notes can. Once the hub owes the view nothing, unread also reads the page's connection,
+// which must be empty then (fakeLiveConn.empty): the hub queues every frame it sends before it owes
+// nothing, so a frame there is one the store should not have sent.
 func (p *legionIssuePage) unread(t *testing.T, start int, row, channel, payload string) {
 	t.Helper()
 	p.rig.waitFor(t, start, fmt.Sprintf("%s: hub %s to route the notification on %s of %q", row, p.hub, channel, payload), notified(channel, payload))
 	if owed := p.rig.owesView(p.view); owed != "" {
 		t.Fatalf("%s: once hub %s routed the notification on %s of %q, it owes %s's view (%s) %s, want nothing", row, p.hub, channel, payload, p.key, p.view, owed)
 	}
+	p.conn.empty(t, row+", at "+p.what())
 	p.requireNoRecomputeSince(t, start, row)
 }
 

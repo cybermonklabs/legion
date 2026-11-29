@@ -220,7 +220,7 @@ type relayRead struct {
 // cadenceHorizonDB, with production's coalescing window (eventStreamRelay.window, which a zero
 // coalesce gives eventRelayCoalesce) and an hour for its fallback timer, both on the fake clock it
 // returns (eventStreamRelay.clock), which starts at cadenceEpoch. A test moves that fake past each
-// window the relay arms and changes no interval of the relay's own. reads receives each read the
+// coalescing window the relay arms, and sets no window of its own. reads receives each read the
 // relay's generation makes, once that read's re-read is scheduled (eventStreamRelay.afterRead).
 // Its cleanup ends the relay's lifetime and waits for the generation's goroutines to return
 // (testwait.Returns).
