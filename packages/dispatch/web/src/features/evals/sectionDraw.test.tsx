@@ -1,6 +1,6 @@
 import { test as bunTest, expect, spyOn } from "bun:test";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
-import { type ReactNode, useRef } from "react";
+import { type ReactNode, StrictMode, useRef } from "react";
 
 import {
   SectionCharts,
@@ -47,16 +47,19 @@ function Section({
   box,
   draw,
   leads = false,
+  mark = "test:section-box",
 }: {
   below?: boolean;
   box: boolean;
   draw: boolean;
   leads?: boolean;
+  /** The name the section marks its box by. */
+  mark?: string;
 }): ReactNode {
   const element = useRef<HTMLElement>(null);
   const plan = useSectionDraw(element, {
     box: true,
-    boxMark: "test:section-box",
+    boxMark: mark,
     leads,
     settled: true,
   });
@@ -210,6 +213,69 @@ test("a section that does not lead the page draws only after its box shows, once
     expect(places.reads()).toBe(1);
   } finally {
     marks.mockRestore();
+    places.restore();
+  }
+});
+
+// A section's planning effect is cleaned up and run again whenever its box mark or its plan
+// changes (as on StrictMode's second mount): it plans itself anew, never left out of the plan.
+test("a section below the screen whose box mark changes stays in the plan and draws in the page's idle time", async () => {
+  const places = layBelow();
+  const idle = holdIdleCallbacks();
+  const told: string[] = [];
+  const twoSections = (mark: string) => (
+    <SectionDrawing
+      onEverySectionDrawn={() => told.push("every section")}
+      onFirstScreenDrawn={() => told.push("first screen")}
+    >
+      <Section box={false} draw={false} leads />
+      <Section below box={false} draw={false} mark={mark} />
+    </SectionDrawing>
+  );
+  try {
+    const { container, rerender } = render(twoSections("test:below-box"));
+    await waitFor(() => expect(told).toEqual(["first screen"]));
+    rerender(twoSections("test:below-box-again"));
+    const below = container.querySelector("section[data-below]");
+    expect(below).toHaveAttribute("data-drawn", "false");
+
+    idle.run();
+    expect(below).toHaveAttribute("data-drawn", "true");
+    await waitFor(() => expect(told).toEqual(["first screen", "every section"]));
+  } finally {
+    idle.restore();
+    places.restore();
+  }
+});
+
+// The dev build renders the page under StrictMode (main.tsx), which mounts the plan, undoes that
+// mount and mounts it again: the plan the second mount starts plans the sections and tells.
+test("under StrictMode the sections draw, and the plan says the first screen and every section drawn", async () => {
+  const places = layBelow();
+  const idle = holdIdleCallbacks();
+  const told: string[] = [];
+  try {
+    const { container } = render(
+      <StrictMode>
+        <SectionDrawing
+          onEverySectionDrawn={() => told.push("every section")}
+          onFirstScreenDrawn={() => told.push("first screen")}
+        >
+          <Section box={false} draw={false} leads />
+          <Section below box={false} draw={false} />
+        </SectionDrawing>
+      </StrictMode>
+    );
+    const [first, second] = [...container.querySelectorAll("section")];
+    expect(first).toHaveAttribute("data-drawn", "true");
+    await waitFor(() => expect(told).toEqual(["first screen"]));
+    expect(second).toHaveAttribute("data-drawn", "false");
+
+    idle.run();
+    expect(second).toHaveAttribute("data-drawn", "true");
+    await waitFor(() => expect(told).toEqual(["first screen", "every section"]));
+  } finally {
+    idle.restore();
     places.restore();
   }
 });

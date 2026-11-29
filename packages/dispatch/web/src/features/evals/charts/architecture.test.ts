@@ -152,6 +152,30 @@ test("each part at its cell, column by column, shaded by its value's bin", () =>
   ]);
 });
 
+test("an edge from a part to itself is not drawn, reaches no place, and the notes name it", () => {
+  const edge = fixture.items.find((item) => item.row_kind === "edge");
+  if (edge === undefined) throw new Error("the fixture holds no edge");
+  const loop = {
+    ...edge,
+    cols: { ...edge.cols, attributes: { from: "vault", to: "vault" }, id: "loop" },
+    row_key: "vault\u2192vault",
+  };
+  const drawn = architectureKind.model(DIAGRAM, {
+    compare: fixture.compare,
+    readings: readingsOf([...fixture.items, loop] as EvalItemRow[]),
+    slug: "grading",
+    window: fixture.window,
+  });
+  if (!isArchitectureModel(drawn)) throw new Error("the architecture model holds no diagram");
+  const { architecture } = drawn;
+  expect(architecture.edges.map((one) => one.from)).not.toContain("vault");
+  expect(architecture.parts.find((part) => part.id === "vault")?.reached).toBe(false);
+  expect(architecture.notes).toEqual([
+    "1 edge not drawn: an end names no part of the window.",
+    "1 edge not drawn: it starts and ends at one part.",
+  ]);
+});
+
 test("each part's value with its decimals and its note; the second reading the second series", () => {
   const drawn = model();
   expect(drawn.series.map((series) => [series.name, series.statistics])).toEqual([

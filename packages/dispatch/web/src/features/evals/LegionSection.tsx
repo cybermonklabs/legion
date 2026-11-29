@@ -46,11 +46,14 @@ function useLegionChart(
   scope: ChartScope
 ): { model: ChartModel | null; headline: ReactNode; rowLink: RowLink | undefined } {
   const { answer, cut, project, repos } = scope;
+  // The model reads only the answer's ranges, and the links only its window, which a delta of
+  // another eval keeps.
+  const { compare, window: range } = answer;
   const model = useMemo(
-    () => legionChartModel(chart, item, answer, cut, Date.now(), true),
-    [answer, chart, cut, item]
+    () => legionChartModel(chart, item, { compare, window: range }, cut, Date.now(), true),
+    [chart, compare, cut, item, range]
   );
-  const window = `${utcDate(answer.window.from)} to ${lastUtcDate(answer.window.to)}`;
+  const window = `${utcDate(range.from)} to ${lastUtcDate(range.to)}`;
   return useMemo(() => {
     const none = { headline: null, model, rowLink: undefined };
     if (model === null) return none;
@@ -78,7 +81,7 @@ function useLegionChart(
                   readIssueKeys(
                     project,
                     chart.slug,
-                    { from: answer.window.from, repo: repos, series: x, to: answer.window.to },
+                    { from: range.from, repo: repos, series: x, to: range.to },
                     roleLinks.keep(role.name)
                   )
                 }
@@ -108,7 +111,7 @@ function useLegionChart(
           count={count}
           label={groupWords(chart.title, window, cut)}
           project={project}
-          read={read(answer.window.from, answer.window.to)}
+          read={read(range.from, range.to)}
         />
       ),
       model,
@@ -124,7 +127,7 @@ function useLegionChart(
         header: "Open",
       },
     };
-  }, [answer, chart, cut, item, model, project, repos, window]);
+  }, [chart, cut, item, model, project, range, repos, window]);
 }
 
 /** One Legion eval's chart, in a box of its own naming the eval (`data-eval`): "no data" where

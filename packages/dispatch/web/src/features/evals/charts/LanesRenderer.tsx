@@ -395,9 +395,10 @@ export function LanesRenderer({ compare, model }: ChartRendererProps): ReactNode
     width: (from, to) => `${(share(to) - share(from)).toFixed(3)}%`,
   };
   const { at } = place;
+  // Each column keeps its series' name, which no other column shares, and the series it draws.
   const columns = plot.columns.map((column, index) => ({
     ...column,
-    series: model.series[index + 1],
+    drawn: model.series[index + 1],
   }));
   // The narrow form stands each group's label in the column of names and each end text under its
   // lane, so it has no column of either.
@@ -458,8 +459,8 @@ export function LanesRenderer({ compare, model }: ChartRendererProps): ReactNode
                 {columns.map((column) => (
                   <span
                     className={`${head} self-end px-1 ${column.field === "value" ? "text-right" : ""}`}
-                    data-lane-column={column.series?.name}
-                    key={column.label}
+                    data-lane-column={column.drawn?.name}
+                    key={column.series}
                   >
                     {column.label}
                   </span>
@@ -558,7 +559,7 @@ export function LanesRenderer({ compare, model }: ChartRendererProps): ReactNode
                     </span>
                   )}
                   {columns.map((column) => {
-                    const point = column.series?.points[index];
+                    const point = column.drawn?.points[index];
                     const statistic = column.field;
                     const own = point?.values[statistic];
                     const then = point?.compare?.[statistic];
@@ -567,14 +568,14 @@ export function LanesRenderer({ compare, model }: ChartRendererProps): ReactNode
                         className={`${row} gap-1 tabular-nums ${textMutedOnSurface} ${
                           column.field === "value" ? "justify-end" : ""
                         }`}
-                        key={column.label}
+                        key={column.series}
                         style={lineHeight}
                       >
                         {point === undefined || own === undefined ? null : (
                           <span
                             {...valueNames(
                               model,
-                              column.series?.name ?? "",
+                              column.drawn?.name ?? "",
                               statistic,
                               point,
                               "window"
@@ -592,7 +593,7 @@ export function LanesRenderer({ compare, model }: ChartRendererProps): ReactNode
                             <span
                               {...valueNames(
                                 model,
-                                column.series?.name ?? "",
+                                column.drawn?.name ?? "",
                                 statistic,
                                 point,
                                 "compare"
@@ -627,7 +628,7 @@ export function LanesRenderer({ compare, model }: ChartRendererProps): ReactNode
             {grouped ? <span /> : null}
             <span />
             {columns.map((column) => (
-              <span key={column.label} />
+              <span key={column.series} />
             ))}
             <svg
               aria-hidden="true"

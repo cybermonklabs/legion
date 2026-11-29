@@ -118,7 +118,8 @@ function renderBoth(
 async function answerJobList(sort: string, body: EvalItemsResponse | "refused"): Promise<void> {
   await waitFor(() => expect(sockets.sockets.length).toBeGreaterThan(0));
   const socket = sockets.latest();
-  if (socket.readyState !== WebSocket.OPEN) act(() => socket.open());
+  // The fake socket has no `WebSocket.OPEN`; 0 is a socket the page opened and the server has not.
+  if (socket.readyState === 0) act(() => socket.open());
   const frame = await waitFor(() => {
     const sent = socket
       .subscribes()

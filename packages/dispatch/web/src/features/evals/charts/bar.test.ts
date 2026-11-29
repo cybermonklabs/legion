@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { createElement } from "react";
 
 import type { EvalItemRow } from "../../../api/types";
+import { chartPlot } from "../../../theme/classes";
 import type { EvalRange } from "../chart-model";
 import { EvalChart } from "../EvalChart";
 import fixture from "./__fixtures__/bar-readings.json";
@@ -412,6 +413,24 @@ test("a mock-up draws its points as the chart's categories where nothing is meas
   expect(figure.querySelector("[data-value-label]")).toBeNull();
 });
 
+test("a mock-up with two points at one place draws the later of them", () => {
+  const drawn = model({
+    id: "soon",
+    kind: "bar",
+    mockup: {
+      points: [
+        { series: "a", x: "row a", y: 1 },
+        { series: "b", x: "row a", y: 2 },
+      ],
+      submitted_at: "2026-11-11T09:00:00Z",
+      submitted_by: "Ann",
+    },
+    title: "Soon",
+    y: { series: "none-yet" },
+  });
+  expect(rows(drawn)).toEqual([["none-yet", [["row a", "2", "no data", "no data"]]]]);
+});
+
 test("with no compare range no point holds a compare value", () => {
   for (const spec of [BY_ROW, GROUPED, HORIZONTAL, FACET]) {
     const drawn = model(spec, null);
@@ -475,4 +494,32 @@ test("the compare range draws each category's newest value as a tick across its 
   const plain = screen.getByRole("figure", { name: "Tasks done" });
   expect(plain.querySelector('[data-range="compare"]')).toBeNull();
   expect(plain.querySelector("[data-change-label]")).toBeNull();
+});
+
+test("a log axis whose range holds no power of ten ticks its low end", () => {
+  const drawn = model({ ...BY_ROW, y: { ...(BY_ROW.y as object), log: true, max: 8, min: 2 } });
+  render(createElement(EvalChart, { model: drawn, renderer: barKind.renderer }));
+  const figure = screen.getByRole("figure", { name: "Tasks done" });
+  const grid = [...figure.querySelectorAll(`line[class="${chartPlot.grid}"]`)];
+  expect(grid.map((line) => line.nextElementSibling?.textContent)).toEqual(["2"]);
+});
+
+test("each annotation names its own place in the spec, whether it stands over the plot or in it", () => {
+  const drawn = model({
+    ...BY_ROW,
+    annotations: [
+      { label: "In the plot", x: "beta", y: 5 },
+      { label: "Over the plot", x: "alpha" },
+    ],
+  });
+  render(createElement(EvalChart, { model: drawn, renderer: barKind.renderer }));
+  const figure = screen.getByRole("figure", { name: "Tasks done" });
+  expect(
+    [...figure.querySelectorAll("[data-annotation]")]
+      .map((note) => [note.getAttribute("data-annotation"), note.textContent])
+      .sort()
+  ).toEqual([
+    ["0", "In the plot"],
+    ["1", "Over the plot"],
+  ]);
 });

@@ -104,7 +104,7 @@ const allAnswered = (views: readonly UseQueryResult<true>[]): boolean =>
   views.every((view) => view.data === true);
 
 /**
- * The scopes of the tab's views (plan D3, D7a, D25 step 2; Sami's option B, "The tab's first paint
+ * The scopes of the tab's views (plan D3, D7a, D25 step 2; "The tab's first paint
  * is not narrowed"): the header's (`useEvalsScope`) and the target cards' (`useCardsScope`). Both
  * subscribe the narrowing the tab drew last (`held`, none on the first paint) until every delivery
  * view of it has landed or been refused, the facets set (`narrowing`) wanted meanwhile, so a tab

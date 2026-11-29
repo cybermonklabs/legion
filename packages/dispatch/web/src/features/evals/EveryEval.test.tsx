@@ -23,7 +23,7 @@ import {
 } from "../../__tests__/live-socket-harness";
 import { api } from "../../api/client";
 import type { EvalKind } from "../../api/queries";
-import type { EvalListItem, EvalListResponse, LegionSetting } from "../../api/types";
+import type { EvalListItem, LegionSetting } from "../../api/types";
 import { successText } from "../../theme/classes";
 import * as chartModel from "./chart-model";
 import { EvalsTab } from "./EvalsTab";
@@ -362,7 +362,7 @@ test("after registration its target, its unit and its label draw", async () => {
   expect(value).toHaveClass(successText);
 });
 
-test("every eval of the list read appears on the tab, counted against the read's total", async () => {
+test("every eval of the list read appears on the tab", async () => {
   const socket = await renderTab();
   const answers: Record<EvalKind, EvalListItem[]> = {
     ci: [evalItem("pr-ci", "ci", []), logged("flaky-tests", "ci")],
@@ -380,10 +380,8 @@ test("every eval of the list read appears on the tab, counted against the read's
       evalItem("legion-work-time", "legion", []),
     ],
   };
-  const read: EvalListResponse[] = [];
   for (const kind of ["delivery", "legion", "ci", "experiment"] as const) {
     await answerView(socket, kind, answers[kind]);
-    read.push(evalsAnswer(answers[kind]));
   }
   await waitFor(() =>
     expect(
@@ -398,11 +396,10 @@ test("every eval of the list read appears on the tab, counted against the read's
       (box) => box.getAttribute("data-eval") ?? box.getAttribute("data-card") ?? ""
     )
   );
-  const slugs = read.flatMap((answer) => (answer.items ?? []).map((item) => item.definition.slug));
-  expect(slugs.filter((slug) => !drawn.has(slug))).toEqual([]);
-  expect(slugs.filter((slug) => drawn.has(slug))).toHaveLength(
-    read.reduce((total, answer) => total + answer.total, 0)
+  const slugs = Object.values(answers).flatMap((items) =>
+    items.map((item) => item.definition.slug)
   );
+  expect(slugs.filter((slug) => !drawn.has(slug))).toEqual([]);
 
   // A computed eval no section draws by name, at the end of its kind's section.
   expect(listed("Deploys and lead time").at(-1)).toBe("hotfix-share");

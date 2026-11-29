@@ -65,8 +65,19 @@ function finite(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
-/** The earlier of two readings: by measured time, then by recorded time, then by id. */
+/** The earlier of two readings: by measured time, then by recorded time, then by id. Two times a
+ *  whole millisecond apart are ordered by their parsed instants (`Date.parse` is monotone, so the
+ *  sign is `compareTimestamps`'), without parsing them again. */
 export function compareReadings(a: DeclaredReading, b: DeclaredReading): number {
+  if (
+    a.measuredAt !== "" &&
+    b.measuredAt !== "" &&
+    Number.isFinite(a.measuredMs) &&
+    Number.isFinite(b.measuredMs) &&
+    a.measuredMs !== b.measuredMs
+  ) {
+    return a.measuredMs < b.measuredMs ? -1 : 1;
+  }
   return (
     compareTimestamps(a.measuredAt, b.measuredAt) ||
     (a.recordedAt !== "" && b.recordedAt !== ""

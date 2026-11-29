@@ -8,7 +8,7 @@
 // `data-range`, `data-value`), so the table holds every number the graph draws. With `y_options` a
 // button for each option picks the view, with `panels` the views stand side by side, with `zoom`
 // a drag on the plot narrows its x axis, and with `items` a button for each x lists its items.
-import { type PointerEvent, type ReactNode, useId, useRef, useState } from "react";
+import { type PointerEvent, type ReactNode, type RefObject, useId, useRef, useState } from "react";
 
 import {
   chartLine,
@@ -342,6 +342,68 @@ function valueAt(point: PlotPoint, statistic: string, range: "window" | "compare
   return (range === "window" ? point.values : point.compare)?.[statistic]?.value ?? null;
 }
 
+/** The zoom area over a plot, `top` to `bottom` and `left` to `right` in the plot's own units,
+ *  and the brush a drag on it draws: a drag of 4 units or more zooms the x axis to the values
+ *  `toValue` gives its ends (`onZoom`), a shorter one does nothing. It holds the brush itself, so
+ *  a drag draws the brush again and never the plot under it. */
+function ZoomBrush(props: {
+  bottom: number;
+  left: number;
+  onZoom: (range: [number, number]) => void;
+  right: number;
+  svg: RefObject<SVGSVGElement | null>;
+  toValue: (x: number) => number;
+  top: number;
+}): ReactNode {
+  const { bottom, left, right, svg, top } = props;
+  const [brush, setBrush] = useState<[number, number] | null>(null);
+  // Where a pointer event stands across the plot, in the plot's own units.
+  const xOf = (event: PointerEvent<SVGRectElement>): number | null => {
+    if (svg.current === null) return null;
+    const box = svg.current.getBoundingClientRect();
+    return ((event.clientX - box.left) / (box.width || 1)) * WIDTH;
+  };
+  const press = (event: PointerEvent<SVGRectElement>) => {
+    const x = xOf(event);
+    if (x !== null) setBrush([x, x]);
+  };
+  const drag = (event: PointerEvent<SVGRectElement>) => {
+    const x = xOf(event);
+    if (brush !== null && x !== null) setBrush([brush[0], x]);
+  };
+  const release = () => {
+    if (brush === null) return;
+    const [a, b] = [Math.min(...brush), Math.max(...brush)];
+    setBrush(null);
+    if (b - a >= 4) props.onZoom([props.toValue(a), props.toValue(b)]);
+  };
+  return (
+    <>
+      <rect
+        className="fill-transparent"
+        data-zoom-area
+        height={bottom - top}
+        onPointerDown={press}
+        onPointerLeave={release}
+        onPointerMove={drag}
+        onPointerUp={release}
+        width={right - left}
+        x={left}
+        y={top}
+      />
+      {brush === null ? null : (
+        <rect
+          className={chartPlot.brush}
+          height={bottom - top}
+          width={Math.abs(brush[1] - brush[0])}
+          x={Math.min(...brush)}
+          y={top}
+        />
+      )}
+    </>
+  );
+}
+
 /** One view's plot. */
 function ViewPlot(props: {
   compare: boolean;
@@ -357,7 +419,6 @@ function ViewPlot(props: {
   const clipId = useId();
   const hatchId = useId();
   const svg = useRef<SVGSVGElement>(null);
-  const [brush, setBrush] = useState<[number, number] | null>(null);
   const series = model.series.filter((one) => one.view === props.index);
   const drawn = view.mixedUnits.length === 0;
   const height = plot.height;
@@ -456,31 +517,14 @@ function ViewPlot(props: {
     return xOf(at) + (spread.get(`${one.name}\n${point.x}`) ?? 0);
   };
 
-  const press = (event: PointerEvent<SVGRectElement>) => {
-    if (!plot.zoom || svg.current === null) return;
-    const box = svg.current.getBoundingClientRect();
-    const x = ((event.clientX - box.left) / (box.width || 1)) * WIDTH;
-    setBrush([x, x]);
-  };
-  const drag = (event: PointerEvent<SVGRectElement>) => {
-    if (brush === null || svg.current === null) return;
-    const box = svg.current.getBoundingClientRect();
-    setBrush([brush[0], ((event.clientX - box.left) / (box.width || 1)) * WIDTH]);
-  };
-  const release = () => {
-    if (brush === null) return;
-    const [a, b] = [Math.min(...brush), Math.max(...brush)];
-    setBrush(null);
-    if (b - a < 4) return;
-    const back = (pixel: number) =>
-      xScale.log
-        ? 10 **
-          (Math.log10(xScale.low) +
-            ((pixel - left) / (plotRight - left)) *
-              (Math.log10(xScale.high) - Math.log10(xScale.low)))
-        : xScale.low + ((pixel - left) / (plotRight - left)) * (xScale.high - xScale.low);
-    props.onZoom([back(a), back(b)]);
-  };
+  // The value at an x of the plot, back through the x scale: where a zoom's ends stand.
+  const back = (pixel: number) =>
+    xScale.log
+      ? 10 **
+        (Math.log10(xScale.low) +
+          ((pixel - left) / (plotRight - left)) *
+            (Math.log10(xScale.high) - Math.log10(xScale.low)))
+      : xScale.low + ((pixel - left) / (plotRight - left)) * (xScale.high - xScale.low);
 
   const tones = (tone: Tone) => toneClasses(tone, plot.notStartedGrey);
   const noNumbers = plot.noScale || plot.mockup !== null;
@@ -1204,28 +1248,16 @@ function ViewPlot(props: {
           </g>
         )}
         {plot.zoom ? (
-          <rect
-            className="fill-transparent"
-            data-zoom-area
-            height={bottom - top}
-            onPointerDown={press}
-            onPointerLeave={release}
-            onPointerMove={drag}
-            onPointerUp={release}
-            width={plotRight - left}
-            x={left}
-            y={top}
+          <ZoomBrush
+            bottom={bottom}
+            left={left}
+            onZoom={props.onZoom}
+            right={plotRight}
+            svg={svg}
+            toValue={back}
+            top={top}
           />
         ) : null}
-        {brush === null ? null : (
-          <rect
-            className={chartPlot.brush}
-            height={bottom - top}
-            width={Math.abs(brush[1] - brush[0])}
-            x={Math.min(...brush)}
-            y={top}
-          />
-        )}
       </svg>
       {second !== null && !secondDraws ? (
         <p className={`text-xs ${textMutedOnSurface}`}>

@@ -209,6 +209,32 @@ test("against an x series: each row's newest reading at its row's x, the compare
   expect(drawn.plot.notes).toEqual(["1 reading not plotted: no reading of size-kb in its row."]);
 });
 
+test("panels: each panel draws y against its own x series, not over time", () => {
+  const drawn = model({
+    group: "col",
+    id: "tokens-panels",
+    kind: "xy",
+    panels: [
+      { x: { label: "Binary size", series: "size-kb" } },
+      { x: { label: "Tokens", series: "tokens" } },
+    ],
+    title: "Tokens by size",
+    y: { label: "Tokens", series: "tokens-per-contract" },
+  });
+  expect(drawn.plot.layout).toBe("panels");
+  expect(drawn.plot.form).toBe("number");
+  const armA = drawn.series.find(
+    (series) => series.name === "tokens-per-contract@size-kb \u00b7 arm-a"
+  );
+  expect(
+    armA?.points.map((point) => [point.x, point.at, point.values.x?.label, point.values.y?.label])
+  ).toEqual([
+    ["contract-1", 10, "10", "50"],
+    ["contract-2", 20, "20", "70"],
+    ["contract-4", null, "no x reading", "90"],
+  ]);
+});
+
 test("by step: each row a line through its newest reading at each step, and a target from its first step", () => {
   const drawn = model({
     id: "pass-by-week",

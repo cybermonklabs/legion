@@ -35,16 +35,22 @@ export interface EvalsUrlState {
 }
 
 const REPO_PARAM = ["repo"] as const;
+/** The parameters `readCompare` and `readWindow` read. */
+const COMPARE_PARAMS = ["compare", "compare_from", "compare_to"] as const;
+const WINDOW_PARAMS = ["from", "to", "window"] as const;
 
 /** The header's state and its one writer, which replaces the URL's entry rather than pushing one.
- *  Each part is memoized on the URL's own identity, so a render with an unchanged URL hands the
- *  tab's views the same state and subscribes nothing again. A window or a compare range the URL
- *  names malformed is dropped from it, as the Delivery page dropped a malformed window. */
+ *  Each part is memoized on its own parameters' values, so a render after a write of any other
+ *  parameter (a search keystroke, a facet, the brush) hands the tab's views the same state and
+ *  subscribes nothing again. A window or a compare range the URL names malformed is dropped from
+ *  it, as the Delivery page dropped a malformed window. */
 export function useEvalsUrlState(): [EvalsUrlState, (next: EvalsUrlState) => void] {
   const [searchParams] = useSearchParams();
   const update = useSearchParamsUpdate();
   const malformedWindow = hasMalformedWindowParams(searchParams);
-  const compare = useMemo(() => readCompare(searchParams), [searchParams]);
+  const compareKey = JSON.stringify(COMPARE_PARAMS.map((name) => searchParams.get(name)));
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `compareKey` is the trigger: `readCompare` reads only those parameters
+  const compare = useMemo(() => readCompare(searchParams), [compareKey]);
   const malformedCompare =
     (searchParams.has("compare_from") || searchParams.has("compare_to")) &&
     compare.kind !== "custom";
@@ -62,9 +68,13 @@ export function useEvalsUrlState(): [EvalsUrlState, (next: EvalsUrlState) => voi
       }
     });
   }, [malformedWindow, malformedCompare, update]);
-  const windowChoice = useMemo(() => readWindow(searchParams), [searchParams]);
+  const windowKey = JSON.stringify(WINDOW_PARAMS.map((name) => searchParams.get(name)));
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `windowKey` is the trigger: `readWindow` reads only those parameters
+  const windowChoice = useMemo(() => readWindow(searchParams), [windowKey]);
   const { repo } = useRepeatableSearchParams(REPO_PARAM);
-  const repos = useMemo(() => [...new Set(repo.filter((name) => name !== ""))], [repo]);
+  const repoKey = JSON.stringify(repo);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `repoKey` is the trigger: the list's values, which a new array of the same values keeps
+  const repos = useMemo(() => [...new Set(repo.filter((name) => name !== ""))], [repoKey]);
   const ws = searchParams.get("ws");
   const we = searchParams.get("we");
   const brush = useMemo(

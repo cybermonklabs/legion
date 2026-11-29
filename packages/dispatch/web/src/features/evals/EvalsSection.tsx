@@ -16,8 +16,8 @@ import {
 } from "./useEvalsViews";
 
 /** A section's own state: `failed` while any of its views is refused, else `subscribed` while any
- *  has not answered, else `painted`. A section with no view (the merge timeline, closed) is
- *  `closed`. */
+ *  has not answered, else `painted`. A section with no view is `closed`; the tab gives every
+ *  section at least one kind. */
 type SectionState = EvalsViewStatus | "closed";
 
 function sectionState(statuses: readonly EvalsViewStatus[]): SectionState {

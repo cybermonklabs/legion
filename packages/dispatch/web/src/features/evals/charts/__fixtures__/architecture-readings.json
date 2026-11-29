@@ -341,7 +341,7 @@
       "row_key": "parser\u2192grader",
       "row_kind": "edge",
       "cols": {
-        "id": "e1",
+        "id": "ae1",
         "series": "risk",
         "col": "",
         "value": 1,
@@ -368,7 +368,7 @@
       "row_key": "runner\u2192grader",
       "row_kind": "edge",
       "cols": {
-        "id": "e2",
+        "id": "ae2",
         "series": "risk",
         "col": "",
         "value": 1,
@@ -395,7 +395,7 @@
       "row_key": "grader\u2192kernel",
       "row_kind": "edge",
       "cols": {
-        "id": "e3",
+        "id": "ae3",
         "series": "risk",
         "col": "",
         "value": 1,
@@ -422,7 +422,7 @@
       "row_key": "cache\u2192runner",
       "row_kind": "edge",
       "cols": {
-        "id": "e4",
+        "id": "ae4",
         "series": "risk",
         "col": "",
         "value": 1,
@@ -449,7 +449,7 @@
       "row_key": "grader\u2192ghost",
       "row_kind": "edge",
       "cols": {
-        "id": "e5",
+        "id": "ae5",
         "series": "risk",
         "col": "",
         "value": 1,
@@ -476,7 +476,7 @@
       "row_key": "runner",
       "row_kind": "part",
       "cols": {
-        "id": "c1",
+        "id": "ac1",
         "series": "risk",
         "col": "",
         "value": 9,
@@ -508,7 +508,7 @@
       "row_key": "grader",
       "row_kind": "part",
       "cols": {
-        "id": "c2",
+        "id": "ac2",
         "series": "risk",
         "col": "",
         "value": 22.39,
@@ -535,7 +535,7 @@
       "row_key": "retired",
       "row_kind": "part",
       "cols": {
-        "id": "c3",
+        "id": "ac3",
         "series": "risk",
         "col": "",
         "value": 3,
@@ -562,7 +562,7 @@
       "row_key": "runner",
       "row_kind": "part",
       "cols": {
-        "id": "c4",
+        "id": "ac4",
         "series": "risk-deployed",
         "col": "",
         "value": 6,

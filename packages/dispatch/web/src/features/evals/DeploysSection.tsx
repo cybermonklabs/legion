@@ -59,9 +59,11 @@ function DeployChartBox({
   item: EvalListItem;
   project: string;
 }): ReactNode {
+  // The model reads only the answer's ranges, which a delta of another eval keeps.
+  const { compare, window } = answer;
   const model = useMemo(
-    () => deployChartModel(chart, item, answer, Date.now(), true),
-    [answer, chart, item]
+    () => deployChartModel(chart, item, { compare, window }, Date.now(), true),
+    [chart, compare, item, window]
   );
   const narrowing = narrowingOf(
     facets,

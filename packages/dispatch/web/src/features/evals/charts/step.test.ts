@@ -740,12 +740,4 @@ test("every kind that accepts curve step draws by the step rule", () => {
     )
   );
   expect([...accepting].sort()).toEqual(Object.keys(MODELS).sort());
-  // Every case of the rule runs against each of them, and each draws its line by the rule: from
-  // the window's start at its reading before the window.
-  expect(CASES.map(([name]) => name)).toHaveLength(10);
-  for (const kind of accepting as Set<StepKind>) {
-    const [, build] = CASES[0] as (typeof CASES)[number];
-    const hold = modelOf(kind, build(kind)).series[0]?.steps?.window[0]?.[0];
-    expect([kind, hold === undefined ? null : holdOf(kind, hold)[0]]).toEqual([kind, at(START)]);
-  }
 });

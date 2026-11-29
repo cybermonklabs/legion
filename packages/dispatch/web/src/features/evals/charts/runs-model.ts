@@ -391,18 +391,22 @@ export function runsModel(spec: DeclaredSpec, input: DeclaredInput): RunsModel {
       ],
       (place) => (place.step === null ? { ...place.run.cells, [STARTED]: place.run.started } : null)
     ),
-    ...names.map(({ name: series, unit }) =>
-      seriesOf(
+    ...names.map(({ name: series, unit }) => {
+      // Each run's numbers of this series by step, indexed once: a run holds one at each step.
+      const byRun = new Map(
+        list.map((run) => [run, new Map((run.steps[series] ?? []).map((one) => [one.step, one]))])
+      );
+      return seriesOf(
         series,
         series,
         unit,
         [{ id: STEP_VALUE, label: unit === "" ? series : `${series} (${unit})` }],
         (place) => {
-          const step = place.run.steps[series]?.find((one) => one.step === place.step);
+          const step = place.step === null ? undefined : byRun.get(place.run)?.get(place.step);
           return step === undefined ? null : { [STEP_VALUE]: step.value };
         }
-      )
-    ),
+      );
+    }),
   ];
 
   return {

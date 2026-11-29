@@ -45,22 +45,21 @@ const test = (name: string, body: () => Promise<void>): void =>
     }
   });
 
-/** The eval's rows behind a button that opens and closes them, closed at first unless `open`. */
+/** The eval's rows behind a button that opens and closes them, closed at first unless `open`, and
+ *  a button that moves them to another eval. */
 function Rows({ logged, open = true }: { logged: boolean; open?: boolean }): ReactNode {
   const [shown, setShown] = useState(open);
+  const [slug, setSlug] = useState("widget-size");
   return (
     <>
       <button onClick={() => setShown(!shown)} type="button">
         {shown ? "Close the rows" : "Open the rows"}
       </button>
+      <button onClick={() => setSlug("widget-count")} type="button">
+        Another eval
+      </button>
       {shown ? (
-        <EvalRows
-          label="Rows of widget-size"
-          limit={10}
-          logged={logged}
-          scope={SCOPE}
-          slug="widget-size"
-        />
+        <EvalRows label={`Rows of ${slug}`} limit={10} logged={logged} scope={SCOPE} slug={slug} />
       ) : null}
     </>
   );
@@ -129,6 +128,22 @@ test("a computed eval's rows keep the header's repositories and every source", a
   await waitFor(() => socket.subscribed("items"));
   expect(lastQuery(socket).getAll("repo")).toEqual(["acme/widgets"]);
   expect(lastQuery(socket).has("source")).toBe(false);
+});
+
+test("another eval's rows start at their first page", async () => {
+  const user = userEvent.setup();
+  const socket = await renderRows(true);
+  const first = await waitFor(() => socket.subscribed("items"));
+  const page = Array.from({ length: 10 }, (_, index) => reading(`widget-${index + 1}`, index));
+  act(() => socket.receive(snapshotFrame(first.sub, itemsPage(page, 25))));
+  await user.click(await screen.findByRole("button", { name: "Later rows" }));
+  await waitFor(() => expect(lastQuery(socket).get("offset")).toBe("10"));
+
+  await user.click(screen.getByRole("button", { name: "Another eval" }));
+  await waitFor(() =>
+    expect(socket.subscribed("items").view).toMatchObject({ slug: "widget-count" })
+  );
+  expect(lastQuery(socket).has("offset")).toBe(false);
 });
 
 // The section state table's row of a logged eval's rows (plan, "The state table of a section").

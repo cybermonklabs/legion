@@ -35,7 +35,7 @@ const TABLE: DeclaredSpec = {
   kind: "text",
   order: ["curl"],
   row_label: "Milestone",
-  row_subtitles: { TLS: "9 programs", curl: ["28 memory-safety statements.", "Sami"] },
+  row_subtitles: { TLS: "9 programs", curl: ["28 memory-safety statements.", "alice"] },
   series: "milestones",
   title: "Where each milestone stands",
 };
@@ -84,7 +84,7 @@ test("its rows: those order names first, then the rest by name, each with its su
   expect(drawn.name).toBe("milestones/milestones");
   expect(drawn.axis.label).toBe("Milestone");
   expect(drawn.text.rows).toEqual([
-    { name: "curl", subtitles: ["28 memory-safety statements.", "Sami"] },
+    { name: "curl", subtitles: ["28 memory-safety statements.", "alice"] },
     { name: "Linux", subtitles: [] },
     { name: "TLS", subtitles: ["9 programs"] },
     { name: "Zeta", subtitles: [] },
@@ -311,7 +311,7 @@ test("the drawing: widths, subtitles, states, a lead note, bars, dots, a spark a
   const cell = (name: string, series: string) =>
     row(name)?.querySelector(`[data-text-cell="${series}"]`);
   expect(within(row("curl") as HTMLElement).getByRole("rowheader").textContent).toBe(
-    "curl28 memory-safety statements.Sami"
+    "curl28 memory-safety statements.alice"
   );
   const days = cell("curl", "milestones \u00b7 days");
   expect(days?.getAttribute("data-state")).toBe("attention");

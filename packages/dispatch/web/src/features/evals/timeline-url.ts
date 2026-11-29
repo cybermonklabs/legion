@@ -75,8 +75,8 @@ export function useSettledSearch(filters: Filters): string {
 }
 
 /** The timeline's facets, search and view, and their one writer, which replaces the URL's entry
- *  rather than pushing one. Each part is memoized on the URL's own identity, so a render with an
- *  unchanged URL hands the view the same query. */
+ *  rather than pushing one. Each part is memoized on its own parameters' values, so a render after
+ *  a write of any other parameter hands the view the same query. */
 export function useTimelineUrlState(): [TimelineUrlState, (next: TimelineUrlState) => void] {
   const [searchParams] = useSearchParams();
   const update = useSearchParamsUpdate();
@@ -86,9 +86,13 @@ export function useTimelineUrlState(): [TimelineUrlState, (next: TimelineUrlStat
   const lanes = searchParams.get("lanes") === "1";
   const mode: TimelineMode = searchParams.get("mode") === "list" ? "list" : "timeline";
   const { agents: agentParams } = useRepeatableSearchParams(AGENTS_PARAM);
-  const agents = useMemo(() => [...new Set(agentParams)], [agentParams]);
+  const agentsKey = JSON.stringify(agentParams);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `agentsKey` is the trigger: the list's values, which a new array of the same values keeps
+  const agents = useMemo(() => [...new Set(agentParams)], [agentsKey]);
   const view = useMemo(() => ({ agents, colorBy, lanes, mode }), [agents, colorBy, lanes, mode]);
   const arrayParams = useRepeatableSearchParams(FACET_KEYS);
+  const facetsKey = JSON.stringify(arrayParams);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `facetsKey` is the trigger: the facets' values, which new arrays of the same values keep
   const filters: Filters = useMemo(
     () => ({
       ...arrayParams,
@@ -96,7 +100,7 @@ export function useTimelineUrlState(): [TimelineUrlState, (next: TimelineUrlStat
       rework: arrayParams.rework as ReworkFacet[],
       search,
     }),
-    [arrayParams, search]
+    [facetsKey, search]
   );
   const state = useMemo(() => ({ filters, view }), [filters, view]);
 

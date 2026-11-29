@@ -143,7 +143,8 @@ export interface Bars {
   readonly valueAxis: BarsValueAxis;
   /** Each value stands against its total (`of`): `19 of 28 tasks`. */
   readonly of: boolean;
-  /** The plot's height in pixels; on a horizontal bar, only where the spec declares one. */
+  /** The plot's height in pixels; on a horizontal bar or a facet table, only where the spec
+   *  declares one. */
   readonly height: number | null;
   readonly reference: BarsReference | null;
   readonly annotations: readonly BarsAnnotation[];
@@ -404,7 +405,7 @@ function mockReading(
     col: form.byCol ? category : group,
     id: `mockup-${index}`,
     links: [],
-    measuredAt: form.overTime ? new Date(at).toISOString() : "",
+    measuredAt: new Date(at).toISOString(),
     measuredMs: at,
     n: specNumber(point.n),
     nUnit: "",
@@ -851,9 +852,13 @@ export function barsModel(kind: BarsKind, spec: DeclaredSpec, input: DeclaredInp
   const stateValues: Map<string, DeclaredReading> =
     stateOfSeries === null ? new Map() : otherSeries(stateOfSeries, "window");
 
+  // Each slot's drawn value, built once however many readers ask for it.
+  const drawnBySlot = new Map<Slot, Drawn | null>();
   const drawnAt = (range: Range, group: string, place: string): Drawn | null => {
     const slot = cells[range].get(group)?.get(place);
-    return slot === undefined ? null : drawnOf(slot, parts);
+    if (slot === undefined) return null;
+    if (!drawnBySlot.has(slot)) drawnBySlot.set(slot, drawnOf(slot, parts));
+    return drawnBySlot.get(slot) ?? null;
   };
   const groupsSeen = [...new Set([...cells.window.keys(), ...cells.compare.keys()])];
   // On a horizontal bar against its totals, a row with no total is left out.
@@ -1052,27 +1057,33 @@ export function barsModel(kind: BarsKind, spec: DeclaredSpec, input: DeclaredInp
     }
   }
 
+  // The row columns by statistic, the first column of each, as a search of `columns` finds it.
+  const columnOf = new Map<string, (typeof columns)[number]>();
+  for (const one of columns) if (!columnOf.has(one.statistic)) columnOf.set(one.statistic, one);
   const series: BarsSeries[] = groups.map((group) => {
     const points = placeRecords.map((place): BarsPoint => {
       const own = drawnAt("window", group, place.x);
       const then = comparing ? drawnAt("compare", group, place.x) : null;
       const empty = own === null && then === null;
-      const valuesOf = (range: Range, drawn: Drawn | null): Record<string, ChartValue> =>
-        Object.fromEntries(
+      // Each range's total, read once for every statistic.
+      const valuesOf = (range: Range, drawn: Drawn | null): Record<string, ChartValue> => {
+        const total = totalOf(range, place.x, group, drawn);
+        return Object.fromEntries(
           statistics.map(({ id }) => {
-            const column = columns.find((one) => one.statistic === id);
+            const column = columnOf.get(id);
             return [
               id,
               column === undefined
                 ? cellValue(drawn, id, {
                     compare: range === "compare",
-                    total: totalOf(range, place.x, group, drawn),
+                    total,
                     withUnit: place.mixed,
                   })
                 : columnValue(column.column, column.cells[range].get(`${place.x}\n`)),
             ];
           })
         );
+      };
       const values = empty ? nothing : valuesOf("window", own);
       const compareValues = !comparing ? null : empty ? nothing : valuesOf("compare", then);
       const valueState = stateOfValue(

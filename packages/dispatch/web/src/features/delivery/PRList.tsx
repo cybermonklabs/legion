@@ -1,4 +1,4 @@
-import type { ColumnDef } from "@tanstack/react-table";
+import type { ColumnDef, SortingFn } from "@tanstack/react-table";
 import { type ReactNode, useMemo, useRef } from "react";
 
 import type { DeliveryPR, DeliverySessionGroup } from "../../api/types";
@@ -29,6 +29,12 @@ const dateTime = new Intl.DateTimeFormat(undefined, {
 
 /** Newest merge first until the reader sorts by another column. */
 const NEWEST_FIRST = [{ desc: true, id: "merged" }];
+
+/** Text with its numeric runs compared as numbers, so `widgets#9` sorts before `widgets#10`. The
+ *  table core's own choice samples only the rows past its tenth, so a list of ten or fewer would
+ *  compare text as plain text. */
+const naturalText: SortingFn<PRListRow> = (a, b, id) =>
+  String(a.getValue(id)).localeCompare(String(b.getValue(id)), undefined, { numeric: true });
 
 /** The list's columns, each starting at the width its usual content takes at text-xs ("deployed
  *  Sep 26, 10:48 PM", "ACME-1028 · No priority", a parent agent's title); the table core draws
@@ -89,6 +95,7 @@ function prColumns(
       header: "PR",
       id: "pr",
       size: 96,
+      sortingFn: naturalText,
     },
     {
       accessorFn: (row) => row.pr.title,
@@ -97,6 +104,7 @@ function prColumns(
       header: "Title",
       id: "title",
       size: 320,
+      sortingFn: naturalText,
     },
     {
       accessorFn: (row) => row.issueSort,
@@ -129,6 +137,7 @@ function prColumns(
       header: "Parent agent",
       id: "parentAgent",
       size: 112,
+      sortingFn: naturalText,
       sortUndefined: "last",
     },
     {
@@ -137,6 +146,7 @@ function prColumns(
       header: "Author",
       id: "author",
       size: 116,
+      sortingFn: naturalText,
     },
     {
       accessorFn: (row) => row.size,

@@ -313,14 +313,16 @@ export function numberModel(spec: DeclaredSpec, input: DeclaredInput): NumberMod
     const section = specObject(item);
     const counts = specObject(section.counts);
     const countsSeries = specText(counts.series);
+    // Each row with a valued reading of the counts series, in the order of its first reading.
     const rows =
       countsSeries === null
         ? []
         : [
-            ...newestByCell(
-              valued.filter((reading) => reading.series === countsSeries),
-              (reading) => reading.row
-            ).keys(),
+            ...new Set(
+              valued
+                .filter((reading) => reading.series === countsSeries)
+                .map((reading) => reading.row)
+            ),
           ];
     const subtitle = specText(section.subtitle);
     const drawn: NumberSection = {

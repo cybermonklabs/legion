@@ -73,8 +73,8 @@ export function entryOf(
  *  and none; any other unit follows the number. */
 const WRITTEN_UNITS: ReadonlySet<string> = new Set(["", "minutes", "hours", "ratio"]);
 
-/** `value` as a chart writes it, its bound's sign before it, and its unit after it where `unit`
- *  is true and the writer does not already name it. */
+/** `value` as a chart writes it, its bound's sign before it, and `unit` after it where the unit is
+ *  not one the writer already names (`WRITTEN_UNITS`). */
 export function valueText(value: number, unit: string, bound: Bound | null = null): string {
   const number = writerOf(unit, "value")(value)(0);
   const text = WRITTEN_UNITS.has(unit) ? number : `${number} ${unit}`;

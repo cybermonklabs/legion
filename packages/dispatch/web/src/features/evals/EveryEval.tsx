@@ -56,6 +56,9 @@ function EvalBoxOf({ answer, item, landed, rows, scope }: EvalBoxProps): ReactNo
     ...evalDetailQuery(scope.project, slug, version),
     enabled: declares && landed && drawn,
     placeholderData: keepPreviousData,
+    // A version's charts never change (a write of them writes a new version), as `DeclaredEval`,
+    // which reads the same detail, holds too.
+    staleTime: Number.POSITIVE_INFINITY,
   });
   const [rowsOpen, setRowsOpen] = useState(false);
   const { compare, window } = answer;

@@ -60,7 +60,7 @@ const AUDIT: DeclaredSpec = {
   y: { label: "Item", series: "audit" },
 };
 
-/** A reading row of `series` at a row and col, for the grids too large for the fixture. */
+/** A reading row of the series `wide` at a row and col, for the grids too large for the fixture. */
 function itemRow(id: string, row: string, col: string, value: number, range = "window") {
   return {
     cols: {
@@ -90,8 +90,8 @@ function itemRow(id: string, row: string, col: string, value: number, range = "w
   };
 }
 
-/** A grid of `rows` rows at col c0 and `cols` more cols at row r0, so it has rows times cols + 1
- *  cells from rows + cols readings. */
+/** A grid of `rows` rows at col c0 and `cols` more cols at row r0, so it has rows × (cols + 1)
+ *  cells from rows + cols window readings, and one compare reading at r1 and c0. */
 function wide(rows: number, cols: number) {
   return [
     ...Array.from({ length: rows }, (_, index) =>

@@ -150,7 +150,7 @@ test("the method text is the detail's doc_text, read when the method is opened",
   expect(getEval.mock.calls).toEqual([["ACME", "merge-to-production", { limit: 1 }]]);
 });
 
-test('the failure measures whose builders have not landed read "no data"', async () => {
+test('a failure measure whose window figures are null reads "no data", never 0', async () => {
   const none = { median: null, not_restored: null, rate: null, restoring: null, total: null };
   renderSection([
     evalItem("change-fail-rate", "delivery", [

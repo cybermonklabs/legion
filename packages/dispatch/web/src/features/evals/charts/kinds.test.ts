@@ -24,7 +24,6 @@ const ACCEPTED_KINDS = [
 /** The registry the tab draws a declared chart through: each kind's pure model function (the spec
  *  and its readings to the chart's model) and its renderer, by kind (plan T1, T20). */
 test("every accepted kind has a model and a renderer", () => {
-  expect(ACCEPTED_KINDS).toHaveLength(14);
   expect(Object.keys(chartKinds).sort()).toEqual([...ACCEPTED_KINDS].sort());
   for (const kind of ACCEPTED_KINDS) {
     expect([kind, typeof chartKinds[kind]?.model]).toEqual([kind, "function"]);

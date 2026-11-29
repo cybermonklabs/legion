@@ -180,7 +180,9 @@ function useReadings(
   // read, the chart draws it, so it neither blanks nor loses its reader's Graph or Table.
   const scopeKey = JSON.stringify([scope.project, slug, scope.window, scope.compare]);
   const lastDrawn = useRef(new Map<string, { scope: string; state: ReadState }>());
-  const states = useMemo(() => {
+  // The paged and the bounded reads apart, so a resize, which moves only the bounded views, reads
+  // no paged page again; their keys never meet (a paged read has no group).
+  const pagedStates = useMemo(() => {
     const held = new Map<string, ReadState>();
     // The later pages stand in `rest` read by read, each read's in the order of its offsets.
     let at = 0;
@@ -195,6 +197,10 @@ function useReadings(
         ),
       });
     });
+    return held;
+  }, [firsts.pages, paged, rest.pages]);
+  const boundedStates = useMemo(() => {
+    const held = new Map<string, ReadState>();
     bounded.forEach(({ read }, index) => {
       const page = bounds.pages[index];
       const key = readKey(read);
@@ -209,7 +215,11 @@ function useReadings(
       );
     });
     return held;
-  }, [bounded, bounds.pages, firsts.pages, paged, rest.pages, scopeKey]);
+  }, [bounded, bounds.pages, scopeKey]);
+  const states = useMemo(
+    () => new Map([...pagedStates, ...boundedStates]),
+    [boundedStates, pagedStates]
+  );
   useEffect(() => {
     for (const { read } of bounded) {
       const state = states.get(readKey(read));

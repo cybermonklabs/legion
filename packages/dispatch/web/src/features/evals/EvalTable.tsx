@@ -5,7 +5,7 @@ import type {
   PaginationState,
   SortingState,
 } from "@tanstack/react-table";
-import { type KeyboardEvent, type ReactNode, useCallback, useMemo, useState } from "react";
+import { type KeyboardEvent, type ReactNode, useCallback, useMemo, useRef, useState } from "react";
 
 import {
   cellContent,
@@ -108,9 +108,10 @@ function useEvalTableModel<Row>({
  * plan D5) for rows that are no issues. It draws every row, in a box as tall as its rows, on one
  * page with no pager, and binds none of the issue tables' row keys; each row carries `data-row`.
  * The reader sorts, filters and lays out its columns as in any table of the core. Its rows are
- * drawn once for each `rows` (a caller keeps one array for each answer) and each way the reader
- * orders, filters and lays them out: a render for anything else, its box or a header measured or
- * a frame of another view, draws none of them again (dispatch://INFRA-2918, T33).
+ * drawn once for each `rows` (a caller keeps one array for each answer), each way the reader
+ * orders, filters and lays them out, and each row open (`select`'s `selectedId`): a render for
+ * anything else, its box or a header measured, a frame of another view or a caller's new `select`
+ * handler, draws none of them again (dispatch://INFRA-2918, T33).
  *
  * A table whose rows open something (`select`) is one keyboard stop: arrow up and down move
  * between its rows, Home and End jump to the ends, and a click or Enter on a row opens it.
@@ -152,6 +153,12 @@ export function EvalTable<Row>({
   const [focusId, setFocusId] = useState<string>();
   const drawn = table.displayRows;
   const tabStop = drawn.some((entry) => entry.row.id === focusId) ? focusId : drawn[0]?.row.id;
+  // Read when a row is opened, so a caller that hands a new `select` each render with the same
+  // row open draws no row again.
+  const onSelect = useRef(select?.onSelect);
+  onSelect.current = select?.onSelect;
+  const selectable = select !== undefined;
+  const selectedId = select?.selectedId;
   const renderRow = useCallback<DataTableProps<Row>["renderRow"]>(
     ({ index, measure, row }) => {
       // Moves the keyboard from the row `event` is on to the row its key reaches, every row
@@ -171,39 +178,39 @@ export function EvalTable<Row>({
       };
       return (
         <tr
-          aria-selected={select === undefined ? undefined : row.id === select.selectedId}
+          aria-selected={selectable ? row.id === selectedId : undefined}
           className={
-            select === undefined
-              ? "h-7"
-              : `h-7 cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-inset ${focusVisibleRing} ${row.id === select.selectedId ? surfaceMutedBg : surfaceMutedHoverBg}`
+            selectable
+              ? `h-7 cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-inset ${focusVisibleRing} ${row.id === selectedId ? surfaceMutedBg : surfaceMutedHoverBg}`
+              : "h-7"
           }
           data-index={index}
           data-row={row.id}
           key={row.id}
           onClick={
-            select === undefined
-              ? undefined
-              : () => {
+            selectable
+              ? () => {
                   setFocusId(row.id);
-                  select.onSelect(row.original);
+                  onSelect.current?.(row.original);
                 }
+              : undefined
           }
           onKeyDown={
-            select === undefined
-              ? undefined
-              : (event) => {
+            selectable
+              ? (event) => {
                   if (moveFocus(event)) {
                     event.preventDefault();
                     return;
                   }
                   // Only the row itself: Enter on a link or a button in it is that control's.
                   if (event.key === "Enter" && event.target === event.currentTarget) {
-                    select.onSelect(row.original);
+                    onSelect.current?.(row.original);
                   }
                 }
+              : undefined
           }
           ref={measure}
-          tabIndex={select === undefined ? undefined : row.id === tabStop ? 0 : -1}
+          tabIndex={selectable ? (row.id === tabStop ? 0 : -1) : undefined}
         >
           {row.getVisibleCells().map((cell) => (
             <td className={CELLS[cells]} key={cell.id}>
@@ -213,7 +220,7 @@ export function EvalTable<Row>({
         </tr>
       );
     },
-    [cells, select, tabStop]
+    [cells, selectable, selectedId, tabStop]
   );
   return (
     <DataTable

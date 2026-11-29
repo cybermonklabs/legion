@@ -57,14 +57,8 @@ function clipped(name: string): string {
   return name.length > NAME_CHARS ? `${name.slice(0, NAME_CHARS - 1)}\u2026` : name;
 }
 
-/** A key's or a cell's colour: a state's mark, as a chart's key draws it. */
-export function Swatch({
-  notStartedGrey,
-  tone,
-}: {
-  notStartedGrey: boolean;
-  tone: Tone;
-}): ReactNode {
+/** A key's colour: a state's mark, as a chart's key draws it. */
+function Swatch({ notStartedGrey, tone }: { notStartedGrey: boolean; tone: Tone }): ReactNode {
   const classes = toneClasses(tone, notStartedGrey);
   return (
     <svg aria-hidden="true" className="inline-block shrink-0" height={10} width={10}>

@@ -315,6 +315,7 @@ export function lanesModel(spec: DeclaredSpec, input: DeclaredInput): LanesModel
     ...readings.filter((reading) => reading.range === "compare"),
   ];
   const read = [...new Set(byRange.map((reading) => reading.row))];
+  const isRead = new Set(read);
   const groups = specList(spec.groups).map((item) => {
     const group = specObject(item);
     return {
@@ -327,7 +328,7 @@ export function lanesModel(spec: DeclaredSpec, input: DeclaredInput): LanesModel
   if (groups.length > 0) {
     rows = groups.flatMap((group) =>
       group.rows
-        .filter((row) => read.includes(row))
+        .filter((row) => isRead.has(row))
         .map((row, index) => ({ group: index === 0 ? group.label : null, row }))
     );
     const listed = new Set(groups.flatMap((group) => group.rows));
@@ -337,8 +338,8 @@ export function lanesModel(spec: DeclaredSpec, input: DeclaredInput): LanesModel
     }
     if (left.length > 0) notes.push(`Not drawn, as no group lists them: ${left.join(", ")}.`);
   } else {
-    const named = [...new Set(order.filter((row) => read.includes(row)))];
-    rows = [...named, ...read.filter((row) => !named.includes(row))].map((row) => ({
+    const named = new Set(order.filter((row) => isRead.has(row)));
+    rows = [...named, ...read.filter((row) => !named.has(row))].map((row) => ({
       group: null,
       row,
     }));

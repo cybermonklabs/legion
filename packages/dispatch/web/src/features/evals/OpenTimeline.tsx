@@ -14,6 +14,7 @@ import {
 import type {
   DeliverySessionGroup,
   ProjectTimelineMergeRow,
+  ProjectTimelineResponse,
   ProjectTimelineRow,
   ProjectTimelineRunRow,
 } from "../../api/types";
@@ -64,6 +65,11 @@ import type { EvalsScope } from "./useEvalsViews";
  *  the same dependency. */
 const NO_AGENTS: readonly string[] = [];
 const NO_ROWS: ProjectTimelineRow[] = [];
+// An answer that holds none of these hands the parts that draw it the same empty one each render.
+const NO_COMPONENTS: NonNullable<ProjectTimelineResponse["components"]> = {};
+const NO_COUNTS: Readonly<Record<string, number>> = {};
+const NO_GROUPS: readonly DeliverySessionGroup[] = [];
+const NO_TITLES: NonNullable<ProjectTimelineResponse["session_titles"]> = {};
 
 /** Where the section stands: closed (no view, no row), subscribed until its first snapshot,
  *  painted, growing while a growth's rows are out, or failed while its view is refused. */
@@ -424,7 +430,14 @@ export function OpenTimeline({
     setAsked(null);
     void query.refetch();
   };
-
+  // The span the chart draws: the brush's, else the window's, the same object while neither moves,
+  // so the chart sets its option again only when it does.
+  const windowFrom = data?.window.from ?? "";
+  const windowTo = data?.window.to ?? "";
+  const span = useMemo(
+    () => brush ?? { start: windowFrom, end: windowTo },
+    [brush, windowFrom, windowTo]
+  );
   if (data === undefined) {
     if (unserved || isUnservedView(query.error)) return <UnservedViews what="Merge timeline" />;
     return query.isError ? (
@@ -435,7 +448,6 @@ export function OpenTimeline({
       </p>
     );
   }
-  const span = brush ?? { start: data.window.from, end: data.window.to };
   return (
     <div className="flex flex-col gap-3">
       {query.isError ? (
@@ -464,8 +476,8 @@ export function OpenTimeline({
         </label>
         {url.view.colorBy === "parentAgent" ? (
           <OwnColourPicker
-            counts={data.color_counts?.parent_agent ?? {}}
-            groups={data.session_groups ?? []}
+            counts={data.color_counts?.parent_agent ?? NO_COUNTS}
+            groups={data.session_groups ?? NO_GROUPS}
             onChange={(agents) => setView({ ...url.view, agents })}
             selected={url.view.agents}
           />
@@ -509,14 +521,14 @@ export function OpenTimeline({
                     chosen={chosenAgents}
                     colorBy={url.view.colorBy}
                     colorScale={colorScale}
-                    components={data.components ?? {}}
+                    components={data.components ?? NO_COMPONENTS}
                     filters={url.filters}
                     lanes={url.view.lanes}
                     onBrush={onBrush}
                     onSelect={setSelection}
                     prs={shownPRs}
                     runs={runs}
-                    sessionGroups={data.session_groups ?? []}
+                    sessionGroups={data.session_groups ?? NO_GROUPS}
                     waiting={waitingMerges}
                     window={span}
                   />
@@ -548,7 +560,7 @@ export function OpenTimeline({
               onSelectRun={(id) => setSelection({ kind: "deploy", id })}
               prs={shownPRs}
               selectedId={selection?.kind === "pr" ? selection.id : undefined}
-              sessionGroups={data.session_groups ?? []}
+              sessionGroups={data.session_groups ?? NO_GROUPS}
             />
           )}
           <p
@@ -565,14 +577,14 @@ export function OpenTimeline({
           </p>
         </div>
         <DrillDown
-          components={data.components ?? {}}
+          components={data.components ?? NO_COMPONENTS}
           onClose={() => setSelection(null)}
           project={project}
           prs={prs}
           runs={runs}
           selection={drillDownSelection}
-          sessionGroups={data.session_groups ?? []}
-          sessionTitles={data.session_titles ?? {}}
+          sessionGroups={data.session_groups ?? NO_GROUPS}
+          sessionTitles={data.session_titles ?? NO_TITLES}
         />
       </div>
     </div>

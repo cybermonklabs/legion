@@ -148,9 +148,9 @@ function nonBlank(value: unknown): string | null {
 
 function wordsOf(spec: DeclaredSpec): Words {
   const values = specObject(spec.value_labels);
-  const ratio = spec.ratio === null ? null : specObject(spec.ratio);
-  const of = specText(ratio?.of);
-  const outOf = specText(ratio?.out_of);
+  const ratio = specObject(spec.ratio);
+  const of = specText(ratio.of);
+  const outOf = specText(ratio.out_of);
   return {
     colour: specText(spec.color) ?? "",
     empty: nonBlank(spec.empty_label) ?? "no value",
@@ -158,7 +158,7 @@ function wordsOf(spec: DeclaredSpec): Words {
     no: nonBlank(values.no),
     notReported: textList(spec.not_reported),
     partial: nonBlank(values.partial),
-    ratio: of === null || outOf === null ? null : { noun: specText(ratio?.noun) ?? "", of, outOf },
+    ratio: of === null || outOf === null ? null : { noun: specText(ratio.noun) ?? "", of, outOf },
     yes: nonBlank(values.yes),
   };
 }
@@ -334,8 +334,11 @@ export function networkModel(spec: DeclaredSpec, input: DeclaredInput): NetworkM
   const nodeSeries = new Set(input.readings.filter(isNode).map((reading) => reading.series));
   const windowEdges = edgesOf(input.readings, "window", nodeSeries);
   const compareEdges = comparing ? edgesOf(input.readings, "compare", nodeSeries).edges : [];
-  const drawn = windowEdges.edges.filter((edge) => window.has(edge.from) && window.has(edge.to));
-  const strays = windowEdges.edges.length - drawn.length;
+  // An edge from a node to itself has no line to draw: the notes name it.
+  const withEnds = windowEdges.edges.filter((edge) => window.has(edge.from) && window.has(edge.to));
+  const drawn = withEnds.filter((edge) => edge.from !== edge.to);
+  const loops = withEnds.length - drawn.length;
+  const strays = windowEdges.edges.length - withEnds.length;
   const { columns, places, rows } = layout(ids, drawn);
 
   const sizeOf = (reading: DeclaredReading | undefined): number | null => {
@@ -405,14 +408,22 @@ export function networkModel(spec: DeclaredSpec, input: DeclaredInput): NetworkM
     };
   });
 
+  // Each node's edges out, in the order of the edges, grouped once a range.
+  const outOf = (edges: readonly GraphEdge[]): ReadonlyMap<string, readonly GraphEdge[]> => {
+    const out = new Map<string, GraphEdge[]>();
+    for (const edge of edges) {
+      const held = out.get(edge.from);
+      if (held === undefined) out.set(edge.from, [edge]);
+      else held.push(edge);
+    }
+    return out;
+  };
   const linksOf = (
-    edges: readonly GraphEdge[],
+    out: ReadonlyMap<string, readonly GraphEdge[]>,
     id: string,
     labels: ReadonlyMap<string, string>
   ): ChartValue => {
-    const reached = edges
-      .filter((edge) => edge.from === id)
-      .map((edge) => labels.get(edge.to) ?? edge.to);
+    const reached = (out.get(id) ?? []).map((edge) => labels.get(edge.to) ?? edge.to);
     return reached.length === 0
       ? { label: "none", note: null, state: "absent", value: null }
       : { label: reached.join(", "), note: null, state: "plain", value: null };
@@ -423,7 +434,7 @@ export function networkModel(spec: DeclaredSpec, input: DeclaredInput): NetworkM
   ]);
   const valuesOf = (
     reading: DeclaredReading,
-    edges: readonly GraphEdge[],
+    out: ReadonlyMap<string, readonly GraphEdge[]>,
     labels: ReadonlyMap<string, string>
   ): Record<string, ChartValue> =>
     Object.fromEntries([
@@ -431,15 +442,17 @@ export function networkModel(spec: DeclaredSpec, input: DeclaredInput): NetworkM
         attribute,
         attributeValue(words, reading.attributes, attribute),
       ]),
-      [LINKS, linksOf(edges, reading.row, labels)],
+      [LINKS, linksOf(out, reading.row, labels)],
     ]);
+  const windowOut = outOf(windowEdges.edges);
+  const compareOut = outOf(compareEdges);
   const points = [...window].map(([id, own]) => {
     const then = compare.get(id);
     return graphPoint(
       id,
       names.get(id) ?? id,
-      valuesOf(own, windowEdges.edges, names),
-      then === undefined ? null : valuesOf(then, compareEdges, compareNames),
+      valuesOf(own, windowOut, names),
+      then === undefined ? null : valuesOf(then, compareOut, compareNames),
       comparing
     );
   });
@@ -464,6 +477,7 @@ export function networkModel(spec: DeclaredSpec, input: DeclaredInput): NetworkM
     ...(strays === 0
       ? []
       : [`${plural(strays, "edge")} not drawn: an end names no node of the window.`]),
+    ...(loops === 0 ? [] : [`${plural(loops, "edge")} not drawn: it starts and ends at one node.`]),
     ...(windowEdges.unnamed === 0
       ? []
       : [

@@ -36,7 +36,6 @@ const WIDTH = 640;
 const MARGIN = { bottom: 40, left: 60, right: 16, top: 14 };
 const DIRECT_LABELS = 112;
 const NOTE_TIER = 14;
-const DEFAULT_HEIGHT = 340;
 const POINT = 3.5;
 const DAY = 24 * 60 * 60 * 1000;
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -92,7 +91,8 @@ function linearScale(
 }
 
 /** A log scale over the positive `values`: its ends at powers of ten, which it ticks, with 2 and 5
- *  times them where powers of ten alone give fewer than three ticks. */
+ *  times them where powers of ten alone give fewer than three ticks, and its low end where its
+ *  range holds no power of ten. */
 function logScale(
   values: readonly number[],
   ends: { readonly min: number | null; readonly max: number | null },
@@ -113,6 +113,7 @@ function logScale(
       ? powers
       : powers
           .flatMap((tick) => [tick, tick * 2, tick * 5])
+          .concat(powers.length === 0 ? [low] : [])
           .filter((tick) => tick >= low && tick <= top);
   const span = Math.log10(top) - Math.log10(low) || 1;
   return {
@@ -133,6 +134,12 @@ function tickLabel(value: number, share: boolean): string {
 /** `text` cut to `most` characters, with "…" where it is longer. */
 function cut(text: string, most: number): string {
   return text.length <= most ? text : `${text.slice(0, Math.max(1, most - 1))}\u2026`;
+}
+
+/** Whether an annotation names a category and no value: it stands in the tier over the plot,
+ *  outside the plot's clip. */
+function isTiered(note: BarsAnnotation): boolean {
+  return note.category !== null && note.y === null;
 }
 
 /** The value of `statistic` at a point, the window's or the compare range's. */
@@ -269,12 +276,13 @@ function ColumnsPlot(props: {
   const hatchId = useId();
   const groups = model.series;
   const stacked = bars.layout === "stack" || bars.layout === "area";
-  const tiered = bars.annotations.some((note) => note.category !== null && note.y === null);
+  const tiered = bars.annotations.some(isTiered);
   const direct = bars.legend === "direct" && stacked;
   const top = MARGIN.top + (tiered ? NOTE_TIER : 0);
   const left = MARGIN.left;
   const plotRight = WIDTH - MARGIN.right - (direct ? DIRECT_LABELS : 0);
-  const height = bars.height ?? DEFAULT_HEIGHT;
+  // An upright plot always has a height: only a horizontal bar's or a facet table's may be null.
+  const height = bars.height as number;
   const bottom = height - MARGIN.bottom - (bars.grouped && bars.legend === "direct" ? 10 : 0);
   const places = shown.flatMap((index) => {
     const place = bars.places[index];
@@ -306,10 +314,15 @@ function ColumnsPlot(props: {
 
   // The values the value axis reaches.
   const values: number[] = [];
+  // Each place's stack of each range, built once a render however many marks read it.
+  const stacks = new Map<string, ({ from: number; to: number } | null)[]>();
   const stackOf = (index: number, part: "window" | "compare") => {
+    const key = `${part}\n${index}`;
+    const held = stacks.get(key);
+    if (held !== undefined) return held;
     let positive = 0;
     let negative = 0;
-    return groups.map((one) => {
+    const stack = groups.map((one) => {
       const point = one.points[index] as BarsPoint;
       const value = (part === "window" ? point.held : point.compareHeld)
         ? valueAt(point, "value", part)
@@ -320,6 +333,8 @@ function ColumnsPlot(props: {
       else negative += value;
       return { from, to: from + value };
     });
+    stacks.set(key, stack);
+    return stack;
   };
   if (stacked) {
     values.push(0);
@@ -925,15 +940,12 @@ function ColumnsPlot(props: {
       >
         {unitTitle}
       </text>
-      {bars.annotations
-        .filter((note) => note.category !== null && note.y === null)
-        .map(annotationMark)}
+      {bars.annotations.map((note, index) => (isTiered(note) ? annotationMark(note, index) : null))}
       <g clipPath={`url(#${clipId})`}>
         {referenceMark()}
-        {bars.annotations
-          .map((note, index) => ({ index, note }))
-          .filter(({ note }) => !(note.category !== null && note.y === null))
-          .map(({ index, note }) => annotationMark(note, index))}
+        {bars.annotations.map((note, index) =>
+          isTiered(note) ? null : annotationMark(note, index)
+        )}
         {bars.layout === "area" ? (
           <>
             {areaMarks("window")}
@@ -1665,12 +1677,16 @@ function FacetTable(props: {
  */
 export function BarsRenderer({ compare, model }: ChartRendererProps): ReactNode {
   const [frame, setFrame] = useState(0);
+  // The places drawn: one array while the model and the week stay, so the plot's memos hold.
+  const shown = useMemo((): readonly number[] => {
+    if (!isBarsModel(model)) return [];
+    const { frames, places } = model.bars;
+    return frames === null
+      ? places.map((_, index) => index)
+      : (frames[Math.min(frame, frames.length - 1)]?.places ?? []);
+  }, [frame, model]);
   if (!isBarsModel(model)) return null;
   const { bars } = model;
-  const shown =
-    bars.frames === null
-      ? bars.places.map((_, index) => index)
-      : (bars.frames[Math.min(frame, bars.frames.length - 1)]?.places ?? []);
   // With no reading in the window or the compare range, the chart has nothing to place.
   const empty = model.series.every((one) =>
     shown.every((index) => {

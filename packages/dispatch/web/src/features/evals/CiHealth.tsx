@@ -161,9 +161,11 @@ function CiChart({
   title: string;
 }): ReactNode {
   const slug = item.definition.slug;
+  // The model reads only the answer's ranges, which a delta of another eval keeps.
+  const { compare, window } = answer;
   const model = useMemo(
-    () => ciChartModel(item, answer, title, Date.now(), true),
-    [answer, item, title]
+    () => ciChartModel(item, { compare, window }, title, Date.now(), true),
+    [compare, item, title, window]
   );
   return (
     <article aria-label={title} className={TILE} data-eval={slug}>

@@ -167,10 +167,22 @@ export function groupTones(
   const order = specList(spec.order).filter((name): name is string => typeof name === "string");
   const states = specObject(spec.states);
   const highlight = specText(spec.highlight);
-  const unnamed = names.filter((name) => !order.includes(name));
+  // Each name's first index in `order`, and each other name's first index among the names
+  // `order` leaves out, duplicates counted, as `indexOf` over those lists gives them.
+  const ordered = new Map<string, number>();
+  order.forEach((name, index) => {
+    if (!ordered.has(name)) ordered.set(name, index);
+  });
+  const unnamed = new Map<string, number>();
+  let left = 0;
+  for (const name of names) {
+    if (ordered.has(name)) continue;
+    if (!unnamed.has(name)) unnamed.set(name, left);
+    left += 1;
+  }
   const placed = names.map((name) => ({
     name,
-    place: order.includes(name) ? order.indexOf(name) : order.length + unnamed.indexOf(name),
+    place: ordered.get(name) ?? order.length + (unnamed.get(name) ?? 0),
   }));
   return placed
     .sort((a, b) => a.place - b.place)

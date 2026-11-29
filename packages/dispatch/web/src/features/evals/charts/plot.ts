@@ -553,7 +553,8 @@ function mockReading(
     col: "",
     id: `mockup-${index}`,
     links: [],
-    measuredAt: "",
+    // A time `compareTimestamps` reads, the instant `measuredMs` names, as any reading's is.
+    measuredAt: new Date(0).toISOString(),
     measuredMs: 0,
     n: specNumber(point.n),
     nUnit: "",
@@ -639,7 +640,9 @@ function summaryCells(name: string, cells: Cells): Map<string, Cell> {
       const col = cell.reading.col;
       if (cell.at === null || cell.reading.value === null) continue;
       if (col !== name && col.split(" \u00b7 ")[0] !== name) continue;
-      byX.set(cell.at, [...(byX.get(cell.at) ?? []), cell]);
+      const held = byX.get(cell.at);
+      if (held === undefined) byX.set(cell.at, [cell]);
+      else held.push(cell);
     }
   }
   const summary = new Map<string, Cell>();
@@ -959,7 +962,9 @@ function itemsOf(
   const places = new Map<number, Map<string, DeclaredReading[]>>();
   for (const reading of newest.values()) {
     const place = places.get(reading.measuredMs) ?? new Map<string, DeclaredReading[]>();
-    place.set(reading.row, [...(place.get(reading.row) ?? []), reading]);
+    const parts = place.get(reading.row);
+    if (parts === undefined) place.set(reading.row, [reading]);
+    else parts.push(reading);
     places.set(reading.measuredMs, place);
   }
   const groupOrder = [...tones.keys()];
@@ -1086,8 +1091,12 @@ export function stepReads(spec: DeclaredSpec): { series: string; group: StepGrou
 export function plotModel(kind: PlotKind, spec: DeclaredSpec, input: DeclaredInput): PlotModel {
   const x = specObject(spec.x);
   const xSteps = specList(x.steps).filter((step): step is string => typeof step === "string");
+  // Each panel draws against an x series of its own, and a chart with panels has no x of its own.
+  const panelled = specList(spec.panels).some(
+    (panel) => specText(specObject(specObject(panel).x).series) !== null
+  );
   const ownForm: XForm =
-    xSteps.length > 0 ? "category" : specText(x.series) === null ? "time" : "number";
+    xSteps.length > 0 ? "category" : specText(x.series) === null && !panelled ? "time" : "number";
   const pointsField = spec.points === "end" || spec.points === "only" ? spec.points : null;
   const medians = specObject(spec.medians);
   const medianRows = specList(medians.rows).filter((row): row is string => typeof row === "string");

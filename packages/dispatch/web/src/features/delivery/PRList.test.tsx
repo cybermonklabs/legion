@@ -97,6 +97,18 @@ test("the list is a table of the one table core: a row per PR, newest merge firs
   expect(listed()).toEqual(["acme/widgets#1", "acme/widgets#2", "acme/widgets#3"]);
 });
 
+test("a list of ten rows sorts its PR column with numeric runs as numbers", async () => {
+  const user = userEvent.setup();
+  renderList(prs(10));
+  const header = screen.getByRole("columnheader", { name: /^PR/ });
+  await user.click(within(header).getByRole("button"));
+  // acme/widgets#1 to #10 in their numbers' order, never #10 between #1 and #2.
+  const natural = prs(10).map((pr) => pr.id);
+  expect(listed()).toEqual(
+    header.getAttribute("aria-sort") === "descending" ? natural.reverse() : natural
+  );
+});
+
 test("a list with no PR says so", () => {
   renderList([]);
   expect(screen.getByText("No PRs in the current filter/window.")).toBeInTheDocument();

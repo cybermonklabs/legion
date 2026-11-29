@@ -234,8 +234,11 @@ export function architectureModel(spec: DeclaredSpec, input: DeclaredInput): Arc
     "window",
     new Set(secondSeries === null ? [valueSeries] : [valueSeries, secondSeries])
   );
-  const drawn = windowEdges.edges.filter((edge) => layout.has(edge.from) && layout.has(edge.to));
-  const strays = windowEdges.edges.length - drawn.length;
+  // An edge from a part to itself has no line to draw: the notes name it.
+  const withEnds = windowEdges.edges.filter((edge) => layout.has(edge.from) && layout.has(edge.to));
+  const drawn = withEnds.filter((edge) => edge.from !== edge.to);
+  const loops = withEnds.length - drawn.length;
+  const strays = windowEdges.edges.length - withEnds.length;
 
   const binOf = (value: number): number => {
     const index = limits.findIndex((limit) => value <= limit);
@@ -257,7 +260,11 @@ export function architectureModel(spec: DeclaredSpec, input: DeclaredInput): Arc
     const kind = kindOf(reading);
     const cell = cells.get(id) ?? { column: 0, row: 0 };
     const value = kind === "place" ? null : (values.get(id)?.value ?? null);
-    const held = [...layout].filter(([, part]) => attributeText(part, "contained_in") === id);
+    // Only a place holds parts, and only a place's `reached` and `span` read them.
+    const held =
+      kind === "place"
+        ? [...layout].filter(([, part]) => attributeText(part, "contained_in") === id)
+        : [];
     const heldCells = held.flatMap(([heldId]) => {
       const heldCell = cells.get(heldId);
       return heldCell === undefined ? [] : [heldCell];
@@ -410,6 +417,9 @@ export function architectureModel(spec: DeclaredSpec, input: DeclaredInput): Arc
         ...(strays === 0
           ? []
           : [`${plural(strays, "edge")} not drawn: an end names no part of the window.`]),
+        ...(loops === 0
+          ? []
+          : [`${plural(loops, "edge")} not drawn: it starts and ends at one part.`]),
         ...(windowEdges.unnamed === 0
           ? []
           : [

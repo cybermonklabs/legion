@@ -1,6 +1,6 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
@@ -125,11 +125,17 @@ test("the choice waits for the projects before the first with a daemon, and only
 
   cleanup();
   for (const spy of spies.splice(0)) spy.mockRestore();
-  renderRedirect("/delivery", [project("ZED"), project("MID")], {
+  const { getLegionDaemon } = renderRedirect("/delivery", [project("ZED"), project("MID")], {
     ZED: "pending",
     MID: daemon("MID"),
   });
-  expect(await screen.findByText("Loading projects…")).toBeTruthy();
+  // MID's daemon is read and answered, and still the choice waits for ZED's.
+  await waitFor(() => expect(getLegionDaemon).toHaveBeenCalledWith("MID"));
+  const mid = getLegionDaemon.mock.calls.findIndex(([key]) => key === "MID");
+  await act(async () => {
+    await getLegionDaemon.mock.results[mid]?.value;
+  });
+  expect(screen.getByText("Loading projects…")).toBeTruthy();
   expect(screen.queryByTestId("landed")).toBeNull();
 });
 

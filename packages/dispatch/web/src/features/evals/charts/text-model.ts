@@ -317,6 +317,17 @@ export function textModel(spec: DeclaredSpec, input: DeclaredInput): TextModel {
         : headerOf(column.label, units);
     const [unit = ""] = units.size === 1 ? units : [];
     const largest = Math.max(0, ...drawn.map((reading) => reading.value as number));
+    // A spark column's window readings of each row, in their order, grouped in one pass.
+    const sparkOf = new Map<string, { at: number; value: number }[]>();
+    if (spark) {
+      for (const one of readings) {
+        if (one.range !== "window") continue;
+        const place = { at: one.measuredMs, value: one.value as number };
+        const line = sparkOf.get(one.row);
+        if (line === undefined) sparkOf.set(one.row, [place]);
+        else line.push(place);
+      }
+    }
 
     const points = rows.map((row): TextCell => {
       const reading = now.get(row);
@@ -366,11 +377,7 @@ export function textModel(spec: DeclaredSpec, input: DeclaredInput): TextModel {
         dots: dotted ? { filled: Math.min(total, Math.max(0, Math.floor(value))), total } : null,
         label: row,
         partial: false,
-        spark: spark
-          ? readings
-              .filter((one) => one.range === "window" && one.row === row)
-              .map((one) => ({ at: one.measuredMs, value: one.value as number }))
-          : [],
+        spark: sparkOf.get(row) ?? [],
         state: stateOf(column.valueStates, value),
         values,
         x: row,

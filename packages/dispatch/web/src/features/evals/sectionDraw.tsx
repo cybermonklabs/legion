@@ -80,10 +80,13 @@ interface PlannedSection {
   readonly draw: () => void;
 }
 
-/** The plan of the tab's sections' drawing, which each section tells where it stands. */
+/** The plan of the tab's sections' drawing, which each section tells where it stands. A stopped
+ *  plan that starts again, as StrictMode's second mount starts it, plans the sections that tell it
+ *  where they stand and says the first screen and every section drawn as a new plan would. */
 interface DrawPlan {
   readonly update: (section: PlannedSection) => void;
   readonly remove: (section: PlannedSection) => void;
+  readonly start: () => void;
   readonly stop: () => void;
 }
 
@@ -142,6 +145,8 @@ function createDrawPlan(firstScreenDrawn: () => void, everySectionDrawn: () => v
   let toldFirstScreen = false;
   let toldEverySection = false;
   let telling = false;
+  // Whether the plan was stopped (its tab unmounted, or StrictMode's first mount undone).
+  let stopped = false;
   const inOrder = () =>
     [...sections].sort((a, b) =>
       a.element.compareDocumentPosition(b.element) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1
@@ -225,7 +230,18 @@ function createDrawPlan(firstScreenDrawn: () => void, everySectionDrawn: () => v
       replan();
       tellOnceDrawn();
     },
+    start: () => {
+      // A new plan is started already: only a stopped one starts again.
+      if (!stopped) return;
+      stopped = false;
+      patient = true;
+      toldFirstScreen = false;
+      toldEverySection = false;
+      replan();
+      tellOnceDrawn();
+    },
     stop: () => {
+      stopped = true;
       cancelIdle?.();
       cancelIdle = null;
       clearTimeout(patience ?? undefined);
@@ -265,7 +281,10 @@ export function SectionDrawing({
       () => onEverySectionDrawn?.()
     )
   );
-  useLayoutEffect(() => () => plan.stop(), [plan]);
+  useLayoutEffect(() => {
+    plan.start();
+    return () => plan.stop();
+  }, [plan]);
   return <SectionDrawPlan.Provider value={plan}>{children}</SectionDrawPlan.Provider>;
 }
 
@@ -360,21 +379,20 @@ export function useSectionDraw(
       return;
     // A leading section has drawn its charts once it has shown its box; any other, once the plan
     // has drawn it.
-    if (entry === null)
-      planned.current = {
-        ...now,
-        draw: () => setDrawn(true),
-        drawn: leads ? shown : drawn,
-        element: node,
-      };
-    else Object.assign(entry, now, { drawn: entry.drawn || (leads && shown), element: node });
-    if (planned.current !== null) plan.update(planned.current);
+    const section =
+      entry === null
+        ? { ...now, draw: () => setDrawn(true), drawn: leads ? shown : drawn, element: node }
+        : Object.assign(entry, now, { drawn: entry.drawn || (leads && shown), element: node });
+    planned.current = section;
+    plan.update(section);
   });
   useLayoutEffect(
     () => () => {
       if (marked.current) performance.clearMarks(boxMark);
       marked.current = false;
+      // Forgotten with the plan's entry, so a section mounted again (as StrictMode does) plans anew.
       if (planned.current !== null) plan?.remove(planned.current);
+      planned.current = null;
     },
     [boxMark, plan]
   );

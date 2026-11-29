@@ -87,8 +87,13 @@ const REPLACED = 4000;
  *  the route's. Any other code is the server's own failure. */
 const ERROR_STATUS: Readonly<Partial<Record<string, number>>> = {
   DELIVERY_NOT_CONFIGURED: 404,
+  EVAL_NOT_FOUND: 404,
   INVALID_FRAME: 400,
+  INVALID_PROJECT: 400,
   INVALID_QUERY: 400,
+  LEGION_NOT_CONFIGURED: 404,
+  NOT_FOUND: 404,
+  PROJECT_NOT_FOUND: 404,
 };
 
 export type LiveSocketConnection = "connecting" | "open" | "reconnecting" | "closed";

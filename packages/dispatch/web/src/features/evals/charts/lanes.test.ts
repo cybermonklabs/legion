@@ -3,6 +3,7 @@ import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createElement } from "react";
 
+import { quietConsoleError } from "../../../__tests__/act-warnings";
 import type { EvalItemRow } from "../../../api/types";
 import type { EvalRange } from "../chart-model";
 import { EvalChart } from "../EvalChart";
@@ -257,8 +258,8 @@ test("each lane's newest value with its state, its marks, and its row columns' c
     ["zlib", "none"],
   ]);
   expect(points(drawn, 2, "note")?.map((point) => point.slice(0, 2))).toEqual([
-    ["sqlpage", "lerdorf"],
-    ["mod-host", "falkTX"],
+    ["sqlpage", "ann-lee"],
+    ["mod-host", "bo-kim"],
     ["libreac", "no data"],
     ["curl", "no data"],
     ["zlib", "no data"],
@@ -355,7 +356,7 @@ test("the compare range's readings shift onto the window's axis, each lane's com
   // A compare value's note names when its state began, in the compare range.
   expect(drawn.series[0]?.points[0]?.compare?.value?.note).toBe("since 2026-10-25 09:00 UTC");
   expect(points(drawn, 1, "value")?.[0]).toEqual(["sqlpage", "14", "20", "\u22126.5"]);
-  expect(points(drawn, 2, "note")?.[0]).toEqual(["sqlpage", "lerdorf", "no data", "no data"]);
+  expect(points(drawn, 2, "note")?.[0]).toEqual(["sqlpage", "ann-lee", "no data", "no data"]);
 
   const alone = model(ENROLMENTS, input(null));
   expect(alone.compareRange).toBeNull();
@@ -564,12 +565,35 @@ test("the chart draws each lane's states, marks, end and cells, the dated rules,
   expect(within(figure).getByText("1 reading with no value not drawn.")).toBeTruthy();
   const sqlpage = figure.querySelector('[data-lane-row="sqlpage"]') as HTMLElement;
   expect(sqlpage.textContent).toContain("14was 20");
-  expect(sqlpage.textContent).toContain("lerdorf");
+  expect(sqlpage.textContent).toContain("ann-lee");
   expect(figure.querySelector("[data-lane-axis]")?.textContent).toBe("2 Nov9 Nov");
 
   await user.click(within(figure).getByRole("checkbox", { name: "Compare" }));
   expect(figure.querySelector('[data-lane-range="compare"]')).toBeNull();
   expect(figure.querySelector("[data-ghost]")).toBeNull();
+});
+
+test("two row columns of one label each draw their own cells, keyed by their series", () => {
+  const errors = quietConsoleError();
+  render(
+    createElement(EvalChart, {
+      model: model({
+        ...ENROLMENTS,
+        row_columns: [
+          { label: "Owner", series: "first-reply-hours" },
+          { field: "note", label: "Owner", series: "owner" },
+        ],
+      }),
+      renderer: lanesKind.renderer,
+    })
+  );
+  const figure = screen.getByRole("figure", { name: "Each enrolment" });
+  expect(
+    [...figure.querySelectorAll("[data-lane-column]")].map((head) =>
+      head.getAttribute("data-lane-column")
+    )
+  ).toEqual(["first-reply-hours", "owner \u00b7 note"]);
+  expect(errors.mock.calls.filter(([message]) => String(message).includes("same key"))).toEqual([]);
 });
 
 /** `count` lanes, each one reading of the fixture's first. */

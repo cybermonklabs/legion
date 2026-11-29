@@ -475,7 +475,7 @@ const JOB_TABLE_HEADER = 33;
 const JOB_TABLE_ROW = 28;
 
 /** The height of a CI job list's table of `rows` rows, in CSS pixels: the height its box holds,
- *  drawn or not (`JobTableFrame`), so the CI section's box is the size its job lists' row counts
+ *  drawn or not (`JobListContent`), so the CI section's box is the size its job lists' row counts
  *  say before the table's code has run. A row that wraps scrolls inside it. */
 export function jobTableHeight(rows: number): number {
   return JOB_TABLE_BORDER + JOB_TABLE_HEADER + JOB_TABLE_ROW * rows;
@@ -505,9 +505,9 @@ export interface DeployChart {
 }
 
 /** The ten delivery charts, in order (dispatch://INFRA-2918/artifact/plan-md, D7): the deploys,
- *  the four lead times, the rework share, and the three failure measures, whose builders read
- *  "no data" until they land. Each draws its eval's listed series as the delivery view answers
- *  it. */
+ *  the four lead times, the rework share, and the three failure measures, each of which reads
+ *  "no data" where its window figures are null, never 0. Each draws its eval's listed series as
+ *  the delivery view answers it. */
 export const DEPLOY_CHARTS: readonly DeployChart[] = [
   {
     kind: "bars",

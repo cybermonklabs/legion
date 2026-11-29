@@ -485,6 +485,28 @@ test("an error frame rejects the query with an ApiError carrying the code", asyn
   }
 });
 
+// The evals, items, project-timeline, legion-read and legion_issue views answer these codes, each
+// refused with the status its GET route answers it with.
+test.each([
+  ["EVAL_NOT_FOUND", 404],
+  ["INVALID_PROJECT", 400],
+  ["LEGION_NOT_CONFIGURED", 404],
+  ["NOT_FOUND", 404],
+  ["PROJECT_NOT_FOUND", 404],
+])("an error frame of %s rejects the query with the route's status, %d", async (code, status) => {
+  const { observer, unsubscribe } = observe();
+  try {
+    const { socket, sub } = await opened();
+    socket.receive({ type: "error", sub, code, message: "refused" });
+    await settle();
+    const { error } = observer.getCurrentResult();
+    expect(error).toBeInstanceOf(ApiError);
+    expect([(error as ApiError).code, (error as ApiError).status]).toEqual([code, status]);
+  } finally {
+    unsubscribe();
+  }
+});
+
 // While a release rolls out, the socket can reach a process of an older build that refuses a frame
 // this page sends. The page closes that socket and reconnects with the lost socket's backoff, as
 // each reconnect may reach another process, and the new socket subscribes again.

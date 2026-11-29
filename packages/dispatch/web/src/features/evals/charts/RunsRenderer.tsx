@@ -1,5 +1,5 @@
-// The renderer of a `runs` model (runs.ts), the run view: a table of the runs, through the one
-// table core, each run's links under its id, with the spec's columns and the start, and every
+// The renderer of a `runs` model (runs-model.ts), the run view: a table of the runs, through the
+// one table core, each run's links under its id, with the spec's columns and the start, and every
 // other setting, tag and final number the runs hold behind "Choose columns"; a tick box on each
 // run picks it; the picked runs' numbers of one series drawn over their steps, one line each, the
 // series picked from those they hold; and the picked runs' settings side by side, the ones that
@@ -72,7 +72,8 @@ function ticksOf(low: number, high: number): number[] {
   return ticks;
 }
 
-/** A linear map of `values`' span, widened to its ticks, onto [from, to], and those ticks. */
+/** A linear map of `values`' span onto [from, to], and the round ticks `ticksOf` gives inside that
+ *  span, which widen it by no more than a rounding error. */
 function scaleOf(values: readonly number[], from: number, to: number) {
   const ticks = ticksOf(Math.min(...values), Math.max(...values));
   const low = Math.min(...values, ...ticks);
@@ -368,6 +369,8 @@ function RunView({ compare, model }: { compare: boolean; model: RunsModel }): Re
       },
     ];
   }, [model.name, picked, shown]);
+  // One array while the runs and the picks stay, so the settings side by side keep their memos.
+  const pickedRuns = useMemo(() => runs.filter((run) => picked.has(run.id)), [picked, runs]);
 
   if (list.length === 0) {
     return (
@@ -376,7 +379,6 @@ function RunView({ compare, model }: { compare: boolean; model: RunsModel }): Re
       </p>
     );
   }
-  const pickedRuns = runs.filter((run) => picked.has(run.id));
   // The series the picked runs hold numbers of at steps, those of more than one step first; the
   // spec's `name` at first, where a picked run holds it.
   const steps = (series: string) =>

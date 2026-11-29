@@ -132,6 +132,23 @@ test("each node of the window at its newest reading, its attributes in the spec'
   expect(drawn.network.outline).toEqual({ attribute: "reviewed", label: "Reviewed" });
 });
 
+test("an edge from a node to itself is not drawn, and the notes name it", () => {
+  const edge = fixture.items.find((item) => item.row_kind === "edge");
+  if (edge === undefined) throw new Error("the fixture holds no edge");
+  const loop = {
+    ...edge,
+    cols: { ...edge.cols, attributes: { from: "curl", to: "curl" }, id: "loop" },
+    row_key: "curl\u2192curl",
+  };
+  const { network } = model(fixture.compare, [...fixture.items, loop]);
+  expect(network.edges.map((one) => `${one.from}\u2192${one.to}`)).not.toContain("curl\u2192curl");
+  expect(network.notes).toEqual([
+    "1 edge not drawn: an end names no node of the window.",
+    "1 edge not drawn: it starts and ends at one node.",
+    "1 edge reading not drawn: no from and to in its attributes.",
+  ]);
+});
+
 test("each node one column right of the furthest node whose edge reaches it, sized and ringed", () => {
   const { network } = model();
   expect(network.edges.map((edge) => `${edge.from}\u2192${edge.to}`)).toEqual([
