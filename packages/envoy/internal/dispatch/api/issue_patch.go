@@ -1317,9 +1317,12 @@ func isExternalLinksSubset(requested, existing []model.ExternalLink) bool {
 // URL and that issue, since a URL links exactly one issue (issue_external_links_url); and one
 // whose URL the request names a second time, 409 EXTERNAL_LINK_TAKEN naming the URL and key,
 // which would already hold it. key's own links are left out of the read, since the patch
-// replaces them. It is one statement of the patch's read phase, so the write phase holds no read
-// per link (writeExternalLinks).
+// replaces them. It is one statement of the patch's read phase, and none for a patch that clears
+// the links, so the write phase holds no read per link (writeExternalLinks).
 func refuseTakenExternalLinks(ctx context.Context, tx pgx.Tx, key string, links []model.ExternalLink) error {
+	if len(links) == 0 {
+		return nil
+	}
 	urls := make([]string, len(links))
 	for index, link := range links {
 		urls[index] = link.URL
@@ -1336,7 +1339,6 @@ func refuseTakenExternalLinks(ctx context.Context, tx pgx.Tx, key string, links 
 	}); err != nil {
 		return err
 	}
-	named := make(map[string]bool, len(links))
 	for _, link := range links {
 		if err := validateExternalURL(link.URL); err != nil {
 			return err
@@ -1344,17 +1346,15 @@ func refuseTakenExternalLinks(ctx context.Context, tx pgx.Tx, key string, links 
 		if owner, taken := owners[link.URL]; taken {
 			return errorf(apicode.ExternalLinkTaken, "%s is already linked from %s", link.URL, owner)
 		}
-		if named[link.URL] {
-			return errorf(apicode.ExternalLinkTaken, "%s is already linked from %s", link.URL, key)
-		}
-		named[link.URL] = true
+		// A URL the request names again finds key, which this link's insert would make its owner.
+		owners[link.URL] = key
 	}
 	return nil
 }
 
 // writeExternalLinks replaces key's external links with links in one round trip: the delete of
-// the links it holds and one insert of every link it names, on a batch of their own
-// (store.WriteBatch), so nothing of this process comes between the statements while the
+// the links it holds and one insert of every link it names, as a batch of their own
+// (store.RunWrite), so nothing of this process comes between the statements while the
 // transaction holds its id. refuseTakenExternalLinks refused a URL another issue held before the
 // first write; one another issue took since is the unique index's refusal
 // (issue_external_links_url), answered 409 EXTERNAL_LINK_TAKEN naming the URL.
@@ -1365,15 +1365,16 @@ func writeExternalLinks(ctx context.Context, tx pgx.Tx, key string, links []mode
 		urls[index] = link.URL
 		kinds[index] = cmp.Or(link.Kind, "url")
 	}
-	var write store.WriteBatch
-	write.Queue("", `delete from issue_external_links where issue_key = $1`, key)
-	if len(links) > 0 {
-		write.Queue("", `
-			insert into issue_external_links (issue_key, url, kind)
-			select $1, link.url, link.kind from unnest($2::text[], $3::text[]) as link(url, kind)
-		`, key, urls, kinds)
-	}
-	err := write.Send(ctx, tx)
+	err := store.RunWrite(ctx, tx, func(write *store.WriteBatch) error {
+		write.Queue("", `delete from issue_external_links where issue_key = $1`, key)
+		if len(links) > 0 {
+			write.Queue("", `
+				insert into issue_external_links (issue_key, url, kind)
+				select $1, link.url, link.kind from unnest($2::text[], $3::text[]) as link(url, kind)
+			`, key, urls, kinds)
+		}
+		return nil
+	})
 	if isUniqueViolation(err) {
 		return errorf(apicode.ExternalLinkTaken, "%s is already linked from another issue", takenExternalLink(err, urls))
 	}

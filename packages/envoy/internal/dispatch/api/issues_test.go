@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The issue detail carries the open asks themselves, not a count: agents read them from here
@@ -1254,9 +1253,9 @@ func TestIssuePatchExternalLinksNamingAURLTwiceIsRefusedNamingTheIssue(t *testin
 	if answer.Code != http.StatusConflict {
 		t.Fatalf("a URL named twice: status=%d body=%s, want 409", answer.Code, answer.Body.String())
 	}
-	if body := answer.Body.String(); !strings.Contains(body, `"code":"EXTERNAL_LINK_TAKEN"`) ||
-		!strings.Contains(body, repeated+" is already linked from "+issue.Key) {
-		t.Fatalf("conflict body = %s, want EXTERNAL_LINK_TAKEN naming %s and %s", body, repeated, issue.Key)
+	want := repeated + " is already linked from " + issue.Key
+	if code, text := refusalOf(t, answer); code != "EXTERNAL_LINK_TAKEN" || text != want {
+		t.Fatalf("a URL named twice answered %s %q, want EXTERNAL_LINK_TAKEN %q", code, text, want)
 	}
 	read := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key, nil, "alice")
 	if links := decodeBody[model.Issue](t, read).ExternalLinks; len(links) != 0 {
@@ -1308,13 +1307,15 @@ func TestIssuePatchExternalLinkTakenWhileThePatchRunsIsRefused(t *testing.T) {
 	if err := other.Commit(ctx); err != nil {
 		t.Fatalf("commit the other issue's link: %v", err)
 	}
-	answer := testwait.Receive(t, "the patch's answer once the other issue's link committed", answered)
+	answer := awaitResponse(t, answered)
 	if answer.Code != http.StatusConflict {
 		t.Fatalf("a URL taken while the patch ran: status=%d body=%s, want 409", answer.Code, answer.Body.String())
 	}
-	if body := answer.Body.String(); !strings.Contains(body, `"code":"EXTERNAL_LINK_TAKEN"`) ||
-		!strings.Contains(body, raced+" is already linked from another issue") {
-		t.Fatalf("conflict body = %s, want EXTERNAL_LINK_TAKEN naming %s", body, raced)
+	// The message names the URL the unique index refused, read from the violation's detail
+	// (takenExternalLink), not every URL the patch named.
+	want := raced + " is already linked from another issue"
+	if code, text := refusalOf(t, answer); code != "EXTERNAL_LINK_TAKEN" || text != want {
+		t.Fatalf("a URL taken while the patch ran answered %s %q, want EXTERNAL_LINK_TAKEN %q", code, text, want)
 	}
 	read := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+second.Key, nil, "alice")
 	if links := decodeBody[model.Issue](t, read).ExternalLinks; len(links) != 0 {
@@ -1323,12 +1324,12 @@ func TestIssuePatchExternalLinkTakenWhileThePatchRunsIsRefused(t *testing.T) {
 }
 
 // A patch setting twenty external links reads their owners in one statement before its first
-// write, so the read holds no transaction id (refuseTakenExternalLinks), and from that write on it
-// reads no link by its URL and writes the links in one statement, the batch that carries the
+// write, so the read holds no transaction id (refuseTakenExternalLinks), reads no link by its URL
+// on either side of that write, and writes the links in one statement, the batch that carries the
 // delete of the links the issue held and the insert of every link it names (writeExternalLinks).
 // A read or a write per link after the first write, as the write phase once made, is twenty
 // statements more in the transaction's xid window, which this test fails on; so does a patch
-// that does not read the owners before that write.
+// that reads the owners a link at a time, or not before that write.
 func TestIssuePatchExternalLinksReadTheirOwnersBeforeTheFirstWrite(t *testing.T) {
 	// Not parallel: the xid rig's Measure refuses a test that runs beside another test of the
 	// process (a parallel one fails before it measures).
@@ -1397,30 +1398,27 @@ func TestIssuePatchExternalLinksReadTheirOwnersBeforeTheFirstWrite(t *testing.T)
 	if first < 0 {
 		t.Fatalf("the event's transaction ran no write:%s", listing.String())
 	}
-	var ownerReads []int
+	// Every read of issue_external_links by URL over the whole transaction: the owners read alone,
+	// before the first write, and no read of one link on either side of it.
+	var byURL []int
 	for index, sql := range statements {
-		if strings.Contains(sql, "issue_external_links where url = any") {
-			ownerReads = append(ownerReads, index)
+		if strings.Contains(sql, "issue_external_links where url") {
+			byURL = append(byURL, index)
 		}
 	}
 	switch {
-	case len(ownerReads) != 1:
-		t.Errorf("the transaction read the links' owners in %d statements, want 1:%s", len(ownerReads), listing.String())
-	case ownerReads[0] >= first:
-		t.Errorf("the transaction read the links' owners in statement %d, not before its first write in statement %d:%s", ownerReads[0], first, listing.String())
+	case len(byURL) != 1:
+		t.Errorf("the transaction read issue_external_links by URL in statements %v, want one, the owners read:%s", byURL, listing.String())
+	case byURL[0] >= first:
+		t.Errorf("the transaction read the links' owners in statement %d, not before its first write in statement %d:%s", byURL[0], first, listing.String())
+	case !strings.Contains(statements[byURL[0]], "issue_external_links where url = any"):
+		t.Errorf("statement %d reads issue_external_links by one URL, want the read of every URL's owner (url = any):%s", byURL[0], listing.String())
 	}
-	var byURL []int
 	var linkWrites []string
-	for index, sql := range statements[first:] {
-		if strings.Contains(sql, "issue_external_links where url") {
-			byURL = append(byURL, first+index)
-		}
+	for _, sql := range statements[first:] {
 		if strings.Contains(sql, "delete from issue_external_links") || strings.Contains(sql, "insert into issue_external_links") {
 			linkWrites = append(linkWrites, sql)
 		}
-	}
-	if len(byURL) > 0 {
-		t.Errorf("statements %v, from the first write on, read a link by its URL:%s", byURL, listing.String())
 	}
 	if len(linkWrites) != 1 || !strings.Contains(linkWrites[0], "delete from issue_external_links") ||
 		!strings.Contains(linkWrites[0], "insert into issue_external_links") {
@@ -1511,15 +1509,7 @@ func TestIssuePatchExternalLinksAreRefusedAtTheFirstBadLinkInRequestOrder(t *tes
 	}, "alice"); response.Code != http.StatusOK {
 		t.Fatalf("link %s to %s: status=%d body=%s", held, holder.Key, response.Code, response.Body.String())
 	}
-	read := func(key string) model.Issue {
-		t.Helper()
-		response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key, nil, "alice")
-		if response.Code != http.StatusOK {
-			t.Fatalf("read %s: status=%d body=%s", key, response.Code, response.Body.String())
-		}
-		return decodeBody[model.Issue](t, response)
-	}
-	sequence := read(patched.Key).LastSeq
+	sequence := readTestIssue(t, handler, patched.Key).LastSeq
 	for _, row := range []struct {
 		name       string
 		urls       []string
@@ -1537,10 +1527,10 @@ func TestIssuePatchExternalLinksAreRefusedAtTheFirstBadLinkInRequestOrder(t *tes
 		if code, text := refusalOf(t, answer); answer.Code != row.status || code != row.code || text != row.text {
 			t.Errorf("%s: answered %d %s %q, want %d %s %q", row.name, answer.Code, code, text, row.status, row.code, row.text)
 		}
-		if after := read(patched.Key); len(after.ExternalLinks) != 0 || after.LastSeq != sequence {
+		if after := readTestIssue(t, handler, patched.Key); len(after.ExternalLinks) != 0 || after.LastSeq != sequence {
 			t.Errorf("%s: %s holds links %#v at last_seq %d, want none at %d", row.name, patched.Key, after.ExternalLinks, after.LastSeq, sequence)
 		}
-		if links := read(holder.Key).ExternalLinks; len(links) != 1 || links[0].URL != held {
+		if links := readTestIssue(t, handler, holder.Key).ExternalLinks; len(links) != 1 || links[0].URL != held {
 			t.Errorf("%s: %s holds links %#v, want %s alone", row.name, holder.Key, links, held)
 		}
 	}

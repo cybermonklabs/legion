@@ -294,14 +294,12 @@ func TestOverlappingStoresInOppositeOrdersBothLand(t *testing.T) {
 		failed := make(chan error, len(batches))
 		var stores sync.WaitGroup
 		for _, batch := range batches {
-			stores.Add(1)
-			go func() {
-				defer stores.Done()
+			stores.Go(func() {
 				<-start
 				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 				defer cancel()
 				failed <- table.StoreTrees(ctx, pmdoc.DisplayLatest, batch)
-			}()
+			})
 		}
 		close(start)
 		stores.Wait()
