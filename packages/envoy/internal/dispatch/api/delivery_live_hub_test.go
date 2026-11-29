@@ -1273,12 +1273,9 @@ func TestAReconnectCatchesUpWhatTheListenerMissed(t *testing.T) {
 	if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from pg_stat_activity where pid = any($1)`, dials.pids()).Scan(&listening); err != nil {
 		t.Fatalf("count the listener's backends: %v", err)
 	}
-	rig.hub.mu.Lock()
-	g := rig.hub.generation
-	cursor, owed := g.changeSeq, len(g.wakeChanges)+len(g.connected)
-	rig.hub.mu.Unlock()
-	if listening != 0 || cursor >= merge || owed != 0 {
-		t.Fatalf("while the listener is blind: %d of its backends connected, the hub's change cursor at %d with the merge at %d, %d catch-ups owed; want no backend, the cursor below the merge and no catch-up", listening, cursor, merge, owed)
+	cursor, owes := rig.changeCursor(), rig.intakeOwes()
+	if listening != 0 || cursor >= merge || owes != "" {
+		t.Fatalf("while the listener is blind: %d of its backends connected, the hub's change cursor at %d with the merge at %d, the intake owes %q; want no backend, the cursor below the merge and nothing owed", listening, cursor, merge, owes)
 	}
 	conn.empty(t, "a merge the listener could not hear")
 	reconnecting := rig.mark()
@@ -1759,6 +1756,32 @@ func appendHubEvent(t *testing.T, rig *hubRig, event model.Event) model.Event {
 	return appended
 }
 
+// appendHubEvents commits count copies of event through the server's broker in one transaction,
+// queued on one write batch (QueueAppend), as a route that writes several events does: one commit,
+// and one round trip, however many events.
+func appendHubEvents(t *testing.T, rig *hubRig, count int, event model.Event) {
+	t.Helper()
+	ctx := store.WithTransactionTracking(context.Background())
+	tx, err := rig.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		for range count {
+			if err := rig.deps.Events.QueueAppend(b, event, func(model.Event) {}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("append %d %s events: %v", count, event.Type, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit %d %s events: %v", count, event.Type, err)
+	}
+}
+
 // TestAResetEventLogIsCaughtAndEveryViewRecomputed: the relay ends its feed when the event log is
 // reset under its cursor, and the hub answers the closed feed by recomputing every view, which
 // reads what the new log's events changed.
@@ -1767,9 +1790,9 @@ func TestAResetEventLogIsCaughtAndEveryViewRecomputed(t *testing.T) {
 	rig := newStillHubRig(t, nil)
 	seedHubSettings(t, rig.database)
 	key := createHubIssue(t, rig.handler, map[string]any{"title": "Ship widgets"})
-	for range 299 {
-		appendHubEvent(t, rig, projectOwner("HUB").event("user_state.updated", model.Actor{Kind: "user", ID: "alice"}, map[string]any{}))
-	}
+	// The relay starts nothing before the subscribe below, so no reader sees these events one at a
+	// time: they go in one commit.
+	appendHubEvents(t, rig, 299, projectOwner("HUB").event("user_state.updated", model.Actor{Kind: "user", ID: "alice"}, map[string]any{}))
 	upsertPR(t, rig.database, prNaming(1, rig.clock.Now().Add(-3*time.Hour), key))
 	conn := newFakeLiveConn()
 	rig.hub.Subscribe(conn, subscribeFrame("t", presetView(deliveryLiveTimeline, 7, "")))

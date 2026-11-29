@@ -222,8 +222,7 @@ func TestAListReadsLineNamesItsWaitForTheListenersSessions(t *testing.T) {
 	}))
 	t.Cleanup(listener.Close)
 	// The listener client's window and the roster read's timeout run on the wall clock, and the row
-	// needs neither to end it: both are set past the run, out of reach on any machine, as INFRA-3149
-	// answered (dispatch://INFRA-3149/comment/d8e4bf9f-8f33-4fb3-b070-c1ffc09a4679).
+	// needs neither to end it: both are set past the run, out of reach on any machine.
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, envoyTimeout: pastTheRun})
 	served.rosters.ttl, served.rosters.silenceTTL, served.rosters.timeout = 0, 0, pastTheRun
 	key := routedIssueKey(t, handler, "role:sre")
@@ -459,8 +458,7 @@ func awaitTextVersionsPast(t *testing.T, database *store.Store, cut asof.Cut) {
 // Each search statement runs under Postgres's own statement_timeout (searchStatementBound, 15 s),
 // a timer of another process that no test clock reaches; it bounds statements over the row's few
 // rows and decides no verdict. The query's embedding runs under searchEmbedTimeout on the wall
-// clock, which has no setting at main; the server takes a clock nobody moves once that bound runs
-// on s.clock() (INFRA-3149's answer, dispatch://INFRA-3149/comment/d8e4bf9f-8f33-4fb3-b070-c1ffc09a4679).
+// clock.
 func TestASearchAtACutNamesItsKeyAndShape(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	const degradedQuery = "lighthouse keeper"
