@@ -963,8 +963,9 @@ export interface ActsReading {
 }
 
 /** The first frame that held a row of the view or the view's empty line: which, the frame's time
- *  (`performance.now()` in its `requestAnimationFrame` callback), and when it was shown, as an
- *  act's frame is stamped (`FrameEntry.shown`), in ms from the navigation's start. */
+ *  (`performance.now()` in its `requestAnimationFrame` callback), and when it was shown
+ *  (`performance.now()` in a `MessageChannel` message that callback posted), in ms from the
+ *  navigation's start. */
 export interface FirstContent {
   readonly at: number;
   readonly kind: "empty-line" | "rows";

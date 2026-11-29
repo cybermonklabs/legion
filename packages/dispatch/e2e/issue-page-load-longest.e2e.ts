@@ -84,7 +84,7 @@
  * With `ISSUE_PAGE_LOAD_TRACE=1`, `the acts made during the load, profiled` traces too, from before
  * each cold load's navigation to its act's result. Each traced act, during the load or after it,
  * prints what the page's main thread ran from the answer of the read its result needed, or from its
- * event where it needed none, to the time the frame that showed its result was shown
+ * event where it needed none, to the time its result was shown (`actReading`'s `shown`)
  * (`printAnswerTasks`), on the page's clock lined up by a mark the trace holds (`clockedTrace`).
  * `ISSUE_PAGE_LOAD_ACTS=<regular expression>` names the acts made during the load by their labels
  * (`during-a-press-on-spec`), and `ISSUE_PAGE_LOAD_ACT_RUNS=<n>` how many cold loads each is made in
@@ -666,7 +666,7 @@ function longestIn(record: LoadRecord, from: number, to: number): TaskEntry | nu
 }
 
 /** Prints one `Enter`'s reading (`actReading`), the longest task in its window - from the key's
- *  `timeStamp` to the frame that showed the caret was shown - as `printLongest` prints it, and
+ *  `timeStamp` to the time the caret was shown - as `printLongest` prints it, and
  *  every request sent in that window, by its path and how long it took. */
 function printEnter(width: number, run: number, made: ProfiledEnter): void {
   const { record } = made.load;
@@ -1690,11 +1690,11 @@ const ANSWER_FUNCTIONS_US = 1_000;
 /**
  * Prints, from the trace of an act (`ClockedTrace`), what the page's main thread ran from the
  * answer of the last read the act's result needed (`actReading`'s `read`; from the act's event
- * where it needed none) to the time the frame that showed the result was shown, so a reading of
+ * where it needed none) to the time the result was shown (`actReading`'s `shown`), so a reading of
  * `read-drawn-ms`, or of `result-ms` drawn from what the page held, is split by task: `ANSWER`
  * with the window and how much of it the thread was busy; `ANSWER-FRAME` for each frame the record
- * holds there (its animation callback's time and the time it was shown, the result's frame
- * marked); and `ANSWER-TASK` for each top-level task of the thread there of `ANSWER_TASK_US` or
+ * holds there (its animation callback's time, the loading and the result's frames marked); and
+ * `ANSWER-TASK` for each top-level task of the thread there of `ANSWER_TASK_US` or
  * more, in the order they ran - its start from the window's, its duration, its script (`js`), its
  * style, layout and paint, each with the part a script forced, the work it ran by the engine's
  * events (a timer, a `postTask` callback and its priority, an event and its type, a frame's
@@ -1756,10 +1756,7 @@ function printAnswerTasks(
       index === armed?.loading ? " loading" : "",
       index === armed?.result ? " result" : "",
     ].join("");
-    console.log(
-      `ANSWER-FRAME ${line} at=${shown(frame.at - from)} ` +
-        `shown=${frame.shown === null ? "none" : shown(frame.shown - from)}${marks}`
-    );
+    console.log(`ANSWER-FRAME ${line} at=${shown(frame.at - from)}${marks}`);
   }
   const network = traceMarks(
     traced.events,
@@ -2344,10 +2341,7 @@ function printAct(label: string, width: number, run: number, made: ProfiledAct):
   ] as const) {
     const frame = index === null ? undefined : record.frames[index];
     if (frame === undefined) continue;
-    console.log(
-      `ACT-FRAME ${width} ${label} ${run} ${what} at=${shown(frame.at - from)} ` +
-        `shown=${frame.shown === null ? "none" : shown(frame.shown - from)}`
-    );
+    console.log(`ACT-FRAME ${width} ${label} ${run} ${what} at=${shown(frame.at - from)}`);
   }
   for (const span of made.spans) {
     if (span.start < from - 1_000 || span.start >= to) continue;
@@ -2386,8 +2380,8 @@ const BUSY_MIN_MS = 4;
  * With `ISSUE_PAGE_LOAD_ACT_TASKS=1`, what each part of an act's window ran, so a reading spread
  * over several tasks shows each of them: each tree or decisions read from a second before the
  * event to the result by its resource timing (`ACT-RT`, start and `responseEnd` from the event);
- * each frame from the event to the result (`FRAME`, its animation callback's time and the time
- * it was shown); for each long task there (`TASK`) the page's own functions with the most time on
+ * each frame from the event to the result (`FRAME`, its animation callback's time); for each
+ * long task there (`TASK`) the page's own functions with the most time on
  * the stack in it, their callees' included and no module of `node_modules` (`TASK-TOTAL`); and
  * each stretch of the main thread's work there of `BUSY_MIN_MS` or more, long task or not, read
  * off the profile as a run of samples with no idle one among them (`BUSY`, with the engine's own
@@ -2416,10 +2410,7 @@ function printActParts(
   }
   for (const frame of record.frames) {
     if (frame.at < from - 20 || frame.at > to) continue;
-    console.log(
-      `FRAME ${line} at=${shown(frame.at - from)} ` +
-        `shown=${frame.shown === null ? "none" : shown(frame.shown - from)}`
-    );
+    console.log(`FRAME ${line} at=${shown(frame.at - from)}`);
   }
   const samples = samplesOf(made.load.profile);
   const parents = parentsOf(made.load.profile);

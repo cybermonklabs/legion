@@ -15,16 +15,17 @@ import { TYPEFACE } from "./issue-page-typeface";
  * `largest-contentful-paint`, `longtask`, `event` (Event Timing, `durationThreshold: 16`) and
  * `resource`; `web-vitals`' `onCLS` with `reportAllChanges: true`, loaded from the installed
  * package's IIFE build; each `loadingdone` of `document.fonts`; and a `requestAnimationFrame` loop
- * that stamps each frame, with the time `requestAnimationFrame` gives it, with the time it was
- * shown (`FrameEntry.shown`) and with how many faces of the typeface the app ships the document's
+ * that stamps each frame, with the time `requestAnimationFrame` gives it, with the time of its
+ * callback (`FrameEntry.at`) and with how many faces of the typeface the app ships the document's
  * font set holds loaded (`FrameEntry.typeface`), and, where the load asks for it, records the
  * boxes of the view row's controls, the header's controls and band, the rows in the viewport and
  * the row the load names (`BOX_GROUPS`). A box is recorded at the frame it is first drawn in and
  * at each frame it differs, rounded to whole pixels. The same loop watches the act a row armed
  * (`armStep`): the event's `timeStamp` comes from a capturing listener of the first trusted
  * `pointerdown` or `keydown` after the arming, the act's result is looked for in each frame's
- * callback after it, and the act is read to the time the first frame that holds the result was
- * shown.
+ * callback after it, and the act is read to the Element Timing paint of the rows its result drew,
+ * or, for a result that draws no rows, to the callback of the first frame that holds it
+ * (`actReading`).
  *
  * **What the readers take**: plain arrays of those entries, in the shapes the observers give
  * them, serialised (`LoadRecord`), so a load's capture (`LoadCapture`) can be read back from a
@@ -107,7 +108,8 @@ export interface ClsReport {
 /** One frame of the page's `requestAnimationFrame` loop. */
 export interface FrameEntry {
   /** `performance.now()` in the frame's callback, which is inside the task that renders the
-   *  frame: a task that starts after it is a task after the frame. */
+   *  frame: a task that starts after it is a task after the frame. An act whose result draws no
+   *  rows is read to it (`actReading`). */
   readonly at: number;
   /** The foot of the header, in px from the viewport's top: what a row stands under. */
   readonly foot: number;
@@ -115,11 +117,6 @@ export interface FrameEntry {
   readonly height: number;
   /** Whether the document holds a row of a view. */
   readonly rows: boolean;
-  /** When the frame was shown: `performance.now()` in a task the frame's callback posted (a
-   *  `MessageChannel` message), which runs once the frame's callbacks, style, layout and paint are
-   *  done. An act's result is read by this stamp. Null where that task had not run yet when the
-   *  record was read, which only the last frame can be. */
-  readonly shown: number | null;
   /** The time `requestAnimationFrame` gives the frame, which is the frame's start: an input the
    *  frame handles before its callbacks has a `timeStamp` after it. It is kept for the first
    *  drawings (`firstDrawing`), which are frames, not acts. */
@@ -168,6 +165,12 @@ export interface ActRecord {
   readonly name: string;
   /** The first frame after the event whose document holds the result. */
   readonly result: number | null;
+  /** The rows the result drew, by their identity in this load (`ElementEntry.row`), where the
+   *  result is rows (`view`, `more`): at the frame that found the result, the rows of a view the
+   *  document did not hold at the event (for a view press, those outside the place it reads
+   *  busy), those of them in the viewport under the header, else all of them. Null for a result
+   *  that draws no rows, and while no frame has found the result. */
+  readonly rows: readonly number[] | null;
 }
 
 /** A row of the first screen as the load ends: its identity, its words for a failure, and the
@@ -578,38 +581,40 @@ export function underHeader(box: Box, frame: Pick<FrameEntry, "foot" | "height">
 export interface ActReading {
   /** The step's name, null where the page was never armed for it. */
   readonly act: string | null;
-  /** From the event's `timeStamp` to the stamp of the first frame after it in which the control
-   *  reads as current and the view's place shows that it loads, or the result shows. */
+  /** From the event's `timeStamp` to the callback of the first frame after it in which the
+   *  control reads as current and the view's place shows that it loads; where that frame is the
+   *  result's own, the time the result was shown (`shown`). */
   readonly loading: number | null;
   /** Where the result needed a read the page did not hold: a read the page's code sent after the
    *  event and whose answer came by the callback of the frame that found the result. From the
-   *  event to the first such read's start (`sent`), and from the last such answer to the time
-   *  that frame was shown (`drawn`). Null where no such read answered by then, so the result was
+   *  event to the first such read's start (`sent`), and from the last such answer to the time the
+   *  result was shown (`drawn`). Null where no such read answered by then, so the result was
    *  drawn from what the page held. */
   readonly read: {
     readonly drawn: number;
     readonly sent: number;
     readonly url: string;
   } | null;
-  /** From the event's `timeStamp` to the stamp of the first frame after it whose document holds
-   *  the result; null where no frame did. */
+  /** From the event's `timeStamp` to the time the result was shown: the Element Timing paint of
+   *  the rows the result drew (`rowsPainted`), or, for a result that draws no rows, the callback
+   *  of the first frame whose document holds it (`FrameEntry.at`). Null where no frame held the
+   *  result, or a row it drew has no paint. */
   readonly shown: number | null;
 }
 
-/** The first frame from `index` on that was shown (`FrameEntry.shown`) at or after `after`, an
- *  event's `timeStamp`: a frame shown before the event cannot show what the event did, and a
- *  result, once in the document, stays there for the frames after it. Null where no frame was
- *  recorded, or none from it on was shown after the event. */
-function shownFrom(
-  frames: readonly FrameEntry[],
-  index: number | null,
-  after: number
-): (FrameEntry & { readonly shown: number }) | null {
-  if (index === null) return null;
-  for (const frame of frames.slice(index)) {
-    if (frame.shown !== null && frame.shown >= after) return { ...frame, shown: frame.shown };
+/** When the rows `rows` (`ActRecord.rows`) were all painted: the latest of each row's earliest
+ *  Element Timing paint (its render time, else its load time, else its start). Null where a row
+ *  has no paint, or `rows` names none. */
+function rowsPainted(element: readonly ElementEntry[], rows: readonly number[]): number | null {
+  let latest: number | null = null;
+  for (const row of rows) {
+    const paints = element
+      .filter((entry) => entry.row === row)
+      .map((entry) => entry.renderTime || entry.loadTime || entry.startTime);
+    if (paints.length === 0) return null;
+    latest = Math.max(latest ?? Number.NEGATIVE_INFINITY, Math.min(...paints));
   }
-  return null;
+  return latest;
 }
 
 /** The names the clock rows give these steps (`issue-page-load.ts`). A saved load record
@@ -637,18 +642,22 @@ function isActRead(address: string, view: Preset | undefined, page: boolean): bo
   return filter === view;
 }
 
-/** Reads the step's time from its event to the frame showing its result. Where the act needs a
- *  read whose answer the page does not hold at the event - either sent after the event, or sent
- *  before it and still in flight at it (Verification v31) - each matching request
- *  answered by the callback of the frame that found the result counts toward the three read
- *  bounds, with `sent` equal to 0 where a matching read was already out at the event. Only a read
- *  answered before the event leaves the act read once, from the event to the result. Only a
- *  press on a view, an unfold and a press on a paging control draw from a read: every other act
- *  is read once, from its event to its result, whatever the page read in that window - the
- *  Indent's (`indent`) among them, which the page draws before the server answers (decision
- *  595), so it takes one limit of 200 ms and no read's three. */
+/** Reads the step's time from its event to its result, as Verification v42 reads an act (Rows 4
+ *  and 5): to the Element Timing paint of the rows the result drew, or, for a result that draws
+ *  no rows (a control that reads as current, a fold, the ring, the caret), to the callback of the
+ *  first frame whose document holds it. A task posted after the frame is no part of the reading:
+ *  the browser may run it after later frames, or after a timer the page set in the same frame.
+ *  Where the act needs a read whose answer the page does not hold at the event - either sent
+ *  after the event, or sent before it and still in flight at it (Verification v31) - each
+ *  matching request answered by the callback of the frame that found the result counts toward
+ *  the three read bounds, with `sent` equal to 0 where a matching read was already out at the
+ *  event. Only a read answered before the event leaves the act read once, from the event to the
+ *  result. Only a press on a view, an unfold and a press on a paging control draw from a read:
+ *  every other act is read once, from its event to its result, whatever the page read in that
+ *  window - the Indent's (`indent`) among them, which the page draws before the server answers
+ *  (decision 595), so it takes one limit of 200 ms and no read's three. */
 export function actReading(
-  record: Pick<LoadRecord, "acts" | "frames" | "resource">,
+  record: Pick<LoadRecord, "acts" | "element" | "frames" | "resource">,
   index: number
 ): ActReading {
   const act = record.acts[index];
@@ -656,44 +665,55 @@ export function actReading(
   if (act === undefined || event === null) {
     return { act: act?.name ?? null, loading: null, read: null, shown: null };
   }
-  const result = shownFrom(record.frames, act.result, event.timeStamp);
-  const loading = shownFrom(record.frames, act.loading, event.timeStamp);
+  const found = act.result === null ? undefined : record.frames[act.result];
+  const shownAt =
+    found === undefined
+      ? null
+      : act.rows === null
+        ? found.at
+        : rowsPainted(record.element, act.rows);
+  const loadingAt =
+    act.loading === act.result
+      ? shownAt
+      : act.loading === null
+        ? null
+        : (record.frames[act.loading]?.at ?? null);
   const view = VIEW_ACTS.get(act.name);
   const page = act.name === UNFOLD_ACT || act.name === PAGE_ACT;
   const reads =
-    result === null || (view === undefined && !page)
+    found === undefined || shownAt === null || (view === undefined && !page)
       ? []
       : record.resource
           .filter(
             (entry) =>
               (entry.initiatorType === "fetch" || entry.initiatorType === "xmlhttprequest") &&
               (entry.startTime >= event.timeStamp || entry.responseEnd > event.timeStamp) &&
-              entry.responseEnd <= result.at &&
+              entry.responseEnd <= found.at &&
               isActRead(entry.name, view, page)
           )
           .sort((a, b) => a.startTime - b.startTime);
   const first = reads[0];
   return {
     act: act.name,
-    loading: loading === null ? null : loading.shown - event.timeStamp,
+    loading: loadingAt === null ? null : loadingAt - event.timeStamp,
     read:
-      first === undefined || result === null
+      first === undefined || shownAt === null
         ? null
         : {
-            drawn: result.shown - Math.max(...reads.map((entry) => entry.responseEnd)),
+            drawn: shownAt - Math.max(...reads.map((entry) => entry.responseEnd)),
             sent: Math.max(0, first.startTime - event.timeStamp),
             url: pathOf(first.name),
           },
-    shown: result === null ? null : result.shown - event.timeStamp,
+    shown: shownAt === null ? null : shownAt - event.timeStamp,
   };
 }
 
 /** The three bounds R2 reads of an act over its five loads, each named under `prefix` and held
- *  to `limit`. `result-ms`: the event to the frame that shows the result, or for a load whose
- *  result needed a read (`ActReading.read`), the event to the frame in which the control reads as
- *  current and the view's place shows that it loads. `read-sent-ms`: the event to the read's
- *  start, and `read-drawn-ms`: the read's answer to the frame that shows the result, each
- *  `NOT_APPLICABLE` for a load whose result needed no read. */
+ *  to `limit`. `result-ms`: the event to the time the result was shown (`ActReading.shown`), or
+ *  for a load whose result needed a read (`ActReading.read`), the event to the frame in which the
+ *  control reads as current and the view's place shows that it loads (`ActReading.loading`).
+ *  `read-sent-ms`: the event to the read's start, and `read-drawn-ms`: the read's answer to the
+ *  time the result was shown, each `NOT_APPLICABLE` for a load whose result needed no read. */
 export function actBounds(
   prefix: string,
   rate: number,
@@ -913,6 +933,7 @@ export function instrumentPage(config: PageConfig): void {
     readonly measured: boolean;
     readonly name: string;
     result: number | null;
+    rows: number[] | null;
   }
   interface Armed {
     readonly act: OpenAct;
@@ -933,8 +954,7 @@ export function instrumentPage(config: PageConfig): void {
   const element: ElementEntry[] = [];
   const event: EventEntry[] = [];
   const fontsDone: number[] = [];
-  // Each frame's `shown` is filled once the task its callback posted runs (`stamps` below).
-  const frames: { -readonly [K in keyof FrameEntry]: FrameEntry[K] }[] = [];
+  const frames: FrameEntry[] = [];
   const lcp: LcpEntry[] = [];
   const longtask: TaskEntry[] = [];
   const resource: ResourceEntry[] = [];
@@ -1379,6 +1399,20 @@ export function instrumentPage(config: PageConfig): void {
       document.querySelector(result.busy) !== null
     );
   };
+  // The rows a result of rows drew (`ActRecord.rows`), read at the frame that found it: the rows
+  // of a view the document did not hold at the event, outside the place a view reads busy, those
+  // of them in the viewport under the header, else all of them; null for a result of no rows.
+  const drewRows = (on: Armed, top: number): number[] | null => {
+    const result = on.step.result;
+    if (result.kind !== "view" && result.kind !== "more") return null;
+    const drawn = [...document.querySelectorAll(config.viewRows)].filter(
+      (row) =>
+        !on.before.has(row) &&
+        (result.kind === "more" || row.closest('[aria-busy="true"]') === null)
+    );
+    const seen = drawn.filter((row) => inViewport(row.getBoundingClientRect(), top));
+    return (seen.length > 0 ? seen : drawn).map((row) => idOf(row));
+  };
   // What an event landed on, in words: the control, link or menu item the element it reached is
   // in, else the row, else that element itself, by its kind and its name or its words.
   const landedOn = (reached: EventTarget | null): string => {
@@ -1417,13 +1451,6 @@ export function instrumentPage(config: PageConfig): void {
   window.addEventListener("keydown", input, { capture: true });
 
   // The frame loop: each frame stamped, its marks read, its boxes kept and the armed act watched.
-  // The callback runs before the frame's style, layout and paint, so it posts a message whose task
-  // runs once they are done, and that task stamps the frame as shown.
-  const stamps = new MessageChannel();
-  stamps.port1.onmessage = (message: MessageEvent<number>) => {
-    const frame = frames[message.data];
-    if (frame !== undefined) frame.shown = performance.now();
-  };
   let drawnViewRow = false;
   let drawnRows = false;
   const tick = (time: number) => {
@@ -1438,7 +1465,6 @@ export function instrumentPage(config: PageConfig): void {
       }
     });
     const index = frames.length;
-    stamps.port2.postMessage(index);
     const top = foot();
     const viewRow = document.querySelector(config.viewRow) !== null;
     const rows = document.querySelector(config.viewRows) !== null;
@@ -1449,7 +1475,6 @@ export function instrumentPage(config: PageConfig): void {
       foot: Math.round(top),
       height: window.innerHeight,
       rows,
-      shown: null,
       time,
       typeface,
       viewRow,
@@ -1459,7 +1484,10 @@ export function instrumentPage(config: PageConfig): void {
     if (on === null || on.act.event === null || on.act.result !== null) return;
     const shown = resultHolds(on, top);
     if (on.act.loading === null && (shown || loadsHolds(on))) on.act.loading = index;
-    if (shown) on.act.result = index;
+    if (shown) {
+      on.act.result = index;
+      on.act.rows = drewRows(on, top);
+    }
   };
   requestAnimationFrame(tick);
 
@@ -1478,6 +1506,7 @@ export function instrumentPage(config: PageConfig): void {
         measured: step.measured,
         name: step.name,
         result: null,
+        rows: null,
       };
       acts[index] = act;
       armed = {

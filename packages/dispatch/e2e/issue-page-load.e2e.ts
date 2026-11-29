@@ -158,11 +158,12 @@ interface HoldRecorder {
  * until the frame that shows the press's result (`__loadInstruments.shown`, whose frame callback
  * runs before this one's in each frame), so the reader's own act - the view the press left taken
  * off, the view pressed drawn, a menu closed - is no part of it. It reads each frame's boxes in a
- * task the frame's callback posts, which runs once the frame is painted, as the instruments stamp
- * a frame shown: so it reads the layout that frame painted and puts no work before its paint, and
- * the act's reading, which runs to the time the result's frame is shown, pays nothing for it. From
- * the result's frame it runs until the press's hold is let go (`HOLD_LET_GO_MARK`), through the
- * frame that paints what it let go and one frame more, and then stops itself (`done`);
+ * task the frame's callback posts, which runs once the frame is painted: so it reads the layout
+ * that frame painted and puts no work before its paint, and the act's reading, which runs to the
+ * paint of the rows the result drew or to the callback of the result's frame (`actReading`), pays
+ * nothing for it. From the result's frame it runs until the press's hold is let go
+ * (`HOLD_LET_GO_MARK`), through the frame that paints what it let go and one frame more, and then
+ * stops itself (`done`);
  * `holdMoves` stops it where the press held nothing.
  */
 async function watchHoldBoxes(page: Page, index: number): Promise<void> {

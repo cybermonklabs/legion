@@ -36,6 +36,7 @@ import {
   type BoxEntry,
   boundHolds,
   boxesMoved,
+  type ElementEntry,
   FIRST_SCREEN_PUBLICATION,
   FIRST_SCREEN_PUBLICATION_MS,
   type FrameEntry,
@@ -65,20 +66,31 @@ import {
   watchLoadRequests,
 } from "../load-instruments";
 
-/** A frame stamped `time` by `requestAnimationFrame`, read at `at` in its callback and shown 10 ms
- *  after its start, with the header's foot at 120 px of a 900 px viewport and no face of the
- *  typeface loaded. */
+/** A frame stamped `time` by `requestAnimationFrame` and read at `at` in its callback, with the
+ *  header's foot at 120 px of a 900 px viewport and no face of the typeface loaded. */
 function frame(time: number, marks: Partial<FrameEntry> = {}): FrameEntry {
   return {
     at: time + 1,
     foot: 120,
     height: 900,
     rows: false,
-    shown: time + 10,
     time,
     typeface: 0,
     viewRow: false,
     ...marks,
+  };
+}
+
+/** The Element Timing entry of row `row`'s first line, painted at `renderTime`. */
+function paintOf(row: number, renderTime: number): ElementEntry {
+  return {
+    identifier: "issue-page-row",
+    label: `row ${row}`,
+    loadTime: 0,
+    name: "text-paint",
+    renderTime,
+    row,
+    startTime: renderTime,
   };
 }
 
@@ -354,11 +366,15 @@ test("a change of a box in the frame whose callback first counts a face of the t
   expect(movedFrames({ fontsDone: [], frames: unloaded })).toEqual([2, 3, 4, 4, 6]);
 });
 
-test("an act reads from its event's timeStamp to the stamp of the frame that shows its result, taken after that frame's rendering, not to the frame's start", () => {
+// Builds Job `e2e-rows-44zms` traced ten loads of the press on Spec at 390 px with the frame's
+// stamp posted from its callback as a `user-blocking` task: Chromium ran one to three later
+// frames before that task in every load, so the stamp read 9 to 64 ms after the loading frame's
+// paint. The reading runs to the frame's callback, or to the rows' own paint, and no task posted
+// after the frame is part of it.
+test("an act whose result draws no rows reads from its event's timeStamp to the callback of the first frame whose document holds the result, whatever task runs after that frame", () => {
   // The press is handled inside the frame that starts at 990, before that frame's callbacks, so
-  // its result is in the document when the callback looks: the frame's start is before the
-  // event, and the stamp of its end, at 1030, is what the reading runs to.
-  const frames = [frame(970), frame(990, { shown: 1030 }), frame(1040)];
+  // its result is in the document when the callback at 1004 looks.
+  const frames = [frame(970), frame(990, { at: 1004 }), frame(1040)];
   const acts = [
     {
       event: { timeStamp: 1000, type: "keydown" },
@@ -366,18 +382,19 @@ test("an act reads from its event's timeStamp to the stamp of the frame that sho
       measured: true,
       name: "j",
       result: 1,
+      rows: null,
     },
   ];
-  expect(actReading({ acts, frames, resource: [] }, 0)).toEqual({
+  expect(actReading({ acts, element: [], frames, resource: [] }, 0)).toEqual({
     act: "j",
-    loading: 30,
+    loading: 4,
     read: null,
-    shown: 30,
+    shown: 4,
   });
 
   // An act whose result no frame showed gives no reading.
   const unshown = [{ ...acts[0], loading: null, result: null }];
-  expect(actReading({ acts: unshown, frames, resource: [] }, 0)).toEqual({
+  expect(actReading({ acts: unshown, element: [], frames, resource: [] }, 0)).toEqual({
     act: "j",
     loading: null,
     read: null,
@@ -385,35 +402,38 @@ test("an act reads from its event's timeStamp to the stamp of the frame that sho
   });
   // An act the page never received gives none either.
   const unpressed = [{ ...acts[0], event: null, loading: null, result: null }];
-  expect(actReading({ acts: unpressed, frames, resource: [] }, 0).shown).toBeNull();
+  expect(actReading({ acts: unpressed, element: [], frames, resource: [] }, 0).shown).toBeNull();
 });
 
-test("an act refuses a frame stamped before its event, and reads the first frame after the event that shows its result", () => {
-  // The frame the result was recorded at was shown at 995, before the event's timeStamp: it cannot
-  // show what the event did. The frame after it has no stamp yet, and the one after that, shown at
-  // 1060, is the first that shows the result after the event.
-  const frames = [
-    frame(960, { shown: 995 }),
-    frame(1010, { shown: null }),
-    frame(1040, { shown: 1060 }),
-  ];
+test("an act whose result draws rows reads to the latest Element Timing paint of those rows, each row at its earliest, and gives no reading where one of them has no paint", () => {
+  // The press shows Spec's place reading busy in the frame whose callback runs at 1012, and the
+  // frame whose callback runs at 1040 finds the rows it drew, 7 and 8, painted at 1052 and 1056.
+  // Row 8 paints another part of its first line later, and row 9, drawn before, is no part of it.
+  const frames = [frame(990), frame(1010, { at: 1012 }), frame(1030, { at: 1040 })];
   const acts = [
     {
       event: { timeStamp: 1000, type: "pointerdown" },
-      loading: 0,
+      loading: 1,
       measured: true,
-      name: "a press on Details",
-      result: 0,
+      name: "a press on Spec",
+      result: 2,
+      rows: [7, 8],
     },
   ];
-  expect(actReading({ acts, frames, resource: [] }, 0)).toEqual({
-    act: "a press on Details",
-    loading: 60,
+  const element = [paintOf(9, 1020), paintOf(7, 1052), paintOf(8, 1090), paintOf(8, 1056)];
+  expect(actReading({ acts, element, frames, resource: [] }, 0)).toEqual({
+    act: "a press on Spec",
+    loading: 12,
     read: null,
-    shown: 60,
+    shown: 56,
   });
-  // No frame from the recorded one on was shown after the event: no reading.
-  expect(actReading({ acts, frames: frames.slice(0, 2), resource: [] }, 0).shown).toBeNull();
+  // Where the frame that found the result is the first that showed the press, it is the loading
+  // frame too, and the loading reading is the rows' paint.
+  const atOnce = [{ ...acts[0], loading: 2 }];
+  expect(actReading({ acts: atOnce, element, frames, resource: [] }, 0).loading).toBe(56);
+  // A row of the result with no paint: no reading.
+  const unpainted = element.filter((entry) => entry.row !== 8);
+  expect(actReading({ acts, element: unpainted, frames, resource: [] }, 0).shown).toBeNull();
 });
 
 // The plan's case of a view press that needs a read, written by hand: no capture holds such a
@@ -421,7 +441,14 @@ test("an act refuses a frame stamped before its event, and reads the first frame
 // its read answered (the case of `view-press-read.json` below), and the capture row now presses a
 // view whose read the load did not send, so a later capture can hold one.
 test("a view press that needs a read is read in three parts", () => {
-  const frames = [frame(990), frame(1006), frame(1040), frame(1200), frame(1400), frame(1500)];
+  const frames = [
+    frame(990),
+    frame(1006),
+    frame(1040, { at: 1050 }),
+    frame(1200),
+    frame(1400),
+    frame(1500),
+  ];
   const acts = [
     {
       event: { timeStamp: 1000, type: "pointerdown" },
@@ -429,14 +456,16 @@ test("a view press that needs a read is read in three parts", () => {
       measured: true,
       name: "a press on Graph",
       result: 5,
+      rows: [3, 4],
     },
   ];
+  const element = [paintOf(3, 1508), paintOf(4, 1510)];
   // Sent with the load, before the press: it is no read of the press.
   const before = read("/api/v1/issues/LAY-1", 900, 1200);
   const graph = read("/api/v1/issues/LAY-1/tree", 1010, 1400);
-  // The result's frame found the result in its callback at 1501 and was shown at 1510; the
-  // view's read answered at 1400, before that callback, so the result waited for it.
-  expect(actReading({ acts, frames, resource: [before, graph] }, 0)).toEqual({
+  // The result's frame found the result in its callback at 1501, and its rows were painted by
+  // 1510; the view's read answered at 1400, before that callback, so the result waited for it.
+  expect(actReading({ acts, element, frames, resource: [before, graph] }, 0)).toEqual({
     act: "a press on Graph",
     loading: 50,
     read: { drawn: 110, sent: 10, url: "/api/v1/issues/LAY-1/tree" },
@@ -444,20 +473,20 @@ test("a view press that needs a read is read in three parts", () => {
   });
 
   // The read answered at 1505: after the callback at 1501 that found the result in the
-  // document, though before that frame was shown. It cannot have drawn what the document held,
+  // document, though before its rows were painted. It cannot have drawn what the document held,
   // so the result needed no read.
   const afterCallback = read("/api/v1/issues/LAY-1/tree", 1010, 1505);
-  expect(actReading({ acts, frames, resource: [before, afterCallback] }, 0)).toEqual({
+  expect(actReading({ acts, element, frames, resource: [before, afterCallback] }, 0)).toEqual({
     act: "a press on Graph",
     loading: 50,
     read: null,
     shown: 510,
   });
-  // The read answered after the frame was shown: no read is part of the result either.
+  // The read answered after the rows were painted: no read is part of the result either.
   const late = read("/api/v1/issues/LAY-1/tree", 1010, 1600);
-  expect(actReading({ acts, frames, resource: [before, late] }, 0).read).toBeNull();
+  expect(actReading({ acts, element, frames, resource: [before, late] }, 0).read).toBeNull();
   // Only a read sent before the press answered: none is the press's.
-  expect(actReading({ acts, frames, resource: [before] }, 0).read).toBeNull();
+  expect(actReading({ acts, element, frames, resource: [before] }, 0).read).toBeNull();
 });
 
 test("an act's bounds read the result of a load that needed no read to its result's frame, and its two read bounds n/a there", () => {
@@ -618,11 +647,10 @@ const PAGE_CONFIG: PageConfig = {
 
 /** Runs the init script (`instrumentPage`) with `config` (`PAGE_CONFIG` unless given) against
  *  stand-ins of the page's globals: `QueuedObserver` and the `window` and `document` given, and a
- *  message channel and a frame loop that never deliver unless given too. Hands `body` what the
- *  script put on the window, and puts the globals back after. */
+ *  frame loop that never runs unless given too. Hands `body` what the script put on the window,
+ *  and puts the globals back after. */
 async function withStandIns(
   page: {
-    readonly MessageChannel?: unknown;
     readonly document: object;
     readonly requestAnimationFrame?: unknown;
     readonly window: Record<string, unknown>;
@@ -632,10 +660,6 @@ async function withStandIns(
 ): Promise<void> {
   page.window.top = page.window;
   const standIns: Record<string, unknown> = {
-    MessageChannel: class {
-      port1 = { onmessage: null };
-      port2 = { postMessage: () => {} };
-    },
     PerformanceObserver: QueuedObserver,
     requestAnimationFrame: () => 0,
     ...page,
@@ -808,9 +832,8 @@ interface StandInSelection {
  * key pressed, the page hearing its keydown first. The element holding the focus is `active`'s
  * and the selection `selection`'s, none unless given. Its font set holds `faces`, none unless
  * given, and `loadingDone` dispatches its `loadingdone`. The page's frames run each time the
- * stand-in of Playwright waits on the page, and the messages a frame posts are delivered once
- * its callbacks have run. Answers the globals the init script runs against (`withStandIns`), the
- * stand-in of Playwright's page and the name of what each press reached.
+ * stand-in of Playwright waits on the page. Answers the globals the init script runs against
+ * (`withStandIns`), the stand-in of Playwright's page and the name of what each press reached.
  */
 function standInBrowser(world: {
   readonly active?: () => StandInElement | null;
@@ -830,13 +853,8 @@ function standInBrowser(world: {
           return x >= box.left && x < box.right && y >= box.top && y < box.bottom;
         }) ?? null);
   const callbacks: ((time: number) => void)[] = [];
-  const messages: number[] = [];
-  const port: { onmessage: ((message: { readonly data: number }) => void) | null } = {
-    onmessage: null,
-  };
   const frame = () => {
     for (const callback of callbacks.splice(0)) callback(performance.now());
-    for (const index of messages.splice(0)) port.onmessage?.({ data: index });
   };
   const listeners = new Map<string, ((event: unknown) => void)[]>();
   const fontListeners: (() => void)[] = [];
@@ -877,10 +895,6 @@ function standInBrowser(world: {
     },
   };
   const globals = {
-    MessageChannel: class {
-      port1 = port;
-      port2 = { postMessage: (index: number) => messages.push(index) };
-    },
     document: {
       get activeElement() {
         return world.active?.() ?? null;
@@ -1418,11 +1432,26 @@ test("a control that widens and slides right after arming is pressed at its curr
       (at) => (window.__loadInstruments?.record().frames.length ?? 0) >= at,
       instruments.record().frames.length + 5
     );
+    // The rows the press drew are read to their Element Timing paint: Plan's row's first line,
+    // which the observer hands over after the frame that found the result.
+    const words = standInElement("Plan's row's words", () => boxAt(100, 205, 120, 20), {
+      around: (selector) => (selector === LOAD_ROW_SELECTOR ? planRow : null),
+    });
+    const paintedAt = performance.now();
+    QueuedObserver.observing.get("element")?.queue({
+      element: words,
+      identifier: "issue-page-row",
+      loadTime: 0,
+      name: "text-paint",
+      renderTime: paintedAt,
+      startTime: paintedAt,
+    });
     expect(browser.pressed).toEqual(["Plan's control"]);
     expect(instruments.shown(0)).toBe(true);
     const record = instruments.record();
     expect(record.acts[0]?.event?.target).toBe('button "Plan"');
-    expect(actReading(record, 0).shown).not.toBeNull();
+    expect(record.acts[0]?.rows).toHaveLength(1);
+    expect(actReading(record, 0).shown).toBe(paintedAt - (record.acts[0]?.event?.timeStamp ?? 0));
   });
 });
 
@@ -1735,7 +1764,7 @@ const BOXED: readonly CaptureName[] = [
   "typeface-held-back",
 ];
 
-test("on each captured load the view row is drawn before the rows, each frame is stamped from its start to its callback to its showing, and the box recorder first kept the view row's controls in the view row's first frame", () => {
+test("on each captured load the view row is drawn before the rows, each frame is stamped from its start to its callback, and the box recorder first kept the view row's controls in the view row's first frame", () => {
   for (const name of CAPTURES) {
     const { boxes, frames } = captures[name].record;
     const drawn = firstDrawing(frames);
@@ -1744,14 +1773,8 @@ test("on each captured load the view row is drawn before the rows, each frame is
     expect(viewRow, `${name} drew no view row`).toBeGreaterThan(0);
     expect(rows, `${name} drew its rows before its view row, or none`).toBeGreaterThan(viewRow);
     expect(
-      frames.filter(
-        (frame) => frame.at < frame.time || (frame.shown !== null && frame.shown < frame.at)
-      ),
-      `${name}: frames whose stamps run out of order`
-    ).toEqual([]);
-    expect(
-      frames.slice(0, -1).filter((frame) => frame.shown === null),
-      `${name}: frames before the last with no stamp of their showing`
+      frames.filter((frame) => frame.at < frame.time),
+      `${name}: frames whose callback ran before their start`
     ).toEqual([]);
     if (BOXED.includes(name)) {
       const first = Math.min(
@@ -1943,15 +1966,40 @@ test("on each captured load the box recorder drew every group and kept a box onl
   expect(movedAt36(36)).toEqual([]);
 });
 
-test("the press on Spec of the first capture drew its result from what the page held: its view read answered after the callback of the frame that found the result", () => {
-  const { rate, record } = captures["view-press-read"];
-  expect(record.acts.map((act) => act.name)).toEqual(["a press on Spec"]);
+/** The press on Spec of `view-press-read.json`, with the rows its result drew, and when they were
+ *  painted. The capture was taken before a record held a result's rows (`ActRecord.rows`): the
+ *  rows the frame that found the result drew are those of the first Element Timing paint after
+ *  that frame's callback, its own paint. */
+function pressCapture(): {
+  readonly event: number;
+  readonly frame: FrameEntry;
+  readonly painted: number;
+  readonly record: LoadRecord;
+} {
+  const { record } = captures["view-press-read"];
   const [act] = record.acts;
   const frame = act?.result == null ? undefined : record.frames[act.result];
-  if (act?.event == null || frame === undefined || frame.shown === null) {
+  if (act?.event == null || frame === undefined) {
     throw new Error("the capture holds no press with the frame of its result");
   }
-  const event = act.event.timeStamp;
+  const after = record.element.filter((entry) => entry.row !== null && entry.renderTime > frame.at);
+  const painted = Math.min(...after.map((entry) => entry.renderTime));
+  const rows = after.flatMap((entry) =>
+    entry.row === null || entry.renderTime !== painted ? [] : [entry.row]
+  );
+  expect(rows.length, "the capture's result frame painted no row").toBeGreaterThan(0);
+  return {
+    event: act.event.timeStamp,
+    frame,
+    painted,
+    record: { ...record, acts: [{ ...act, rows: [...new Set(rows)] }] },
+  };
+}
+
+test("the press on Spec of the first capture drew its result from what the page held: its view read answered after the callback of the frame that found the result", () => {
+  const { rate } = captures["view-press-read"];
+  const { event, frame, painted, record } = pressCapture();
+  expect(record.acts.map((act) => act.name)).toEqual(["a press on Spec"]);
   // The one read the page's code sent after the press is Spec's view read.
   const sent = record.resource.filter((entry) => entry.startTime >= event);
   expect(
@@ -1960,16 +2008,16 @@ test("the press on Spec of the first capture drew its result from what the page 
       entry.initiatorType,
     ])
   ).toEqual([["/api/v1/issues/LAY-1/tree?view=spec", "fetch"]]);
-  // It answered after the callback that found the result in the document, before that frame was
-  // shown: the rows were there before its answer was, so the result needed no read.
+  // It answered after the callback that found the result in the document, before the rows were
+  // painted: the rows were there before its answer was, so the result needed no read.
   const [spec] = sent;
-  expect((spec?.responseEnd ?? 0) > frame.at && (spec?.responseEnd ?? 0) < frame.shown).toBe(true);
+  expect((spec?.responseEnd ?? 0) > frame.at && (spec?.responseEnd ?? 0) < painted).toBe(true);
   const reading = actReading(record, 0);
   expect(reading).toEqual({
     act: "a press on Spec",
-    loading: frame.shown - event,
+    loading: painted - event,
     read: null,
-    shown: frame.shown - event,
+    shown: painted - event,
   });
   // So its bounds read the event to the result's frame, and its two read bounds n/a.
   expect(
@@ -1986,13 +2034,7 @@ test("the press on Spec of the first capture drew its result from what the page 
 });
 
 test("the act's read is the request its result draws from, and another read in the window is not", () => {
-  const { record } = captures["view-press-read"];
-  const act = record.acts[0];
-  const frame = act?.result == null ? undefined : record.frames[act.result];
-  if (act?.event == null || frame === undefined || frame.shown === null) {
-    throw new Error("the capture holds no press with the frame of its result");
-  }
-  const event = act.event.timeStamp;
+  const { event, frame, painted, record } = pressCapture();
   const spec = record.resource.find(
     ({ name, startTime }) => name.endsWith("/tree?view=spec") && startTime >= event
   );
@@ -2008,20 +2050,14 @@ test("the act's read is the request its result draws from, and another read in t
     one === frame ? { ...one, at: spec.responseEnd + 1 } : one
   );
   expect(actReading({ ...withReplies, frames: afterSpec }, 0).read).toEqual({
-    drawn: frame.shown - spec.responseEnd,
+    drawn: painted - spec.responseEnd,
     sent: spec.startTime - event,
     url: "/api/v1/issues/LAY-1/tree?view=spec",
   });
 });
 
 test("a read in flight at the event is read in three parts, and only a read answered before it once", () => {
-  const { record } = captures["view-press-read"];
-  const act = record.acts[0];
-  const frame = act?.result == null ? undefined : record.frames[act.result];
-  if (act?.event == null || frame === undefined || frame.shown === null) {
-    throw new Error("the capture holds no press with the frame of its result");
-  }
-  const event = act.event.timeStamp;
+  const { event, frame, painted, record } = pressCapture();
   const spec = record.resource.find(
     ({ name, startTime }) => name.endsWith("/tree?view=spec") && startTime >= event
   );
@@ -2042,7 +2078,7 @@ test("a read in flight at the event is read in three parts, and only a read answ
   );
   const withoutSpec = record.resource.filter((entry) => entry !== spec);
   expect(actReading({ ...record, frames, resource: [...withoutSpec, inFlight] }, 0).read).toEqual({
-    drawn: frame.shown - answerAfterEvent,
+    drawn: painted - answerAfterEvent,
     sent: 0,
     url: "/api/v1/issues/LAY-1/tree?view=spec",
   });

@@ -181,15 +181,14 @@ function socketsOf(dial: DialSocket) {
   return { frames, policy, sockets };
 }
 
-/** A frame of the page, stamped as shown at `shown`. */
-function frame(shown: number): FrameEntry {
+/** A frame of the page whose callback ran at `at`. */
+function frame(at: number): FrameEntry {
   return {
-    at: shown - 9,
+    at,
     foot: 120,
     height: 900,
     rows: true,
-    shown,
-    time: shown - 10,
+    time: at - 1,
     typeface: 0,
     viewRow: true,
   };
@@ -466,8 +465,8 @@ test("the verdict holds each limit and leaves the server's time out of a read", 
   expect([FIRST_SCREEN_LIMIT_MS, ACT_LIMIT_MS, LAYOUT_SHIFT]).toEqual([3_750, 300, 0.1]);
 
   // A press whose view needed a read that the server took 3.7 s to answer: the page showed it
-  // took the act 300 ms after the event, sent the read 300 ms after it, and drew the rows 300 ms
-  // after the answer. The 4.3 s from the event to the rows is no reading; the three parts are.
+  // took the act 300 ms after the event, sent the read 300 ms after it, and painted the rows 300
+  // ms after the answer. The 4.3 s from the event to the rows is no reading; the three parts are.
   const pressed = actReading(
     {
       acts: [
@@ -477,9 +476,21 @@ test("the verdict holds each limit and leaves the server's time out of a read", 
           measured: true,
           name: "a press on Spec",
           result: 2,
+          rows: [1],
         },
       ],
-      frames: [frame(990), frame(1_300), frame(5_300)],
+      element: [
+        {
+          identifier: "issue-page-row",
+          label: "requirement r-1",
+          loadTime: 0,
+          name: "text-paint",
+          renderTime: 5_300,
+          row: 1,
+          startTime: 5_300,
+        },
+      ],
+      frames: [frame(990), frame(1_300), frame(5_010)],
       resource: [
         {
           duration: 3_700,
