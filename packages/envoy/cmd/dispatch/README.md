@@ -2009,7 +2009,7 @@ Each loop that runs passes through `duty.RunWoken` starts two passes no closer t
   The subcommands that parse or write documents (`backfill-block-ids`, `backfill-anchor-blocks`, `backfill-graph-store`, `rebuild-refs`) install the store's schema too, after their migration run, so they hold documents to the store's types and not to the file this binary embeds.
   `backfill-files` moves file bytes and parses no document, so it installs no schema.
 
-- The check states migrations (`20261126005334` to `20261126005349`) sort below `20261127114415` and `20261128205540`, and a release after `legion-envoy-v35.58.0`, the first that holds both, brings them.
+- The check states migrations (`20261126005334` to `20261126005349`) sort below `20261127114415` and `20261128205540`, and a release after `legion-envoy-v35.57.0`, the first that holds both, brings them.
   Their `20261126005348` runs two `DO` blocks, which take the census's size exemptions from every pending migration after it, so a store meets them where `20261127114415` and `20261128205540` are applied already, as the release note `check-states-release-order` requires.
   `TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema` holds them back until the runner has applied `20261128205540` (`releasedBeforeTheCheckStates`).
   `20261128105250_ci_check_results_coverage_counts` sorts above them as well, so the same release note asks for a release that holds it before theirs, and `resultsCoverageCensus` in `internal/dispatch/store` records their versions unrun when it takes the census of `20261128105250`.

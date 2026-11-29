@@ -1269,25 +1269,20 @@ test("wake_at is a check report's: a phase completion carrying one is refused, s
 
 // The daemon refuses a phase completion that gives a look id (CHECK_LOOK_ID_UNEXPECTED), so the
 // tool refuses it first, as it refuses a wake there: the agent that meant a report is told so,
-// and no record is read and no grant minted for a call the daemon would refuse.
+// and no record is read and no grant minted for a call the daemon would refuse. The call carries
+// no verdict, which no phase completion carries and which the tool refuses before it reads the
+// look id, so the refusal here is the look id's own.
 test("look_id is a check report's: a completion giving one without check_opened_at is refused before any request", async () => {
-  for (const verdict of [{ verdict: "pass" }, { verdict: "fail" }, {}]) {
-    const { ops, routes, lookups } = runtime({ ...implementer, role: "tester" });
-    await expect(
-      executePhaseOp(ops, {
-        op: "handoff_complete",
-        summary: "Green.",
-        ...verdict,
-        look_id: LOOK_ID,
-      })
-    ).rejects.toThrow(
-      new Error(
-        "handoff_complete's look_id reports a production check. Send check_opened_at and look_id from the task of the look. A step's completion gives no look id."
-      )
-    );
-    expect(routes).toEqual([]);
-    expect(lookups).toEqual([]);
-  }
+  const { ops, routes, lookups } = runtime({ ...implementer, role: "tester" });
+  await expect(
+    executePhaseOp(ops, { op: "handoff_complete", summary: "Green.", look_id: LOOK_ID })
+  ).rejects.toThrow(
+    new Error(
+      "handoff_complete's look_id reports a production check. Send check_opened_at and look_id from the task of the look. A step's completion gives no look id."
+    )
+  );
+  expect(routes).toEqual([]);
+  expect(lookups).toEqual([]);
 });
 
 test("request_backward_move names the issue an architect returns from accepting, and only a phase worker's own issue", async () => {

@@ -540,8 +540,8 @@ func TestANamedReportFromATestingTurnWithNoLookIDIsNoProductionPass(t *testing.T
 // refusal also says that the look id is answered first. The look id it gives is the current
 // look's, so the refusal holds even for the one id a report may give, and the answer does not
 // echo it. Control, on the issue in testing alone, since a done issue runs no phase: the same
-// phase completion without the look id and without the verdict, which is what a phase completion
-// carries on this branch, is taken.
+// phase completion without the look id and without the verdict, which no phase completion
+// carries, is taken.
 func TestAPhaseCompletionCarryingALookIDIsRefused(t *testing.T) {
 	for _, at := range []phase.Phase{phase.Testing, phase.Done} {
 		t.Run(string(at), func(t *testing.T) {

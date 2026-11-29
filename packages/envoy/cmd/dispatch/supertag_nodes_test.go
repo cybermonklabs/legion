@@ -259,8 +259,8 @@ var checkStatesMigrations = []int{
 
 // releasedBeforeTheCheckStates is the newest type migration of this tree that a release before the
 // check states release holds: 20261128205540_graph_supertags_plan_task_owner, which
-// legion-envoy-v35.58.0 first holds and which no release holding a check states migration
-// precedes. legion-envoy-v35.59.0, the newest release, holds every migration of this tree but
+// legion-envoy-v35.57.0 first holds and which no release holding a check states migration
+// precedes. legion-envoy-v35.59.0 holds every migration of this tree but
 // checkStatesMigrations and three of the CI results migrations: 20261116213930_ci_check_results
 // and 20261120144431_pull_request_heads_attribution_inputs, numbered below them, and
 // 20261128105250_ci_check_results_coverage_counts, numbered above them, which writes no
