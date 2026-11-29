@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 )
@@ -108,5 +109,41 @@ func TestAPIRootIsGitHubsRootOrTheEndpointTrimmed(t *testing.T) {
 		if got := APIRoot(endpoint); got != want {
 			t.Errorf("APIRoot(%q) = %q, want %q", endpoint, got, want)
 		}
+	}
+}
+
+// A Client call made while no SetTransport set a transport keeps its connection when another
+// server of the process closes. httptest.Server.Close also closes the idle connections of
+// http.DefaultTransport (net/http/httptest's Server.Close), and a call that is about to reuse one
+// of them then fails with "http: CloseIdleConnections called". That instant is too short for a test
+// to meet at will, so this test holds what the failure needs: after another server's Close, the
+// next call goes out on the connection the first call left open, not on a new one. Each answer is
+// a 204, which has no body, so the connection is idle again before the call returns.
+func TestAnotherServersCloseLeavesTheDefaultClientsConnectionOpen(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	var from []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		from = append(from, r.RemoteAddr)
+		mu.Unlock()
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	client := Client{Token: "token", API: server.URL + "/repos/acme/widgets"}
+
+	if err := client.Get(context.Background(), "", nil); err != nil {
+		t.Fatalf("the first call: %v", err)
+	}
+	// Another test's server, as that test ends.
+	httptest.NewServer(http.NotFoundHandler()).Close()
+	if err := client.Get(context.Background(), "", nil); err != nil {
+		t.Fatalf("the second call: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(from) != 2 || from[0] != from[1] {
+		t.Fatalf("the two calls came from %v, want both from one connection: another server's Close closed the client's connection", from)
 	}
 }

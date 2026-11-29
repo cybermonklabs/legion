@@ -983,6 +983,45 @@ func TestTheBearerReachesNoOtherHostARedirectNames(t *testing.T) {
 	}
 }
 
+// A client whose bearer transport was given no base keeps its connection when another server of
+// the process closes. httptest.Server.Close also closes the idle connections of
+// http.DefaultTransport (net/http/httptest's Server.Close), and a request that is about to reuse
+// one of them then fails with "http: CloseIdleConnections called", as a request of cmd/legion's
+// tests, which run beside other tests' servers, failed in CI (job 141163584157). That instant is
+// too short for a test to meet at will, so this test holds what the failure needs: after another
+// server's Close, the client's next call goes out on the connection its first call left open, not
+// on a new one. Each answer is a 204, which has no body, so the connection is idle again before the
+// call returns.
+func TestAnotherServersCloseLeavesTheBearerTransportsConnectionOpen(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	var from []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		mu.Lock()
+		from = append(from, r.RemoteAddr)
+		mu.Unlock()
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	client := New(server.URL, BearerTransport(dispatchToken, nil))
+
+	if err := client.PostMessage(context.Background(), "LEGION-1", "first"); err != nil {
+		t.Fatalf("post the first message: %v", err)
+	}
+	// Another test's server, as that test ends.
+	httptest.NewServer(http.NotFoundHandler()).Close()
+	if err := client.PostMessage(context.Background(), "LEGION-1", "second"); err != nil {
+		t.Fatalf("post the second message: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(from) != 2 || from[0] != from[1] {
+		t.Fatalf("the two calls came from %v, want both from one connection: another server's Close closed the client's connection", from)
+	}
+}
+
 func assertBearer(t *testing.T, r *http.Request) {
 	t.Helper()
 	if got := r.Header.Get("Authorization"); got != "Bearer "+dispatchToken {
