@@ -1228,6 +1228,7 @@ export const BLOCK_ATTRIBUTE_LABELS = joinWords("BLOCK_ATTRIBUTE_LABELS", {
   /** The sum of the words that person kept, which the server compares with the words now. */
   kept_text_sum: "sum of the kept words",
   kind: "kind",
+  merges: "merges",
   /** Whether the reader may choose more than one option. */
   multiple: "more than one answer",
   needs: "needs",

@@ -535,12 +535,10 @@ func hasWrittenDefault(typ BlockTypeSchema, attr BlockAttribute) bool {
 
 // nullReadsAbsent reports whether value, what a block of typ holds for its attribute attr, is a
 // null that reads as the block not holding attr: a null where attr has no written default
-// (writtenDefault). The browser editor gives such an attribute no default either - a server
-// attribute, which the server writes into a block or nobody does, and one it may not create yet -
-// so its node holds it as undefined, which y-prosemirror writes into the live document whenever it
-// makes the node, as a paste does, and a read of the live document reads as null (readElement).
-// So an ask block a browser pasted holds `state` null, although the attribute's default is
-// `open`. A null where attr has a written default is no value of it, and is refused.
+// (writtenDefault). What a node the browser editor makes holds for such an attribute is the
+// editor's writtenDefault (packages/proof-editor/src/block-schema.ts): an ask block a browser
+// pasted reads here with `state` null, although the attribute's default is `open`. A null where
+// attr has a written default is no value of it, and is refused.
 func nullReadsAbsent(typ BlockTypeSchema, attr BlockAttribute, value any) bool {
 	return value == nil && !hasWrittenDefault(typ, attr)
 }

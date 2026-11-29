@@ -19,8 +19,8 @@ import (
 // process one version below this build's. A renumber of this build's block schema moves them with
 // the bump.
 const (
-	ReleaseBeforeSchemaVersion   = 8
-	ReleaseBeforeSchemaCreatable = 7
+	ReleaseBeforeSchemaVersion   = 11
+	ReleaseBeforeSchemaCreatable = 8
 )
 
 // UseBlockSchema makes schema the block schema for the rest of t, as if the server had been built

@@ -535,7 +535,7 @@ await test('a pasted typed block carrying a refused block pointer is not read as
 // The shapes of the schema the rules below read: a decision and an ask that a reading
 // closes, an ask attribute, and attributes markdown never carries.
 const readingSchema = {
-  version: 9,
+  version: 12,
   types: [
     {
       name: 'ask',
