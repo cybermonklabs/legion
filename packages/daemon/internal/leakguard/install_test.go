@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"maps"
@@ -381,34 +382,48 @@ func TestTheServedInstallLandsTheCheckAndReplacesWhatWasThere(t *testing.T) {
 // GitHub's tarball of a tag carries the modes git archive gives its members under its tar.umask of
 // 002: 0664 for a file and 0775 for a program. The install takes group and other write off each
 // member's mode, so the installed check's files have the modes they had when the umask of 022
-// made them, 0644 and 0755, whatever umask the launcher runs under: under 002 as well. The test
-// sets the process's umask, so it does not run beside another.
+// made them, 0644 and 0755; it makes every directory of the install 0755, a nested one and its
+// parent among them, and the tag file 0644. It does so whatever umask the launcher runs under:
+// under 002, and under 077, which a role's shell may run and under which a mkdir's mode would land
+// with no bit for group or other, though every role must read and run the check. The test sets the
+// process's umask, so it does not run beside another.
 func TestTheInstalledCheckHasNoGroupOrOtherWriteUnderAnyUmask(t *testing.T) {
+	const deeper = "revert-gate/fixtures/case.txt"
 	members := theCheck(answersItsHelp)
-	want := map[string]os.FileMode{}
-	for name, archived := range map[string]int64{checkName: 0o775, theNeighbour: 0o664, leakguardtest.ReadmeName: 0o664, theFixture: 0o600, theNested: 0o664} {
+	members[deeper] = leakguardtest.Member{Body: "a case the revert gate reads\n"}
+	want := map[string]os.FileMode{
+		".":                    fs.ModeDir | 0o755,
+		"revert-gate":          fs.ModeDir | 0o755,
+		"revert-gate/fixtures": fs.ModeDir | 0o755,
+		tagFile:                0o644,
+	}
+	for name, archived := range map[string]int64{checkName: 0o775, theNeighbour: 0o664, leakguardtest.ReadmeName: 0o664, theFixture: 0o600, theNested: 0o664, deeper: 0o664} {
 		m := members[name]
 		m.Mode = archived
 		members[name] = m
 		want[name] = os.FileMode(archived) &^ 0o022
 	}
 	body := served(t, leakguardtest.GitHubTarball(t, members))
-	dir := filepath.Join(t.TempDir(), "leak-check")
-	umask := syscall.Umask(0o002)
-	_, err := install(t, dir, theTag, body)
-	syscall.Umask(umask)
-	if err != nil {
-		t.Fatalf("install: %v", err)
-	}
-	for name, mode := range want {
-		info, err := os.Lstat(filepath.Join(dir, name))
-		if err != nil {
-			t.Errorf("the install is missing %s: %v", name, err)
-			continue
-		}
-		if got := info.Mode(); got != mode {
-			t.Errorf("the install holds %s as %s from the archive's %o, want %s", name, got, members[name].Mode, mode)
-		}
+	for _, umask := range []int{0o002, 0o077} {
+		t.Run(fmt.Sprintf("umask %03o", umask), func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "leak-check")
+			previous := syscall.Umask(umask)
+			_, err := install(t, dir, theTag, body)
+			syscall.Umask(previous)
+			if err != nil {
+				t.Fatalf("install: %v", err)
+			}
+			for name, mode := range want {
+				info, err := os.Lstat(filepath.Join(dir, name))
+				if err != nil {
+					t.Errorf("the install is missing %s: %v", name, err)
+					continue
+				}
+				if got := info.Mode(); got != mode {
+					t.Errorf("the install holds %s as %s, want %s", name, got, mode)
+				}
+			}
+		})
 	}
 }
 
