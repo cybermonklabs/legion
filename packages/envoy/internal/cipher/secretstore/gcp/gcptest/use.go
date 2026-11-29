@@ -61,19 +61,13 @@ func UseFake(t *testing.T, o *gcp.Options, f *FakeSecretManager) {
 	UseDialTo(o, lis.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
 }
 
-// UseDial makes dial o's client dial (gcp.Options.ClientDial): the one way a test points the Secret
-// Manager client at a stand-in.
-func UseDial(o *gcp.Options, dial func(ctx context.Context, creds *google.Credentials, interceptor grpc.UnaryClientInterceptor) (*secretmanager.Client, error)) {
-	o.ClientDial = dial
-}
-
 // UseDialTo makes o build the GCP writer's client on a connection to target dialed with opts
-// (UseDial). A client built on a connection dialed here ignores the
+// (gcp.Options.ClientDial). A client built on a connection dialed here ignores the
 // client's own dial options, so the interceptor that words every failure is installed on the
 // connection itself, as the real dial installs it, and each call carries the bearer token of the
 // credentials it signs in with (bearerOf).
 func UseDialTo(o *gcp.Options, target string, opts ...grpc.DialOption) {
-	UseDial(o, func(ctx context.Context, creds *google.Credentials, interceptor grpc.UnaryClientInterceptor) (*secretmanager.Client, error) {
+	o.ClientDial = func(ctx context.Context, creds *google.Credentials, interceptor grpc.UnaryClientInterceptor) (*secretmanager.Client, error) {
 		dial := append(slices.Clip(opts), grpc.WithChainUnaryInterceptor(interceptor))
 		if creds != nil && creds.TokenSource != nil {
 			dial = append(dial, grpc.WithPerRPCCredentials(bearerOf{creds.TokenSource}))
@@ -83,7 +77,7 @@ func UseDialTo(o *gcp.Options, target string, opts ...grpc.DialOption) {
 			return nil, err
 		}
 		return secretmanager.NewClient(ctx, option.WithGRPCConn(conn))
-	})
+	}
 }
 
 // bearerOf hands each call the access token source answers, as the real client does; the fake
@@ -367,25 +361,6 @@ func Failing(tb testing.TB) gcp.Options {
 			return nil, fail("ClientDial")
 		},
 		FindGcloud: func() (string, error) { return "", fail("FindGcloud") },
-	}
-}
-
-// Unreachable are options whose every collaborator panics, for a caller with no test to fail: a
-// writer opened with them reaches no Google, and stops the whole run naming the collaborator.
-func Unreachable() gcp.Options {
-	stop := func(what string) {
-		panic("a GCP writer used " + what + " from options no test armed (gcptest.Unreachable): no fake arrived")
-	}
-	return gcp.Options{
-		CredentialsFile:   func(context.Context, string) (*google.Credentials, error) { stop("CredentialsFile"); return nil, nil },
-		MetadataToken:     func(context.Context) (*google.Credentials, error) { stop("MetadataToken"); return nil, nil },
-		MetadataPrincipal: func(context.Context) string { stop("MetadataPrincipal"); return "" },
-		Userinfo:          func(context.Context, *google.Credentials) (string, error) { stop("Userinfo"); return "", nil },
-		ClientDial: func(context.Context, *google.Credentials, grpc.UnaryClientInterceptor) (*secretmanager.Client, error) {
-			stop("ClientDial")
-			return nil, nil
-		},
-		FindGcloud: func() (string, error) { stop("FindGcloud"); return "", nil },
 	}
 }
 

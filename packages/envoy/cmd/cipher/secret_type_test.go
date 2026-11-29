@@ -72,7 +72,7 @@ func TestSecretOldClassifierFlagIsUnknown(t *testing.T) {
 	for _, form := range []string{"create", "retag", "set", "show", "list", "delete", "restore"} {
 		for _, old := range [][]string{{"--kind", "google-login"}, {"--kind=google-login"}} {
 			args := append([]string{form, "TYPE_NOT_A_SECRET"}, old...)
-			_, stderr, code := runSecret(args...)
+			_, stderr, code := runSecret(t, args...)
 			if code != exitUsageError || !strings.Contains(stderr, "flag provided but not defined") || !strings.Contains(stderr, "--type") {
 				t.Errorf("%v: exit %d stderr %q; want an unknown flag naming --type", args, code, stderr)
 			}

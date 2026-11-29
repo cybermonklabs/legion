@@ -338,7 +338,7 @@ func TestGCPPrintedCommandsCarryTheCredentialsFileItSignedInWith(t *testing.T) {
 }
 
 // useProductionShapedDial serves fake over TLS on loopback (HTTP/2, as gRPC needs) for the rest of
-// t, and points o's dial at it (gcptest.UseDial) as the writer's own dial does it: through
+// t, and points o's dial at it (gcp.Options.ClientDial) as the writer's own dial does it: through
 // option.WithCredentials, so the credential's token source is spent by Google's own transport
 // (cloud.google.com/go/auth and its oauth2adapt), not by the test's bearerOf.
 func useProductionShapedDial(t *testing.T, o *gcp.Options, fake *gcptest.FakeSecretManager) {
@@ -351,12 +351,12 @@ func useProductionShapedDial(t *testing.T, o *gcp.Options, fake *gcptest.FakeSec
 	t.Cleanup(listener.Close)
 	roots := x509.NewCertPool()
 	roots.AddCert(listener.Certificate())
-	gcptest.UseDial(o, func(ctx context.Context, creds *google.Credentials, interceptor grpc.UnaryClientInterceptor) (*secretmanager.Client, error) {
+	o.ClientDial = func(ctx context.Context, creds *google.Credentials, interceptor grpc.UnaryClientInterceptor) (*secretmanager.Client, error) {
 		return secretmanager.NewClient(ctx, option.WithCredentials(creds), option.WithLogger(slog.New(slog.DiscardHandler)),
 			option.WithEndpoint(listener.Listener.Addr().String()),
 			option.WithGRPCDialOption(grpc.WithTransportCredentials(credentials.NewTLS(&tls.Config{RootCAs: roots}))),
 			option.WithGRPCDialOption(grpc.WithChainUnaryInterceptor(interceptor)))
-	})
+	}
 }
 
 // TestGCPStoreCallUnderARefusedTokenRefreshPrintsItsClass: a store call whose credential's token

@@ -35,24 +35,19 @@ func Use(t *testing.T, o *awsstore.Options, sm awsstore.WriterAPI, account, arn 
 	for _, name := range signInVariables {
 		t.Setenv(name, "")
 	}
-	UseClients(o, func(context.Context, string) (awsstore.WriterAPI, awsstore.STSAPI, []aws.CredentialSource, error) {
+	o.Clients = func(context.Context, string) (awsstore.WriterAPI, awsstore.STSAPI, []aws.CredentialSource, error) {
 		return sm, STS{Account: account, ARN: arn}, nil, nil
-	})
-}
-
-// UseClients makes clients the Clients o opens an AWS writer with.
-func UseClients(o *awsstore.Options, clients func(ctx context.Context, region string) (awsstore.WriterAPI, awsstore.STSAPI, []aws.CredentialSource, error)) {
-	o.Clients = clients
+	}
 }
 
 // UseSources makes the clients o opens an AWS writer with report sources as the credential sources
 // the SDK resolved, over the Clients o holds now.
 func UseSources(o *awsstore.Options, sources []aws.CredentialSource) {
 	inner := o.Clients
-	UseClients(o, func(ctx context.Context, region string) (awsstore.WriterAPI, awsstore.STSAPI, []aws.CredentialSource, error) {
+	o.Clients = func(ctx context.Context, region string) (awsstore.WriterAPI, awsstore.STSAPI, []aws.CredentialSource, error) {
 		sm, st, _, err := inner(ctx, region)
 		return sm, st, sources, err
-	})
+	}
 }
 
 // UseSDKLoading makes o load the AWS SDK's own sign-in, the production default, for a test of that
@@ -68,14 +63,6 @@ func Failing(t testing.TB) awsstore.Options {
 	return awsstore.Options{Clients: func(context.Context, string) (awsstore.WriterAPI, awsstore.STSAPI, []aws.CredentialSource, error) {
 		t.Errorf("an AWS writer loaded its clients from options the test did not arm (awstest.Failing): no fake arrived")
 		return nil, nil, nil, errUnarmed
-	}}
-}
-
-// Unreachable are options whose every collaborator panics, for a caller with no test to fail: a
-// writer opened with them reaches no real AWS, and stops the whole run naming the call.
-func Unreachable() awsstore.Options {
-	return awsstore.Options{Clients: func(context.Context, string) (awsstore.WriterAPI, awsstore.STSAPI, []aws.CredentialSource, error) {
-		panic("an AWS writer loaded its clients from options no test armed (awstest.Unreachable): no fake arrived")
 	}}
 }
 

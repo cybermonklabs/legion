@@ -31,13 +31,8 @@ func newTestStores(t *testing.T) *testStores {
 	return &testStores{aws: awstest.Failing(t), gcp: gcptest.Failing(t)}
 }
 
-// unarmedStores are testStores whose every collaborator panics, for a form run with no test to
-// fail (runSecret).
-func unarmedStores() *testStores {
-	return &testStores{aws: awstest.Unreachable(), gcp: gcptest.Unreachable()}
-}
-
-// env is the secretEnv a form opens its store with: every store's options.
-func (s *testStores) env() secretEnv {
-	return secretEnv{writers: secretstore.WriterOptions{CallDeadline: s.callDeadline, Stores: []secretstore.StoreOptions{s.aws, s.gcp, s.memory}}}
+// env is the writer options a form opens its store with: every store's options, the call deadline,
+// and runChild, which runs every child a form starts, as main's do.
+func (s *testStores) env() secretstore.WriterOptions {
+	return secretstore.WriterOptions{Run: runChild, CallDeadline: s.callDeadline, Stores: []secretstore.StoreOptions{s.aws, s.gcp, s.memory}}
 }

@@ -59,9 +59,9 @@ func e2eRig(t *testing.T, store string, options ...ciphertest.Option) (rig *ciph
 	switch store {
 	case "aws":
 		rig, local := awsRig(t, options...)
-		awstest.UseClients(&stores.aws, func(context.Context, string) (awsstore.WriterAPI, awsstore.STSAPI, []aws.CredentialSource, error) {
+		stores.aws.Clients = func(context.Context, string) (awsstore.WriterAPI, awsstore.STSAPI, []aws.CredentialSource, error) {
 			return local, awstest.STS{Account: testAccount, ARN: "arn:aws:sts::" + testAccount + ":assumed-role/AWSReservedSSO_User_abc/" + rigOperator}, nil, nil
-		})
+		}
 		return rig, func(s memory.Secret) { local.Put(awsSecret(s)) }, stores
 	case "memory":
 		path := filepath.Join(t.TempDir(), "secrets.json")

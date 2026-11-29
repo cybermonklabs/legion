@@ -53,14 +53,14 @@ func gcpInterceptor(t *testing.T) grpc.UnaryClientInterceptor {
 	gcptest.UseNoGcloud(t, &stores.gcp)
 	gcptest.UseLentAccessToken(t, &stores.gcp, "lent-interceptor-token", "ada@example.com")
 	var interceptor grpc.UnaryClientInterceptor
-	gcptest.UseDial(&stores.gcp, func(ctx context.Context, _ *google.Credentials, i grpc.UnaryClientInterceptor) (*secretmanager.Client, error) {
+	stores.gcp.ClientDial = func(ctx context.Context, _ *google.Credentials, i grpc.UnaryClientInterceptor) (*secretmanager.Client, error) {
 		interceptor = i
 		conn, err := grpc.NewClient("127.0.0.1:1", grpc.WithTransportCredentials(insecure.NewCredentials()))
 		if err != nil {
 			return nil, err
 		}
 		return secretmanager.NewClient(ctx, option.WithGRPCConn(conn))
-	})
+	}
 	w, err := openSecretBackend(context.Background(), stores.env(), cipheraddr.New("https://broker.example"), gcpTestSettings())
 	if err != nil {
 		t.Fatal(err)

@@ -183,7 +183,7 @@ func TestTheBrokersSettingsPrintOnlyAsItsAddressLetsThem(t *testing.T) {
 				if !clean {
 					t.Setenv("AGENT_SECRETS_URL", strings.Replace(brokerURLFromEnv(t), "http://", "http://demouser7q:demopass9z-not-a-secret@", 1))
 				}
-				_, stderr, code := runSecret("list")
+				_, stderr, code := runSecret(t, "list")
 				if code == 0 {
 					t.Fatalf("exit 0, stderr %q; want a refusal of the settings", stderr)
 				}
@@ -232,7 +232,7 @@ func TestTheMemoryStoresFilePrintsOnlyAsItsAddressLetsIt(t *testing.T) {
 				if !clean {
 					t.Setenv("AGENT_SECRETS_URL", strings.Replace(brokerURLFromEnv(t), "http://", "http://demouser7q:demopass9z-not-a-secret@", 1))
 				}
-				_, stderr, code := runSecret("list")
+				_, stderr, code := runSecret(t, "list")
 				if code != row.exit {
 					t.Fatalf("exit %d, stderr %q; want %d", code, stderr, row.exit)
 				}

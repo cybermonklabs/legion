@@ -40,20 +40,3 @@ func TestOptionsForAnswersAStoresOwnOptionsAndRefusesWhatItCannotUse(t *testing.
 		t.Fatalf("OptionsFor with two entries for alpha = %v; want a refusal", err)
 	}
 }
-
-// TestCheckStoresRefusesOptionsForAStoreTheBuildDoesNotHold: options under an ID no store of the
-// build has, a misspelled one, would reach no writer, so they are refused naming the ID.
-// Control: options for held stores pass.
-func TestCheckStoresRefusesOptionsForAStoreTheBuildDoesNotHold(t *testing.T) {
-	t.Parallel()
-	held := []string{"alpha", "beta"}
-	if err := (secretstore.WriterOptions{Stores: []secretstore.StoreOptions{alphaOptions{}, betaOptions{}}}).CheckStores(held); err != nil {
-		t.Fatalf("control: options for held stores = %v", err)
-	}
-	if err := (secretstore.WriterOptions{Stores: []secretstore.StoreOptions{betaOptions{}}}).CheckStores([]string{"alpha"}); err == nil || !strings.Contains(err.Error(), `"beta"`) {
-		t.Fatalf("options for a store the build does not hold = %v; want a refusal naming it", err)
-	}
-	if err := (secretstore.WriterOptions{Stores: []secretstore.StoreOptions{nil}}).CheckStores(held); err == nil {
-		t.Fatal("a nil entry was accepted")
-	}
-}

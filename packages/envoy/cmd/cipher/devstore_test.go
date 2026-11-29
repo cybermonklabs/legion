@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 )
 
 // TestADevelopmentStoreIsWrittenOnlyForABrokerOnThisMachine: the memory store is a local stack's
@@ -29,7 +30,7 @@ func TestADevelopmentStoreIsWrittenOnlyForABrokerOnThisMachine(t *testing.T) {
 		{"https://broker.example", false},
 		{"https://10.0.0.7", false},
 	} {
-		w, err := openSecretBackend(context.Background(), secretEnv{}, cipheraddr.New(row.broker), memorySettings(path))
+		w, err := openSecretBackend(context.Background(), secretstore.WriterOptions{}, cipheraddr.New(row.broker), memorySettings(path))
 		switch {
 		case row.opens && err != nil:
 			t.Errorf("control: %s: %v, want the writer opened", row.broker, err)

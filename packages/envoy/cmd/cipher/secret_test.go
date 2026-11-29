@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	awsstore "github.com/sjawhar/envoy/internal/cipher/secretstore/aws"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/aws/awstest"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
@@ -389,10 +390,11 @@ func useStdin(t *testing.T, value string) {
 }
 
 // runSecret runs `agent-secrets secret <args>` in-process with no fake armed: each store it can
-// open has options that panic on first use (unarmedStores), so a form that opens one stops the run
-// instead of reaching a real cloud. A test whose form opens a store runs it with runSecretOn.
-func runSecret(args ...string) (stdout, stderr string, code int) {
-	return runSecretIn(unarmedStores().env(), args...)
+// open has options that fail t on first use (newTestStores), so a form that opens one fails the
+// test instead of reaching a real cloud. A test whose form opens a store runs it with runSecretOn.
+func runSecret(t *testing.T, args ...string) (stdout, stderr string, code int) {
+	t.Helper()
+	return runSecretIn(newTestStores(t).env(), args...)
 }
 
 // runSecretOn runs `agent-secrets secret <args>` in-process with the fakes stores holds.
@@ -401,10 +403,10 @@ func runSecretOn(t *testing.T, stores *testStores, args ...string) (stdout, stde
 	return runSecretIn(stores.env(), args...)
 }
 
-// runSecretIn runs `agent-secrets secret <args>` in-process with env.
-func runSecretIn(env secretEnv, args ...string) (stdout, stderr string, code int) {
+// runSecretIn runs `agent-secrets secret <args>` in-process with opts.
+func runSecretIn(opts secretstore.WriterOptions, args ...string) (stdout, stderr string, code int) {
 	var out, errOut bytes.Buffer
-	code = runSecretForms(env, args, &out, &errOut)
+	code = runSecretForms(opts, args, &out, &errOut)
 	return out.String(), errOut.String(), code
 }
 
@@ -422,7 +424,7 @@ func TestSecretFormsRefuseProfileFlag(t *testing.T) {
 		for _, flag := range [][]string{{"--profile", "p"}, {"--profile=p"}} {
 			args := append(append([]string{}, form...), flag...)
 			t.Run(form[0]+" "+flag[0], func(t *testing.T) {
-				_, stderr, code := runSecret(args...)
+				_, stderr, code := runSecret(t, args...)
 				if code != exitUsageError {
 					t.Fatalf("exit %d, stderr %q; want %d", code, stderr, exitUsageError)
 				}
@@ -568,10 +570,10 @@ func TestAWSRefusalNamesTheSourceAndTheChoice(t *testing.T) {
 
 			// A sign-in in another account is refused, and the refusal says how to choose another.
 			inner := stores.aws.Clients
-			awstest.UseClients(&stores.aws, func(ctx context.Context, region string) (awsstore.WriterAPI, awsstore.STSAPI, []aws.CredentialSource, error) {
+			stores.aws.Clients = func(ctx context.Context, region string) (awsstore.WriterAPI, awsstore.STSAPI, []aws.CredentialSource, error) {
 				sm, _, sources, err := inner(ctx, region)
 				return sm, awstest.STS{Account: "999999999999", ARN: "arn:aws:sts::999999999999:assumed-role/AWSReservedSSO_User_abc123/ada@example.com"}, sources, err
-			})
+			}
 			_, stderr, code = runSecretOn(t, stores, "list")
 			if want := "sign in to account " + testAccount + "; " + row.another; code != 1 || !strings.Contains(stderr, want) {
 				t.Fatalf("list in another account: exit %d, stderr %q; want 1 naming %q", code, stderr, want)
@@ -657,10 +659,10 @@ func TestSecretRefusesSettingsInconsistentWithKeyARN(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_test.go:683).
 	calledAWS := false
 	stores := newTestStores(t)
-	awstest.UseClients(&stores.aws, func(context.Context, string) (awsstore.WriterAPI, awsstore.STSAPI, []aws.CredentialSource, error) {
+	stores.aws.Clients = func(context.Context, string) (awsstore.WriterAPI, awsstore.STSAPI, []aws.CredentialSource, error) {
 		calledAWS = true
 		return nil, nil, nil, fmt.Errorf("the AWS clients must not load")
-	})
+	}
 	region, account := awsstore.KeyARNParts(awstest.KeyARN)
 	for _, tc := range []struct {
 		name     string
@@ -717,14 +719,14 @@ func storeOpens(t *testing.T) (*testStores, func() int) {
 	t.Helper()
 	var opened atomic.Int32
 	stores := newTestStores(t)
-	awstest.UseClients(&stores.aws, func(context.Context, string) (awsstore.WriterAPI, awsstore.STSAPI, []aws.CredentialSource, error) {
+	stores.aws.Clients = func(context.Context, string) (awsstore.WriterAPI, awsstore.STSAPI, []aws.CredentialSource, error) {
 		opened.Add(1)
 		return nil, nil, nil, fmt.Errorf("the AWS clients must not load")
-	})
-	gcptest.UseDial(&stores.gcp, func(context.Context, *google.Credentials, grpc.UnaryClientInterceptor) (*secretmanager.Client, error) {
+	}
+	stores.gcp.ClientDial = func(context.Context, *google.Credentials, grpc.UnaryClientInterceptor) (*secretmanager.Client, error) {
 		opened.Add(1)
 		return nil, fmt.Errorf("the Secret Manager client must not be dialled")
-	})
+	}
 	gcptest.UseLentAccessToken(t, &stores.gcp, "lent-store-opens-token", "ada@example.com")
 	stores.memory.Opened = func(*memory.Writer) { opened.Add(1) }
 	return stores, func() int { return int(opened.Load()) }
@@ -2036,10 +2038,10 @@ func TestSecretFormsSignInInTheBrokersRegion(t *testing.T) {
 	startSecretBroker(t, servedBy(local))
 	var regions []string
 	stores := newTestStores(t)
-	awstest.UseClients(&stores.aws, func(_ context.Context, region string) (awsstore.WriterAPI, awsstore.STSAPI, []aws.CredentialSource, error) {
+	stores.aws.Clients = func(_ context.Context, region string) (awsstore.WriterAPI, awsstore.STSAPI, []aws.CredentialSource, error) {
 		regions = append(regions, region)
 		return local, awstest.STS{Account: testAccount, ARN: adaSignIn}, nil, nil
-	})
+	}
 	useStdin(t, "v2")
 	for _, args := range [][]string{{"list"}, {"set", "HELD_KEY"}, {"show", "HELD_KEY"}} {
 		if _, stderr, code := runSecretOn(t, stores, args...); code != 0 {

@@ -37,21 +37,3 @@ func OptionsFor[T StoreOptions](opts WriterOptions) (T, error) {
 	}
 	return found, nil
 }
-
-// CheckStores refuses options whose ID names none of ids, the IDs of the stores this build holds:
-// options under a misspelled or removed store's ID would otherwise reach no writer.
-func (o WriterOptions) CheckStores(ids []string) error {
-	for _, s := range o.Stores {
-		if s == nil {
-			return fmt.Errorf("the writer options hold a nil entry")
-		}
-		known := false
-		for _, id := range ids {
-			known = known || s.StoreID() == id
-		}
-		if !known {
-			return fmt.Errorf("the writer options name the store %q, which this build does not hold (it holds %v)", s.StoreID(), ids)
-		}
-	}
-	return nil
-}

@@ -39,7 +39,7 @@ func TestTheTagFlagTableHoldsEveryTagFlag(t *testing.T) {
 	}
 	help := map[string]string{}
 	for _, form := range []string{"create", "retag"} {
-		_, stderr, code := runSecret(form, "-h")
+		_, stderr, code := runSecret(t, form, "-h")
 		if code != 0 {
 			t.Fatalf("secret %s -h: exit %d, stderr %q", form, code, stderr)
 		}
