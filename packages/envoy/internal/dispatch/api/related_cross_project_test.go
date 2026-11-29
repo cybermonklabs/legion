@@ -895,9 +895,10 @@ func TestCrossProjectRelatedAnswersWithLessThanTheGraceLeft(t *testing.T) {
 	refreshTermStats(t, database, "XEDGE")
 	processAllPending(t, database, embedder)
 
+	// The check a create of alice's runs, under the viewer she resolves to.
+	marked := context.WithValue(testViewer(t, context.Background(), personViewer(t, database, "alice")), heldReadKey{}, true)
 	started := time.Now()
 	meaningDeadline := started.Add(relatedMeaningAllowance)
-	marked := context.WithValue(context.Background(), heldReadKey{}, true)
 	suggestions := answeredBeforeTheBinaryDeadline(t, "the check", func() *model.Suggestions {
 		answer, _ := srv.runRelatedCheck(marked, relatedInput{
 			project: "XEDGE", text: crossProjectQuestion, title: crossProjectQuestion, question: true,

@@ -35,14 +35,21 @@ create policy viewer on public.projects for all to public
 		or (select dispatch_viewer_open() and not dispatch_viewer_private())
 		or (projects.key = any((select dispatch_viewer_sees())::text[]) or ((select dispatch_viewer_open()) and projects.visibility = 'public')));
 
+-- issues spells the list arm as containment, (select dispatch_viewer_sees()) @> array[project_key],
+-- which answers what project_key = any(...) answers for its key, never null. A plan cannot decide
+-- the arms before it, init plans run at execution, so it costs this one on every row it reads: an
+-- = any over an array no plan can size it costs as ten comparisons, which on issues, the table
+-- every walk of the tree reads, made a generic plan probe an index for each row it walks rather
+-- than hash the table once (the priorities read with a project named,
+-- api.TestThePrioritiesReadKeepsItsPlansWithAProjectNamed), and the containment costs as one.
 alter table public.issues enable row level security;
 create policy viewer on public.issues for all to public
 	using ((select not dispatch_request_role())
 		or (select dispatch_viewer_open() and not dispatch_viewer_private())
-		or (issues.project_key = any((select dispatch_viewer_sees())::text[]) or dispatch_sees_project(issues.project_key)))
+		or ((select dispatch_viewer_sees())::text[] @> array[issues.project_key] or dispatch_sees_project(issues.project_key)))
 	with check ((select not dispatch_request_role())
 		or (select dispatch_viewer_open() and not dispatch_viewer_private())
-		or (issues.project_key = any((select dispatch_viewer_sees())::text[]) or dispatch_sees_project(issues.project_key)));
+		or ((select dispatch_viewer_sees())::text[] @> array[issues.project_key] or dispatch_sees_project(issues.project_key)));
 
 alter table public.repo_projects enable row level security;
 create policy viewer on public.repo_projects for all to public

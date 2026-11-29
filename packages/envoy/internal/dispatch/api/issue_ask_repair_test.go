@@ -762,7 +762,8 @@ func TestARepairPassThatFailsOneIssueStillMovesTheWindowAndRetriesIt(t *testing.
 	deps.Docs = wrapper
 	s := &server{deps: deps}
 
-	markedSince, retry := s.repairIssueAsksOnTick(ctx, nil, nil)
+	// Each pass is the repair loop's (RunIssueAskRepair), which runs under the system-work mark.
+	markedSince, retry := s.repairIssueAsksOnTick(loopContext(ctx), nil, nil)
 	if markedSince == nil {
 		t.Fatal("the pass that failed one issue left the window unbounded")
 	}
@@ -776,7 +777,7 @@ func TestARepairPassThatFailsOneIssueStillMovesTheWindowAndRetriesIt(t *testing.
 		t.Fatalf("mark the remarked document again: %v", err)
 	}
 
-	next, retry := s.repairIssueAsksOnTick(ctx, markedSince, retry)
+	next, retry := s.repairIssueAsksOnTick(loopContext(ctx), markedSince, retry)
 	if got, want := wrapper.takeWrites(), map[string]int{failing.Key: 1, remarked.Key: 1}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the second pass wrote the issues' documents %v times, want %v: the failed issue again and the document marked since", got, want)
 	}
@@ -825,7 +826,8 @@ func TestTheBlockIndexAfterTheBootRepairIndexesAClosedIssuesDocument(t *testing.
 	latest := latestVersion(t, f.database, issue.PrimaryArtifactID).Number
 
 	markedSince := time.Now().Add(-IssueAskRepairInterval)
-	repair, err := RepairIssueAsks(ctx, f.deps, &markedSince)
+	// The boot's repair, which cmd/dispatch runs under the system-work mark.
+	repair, err := RepairIssueAsks(loopContext(ctx), f.deps, &markedSince)
 	if err != nil {
 		t.Fatalf("boot repair: %v", err)
 	}

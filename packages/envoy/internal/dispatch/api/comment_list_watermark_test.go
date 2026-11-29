@@ -75,7 +75,9 @@ func TestADeliveryClaimMovesTheCommentListsValidator(t *testing.T) {
 	before := commentListValidator(t, handler, target, "GET "+target)
 	lastSeq := issueLastSeq(t, database, issue.Key)
 
-	ctx := context.Background()
+	// The claim the comment's own delivery makes, on a copy of its author's request: under the
+	// viewer of alice, who wrote the comment.
+	ctx := asPerson(t, served, "alice")
 	tx, err := served.begin(ctx)
 	if err != nil {
 		t.Fatalf("open the claim's transaction: %v", err)
@@ -109,7 +111,9 @@ func TestADeliveryResolutionMovesTheCommentListsValidator(t *testing.T) {
 	comment := createReferenceAPIComment(t, handler, issue.Key, "A comment whose delivery is about to be resolved.")
 	target := commentListOf(issue.Key)
 
-	ctx := context.Background()
+	// The claim and the resolution the comment's delivery writes, on a copy of its author's
+	// request: under the viewer of alice, who wrote the comment.
+	ctx := asPerson(t, served, "alice")
 	tx, err := served.begin(ctx)
 	if err != nil {
 		t.Fatalf("open the claim's transaction: %v", err)
