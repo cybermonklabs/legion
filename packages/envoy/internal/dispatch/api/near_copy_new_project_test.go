@@ -31,19 +31,18 @@ func basisGateRequirements(title string) string {
 }
 
 // TestANewProjectsFirstIssuesMeetTheNearCopyGateWithoutItsEvalsDocument: in a project the create
-// route makes, and so seeds with its evals-md (dispatch://INFRA-2916, R5), the daemon's basis-gate
-// proof files its eight issues in its order, with its titles and specs, and the near-copy gate
-// answers each and lets each in. The term statistics are the ones the first create's related
-// check refreshes, of the project as it stands after that create, as in the proof, where nothing
-// refreshes them again: the document, the first issue and its spec.
+// route makes, and so seeds with its evals-md, the daemon's basis-gate proof files its eight issues
+// in its order, with its titles and specs, and the near-copy gate answers each and lets each in.
+// The term statistics are the ones the first create's related check refreshes, of the project as it
+// stands after that create, as in the proof, where nothing refreshes them again: the document, the
+// first issue and its spec.
 //
 // The fourth issue's spec is the second's template under another heading, so it shares ten of
 // its thirteen words with that open issue. With the document in the statistics, "ship", which the
 // document, the first issue and its spec hold, weighed 0.13 where each other word weighed 0.98,
-// and the fourth scored 0.82 against the second and was refused 409 POSSIBLE_DUPLICATE, as the
-// proof was in CI. The gate leaves the document out of its statistics (pickNearCopyTerms), so
-// every one of those words weighs alike and the fourth scores 10/13, below the refusal bar, as it
-// did before projects were seeded.
+// and the fourth scored 0.82 against the second and was refused 409 POSSIBLE_DUPLICATE. The gate
+// leaves the document out of its statistics (pickNearCopyTerms), so every one of those words weighs
+// alike and the fourth scores 10/13, below the refusal bar.
 func TestANewProjectsFirstIssuesMeetTheNearCopyGateWithoutItsEvalsDocument(t *testing.T) {
 	t.Parallel()
 	handler, _, _, srv := newRegisteredTestServer(t, testServerOptions{duplicateBound: nearCopyVerdictBound(t)})

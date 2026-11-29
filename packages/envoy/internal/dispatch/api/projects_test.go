@@ -49,8 +49,7 @@ func TestCreateProjectRejectsDuplicateKeyWithProjectExists(t *testing.T) {
 	}
 }
 
-// seededSlugs is every eval of the seeded catalogue (dispatch://INFRA-2916/artifact/plan-md, "The
-// seeded catalogue").
+// seededSlugs is every eval of the seeded catalogue.
 var seededSlugs = []string{
 	evals.SlugDeployFrequency, evals.SlugChangeFailRate, evals.SlugFailedDeployRecovery, evals.SlugMergeToProduction,
 	evals.SlugFirstCommitToProduction, evals.SlugOpenToProduction, evals.SlugPROpenToMerge, evals.SlugDeployRunSuccess,
@@ -59,7 +58,7 @@ var seededSlugs = []string{
 	evals.SlugLegionSlotWait, evals.SlugLegionRework, evals.SlugLegionSplitting,
 }
 
-// A project created through the API holds the seeded catalogue as it is created (R5): its
+// A project created through the API holds the seeded catalogue as it is created: its
 // evals-md, read through the project's artifact route, holds one section per seeded eval, and the
 // registry holds version 1 of each, written by the seed, computed with no number rule, whose
 // doc_block is a block of that document, with its series. A second create of the same key is

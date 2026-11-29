@@ -44,15 +44,15 @@ func TestTheBarAddsNoReplicaRoute(t *testing.T) {
 	// /api/v1/delivery and an item route of one id are left alone.
 	//
 	// One route carrying "items" is argued for rather than renamed. GET
-	// /api/v1/projects/{key}/evals/{slug}/items (dispatch://INFRA-2916/spec#b-r7) pages, by limit
-	// and offset, the rows behind one eval's number: the pull requests, runs or issues it counted
-	// in a window. It serves no snapshot of the issues and documents, no delta and no cursor, so no
-	// browser can build a replica of the graph from it, and its caller is the Delivery page, not
-	// the bar. R2 of dispatch://INFRA-1042 refuses a replica, not the list behind one number. Only
-	// that method and path, matched exactly, are exempt: every other "items" segment is refused.
-	// The argument is held below as far as the route's own shapes state it: the query keys it
-	// declares (evalItemsQueryKeys, every other of which it refuses) page by limit and offset and
-	// name no cursor, mark or delta, and its answer (evalItemsResponse) carries none either.
+	// /api/v1/projects/{key}/evals/{slug}/items pages, by limit and offset, the rows behind one
+	// eval's number: the pull requests, runs or issues it counted in a window. It serves no
+	// snapshot of the issues and documents, no delta and no cursor, so no browser can build a
+	// replica of the graph from it, and its caller is the Delivery page, not the bar. The decision
+	// this test holds refuses a replica, not the list behind one number. Only that method and
+	// path, matched exactly, are exempt: every other "items" segment is refused. The argument is
+	// held below as far as the route's own shapes state it: the query keys it declares
+	// (evalItemsQueryKeys, every other of which it refuses) page by limit and offset and name no
+	// cursor, mark or delta, and its answer (evalItemsResponse) carries none either.
 	const evalItems = http.MethodGet + " /api/v1/projects/{key}/evals/{slug}/items"
 	replicaWord := func(name string) bool {
 		return slices.ContainsFunc([]string{"cursor", "since", "after", "before", "delta", "next", "token", "changed"}, func(word string) bool {

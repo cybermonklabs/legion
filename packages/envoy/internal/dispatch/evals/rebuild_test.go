@@ -22,9 +22,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// rebuild_test.go holds the checks of the restarts (dispatch://INFRA-2916): a release, a lost
-// change cursor, and the delivery settings the rows stand built under gone, each rebuilt aside and
-// flipped once (rebuild.go).
+// rebuild_test.go holds the checks of the restarts: a release, a lost change cursor, and the
+// delivery settings the rows stand built under gone, each rebuilt aside and flipped once
+// (rebuild.go).
 
 // release makes the rig's next passes a new build's, run by a process of its own: a release, which
 // a process whose first pass finds the rows served by another build rebuilds.
@@ -454,7 +454,7 @@ func TestAChangeDuringARebuildIsNeitherLostNorOverwritten(t *testing.T) {
 
 // TestAFreshDatabasesFirstWalkCommitsDayByDay: a database no rows are served of has nothing to keep
 // serving, so its first walk builds every family in the open, a day a transaction, each day
-// readable once written and "no data" before (k12's rule), and stages nothing: no rebuild begins.
+// readable once written and "no data" before, and stages nothing: no rebuild begins.
 // Over the delivery and Legion histories with their pull requests' attribution inputs read, so the
 // delivery days hold rows of projects, of plain owner keys and of owner keys that carry lists
 // (owners.go), and a project reads its own rows with both kinds of key, walked two days a pass:

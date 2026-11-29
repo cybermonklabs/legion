@@ -90,8 +90,8 @@ func TestListProjectArtifactsIncludesIssueArtifactsExceptPrimaries(t *testing.T)
 	}
 	projectDocument := createProjectDocument(t, handler, "CORE", "Design notes", "# Design notes\n")
 
-	// A project made through the route holds its seeded evals-md first (dispatch://INFRA-2916, R5),
-	// a document of the project's own like the one created here.
+	// A project made through the route holds its seeded evals-md first, a document of the
+	// project's own like the one created here.
 	listed := dispatchRequest(t, handler, http.MethodGet, "/api/v1/projects/CORE/artifacts", nil, "alice")
 	if listed.Code != http.StatusOK {
 		t.Fatalf("list project artifacts: status=%d body=%s", listed.Code, listed.Body.String())

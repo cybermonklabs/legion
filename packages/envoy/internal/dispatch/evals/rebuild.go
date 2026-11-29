@@ -16,15 +16,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 )
 
-// rebuild.go is the verified rebuild (dispatch://INFRA-2916): how stored rows that serve readers
-// are rebuilt where no input changed and every day may have moved. A release (a process whose
-// first pass finds the rows served by another build), a lost change cursor, and delivery settings
-// the rows stand built under that are not recorded each rebuild the served families
-// (eval_days_serving) aside and make what moved visible in one short commit. A family no rows are
-// served of yet, a database's or a project's first seen, has nothing to keep serving: its walk
-// builds it in the open, one day of every key a commit that moves its serving record past it
-// (walkWrite, recordWalkIn), each day and every window through it readable once written and "no
-// data" before (Built.Withhold).
+// rebuild.go is the verified rebuild: how stored rows that serve readers are rebuilt where no
+// input changed and every day may have moved. A release (a process whose first pass finds the rows
+// served by another build), a lost change cursor, and delivery settings the rows stand built under
+// that are not recorded each rebuild the served families (eval_days_serving) aside and make what
+// moved visible in one short commit. A family no rows are served of yet, a database's or a
+// project's first seen, has nothing to keep serving: its walk builds it in the open, one day of
+// every key a commit that moves its serving record past it (walkWrite, recordWalkIn), each day and
+// every window through it readable once written and "no data" before (Built.Withhold).
 //
 //   - The stored rows keep serving through the rebuild. A rebuild walks each family's days as a
 //     walk does (walkDays, with the walk's own builders and first input days), a batch a pass, and
@@ -32,7 +31,7 @@ import (
 //     eval_rebuild_members, migration 20261117100021), op `u` or `d`; each batch's staged rows and
 //     its progress commit together, in a short transaction, so a pass that fails resumes where the
 //     last batch left it.
-//   - A page writes in the open during a rebuild, as it does at any time (R14), and judges each
+//   - A page writes in the open during a rebuild, as it does at any time, and judges each
 //     day's zero rows by what the stored rows are whole through (servingNext), so it keeps them.
 //     Every statement that writes day rows or members, whatever process runs it, an older
 //     build's during a roll among them, queues the days it touched that the rebuild had built, and

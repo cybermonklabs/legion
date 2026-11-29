@@ -286,7 +286,7 @@ func (r rig) refreshDays(t *testing.T, legion []string, days ...time.Time) []str
 
 // TestEachDeliveryAndCIRowCountsForTheProjectItIsAttributedTo: over seedAttribution's day, written
 // as the refresher's walk writes it, a pull request counts for its issue's project and one with no
-// issue for its repository's owner key (owners.go, R15); the deploy that ships pull requests of two
+// issue for its repository's owner key (owners.go); the deploy that ships pull requests of two
 // projects counts once in each, its production job's push run too, and the deploys that ship none
 // count for their repository's owner key; a PR-checks run counts for its pull request's project,
 // and one of a pull request with no issue for that repository's owner key; every via_repository is
@@ -529,21 +529,21 @@ func TestEachDeliveryAndCIRowCountsForTheProjectItIsAttributedTo(t *testing.T) {
 	t.Logf("compared %d day rows; after acme/alpha#3 moved to BETA, ALPHA holds %d", compared, len(alpha))
 }
 
-// TestARepositoryHoldsNoZeroRowAndARewriteThatEmptiesItsPartDeletesItsRow: R12 writes no zero row
+// TestARepositoryHoldsNoZeroRowAndARewriteThatEmptiesItsPartDeletesItsRow: no zero row is written
 // for a repository (repositoryRows). Over two days of acme/alpha, the deploy repository, each with
 // a pull request of EVAL-1, which counts for EVAL, and one that names no issue, which counts for
 // the repository's plain owner key, the first day's deploy ships the day's two pull requests, and
 // the second day's one deploy, created before that day's merges, ships none: the second day's pull
-// requests have no deploy yet, as those of the last hour of a history have none (k34,
-// dispatch://INFRA-2916). Written as the refresher's walk writes it, the second day holds no lead
-// time to production of a repository under any key, where the first day's acme/alpha rows time its
-// pull requests; each key's all-repositories row of each lead time holds its zero row, the series
-// having begun the day before; the owner key's deploy-frequency and deploy-run-success rows, of all
-// repositories and of acme/alpha, count the deploy; and every other row of the day stands as the
-// day's input builds it, EVAL's zero rows of the deploy series among them. Then the second day's
-// deploy fails its production job and the day is written again: the owner key's acme/alpha row of
-// deploy-frequency, which counted that deploy, counts nothing and is deleted, its all-repositories
-// row holds its zero row, its deploy-run-success rows count the failure, and EVAL's rows stand.
+// requests have no deploy yet, as those of the last hour of a history have none. Written as the
+// refresher's walk writes it, the second day holds no lead time to production of a repository under
+// any key, where the first day's acme/alpha rows time its pull requests; each key's
+// all-repositories row of each lead time holds its zero row, the series having begun the day
+// before; the owner key's deploy-frequency and deploy-run-success rows, of all repositories and of
+// acme/alpha, count the deploy; and every other row of the day stands as the day's input builds it,
+// EVAL's zero rows of the deploy series among them. Then the second day's deploy fails its
+// production job and the day is written again: the owner key's acme/alpha row of deploy-frequency,
+// which counted that deploy, counts nothing and is deleted, its all-repositories row holds its zero
+// row, its deploy-run-success rows count the failure, and EVAL's rows stand.
 func TestARepositoryHoldsNoZeroRowAndARewriteThatEmptiesItsPartDeletesItsRow(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)

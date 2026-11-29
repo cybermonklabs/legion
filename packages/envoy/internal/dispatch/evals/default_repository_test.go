@@ -18,14 +18,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The attribution of what a repository holds to the projects whose default repository it is
-// (dispatch://INFRA-2916, D1 and R15 after the person's answer A; plan T7): a pull request with no
-// issue, a CI job of such a pull request or of none, and a deploy run that ships such a pull
-// request or none count for each project whose default repository (projects.default_repo) is
-// their repository; a pull request whose issue is held only through its project's default
-// repository counts for that project while that default is its repository, a selection the
-// published defaults make at read time; a deploy counts once in each project, through an issue
-// where any of the pull requests it ships reached that project through one.
+// The attribution of what a repository holds to the projects whose default repository it is: a pull
+// request with no issue, a CI job of such a pull request or of none, and a deploy run that ships
+// such a pull request or none count for each project whose default repository
+// (projects.default_repo) is their repository; a pull request whose issue is held only through its
+// project's default repository counts for that project while that default is its repository, a
+// selection the published defaults make at read time; a deploy counts once in each project, through
+// an issue where any of the pull requests it ships reached that project through one.
 
 // defaultTally is what one eval's series counts for a project over a read: its rows' n and how many
 // of them came through a default repository.

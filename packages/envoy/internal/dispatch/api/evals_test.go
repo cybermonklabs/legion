@@ -176,9 +176,8 @@ type goldenLegionWindow struct {
 	} `json:"reports"`
 }
 
-// readGoldenLegionWindows reads every golden file of legion/metrics (the base head 8f6e8562's
-// answers over one legiontest history; legion_golden_test.go in internal/dispatch/evals says how
-// they were recorded and why the oracle moved from 02a7b3c6).
+// readGoldenLegionWindows reads every golden file of legion/metrics (answers over one legiontest
+// history; legion_golden_test.go in internal/dispatch/evals says how they were recorded).
 func readGoldenLegionWindows(t *testing.T) []goldenLegionWindow {
 	t.Helper()
 	files, err := filepath.Glob(filepath.Join("..", "legion", "metrics", "testdata", "golden_compute", "*.json"))

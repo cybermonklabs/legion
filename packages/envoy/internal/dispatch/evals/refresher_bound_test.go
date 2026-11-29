@@ -22,10 +22,10 @@ import (
 // with no window refused.
 const windowBound = 50_000
 
-// TestAWindowPastTheBoundCostsItsOwnDayAlone: a window of a delivery day's read that holds more pull
-// requests than the bound of a window's read is refused, and the refusal costs its own day alone
-// (dispatch://INFRA-2916/comment/0d936c90-6b07-4049-bca2-7b08ea901db3). Over the delivery history
-// of six days, walked whole, two windows pass the bound by one pull request:
+// TestAWindowPastTheBoundCostsItsOwnDayAlone: a window of a delivery day's read that holds more
+// pull requests than the bound of a window's read is refused, and the refusal costs its own day
+// alone. Over the delivery history of six days, walked whole, two windows pass the bound by one
+// pull request:
 //   - the own window of the middle day, two days after the day of the history's first deploy to
 //     complete, where windowBound+1 more pull requests, of a repository that holds no run, merge;
 //   - the window of the earlier rows of that first deploy's day (delivery.Deploys.Earlier): its

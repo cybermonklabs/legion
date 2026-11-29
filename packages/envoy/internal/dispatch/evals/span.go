@@ -17,9 +17,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// span.go is how a page writes the days its changes name (dispatch://INFRA-2916, items 5 and 8,
-// and R14's 2 s for every change kind): each day whole, from its own input, and, where the changes
-// move what days they do not name hold, those days too, in the page's one commit.
+// span.go is how a page writes the days its changes name, so that a change of any kind has its day
+// rows rewritten within 2 s: each day whole, from its own input, and, where the changes move what
+// days they do not name hold, those days too, in the page's one commit.
 //
 // The stored rows of a day the stored rows are whole through (eval_days_serving) are a function
 // of the inputs and the settings alone: the rows the day's input builds, less each lead time to

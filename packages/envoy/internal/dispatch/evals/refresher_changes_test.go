@@ -14,10 +14,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 )
 
-// The checks of what each change touches (refresher_work.go's list, the oracle of
-// dispatch://INFRA-2916's k12): each makes one change to one input after the refresher has walked
-// every day, makes one pass, and reads back which days the pass wrote and which rows' updated_at
-// moved (expectDays).
+// The checks of what each change touches (refresher_work.go's list): each makes one change to one
+// input after the refresher has walked every day, makes one pass, and reads back which days the
+// pass wrote and which rows' updated_at moved (expectDays).
 
 // deliveryDays reads every day of the delivery history as the refresher reads it (readDeliveryDays)
 // with the deploy repository the settings name, the one repository of the history that holds runs,
@@ -96,7 +95,7 @@ func firstApply(merged time.Time, applies []delivery.Apply) *delivery.Apply {
 //     applies and the new one);
 //   - a session group, a version of a definition and a write of day rows rewrite no day.
 //
-// What no issue attributes counts for its repository's owner key (owners.go, R15): a pull request
+// What no issue attributes counts for its repository's owner key (owners.go): a pull request
 // that names no issue, and a deploy run that ships one or ships none, under the key whose sharers
 // are the projects it counts for through issues. So a deploy run's day is rewritten in each owner
 // key it counted for before or after the change where the key moved or the run's row in it did,
@@ -968,16 +967,14 @@ func TestARepositoryRowThatLosesItsLastInputIsDeletedAsAWholeWalkHoldsNone(t *te
 }
 
 // TestADayWithNoInputReadsZeroFromItsSeriesFirstInputDayOnAndNoDataBeforeIt: the boundary of the
-// stored rows (dispatch://INFRA-2916, items 5 and 8, R12). Over the delivery history, its pull
-// requests' attribution inputs left unread so the issue each row names is its attribution
-// (leaveInputsUnread), once every
-// day is walked, the deploy runs of the deploy repository's first deploy day and of its last are
-// deleted. The pass after it leaves the main project's deploy-frequency of that repository with no
-// row on the first of those days, which is no first input day of it any more, so a window over it
-// reads "no data" (every statistic null) and its data_since is the next deploy day; and with the
-// zero row of the last, a day after that first input day with no input, so a window over it reads
-// 0 deploys a day. A second database whose runs were deleted before its first walk holds the same
-// rows and members.
+// stored rows. Over the delivery history, its pull requests' attribution inputs left unread so the
+// issue each row names is its attribution (leaveInputsUnread), once every day is walked, the deploy
+// runs of the deploy repository's first deploy day and of its last are deleted. The pass after it
+// leaves the main project's deploy-frequency of that repository with no row on the first of those
+// days, which is no first input day of it any more, so a window over it reads "no data" (every
+// statistic null) and its data_since is the next deploy day; and with the zero row of the last, a
+// day after that first input day with no input, so a window over it reads 0 deploys a day. A second
+// database whose runs were deleted before its first walk holds the same rows and members.
 func TestADayWithNoInputReadsZeroFromItsSeriesFirstInputDayOnAndNoDataBeforeIt(t *testing.T) {
 	t.Parallel()
 	r := newRefresherRig(t)

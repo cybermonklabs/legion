@@ -12,12 +12,11 @@ import (
 )
 
 // TestANewProjectsEvalsDocumentIsFoundByItsOwnWords: a project the route creates holds its seeded
-// evals-md (dispatch://INFRA-2916, R5), and a person meets that document wherever the project's
-// words are searched. A search of the project for two words its introduction holds finds it, a
-// document of the project linked at its own page; the related check of a title made of those
-// words lists it, found; and the near-copy gate, which weighs the project's open issues alone,
-// lets an issue that restates the introduction in, then refuses a second one restating it again
-// as a copy of the first, never of the document.
+// evals-md, and a person meets that document wherever the project's words are searched. A search of
+// the project for two words its introduction holds finds it, a document of the project linked at
+// its own page; the related check of a title made of those words lists it, found; and the near-copy
+// gate, which weighs the project's open issues alone, lets an issue that restates the introduction
+// in, then refuses a second one restating it again as a copy of the first, never of the document.
 func TestANewProjectsEvalsDocumentIsFoundByItsOwnWords(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{duplicateBound: nearCopyVerdictBound(t), relatedBound: meaningVerdictBound(t)})

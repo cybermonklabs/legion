@@ -283,14 +283,13 @@ func (r *refresherRig) rebuildChanges(t *testing.T, seq int64, who string) map[s
 
 // TestASettingsChangeRewritesInOnePassWhatAWholeWalkWrites: two databases load one history and
 // settle alike, the first walking two days a pass, so a walk begun again would leave days for later
-// passes. Each change of a setting k8's phase D measured ("What each setting moves") is saved in
-// both, in turn: a staging gate renamed to a job no run holds and then to one every run holds, and
-// back; the staging deploy job renamed and back; the production job named as the staging gate's
-// job, which moves the staging gate too (a name two cards follow counts for the first), and back;
-// the apply step named, and cleared. One pass of the first then rewrites what the change moves and
-// begins no walk, while the second begins its delivery walk again from no record of the settings
-// its rows stand built under, and walks every day. After each, the two hold the same delivery and
-// CI day rows and the same members;
+// passes. Each of these changes of a setting is saved in both, in turn: a staging gate renamed to a
+// job no run holds and then to one every run holds, and back; the staging deploy job renamed and
+// back; the production job named as the staging gate's job, which moves the staging gate too (a
+// name two cards follow counts for the first), and back; the apply step named, and cleared. One
+// pass of the first then rewrites what the change moves and begins no walk, while the second begins
+// its delivery walk again from no record of the settings its rows stand built under, and walks
+// every day. After each, the two hold the same delivery and CI day rows and the same members;
 // every eval whose rows moved is one settingsMoves names; and each, as the projects that read it
 // read it (an owner key's under each project that reads the key, readerEvals), has exactly one
 // eval_days change of the pass, and no other eval one. Then the deploy repository is moved to one
@@ -1031,7 +1030,7 @@ func TestAProductionRuleChangeDuringTheFirstWalkRewritesWhatAWholeWalkWrites(t *
 // deleted, so the day holds no input of its pr-ci, whose series began before it. The pass's
 // rewrite builds every day of the repositories that hold a deploy run (rewriteSettings), and the
 // page then writes the third day: its pr-ci rows of the repository of PR-checks runs alone are
-// zero rows (R12: a day with no input of a series begun reads 0), as a whole walk holds them. Red
+// zero rows (a day with no input of a series begun reads 0), as a whole walk holds them. Red
 // where the pass's later writes build by the first input days the rewrite built, which hold none
 // of a repository it did not rewrite, and so delete those rows.
 func TestAPageWriteAfterARewriteOfEveryDayKeepsTheZeroRowsOfARepositoryItDidNotRewrite(t *testing.T) {
@@ -1774,11 +1773,11 @@ func (r *refresherRig) walkRecord(t *testing.T) string {
 	return record
 }
 
-// TestARewoundSpanLandsInOneCommitAsAWholeWalkHoldsIt: a change that moved a walk back, whose days
-// the walk then rebuilt a batch a pass, each day a commit of its own, now lands in one commit
-// (dispatch://INFRA-2916, R14's 2 s for every change kind). Over a settled history whose passes
-// walk two days each, so a walk moved back would need several, each of spanChanges is made, and
-// then one pass. That pass:
+// TestARewoundSpanLandsInOneCommitAsAWholeWalkHoldsIt: a change that moves a walk back lands in one
+// commit, never a batch of its days a pass, each day a commit of its own, so the change's day rows
+// are rewritten within 2 s. Over a settled history whose passes walk two days each, so a walk moved
+// back would need several, each of spanChanges is made, and then one pass.
+// That pass:
 //
 //   - commits every day row and member it writes in one transaction (recordWrites);
 //   - logs one eval_days change of each eval whose rows moved, as the projects that read it read
@@ -2274,7 +2273,7 @@ func (r *refresherRig) earlyDeploys(t *testing.T, deliveries deliveryseed.Fixtur
 // issue at noon three days before early, the start of the repository's history, and answers the
 // pull request as the history holds it. Merged then, it is an item of no day of the repository,
 // and the first of the repository's deploys to complete ships it, which then counts, as every
-// early deploy does, for the repository's owner key (owners.go, R15): the main project reads its
+// early deploy does, for the repository's owner key (owners.go): the main project reads its
 // rows, the deploy repository being its default, and the deploys' move between days moves no
 // owner's first input day, as one through an issue would move the project's own.
 func (r *refresherRig) mergeBeforeHistory(t *testing.T, deliveries deliveryseed.Fixture, early time.Time) delivery.DeliveryPullRequest {

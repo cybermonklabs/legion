@@ -445,17 +445,17 @@ func noValue(values []SeriesValues, part string) bool {
 	return true
 }
 
-// TestAWindowTheWalkHasNotBuiltReadsNoDataUntilItHas (R12, dispatch://INFRA-2916's k12): over the
-// delivery and Legion histories, a first walk of one day a pass stops after its first pass, its
-// days built through the day before each family's serving record (eval_days_serving), which is
-// days before today. Read as the store's reads state them as of today (listedValues), for every
-// computed eval of each family: a window of the built day answers the values it answers once the
-// walk has ended; a window of three days that runs past it answers no value, while its built day's
-// own values are the settled ones; a compare range does the same against either window, the change
-// with no value where either range has none; and once the walk has ended each of those reads
-// answers the fold of its rows, a value among them, nothing withheld. Read as of the day of the
-// record itself, a window that holds only that day, today, past the built day answers its values.
-// Red where a read folds the built days of a window that holds days the walk has not built.
+// TestAWindowTheWalkHasNotBuiltReadsNoDataUntilItHas: over the delivery and Legion histories, a
+// first walk of one day a pass stops after its first pass, its days built through the day before
+// each family's serving record (eval_days_serving), which is days before today. Read as the store's
+// reads state them as of today (listedValues), for every computed eval of each family: a window of
+// the built day answers the values it answers once the walk has ended; a window of three days that
+// runs past it answers no value, while its built day's own values are the settled ones; a compare
+// range does the same against either window, the change with no value where either range has none;
+// and once the walk has ended each of those reads answers the fold of its rows, a value among them,
+// nothing withheld. Read as of the day of the record itself, a window that holds only that day,
+// today, past the built day answers its values. Red where a read folds the built days of a window
+// that holds days the walk has not built.
 func TestAWindowTheWalkHasNotBuiltReadsNoDataUntilItHas(t *testing.T) {
 	t.Parallel()
 	r := newRefresherRig(t)

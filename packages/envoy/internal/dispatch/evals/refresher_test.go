@@ -312,7 +312,7 @@ func (r *refresherRig) changesHead(t *testing.T) delivery.ChangeCursor {
 // day>..<last day>`, in seq order. An eval_days change that names no day is left out: the
 // refresher's word that the day rows stand at the delivery settings (delivery.SettingsApplied),
 // that it recorded the settings they stand built under (recordBuiltUnder), or that the project
-// judging the delivery views moved (delivery.JudgingMoved).
+// whose published default is the deploy repository changed (delivery.JudgingMoved).
 func (r *refresherRig) evalDayChanges(t *testing.T, after int64) []string {
 	t.Helper()
 	changes, err := delivery.ChangesSince(t.Context(), r.database.Pool, after, 100000)

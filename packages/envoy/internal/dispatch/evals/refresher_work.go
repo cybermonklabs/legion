@@ -22,14 +22,14 @@ import (
 // refresher_work.go is what one refresher pass does with what its feeds read (refresher.go has the
 // loop): which days each change and event touches, the writes of those days, and the walks.
 //
-// What each change touches, the oracle dispatch://INFRA-2916's k12 reads:
+// What each change touches:
 //
 //   - pull_request: the pull request's merge day, in each project that day counts it for now, and
 //     the day and project eval_day_members holds it under (where it was counted before), so a
 //     pull request merged again or moved to another project rewrites both days; then the start
 //     day of the deploy run that ships it now and of the one that shipped it when it was last
 //     counted (eval_day_members.shipped_by), each of which counts it among the pull requests it
-//     ships and counts for its projects (D1), in the run's projects now and before; the start day
+//     ships and counts for its projects, in the run's projects now and before; the start day
 //     of each of its PR-checks runs, each of which counts for its project (delivery_days.go's
 //     attribution), in the run's projects now and before; and, where its merge moved from before
 //     its repository's history began, where it was an item of no day of the repository, the start
@@ -71,10 +71,10 @@ import (
 // row of today; and one that moves an issue's repository or its parent rewrites the days of the
 // filings of that issue and of every issue below it, whose repository resolves through it.
 //
-// A day a change names is written from its own input, and every day it does not name is the
-// walk's (refresh.walkDays) or, where the change moves what such a day holds, the page's own
-// (span.go), so the stored rows are a function of the inputs and the settings alone, whichever
-// order the inputs arrived in (dispatch://INFRA-2916, items 5 and 8):
+// A day a change names is written from its own input, and every day it does not name is the walk's
+// (refresh.walkDays) or, where the change moves what such a day holds, the page's own (span.go),
+// so the stored rows are a function of the inputs and the settings alone, whichever order the
+// inputs arrived in:
 //
 //   - the write holds the rows the day builds and deletes the rows of the day it no longer builds
 //     (deleteStaleDays), and writes the zero row of each series the day has no input of from the

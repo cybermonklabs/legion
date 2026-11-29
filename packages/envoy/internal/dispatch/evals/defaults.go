@@ -201,7 +201,7 @@ func publishDefaults(ctx context.Context, tx pgx.Tx, build string, move *default
 	if move.judgingWas != move.judge {
 		if _, err := tx.Exec(ctx, `select delivery_change_log_pending($1, $2, $3, $4, null, null)`,
 			delivery.ChangeKindEvalDays, delivery.EvalDaysWrittenByDefaults, move.deployRepo, delivery.DefaultsJudgingRef); err != nil {
-			return movePublished{}, fmt.Errorf("log the project judging the delivery views: %w", err)
+			return movePublished{}, fmt.Errorf("log the change of the project whose published default is the deploy repository: %w", err)
 		}
 	}
 	return movePublished{projects: len(moved)}, nil

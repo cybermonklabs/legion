@@ -267,16 +267,16 @@ func (r *refresherRig) pageAlone(t *testing.T) refreshed {
 }
 
 // TestAChangeBeforeTheFirstWalkWritesNoZeroRowOnADayWithInput: over the delivery and Legion
-// histories, a boot commits the refresher's cursors and stops before its walk (pageAlone), as the
-// migrating boot of dispatch://INFRA-2916's k12 drive did, so every walk is to begin and no day row
-// exists. A change then opens the main project's first merged pull request an hour earlier, and the
-// page that reads it writes that pull request's merge day and the days it links to from their own
-// input: no other day holds a row, so each later day with input reads "no data" until the walk
-// computes it, and no row the page wrote is a zero row of a day the walk then writes with input.
-// A page that wrote the zero rows of every day after the merge day through today, days with input
-// among them, would leave those days reading 0 until the walk reached them. Once the walk has run,
-// the database holds the delivery and CI rows and the members of a second database that made the
-// same change before its first walk (expectSameAsWalk).
+// histories, a boot commits the refresher's cursors and stops before its walk (pageAlone), as a
+// migrating boot does, so every walk is to begin and no day row exists. A change then opens the
+// main project's first merged pull request an hour earlier, and the page that reads it writes that
+// pull request's merge day and the days it links to from their own input: no other day holds a row,
+// so each later day with input reads "no data" until the walk computes it, and no row the page
+// wrote is a zero row of a day the walk then writes with input. A page that wrote the zero rows of
+// every day after the merge day through today, days with input among them, would leave those days
+// reading 0 until the walk reached them. Once the walk has run, the database holds the delivery and
+// CI rows and the members of a second database that made the same change before its first walk
+// (expectSameAsWalk).
 func TestAChangeBeforeTheFirstWalkWritesNoZeroRowOnADayWithInput(t *testing.T) {
 	t.Parallel()
 	r := newRefresherRig(t)
@@ -355,16 +355,15 @@ func TestAChangeBeforeTheFirstWalkWritesNoZeroRowOnADayWithInput(t *testing.T) {
 		report.sorted(), len(paged), later)
 }
 
-// TestAPageWritingAnUnbuiltDayWritesEveryOwnerKeyOfTheDay (R12, dispatch://INFRA-2916's k12): over
-// the delivery history with its pull requests' attribution inputs read, a boot commits its cursors
-// and stops before its first walk (pageAlone), so no delivery day is served yet. A change to one
-// merged pull request of DELIV then runs a page alone: its day holds both deploys that ship a pull
-// request of DELIV (a key carrying a list) and deploys that ship none (the plain owner key). The
-// page writes every owner key the day holds rows of in one commit, so reading DELIV's
-// deploy-frequency on that day right after the page answers the settled day's values (and every
-// row of the day carries one transaction id), never the half-written day of the one key the
-// changed pull request's deploy belonged to. Red where applyDelivery writes only the changed
-// item's own owner key on an unbuilt day.
+// TestAPageWritingAnUnbuiltDayWritesEveryOwnerKeyOfTheDay: over the delivery history with its pull
+// requests' attribution inputs read, a boot commits its cursors and stops before its first walk
+// (pageAlone), so no delivery day is served yet. A change to one merged pull request of DELIV then
+// runs a page alone: its day holds both deploys that ship a pull request of DELIV (a key carrying a
+// list) and deploys that ship none (the plain owner key). The page writes every owner key the day
+// holds rows of in one commit, so reading DELIV's deploy-frequency on that day right after the page
+// answers the settled day's values (and every row of the day carries one transaction id), never the
+// half-written day of the one key the changed pull request's deploy belonged to. Red where
+// applyDelivery writes only the changed item's own owner key on an unbuilt day.
 func TestAPageWritingAnUnbuiltDayWritesEveryOwnerKeyOfTheDay(t *testing.T) {
 	t.Parallel()
 	r := newRefresherRig(t)

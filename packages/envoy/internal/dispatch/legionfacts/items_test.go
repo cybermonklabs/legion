@@ -12,7 +12,7 @@ import (
 // from what the items route reads of what the facts pass stored: the rows of the issues closed in
 // the range (ReadClosedIn) and the filings made in it (ReadFilingsIn). A closed issue's row is
 // keyed by its issue, of kind `issue`, carries the stored facts as columns and is measured at the
-// issue's close (R24); a filing's row is keyed by the filed issue, carries the filing's columns
+// issue's close; a filing's row is keyed by the filed issue, carries the filing's columns
 // and is measured when it was filed; each names the computation as its source and the issue's own
 // address as its link. Both are compared field by field against what the computation answered
 // before the write, so a column that carried another issue's number, the moment of the call in

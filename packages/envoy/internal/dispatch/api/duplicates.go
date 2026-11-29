@@ -508,9 +508,9 @@ func (s *server) readDuplicateCandidates(
 }
 
 // nearCopyUncountedDocumentQuery reads the id of project $1's `evals-md` ($2, evals.DocumentSlug),
-// the document the server writes into every project (dispatch://INFRA-2916, R5), and no row where
-// the project holds none or its artifact of that slug is no document. Its predicate is that of
-// artifacts_project_documents (migration 0091), so it reads the project's few unlinked documents.
+// the document the server writes into every project, and no row where the project holds none or
+// its artifact of that slug is no document. Its predicate is that of artifacts_project_documents
+// (migration 0091), so it reads the project's few unlinked documents.
 const nearCopyUncountedDocumentQuery = `
 select id::text from artifacts
  where project_key = $1 and issue_key is null and session_id is null and slug = $2 and kind = 'doc'`
@@ -528,7 +528,7 @@ select id::text from artifacts
 // spec had df 1, so it weighed 0.13 where they weighed 0.98: the next issue about shipping,
 // sharing ten of its thirteen words with an open issue of the same template, scored 0.82 against
 // that issue and was refused. Without the document every one of its words weighs alike and it
-// scores 10/13, 0.77, as it did before projects were seeded
+// scores 10/13, 0.77
 // (TestANewProjectsFirstIssuesMeetTheNearCopyGateWithoutItsEvalsDocument). The two bars were
 // calibrated on statistics that held no such document (duplicateRefuseScore). The document is
 // no candidate either way: the gate scores open issues alone.

@@ -426,8 +426,8 @@ func TestTheLoggedZeroFillWritesEveryMissingDayAndNoOther(t *testing.T) {
 	r := newRig(t)
 	ctx := t.Context()
 	// The days are October 2026's, every one in the past, so the readings write takes the reading
-	// of a day after the fill's today as it takes the others (R18 refuses a measured_at more than
-	// a day past the server's time), and the fill runs as of the 20th.
+	// of a day after the fill's today as it takes the others (it refuses a measured_at more than a
+	// day past the server's time), and the fill runs as of the 20th.
 	on := func(day, hour int) time.Time { return time.Date(2026, time.October, day, hour, 0, 0, 0, time.UTC) }
 	reading := func(series, key string, measured time.Time) json.RawMessage {
 		return row(t, map[string]any{"series": series, "row_kind": "run", "row_key": key, "value": 1, "measured_at": measured})
@@ -500,10 +500,9 @@ func TestTheLoggedZeroFillWritesEveryMissingDayAndNoOther(t *testing.T) {
 // its first input day whatever else the store holds. A store with delivery settings and a deploy
 // run that started at 08:00, and no project yet (a fresh deployment, or the browser suite's store
 // between a reset and its next seed), is walked from that run's day, and the pass ends with no
-// error and the walk standing at the day after today, every day it had to build built. The tester
-// saw such a pass refused in the browser suite's run of the Legion rows: "read the pull requests of
-// 2026-09-27: apply rows read from 2026-09-27T08:00:00Z hold no run of a window from
-// 2026-09-27T00:00:00Z".
+// error and the walk standing at the day after today, every day it had to build built. Red where
+// the pass is refused, as in "read the pull requests of 2026-09-27: apply rows read from
+// 2026-09-27T08:00:00Z hold no run of a window from 2026-09-27T00:00:00Z".
 func TestAPassOverDeliveryInputWithNoProjectSucceeds(t *testing.T) {
 	t.Parallel()
 	r := newRefresherRig(t)

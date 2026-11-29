@@ -64,9 +64,7 @@ func closeMarkProblems(marked, closes []string) []string {
 // TestAFactsChangeMarksAndRewritesTheIssuesCloseDaysAlone: over the hand-written Legion history of
 // EVAL, once every day is walked, each change of an issue's stored facts marks the Legion days
 // that count the issue, its close day before the change and after it, and the pass after it
-// rewrites a row of each of those days and no row of any other (expectDays; dispatch://INFRA-2916,
-// R26 and check k29, whose reads of the stamps
-// TestACloseMovedThirtyDaysReadsTheStampsOfItsCloseDaysAlone bounds):
+// rewrites a row of each of those days and no row of any other (expectDays):
 //   - EVAL-3, closed on the history's third day, gains work on its first and second days: the
 //     change marks its close day alone, and that day alone is rewritten;
 //   - its close moves to the fifth day: the change marks the third and the fifth, and those two

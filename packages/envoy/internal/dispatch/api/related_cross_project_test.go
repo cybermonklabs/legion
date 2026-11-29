@@ -262,11 +262,11 @@ func TestCrossProjectRelatedOffersAnAnsweredQuestionToQuestionWritesOnly(t *test
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder, relatedBound: meaningVerdictBound(t)})
 	// XASK is made by SQL, as a project made before the eval registry, or by SQL since the evals
 	// refresher's last pass, still is (evals.Store.UnseededProjects): it holds no evals-md. A
-	// project the route creates holds its seeded evals-md (dispatch://INFRA-2916, R5), whose
-	// methods hold the question's "first" and "backlog": it would be a same-project item of every
-	// check here, and the check below that leaves XASK's issues out would find it and answer found
-	// whatever XOTH offers, where that check is the one that shows the outcome is the same-project
-	// result's alone. TestANewProjectsEvalsDocumentIsFoundByItsOwnWords reads that document.
+	// project the route creates holds its seeded evals-md, whose methods hold the question's
+	// "first" and "backlog": it would be a same-project item of every check here, and the check
+	// below that leaves XASK's issues out would find it and answer found whatever XOTH offers,
+	// where that check is the one that shows the outcome is the same-project result's alone.
+	// TestANewProjectsEvalsDocumentIsFoundByItsOwnWords reads that document.
 	if _, err := database.Pool.Exec(context.Background(),
 		`insert into projects (key, name, default_assignee) values ('XASK', 'XASK project', 'alice')`); err != nil {
 		t.Fatalf("make XASK by SQL: %v", err)
