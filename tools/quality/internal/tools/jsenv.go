@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 
 	"github.com/sjawhar/legion/tools/quality/internal/run"
 )
@@ -72,4 +74,88 @@ func NpmTools(ctx context.Context, env run.Env) (string, error) {
 		return "", err
 	}
 	return dir, nil
+}
+
+// prepareJSGeneratedAPI is the file the root package.json's postinstall generates
+// (packages/contracts/scripts/gen-api.ts) and deletes when that generation fails, so that every type
+// check that reads the Dispatch API types fails naming it.
+const prepareJSGeneratedAPI = "packages/contracts/src/dispatch-api.generated.ts"
+
+// prepareJSRoot is the state of one root's preparation: done once its answer is known.
+type prepareJSRoot struct {
+	mu   sync.Mutex
+	done bool
+	err  error
+}
+
+var (
+	prepareJSMu    sync.Mutex
+	prepareJSRoots = map[string]*prepareJSRoot{}
+)
+
+// PrepareJS readies the JavaScript tree at root for the tools that read it whole (tsc,
+// dependency-cruiser and Knip), once per root for the life of the process: `bun install
+// --frozen-lockfile`; then, where packages/contracts/package.json exists, the check that the
+// install's postinstall left packages/contracts/src/dispatch-api.generated.ts, and `bun run --cwd
+// packages/contracts build`. A failed step is *run.Unreadable. Every later call for the root returns
+// the first call's answer, but a call that its context ended is run again by the next caller.
+func PrepareJS(ctx context.Context, root string) error {
+	prepareJSMu.Lock()
+	state, ok := prepareJSRoots[root]
+	if !ok {
+		state = &prepareJSRoot{}
+		prepareJSRoots[root] = state
+	}
+	prepareJSMu.Unlock()
+
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if state.done {
+		return state.err
+	}
+	err := prepareJSRun(ctx, root)
+	if ctx.Err() == nil {
+		state.done, state.err = true, err
+	}
+	return err
+}
+
+func prepareJSRun(ctx context.Context, root string) error {
+	out, err := command(ctx, root, nil, "bun", "install", "--frozen-lockfile")
+	if err != nil {
+		return err
+	}
+	if out.Exit != 0 {
+		return &run.Unreadable{Reason: fmt.Sprintf("bun install --frozen-lockfile exited %d in %s: %s", out.Exit, root, lastLines(out.Stderr, 20))}
+	}
+	if _, err := os.Stat(filepath.Join(root, "packages", "contracts", "package.json")); err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(prepareJSGeneratedAPI))); err != nil {
+		return &run.Unreadable{Reason: fmt.Sprintf("%s is missing after bun install in %s: its postinstall deletes it when packages/contracts/scripts/gen-api.ts fails", prepareJSGeneratedAPI, root)}
+	}
+	out, err = command(ctx, root, nil, "bun", "run", "--cwd", "packages/contracts", "build")
+	if err != nil {
+		return err
+	}
+	if out.Exit != 0 {
+		return &run.Unreadable{Reason: fmt.Sprintf("bun run --cwd packages/contracts build exited %d in %s: %s", out.Exit, root, lastLines(out.Stderr, 20))}
+	}
+	return nil
+}
+
+// prepareJSToolVersion is what `bun <script> --version` prints in dir, trimmed: the version of a
+// tool installed from npm, which its row must hold at its pin.
+func prepareJSToolVersion(ctx context.Context, dir, script string) (string, error) {
+	out, err := command(ctx, dir, nil, "bun", script, "--version")
+	if err != nil {
+		return "", err
+	}
+	if out.Exit != 0 {
+		return "", &run.Unreadable{Reason: fmt.Sprintf("bun %s --version exited %d: %s", script, out.Exit, lastLines(out.Stderr, 20))}
+	}
+	return strings.TrimSpace(string(out.Stdout)), nil
 }
