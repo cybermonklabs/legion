@@ -434,10 +434,12 @@ ci_run() {
     '{databaseId: $id, headBranch: $branch, status: "completed", conclusion: $conclusion, createdAt: $created, updatedAt: $updated}'
 }
 # canceller_run <id> <title> <conclusion> <createdAt>: one run of the canceller's list, titled
-# with the ref it was started for.
+# with the ref it was started for. An empty conclusion is a run that has not concluded: `gh run
+# list` gives it a status other than completed and the conclusion "".
 canceller_run() {
   jq -nc --argjson id "$1" --arg title "$2" --arg conclusion "$3" --arg created "$4" \
-    '{databaseId: $id, displayTitle: $title, conclusion: $conclusion, createdAt: $created}'
+    '{databaseId: $id, displayTitle: $title, conclusion: $conclusion, createdAt: $created,
+      status: (if $conclusion == "" then "queued" else "completed" end)}'
 }
 # list <run>...: a run list.
 list() { printf '%s\n' "$@" | jq -sc '.'; }
@@ -774,5 +776,29 @@ run_report "$since"
 check "it prints the line with its colour off" \
   "$(contains "$out" '^  run 46000000100 failure, stopped on a read: ##\[error\]UNKNOWN: read refused: the list of runs ')"
 check "and no escape character at all" "$(is "$(grep -c $'\e' <<<"$out" || true)" 0)"
+
+echo "case: report: canceller run not concluded yet"
+# A canceller run can wait many minutes for a runner (12 on 2026-11-29): its branch is pending,
+# neither acted nor not acted, until the run concludes.
+one_cancel
+answers cancellers "$(list "$(canceller_run 46000000100 "$removed_ref" success "$(iso "$canceller_created")")" \
+  "$(canceller_run 46000000400 "$other_ref" '' "$(ago 900)")")"
+answers runs "$(list "$(removed_run cancelled)" "$held_run" \
+  "$(ci_run 45500000400 "$other_ref" success "$(ago 5400)" "$(ago 1800)")")"
+run_report "$since"
+check "it ends green" "$(is "$status" 0)"
+check "it lists the branch as pending, with its run" \
+  "$(contains "$out" "^pending $other_ref: run 46000000400 queued\$")"
+check "it does not call it not acted" "$(is "$(contains "$out" '^not acted')" false)"
+check "it judges only the branch whose canceller concluded" "$(contains "$out" '^judged 1$')"
+
+echo "case: report: non-queue run not concluded yet"
+# Created long enough ago, but still queued for a runner: not yet a run whose `if:` skipped it.
+one_cancel
+answers cancellers "$(list "$(canceller_run 46000000100 "$removed_ref" success "$(iso "$canceller_created")")" \
+  "$(canceller_run 46000000500 feature/c-branch '' "$(ago 900)")")"
+run_report "$since"
+check "it ends green" "$(is "$status" 0)"
+check "it leaves that run out of the census" "$(contains "$out" '^non-queue deletions: 0 skipped, 0 other$')"
 
 summary "cancel-started-act.sh: the started act's read of the run list, the removal act and the report"

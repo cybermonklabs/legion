@@ -108,15 +108,18 @@ GITHUB_REPOSITORY=cybermonklabs/legion .github/scripts/cancel-started-act.sh rep
 
 Its header says what each line means and what each exit means: 0 is a pass, though an exit 0 with
 `cancels 0` proves only that the trigger fires, not that the job can cancel; 3 is UNKNOWN, a
-refused read or a window with no deletion old enough to judge, so run it again later with the
-same `<since>`; 1 says the `delete` trigger starts no run; 2 names each judged branch whose
-canceller did not act, each branch with no canceller run, each non-queue deletion whose run was
-not skipped, and each slow cancel with no named cause. For each `not acted` branch whose canceller
-concluded `failure`, the report reads that job's log and says which of two it was. `stopped on a
-read` is a stop the act is built for: its log holds an `##[error]UNKNOWN:` line (a read GitHub
-refused, the API budget spent past the job's limit, whose gh-read.sh line comes first, or a read of
-the refs that listed no base branch), and the report prints that line. `a defect` is any other
-failure, a refused force-cancel above all, and the report prints the log's first `##[error]` line.
+refused read or a window with no deletion it can judge yet, so run it again later with the same
+`<since>`. A deletion is judged once its group's run was last updated 600 s or more before the
+report and its canceller run has concluded; until then a `pending` line names it, because a
+canceller run can wait many minutes for a runner. 1 says the `delete` trigger starts no run; 2
+names each judged branch whose canceller did not act, each branch with no canceller run, each
+non-queue deletion whose run was not skipped, and each slow cancel with no named cause. For each
+`not acted` branch whose canceller concluded `failure`, the report reads that job's log and says
+which of two it was. `stopped on a read` is a stop the act is built for: its log holds an
+`##[error]UNKNOWN:` line (a read GitHub refused, the API budget spent past the job's limit, whose
+gh-read.sh line comes first, or a read of the refs that listed no base branch), and the report
+prints that line. `a defect` is any other failure, a refused force-cancel above all, and the
+report prints the log's first `##[error]` line.
 A `not acted` branch whose canceller concluded otherwise (`skipped`, `startup_failure`,
 `cancelled`), a `defect`, or a non-queue deletion that was not skipped, is a defect of this
 workflow.
