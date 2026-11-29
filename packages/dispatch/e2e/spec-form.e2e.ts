@@ -2,6 +2,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { presetPath } from "../web/src/features/issue-page/issue-address";
+import { PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
 import {
   createIssue,
   createIssueArtifact,
@@ -14,9 +16,16 @@ import {
   requestApproval,
   withOpenedAsk,
 } from "./api";
+import { itemOf, waitingOf } from "./dashboard-support";
 import { type CliRun, cliSession, runDispatch } from "./dispatch-cli";
+import { holdFirstRequest } from "./editor";
+import { nextFrames } from "./frames";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import { askControls, inboxRow } from "./inbox-pane";
+import { gotoIssue, issuePage, openDetails } from "./issue-page";
+import { detailsRow } from "./issue-page-h";
+import { withIssuePage } from "./issue-page-option";
+import { onBody } from "./keyboard-issue";
 import { READING_PANE_WIDTH } from "./reading-pane";
 import { expect, type Page, test } from "./test";
 
@@ -635,6 +644,93 @@ test("the person's refused Approve in the issue page's header shows in the Needs
     await expect(card.getByRole("alert")).toContainText(findingLine);
     await expect(headerRefusal).toContainText(findingLine);
     await expect(answer).toBeFocused();
+  });
+});
+
+// The new issue page's Dashboard answers a request in place with its ask body, and a refused
+// Approve gives the focus the press owes to Answer, where the person pressed. A focus on the body
+// as the refusal comes says only that a control went, not who took it. Here the person moves to the
+// parent's link in Details while the answer is out, and the parent is then cleared in Dispatch: the
+// page reads the issue again through its live feed, the link goes, and the focus falls to the
+// body, where the refusal leaves it, scrolling nothing. On main the ask body took any focus on the
+// body as the refusal came for the press's own (`form-refusals.ts`), and moved it to Answer.
+// Dispatch judges the answer as it comes, with the issue under the root, and the route holds its
+// refusal from the page until the parent is cleared: an issue outside the root is not judged. The
+// body is read again two frames later, so a late move fails the row too.
+// SLOW(>=2s): four cold `bun` starts of the real `dispatch` command around the new issue page, and
+// a refusal held across a write made in Dispatch, which the page reads through its live feed.
+test("the person's refused Approve on Dashboard that comes after a live update took away the control they moved to leaves the focus on the body", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  await withHome(async (home) => {
+    const tree = await seedTree(home);
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await withIssuePage(page.context(), "alice");
+    const { held } = await holdFirstRequest(page, /\/api\/v1\/asks\/[^/]+\/answer$/, {
+      method: "POST",
+    });
+    await gotoIssue(page, presetPath(tree.card.key, "dashboard"));
+    await openDetails(page);
+    const card = itemOf(waitingOf(issuePage(page)), { id: tree.asks.card, kind: "approval" });
+    await card.getByRole("radio", { name: /^Approve/ }).check();
+    // Exact, since another control of an ask body can hold the word ("Answer with it anyway").
+    const answer = card.getByRole("button", { exact: true, name: "Answer" });
+    await answer.focus();
+    await expect(answer).toBeFocused();
+    await page.keyboard.press("Enter");
+    const route = await held;
+    const refused = await route.fetch();
+    expect(refused.status(), "Dispatch did not refuse the approval").toBe(409);
+    expect(await refused.json()).toMatchObject({ code: "SPEC_FORM" });
+
+    // While the answer is out the person moves to the parent's link, and the parent is cleared.
+    const parentLink = detailsRow(page, PROPERTY_LABELS.parent).getByRole("link", {
+      exact: true,
+      name: ROOT,
+    });
+    await parentLink.evaluate((link) => (link as HTMLElement).focus({ preventScroll: true }));
+    await expect(parentLink, "the parent's link in Details took no focus").toBeFocused();
+    await patchIssue(tree.card.key, { parent: null });
+    await expect(parentLink, "a cleared parent still draws the parent's link").toHaveCount(0);
+    await expect
+      .poll(() => onBody(page), "the parent's link went and the focus did not fall to the body")
+      .toBe(true);
+    await nextFrames(page);
+    // Every box that scrolls - its scroll size past its client size on an axis whose overflow is
+    // not visible - held as it stands now, so its offsets are read again from the same element.
+    const boxes = await page.evaluateHandle(() =>
+      Array.from(document.querySelectorAll("*")).filter((element) => {
+        const style = getComputedStyle(element);
+        return (
+          (element.scrollHeight > element.clientHeight && style.overflowY !== "visible") ||
+          (element.scrollWidth > element.clientWidth && style.overflowX !== "visible")
+        );
+      })
+    );
+    const offsets = () =>
+      page.evaluate(
+        (scrolling) => ({
+          boxes: scrolling.map((box) => [box.scrollTop, box.scrollLeft]),
+          window: [window.scrollX, window.scrollY],
+        }),
+        boxes
+      );
+    const before = await offsets();
+
+    await route.fulfill({ response: refused });
+    await expect(card.getByRole("alert")).toContainText(
+      "Dispatch refused this approval, because 1 text breaks the form of The Spec."
+    );
+    await expect(card.getByRole("radio", { name: /^Request changes/ })).toBeChecked();
+    await expect
+      .poll(() => onBody(page), "the focus stayed on the page's body as the refusal came")
+      .toBe(true);
+    await nextFrames(page);
+    expect(await onBody(page), "the focus left the page's body a frame after the refusal").toBe(
+      true
+    );
+    expect(await offsets(), "the page or a box in it scrolled as the refusal came").toEqual(before);
   });
 });
 

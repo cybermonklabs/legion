@@ -24,6 +24,7 @@ import { AskCard } from "../features/inbox/AskCard";
 import { AskReplyComposer } from "../features/inbox/AskThread";
 import type { OwnedAsk } from "../features/inbox/ask-name";
 import { Inbox } from "../features/inbox/Inbox";
+import { NoTooltips } from "../features/issue-page/NoTooltips";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import { commentDeliveryFields } from "./comment-fixture";
 import { realClock, tick } from "./fake-clock";
@@ -1372,6 +1373,70 @@ for (const variant of ["full", "compact"] as const) {
       await waitFor(() => expect(submitted).toHaveLength(2));
       await view.findByRole("img", { name: "Selected" });
       expect(view.getByTestId("row")).toHaveFocus();
+    } finally {
+      view.unmount();
+    }
+  });
+}
+
+// A press whose refusal comes after the reader moved the focus out of the card, to a control a
+// live update then takes away: the focus fell to the body for no act of the press's, and the
+// refusal leaves it there rather than move it to Answer. Outside `NoTooltips` Answer disables
+// while the answer is out, which hands the focus to the row, and the reader moves on from there;
+// inside, Answer keeps the focus while the answer is out, and the reader moves on from Answer.
+for (const surface of ["inside", "outside"] as const) {
+  test(`a form refusal of a card ${surface} NoTooltips that comes after a live update took away the control the reader moved to leaves the focus on the body`, async () => {
+    const user = userEvent.setup();
+    const refused = Promise.withResolvers<Ask>();
+    const input = ask({
+      kind: "approval",
+      options: [{ label: "Approve" }, { label: "Request changes" }],
+    });
+    const card = (
+      <div data-testid="row" tabIndex={-1}>
+        <AskCard
+          answerAsk={() => refused.promise}
+          ask={input}
+          getAskThread={emptyThread(input)}
+          variant="compact"
+        />
+      </div>
+    );
+    const page = (elsewhere: boolean) => (
+      <>
+        {surface === "inside" ? <NoTooltips>{card}</NoTooltips> : card}
+        {elsewhere ? <button type="button">Elsewhere</button> : null}
+      </>
+    );
+    const { queryClient, view } = renderCard(page(true));
+
+    try {
+      const shown = view.getByTestId("ask-ask-1");
+      await user.click(await within(shown).findByRole("radio", { name: /^Approve/ }));
+      const answer = within(shown).getByRole("button", { name: "Answer" });
+      await user.click(answer);
+      await waitFor(() =>
+        expect(
+          surface === "inside"
+            ? answer.getAttribute("aria-disabled")
+            : answer.hasAttribute("disabled")
+        ).toBeTruthy()
+      );
+      expect(document.activeElement).toBe(surface === "inside" ? answer : view.getByTestId("row"));
+
+      await user.click(view.getByRole("button", { name: "Elsewhere" }));
+      view.rerender(
+        <MemoryRouter>
+          <QueryClientProvider client={queryClient}>{page(false)}</QueryClientProvider>
+        </MemoryRouter>
+      );
+      expect(document.activeElement).toBe(document.body);
+
+      await act(async () => refused.reject(specFormRefusal()));
+      expect((await within(shown).findByRole("alert")).textContent).toBe(cardRefusal);
+      await waitFor(() => expect(answer.hasAttribute("disabled")).toBe(false));
+      await act(async () => {});
+      expect(document.activeElement).toBe(document.body);
     } finally {
       view.unmount();
     }

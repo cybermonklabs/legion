@@ -1,9 +1,10 @@
 import { expect, jest, spyOn, test } from "bun:test";
-import { render, waitFor } from "@testing-library/react";
+import { act, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { realClock } from "../__tests__/fake-clock";
 import { userOnFakeClock } from "../__tests__/user";
+import { NoTooltips } from "../features/issue-page/NoTooltips";
 import { CopyButton } from "./CopyButton";
 
 function withClipboard(
@@ -88,4 +89,41 @@ test("CopyButton reports a failure when neither clipboard path can copy", async 
       value: originalExecCommand,
     });
   }
+});
+
+// Inside `NoTooltips` a copy gives a focus on the body back only where `copyText`'s fallback box
+// took it and left the page. Here the clipboard answers, so no box ever runs: the reader moves to
+// another control while the write is out, and a live update takes that control away, which drops
+// the focus to the body. The copy landing leaves it there, and the copy button takes no focus.
+test("inside NoTooltips a copy that lands after a live update took away the control the reader moved to leaves the focus on the body", async () => {
+  const user = userEvent.setup();
+  const written = Promise.withResolvers<void>();
+  const writeText = spyOn({ writeText: () => written.promise }, "writeText");
+  await withClipboard({ writeText }, async () => {
+    const page = (elsewhere: boolean) => (
+      <NoTooltips>
+        <CopyButton value="LEGION-2" what="issue key" />
+        {elsewhere ? <button type="button">Elsewhere</button> : null}
+      </NoTooltips>
+    );
+    const view = render(page(true));
+    try {
+      const button = view.getByRole("button", { name: "Copy issue key LEGION-2" });
+      button.focus();
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(writeText).toHaveBeenCalledWith("LEGION-2"));
+      expect(button).toHaveAttribute("aria-disabled", "true");
+
+      view.getByRole("button", { name: "Elsewhere" }).focus();
+      view.rerender(page(false));
+      expect(view.queryByRole("button", { name: "Elsewhere" })).not.toBeInTheDocument();
+      expect(document.activeElement).toBe(document.body);
+
+      await act(async () => written.resolve());
+      expect(await view.findByText("Copied", { exact: true })).toBeTruthy();
+      expect(document.activeElement).toBe(document.body);
+    } finally {
+      view.unmount();
+    }
+  });
 });

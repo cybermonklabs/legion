@@ -1,5 +1,6 @@
 import { ACTION_WORDS } from "../web/src/features/issue-page/approval-chip-box";
 import { statusGlyph } from "../web/src/features/issue-page/issue-status";
+import { PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
 import { CONTROL_LABELS, STATE_LINES } from "../web/src/features/issue-page/page-words";
 import {
   createAsk,
@@ -17,8 +18,9 @@ import {
   setGatedSteps,
 } from "./api";
 import { nextFrames } from "./frames";
-import { closeDetails, gotoIssue, phase } from "./issue-page";
+import { closeDetails, gotoIssue, openDetails, phase } from "./issue-page";
 import { expectOpeningLanded, focusThePage } from "./issue-page-g";
+import { detailsRow } from "./issue-page-h";
 import { withIssuePage } from "./issue-page-option";
 import {
   actionsMenuDrop,
@@ -3311,6 +3313,122 @@ test("Approve by Enter on the header's chip leaves the focus on the approved chi
   });
 });
 
+/**
+ * Reads where the window and every box of the page that scrolls stand, each time the function
+ * this answers is called. The boxes are those that scroll as this is called - a scroll size past
+ * the client size on an axis whose overflow is not visible - held, so each later call reads its
+ * offsets again from the same element. A row reads it before a change and after it, to see that
+ * nothing scrolled.
+ */
+async function scrollOffsets(
+  page: Page
+): Promise<() => Promise<{ boxes: number[][]; window: number[] }>> {
+  const boxes = await page.evaluateHandle(() =>
+    Array.from(document.querySelectorAll("*")).filter((element) => {
+      const style = getComputedStyle(element);
+      return (
+        (element.scrollHeight > element.clientHeight && style.overflowY !== "visible") ||
+        (element.scrollWidth > element.clientWidth && style.overflowX !== "visible")
+      );
+    })
+  );
+  return () =>
+    page.evaluate(
+      (scrolling) => ({
+        boxes: scrolling.map((box) => [box.scrollTop, box.scrollLeft]),
+        window: [window.scrollX, window.scrollY],
+      }),
+      boxes
+    );
+}
+
+/** Moves the focus to the parent's link in Details, as a reader does while a write of theirs is
+ *  out, clears the parent in Dispatch, and waits until the page has read the issue again through
+ *  its live feed: the link goes, and the focus falls with it to the page's body. */
+async function liveUpdateTakesTheParentLink(
+  page: Page,
+  key: string,
+  parent: string
+): Promise<void> {
+  const parentLink = detailsRow(page, PROPERTY_LABELS.parent).getByRole("link", {
+    exact: true,
+    name: parent,
+  });
+  await parentLink.evaluate((link) => (link as HTMLElement).focus({ preventScroll: true }));
+  await expect(parentLink, "the parent's link in Details took no focus").toBeFocused();
+  await patchIssue(key, { parent: null });
+  await expect(parentLink, "a cleared parent still draws the parent's link").toHaveCount(0);
+  await expect
+    .poll(() => onBody(page), "the parent's link went and the focus did not fall to the body")
+    .toBe(true);
+}
+
+/** Reads, once what the reader pressed has landed, that the focus is on the page's body, and
+ *  still there two frames later, so a late move fails too, and that nothing scrolled since
+ *  `before` was read. */
+async function expectStillOnBody(
+  page: Page,
+  offsets: () => Promise<{ boxes: number[][]; window: number[] }>,
+  before: { boxes: number[][]; window: number[] },
+  landed: string
+): Promise<void> {
+  await expect
+    .poll(() => onBody(page), `the focus did not stay on the page's body as ${landed}`)
+    .toBe(true);
+  await nextFrames(page);
+  expect(await onBody(page), `the focus left the page's body a frame after ${landed}`).toBe(true);
+  expect(await offsets(), `the page or a box in it scrolled as ${landed}`).toEqual(before);
+}
+
+// Approve by Enter keeps the focus on Approve while its review is written, and once the approval
+// is read the header draws no Approve, and the chip takes a focus that fell to the body with it
+// (the row above). A focus on the body then says only that a control went, not who took it. Here
+// the reader moves to the parent's link in Details while the review is written, and the parent is
+// then cleared in Dispatch: the page reads the issue again through its live feed, the link goes,
+// and the focus falls to the body, where the approval landing leaves it, scrolling nothing. On
+// main the chip took any focus on the body as Approve went for the approval's own (`ApprovalChip`),
+// and moved it to the chip. Details is opened before the press, by its key from the page's body,
+// so the header's keeper watches no Details for the press.
+// SLOW(>=2s): one load after an approval request, Details opened, the review's post held by a
+// route across a write made in Dispatch, which the page reads through its live feed, then the post
+// let go and polled until Dispatch records the approval, and two frames before the focus is read
+// again.
+test("an approval that lands after a live update took away the control the reader moved to leaves the focus on the body", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  await phase(browser, seedHeader, async (page, seeded) => {
+    await requestApproval(seeded.specArtifactId, { summary: "Read it." });
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+    await expectOpeningLanded(page);
+    await expectHeaderDrawn(page);
+    await openDetails(page);
+    const header = issueHeader(page);
+    const approve = header.getByRole("button", { exact: true, name: "Approve" });
+    await expect(approve, "the chip carries no Approve while its request waits").toBeVisible();
+
+    const review = await holdPosts(page, `**/api/v1/artifacts/${seeded.specArtifactId}/reviews`);
+    await approve.focus();
+    await expect(approve).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect.poll(() => review.posts(), { message: "Approve by Enter sent no review" }).toBe(1);
+
+    await liveUpdateTakesTheParentLink(page, seeded.key, seeded.parentKey);
+    await nextFrames(page);
+    const offsets = await scrollOffsets(page);
+    const before = await offsets();
+
+    review.release();
+    await expect
+      .poll(async () => (await getArtifact(seeded.specArtifactId)).approval?.state, {
+        message: "Approve by Enter recorded no approval",
+      })
+      .toBe("approved");
+    await expect(reviewActions(header), "the header still draws an action").toHaveCount(0);
+    await expectStillOnBody(page, offsets, before, "the approval landed");
+  });
+});
+
 // A change request sent by Enter from the header's Request changes answers the request, so the
 // header draws neither action any more, and the dialog gives the focus back to Request changes,
 // which the header then removes. The focus goes to the chip of the document the reader reviewed.
@@ -3668,6 +3786,53 @@ test("Copy issue key pressed again by Enter while its write is out makes no seco
       copy,
       `after the copy made inside Copied's time the focus was on ${after.what}`
     ).toBeFocused();
+  });
+});
+
+// Copy issue key keeps the focus on its button while its write is out (the row above), and gives a
+// focus that fell to the body back only where `copyText`'s fallback, the temporary text box the
+// copy focuses and removes, took it (`CopyButton`): this clipboard takes the write, so no box ever
+// runs. Here the reader moves to the parent's link in Details while the write is held, and the
+// parent is then cleared in Dispatch: the page reads the issue again through its live feed, the
+// link goes, and the focus falls to the body, where the write landing leaves it, scrolling
+// nothing. On main the copy took any focus on the body as its write landed for the copy's own,
+// and moved it back to Copy issue key, the last element of the focus's trail still on the page.
+// Details is opened before the press, by its key from the page's body, so the header's keeper
+// watches no Details for the press.
+// SLOW(>=2s): one load with a clipboard that holds its writes, Details opened, and the held write
+// let land across a write made in Dispatch, which the page reads through its live feed, with two
+// frames before the focus is read again.
+test("a copy of the issue key that lands after a live update took away the control the reader moved to leaves the focus on the body", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  await phase(browser, seedHeader, async (page, seeded) => {
+    const clipboard = await holdClipboard(page);
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+    await expectOpeningLanded(page);
+    await expectHeaderDrawn(page);
+    await openDetails(page);
+    const header = issueHeader(page);
+    const copy = header.getByRole("button", { name: new RegExp(`^Copy issue key ${seeded.key} `) });
+    const copied = header.getByText("Copied", { exact: true });
+    await copy.focus();
+    await expect(copy).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect
+      .poll(() => clipboard.writes(), {
+        message: "Enter on Copy issue key wrote nothing to the clipboard",
+      })
+      .toBe(1);
+    await expect(copied, "Copy issue key drew Copied while its write was held").toHaveCount(0);
+
+    await liveUpdateTakesTheParentLink(page, seeded.key, seeded.parentKey);
+    await nextFrames(page);
+    const offsets = await scrollOffsets(page);
+    const before = await offsets();
+
+    await clipboard.land();
+    await expect(copied, "Copy issue key drew no Copied once its write landed").toBeVisible();
+    await expectStillOnBody(page, offsets, before, "the copy's write landed");
   });
 });
 

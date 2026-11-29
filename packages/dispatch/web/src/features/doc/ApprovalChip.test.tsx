@@ -12,6 +12,7 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import type { Artifact, ArtifactApproval, ArtifactReview } from "../../api/types";
 import { ArtifactHeader } from "../artifacts/ArtifactHeader";
+import { NoTooltips } from "../issue-page/NoTooltips";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath, parseIssuePath } from "../refs/routes";
 import { stoppedWriteNote } from "../writes/keyed-write";
@@ -537,6 +538,106 @@ test("a header drawn again while its Approve is out takes the focus when Dispatc
     refused.reject(specFormRefusal());
     expect((await screen.findByRole("alert")).textContent).toBe(specFormRefusalBody.error);
     await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toHaveFocus());
+  } finally {
+    createArtifactReview.mockRestore();
+    view.unmount();
+  }
+});
+
+// A press whose refusal comes after the reader moved the focus out of the header, to a control a
+// live update then takes away: the focus fell to the body for no act of the press's, and the
+// refusal leaves it there rather than move it to Approve.
+test("a form refusal that comes after a live update took away the control the reader moved to leaves the focus on the body", async () => {
+  const user = userEvent.setup();
+  const refused = Promise.withResolvers<ArtifactReview>();
+  const createArtifactReview = spyOn(api, "createArtifactReview").mockReturnValue(refused.promise);
+  const queryClient = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const page = (elsewhere: boolean) => (
+    <QueryClientProvider client={queryClient}>
+      <ApprovalChip
+        artifact={artifact({ latest_version: 12, state: "awaiting" })}
+        variant="header"
+      />
+      {elsewhere ? <button type="button">Elsewhere</button> : null}
+    </QueryClientProvider>
+  );
+  const view = render(page(true));
+  try {
+    await user.click(screen.getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(1));
+    await user.click(screen.getByRole("button", { name: "Elsewhere" }));
+    view.rerender(page(false));
+    expect(document.activeElement).toBe(document.body);
+
+    refused.reject(specFormRefusal());
+    expect((await screen.findByRole("alert")).textContent).toBe(specFormRefusalBody.error);
+    await act(async () => {});
+    expect(document.activeElement).toBe(document.body);
+  } finally {
+    createArtifactReview.mockRestore();
+    view.unmount();
+  }
+});
+
+// Inside `NoTooltips` the chip takes a focus that fell to the body once the approval's read takes
+// Approve away, only while the reader has not moved the focus out of the chip since the press.
+// Here they move to another control while the approval is out, and a live update takes it away:
+// the focus on the body is no doing of the approval's, and the chip leaves it there. The approval
+// is drawn while the write is out, as the read the write waits on draws it before it ends.
+test("inside NoTooltips an approval that lands after a live update took away the control the reader moved to leaves the focus on the body", async () => {
+  const user = userEvent.setup();
+  const written = Promise.withResolvers<ArtifactReview>();
+  const createArtifactReview = spyOn(api, "createArtifactReview").mockReturnValue(written.promise);
+  const queryClient = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const page = (approval: ArtifactApproval, elsewhere: boolean) => (
+    <QueryClientProvider client={queryClient}>
+      <NoTooltips>
+        <ApprovalChip artifact={artifact(approval)} variant="header" />
+        {elsewhere ? <button type="button">Elsewhere</button> : null}
+      </NoTooltips>
+    </QueryClientProvider>
+  );
+  const awaiting: ArtifactApproval = { latest_version: 3, state: "awaiting" };
+  const view = render(page(awaiting, true));
+  try {
+    const approve = screen.getByRole("button", { name: "Approve" });
+    approve.focus();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(1));
+    expect(approve).toHaveAttribute("aria-disabled", "true");
+
+    screen.getByRole("button", { name: "Elsewhere" }).focus();
+    view.rerender(page(awaiting, false));
+    expect(document.activeElement).toBe(document.body);
+    view.rerender(page({ latest_version: 3, state: "approved", version: 3 }, false));
+    expect(approve.isConnected).toBe(false);
+
+    await act(async () =>
+      written.resolve({
+        actor: { id: "alice", kind: "user" },
+        artifact_id: "artifact-1",
+        ask_id: null,
+        content_sha256: null,
+        content_sha256_source: null,
+        created_at: "2026-09-11T00:00:00Z",
+        id: "review-1",
+        kind: "person",
+        reason: null,
+        state: "approved",
+        version: 3,
+      })
+    );
+    // The write stops pending once its reads are done, and Request changes takes a press again.
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Request changes" })).not.toHaveAttribute(
+        "aria-disabled"
+      )
+    );
+    expect(document.activeElement).toBe(document.body);
   } finally {
     createArtifactReview.mockRestore();
     view.unmount();

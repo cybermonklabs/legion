@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 
 import type { ApiError } from "../../api/client";
 import type { ArtifactApproval } from "../../api/types";
+import { watchFocusLeaving } from "../shell/roving";
 
 /**
  * Dispatch's refusal of a person's Approve for the form of The Spec (`SPEC_FORM`), kept by the
@@ -18,7 +19,7 @@ import type { ArtifactApproval } from "../../api/types";
  * body again while the answer is out. The issue page's Needs you does that every time, because
  * the answer takes the ask's row out of the Inbox read and the refusal puts it back. The ask body
  * drawn again reads the refusal here, and with it picks Request changes and takes the focus that
- * the press owes. Each surface that shows the request shows its refusal, only one takes the focus
+ * the press owes. Each surface that shows the request shows its refusal, only one gives the focus
  * (`takeFormRefusalFocus`), and only one ask body puts the reason in the request's draft
  * (`takeFormRefusalReason`).
  *
@@ -94,6 +95,24 @@ let moments = 0;
 /** The surfaces that are in the page now. */
 const drawn = new Set<number>();
 
+/** The watch of the last press (`pressOn`): the press it watches (`FormRefusalPress.at`), the
+ *  nodes of the surface pressed (`inSurface`), whether the reader has moved the focus out of that
+ *  surface since the press, and what ends the watch. */
+interface PressWatch {
+  readonly at: number;
+  readonly inSurface: (node: Node) => boolean;
+  moved: boolean;
+  end: () => void;
+}
+/** The one press watched: a press ends the watch of the press before it. */
+let watched: PressWatch | null = null;
+
+/** Ends the watch of the last press, if one is on. */
+function endPressWatch(): void {
+  watched?.end();
+  watched = null;
+}
+
 /** This surface's number, in the order of draws and presses, for as long as it is in the page. */
 export function useRefusalSurface(): number {
   const [surface] = useState(() => ++moments);
@@ -106,9 +125,29 @@ export function useRefusalSurface(): number {
   return surface;
 }
 
-/** A press of Approve on `surface`, for the versions it judges (`requestVersions`). */
-export function pressOn(surface: number, versions: string | undefined): FormRefusalPress {
-  return { at: ++moments, surface, versions };
+/**
+ * A press of Approve on `surface`, for the versions it judges (`requestVersions`). `inSurface`
+ * says which nodes are the surface pressed: its own, and any place its own hand-off puts the focus
+ * while the press is out. A focus on the body says only that the control holding it went, not
+ * who took it, and a removal or a disable that drops it sends no event. So the press watches the
+ * reader's focus from here on (`watchFocusLeaving`): a focus that comes to a node outside the
+ * surface, or a pointer press on one, is the reader moving on, and a focus on the body is then no
+ * longer the press's to take (`focusIsFreeFor`). The watch ends when the press's refusal is let go
+ * or a surface answers the focus it owes (`takeFormRefusalFocus`), or at the next press.
+ */
+export function pressOn(
+  surface: number,
+  versions: string | undefined,
+  inSurface: (node: Node) => boolean
+): FormRefusalPress {
+  endPressWatch();
+  const at = ++moments;
+  const watch: PressWatch = { at, end: () => undefined, inSurface, moved: false };
+  watch.end = watchFocusLeaving(inSurface, () => {
+    watch.moved = true;
+  });
+  watched = watch;
+  return { at, surface, versions };
 }
 
 /** Keeps `error` as the refusal of `key` that answers `press`, or lets the refusal of `key` go. */
@@ -117,6 +156,8 @@ export function setFormRefusal(
   refusal: { readonly error: ApiError; readonly press: FormRefusalPress } | undefined
 ): void {
   if (refusal === undefined && !refusals.has(key)) return;
+  // A refusal let go owes no focus, so the watch of the press it answers has nothing to tell.
+  if (refusal === undefined && watched?.at === refusals.get(key)?.press.at) endPressWatch();
   if (refusal === undefined) refusals.delete(key);
   else refusals.set(key, { ...refusal, focusOwed: true, reasonOwed: true });
   for (const listener of listeners.get(key) ?? []) listener();
@@ -141,20 +182,24 @@ export function useFormRefusal(key: string, versions: string | undefined): ApiEr
 }
 
 /**
- * Whether `surface` takes the focus that the press of `key`'s refusal owes, and takes it once.
- * The surface where the person pressed takes it. When its host took that surface out of the page,
- * a surface drawn after the press stands in for it, while the focus is on no control or inside
+ * Whether `surface` gives the focus that the press of `key`'s refusal owes, which one surface
+ * answers, once. The surface where the person pressed answers it. When its host took that surface
+ * out of the page, a surface drawn after the press stands in for it, while the focus is free for
  * `root`. Another surface that shows the refusal, such as a second ask body of the same request on
- * the page, takes no focus: the focus stays where the person pressed.
+ * the page, answers nothing: the focus stays where the person pressed. The surface that answers
+ * gives the focus only while it is free for `root` (`focusIsFreeFor`), so a refusal never takes the
+ * focus from where the reader moved it, the body a live update left it on included.
  */
 export function takeFormRefusalFocus(key: string, surface: number, root: Element | null): boolean {
   const refusal = refusals.get(key);
   if (refusal === undefined || !refusal.focusOwed) return false;
   const { press } = refusal;
-  const standsIn = !drawn.has(press.surface) && surface > press.at && focusIsFreeFor(root);
+  const free = focusIsFreeFor(root, press);
+  const standsIn = !drawn.has(press.surface) && surface > press.at && free;
   if (surface !== press.surface && !standsIn) return false;
   refusal.focusOwed = false;
-  return true;
+  if (watched?.at === press.at) endPressWatch();
+  return free;
 }
 
 /** Whether the reason of `key`'s refusal is still to go in the request's draft, and takes it once:
@@ -167,14 +212,25 @@ export function takeFormRefusalReason(key: string): boolean {
   return true;
 }
 
-/** Whether the focus is on no control, or on one inside `surface`: where a surface may give the
- *  focus that a refusal's press owes without taking it from where the reader moved it. */
-export function focusIsFreeFor(surface: Element | null): boolean {
+/**
+ * Whether a surface may give the focus that `press` owes without taking it from where the reader
+ * moved it: the focus is on a control inside `root`, or, while the reader has not moved the focus
+ * out of the surface pressed since the press (`pressOn`), on no control or on a node of that
+ * surface, the place its hand-off put the focus included. Once the reader has moved it out, a
+ * focus on the body may be there because a live update took away the control they moved to, and
+ * it stays there. A press whose watch a later press ended is one the reader moved on from.
+ */
+function focusIsFreeFor(root: Element | null, press: FormRefusalPress): boolean {
   const active = document.activeElement;
-  return active === null || active === document.body || surface?.contains(active) === true;
+  const onBody = active === null || active === document.body;
+  if (!onBody && root?.contains(active) === true) return true;
+  if (watched?.at !== press.at || watched.moved) return false;
+  return onBody || watched.inSurface(active);
 }
 
-/** Forgets every refusal, for the unit-test preload, since the store outlives any one render. */
+/** Forgets every refusal and ends the press's watch, for the unit-test preload, since the store
+ *  outlives any one render. */
 export function resetFormRefusals(): void {
   refusals.clear();
+  endPressWatch();
 }

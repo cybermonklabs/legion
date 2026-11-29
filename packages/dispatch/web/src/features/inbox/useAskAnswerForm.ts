@@ -60,6 +60,7 @@ import { type AskPress, useOutstandingAnswerWrite } from "./outstanding-answers"
 import { askArtifactId, invalidateOwnerReads } from "./owner-reads";
 import { useQuestionLabel } from "./question-label";
 import { isQuestionShapedAnswer } from "./question-shaped-answer";
+import { handOffPlace } from "./useAnswerFormFocus";
 
 interface UseAskAnswerFormOptions {
   ask: AskWithTrees;
@@ -615,9 +616,18 @@ export function useAskAnswerForm({
       // Each press is answered on its own: the refusal of the last one goes with it.
       setFormRefusal(formRefusalKey, undefined);
       const answerSelection = isApproval || hasOptions ? selected : [];
+      // The surface pressed is the form the focus is in at the press, with the place its own
+      // hand-off puts the focus (`handOffPlace`). A press made with the focus on no control, as a
+      // pointer press in WebKit is, which focuses no button, is of no form the focus is in, and
+      // any move of the focus after it is the reader's.
+      const form = document.activeElement?.closest("form") ?? null;
       mutation.mutate({
         ask,
-        at: pressOn(refusalSurface, formRefusalVersionsOf(displayedAsk)),
+        at: pressOn(
+          refusalSurface,
+          formRefusalVersionsOf(displayedAsk),
+          (node) => form !== null && (form.contains(node) || node === handOffPlace(form))
+        ),
         input: answerAskInput(displayedAsk, answerSelection, text, replacing.current),
         questionWords: question.line(),
       });

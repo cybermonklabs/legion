@@ -1,13 +1,18 @@
 import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
 
 import type { ApiError } from "../../api/client";
-import { focusIsFreeFor } from "../doc/form-refusals";
 
-/** Moves focus from inside the form to the nearest focusable ancestor (in the Inbox, the row, so
- *  j/k/Escape still start from the same place) instead of letting it fall to the document body. */
+/** Where the focus goes from a form whose control leaves or disables under it: the nearest
+ *  focusable ancestor (in the Inbox, the row, so j/k/Escape still start from the same place). */
+export function handOffPlace(form: HTMLElement): HTMLElement | null {
+  return form.parentElement?.closest<HTMLElement>("[tabindex]") ?? null;
+}
+
+/** Moves focus from inside the form to its hand-off place (`handOffPlace`) instead of letting it
+ *  fall to the document body. */
 export function handOffFocus(form: HTMLElement): void {
   if (!form.contains(document.activeElement)) return;
-  form.parentElement?.closest<HTMLElement>("[tabindex]")?.focus({ preventScroll: true });
+  handOffPlace(form)?.focus({ preventScroll: true });
 }
 
 /** The answer form as the ask body (`ask-body/AskBody.tsx`) holds it: the form while it is in the
@@ -41,7 +46,8 @@ interface AnswerFormFocusOptions {
   formRefusal: ApiError | null;
   /** Whether the card's answer is out. */
   pending: boolean;
-  /** Whether this card takes the focus that the kept refusal owes (`useAskAnswerForm`). */
+  /** Whether this card gives the focus that the kept refusal owes (`useAskAnswerForm`): true
+   *  once, and only while the focus is free for the form given. */
   takeFormRefusalFocus: (root: Element | null) => boolean;
 }
 
@@ -76,17 +82,20 @@ export function useAnswerFormFocus({
   // A refusal of the form is an answer the reader acts on in this form, so the control they
   // pressed gets the focus back once it is enabled again. A body drawn again after the press - the
   // host took the card that wrote out of the page - holds no pressed control, and takes the focus
-  // the press owes onto Answer, the press the refusal's next step names, unless the reader has put
-  // the focus elsewhere; a pressed control no longer in the page stands for the same kind of
-  // control in the form: Answer, or the answer field. Another card of the same ask on the page
-  // shows the refusal and takes no focus. An answer that lands leaves the focus where the hand-off
-  // put it, as every answered form does.
+  // the press owes onto Answer, the press the refusal's next step names; a pressed control no
+  // longer in the page stands for the same kind of control in the form: Answer, or the answer
+  // field. Either way the focus moves only while it is free for the form: inside it, or, while the
+  // reader has not moved it out of the form since the press, on the body or where the hand-off
+  // above put it (`takeFormRefusalFocus`). A reader who moved it elsewhere keeps it there, and so
+  // does a focus on the body once they had moved, which a live update that took away the control
+  // they moved to left there. Another card of the same ask on the page shows the refusal and takes
+  // no focus. An answer that lands leaves the focus where the hand-off put it, as every answered
+  // form does.
   useEffect(() => {
     if (pending) return;
     const pressed = handedOffFrom.current;
     handedOffFrom.current = null;
     if (formRefusal === null || !takeFormRefusalFocus(formRef.current)) return;
-    if (pressed === null && !focusIsFreeFor(formRef.current)) return;
     const control =
       pressed?.isConnected === true
         ? pressed

@@ -2,6 +2,7 @@ import { type MouseEvent, type ReactNode, useEffect, useRef, useState } from "re
 
 import { focusOnDocument } from "../features/shell/roving";
 import { useCopyFeedback } from "../hooks/useCopyFeedback";
+import { COPY_FALLBACK_ATTRIBUTE } from "../lib/clipboard";
 import {
   dangerText,
   linkHoverText,
@@ -48,13 +49,17 @@ export function CopyButton({
   // would drop the focus to the page's body in a browser) and a press of it does nothing. The
   // press records where the focus is meanwhile: its button, then each element the focus lands on
   // after it. `copyText`'s fallback, which runs where the clipboard is missing or refuses, puts
-  // the focus in a temporary text box and removes it, which leaves the focus on the document
-  // (`focusOnDocument`); the focus then goes back to the last of those still on the page, the
-  // button or wherever the reader moved it while the copy was out: right after `copy` returns,
-  // where the fallback ran at once, and once `status` leaves `idle`, where it ran after the
-  // clipboard refused. A press clears `status` first, so a copy that lands "Copied" while the
-  // last one still shows it changes `status` too. The copy is no longer out then and the press is
-  // forgotten, so the next press copies again. A focus anywhere else is left where it is.
+  // the focus in a temporary text box (`COPY_FALLBACK_ATTRIBUTE`) and removes it, which leaves the
+  // focus on the document (`focusOnDocument`); the focus then goes back to the last of those still
+  // on the page, the button or wherever the reader moved it while the copy was out: right after
+  // `copy` returns, where the fallback ran at once, and once `status` leaves `idle`, where it ran
+  // after the clipboard refused. Only that box makes a focus on the document the copy's own: a
+  // live update that took away a control the reader moved to while the copy was out, or a click
+  // on plain text, leaves the focus there too, and it stays there, so the focus goes back only
+  // where the last element the focus landed on is the box and it has left the page. A press
+  // clears `status` first, so a copy that lands "Copied" while the last one still shows it changes
+  // `status` too. The copy is no longer out then and the press is forgotten, so the next press
+  // copies again. A focus anywhere else is left where it is.
   const trail = useRef<FocusTrail | null>(null);
   const [copyOut, setCopyOut] = useState(false);
   useEffect(() => {
@@ -167,9 +172,13 @@ function followFocus(button: HTMLElement): FocusTrail {
   return { focused, stop: () => document.removeEventListener("focusin", record) };
 }
 
-/** Puts a focus a copy left on the document back on the last element of `trail` still on the
- *  page. A focus anywhere else stays where it is. */
+/** Puts a focus on the document back on the last element of `trail` still on the page, where the
+ *  last element the focus landed on is `copyText`'s fallback box (`COPY_FALLBACK_ATTRIBUTE`) and
+ *  it has left the page: the copy took the focus then. A focus on the document after any other
+ *  element, which no act of the copy's put there, and a focus anywhere else stay where they are. */
 function returnFocus(trail: FocusTrail): void {
+  const last = trail.focused.at(-1);
+  if (last === undefined || last.isConnected || !last.hasAttribute(COPY_FALLBACK_ATTRIBUTE)) return;
   if (!focusOnDocument()) return;
   for (let index = trail.focused.length - 1; index >= 0; index -= 1) {
     const element = trail.focused[index];
