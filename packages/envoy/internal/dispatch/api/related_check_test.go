@@ -1232,41 +1232,33 @@ func TestRelatedCheckCarriesNoAskStateWhenTheAnswersCannotBeRead(t *testing.T) {
 			Kind: "ask", ID: fixture.asks[name], Owner: model.SearchOwner{Kind: "issue", Key: issueKey, Status: "todo"},
 		})
 	}
-	type filled struct {
-		suggestions model.Suggestions
-		byID        map[string]map[string]json.RawMessage
-		err         error
-	}
-	fill := func(ctx context.Context) filled {
+	fill := func(ctx context.Context) model.Suggestions {
 		suggestions := model.Suggestions{}
 		fixture.srv.fillRelatedItems(ctx, relatedInput{project: "PARTIAL"}, slices.Clone(results), &suggestions)
+		return suggestions
+	}
+	relatedByID := func(t *testing.T, suggestions model.Suggestions) map[string]map[string]json.RawMessage {
+		t.Helper()
 		encoded, err := json.Marshal(suggestions)
 		if err != nil {
-			return filled{err: fmt.Errorf("encode the related items: %w", err)}
+			t.Fatalf("encode the related items: %v", err)
 		}
 		var wire struct {
 			Related []map[string]json.RawMessage `json:"related"`
 		}
 		if err := json.Unmarshal(encoded, &wire); err != nil {
-			return filled{err: fmt.Errorf("decode the related items: %w", err)}
+			t.Fatalf("decode the related items: %v", err)
 		}
 		byID := map[string]map[string]json.RawMessage{}
 		for _, item := range wire.Related {
-			var id string
-			if err := json.Unmarshal(item["id"], &id); err != nil {
-				return filled{err: fmt.Errorf("decode related item id: %w", err)}
-			}
-			byID[id] = item
+			byID[rawString(t, item["id"])] = item
 		}
-		return filled{suggestions: suggestions, byID: byID}
+		return byID
 	}
 
 	t.Run("answers read", func(t *testing.T) {
-		got := fill(t.Context())
-		if got.err != nil {
-			t.Fatal(got.err)
-		}
-		suggestions, wire := got.suggestions, got.byID
+		suggestions := fill(t.Context())
+		wire := relatedByID(t, suggestions)
 		if _, ok := wire[fixture.asks["closed"]]["ask"]; !ok {
 			t.Fatalf("related = %v, want the retracted ask's state", wire)
 		}
@@ -1292,15 +1284,12 @@ func TestRelatedCheckCarriesNoAskStateWhenTheAnswersCannotBeRead(t *testing.T) {
 		}
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
-		answered := make(chan filled, 1)
+		answered := make(chan model.Suggestions, 1)
 		go func() { answered <- fill(ctx) }()
 		waitForDatabaseLocks(t, lockTx, 1)
 		cancel()
-		got := testwait.Receive(t, "the related items after cancelling their answers read", answered)
-		if got.err != nil {
-			t.Fatal(got.err)
-		}
-		suggestions, wire := got.suggestions, got.byID
+		suggestions := testwait.Receive(t, "the related items after cancelling their answers read", answered)
+		wire := relatedByID(t, suggestions)
 		if len(suggestions.Related) != 2 {
 			t.Fatalf("related = %+v, want both asks listed", suggestions.Related)
 		}

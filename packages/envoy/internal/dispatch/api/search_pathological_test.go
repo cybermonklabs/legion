@@ -323,9 +323,9 @@ func markdownPastElementLimit() string {
 	return strings.Repeat(")_", 2*(pmdoc.MaxDocumentElements/3+2))
 }
 
-// A document whose markdown makes more elements than one write may - 1 MiB of `)_`, 262,144
-// italic spans, held a gigabyte while it was saved (LEGION-481) - is refused as too large to store,
-// naming the limit, on a new document (SeedText) and on a replacement (ReplaceText), never a 500.
+// A document whose markdown makes more elements than one write may hold is refused as too large
+// to store, naming the limit, on a new document (SeedText) and on a replacement (ReplaceText),
+// never a 500.
 func TestUploadRefusesADocumentTooLargeToStore(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{settle: pastTheRun})

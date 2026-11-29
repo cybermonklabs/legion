@@ -268,8 +268,9 @@ func TestNearCopyChecksRecordTheStepAReadWaitedAt(t *testing.T) {
 	}
 	// The lock is let go only once the cancelled statement waits no more, so the read cannot take
 	// the lock and answer instead.
-	testwait.Eventually(t, "the cancelled term pick to stop waiting", func() bool {
-		return gateTermReadWaiting(t, ctx, database) != reader
+	testwait.Until(t, "the cancelled term pick to stop waiting", func() (int, bool) {
+		pid := gateTermReadWaiting(t, ctx, database)
+		return pid, pid != reader
 	})
 	if err := lockTx.Rollback(context.Background()); err != nil {
 		t.Fatalf("release search_term_stats: %v", err)
@@ -341,8 +342,9 @@ func TestNearCopyChecksARefusalThatCannotBeRecordedRefusesNothing(t *testing.T) 
 	// Wait for both the cancellation and the create's own write before letting go of the table.
 	awaitNearCopyInsertCancelled(t, database, firstWrite)
 	ctx := testwait.Context(t)
-	testwait.Eventually(t, "the create's transaction to wait for near_copy_checks", func() bool {
-		return createWaitsForNearCopyChecks(t, ctx, database)
+	testwait.Until(t, "the create's transaction to wait for near_copy_checks", func() (bool, bool) {
+		waiting := createWaitsForNearCopyChecks(t, ctx, database)
+		return waiting, waiting
 	})
 	if err := lockTx.Rollback(context.Background()); err != nil {
 		t.Fatalf("release near_copy_checks: %v", err)
@@ -610,7 +612,7 @@ func awaitNearCopyInsert(t *testing.T, database *store.Store) nearCopyInsert {
 func awaitNearCopyInsertCancelled(t *testing.T, database *store.Store, first nearCopyInsert) {
 	t.Helper()
 	ctx := testwait.Context(t)
-	testwait.Eventually(t, "the first near-copy insert to stop after cancellation", func() bool {
+	testwait.Until(t, "the first near-copy insert to stop after cancellation", func() (bool, bool) {
 		var waiting bool
 		if err := database.Pool.QueryRow(ctx, `
 			select exists (select from pg_stat_activity
@@ -618,7 +620,7 @@ func awaitNearCopyInsertCancelled(t *testing.T, database *store.Store, first nea
 		`, first.pid, first.start).Scan(&waiting); err != nil {
 			t.Fatalf("read the first attempt: %v", err)
 		}
-		return !waiting
+		return waiting, !waiting
 	})
 }
 

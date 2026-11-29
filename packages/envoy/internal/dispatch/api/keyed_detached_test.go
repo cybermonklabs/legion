@@ -78,8 +78,9 @@ func keyedPostAnswered(t *testing.T, server *httptest.Server, path, body, key st
 // the first run is still going (409 KEY_IN_FLIGHT), then answered the first run's own stored
 // answer. Only after the server observes the client's cancellation and a repeat reports the run
 // still in flight does the test release the first run. The fake holds the server's timers, so the
-// run's renewal does not fire: just before the repeat the test stamps the lease at the database's
-// now, as a renewal would, and the repeat reads it inside its window (contracts.IdempotencyLease).
+// run's renewal does not fire: just before the repeat the test checks the claim's lease, then
+// stamps it at the database's now, as a renewal would, so the repeat reads it inside its window
+// (contracts.IdempotencyLease).
 func TestAKeyedWriteSlowerThanItsClientFinishesAndIsReplayed(t *testing.T) {
 	t.Parallel()
 	running := make(chan struct{})
@@ -116,7 +117,12 @@ func TestAKeyedWriteSlowerThanItsClientFinishesAndIsReplayed(t *testing.T) {
 	t.Cleanup(server.Close)
 	defer releaseOnce() // Do not leave the first handler held when server.Close runs on failure.
 
-	client, giveUp := context.WithCancel(testwait.Context(t))
+	ctx := testwait.Context(t)
+	var beforeClaim time.Time
+	if err := rig.database.Pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&beforeClaim); err != nil {
+		t.Fatalf("read the database clock before claiming slow-press: %v", err)
+	}
+	client, giveUp := context.WithCancel(ctx)
 	defer giveUp()
 	firstReply := make(chan error, 1)
 	go func() {
@@ -129,6 +135,10 @@ func TestAKeyedWriteSlowerThanItsClientFinishesAndIsReplayed(t *testing.T) {
 		t.Fatalf("the first client's error = %v, want cancellation while its handler was held", err)
 	}
 	testwait.Receive(t, "the client cancellation to reach the server", clientGone)
+	leasedAt := requestKeyLeasedAt(t, ctx, rig, "slow-press")
+	if leasedAt == nil || leasedAt.Before(beforeClaim) {
+		t.Fatalf("the claim's leased_at for alice/slow-press = %v, want a timestamp at or after %v", leasedAt, beforeClaim)
+	}
 	setRequestKeyLeaseAge(t, rig, "slow-press", 0)
 	repeat := keyedPostAnswered(t, server, "/test/a/writes", `{"n":1}`, "slow-press")
 	if repeat.err != nil || repeat.status != http.StatusConflict || !strings.Contains(repeat.body, contracts.IdempotencyKeyInFlight) ||
@@ -181,12 +191,7 @@ func TestARunningHandlerRenewsItsKeyPastTheLease(t *testing.T) {
 	}
 	fake.Set(renewal)
 	testwait.Until(t, "a lease stamped by the renewal after the old lease lapsed", func() (*time.Time, bool) {
-		var leased *time.Time
-		if err := rig.database.Pool.QueryRow(ctx, `
-			select leased_at from request_keys where login = 'alice' and idempotency_key = 'long-run'
-		`).Scan(&leased); err != nil {
-			t.Fatalf("read the lease of the key long-run: %v", err)
-		}
+		leased := requestKeyLeasedAt(t, ctx, rig, "long-run")
 		return leased, leased != nil && !leased.Before(since)
 	})
 	repeat := rig.send(t, "a", nil, "alice", "long-run")
@@ -237,6 +242,19 @@ func setRequestKeyLeaseAge(t *testing.T, rig *keyedRig, key string, age time.Dur
 	if err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("set the age of the lease for %s: %v (%d rows)", key, err, tag.RowsAffected())
 	}
+}
+
+// requestKeyLeasedAt reads leased_at of alice's key on ctx, which the caller holds, so a wait that
+// polls it adds no cleanup at each read.
+func requestKeyLeasedAt(t *testing.T, ctx context.Context, rig *keyedRig, key string) *time.Time {
+	t.Helper()
+	var leased *time.Time
+	if err := rig.database.Pool.QueryRow(ctx, `
+		select leased_at from request_keys where login = 'alice' and idempotency_key = $1
+	`, key).Scan(&leased); err != nil {
+		t.Fatalf("read the lease of the key %s: %v", key, err)
+	}
+	return leased
 }
 
 // The handler's context is the server's, not the client's: the client's cancellation mid-run does

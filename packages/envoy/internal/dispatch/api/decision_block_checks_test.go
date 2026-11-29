@@ -1,7 +1,6 @@
 package api
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -263,13 +262,7 @@ func TestDecisionBlockCheckDoesNotHoldTheConditionalEditGate(t *testing.T) {
 // startJSONRequest builds an authenticated request as alice before serving it on another goroutine.
 func startJSONRequest(t *testing.T, ctx context.Context, handler http.Handler, method, target string, body map[string]any) <-chan *httptest.ResponseRecorder {
 	t.Helper()
-	encoded, err := json.Marshal(body)
-	if err != nil {
-		t.Fatalf("encode %s %s: %v", method, target, err)
-	}
-	request := httptest.NewRequestWithContext(ctx, method, target, bytes.NewReader(encoded))
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("X-Dispatch-User", "alice")
+	request := newDispatchRequest(t, method, target, body, "alice").WithContext(ctx)
 	response := httptest.NewRecorder()
 	done := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
