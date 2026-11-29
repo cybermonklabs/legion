@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -30,7 +31,7 @@ func (s *server) listProjectAgentTokens(w http.ResponseWriter, r *http.Request) 
 		order by created_at desc, id
 	`, key, by.ID)
 	if err != nil {
-		s.writeHandlerError(w, fmt.Errorf("list project agent tokens: %w", err))
+		s.writeHandlerError(w, r, fmt.Errorf("list project agent tokens: %w", err))
 		return
 	}
 	defer rows.Close()
@@ -40,14 +41,14 @@ func (s *server) listProjectAgentTokens(w http.ResponseWriter, r *http.Request) 
 		var token model.ProjectAgentToken
 		if err := rows.Scan(&token.ID, &token.Name, &token.Prefix, &token.Scopes, &token.Projects,
 			&token.CreatedAt, &token.LastUsedAt, &token.Person); err != nil {
-			s.writeHandlerError(w, fmt.Errorf("scan project agent token: %w", err))
+			s.writeHandlerError(w, r, fmt.Errorf("scan project agent token: %w", err))
 			return
 		}
 		token.Projects, _ = visibleTokenProjects(viewer, token.Projects)
 		tokens = append(tokens, token)
 	}
 	if err := rows.Err(); err != nil {
-		s.writeHandlerError(w, fmt.Errorf("iterate project agent tokens: %w", err))
+		s.writeHandlerError(w, r, fmt.Errorf("iterate project agent tokens: %w", err))
 		return
 	}
 	WriteJSON(w, http.StatusOK, tokens)
@@ -56,19 +57,19 @@ func (s *server) listProjectAgentTokens(w http.ResponseWriter, r *http.Request) 
 // revokeProjectAgentToken revokes a live personal token only if it still lists the owner's project.
 func (s *server) revokeProjectAgentToken(w http.ResponseWriter, r *http.Request) {
 	by, ok := s.projectAccessWriter(w, r)
-	if !ok || !requireUUIDPath(w, r, "token") {
+	if !ok || !requireUUIDPath(w, r, "token", apicode.TokenIDInput) {
 		return
 	}
 	ctx, key := r.Context(), r.PathValue("key")
 	tx, err := s.begin(ctx)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(ctx)
 	// A concurrent transfer and this revocation use the same project lock.
 	owner, err := access.LockForAccessWrite(ctx, tx, key, "", "")
-	if !s.checkProjectAccessOwner(w, by, owner, err) {
+	if !s.checkProjectAccessOwner(w, r, by, owner, err) {
 		return
 	}
 	var revoked int
@@ -86,15 +87,15 @@ func (s *server) revokeProjectAgentToken(w http.ResponseWriter, r *http.Request)
 		)
 		select (select count(*) from writing) + (select count(*) from reading)
 	`, r.PathValue("id"), key).Scan(&revoked); err != nil {
-		s.writeHandlerError(w, fmt.Errorf("revoke project agent token: %w", err))
+		s.writeHandlerError(w, r, fmt.Errorf("revoke project agent token: %w", err))
 		return
 	}
 	if revoked == 0 {
-		writeError(w, "NOT_FOUND", http.StatusNotFound, "not found")
+		writeError(w, r, apicode.NotFound, "not found")
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {
-		s.writeHandlerError(w, fmt.Errorf("revoke project agent token: %w", err))
+		s.writeHandlerError(w, r, fmt.Errorf("revoke project agent token: %w", err))
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
