@@ -792,7 +792,8 @@ func TestTheOwningArchitectsMoveInALingeringTreeIsAPersonsMove(t *testing.T) {
 
 // A child its merge closed has its production check open. The owner's backlog on it, which the
 // architect's texts tell it not to write, gets what a person's backlog on the same record gets: the
-// checking role's claim is suspended with the rest and the check's pod goes.
+// other claims of the child are suspended, while the checking role's claim and the pod stay and
+// the check runs on, since a park of a merged closed child keeps a running check (workflow's leave).
 func TestTheOwningArchitectsMoveOfAChildItsMergeClosedIsAPersonsMove(t *testing.T) {
 	type outcome struct {
 		child record.Issue
@@ -828,8 +829,11 @@ func TestTheOwningArchitectsMoveOfAChildItsMergeClosedIsAPersonsMove(t *testing.
 		return outcome{child: withoutMovement(issue(t, rig.pool, ownerChild)), check: check, rows: rows}, rows[len(before):]
 	}
 	person, added := move("")
-	if !slices.Contains(rolesOf(rowsFor(added, ownerChild), "suspend"), claim.RoleTester) || len(payloadsOf[record.IssueSuspend](rowsFor(added, ownerChild))) != 1 {
-		t.Fatalf("the rows a person's backlog on %s added = %#v, want the tester's claim suspended and the pod suspended: the comparison would be of two writes that did nothing", ownerChild, added)
+	suspended := rolesOf(rowsFor(added, ownerChild), "suspend")
+	if len(suspended) == 0 || slices.Contains(suspended, claim.RoleTester) || len(payloadsOf[record.IssueSuspend](rowsFor(added, ownerChild))) != 0 ||
+		person.check == nil || !person.check.Open() {
+		t.Fatalf("the rows a person's backlog on %s added = %#v, with its check %+v, want the other claims suspended, the tester's claim and the pod kept and the check open: the comparison would be of two writes that did nothing",
+			ownerChild, added, person.check)
 	}
 	if owner, _ := move(rootArchitect); !reflect.DeepEqual(owner, person) {
 		t.Fatalf("the owning architect's backlog on %s, closed by its merge, left %+v, want what a person's left, %+v", ownerChild, owner, person)
