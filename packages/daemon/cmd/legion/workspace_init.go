@@ -203,10 +203,8 @@ func provisionInputs(ws workspaceProcess, flags provisionFlags) (provisionInput,
 		return provisionInput{}, fmt.Errorf("--default-branch is required: %s", workspaceProvisionUsage)
 	}
 	inputs := provisionInput{repository: repository, cacheURL: ws.getenv(cacheURLEnv)}
-	if flags.githubURL != "" {
-		if inputs.githubURL, err = workspace.ParseGitHubURL("--github-url", flags.githubURL); err != nil {
-			return provisionInput{}, err
-		}
+	if inputs.githubURL, err = workspace.ParseOptionalGitHubURL("--github-url", flags.githubURL); err != nil {
+		return provisionInput{}, err
 	}
 	if inputs.cacheURL != "" {
 		if parsed, err := url.Parse(inputs.cacheURL); err != nil || parsed.Scheme != "http" || parsed.Host == "" {

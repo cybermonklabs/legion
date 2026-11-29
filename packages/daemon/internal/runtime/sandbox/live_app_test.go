@@ -98,7 +98,7 @@ func (t implementTokens) repositories() []ghrepo.Repository { return t.repos }
 // GitHub's API, and with those tokens reads each repository's default branch as GitHub names it,
 // the base every launch on it provisions at. No key reaches the harness.
 func (r *liveRig) resolveApp() (err error) {
-	github := r.env.github.Client()
+	github := r.env.kind.GitHub.Client()
 	apps := appauth.New(config.GitHubApps{Implement: config.GitHubApp{AppID: r.env.appID, TokenCommand: r.env.appTokenCommand}},
 		appauth.Options{BaseURL: fakegithub.API, HTTPClient: github})
 	// The rig owns the manager once it is stored in r.tokens, and closes it in close; until then a

@@ -544,9 +544,9 @@ func TestAPaneIsToldTheDeploymentsCheckerOnlyWhereItNamesOne(t *testing.T) {
 }
 
 // A pane is told the deployment's GitHub base (workspace.GitHubURLVar) exactly where the deployment
-// sets one, once and with the setting's own value, which its `legion git-credential`, `legion gh`
-// and leak guard read. A deployment that sets none tells its panes nothing of it, so every pane is
-// the pane it was before the setting existed, pair for pair.
+// sets one, once and with the setting's own value, which its `legion git-credential` and `legion
+// gh` read. A deployment that sets none tells its panes nothing of it, so every pane is the pane it
+// was before the setting existed, pair for pair.
 func TestAPaneIsToldTheGitHubBaseOnlyWhereTheDeploymentSetsOne(t *testing.T) {
 	spec := testSpec()
 	plain := PaneInputs{StateDir: "/state", Workspace: "/state/workspaces/LEGION-43"}

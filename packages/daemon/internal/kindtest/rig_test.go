@@ -4,12 +4,12 @@ package kindtest_test
 
 import (
 	"fmt"
-	"os/exec"
 	"regexp"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/kindtest"
 )
 
@@ -137,14 +137,8 @@ spec:
 }
 
 // revParse is what ref names in the bare repository bare, read with no configuration of the
-// machine's.
+// machine's (fixturegit.Isolated).
 func revParse(tb testing.TB, bare, ref string) string {
 	tb.Helper()
-	command := exec.Command("git", "--git-dir="+bare, "rev-parse", ref)
-	command.Env = []string{"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "HOME=" + tb.TempDir()}
-	out, err := command.CombinedOutput()
-	if err != nil {
-		tb.Fatalf("git rev-parse %s: %v: %s", ref, err, out)
-	}
-	return strings.TrimSpace(string(out))
+	return fixturegit.Isolated(tb, tb.TempDir()).Run("", "git", "--git-dir="+bare, "rev-parse", ref)
 }

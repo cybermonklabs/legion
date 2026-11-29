@@ -4,11 +4,12 @@
 // api.github.com — through a restricted identity of the cluster's own, the legion-daemon
 // ServiceAccount under the grants docs/kubernetes.md ("RBAC the Go daemon needs") gives the
 // daemon (liveIdentity), with the rig's admin kubeconfig only for what an operator does beside it:
-// exec, PVC reads, a ConfigMap's patch. ci.yaml's kind job runs it (.github/actions/kind), one
-// group of its checks in each leg, and newKindLiveEnv sets up everything it runs on.
+// exec, PVC reads, a ConfigMap's patch. ci.yaml's kind job runs it (.github/actions/kind), each
+// group of its checks in one leg, roles and image together in runtime-roles, and newKindLiveEnv
+// sets up everything it runs on.
 //
 // The checks run in groups (liveGroups), each group a run of its own on a kind rig of its own, so a
-// leg of the kind job runs one group by -run alone ('^TestStage4aSandboxRuntimeLive$/^<group>$').
+// leg of the kind job runs its groups by -run alone ('^TestStage4aSandboxRuntimeLive$/^<group>$').
 // Each check runs as a subtest of its group's, by its own name, prints what it observed, each line
 // naming the identity that observed it, and then `CHECK <name>: PASS`. The first check of a group
 // that does not hold prints `CHECK <name>: FAIL: <why>` and ends its group, since a later check of
@@ -73,7 +74,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/cipher"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/fakegithub"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/kindtest"
@@ -81,6 +81,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/stream"
+	"github.com/sjawhar/legion/daemon/internal/testbuild"
 )
 
 // liveCheck is one check of the harness: the name it prints, what it runs, and — when non-nil —
@@ -102,7 +103,8 @@ type liveGroup struct {
 }
 
 // liveGroups are the harness's checks, in groups that each stay within a leg of the kind job
-// (.github/actions/kind names the leg that runs each, one group a leg). A check that reads
+// (.github/actions/kind names the leg that runs each: roles and image share runtime-roles, and every
+// other group has a leg of its own). A check that reads
 // state an earlier check left, and puts back no claim of it itself, is in that check's group:
 // secrets-automatic-grant, secrets-cross-pod-negative, secrets-copied-token-negative and
 // secrets-self-enroll-negative start from the root and the worker secrets-two-roles-enrolled runs
@@ -151,7 +153,7 @@ var liveGroups = []liveGroup{
 		{"suspend", (*liveRig).checkSuspend, nil},
 		{"role-isolation", (*liveRig).checkRoleIsolation, nil},
 		{"resume", (*liveRig).checkResume, nil},
-		{"stale-plugin-install", (*liveRig).checkStalePluginInstall, nil},
+		{"stale-plugin-install", (*liveRig).checkStalePluginInstall, pluginsBlocked},
 		{"same-agent-negative", (*liveRig).checkSameAgentNegative, nil},
 		{"kill-role-init", (*liveRig).checkKillRoleInit, nil},
 		{"stale-incarnation", (*liveRig).checkStaleIncarnation, nil},
@@ -299,49 +301,49 @@ const fixtureConfigMap = "legion-operator-route"
 // role carries across a pod replacement is its session, which the table holds (recordSession).
 var stubAgent = []string{"/bin/sh", "-c", `printf '%s:%s/%s\n' "$LEGION_ROLE" "$POD_UID" "$LEGION_GENERATION" >>"$LEGION_E2E_MARKER" && exec sleep infinity`, "stage4a-stub"}
 
-// liveEnv is what the run is set up with (newKindLiveEnv): the rig's cluster and fake GitHub, and
-// what the run puts in them before its first check.
+// liveEnv is what the run is set up with (newKindLiveEnv): the rig, whose cluster, fake GitHub,
+// image, gateway and evidence directory the run reads from it, and what the run puts in them before
+// its first check.
 type liveEnv struct {
-	// kind is the rig itself, whose PodState says what a pod a wait gave up on was doing, as the
-	// operator reads it.
+	// kind is the rig itself: its Kubeconfig and Context reach the cluster as its admin, the
+	// operator's identity, which every operator step (liveRig.kubectl) takes; its Image is the image
+	// every pod of the run starts, the image probe's included; its GitHub serves the run's
+	// repositories; its Gateway is the kind network's gateway on this host, where the harness's
+	// listener binds and every pod dials it; its Evidence is where the runtime's log goes, which the
+	// kind job uploads; and its PodState says what a pod a wait gave up on was doing, as the operator
+	// reads it.
 	kind *kindtest.Rig
-	// kubeconfig and kubeContext reach the cluster as its admin: the operator's identity, which
-	// every operator step (liveRig.kubectl) takes. runtimeToken is liveDaemonAccount's, the
-	// runtime's own identity on the same cluster.
-	kubeconfig, kubeContext, runtimeToken string
-	namespace, project, claimProject      string
-	// image is the image every pod of the run starts, the image probe's included: the worker image
-	// under test as the kind job built it, by digest (kindtest.Rig.Image).
-	image string
+	// root is the checkout the run reads its own files from (kindtest.RepositoryRoot).
+	root string
+	// runtimeToken is liveDaemonAccount's, the runtime's own identity on the rig's cluster.
+	runtimeToken                     string
+	namespace, project, claimProject string
 	// repo is the run's private repository of the fake GitHub, and repoSecondOwner a private
 	// repository under another owner, the implement App installed on both, where second-owner
-	// provisions an issue. github serves both; repoBare is the bare repository it serves repo
-	// from, which the harness's own writes to GitHub land in (liveRig.bareGit).
+	// provisions an issue. repoBare is the bare repository the fake GitHub serves repo from, which
+	// the harness's own writes to GitHub land in (liveRig.bareGit).
 	repo, repoSecondOwner ghrepo.Repository
-	github                *fakegithub.Server
 	repoBare              string
-	// streamHost is the kind network's gateway on this host, where the harness's listener binds
-	// and every pod dials it; streamPort is fixed for the run, since a live claim's shim dials the
-	// same address again once re-adopt and orphan-sweep replace the listener.
-	streamHost, streamPort string
+	// streamPort is the worker stream's port, fixed for the run, since a live claim's shim dials
+	// the same address again once re-adopt and orphan-sweep replace the listener.
+	streamPort string
 	// appID and appTokenCommand are the fake GitHub's implement App and a token command whose
 	// every token the fake takes (kindtest.Rig.AppTokenCommand); resolveApp's token manager runs
 	// it with `sh -c` for every lease.
 	appID, appTokenCommand string
 	// storageClass is the issue volumes' StorageClass, kind's own.
 	storageClass string
-	// work is where the runtime's log goes: the rig's evidence directory, which the kind job
-	// uploads when the test fails. scratch holds the run's own files.
-	work, scratch string
+	// scratch holds the run's own files.
+	scratch string
 	// operatorPodFile is the run's copy of deploy/kubernetes/operator-route/pod.yml, its
 	// placeholders filled, the operator's pod every launch carries; operatorConfigMap is the run's
 	// copy of the ConfigMap it names.
 	operatorPodFile, operatorConfigMap string
 	// The agent-secrets checks' inputs: this repository's own broker, in this process at the kind
 	// network's gateway (startLiveBroker), the sha256 of the value it serves as LEGION_E2E_AUTO,
-	// the checkout's agent-secrets binary, and the token file the harness logs in with as the
-	// daemon does.
-	agentSecretsURL, agentSecretsAutoSHA, agentSecretsBin, agentSecretsTokenFile string
+	// and the token file the harness logs in with as the daemon does. The checkout's agent-secrets
+	// is built for the one check that runs it (runAgentSecretsInHarness).
+	agentSecretsURL, agentSecretsAutoSHA, agentSecretsTokenFile string
 	// agentSecretsAudience is the audience the broker verifies the cluster's tokens for and the run
 	// enrolls its pods for: the one the namespace's daemons use (deploymentBrokerAudience), which
 	// startLiveBroker reads from the namespace's ConfigMaps before it starts the broker.
@@ -350,10 +352,6 @@ type liveEnv struct {
 	// harness's own connection (writeSession), and sessionDBAddress is its address as the pods dial
 	// it, which the providers Secret's liveSessionsSecretKey holds a URL of.
 	sessionDSNLocalFile, sessionDBAddress string
-	// The stale-plugin-install checkpoint's own inputs: this checkout's packed pi-legion and
-	// pi-envoy (packLivePlugins) and their versions. Its negative control names the published
-	// pi-legion@9.6.1 by exact version, so bun resolves it from the registry inside the pod.
-	piLegionTarball, piEnvoyTarball, piLegionVersion, piEnvoyVersion string
 }
 
 // The run's names in the rig's cluster: its project, the ServiceAccount the runtime acts as and
@@ -432,16 +430,14 @@ subjects: [{kind: ServiceAccount, name: %[2]s, namespace: %[1]s}]
 // newKindLiveEnv sets up the run on rig before its first check: the runtime's identity
 // (liveIdentity), two private repositories of the fake GitHub under two owners and the implement
 // App installed on both, the rig's PostgreSQL for the sessions, the operator route's ConfigMap and
-// pod fixture with their placeholders filled, the providers Secret, the broker, the checkout's
-// agent-secrets and its two packed plugins.
+// pod fixture with their placeholders filled, the providers Secret, and the broker.
 func newKindLiveEnv(t *testing.T, rig *kindtest.Rig) liveEnv {
 	t.Helper()
 	root := kindtest.RepositoryRoot(t)
 	env := liveEnv{
-		kind: rig, kubeconfig: rig.Kubeconfig, kubeContext: rig.Context, namespace: "legion", project: liveProject,
+		kind: rig, root: root, namespace: "legion", project: liveProject,
 		// The claim token's project is a project token, [a-z0-9]+; the label keeps the dashes.
-		claimProject: strings.ReplaceAll(liveProject, "-", ""), image: rig.Image,
-		github: rig.GitHub, streamHost: rig.Gateway, storageClass: "standard", work: rig.Evidence, scratch: t.TempDir(),
+		claimProject: strings.ReplaceAll(liveProject, "-", ""), storageClass: "standard", scratch: t.TempDir(),
 	}
 	// The stale-plugin install's negative control has bun fetch a published pi-legion by its
 	// version (live_lifecycle_test.go), which the rig's npm stand-in serves: a pi-legion 9.6.1
@@ -508,21 +504,16 @@ func newKindLiveEnv(t *testing.T, rig *kindtest.Rig) liveEnv {
 		ProvidersSecretName(env.project), liveProvidersSecretKey, liveSessionsSecretKey)
 
 	startLiveBroker(t, rig, &env, sessions.Host)
-	env.agentSecretsBin = filepath.Join(env.scratch, "agent-secrets")
-	build := exec.Command("go", "build", "-o", env.agentSecretsBin, "./cmd/cipher")
-	build.Dir = filepath.Join(root, "packages", "envoy")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build agent-secrets from the checkout: %v: %s", err, out)
-	}
-	packLivePlugins(t, root, &env)
 	return env
 }
 
 // startLiveBroker starts this repository's own broker in this process (ciphertest), at the kind
-// network's gateway where the pods reach it, on the rig's PostgreSQL as this process dials it
-// (dsn), verifying the cluster's own tokens for the audience the namespace's daemons enroll their
-// pods for (deploymentBrokerAudience over the namespace's ConfigMaps; the rig's namespace holds no
-// daemon's legion.yaml, so it is the daemon's default): the daemon's login as liveDaemonAccount,
+// network's gateway where the pods reach it, on a database of the test's own on the rig's
+// PostgreSQL as this process dials it (dsn; ciphertest.WithDatabaseOfItsOwn), dropped when the
+// test ends and before the rig's cleanup deletes the cluster that serves it, verifying the
+// cluster's own tokens for the audience the namespace's daemons enroll their pods for
+// (deploymentBrokerAudience over the namespace's ConfigMaps; the rig's namespace holds no daemon's
+// legion.yaml, so it is the daemon's default): the daemon's login as liveDaemonAccount,
 // which logs in as the legion-daemon service, and the pods of liveWorkerAccount, which that login
 // enrols. It serves LEGION_E2E_AUTO, shared and agent-tier, which every session gets at once, and
 // LEGION_E2E_APPROVAL, human-tier under liveApprovalOwner alone. The daemon's token file holds an
@@ -538,7 +529,7 @@ func startLiveBroker(t *testing.T, rig *kindtest.Rig, env *liveEnv, dsn string) 
 	note("operator", "the namespace's daemons enroll their pods for the broker audience %s, and so does the run", audience)
 	t.Setenv("BROKER_TEST_DATABASE_URL", dsn)
 	account := func(name string) string { return "system:serviceaccount:" + env.namespace + ":" + name }
-	broker := ciphertest.NewRig(t, ciphertest.WithListen(net.JoinHostPort(rig.Gateway, "0")),
+	broker := ciphertest.NewRig(t, ciphertest.WithDatabaseOfItsOwn(), ciphertest.WithListen(net.JoinHostPort(rig.Gateway, "0")),
 		ciphertest.WithClusterIssuer(rig.Issuer, env.agentSecretsAudience, rig.IssuerClient(t),
 			map[string]string{account(liveDaemonAccount): "legion-daemon"}, map[string]string{account(liveWorkerAccount): "legion-daemon"}))
 	auto := randomHex(t, 16)
@@ -579,38 +570,77 @@ func startLiveBroker(t *testing.T, rig *kindtest.Rig, env *liveEnv, dsn string) 
 		broker.URL, liveApprovalOwner, liveDaemonAccount, liveWorkerAccount)
 }
 
-// packLivePlugins packs this checkout's pi-envoy and pi-legion through scripts/e2e/lib/pack-plugin.sh,
-// as every check that installs a branch-built plugin packs them, which needs bun and the
-// workspace's own install at the checkout's root, and reads their versions from their manifests.
-func packLivePlugins(t *testing.T, root string, env *liveEnv) {
-	t.Helper()
-	_, err := exec.LookPath("bun")
-	testprereq.Require(t, err == nil, "kind", "stale-plugin-install packs this checkout's two plugins with bun, which is not on PATH")
-	pack := func(name string) (tarball, version string) {
-		t.Helper()
-		command := exec.Command("bash", filepath.Join(root, "scripts", "e2e", "lib", "pack-plugin.sh"), name, filepath.Join(env.scratch, "plugins", name))
+// livePlugins is this checkout's packed pi-envoy and pi-legion and their versions, the inputs of
+// stale-plugin-install. Its negative control names the published pi-legion@9.6.1 by exact version,
+// so bun resolves it from the registry inside the pod.
+type livePlugins struct {
+	piLegionTarball, piEnvoyTarball, piLegionVersion, piEnvoyVersion string
+}
+
+// packedPlugins is packLivePlugins's one pack of the test process.
+var packedPlugins struct {
+	once    sync.Once
+	plugins livePlugins
+	err     error
+}
+
+// packLivePlugins packs this checkout's pi-envoy and pi-legion through
+// scripts/e2e/lib/pack-plugin.sh, as every check that installs a branch-built plugin packs them,
+// which needs bun (pluginsBlocked) and the workspace's own install at the checkout's root, and
+// reads their versions from their manifests. It packs once per test process, into the process's
+// build directory (testbuild.Dir), for stale-plugin-install, the one check that installs them, so
+// no other group runs bun.
+func packLivePlugins(root string) (livePlugins, error) {
+	packedPlugins.once.Do(func() { packedPlugins.plugins, packedPlugins.err = packPlugins(root) })
+	return packedPlugins.plugins, packedPlugins.err
+}
+
+// packPlugins is packLivePlugins's one pack.
+func packPlugins(root string) (livePlugins, error) {
+	dir, err := testbuild.Dir()
+	if err != nil {
+		return livePlugins{}, err
+	}
+	pack := func(name string) (tarball, version string, err error) {
+		command := exec.Command("bash", filepath.Join(root, "scripts", "e2e", "lib", "pack-plugin.sh"), name, filepath.Join(dir, "plugins", name))
 		command.Dir = root
 		var stderr bytes.Buffer
 		command.Stderr = &stderr
 		out, err := command.Output()
 		if err != nil {
-			t.Fatalf("pack %s: %v: %s", name, err, stderr.String())
+			return "", "", fmt.Errorf("pack %s: %v: %s", name, err, stderr.String())
 		}
 		manifest, err := os.ReadFile(filepath.Join(root, "packages", name, "package.json"))
 		if err != nil {
-			t.Fatal(err)
+			return "", "", err
 		}
 		var pkg struct {
 			Version string `json:"version"`
 		}
 		if err := json.Unmarshal(manifest, &pkg); err != nil || pkg.Version == "" {
-			t.Fatalf("packages/%s/package.json names no version: %v", name, err)
+			return "", "", fmt.Errorf("packages/%s/package.json names no version: %v", name, err)
 		}
-		return strings.TrimSpace(string(out)), pkg.Version
+		return strings.TrimSpace(string(out)), pkg.Version, nil
 	}
-	env.piEnvoyTarball, env.piEnvoyVersion = pack("pi-envoy")
-	env.piLegionTarball, env.piLegionVersion = pack("pi-legion")
-	note("harness", "packed pi-envoy@%s (%s) and pi-legion@%s (%s) from the checkout", env.piEnvoyVersion, env.piEnvoyTarball, env.piLegionVersion, env.piLegionTarball)
+	var plugins livePlugins
+	if plugins.piEnvoyTarball, plugins.piEnvoyVersion, err = pack("pi-envoy"); err != nil {
+		return livePlugins{}, err
+	}
+	if plugins.piLegionTarball, plugins.piLegionVersion, err = pack("pi-legion"); err != nil {
+		return livePlugins{}, err
+	}
+	note("harness", "packed pi-envoy@%s (%s) and pi-legion@%s (%s) from the checkout",
+		plugins.piEnvoyVersion, plugins.piEnvoyTarball, plugins.piLegionVersion, plugins.piLegionTarball)
+	return plugins, nil
+}
+
+// pluginsBlocked is stale-plugin-install's one prerequisite this process can lack: bun, which
+// packs the checkout's plugins (packLivePlugins).
+func pluginsBlocked(*liveRig) string {
+	if _, err := exec.LookPath("bun"); err != nil {
+		return "stale-plugin-install packs this checkout's two plugins with bun, which is not on PATH"
+	}
+	return ""
 }
 
 // randomHex is n random bytes, hex-encoded.
@@ -673,7 +703,7 @@ type liveClaim struct {
 	token             claim.Token
 	tree, issue, name string
 	role              claim.Role
-	// repo is the claim's repository when it is not LEGION_E2E_REPO (second-owner's).
+	// repo is the claim's repository when it is not liveEnv.repo (second-owner's).
 	repo   ghrepo.Repository
 	marker string
 	// session is the claim's recorded session, the path every resume of it names. No pod ever
@@ -938,9 +968,9 @@ type liveRig struct {
 
 	tokens   implementTokens
 	identity runtime.GitIdentity
-	// defaultBranch is LEGION_E2E_REPO's default branch as GitHub names it (resolveApp), which
-	// every launch names and independent-provision holds each workspace to; secondDefaultBranch is
-	// LEGION_E2E_REPO_SECOND_OWNER's, which second-owner's launch names.
+	// defaultBranch is liveEnv.repo's default branch as GitHub names it (resolveApp), which every
+	// launch names and independent-provision holds each workspace to; secondDefaultBranch is
+	// liveEnv.repoSecondOwner's, which second-owner's launch names.
 	defaultBranch, secondDefaultBranch string
 	prompt                             string
 	// pod is the operator's pod every launch carries: the fixture, as the daemon reads it.
@@ -1074,7 +1104,7 @@ func newLiveRig(t *testing.T, env liveEnv) *liveRig {
 		enrollments: map[claim.Token]liveEnrollment{}, grants: map[claim.Token]string{},
 		sessionStore: ompsessions.Store{Kind: ompsessions.StorePostgres, DSNSecret: liveSessionsSecretKey},
 	}
-	logFile, err := os.OpenFile(filepath.Join(env.work, "runtime.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	logFile, err := os.OpenFile(filepath.Join(env.kind.Evidence, "runtime.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1084,10 +1114,10 @@ func newLiveRig(t *testing.T, env liveEnv) *liveRig {
 
 	// The runtime's identity is the legion-daemon ServiceAccount's token on the admin
 	// kubeconfig's cluster, its own credentials dropped (liveIdentity).
-	rules := &clientcmd.ClientConfigLoadingRules{ExplicitPath: env.kubeconfig}
-	admin, err := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(rules, &clientcmd.ConfigOverrides{CurrentContext: env.kubeContext}).ClientConfig()
+	rules := &clientcmd.ClientConfigLoadingRules{ExplicitPath: env.kind.Kubeconfig}
+	admin, err := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(rules, &clientcmd.ConfigOverrides{CurrentContext: env.kind.Context}).ClientConfig()
 	if err != nil {
-		t.Fatalf("the context %s in %s: %v", env.kubeContext, env.kubeconfig, err)
+		t.Fatalf("the context %s in %s: %v", env.kind.Context, env.kind.Kubeconfig, err)
 	}
 	r.rc = rest.AnonymousClientConfig(admin)
 	r.rc.BearerToken = env.runtimeToken
@@ -1150,20 +1180,20 @@ func newLiveRig(t *testing.T, env liveEnv) *liveRig {
 		{"displacer", "S4A-6", "S4A-6", claim.RoleImplementer},
 		// update-a and update-b are the two workers of one more issue pod, which an update round
 		// replaces once each of them has pushed its work and answered (pod-update-fleet). Their
-		// issue is its run's own (podUpdateRunIssue), since each of them pushes the issue's branch
-		// onto the repository every run shares.
+		// issue is one no other check pushes the branch of (podUpdateRunIssue), since each of them
+		// pushes the issue's branch onto the run's repository.
 		{"update-a", updateIssue, updateIssue, claim.RoleArchitect},
 		{"update-b", updateIssue, updateIssue, claim.RoleImplementer},
 		// fleet-a and fleet-b are the two workers of a second issue pod, which the one pod-template
 		// change drifts beside update-a and update-b's (pod-update-fleet): each issue's pod is a
-		// round of its own. Their issue is its run's own (podUpdateFleetRunIssue), since they push
-		// its branch onto the repository every run shares, as update-a and update-b push theirs.
+		// round of its own. Their issue is one of its own too (podUpdateFleetRunIssue), since they
+		// push its branch onto the run's repository, as update-a and update-b push theirs.
 		{"fleet-a", fleetIssue, fleetIssue, claim.RoleArchitect},
 		{"fleet-b", fleetIssue, fleetIssue, claim.RoleImplementer},
 		// cache-b is one more issue pod on the run's repository, launched while its cache is Ready
 		// (cache-second-pod) and again after its volume is lost (cache-lost-volume). Its issue is
-		// its run's own (cacheRunIssue), since cache-lost-volume pushes the issue's branch onto the
-		// repository every run shares.
+		// one no other check pushes the branch of (cacheRunIssue), since cache-lost-volume pushes
+		// the issue's branch onto the run's repository.
 		{"cache-b", cacheIssue, cacheIssue, claim.RoleArchitect},
 		// second-owner is an issue pod on the repository of the run's other owner (second-owner).
 		{"second-owner", "S4A-7", "S4A-7", claim.RoleImplementer},
@@ -1218,7 +1248,7 @@ func sameLocator(a, b runtime.Locator) bool {
 // the setting that names it), the broker, and the worker stream at address, through ln.
 func (r *liveRig) runtimeOptions(address string, ln *stream.Listener) Options {
 	return Options{
-		Namespace: r.env.namespace, Project: r.env.project, Image: r.env.image, StorageClass: r.env.storageClass, IssueVolume: liveIssueVolume,
+		Namespace: r.env.namespace, Project: r.env.project, Image: r.env.kind.Image, StorageClass: r.env.storageClass, IssueVolume: liveIssueVolume,
 		// The rig's github_url: workspace-init and each cache pod, which take no operator mount and
 		// so none of the rig's trust, reach the fake GitHub's plain-HTTP listener under github.com.
 		GitHubURL: kindtest.GitHubURL,
@@ -1261,7 +1291,7 @@ func (r *liveRig) runtimeOptions(address string, ln *stream.Listener) Options {
 // kind network's gateway on this host, at the run's one port. Every runtime of the run is built on
 // it.
 func (r *liveRig) streamAddress() string {
-	return "tcp://" + net.JoinHostPort(r.env.streamHost, r.env.streamPort)
+	return "tcp://" + net.JoinHostPort(r.env.kind.Gateway, r.env.streamPort)
 }
 
 // startRuntime binds a fresh listener on streamAddress, builds a fresh runtime whose pods are
@@ -1333,18 +1363,16 @@ func (r *liveRig) stopRuntime() {
 
 // ---- operator steps ----------------------------------------------------------------------------
 
-// kubectl runs one operator step in the namespace through the rig's admin kubeconfig.
+// kubectl runs one operator step in the namespace through the rig's admin kubeconfig, for two
+// minutes at most.
 func (r *liveRig) kubectl(args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(r.ctx, 2*time.Minute)
 	defer cancel()
-	full := append([]string{"--kubeconfig", r.env.kubeconfig, "--context", r.env.kubeContext, "-n", r.env.namespace}, args...)
-	var stdout, stderr bytes.Buffer
-	cmd := exec.CommandContext(ctx, "kubectl", full...)
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Run(); err != nil {
-		return stdout.String(), fmt.Errorf("kubectl %s: %v: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+	out, err := r.env.kind.KubectlContext(ctx, nil, append([]string{"-n", r.env.namespace}, args...)...)
+	if err != nil {
+		return out, fmt.Errorf("kubectl %s: %w", strings.Join(args, " "), err)
 	}
-	return stdout.String(), nil
+	return out, nil
 }
 
 // roleEnter is the shell that runs a command inside one running role of an issue pod's one
@@ -1598,8 +1626,8 @@ func (r *liveRig) spec(c *liveClaim, resume string) runtime.SpawnSpec {
 	}
 }
 
-// claimRepository is c's repository: LEGION_E2E_REPO, or, for a claim on another repository
-// (liveClaim.repo), LEGION_E2E_REPO_SECOND_OWNER.
+// claimRepository is c's repository: liveEnv.repo, or, for a claim on another repository
+// (liveClaim.repo), that one, liveEnv.repoSecondOwner.
 func (r *liveRig) claimRepository(c *liveClaim) ghrepo.Repository {
 	if !c.repo.IsZero() {
 		return c.repo

@@ -36,9 +36,8 @@ func TestTheGitHubBaseReachesEveryProcessOfAPodThatReachesGitHub(t *testing.T) {
 				t.Fatal(err)
 			}
 			var flag []string
-			url := workspace.DefaultGitHubURL
 			if tc.base != "" {
-				flag, url = []string{"--github-url", tc.base}, tc.base
+				flag = []string{"--github-url", tc.base}
 			}
 
 			init := containerNamed(t, podOf(t, r, workerSpec(t)), initContainer)
@@ -64,7 +63,7 @@ func TestTheGitHubBaseReachesEveryProcessOfAPodThatReachesGitHub(t *testing.T) {
 			if env["GIT_CONFIG_COUNT"] != strconv.Itoa(len(pairs)) {
 				t.Errorf("the role is told GIT_CONFIG_COUNT=%s, want %d", env["GIT_CONFIG_COUNT"], len(pairs))
 			}
-			for i, want := range map[int]string{0: "credential." + url + ".helper", 1: "credential." + url + ".helper", 2: "credential." + url + ".useHttpPath"} {
+			for i, want := range map[int]string{0: workspace.GitHubCredentialKey(tc.base, "helper"), 1: workspace.GitHubCredentialKey(tc.base, "helper"), 2: workspace.GitHubCredentialKey(tc.base, "useHttpPath")} {
 				if got := env["GIT_CONFIG_KEY_"+strconv.Itoa(i)]; got != want {
 					t.Errorf("the role is told GIT_CONFIG_KEY_%d=%q, want %q", i, got, want)
 				}

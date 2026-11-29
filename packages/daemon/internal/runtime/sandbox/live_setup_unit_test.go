@@ -107,16 +107,20 @@ func TestLiveSetupCarriesTheRepositoryAsAnArgument(t *testing.T) {
 	}
 }
 
+// setupBases are the GitHub bases each live setup test runs under, by name: GitHub's own, the zero
+// base, and the rig's http one.
+var setupBases = map[string]string{
+	"GitHub's own base":   "",
+	"the rig's http base": kindtest.GitHubURL,
+}
+
 // The setup runs before the agent, in its directory and as its uid, and every git it runs gets the
 // allowlist liveSetupScript names and nothing else: the role's GIT_CONFIG_* entries, its PATH,
 // LEGION_GH_OWNERS_DIR and, under a non-default base, LEGION_GITHUB_URL, an empty HOME and the
 // four fixed variables, whatever else the role's environment holds.
 func TestLiveSetupRunsBeforeTheAgent(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (newSetupRigWithBase).
-	for name, base := range map[string]string{
-		"GitHub's own base":   "",
-		"the rig's http base": kindtest.GitHubURL,
-	} {
+	for name, base := range setupBases {
 		t.Run(name, func(t *testing.T) {
 			r := newSetupRigWithBase(t, private, base)
 			r.roleEnv()
@@ -705,10 +709,7 @@ func TestLiveSetupNeverRecordsAHelperValue(t *testing.T) {
 // global scope when GIT_CONFIG_GLOBAL is unset, so a helper written there must not count.
 func TestLiveSetupIgnoresTheXDGGlobalConfig(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (newSetupRigWithBase).
-	for name, base := range map[string]string{
-		"GitHub's own base":   "",
-		"the rig's http base": kindtest.GitHubURL,
-	} {
+	for name, base := range setupBases {
 		t.Run(name, func(t *testing.T) {
 			r := newSetupRigWithBase(t, private, base)
 			xdg := filepath.Join(r.root, "xdg")
@@ -730,10 +731,7 @@ func TestLiveSetupIgnoresTheXDGGlobalConfig(t *testing.T) {
 
 func TestLiveSetupClassifiesGitCredentialEnv(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (newSetupRigWithBase).
-	for baseName, base := range map[string]string{
-		"GitHub's own base":   "",
-		"the rig's http base": kindtest.GitHubURL,
-	} {
+	for baseName, base := range setupBases {
 		t.Run(baseName, func(t *testing.T) {
 			otherKey := workspace.GitHubCredentialKey(otherGitHubBase(base), "helper")
 			for name, tc := range map[string]struct {
@@ -781,10 +779,7 @@ func TestLiveSetupClassifiesGitCredentialEnv(t *testing.T) {
 
 func TestLiveSetupClassifiesEffectiveRepositoryHelpers(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (newSetupRigWithBase).
-	for baseName, base := range map[string]string{
-		"GitHub's own base":   "",
-		"the rig's http base": kindtest.GitHubURL,
-	} {
+	for baseName, base := range setupBases {
 		t.Run(baseName, func(t *testing.T) {
 			baseURL := workspace.GitHubBase(base)
 			baseKey := workspace.GitHubCredentialKey(base, "helper")

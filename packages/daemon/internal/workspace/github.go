@@ -35,7 +35,7 @@ const GitHubURLVar = "LEGION_GITHUB_URL"
 // git compares them when it matches a credential setting's URL, and the zero base for
 // DefaultGitHubURL itself, so a deployment that writes GitHub's own URL is told exactly what one
 // that writes none is. An empty value is refused: a caller that reads an unset input as GitHub
-// itself checks for it first.
+// itself reads it through ParseOptionalGitHubURL.
 func ParseGitHubURL(what, value string) (string, error) {
 	parsed, err := url.Parse(value)
 	if err != nil {
@@ -73,17 +73,22 @@ func ParseGitHubURL(what, value string) (string, error) {
 	return base, nil
 }
 
+// ParseOptionalGitHubURL is ParseGitHubURL for an input whose absence is GitHub's own base: the
+// zero base for an empty value, and ParseGitHubURL's answer for any other.
+func ParseOptionalGitHubURL(what, value string) (string, error) {
+	if value == "" {
+		return "", nil
+	}
+	return ParseGitHubURL(what, value)
+}
+
 // GitHubURLOrDefault is the GitHub base getenv names in GitHubURLVar as ParseGitHubURL reads it,
 // and the zero base where the variable is unset, empty or a value ParseGitHubURL refuses. A role
 // can set the variable in its own environment, so it is read this way and never trusted further:
 // the most a role's own value can change is the scheme git reaches github.com with, and a value
 // that names anything else is GitHub's own base, whose helper answers no other protocol or host.
 func GitHubURLOrDefault(getenv func(string) string) string {
-	value := getenv(GitHubURLVar)
-	if value == "" {
-		return ""
-	}
-	base, err := ParseGitHubURL(GitHubURLVar, value)
+	base, err := ParseOptionalGitHubURL(GitHubURLVar, getenv(GitHubURLVar))
 	if err != nil {
 		return ""
 	}

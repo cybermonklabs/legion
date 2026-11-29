@@ -610,6 +610,10 @@ func (r *liveRig) checkStalePluginInstall() error {
 		return err
 	}
 
+	plugins, err := packLivePlugins(r.env.root)
+	if err != nil {
+		return err
+	}
 	// The worker is suspended, so the tarballs go where it will read them through the container
 	// every role shares: its state home is on the issue's volume.
 	dir := roleStateHome(worker.role) + "/stage4a-plugin-tarballs"
@@ -618,15 +622,15 @@ func (r *liveRig) checkStalePluginInstall() error {
 	}
 	legionTar, envoyTar := dir+"/pi-legion.tgz", dir+"/pi-envoy.tgz"
 	for _, cp := range []struct{ local, remote string }{
-		{r.env.piLegionTarball, legionTar},
-		{r.env.piEnvoyTarball, envoyTar},
+		{plugins.piLegionTarball, legionTar},
+		{plugins.piEnvoyTarball, envoyTar},
 	} {
 		if _, err := r.kubectl("cp", cp.local, r.env.namespace+"/"+name+":"+cp.remote, "-c", runtime.IssuePodContainer); err != nil {
 			return fmt.Errorf("kubectl cp %s %s: %w", cp.local, cp.remote, err)
 		}
 	}
 	note("operator", "kubectl cp the checkout's packed pi-legion@%s and pi-envoy@%s into %s:%s (-c %s)",
-		r.env.piLegionVersion, r.env.piEnvoyVersion, name, dir, runtime.IssuePodContainer)
+		plugins.piLegionVersion, plugins.piEnvoyVersion, name, dir, runtime.IssuePodContainer)
 
 	old := *worker.last
 	since := time.Now()
@@ -664,15 +668,15 @@ func (r *liveRig) checkStalePluginInstall() error {
 	if err != nil {
 		return err
 	}
-	if legionVersion != r.env.piLegionVersion || legionContract != strconv.Itoa(api.DaemonAPIVersion()) {
-		return fmt.Errorf("%s/package.json: version %q contract %q, want version %q and contract %d", legionRoot, legionVersion, legionContract, r.env.piLegionVersion, api.DaemonAPIVersion())
+	if legionVersion != plugins.piLegionVersion || legionContract != strconv.Itoa(api.DaemonAPIVersion()) {
+		return fmt.Errorf("%s/package.json: version %q contract %q, want version %q and contract %d", legionRoot, legionVersion, legionContract, plugins.piLegionVersion, api.DaemonAPIVersion())
 	}
 	envoyVersion, _, err := r.pluginPackageInfo(worker, envoyRoot+"/package.json")
 	if err != nil {
 		return err
 	}
-	if envoyVersion != r.env.piEnvoyVersion {
-		return fmt.Errorf("%s/package.json: version %q, want %q", envoyRoot, envoyVersion, r.env.piEnvoyVersion)
+	if envoyVersion != plugins.piEnvoyVersion {
+		return fmt.Errorf("%s/package.json: version %q, want %q", envoyRoot, envoyVersion, plugins.piEnvoyVersion)
 	}
 	note("operator", "%s/node_modules: @sjawhar/pi-legion@%s (contract %s), @sjawhar/pi-envoy@%s", genDir, legionVersion, legionContract, envoyVersion)
 
@@ -1143,16 +1147,16 @@ func (r *liveRig) checkIndependentProvision() error {
 	return nil
 }
 
-// second-owner: an issue on a repository of another owner (LEGION_E2E_REPO_SECOND_OWNER) gets an
+// second-owner: an issue on a repository of another owner (liveEnv.repoSecondOwner) gets an
 // issue pod whose workspace stands at that repository's default branch as GitHub names it, and
 // whose gh bundle holds a directory for every owner account its App is installed on, the run's two
 // owners among them: the agent is told the bundle's root (LEGION_GH_OWNERS_DIR), its own owner's
 // directory (GH_CONFIG_DIR) and the real gh (LEGION_GH_PATH). Under the agent's own environment
-// the image's gh, the `legion gh` wrapper, reads LEGION_E2E_REPO from that owner's directory,
-// while the real gh with the issue owner's directory cannot (404: the negative control that proves
-// the wrapper's pick, since LEGION_E2E_REPO is private to its owner); git, through the clone's
-// `legion git-credential` helper, lists LEGION_E2E_REPO's refs; and GitHub serves the credential
-// that helper hands out for LEGION_E2E_REPO the receive-pack advertisement (200), the answer it
+// the image's gh, the `legion gh` wrapper, reads liveEnv.repo from that owner's directory, while
+// the real gh with the issue owner's directory cannot (404: the negative control that proves the
+// wrapper's pick, since liveEnv.repo is private to its owner); git, through the clone's
+// `legion git-credential` helper, lists liveEnv.repo's refs; and GitHub serves the credential that
+// helper hands out for liveEnv.repo the receive-pack advertisement (200), the answer it
 // gives a token that may write. What a role reaches is its App's installations: an issue of one
 // owner's repository holds a token that writes another owner's. The run's cache set holds both
 // repositories (cacheRepository, here and before the root's launch), so this proves reach across
@@ -1226,11 +1230,11 @@ func (r *liveRig) checkSecondOwner() error {
 	}
 	note("operator", "%s's agent: git ls-remote %s HEAD: %s", c.name, url, oneLine(refs))
 	// The reach the App's installations give, asked for without writing: the request a `git push`
-	// opens with, sent with the credential the clone's helper hands out for LEGION_E2E_REPO, which
+	// opens with, sent with the credential the clone's helper hands out for liveEnv.repo, which
 	// is the token of that repository's owner's directory of the bundle. GitHub serves a token
 	// that may write the receive-pack advertisement and refuses one that may not with a 403, and
-	// the advertisement itself writes nothing: a push would land a branch on a repository every
-	// run shares, and nothing here deletes it again. The token stays in the pod, going from the
+	// the advertisement itself writes nothing: a push would land a branch on the run's repository,
+	// and nothing here deletes it again. The token stays in the pod, going from the
 	// helper through the image's own python3 (the one interpreter the image check requires,
 	// internal/capabilities/image.go) into curl's Authorization header over a pipe; what comes
 	// back is the status and the content type curl reports.

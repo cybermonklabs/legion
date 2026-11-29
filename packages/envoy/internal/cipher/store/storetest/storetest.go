@@ -10,7 +10,8 @@
 // whole database: with every package's schemas in one database, each migration, a broker's at
 // its boot among them, waited for the migrations of every other package of the run and of every
 // other run on the server. In a database of the binary's own it waits only for its own binary's
-// tests. So a package that uses URL or Open runs its tests through Main.
+// tests. So a package that uses URL or Open runs its tests through Main. OpenDatabase makes no
+// schema there: a package whose tests use it alone needs no Main.
 //
 // It also writes the rows only a database writer other than the broker could (Exec,
 // ForgeRequestSignature, CopyAsOtherKind), for the tests that pin what a release or an
@@ -23,6 +24,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -89,15 +91,7 @@ func URL(t testing.TB, params ...string) string {
 	}
 	query := parsed.Query()
 	query.Set("search_path", schema)
-	for _, param := range params {
-		values, err := url.ParseQuery(param)
-		if err != nil {
-			t.Fatalf("connection parameter %q: %v", param, err)
-		}
-		for key := range values {
-			query.Set(key, values.Get(key))
-		}
-	}
+	setParams(t, query, params)
 	parsed.RawQuery = query.Encode()
 	dsn := parsed.String()
 
@@ -121,6 +115,52 @@ func Open(t testing.TB, params ...string) *store.Store {
 	}
 	t.Cleanup(st.Close)
 	return st
+}
+
+// OpenDatabase is store.Open on a fresh migrated database of t's own (DatabaseURL) rather than a
+// schema in the test binary's database, closed and then dropped when t ends; params are as URL's.
+// It is for a test whose server does not outlive it, as a server in a cluster the test runs: the
+// database goes with the test's cleanups, before those t registered earlier, where the binary's
+// database goes only after every test of the binary, by which time that server may be gone. It
+// makes nothing in the binary's database, so it needs no Main.
+func OpenDatabase(t testing.TB, params ...string) *store.Store {
+	t.Helper()
+	dsn := DatabaseURL(t)
+	if len(params) > 0 {
+		parsed, err := url.Parse(dsn)
+		if err != nil {
+			t.Fatalf("parse the test database's URL: %v", errors.Unwrap(err))
+		}
+		query := parsed.Query()
+		setParams(t, query, params)
+		parsed.RawQuery = query.Encode()
+		dsn = parsed.String()
+	}
+	ctx := context.Background()
+	st, err := store.Open(ctx, dsn)
+	if err != nil {
+		t.Fatalf("open the test database: %v", err)
+	}
+	t.Cleanup(st.Close)
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatalf("migrate the test database: %v", err)
+	}
+	return st
+}
+
+// setParams sets each of params, a connection parameter as key=value, in query, in place of any
+// pair of its key.
+func setParams(t testing.TB, query url.Values, params []string) {
+	t.Helper()
+	for _, param := range params {
+		values, err := url.ParseQuery(param)
+		if err != nil {
+			t.Fatalf("connection parameter %q: %v", param, err)
+		}
+		for key := range values {
+			query.Set(key, values.Get(key))
+		}
+	}
 }
 
 // Main runs the package's tests and then drops the database URL made their schemas in. A package
@@ -177,12 +217,13 @@ func PerPodLoginSchema(t testing.TB, st *store.Store) {
 // other: an advisory lock's key is database-wide, so two processes migrating their own schemas of
 // one database still serialize on Migrate's lock, and a test that holds Migrate's lock or a
 // serving beat's lock (enroll's servingLock) while it waits holds up every other test's broker on
-// that database for as long.
+// that database for as long. A test whose server does not outlive it needs one too, for the
+// database's lifetime rather than its isolation (OpenDatabase).
 //
 // The DSN is unmigrated because some callers need it so: a LISTEN/NOTIFY test, which reads no
 // table at all, and a test that starts two broker processes against a database neither has
 // migrated yet, which is the race those two processes are there to settle. A caller that wants
-// tables runs store.Migrate on it itself.
+// tables runs store.Migrate on it itself, or calls OpenDatabase.
 func DatabaseURL(t testing.TB) string {
 	t.Helper()
 	return testdb.DatabaseOn(t, serverURL(t), "broker_test")

@@ -423,12 +423,9 @@ func configureProber(opts Options) (*Runtime, error) {
 	if errs := validation.IsValidLabelValue(opts.Project); len(errs) > 0 {
 		return refuse("project %q is not a label value: %s", opts.Project, strings.Join(errs, "; "))
 	}
-	github := ""
-	if opts.GitHubURL != "" {
-		var err error
-		if github, err = workspace.ParseGitHubURL("the GitHub base URL", opts.GitHubURL); err != nil {
-			return refuse("%v", err)
-		}
+	github, err := workspace.ParseOptionalGitHubURL("the GitHub base URL", opts.GitHubURL)
+	if err != nil {
+		return refuse("%v", err)
 	}
 	for _, tool := range []struct{ name, path string }{
 		{"gh", opts.Tools.GH}, {"git", opts.Tools.Git}, {"jj", opts.Tools.JJ}, {"legion", opts.Tools.Legion},

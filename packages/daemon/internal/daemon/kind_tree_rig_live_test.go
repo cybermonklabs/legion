@@ -46,6 +46,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -74,6 +75,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fakegithub"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
+	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/kindtest"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -117,6 +119,19 @@ const (
 // kindTreeWait is how long a step waits for a pod to start a role and register: a pod start under
 // gVisor on the runner's one node, its init container's clone, and Oh My Pi's start.
 const kindTreeWait = 10 * time.Minute
+
+// The intervals await polls at: kindSlowPoll for a check that runs kubectl or reads the stand-in
+// model's requests or the daemon's log, each a process of its own or a scan of everything the run
+// kept, and kindPoll for every other check, which asks a process of the run or reads what the rig
+// holds in memory.
+const (
+	kindSlowPoll = time.Second
+	kindPoll     = 50 * time.Millisecond
+)
+
+// kindHTTP is the client of the rig's own calls to the processes it runs (Dispatch, the listener):
+// a call that gets no answer fails at its timeout rather than holding the test.
+var kindHTTP = &http.Client{Timeout: 10 * time.Second}
 
 // kindLiveCache is the repository cache's reservation the rig's file sets, a quarter of a CPU and
 // 512Mi rather than the daemon's one CPU and 4Gi: the kind job's node is one GitHub runner of four
@@ -175,10 +190,10 @@ type kindTreeRig struct {
 	githubAPI                         string
 	// apiPort and streamPort are the daemon's API and worker stream ports.
 	apiPort, streamPort int
-	// envoyURL is the listener address the current file hands the pods, and configPath the file.
-	envoyURL, configPath string
-	controller           bool
-	tokens               *appauth.Manager
+	// configPath is the run's legion.yaml.
+	configPath string
+	controller bool
+	tokens     *appauth.Manager
 	// enter and kill are role_enter_sh and role_kill_sh of scripts/e2e/lib/role-namespaces.sh.
 	enter, kill string
 	watch       *kindPodWatch
@@ -188,7 +203,8 @@ type kindTreeRig struct {
 // PostgreSQL, NATS, the listener, Dispatch with the run's project and its default repository, the
 // fake GitHub's repository, Apps, leak check and webhook, the stand-in, the operator route's
 // ConfigMap and the providers Secret, the `legion` this checkout builds, and the store, migrated.
-// The daemon is booted by boot, after the test seeds what it boots on.
+// The four binaries it runs build while PostgreSQL starts (startKindBuilds). The daemon is booted
+// by boot, after the test seeds what it boots on.
 func newKindTreeRig(t *testing.T, opts kindTreeOptions) *kindTreeRig {
 	t.Helper()
 	fixtureenv.Live(t)
@@ -198,7 +214,9 @@ func newKindTreeRig(t *testing.T, opts kindTreeOptions) *kindTreeRig {
 	r.liveProof.t = t
 	r.records = record.NewStore()
 
+	builds := startKindBuilds(root, r.work)
 	r.pg = kind.StartPostgres(t)
+	builds.join(t)
 	// Every database of the run is the rig's server's: the store takes one of its own
 	// (testdb.Database), and so does Dispatch.
 	t.Setenv("LEGION_TEST_PG_DSN", r.pg.Host)
@@ -212,8 +230,7 @@ func newKindTreeRig(t *testing.T, opts kindTreeOptions) *kindTreeRig {
 		kind.GitHub.SetTokenLifetime(opts.tokenLifetime)
 	}
 	kind.ServeLeakCheck(t)
-	r.listenerURL = startKindListener(t, r.natsURL, kind.Gateway, strconv.FormatInt(r.review.ID, 10))
-	r.envoyURL = r.listenerURL
+	r.listenerURL = startKindListener(t, kind, r.natsURL, strconv.FormatInt(r.review.ID, 10))
 	kind.GitHub.Webhooks(r.listenerURL+"/webhook/github", kindTreeWebhookSecret)
 	r.githubAPI = kindGitHubAPI(t, kind.GitHub)
 
@@ -221,7 +238,7 @@ func newKindTreeRig(t *testing.T, opts kindTreeOptions) *kindTreeRig {
 	// an address of this host the bus's guard reads as another machine's, which it refuses otherwise.
 	options := scratchDispatchOptions{natsURL: r.natsURL, root: root, log: kindLogFile(t, kind, "dispatch.log"),
 		env: []string{"ENVOY_ALLOW_REMOTE_NATS=1"}}
-	r.dispatch = &handoffDispatch{scratchDispatch: startScratchDispatchOn(t, options), client: &http.Client{Timeout: 10 * time.Second}}
+	r.dispatch = &handoffDispatch{scratchDispatch: startScratchDispatchOn(t, options), client: kindHTTP}
 	dispatchHost, _ := strings.CutPrefix(r.dispatch.base, "http://")
 	r.dispatchURL = "http://" + kindRelay(t, kind.Gateway, dispatchHost)
 
@@ -235,7 +252,7 @@ func newKindTreeRig(t *testing.T, opts kindTreeOptions) *kindTreeRig {
 
 	r.model = newKindStandin(t, kind.Gateway, "kind-marker-"+randomSuffix(t)[:8])
 	r.operatorRoute()
-	r.legion = buildProofLegion(t, root, r.work)
+	r.legion = builds.legion
 	r.apiPort, r.streamPort = kindFreePort(t), kindFreePort(t)
 	r.writeConfig()
 	if r.st, err = store.Open(context.Background(), os.Getenv("LEGION_TEST_PG_DSN")); err != nil {
@@ -256,6 +273,34 @@ func newKindTreeRig(t *testing.T, opts kindTreeOptions) *kindTreeRig {
 	r.note("project %s on %s; Dispatch %s, listener %s, NATS %s, the stand-in %s, all reached by the pods at the kind network's gateway",
 		r.cfg.Project, r.repo.Slug(), r.dispatchURL, r.listenerURL, r.natsURL, r.model.url)
 	return r
+}
+
+// kindBuilds is the four binaries a kind tree rig runs, each built on a goroutine of its own:
+// natsd, the Envoy listener and Dispatch (testbuild.BuildEnvoy, whose one build of each the rig's
+// later testbuild.EnvoyBinary reads), and the `legion` of this checkout (proofLegionBuild).
+type kindBuilds struct {
+	done   sync.WaitGroup
+	legion string
+	errs   [4]error
+}
+
+// startKindBuilds starts the four builds of root into work.
+func startKindBuilds(root, work string) *kindBuilds {
+	b := &kindBuilds{}
+	for i, command := range []string{"./internal/testnats/cmd/natsd", "./cmd/listener", "./cmd/dispatch"} {
+		b.done.Go(func() { _, b.errs[i] = testbuild.BuildEnvoy(command) })
+	}
+	b.done.Go(func() { b.legion, b.errs[3] = proofLegionBuild(root, work) })
+	return b
+}
+
+// join waits for the four builds and fails t, on its own goroutine, with each that failed.
+func (b *kindBuilds) join(t *testing.T) {
+	t.Helper()
+	b.done.Wait()
+	if err := errors.Join(b.errs[:]...); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // use makes t the test every read and wait of the rig fails, the subtest a checkpoint runs as.
@@ -386,7 +431,7 @@ github_apps:
 %[20]s%[21]s%[22]s    pod:
 %[24]s
 `, r.cfg.Project, r.kind.Gateway, r.apiPort, r.streamPort, os.Getenv("LEGION_TEST_PG_DSN"), filepath.Join(r.work, "state"),
-		r.envoyURL, r.natsURL, r.dispatchURL, r.opts.admissionCap,
+		r.listenerURL, r.natsURL, r.dispatchURL, r.opts.admissionCap,
 		r.implement.ID, r.kind.AppTokenCommand(t, r.implement, r.repo.Owner, kindtest.LeakCheckRepository.Owner()),
 		r.review.ID, r.kind.AppTokenCommand(t, r.review, r.repo.Owner),
 		controller, kindTreeNamespace, r.kind.Image, r.kind.Kubeconfig, r.kind.Context,
@@ -524,13 +569,8 @@ func (r *kindTreeRig) seedRoot(title string, at phase.Phase, mid ...claim.Role) 
 func (r *kindTreeRig) openPullRequest(issue, title string) record.PullRequest {
 	r.t.Helper()
 	r.branch(issue)
-	command := exec.Command("git", "--git-dir="+r.repo.Bare, "rev-parse", "refs/heads/main")
-	command.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
-	out, err := command.Output()
-	if err != nil {
-		r.t.Fatalf("read main's commit on the fake GitHub: %v", err)
-	}
-	head, branch := strings.TrimSpace(string(out)), claim.IssueBranch(issue)
+	head, branch := strings.TrimSpace(fixturegit.Isolated(r.t, r.t.TempDir()).Out("", "git", "--git-dir="+r.repo.Bare, "rev-parse", "refs/heads/main")),
+		claim.IssueBranch(issue)
 	opened := r.kind.GitHub.AddPullRequest(r.t, r.repo.Slug(), fakegithub.PullRequest{Title: title, Head: branch, Base: "main", HeadSHA: head})
 	return record.PullRequest{State: record.PullRequestOpen, Issue: issue, Repo: r.repo.Slug(), Number: opened.Number, Branch: branch,
 		HeadSHA: head, Base: "main", Generation: 1}
@@ -540,11 +580,7 @@ func (r *kindTreeRig) openPullRequest(issue, title string) record.PullRequest {
 // an issue the store was seeded past planning has on GitHub, which its pod's workspace fetches.
 func (r *kindTreeRig) branch(issue string) {
 	r.t.Helper()
-	command := exec.Command("git", "--git-dir="+r.repo.Bare, "update-ref", "refs/heads/legion/"+issue, "refs/heads/main")
-	command.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
-	if out, err := command.CombinedOutput(); err != nil {
-		r.t.Fatalf("make legion/%s on the fake GitHub: %v: %s", issue, err, out)
-	}
+	fixturegit.Isolated(r.t, r.t.TempDir()).Run("", "git", "--git-dir="+r.repo.Bare, "update-ref", "refs/heads/"+claim.IssueBranch(issue), "refs/heads/main")
 }
 
 // argValue is the argument after flag in argv, "" when argv has no flag.
@@ -661,23 +697,9 @@ func (r *kindTreeRig) state() kindState {
 	return state
 }
 
-// claims is every claim the operator's listing shows now.
-func (r *kindTreeRig) claims() []api.OperatorClaim {
-	r.t.Helper()
-	status, body := r.d.request(http.MethodGet, "/legion/v1/operator/claims", nil, true)
-	if status != http.StatusOK {
-		r.t.Fatalf("the operator's claim listing = %d %s", status, body)
-	}
-	var list api.OperatorClaims
-	if err := json.Unmarshal(body, &list); err != nil {
-		r.t.Fatalf("decode the claim listing: %v", err)
-	}
-	return list.Claims
-}
-
 // claimOf is role's claim on issue as the listing shows it now, and whether there is one.
 func (r *kindTreeRig) claimOf(issue string, role claim.Role) (api.OperatorClaim, bool) {
-	for _, held := range r.claims() {
+	for _, held := range r.d.claims() {
 		if held.Issue == issue && held.Role == role {
 			return held, true
 		}
@@ -685,33 +707,29 @@ func (r *kindTreeRig) claimOf(issue string, role claim.Role) (api.OperatorClaim,
 	return api.OperatorClaim{}, false
 }
 
-// kindLive is whether a claim's process runs and registered: ready, working or idle.
-func kindLive(c api.OperatorClaim) bool {
-	return c.State == string(supervise.StateReady) || c.State == string(supervise.StateWorking) || c.State == string(supervise.StateIdle)
-}
-
 // awaitLive waits for role's claim on issue to run in a pod and register there, and returns it.
 func (r *kindTreeRig) awaitLive(issue string, role claim.Role) api.OperatorClaim {
 	r.t.Helper()
 	var held api.OperatorClaim
-	r.await(fmt.Sprintf("%s's %s to register from its pod", issue, role), kindTreeWait, func() bool {
+	r.await(fmt.Sprintf("%s's %s to register from its pod", issue, role), kindTreeWait, kindPoll, func() bool {
 		var ok bool
 		held, ok = r.claimOf(issue, role)
 		if ok && held.State == string(supervise.StateFailed) {
 			r.t.Fatalf("%s failed before it registered: %+v", held.Token, held)
 		}
-		return ok && kindLive(held) && held.Locator != nil && held.Locator.Sandbox != nil && held.Session != ""
+		return ok && idleRigWorking(held.State) && held.Locator != nil && held.Locator.Sandbox != nil && held.Session != ""
 	})
 	return held
 }
 
-// await polls until want holds, failing once within has passed, as liveAgentProof.await does, but
-// within ends kindtest.TeardownSpare before the test binary's deadline at the latest
-// (testwait.Bounded), so a wait that would outlast the leg's go test -timeout fails while the
-// test's cleanups and the rig's teardown have their time. Its failure names what each pod of the
-// run's namespace was doing, as the operator reads it (kindtest.Rig.PodState): an issue pod that
-// never registers, the repository cache its workspace-init waits on, and the controller's pod.
-func (r *kindTreeRig) await(what string, within time.Duration, want func() bool) {
+// await polls want every interval until it holds, failing once within has passed, as
+// liveAgentProof.await does, but within ends kindtest.TeardownSpare before the test binary's
+// deadline at the latest (testwait.Bounded), so a wait that would outlast the leg's go test
+// -timeout fails while the test's cleanups and the rig's teardown have their time. Its failure
+// names what each pod of the run's namespace was doing, as the operator reads it
+// (kindtest.Rig.PodState): an issue pod that never registers, the repository cache its
+// workspace-init waits on, and the controller's pod. The interval is kindSlowPoll or kindPoll.
+func (r *kindTreeRig) await(what string, within, interval time.Duration, want func() bool) {
 	r.t.Helper()
 	bound := testwait.Bounded(r.parent, within, kindtest.TeardownSpare)
 	deadline := time.Now().Add(bound)
@@ -726,32 +744,31 @@ func (r *kindTreeRig) await(what string, within time.Duration, want func() bool)
 			}
 			r.t.Fatalf("timed out after %s waiting for %s%s\n%s", bound.Round(time.Second), what, cut, r.kind.PodState(kindTreeNamespace))
 		}
-		time.Sleep(50 * time.Millisecond)
+		time.Sleep(interval)
 	}
 }
 
 // liveClaims is every claim whose process runs now, by token.
 func (r *kindTreeRig) liveClaims() map[claim.Token]api.OperatorClaim {
 	live := map[claim.Token]api.OperatorClaim{}
-	for _, held := range r.claims() {
-		if kindLive(held) && held.Locator != nil && held.Locator.Sandbox != nil {
+	for _, held := range r.d.claims() {
+		if idleRigWorking(held.State) && held.Locator != nil && held.Locator.Sandbox != nil {
 			live[held.Token] = held
 		}
 	}
 	return live
 }
 
-// kubectl runs kubectl against the rig's cluster in the run's namespace, as the operator.
+// kubectl runs kubectl against the rig's cluster in the run's namespace, as the operator, for two
+// minutes at most.
 func (r *kindTreeRig) kubectl(args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	command := exec.CommandContext(ctx, "kubectl", append([]string{"--kubeconfig", r.kind.Kubeconfig, "--context", r.kind.Context, "-n", kindTreeNamespace}, args...)...)
-	var stdout, stderr bytes.Buffer
-	command.Stdout, command.Stderr = &stdout, &stderr
-	if err := command.Run(); err != nil {
-		return stdout.String(), fmt.Errorf("kubectl %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+	out, err := r.kind.KubectlContext(ctx, nil, append([]string{"-n", kindTreeNamespace}, args...)...)
+	if err != nil {
+		return out, fmt.Errorf("kubectl %s: %w", strings.Join(args, " "), err)
 	}
-	return stdout.String(), nil
+	return out, nil
 }
 
 // podExec runs a command in the issue pod's one container, in the container's own view.
@@ -767,11 +784,11 @@ func (r *kindTreeRig) roleExec(pod string, role claim.Role, command ...string) (
 }
 
 // roleInits is every `launcher role-init` running in pod's roles container, one
-// "ROLE GENERATION PID" a role generation, sorted, as the deleted Stage 4b script's role_inits printed
-// them: the init of each role generation's namespaces, its pid as the container sees it. The
-// container prints each process's pid and its argv up to the shim's `--`, one line a process
-// (printf, since dash's echo would expand a backslash an argv holds into a line break), and the
-// match is made here on those words: role-init's own flags, which carry no space.
+// "ROLE GENERATION PID" a role generation, sorted: the init of each role generation's namespaces,
+// its pid as the container sees it. The container prints each process's pid and its argv up to
+// the shim's `--`, one line a process (printf, since dash's echo would expand a backslash an argv
+// holds into a line break), and the match is made here on those words: role-init's own flags,
+// which carry no space.
 func (r *kindTreeRig) roleInits(pod string) ([]string, error) {
 	out, err := r.podExec(pod, "sh", "-c", `for d in /proc/[0-9]*; do printf '%s %s\n' "${d##*/}" "$(tr '\0' '\n' 2>/dev/null <"$d/cmdline" | sed '/^--$/q' | tr '\n' ' ')"; done`)
 	if err != nil {
@@ -843,7 +860,7 @@ func (r *kindTreeRig) send(session, message string) {
 	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Authorization", "Bearer "+kindTreeEnvoyToken)
-	response, err := http.DefaultClient.Do(request)
+	response, err := kindHTTP.Do(request)
 	if err != nil {
 		r.t.Fatalf("send to %s: %v", session, err)
 	}
@@ -988,11 +1005,13 @@ func startKindNATS(t *testing.T, host string) string {
 	return "nats://" + kindRelay(t, host, target)
 }
 
-// startKindListener runs the Envoy listener, built from this checkout, at host, on natsURL, with
-// its API behind kindTreeEnvoyToken and GitHub's webhook verified against kindTreeWebhookSecret,
-// and answers its URL once /healthz says healthy.
-func startKindListener(t *testing.T, natsURL, host, reviewerAppID string) string {
+// startKindListener runs the Envoy listener, built from this checkout, at the kind network's
+// gateway, on natsURL, with its API behind kindTreeEnvoyToken and GitHub's webhook verified against
+// kindTreeWebhookSecret, logging into the rig's evidence (kindLogFile), and answers its URL once
+// /healthz says healthy.
+func startKindListener(t *testing.T, kind *kindtest.Rig, natsURL, reviewerAppID string) string {
 	t.Helper()
+	host := kind.Gateway
 	binary := testbuild.EnvoyBinary(t, "./cmd/listener")
 	home := t.TempDir()
 	port := kindFreePortOn(t, host)
@@ -1003,7 +1022,7 @@ func startKindListener(t *testing.T, natsURL, host, reviewerAppID string) string
 	command.Env = append(os.Environ(), "HOME="+home, "PORT="+strconv.Itoa(port), "ENVOY_LISTEN_HOST="+host,
 		"ENVOY_MACHINE_ID=kind", "NATS_URLS="+natsURL, "ENVOY_ALLOW_REMOTE_NATS=1", "ENVOY_API_TOKEN="+kindTreeEnvoyToken,
 		"ENVOY_WEBHOOKS=github", "ENVOY_GITHUB_WEBHOOK_SECRET="+kindTreeWebhookSecret, "ENVOY_REVIEWER_APP_ID="+reviewerAppID)
-	log := kindLogFile(t, nil, "listener.log")
+	log := kindLogFile(t, kind, "listener.log")
 	command.Stdout, command.Stderr = log, log
 	if err := command.Start(); err != nil {
 		t.Fatalf("start the Envoy listener: %v", err)
@@ -1011,7 +1030,7 @@ func startKindListener(t *testing.T, natsURL, host, reviewerAppID string) string
 	t.Cleanup(func() { _ = command.Process.Kill(); _ = command.Wait() })
 	base := "http://" + net.JoinHostPort(host, strconv.Itoa(port))
 	if !testwait.Holds(2*time.Minute, 250*time.Millisecond, func() bool {
-		response, err := http.Get(base + "/healthz")
+		response, err := kindHTTP.Get(base + "/healthz")
 		if err != nil {
 			return false
 		}
@@ -1093,20 +1112,11 @@ func kindFreePortOn(t *testing.T, host string) int {
 	return listener.Addr().(*net.TCPAddr).Port
 }
 
-// kindLogFile is a log file of the run's in the rig's evidence directory, which the kind job
-// uploads when the test fails (a directory of the test's own where there is no rig yet).
+// kindLogFile is a log file of the run's in the rig's evidence directory (kindtest.Rig.Evidence),
+// which the kind job uploads on every run.
 func kindLogFile(t *testing.T, rig *kindtest.Rig, name string) *os.File {
 	t.Helper()
-	dir := t.TempDir()
-	if rig != nil && rig.Evidence != "" {
-		dir = rig.Evidence
-	} else if env := os.Getenv(kindtest.LogDirEnv); env != "" {
-		dir = filepath.Join(env, strings.ReplaceAll(t.Name(), "/", "_"))
-	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	file, err := os.OpenFile(filepath.Join(dir, name), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	file, err := os.OpenFile(filepath.Join(rig.Evidence, name), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1136,16 +1146,15 @@ type kindRule struct {
 	spent bool
 }
 
-// kindSeen is one Messages request: when it came, its whole body, the text of its turn and
-// whether it streams. The turn is every message after the request's last assistant message
-// (turnOf): pi-envoy hands a session's first Envoy card to an idle RPC host as a follow-up that
-// starts no turn, and the turn it then starts ends with its own wake notice after the card, so
-// the card is not the request's last message.
+// kindSeen is one Messages request: when it came, its whole body and the text of its turn. The
+// turn is every message after the request's last assistant message (turnOf): pi-envoy hands a
+// session's first Envoy card to an idle RPC host as a follow-up that starts no turn, and the turn
+// it then starts ends with its own wake notice after the card, so the card is not the request's
+// last message.
 type kindSeen struct {
-	at     time.Time
-	body   string
-	turn   string
-	stream bool
+	at   time.Time
+	body string
+	turn string
 }
 
 func newKindStandin(t *testing.T, host, marker string) *kindStandin {
@@ -1212,7 +1221,7 @@ func (s *kindStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 	_ = json.Unmarshal(body, &request)
 	text := string(body)
-	seen := kindSeen{at: time.Now(), body: text, turn: blocksText(turnOf(request.messagesRequest)), stream: request.Stream}
+	seen := kindSeen{at: time.Now(), body: text, turn: blocksText(turnOf(request.messagesRequest))}
 	switch {
 	case strings.Contains(text, compactSummaryMarker):
 		s.text(w, request.Stream, "The session so far, written as text: the task, the decisions and what is still open.")

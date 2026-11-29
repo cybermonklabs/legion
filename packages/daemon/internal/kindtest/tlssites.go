@@ -4,21 +4,14 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/sha1"
 	"crypto/sha512"
 	"crypto/tls"
-	"crypto/x509"
-	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"encoding/pem"
 	"fmt"
 	"io"
-	"math/big"
 	"net"
 	"net/http"
 	"path"
@@ -28,6 +21,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/fakegithub"
 )
 
 // NPMHost is the npm registry, which the rig stands in for too: a stale-plugin install of a
@@ -67,11 +62,11 @@ type TLSSites struct {
 // StartTLSSites serves the stand-ins on listen (host:port) until t ends.
 func StartTLSSites(t testing.TB, listen string) *TLSSites {
 	t.Helper()
-	authority, authorityKey := newRoot(t, "legion kind rig sites authority")
-	s := &TLSSites{authority: pemOf(authority), npm: map[string][]byte{}}
+	authority := fakegithub.NewAuthority(t, "legion kind rig sites authority")
+	s := &TLSSites{authority: authority.PEM(), npm: map[string][]byte{}}
 	certificates := map[string]tls.Certificate{}
 	for _, name := range s.Hosts() {
-		certificates[name] = leafOf(t, name, authority, authorityKey)
+		certificates[name] = authority.Leaf(t, name)
 	}
 	listener, err := tls.Listen("tcp", listen, &tls.Config{GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
 		if certificate, ok := certificates[hello.ServerName]; ok {
@@ -281,58 +276,4 @@ func (s *TLSSites) PublishNPM(t testing.TB, manifest map[string]any) {
 func npmIntegrity(body []byte) string {
 	sum := sha512.Sum512(body)
 	return "sha512-" + base64.StdEncoding.EncodeToString(sum[:])
-}
-
-// newRoot is a fresh self-signed authority named name, valid from an hour before now for a day.
-func newRoot(t testing.TB, name string) (*x509.Certificate, *ecdsa.PrivateKey) {
-	t.Helper()
-	key := newKey(t)
-	template := &x509.Certificate{SerialNumber: serial(t), Subject: pkix.Name{CommonName: name},
-		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour), IsCA: true, BasicConstraintsValid: true,
-		KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageCRLSign}
-	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	root, err := x509.ParseCertificate(der)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return root, key
-}
-
-// leafOf is a server certificate for name that root's key signed, served alone, with no root.
-func leafOf(t testing.TB, name string, root *x509.Certificate, rootKey *ecdsa.PrivateKey) tls.Certificate {
-	t.Helper()
-	key := newKey(t)
-	template := &x509.Certificate{SerialNumber: serial(t), Subject: pkix.Name{CommonName: name}, DNSNames: []string{name},
-		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour), KeyUsage: x509.KeyUsageDigitalSignature,
-		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
-	der, err := x509.CreateCertificate(rand.Reader, template, root, &key.PublicKey, rootKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
-}
-
-func newKey(t testing.TB) *ecdsa.PrivateKey {
-	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return key
-}
-
-func serial(t testing.TB) *big.Int {
-	t.Helper()
-	n, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 62))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return n
-}
-
-func pemOf(certificate *x509.Certificate) []byte {
-	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certificate.Raw})
 }

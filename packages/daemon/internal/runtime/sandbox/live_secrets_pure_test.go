@@ -1,7 +1,6 @@
 // The Stage 4a agent-secrets checks' pure logic: the audience the deployment's daemons enroll
 // their pods for, and the shell-quoting `agent-secrets <args>` runs through kubectl exec with. It
-// touches no cluster, so it sits apart from live_secrets_test.go, which the kind job runs whole,
-// and daemon-go exercises it directly (live_secrets_unit_test.go).
+// touches no cluster; live_secrets_unit_test.go tests it.
 package sandbox
 
 import (

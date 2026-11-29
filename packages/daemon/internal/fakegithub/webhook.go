@@ -164,7 +164,7 @@ func (h *webhook) deliver(ctx context.Context, d delivery) string {
 func repositoryPayload(repo *repository) map[string]any {
 	return map[string]any{
 		"id": repo.id, "name": repo.Name, "full_name": repo.Slug(), "private": !repo.Public, "default_branch": "main",
-		"html_url": "https://" + Host + "/" + repo.Slug(), "clone_url": repo.URL(),
+		"html_url": repo.URL(), "clone_url": repo.URL(),
 		"owner": map[string]any{"login": repo.Owner, "name": repo.Owner},
 	}
 }
@@ -201,14 +201,19 @@ func (s *Server) pushed(repo *repository, login string, before, after map[string
 }
 
 func (s *Server) pushEvent(repo *repository, login, ref, before, after string) {
-	message, _ := s.gitOutput(repo.Bare, "", "log", "-1", "--format=%B", after)
+	deleted := strings.Trim(after, "0") == ""
+	message := ""
+	if !deleted {
+		// A deleted ref names no commit, so there is no message to read.
+		message, _ = s.gitOutput(repo.Bare, "", "log", "-1", "--format=%B", after)
+	}
 	sender := map[string]any{"login": login, "type": "Bot"}
 	s.send("push", login, map[string]any{
-		"ref": ref, "before": before, "after": after, "created": strings.Trim(before, "0") == "", "deleted": strings.Trim(after, "0") == "",
+		"ref": ref, "before": before, "after": after, "created": strings.Trim(before, "0") == "", "deleted": deleted,
 		"repository": repositoryPayload(repo), "pusher": map[string]any{"name": login}, "sender": sender,
 		"head_commit": map[string]any{"id": after, "message": strings.TrimSpace(message)},
 		"commits":     []any{map[string]any{"id": after, "message": strings.TrimSpace(message)}},
-		"compare":     "https://" + Host + "/" + repo.Slug() + "/compare/" + before + "..." + after,
+		"compare":     repo.URL() + "/compare/" + before + "..." + after,
 	})
 }
 
@@ -219,7 +224,7 @@ func (s *Server) opened(repo *repository, pr PullRequest, head string) {
 		"sender": map[string]any{"login": GrantedLogin, "type": "User"},
 		"pull_request": map[string]any{
 			"number": pr.Number, "title": pr.Title, "body": pr.Body, "state": pr.State, "merged": pr.Merged, "draft": false,
-			"html_url": "https://" + Host + "/" + repo.Slug() + "/pull/" + fmt.Sprint(pr.Number),
+			"html_url": repo.URL() + "/pull/" + fmt.Sprint(pr.Number),
 			"head":     map[string]any{"ref": pr.Head, "sha": head, "repo": repositoryPayload(repo)},
 			"base":     map[string]any{"ref": pr.Base, "repo": repositoryPayload(repo)},
 			"user":     map[string]any{"login": GrantedLogin, "type": "User"},

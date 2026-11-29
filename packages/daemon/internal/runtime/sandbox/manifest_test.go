@@ -321,7 +321,7 @@ func TestManifestGoldens(t *testing.T) {
 // The root issue pod under the Go live harnesses' operator pod (deploy/kubernetes/operator-route/
 // pod.yml): the golden is the pod a live run's daemon builds from that fixture, which the kind
 // job's Stage 4b test holds to the issue pod's shape (stage4bPodShape in
-// internal/daemon/stage4b_kind_live_test.go).
+// internal/daemon/kind_pod_shape_test.go).
 func TestOperatorRouteGolden(t *testing.T) {
 	t.Parallel()
 	opts := goldenOptions()

@@ -4,10 +4,8 @@ package daemon
 // rig) read of a pod, and the judgements they make of what they read that need no cluster: the
 // issue pod's shape (stage4bPodShape), a role's gh bundle as its namespaces list it
 // (stage4bGhBundleProblems) and the open children a WAITING_ON_CHILDREN refusal names
-// (stage4bRefusedChildren). Each judgement is the one the deleted stage4b-sandbox-tree.sh made
-// in jq or sh (shape_problems with lib/stage4b-pods.jq's reservation_problems, assert_gh_files,
-// refusals_waiting). They live outside the e2e tag, beside their unit tests, so the package's
-// ordinary tests hold each rule against a pod that keeps it and one that breaks it.
+// (stage4bRefusedChildren). They live outside the e2e tag, beside their unit tests, so the
+// package's ordinary tests hold each rule against a pod that keeps it and one that breaks it.
 
 import (
 	"encoding/json"
@@ -21,32 +19,25 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/resource"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// stage4bRolesDir is the roles directory of an issue pod's roles container, under which each
-// role's own volumes mount, read by the gh checks and the boot token's reads.
-const stage4bRolesDir = "/var/run/legion/roles"
+// issuePodInit is an issue pod's one init container (internal/runtime/sandbox's initContainer).
+const issuePodInit = "workspace-init"
 
-// The names and paths an issue pod's shape is read by (shape_problems).
+// The names and paths an issue pod's shape is read by.
 const (
 	// stage4bModelsMount is where the roles container mounts the operator route's models.yml:
 	// under the home mounts directory, which each role's namespaces bind back into the home.
 	stage4bModelsMount = "/var/run/legion/home/.omp/profiles/legion/agent/models.yml"
-	// stage4bProvisionDir is where workspace-init alone mounts the provisioning Secret.
-	stage4bProvisionDir = "/var/run/legion/provision"
 	// stage4bPoolKey is the retired Legion node pool's label and taint key, which no pod selects
 	// or tolerates since the pods share the cluster's general nodes.
 	stage4bPoolKey = "legion.dev/pool"
-	// stage4bCredentialHelper is the git credential helper workspace-init's clone runs.
-	stage4bCredentialHelper = "!legion git-credential"
-	// stage4bInitContainer is an issue pod's one init container.
-	stage4bInitContainer = "workspace-init"
 )
-
-// stage4bRoles is every workflow role of an issue pod, each of which holds a gh volume of its own.
-var stage4bRoles = []string{"architect", "planner", "implementer", "tester", "reviewer", "merger"}
 
 // stage4bOwner is a lowercased GitHub login, the name of a gh bundle's directory
 // (ghconfig.IsOwner): a letter or digit, then up to 38 letters, digits, hyphens and underscores.
@@ -192,19 +183,19 @@ type stage4bShape struct {
 	reservation                      config.Reservation
 }
 
-// stage4bPodShape is every departure of pod from an issue pod's shape, as the deleted script's
-// shape_problems judged one: the gvisor runtime class; the operator's ServiceAccount, no automounted
-// token and one projected token, the model gateway's; the one container `roles` and the one init
-// container workspace-init; one volume of the operator route's ConfigMap, whose models.yml the
-// roles container mounts where every role's profile reads it; no selector or toleration of the
-// retired Legion pool; every container restricted; the launcher dialling the stream it was
-// handed; the provisioning Secret mounted in workspace-init alone; each role's gh volume projecting
-// its own role Secret's gh keys, an owner's hosts.yml and config.yml for each owner beside the
-// renames file, at mode 0440, mounted read-only under that role's directory of the roles
-// directory alone and by no init container; no shared process namespace; workspace-init's clone
-// helper `legion git-credential`; and every container, the init container included, reserving the
-// issue pod's reservation, cpu and memory as both request and limit and ephemeral-storage as a
-// request no greater than its limit, so the pod is Guaranteed and asks nothing of its placement.
+// stage4bPodShape is every departure of pod from an issue pod's shape: the gvisor runtime class;
+// the operator's ServiceAccount, no automounted token and one projected token, the model
+// gateway's; the one container `roles` and the one init container workspace-init; one volume of
+// the operator route's ConfigMap, whose models.yml the roles container mounts where every role's
+// profile reads it; no selector or toleration of the retired Legion pool; every container
+// restricted; the launcher dialling the stream it was handed; the provisioning Secret mounted in
+// workspace-init alone; each role's gh volume projecting its own role Secret's gh keys, an owner's
+// hosts.yml and config.yml for each owner beside the renames file, at mode 0440, mounted
+// read-only under that role's directory of the roles directory alone and by no init container; no
+// shared process namespace; workspace-init's clone helper `legion git-credential`; and every
+// container, the init container included, reserving the issue pod's reservation, cpu and memory
+// as both request and limit and ephemeral-storage as a request no greater than its limit, so the
+// pod is Guaranteed and asks nothing of its placement.
 func stage4bPodShape(pod kindPod, want stage4bShape) []string {
 	var departures []string
 	depart := func(format string, args ...any) {
@@ -243,8 +234,8 @@ func stage4bPodShape(pod kindPod, want stage4bShape) []string {
 	if names := stage4bContainerNames(spec.Containers); !slices.Equal(names, []string{runtime.IssuePodContainer}) {
 		depart("containers %q, want only %q", names, runtime.IssuePodContainer)
 	}
-	if names := stage4bContainerNames(spec.InitContainers); !slices.Equal(names, []string{stage4bInitContainer}) {
-		depart("init containers %q, want only %q", names, stage4bInitContainer)
+	if names := stage4bContainerNames(spec.InitContainers); !slices.Equal(names, []string{issuePodInit}) {
+		depart("init containers %q, want only %q", names, issuePodInit)
 	}
 	var roles kindContainer
 	if i := slices.IndexFunc(spec.Containers, func(c kindContainer) bool { return c.Name == runtime.IssuePodContainer }); i >= 0 {
@@ -273,7 +264,7 @@ func stage4bPodShape(pod kindPod, want stage4bShape) []string {
 	}
 	for _, container := range spec.InitContainers {
 		for _, mount := range container.VolumeMounts {
-			if container.Name != stage4bInitContainer && mount.MountPath == stage4bProvisionDir {
+			if container.Name != issuePodInit && mount.MountPath == sandbox.ProvisionDir {
 				depart("init container %s mounts the provision volume, which workspace-init alone mounts", container.Name)
 			}
 			if strings.HasPrefix(mount.Name, "gh-") {
@@ -283,35 +274,35 @@ func stage4bPodShape(pod kindPod, want stage4bShape) []string {
 	}
 	var ghMounts, wantGhMounts []string
 	for _, mount := range roles.VolumeMounts {
-		if mount.MountPath == stage4bProvisionDir {
+		if mount.MountPath == sandbox.ProvisionDir {
 			depart("the roles container mounts the provision volume")
 		}
 		if strings.HasPrefix(mount.Name, "gh-") {
 			ghMounts = append(ghMounts, fmt.Sprintf("%s at %s read-only %t", mount.Name, mount.MountPath, mount.ReadOnly))
 		}
 	}
-	for _, role := range stage4bRoles {
-		wantGhMounts = append(wantGhMounts, fmt.Sprintf("gh-%s at %s/%s/gh read-only true", role, stage4bRolesDir, role))
+	for _, role := range claim.Roles {
+		wantGhMounts = append(wantGhMounts, fmt.Sprintf("gh-%s at %s/%s/gh read-only true", role, sandbox.RolesDir, role))
 		departures = append(departures, stage4bGhVolumeProblems(pod.Metadata.Name, role, volumes)...)
 	}
 	sort.Strings(ghMounts)
 	sort.Strings(wantGhMounts)
 	if !slices.Equal(ghMounts, wantGhMounts) {
-		depart("the roles container mounts gh volumes %q, want each gh-<role> alone, read-only at %s/<role>/gh", ghMounts, stage4bRolesDir)
+		depart("the roles container mounts gh volumes %q, want each gh-<role> alone, read-only at %s/<role>/gh", ghMounts, sandbox.RolesDir)
 	}
 	if spec.ShareProcessNamespace != nil && *spec.ShareProcessNamespace {
 		depart("shareProcessNamespace is set")
 	}
 	for _, container := range spec.InitContainers {
-		if container.Name != stage4bInitContainer {
+		if container.Name != issuePodInit {
 			continue
 		}
 		helper := "absent"
 		if i := slices.Index(container.Command, "--credential-helper"); i >= 0 && i+1 < len(container.Command) {
 			helper = container.Command[i+1]
 		}
-		if helper != stage4bCredentialHelper {
-			depart("the --credential-helper of workspace-init is %s, not %s", helper, stage4bCredentialHelper)
+		if helper != workspace.GitHubCredentialHelper {
+			depart("the --credential-helper of workspace-init is %s, not %s", helper, workspace.GitHubCredentialHelper)
 		}
 	}
 	for _, container := range append(slices.Clone(spec.InitContainers), spec.Containers...) {
@@ -372,14 +363,14 @@ func stage4bUnrestricted(container, pod kindSecurityContext) string {
 // shape in the pod named pod: gh-<role> projects the role Secret its launcher token comes from
 // (launcher-<role>'s), an owner's hosts.yml and config.yml for each owner it holds beside the
 // one renames file in the root and nothing else, at mode 0440.
-func stage4bGhVolumeProblems(pod, role string, volumes map[string]kindVolume) []string {
-	gh, ok := volumes["gh-"+role]
+func stage4bGhVolumeProblems(pod string, role claim.Role, volumes map[string]kindVolume) []string {
+	gh, ok := volumes["gh-"+string(role)]
 	if !ok {
 		return []string{fmt.Sprintf("pod %s: no gh-%s volume", pod, role)}
 	}
 	var problems []string
 	own := ""
-	if launcher, ok := volumes["launcher-"+role]; ok && launcher.Secret != nil {
+	if launcher, ok := volumes["launcher-"+string(role)]; ok && launcher.Secret != nil {
 		own = launcher.Secret.SecretName
 	}
 	secret := gh.Secret
@@ -412,9 +403,9 @@ func stage4bGhVolumeProblems(pod, role string, volumes map[string]kindVolume) []
 }
 
 // stage4bReservationProblems is each way container of the pod named pod departs from the issue
-// pod's reservation (the deleted lib/stage4b-pods.jq's reservation_problems): cpu, memory and
-// ephemeral-storage each set as a request and a limit; cpu and memory requested as their limits;
-// ephemeral-storage requested no more than its limit; and each value the reservation's.
+// pod's reservation: cpu, memory and ephemeral-storage each set as a request and a limit; cpu and
+// memory requested as their limits; ephemeral-storage requested no more than its limit; and each
+// value the reservation's.
 func stage4bReservationProblems(pod string, container kindContainer, want config.Reservation) []string {
 	requests, limits := container.Resources.Requests, container.Resources.Limits
 	for _, kind := range []string{"cpu", "memory", "ephemeral-storage"} {
@@ -453,8 +444,8 @@ func stage4bSameQuantity(a, b string) bool {
 }
 
 // stage4bGhBundleProblems is each way a role's gh bundle, as its namespaces list it, departs from
-// its shape (assert_gh_files): root is `ls -A` of the bundle's root and owned of owner's directory,
-// one entry a line. The root holds owner's directory, the kubelet's `..data` of the whole-volume
+// its shape: root is `ls -A` of the bundle's root and owned of owner's directory, one entry a
+// line. The root holds owner's directory, the kubelet's `..data` of the whole-volume
 // projection the refresh rewrites in place, the renames file, and nothing else but other owners'
 // directories and the kubelet's own `..` entries; owner's directory holds config.yml and hosts.yml
 // and nothing else, since a bundle holds no directory for a repository.
@@ -490,8 +481,8 @@ const stage4bRefusalOpening = "waits in awaiting_children on these open Dispatch
 
 // stage4bRefusedChildren is the open children each WAITING_ON_CHILDREN refusal in text names, one
 // list a refusal, each list sorted: the keys after stage4bRefusalOpening up to the sentence's end,
-// each without the Dispatch status beside it, as refusals_waiting read them. The text may be a
-// request body that carries the refusal inside a JSON string, so an escape ends the list too.
+// each without the Dispatch status beside it. The text may be a request body that carries the
+// refusal inside a JSON string, so an escape ends the list too.
 func stage4bRefusedChildren(text string) [][]string {
 	var lists [][]string
 	for {
@@ -538,24 +529,24 @@ func stage4bShapedPod(t *testing.T, shape stage4bShape, owners ...string) kindPo
       "volumeMounts": [{"name": "operator-route", "mountPath": %[9]q, "readOnly": true}], "securityContext": %[6]s, "resources": %[7]s}]
   },
   "status": {"qosClass": "Guaranteed"}
-}`, shape.account, shape.route, shape.audience, stage4bCredentialHelper, stage4bProvisionDir, restricted, resources, shape.stream, stage4bModelsMount)
+}`, shape.account, shape.route, shape.audience, workspace.GitHubCredentialHelper, sandbox.ProvisionDir, restricted, resources, shape.stream, stage4bModelsMount)
 	var pod kindPod
 	if err := json.Unmarshal([]byte(body), &pod); err != nil {
 		t.Fatalf("decode the shaped pod: %v", err)
 	}
 	mode := 0o440
-	for _, role := range stage4bRoles {
-		secret := "sb-issue-pod-" + role
+	for _, role := range claim.Roles {
+		secret := "sb-issue-pod-" + string(role)
 		items := []kindKeyPath{}
 		for _, owner := range owners {
 			items = append(items, kindKeyPath{Key: "github-hosts-" + owner, Path: owner + "/hosts.yml"}, kindKeyPath{Key: "github-config-" + owner, Path: owner + "/config.yml"})
 		}
 		items = append(items, kindKeyPath{Key: "github-renames", Path: "renames.txt"})
 		pod.Spec.Volumes = append(pod.Spec.Volumes,
-			kindVolume{Name: "launcher-" + role, Secret: &kindSecretVolume{SecretName: secret, DefaultMode: &mode, Items: []kindKeyPath{{Key: "launcher-token", Path: "launcher-token"}}}},
-			kindVolume{Name: "gh-" + role, Secret: &kindSecretVolume{SecretName: secret, DefaultMode: &mode, Items: items}})
+			kindVolume{Name: "launcher-" + string(role), Secret: &kindSecretVolume{SecretName: secret, DefaultMode: &mode, Items: []kindKeyPath{{Key: "launcher-token", Path: "launcher-token"}}}},
+			kindVolume{Name: "gh-" + string(role), Secret: &kindSecretVolume{SecretName: secret, DefaultMode: &mode, Items: items}})
 		pod.Spec.Containers[0].VolumeMounts = append(pod.Spec.Containers[0].VolumeMounts,
-			kindVolumeMount{Name: "gh-" + role, MountPath: stage4bRolesDir + "/" + role + "/gh", ReadOnly: true})
+			kindVolumeMount{Name: "gh-" + string(role), MountPath: sandbox.RolesDir + "/" + string(role) + "/gh", ReadOnly: true})
 	}
 	return pod
 }
@@ -586,7 +577,7 @@ func TestTheIssuePodShapeNamesEachDeparture(t *testing.T) {
 		}},
 		{"a feed init container", "init containers [\"workspace-init\" \"workspace-fetch\"]", func(p *kindPod) {
 			p.Spec.InitContainers = append(p.Spec.InitContainers, kindContainer{Name: "workspace-fetch", SecurityContext: p.Spec.InitContainers[0].SecurityContext,
-				Resources: p.Spec.InitContainers[0].Resources, VolumeMounts: []kindVolumeMount{{Name: "provision", MountPath: stage4bProvisionDir}}})
+				Resources: p.Spec.InitContainers[0].Resources, VolumeMounts: []kindVolumeMount{{Name: "provision", MountPath: sandbox.ProvisionDir}}})
 		}},
 		{"models.yml elsewhere", "mounts models.yml", func(p *kindPod) { p.Spec.Containers[0].VolumeMounts[0].MountPath = "/home/legion/models.yml" }},
 		{"the Legion pool's selector", "nodeSelector legion.dev/pool=legion", func(p *kindPod) { p.Spec.NodeSelector = map[string]string{stage4bPoolKey: "legion"} }},
@@ -600,7 +591,7 @@ func TestTheIssuePodShapeNamesEachDeparture(t *testing.T) {
 			p.Spec.Containers[0].Command[3] = "tcp://0.0.0.0:7001"
 		}},
 		{"the provision volume in the roles container", "the roles container mounts the provision volume", func(p *kindPod) {
-			p.Spec.Containers[0].VolumeMounts = append(p.Spec.Containers[0].VolumeMounts, kindVolumeMount{Name: "provision", MountPath: stage4bProvisionDir})
+			p.Spec.Containers[0].VolumeMounts = append(p.Spec.Containers[0].VolumeMounts, kindVolumeMount{Name: "provision", MountPath: sandbox.ProvisionDir})
 		}},
 		{"a gh volume of another role's Secret", `gh-tester projects Secret "sb-issue-pod-merger"`, func(p *kindPod) {
 			for i, volume := range p.Spec.Volumes {

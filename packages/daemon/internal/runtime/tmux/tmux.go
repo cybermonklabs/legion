@@ -149,9 +149,9 @@ type Options struct {
 	LeakCheckManifestSHA256 string
 	// GitHubURL is the deployment's GitHub base (config's github_url, workspace.ParseGitHubURL),
 	// "" for GitHub's own, which every pane is told as workspace.GitHubURLVar (panePairs) so its
-	// `legion git-credential`, `legion gh` and leak guard reach the base its shared clone names. ""
-	// tells nothing, so every pane is what it was before the setting existed. New refuses a value
-	// that is no base.
+	// `legion git-credential` and `legion gh` reach the base its shared clone names. "" tells
+	// nothing, so every pane is what it was before the setting existed. New refuses a value that is
+	// no base.
 	GitHubURL string
 	// ExperimentVariants is every arm of every experiment the project declares
 	// (config.Project.ExperimentsDeclared), in the order the file declares the experiments and,
@@ -318,12 +318,9 @@ func New(opts Options) (*Runtime, error) {
 	case opts.TakeOver != "" && opts.TakeOver != TakeOverKubernetes:
 		return nil, fmt.Errorf("tmux runtime: take_over %q is not a runtime it takes claims over from (%s)", opts.TakeOver, TakeOverKubernetes)
 	}
-	githubURL := ""
-	if opts.GitHubURL != "" {
-		var err error
-		if githubURL, err = workspace.ParseGitHubURL("the GitHub base URL", opts.GitHubURL); err != nil {
-			return nil, fmt.Errorf("tmux runtime: %w", err)
-		}
+	githubURL, err := workspace.ParseOptionalGitHubURL("the GitHub base URL", opts.GitHubURL)
+	if err != nil {
+		return nil, fmt.Errorf("tmux runtime: %w", err)
 	}
 	takeOver := ""
 	if opts.TakeOver == TakeOverKubernetes {

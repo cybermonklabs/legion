@@ -1,10 +1,15 @@
-// Package githubtest holds the fake GitHub server the daemon's tests share. A test that drives
-// code which reads GitHub stands one up: an httptest server answering the handful of paths that
-// code asks for, closed when the test ends. What every such fake does the same way — the server
-// itself, the record it keeps of each request, the bearer gate, the JSON content type and the
-// close — is Server's; what the test proves stays in the test's own handler: its switch, its
-// default arm, and the state it keeps and reads. Unexpected is the default arm of a fake for
-// which any request it did not plan for is a failure.
+// Package githubtest is the scaffold of a GitHub fake a test writes for itself: an httptest server
+// answering the handful of REST paths the code under test asks for, closed when the test ends. What
+// every such fake does the same way — the server itself, the record it keeps of each request, the
+// bearer gate, the JSON content type and the close — is Server's; what the test proves stays in the
+// test's own handler: its switch, its default arm, and the state it keeps and reads. Unexpected is
+// the default arm of a fake for which any request it did not plan for is a failure.
+//
+// A test uses githubtest where it scripts GitHub's answers to the paths its code reads, a
+// refusal or a malformed answer among them, and needs no repository behind them. A test whose code
+// runs a real git against GitHub, or reads GitHub's REST and GraphQL state about repositories,
+// tokens, Apps and pull requests the test seeds, uses internal/fakegithub, which serves git's smart
+// HTTP from real bare repositories beside those APIs.
 package githubtest
 
 import (

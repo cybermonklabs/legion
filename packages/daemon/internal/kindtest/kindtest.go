@@ -53,6 +53,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -66,6 +67,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The variables the kind job hands the rig. ImageArchiveEnv names the worker image under test as
@@ -127,6 +129,14 @@ const (
 	AuthoritiesPath = "/usr/local/share/legion-kind/authorities.pem"
 )
 
+// The keys of the rig's trust files in TrustConfigMap (TrustFiles), which writeTrust writes: the
+// system store, the two authorities alone, and Chrome for Testing's managed policy.
+const (
+	trustStoreKey       = "ca-certificates.crt"
+	trustAuthoritiesKey = "authorities.pem"
+	trustPolicyKey      = "legion-kind.json"
+)
+
 // TrustFile is one file of the rig's trust: its key in TrustConfigMap and the path a pod mounts it
 // at.
 type TrustFile struct{ Key, Path string }
@@ -134,9 +144,9 @@ type TrustFile struct{ Key, Path string }
 // TrustFiles are the files of the rig's trust, each mounted read-only over the path the worker
 // image holds its own at, or at AuthoritiesPath.
 var TrustFiles = []TrustFile{
-	{Key: "ca-certificates.crt", Path: "/etc/ssl/certs/ca-certificates.crt"},
-	{Key: "authorities.pem", Path: AuthoritiesPath},
-	{Key: "legion-kind.json", Path: "/etc/opt/chrome_for_testing/policies/managed/legion-kind.json"},
+	{Key: trustStoreKey, Path: "/etc/ssl/certs/ca-certificates.crt"},
+	{Key: trustAuthoritiesKey, Path: AuthoritiesPath},
+	{Key: trustPolicyKey, Path: "/etc/opt/chrome_for_testing/policies/managed/legion-kind.json"},
 }
 
 // TrustEnv are the variables a pod of the rig is told beside TrustFiles' mounts.
@@ -202,11 +212,13 @@ type measurement struct {
 // sites, the cluster's route to them, and the trust ConfigMap) and dns-check (a pod's lookup of a
 // public name is NXDOMAIN).
 //
-// image-import reads only its archive and the node, so it runs on a goroutine of its own beside
-// agent-sandbox, stand-ins and dns-check, timed from its own start, and is joined before Start
-// returns, which is before any pod names the image. It starts after gvisor, not right after the
-// cluster: kind_sandbox_install_gvisor restarts the node's containerd, which would cut an import
-// running beside it.
+// image-import and agent-sandbox each run on a goroutine of their own (startPiece), timed from
+// their own start, and are joined after dns-check, before Start returns, which is before any pod
+// names the image or makes a Sandbox. image-import reads only its archive and the node, so it runs
+// beside agent-sandbox, stand-ins and dns-check; agent-sandbox installs Agent Sandbox's CRD and
+// controller, which neither stand-ins nor dns-check reads, so it runs beside them. image-import
+// starts after gvisor, not right after the cluster: kind_sandbox_install_gvisor restarts the
+// node's containerd, which would cut an import running beside it.
 //
 // Where Start adopts the kind job's cluster (PreparedEnv), the set-up ran fetch, cluster, gvisor,
 // agent-sandbox and image-import before the test process started, and Start logs each as the
@@ -215,7 +227,7 @@ type measurement struct {
 func Start(t testing.TB) *Rig {
 	t.Helper()
 	r := prepare(t)
-	var imported *imageImport
+	var beside []*piece
 	if r.prepared != "" {
 		r.adopt(t)
 	} else {
@@ -233,8 +245,10 @@ func Start(t testing.TB) *Rig {
 			r.checkIssuer(t)
 		})
 		r.Measure(t, "gvisor", func() { r.shell(t, "kind_sandbox_install_gvisor", r.fetched, r.work) })
-		imported = r.startImageImport(t)
-		r.Measure(t, "agent-sandbox", func() { r.shell(t, "kind_sandbox_install_agent_sandbox") })
+		beside = append(beside,
+			r.startPiece(t, "image-import", fmt.Sprintf("import %s onto the node as %s", r.archive, r.Image),
+				"kind_sandbox_import_image", r.archive, strings.TrimPrefix(r.Image, ImageRepository+"@"), ImageRepository),
+			r.startPiece(t, "agent-sandbox", "kind_sandbox_install_agent_sandbox", "kind_sandbox_install_agent_sandbox"))
 	}
 	r.Measure(t, "stand-ins", func() {
 		r.Gateway = gateway(t)
@@ -252,8 +266,8 @@ func Start(t testing.TB) *Rig {
 		r.writeTrust(t)
 	})
 	r.Measure(t, "dns-check", func() { r.shell(t, "kind_sandbox_check_public_dns") })
-	if imported != nil {
-		imported.join(t)
+	for _, running := range beside {
+		running.join(t)
 	}
 	return r
 }
@@ -288,57 +302,61 @@ func (r *Rig) adopt(t testing.TB) {
 	})
 }
 
-// imageImport is Start's image-import piece, which runs kind_sandbox_import_image on a goroutine of
-// its own (startImageImport). That goroutine touches no t: what it did is read on the test's
-// goroutine, after done closes.
-type imageImport struct {
-	rig    *Rig
-	done   chan struct{}
-	took   time.Duration
-	out    string
-	err    error
-	joined bool
+// piece is a piece of Start that runs one function of the rig's library on a goroutine of its own
+// (startPiece). That goroutine touches no t: what it did is read on the test's goroutine, after
+// done closes.
+type piece struct {
+	rig *Rig
+	// name is the piece's name in the rig's measurements, function the library's function it runs,
+	// and failure what its failure names.
+	name, function, failure string
+	done                    chan struct{}
+	took                    time.Duration
+	out                     string
+	err                     error
+	joined                  bool
 }
 
-// startImageImport starts the import of the archive onto the node on a goroutine of its own, under
-// t's context, which the testing package cancels when t ends, before t's cleanups run. The cleanup
-// it registers runs before prepare's teardown, since cleanups run last registered first, and waits
-// for the import to end: when a piece on the test's goroutine fails before the join, the import is
-// killed with the context, and no import outlives the test or runs beside the teardown.
-func (r *Rig) startImageImport(t testing.TB) *imageImport {
+// startPiece starts function of the rig's library with args on a goroutine of its own, as the
+// piece name, under t's context, which the testing package cancels when t ends, before t's
+// cleanups run. The cleanup it registers runs before prepare's teardown, since cleanups run last
+// registered first, and waits for the piece to end: when a piece on the test's goroutine fails
+// before the join, this one is killed with the context, and none outlives the test or runs beside
+// the teardown.
+func (r *Rig) startPiece(t testing.TB, name, failure, function string, args ...string) *piece {
 	t.Helper()
 	ctx := t.Context()
-	imported := &imageImport{rig: r, done: make(chan struct{})}
+	running := &piece{rig: r, name: name, function: function, failure: failure, done: make(chan struct{})}
 	started := time.Now()
 	go func() {
-		defer close(imported.done)
-		imported.out, imported.err = r.script(ctx, "kind_sandbox_import_image", r.archive, strings.TrimPrefix(r.Image, ImageRepository+"@"), ImageRepository)
-		imported.took = time.Since(started)
+		defer close(running.done)
+		running.out, running.err = r.script(ctx, function, args...)
+		running.took = time.Since(started)
 	}()
 	t.Cleanup(func() {
-		<-imported.done
-		if imported.joined {
+		<-running.done
+		if running.joined {
 			return
 		}
-		t.Logf("kind rig: image-import ended after %s, beside a piece that failed: %v\n%s", imported.took.Round(100*time.Millisecond), imported.err, imported.out)
+		t.Logf("kind rig: %s ended after %s, beside a piece that failed: %v\n%s", name, running.took.Round(100*time.Millisecond), running.err, running.out)
 	})
-	return imported
+	return running
 }
 
-// join waits for the import and records it as the piece image-import, timed from its own start,
-// with how long the test's goroutine waited for it after the pieces beside it, logs what it
-// printed, and fails t with its error on the test's goroutine.
-func (i *imageImport) join(t testing.TB) {
+// join waits for the piece and records it, timed from its own start, with how long the test's
+// goroutine waited for it after the pieces beside it, logs what it printed, and fails t with its
+// error on the test's goroutine.
+func (p *piece) join(t testing.TB) {
 	t.Helper()
 	waiting := time.Now()
-	<-i.done
-	i.joined = true
-	for _, line := range strings.Split(strings.TrimRight(i.out, "\n"), "\n") {
-		t.Log("kind_sandbox_import_image: " + line)
+	<-p.done
+	p.joined = true
+	for _, line := range strings.Split(strings.TrimRight(p.out, "\n"), "\n") {
+		t.Log(p.function + ": " + line)
 	}
-	i.rig.record(t, "image-import", i.took, time.Since(waiting))
-	if i.err != nil {
-		t.Fatalf("import %s onto the node as %s: %v", i.rig.archive, i.rig.Image, i.err)
+	p.rig.record(t, p.name, p.took, time.Since(waiting))
+	if p.err != nil {
+		t.Fatalf("%s: %v", p.failure, p.err)
 	}
 }
 
@@ -451,7 +469,7 @@ func (r *Rig) writeTrust(t testing.TB) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	files := map[string][]byte{"ca-certificates.crt": slices.Concat(store, authorities), "authorities.pem": authorities, "legion-kind.json": policyJSON}
+	files := map[string][]byte{trustStoreKey: slices.Concat(store, authorities), trustAuthoritiesKey: authorities, trustPolicyKey: policyJSON}
 	args := []string{"-n", "legion", "create", "configmap", TrustConfigMap}
 	for _, file := range TrustFiles {
 		path := filepath.Join(dir, file.Key)
@@ -461,7 +479,7 @@ func (r *Rig) writeTrust(t testing.TB) {
 		args = append(args, "--from-file="+file.Key+"="+path)
 	}
 	r.Kubectl(t, args...)
-	t.Logf("the ConfigMap legion/%s holds the rig's trust: %d bytes of store, the fake GitHub's and the TLS sites' authorities", TrustConfigMap, len(files["ca-certificates.crt"]))
+	t.Logf("the ConfigMap legion/%s holds the rig's trust: %d bytes of store, the fake GitHub's and the TLS sites' authorities", TrustConfigMap, len(files[trustStoreKey]))
 }
 
 // Measure runs do as the rig's piece named piece, and logs how long it took.
@@ -560,8 +578,8 @@ type Postgres struct {
 func (r *Rig) StartPostgres(t testing.TB) Postgres {
 	t.Helper()
 	r.shell(t, "kind_sandbox_start_postgres", postgresPassword)
-	address := strings.TrimSpace(r.Kubectl(t, "-n", "postgres", "get", "service", "postgres", "-o", "jsonpath={.spec.clusterIP}"))
-	port := strings.TrimSpace(r.Kubectl(t, "-n", "postgres", "get", "service", "postgres", "-o", "jsonpath={.spec.ports[0].nodePort}"))
+	ip, port, _ := strings.Cut(r.Kubectl(t, "-n", "postgres", "get", "service", "postgres", "-o", "jsonpath={.spec.clusterIP} {.spec.ports[0].nodePort}"), " ")
+	address, port := strings.TrimSpace(ip), strings.TrimSpace(port)
 	node := strings.TrimSpace(r.docker(t, "inspect", "--format", `{{with index .NetworkSettings.Networks "kind"}}{{.IPAddress}}{{end}}`, r.Node))
 	if address == "" || port == "" || node == "" {
 		t.Fatalf("the rig's PostgreSQL has cluster IP %q and node port %q, and the node %s address %q on the kind network", address, port, r.Node, node)
@@ -570,17 +588,17 @@ func (r *Rig) StartPostgres(t testing.TB) Postgres {
 		return "postgres://postgres:" + postgresPassword + "@" + net.JoinHostPort(host, port) + "/postgres?sslmode=disable"
 	}
 	host := net.JoinHostPort(node, port)
-	deadline := time.Now().Add(postgresNodePortWithin)
-	for {
+	var refused error
+	if !testwait.Holds(postgresNodePortWithin, 500*time.Millisecond, func() bool {
 		conn, err := net.DialTimeout("tcp", host, 2*time.Second)
-		if err == nil {
-			_ = conn.Close()
-			break
+		if err != nil {
+			refused = err
+			return false
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the rig's PostgreSQL is ready in the cluster, but its node port %s took no connection within %s: %v", host, postgresNodePortWithin, err)
-		}
-		time.Sleep(500 * time.Millisecond)
+		_ = conn.Close()
+		return true
+	}) {
+		t.Fatalf("the rig's PostgreSQL is ready in the cluster, but its node port %s took no connection within %s: %v", host, postgresNodePortWithin, refused)
 	}
 	return Postgres{InCluster: url(address, "5432"), Host: url(node, port)}
 }
@@ -602,11 +620,9 @@ var LeakCheckRepository = ghrepo.MustParse("example-org/deployment")
 // script of a private repository no CI run reads (leakguardtest says so), so this stand-in, under
 // the real one's name, answers `--help` as the real one does, naming the two shapes a launcher's
 // install verifies (leakguard.InstallServed), and clears every write it is asked about, reading
-// its standard input as the real one does.
+// its standard input as the real one does (leakguardtest.Passes).
 const standInLeakCheck = `case "${1:-}" in --help) echo '# Usage: check-public-text FILE..., --commits REV..., --tree DIR, gh-guard ARGS, or REMOTE URL.'; exit 1 ;; esac
-cat >/dev/null 2>&1
-exit 0
-`
+` + leakguardtest.Passes
 
 // standInFiles are the stand-in's leak-check directory, each file under its name: the launcher
 // (standInLeakCheck), executable, and the three files beside it that the check's manifest digest
@@ -801,57 +817,40 @@ type Pod struct {
 // its namespace's events.
 func (r *Rig) WaitPod(t testing.TB, namespace, selector string, within time.Duration) Pod {
 	t.Helper()
-	deadline := time.Now().Add(within)
-	for {
+	var pod Pod
+	if testwait.Holds(within, 2*time.Second, func() bool {
 		out, err := r.kubectl(nil, "-n", namespace, "get", "pods", "-l", selector, "-o", "json")
-		if err == nil {
-			if pod, ok := endedPod(out); ok {
-				return pod
-			}
+		if err != nil {
+			return false
 		}
-		if time.Now().After(deadline) {
-			described, _ := r.kubectl(nil, "-n", namespace, "describe", "pods", "-l", selector)
-			events, _ := r.kubectl(nil, "-n", namespace, "get", "events", "--sort-by=.lastTimestamp")
-			t.Fatalf("no pod %s of %s ended within %s:\n%s\n%s", selector, namespace, within, described, events)
-		}
-		time.Sleep(2 * time.Second)
+		var ended bool
+		pod, ended = endedPod(out)
+		return ended
+	}) {
+		return pod
 	}
+	described, _ := r.kubectl(nil, "-n", namespace, "describe", "pods", "-l", selector)
+	events, _ := r.kubectl(nil, "-n", namespace, "get", "events", "--sort-by=.lastTimestamp")
+	t.Fatalf("no pod %s of %s ended within %s:\n%s\n%s", selector, namespace, within, described, events)
+	return Pod{}
 }
 
 // endedPod is the one pod a `kubectl get pods -o json` list holds, once it ended.
 func endedPod(out string) (Pod, bool) {
-	var list struct {
-		Items []struct {
-			Metadata struct {
-				Name string `json:"name"`
-			} `json:"metadata"`
-			Spec struct {
-				RuntimeClassName string `json:"runtimeClassName"`
-			} `json:"spec"`
-			Status struct {
-				Phase             string `json:"phase"`
-				QOSClass          string `json:"qosClass"`
-				ContainerStatuses []struct {
-					State struct {
-						Terminated *struct {
-							ExitCode int `json:"exitCode"`
-						} `json:"terminated"`
-					} `json:"state"`
-				} `json:"containerStatuses"`
-			} `json:"status"`
-		} `json:"items"`
-	}
+	var list corev1.PodList
 	if json.Unmarshal([]byte(out), &list) != nil || len(list.Items) != 1 {
 		return Pod{}, false
 	}
 	item := list.Items[0]
-	if item.Status.Phase != "Succeeded" && item.Status.Phase != "Failed" {
+	if item.Status.Phase != corev1.PodSucceeded && item.Status.Phase != corev1.PodFailed {
 		return Pod{}, false
 	}
-	pod := Pod{Name: item.Metadata.Name, Phase: item.Status.Phase, QOSClass: item.Status.QOSClass,
-		RuntimeClassName: item.Spec.RuntimeClassName, ExitCode: -1}
+	pod := Pod{Name: item.Name, Phase: string(item.Status.Phase), QOSClass: string(item.Status.QOSClass), ExitCode: -1}
+	if item.Spec.RuntimeClassName != nil {
+		pod.RuntimeClassName = *item.Spec.RuntimeClassName
+	}
 	if statuses := item.Status.ContainerStatuses; len(statuses) > 0 && statuses[0].State.Terminated != nil {
-		pod.ExitCode = statuses[0].State.Terminated.ExitCode
+		pod.ExitCode = int(statuses[0].State.Terminated.ExitCode)
 	}
 	return pod, true
 }
@@ -869,11 +868,12 @@ const podStateLines = 20
 // conditions; each init and main container's state and restarts, with the last podStateLines
 // lines of its log, and of its previous run where it restarted; and the namespace's events about
 // it. A read that fails is named where its answer would be, so the text stands whatever the
-// cluster answers. The reads of one pod end within podStateBound.
+// cluster answers. Each pod is read on a goroutine of its own, its reads ending within
+// podStateBound, and the texts are joined in the order of names.
 func (r *Rig) PodState(namespace string, names ...string) string {
 	if len(names) == 0 {
 		ctx, cancel := context.WithTimeout(context.Background(), podStateBound)
-		listed, err := r.kubectlContext(ctx, nil, "-n", namespace, "get", "pods", "-o", "name")
+		listed, err := r.KubectlContext(ctx, nil, "-n", namespace, "get", "pods", "-o", "name")
 		cancel()
 		if err != nil {
 			return fmt.Sprintf("the pods of the namespace %s could not be listed: %v", namespace, err)
@@ -885,14 +885,18 @@ func (r *Rig) PodState(namespace string, names ...string) string {
 			return fmt.Sprintf("the namespace %s holds no pod", namespace)
 		}
 	}
-	states := make([]string, 0, len(names))
-	for _, name := range names {
-		ctx, cancel := context.WithTimeout(context.Background(), podStateBound)
-		states = append(states, podState(namespace, name, func(args ...string) (string, error) {
-			return r.kubectlContext(ctx, nil, append([]string{"-n", namespace}, args...)...)
-		}))
-		cancel()
+	states := make([]string, len(names))
+	var reads sync.WaitGroup
+	for i, name := range names {
+		reads.Go(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), podStateBound)
+			defer cancel()
+			states[i] = podState(namespace, name, func(args ...string) (string, error) {
+				return r.KubectlContext(ctx, nil, append([]string{"-n", namespace}, args...)...)
+			})
+		})
 	}
+	reads.Wait()
 	return strings.Join(states, "\n")
 }
 
@@ -1044,26 +1048,38 @@ func DiskFree(t testing.TB) string {
 // the node pulled and every pod's writable layer.
 func (r *Rig) NodeDiskFree(t testing.TB) string {
 	t.Helper()
-	out, err := exec.Command("docker", "exec", r.Node, "df", "-h", "/", "/var/lib/containerd").CombinedOutput()
+	out, err := dockerOutput(context.Background(), "exec", r.Node, "df", "-h", "/", "/var/lib/containerd")
 	if err != nil {
-		return fmt.Sprintf("docker exec %s df -h: %v: %s", r.Node, err, out)
+		return err.Error()
 	}
-	return string(out)
+	return out
+}
+
+// libraryPrelude opens every bash a rig runs a function of its library in: the caller's note and
+// fail, the library ($1), and kind_sandbox_use naming the cluster ($2) and its directory ($3).
+const libraryPrelude = `note() { printf '   %s\n' "$*"; }
+fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
+. "$1"
+kind_sandbox_use "$2" "$3"
+`
+
+// runFunction is the bash shell and script run: libraryPrelude under `set -euo pipefail`, then the
+// function their arguments name, with the rest of them.
+const runFunction = "set -euo pipefail\n" + libraryPrelude + "shift 3\n\"$@\""
+
+// library is a bash of body, killed when ctx ends, with the library, the cluster's name, its
+// directory and args as its arguments, under the kind the rig runs.
+func (r *Rig) library(ctx context.Context, body string, args ...string) *exec.Cmd {
+	command := exec.CommandContext(ctx, "bash", append([]string{"-c", body, "kind-rig", r.lib, r.Name, r.work}, args...)...)
+	command.Env = append(os.Environ(), "LEGION_E2E_KIND="+r.kind)
+	return command
 }
 
 // shell runs one function of the rig's library in a bash of its own, after kind_sandbox_use names
 // the cluster, with the caller's note and fail, and logs what it printed as it prints it.
 func (r *Rig) shell(t testing.TB, function string, args ...string) {
 	t.Helper()
-	const script = `set -euo pipefail
-note() { printf '   %s\n' "$*"; }
-fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
-. "$1"
-kind_sandbox_use "$2" "$3"
-shift 3
-"$@"`
-	command := exec.Command("bash", append([]string{"-c", script, "kind-rig", r.lib, r.Name, r.work, function}, args...)...)
-	command.Env = append(os.Environ(), "LEGION_E2E_KIND="+r.kind)
+	command := r.library(context.Background(), runFunction, append([]string{function}, args...)...)
 	logged := &lineLogger{t: t, prefix: function + ": "}
 	command.Stdout, command.Stderr = logged, logged
 	err := command.Run()
@@ -1076,11 +1092,12 @@ shift 3
 // kubectl runs kubectl against the rig's cluster with stdin, returning its standard output, or an
 // error carrying what it printed on standard error.
 func (r *Rig) kubectl(stdin io.Reader, args ...string) (string, error) {
-	return r.kubectlContext(context.Background(), stdin, args...)
+	return r.KubectlContext(context.Background(), stdin, args...)
 }
 
-// kubectlContext is kubectl, killed when ctx ends.
-func (r *Rig) kubectlContext(ctx context.Context, stdin io.Reader, args ...string) (string, error) {
+// KubectlContext is kubectl against the rig's cluster with stdin, killed when ctx ends: its
+// standard output, and an error carrying what it printed on standard error.
+func (r *Rig) KubectlContext(ctx context.Context, stdin io.Reader, args ...string) (string, error) {
 	command := exec.CommandContext(ctx, "kubectl", append([]string{"--kubeconfig", r.Kubeconfig, "--context", r.Context}, args...)...)
 	command.Stdin = stdin
 	var stderr bytes.Buffer
@@ -1138,16 +1155,7 @@ func (r *Rig) checkIssuer(t testing.TB) {
 // what it printed rather than logging it: for a piece that runs on a goroutine of its own, which
 // may not touch t.
 func (r *Rig) script(ctx context.Context, function string, args ...string) (string, error) {
-	const script = `set -euo pipefail
-note() { printf '   %s\n' "$*"; }
-fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
-. "$1"
-kind_sandbox_use "$2" "$3"
-shift 3
-"$@"`
-	command := exec.CommandContext(ctx, "bash", append([]string{"-c", script, "kind-rig", r.lib, r.Name, r.work, function}, args...)...)
-	command.Env = append(os.Environ(), "LEGION_E2E_KIND="+r.kind)
-	out, err := command.CombinedOutput()
+	out, err := r.library(ctx, runFunction, append([]string{function}, args...)...).CombinedOutput()
 	return string(out), err
 }
 
@@ -1213,13 +1221,7 @@ func (r *Rig) teardown(t testing.TB) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), teardownBound)
 	defer cancel()
-	const script = `note() { printf '   %s\n' "$*"; }
-fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
-. "$1"
-kind_sandbox_use "$2" "$3"
-kind_sandbox_teardown "$4" "$5"`
-	command := exec.CommandContext(ctx, "bash", "-c", script, "kind-rig", r.lib, r.Name, r.work, status, r.Evidence)
-	command.Env = append(os.Environ(), "LEGION_E2E_KIND="+r.kind)
+	command := r.library(ctx, libraryPrelude+`kind_sandbox_teardown "$4" "$5"`, status, r.Evidence)
 	out, err := command.CombinedOutput()
 	var exit *exec.ExitError
 	switch {
@@ -1287,12 +1289,12 @@ func freePort(t testing.TB) int {
 // which a pod's traffic to it leaves the node for.
 func gateway(t testing.TB) string {
 	t.Helper()
-	out, err := exec.Command("docker", "network", "inspect", "kind", "--format",
-		`{{range .IPAM.Config}}{{.Subnet}} {{.Gateway}}{{"\n"}}{{end}}`).CombinedOutput()
+	out, err := dockerOutput(context.Background(), "network", "inspect", "kind", "--format",
+		`{{range .IPAM.Config}}{{.Subnet}} {{.Gateway}}{{"\n"}}{{end}}`)
 	if err != nil {
-		t.Fatalf("docker network inspect kind: %v: %s", err, out)
+		t.Fatal(err)
 	}
-	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
 		subnet, gateway, _ := strings.Cut(strings.TrimSpace(line), " ")
 		_, network, err := net.ParseCIDR(subnet)
 		if err != nil || network.IP.To4() == nil {

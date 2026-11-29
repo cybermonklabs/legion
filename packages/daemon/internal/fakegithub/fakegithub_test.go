@@ -11,7 +11,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -23,7 +22,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fakegithub"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
+	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
+	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
@@ -46,29 +47,24 @@ func gitEnv(t *testing.T, s *fakegithub.Server) []string {
 	return append(fixtureenv.Isolated(t.TempDir()), "GIT_ALLOW_PROTOCOL=https", "GIT_SSL_CAINFO="+s.CAFile(), "GIT_TERMINAL_PROMPT=0")
 }
 
-// git runs the real git in dir under env and returns what it printed.
-func git(dir string, env []string, args ...string) (string, error) {
-	command := exec.Command("git", args...)
-	command.Dir, command.Env = dir, env
-	out, err := command.CombinedOutput()
-	return string(out), err
+// git runs the real git in dir under env and returns what it printed and its failure
+// (fixturegit's Try).
+func git(t *testing.T, dir string, env []string, args ...string) (string, error) {
+	t.Helper()
+	return fixturegit.Runner{TB: t, Env: env}.Try(dir, append([]string{"git"}, args...)...)
 }
 
 // presenting is git's arguments that have it present token as GitHub asks, through a credential
 // helper of its own and no other.
 func presenting(token string) []string {
 	return []string{"-c", "credential.helper=", "-c",
-		"credential.helper=!f() { echo username=" + fakegithub.GitUser + "; echo password=" + token + "; }; f"}
+		"credential.helper=!f() { echo username=" + ghconfig.GitUser + "; echo password=" + token + "; }; f"}
 }
 
 // head is what the bare repository's ref names.
 func head(t *testing.T, bare, ref string) string {
 	t.Helper()
-	out, err := git(bare, fixtureenv.Isolated(t.TempDir()), "--git-dir="+bare, "rev-parse", ref)
-	if err != nil {
-		t.Fatalf("read %s of %s: %v: %s", ref, bare, err, out)
-	}
-	return strings.TrimSpace(out)
+	return fixturegit.Isolated(t, t.TempDir()).Run(bare, "git", "--git-dir="+bare, "rev-parse", ref)
 }
 
 // commitIn writes a file into the clone at dir and commits it.
@@ -78,9 +74,7 @@ func commitIn(t *testing.T, dir string, env []string, name string) {
 		t.Fatal(err)
 	}
 	for _, args := range [][]string{{"add", name}, {"commit", "--quiet", "-m", "add " + name}} {
-		if out, err := git(dir, env, args...); err != nil {
-			t.Fatalf("git %v: %v: %s", args, err, out)
-		}
+		fixturegit.Runner{TB: t, Env: env}.Run(dir, append([]string{"git"}, args...)...)
 	}
 }
 
@@ -96,7 +90,7 @@ func TestARealGitClonesAndPushesOverTLSWithATokenThatMayWrite(t *testing.T) {
 	env := gitEnv(t, s)
 	clone := filepath.Join(t.TempDir(), "widgets")
 
-	if out, err := git(t.TempDir(), env, append(presenting("ghs_writer"), "clone", "--quiet", repo.URL(), clone)...); err != nil {
+	if out, err := git(t, t.TempDir(), env, append(presenting("ghs_writer"), "clone", "--quiet", repo.URL(), clone)...); err != nil {
 		t.Fatalf("git clone %s: %v: %s", repo.URL(), err, out)
 	}
 	if readme, err := os.ReadFile(filepath.Join(clone, "README.md")); err != nil || string(readme) != "# widgets\n" {
@@ -104,7 +98,7 @@ func TestARealGitClonesAndPushesOverTLSWithATokenThatMayWrite(t *testing.T) {
 	}
 	commitIn(t, clone, env, "pushed.txt")
 	for _, refspec := range []string{"HEAD:main", "HEAD:refs/heads/feature"} {
-		if out, err := git(clone, env, append(presenting("ghs_writer"), "push", "--quiet", "origin", refspec)...); err != nil {
+		if out, err := git(t, clone, env, append(presenting("ghs_writer"), "push", "--quiet", "origin", refspec)...); err != nil {
 			t.Fatalf("git push %s: %v: %s", refspec, err, out)
 		}
 	}
@@ -138,7 +132,7 @@ func TestAGitRequestWithNoCredentialIsRefused401WithGitHubsChallenge(t *testing.
 		name, user, token string
 	}{
 		{name: "no credential"},
-		{name: "a token the server does not take", user: fakegithub.GitUser, token: "ghs_unknown"},
+		{name: "a token the server does not take", user: ghconfig.GitUser, token: "ghs_unknown"},
 		{name: "a taken token under another user", user: "someone", token: "ghs_reader"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -162,22 +156,22 @@ func TestAGitRequestWithNoCredentialIsRefused401WithGitHubsChallenge(t *testing.
 	}
 
 	env := gitEnv(t, s)
-	if out, err := git(t.TempDir(), env, "-c", "credential.helper=", "clone", "--quiet", private.URL(), "widgets"); err == nil ||
+	if out, err := git(t, t.TempDir(), env, "-c", "credential.helper=", "clone", "--quiet", private.URL(), "widgets"); err == nil ||
 		!strings.Contains(out, "could not read Username") {
 		t.Errorf("git clone with no credential = %v: %s, want git refused for one it cannot read", err, out)
 	}
-	if out, err := git(t.TempDir(), env, append(presenting("ghs_unknown"), "clone", "--quiet", private.URL(), "widgets")...); err == nil ||
+	if out, err := git(t, t.TempDir(), env, append(presenting("ghs_unknown"), "clone", "--quiet", private.URL(), "widgets")...); err == nil ||
 		!strings.Contains(out, "Authentication failed") {
 		t.Errorf("git clone with a token the server does not take = %v: %s, want git's authentication failure", err, out)
 	}
 
 	clone := filepath.Join(t.TempDir(), "gadgets")
-	if out, err := git(t.TempDir(), env, "-c", "credential.helper=", "clone", "--quiet", public.URL(), clone); err != nil {
+	if out, err := git(t, t.TempDir(), env, "-c", "credential.helper=", "clone", "--quiet", public.URL(), clone); err != nil {
 		t.Fatalf("git clone of a public repository with no credential: %v: %s", err, out)
 	}
 	commitIn(t, clone, env, "anonymous.txt")
 	before := head(t, public.Bare, "refs/heads/main")
-	if out, err := git(clone, env, "-c", "credential.helper=", "push", "--quiet", "origin", "HEAD:main"); err == nil ||
+	if out, err := git(t, clone, env, "-c", "credential.helper=", "push", "--quiet", "origin", "HEAD:main"); err == nil ||
 		!strings.Contains(out, "could not read Username") {
 		t.Errorf("git push with no credential to a public repository = %v: %s, want it refused for a credential", err, out)
 	}
@@ -195,12 +189,12 @@ func TestAPushWithAReadOnlyTokenIsRefused403(t *testing.T) {
 	s.Route(t)
 	env := gitEnv(t, s)
 	clone := filepath.Join(t.TempDir(), "widgets")
-	if out, err := git(t.TempDir(), env, append(presenting("ghs_reader"), "clone", "--quiet", repo.URL(), clone)...); err != nil {
+	if out, err := git(t, t.TempDir(), env, append(presenting("ghs_reader"), "clone", "--quiet", repo.URL(), clone)...); err != nil {
 		t.Fatalf("git clone with a token that reads: %v: %s", err, out)
 	}
 	commitIn(t, clone, env, "refused.txt")
 	before := head(t, repo.Bare, "refs/heads/main")
-	out, err := git(clone, env, append(presenting("ghs_reader"), "push", "--quiet", "origin", "HEAD:main")...)
+	out, err := git(t, clone, env, append(presenting("ghs_reader"), "push", "--quiet", "origin", "HEAD:main")...)
 	if err == nil || !strings.Contains(out, "403") {
 		t.Fatalf("git push with a token that only reads = %v: %s, want GitHub's 403", err, out)
 	}
@@ -213,7 +207,7 @@ func TestAPushWithAReadOnlyTokenIsRefused403(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	request.SetBasicAuth(fakegithub.GitUser, "ghs_reader")
+	request.SetBasicAuth(ghconfig.GitUser, "ghs_reader")
 	response, err := s.Client().Do(request)
 	if err != nil {
 		t.Fatal(err)
@@ -320,14 +314,14 @@ func TestTheDaemonsOwnClientsReadEachRESTAndGraphQLAnswer(t *testing.T) {
 
 		env := gitEnv(t, s)
 		clone := filepath.Join(t.TempDir(), "widgets")
-		if out, err := git(t.TempDir(), env, append(presenting(read.Token), "clone", "--quiet", repo.URL(), clone)...); err != nil {
+		if out, err := git(t, t.TempDir(), env, append(presenting(read.Token), "clone", "--quiet", repo.URL(), clone)...); err != nil {
 			t.Fatalf("git clone with the read token: %v: %s", err, out)
 		}
 		commitIn(t, clone, env, "by-the-app.txt")
-		if out, err := git(clone, env, append(presenting(read.Token), "push", "--quiet", "origin", "HEAD:refs/heads/app-read")...); err == nil || !strings.Contains(out, "403") {
+		if out, err := git(t, clone, env, append(presenting(read.Token), "push", "--quiet", "origin", "HEAD:refs/heads/app-read")...); err == nil || !strings.Contains(out, "403") {
 			t.Errorf("git push with the read token = %v: %s, want 403", err, out)
 		}
-		if out, err := git(clone, env, append(presenting(write.Token), "push", "--quiet", "origin", "HEAD:refs/heads/app-write")...); err != nil {
+		if out, err := git(t, clone, env, append(presenting(write.Token), "push", "--quiet", "origin", "HEAD:refs/heads/app-write")...); err != nil {
 			t.Errorf("git push with the write token: %v: %s", err, out)
 		}
 
@@ -389,7 +383,7 @@ func TestTheDaemonsOwnClientsReadEachRESTAndGraphQLAnswer(t *testing.T) {
 		}
 	})
 
-	t.Run("a branch is created by a token that may write, and refused to one that only reads", func(t *testing.T) {
+	t.Run("a branch is created by a token that may write, and refused to one that only reads or does not reach the repository", func(t *testing.T) {
 		if err := ghbranch.Create(ctx, writer, widgets, "legion/feature", "main", nil); err != nil {
 			t.Fatalf("ghbranch.Create: %v", err)
 		}
@@ -403,6 +397,25 @@ func TestTheDaemonsOwnClientsReadEachRESTAndGraphQLAnswer(t *testing.T) {
 		var refused *githubrest.Answer
 		if !errors.As(err, &refused) || refused.Status != http.StatusForbidden {
 			t.Errorf("ghbranch.Create with a token that only reads = %v, want GitHub's 403", err)
+		}
+		// A write token of an installation on another owner reaches neither of acme's repositories:
+		// its write to the public one is refused 403, and the private one it cannot see answers 404.
+		elsewhere := s.AddApp(t, "legion-test-elsewhere", "elsewhere")
+		manager := appauth.New(config.GitHubApps{Implement: config.GitHubApp{AppID: strconv.FormatInt(elsewhere.ID, 10), PrivateKey: elsewhere.PrivateKey}},
+			appauth.Options{BaseURL: fakegithub.API, HTTPClient: s.Client()})
+		t.Cleanup(manager.Close)
+		outsider, err := manager.Token(ctx, appauth.Implement, "elsewhere")
+		if err != nil {
+			t.Fatalf("Token on elsewhere: %v", err)
+		}
+		for _, row := range []struct {
+			repo fakegithub.Repository
+			want int
+		}{{public, http.StatusForbidden}, {repo, http.StatusNotFound}} {
+			ref := map[string]string{"ref": "refs/heads/legion/outsider", "sha": head(t, row.repo.Bare, "refs/heads/main")}
+			if status := call(t, s, http.MethodPost, "/repos/"+row.repo.Slug()+"/git/refs", outsider.Token, ref, nil); status != row.want {
+				t.Errorf("POST /repos/%s/git/refs with a write token of an installation on another owner = %d, want %d", row.repo.Slug(), status, row.want)
+			}
 		}
 	})
 
@@ -574,7 +587,7 @@ func TestPlainHTTPServesTheSameHandler(t *testing.T) {
 	env := append(fixtureenv.Isolated(t.TempDir()), "GIT_ALLOW_PROTOCOL=http", "GIT_TERMINAL_PROMPT=0")
 	clone := filepath.Join(t.TempDir(), "gadgets")
 	url := "http://" + s.PlainAddr() + "/" + public.Slug()
-	if out, err := git(t.TempDir(), env, "-c", "credential.helper=", "-c", "http.extraHeader=Host: github.com", "clone", "--quiet", url, clone); err != nil {
+	if out, err := git(t, t.TempDir(), env, "-c", "credential.helper=", "-c", "http.extraHeader=Host: github.com", "clone", "--quiet", url, clone); err != nil {
 		t.Fatalf("git clone %s: %v: %s", url, err, out)
 	}
 	if readme, err := os.ReadFile(filepath.Join(clone, "README.md")); err != nil || string(readme) != "# gadgets\n" {

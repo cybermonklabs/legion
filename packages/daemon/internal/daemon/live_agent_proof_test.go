@@ -249,14 +249,24 @@ func proofCheckoutRoot(t *testing.T) string {
 // proof is, from this checkout.
 func buildProofLegion(t *testing.T, root, work string) string {
 	t.Helper()
+	binary, err := proofLegionBuild(root, work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return binary
+}
+
+// proofLegionBuild is buildProofLegion's build, answering its failure rather than failing a test,
+// for a caller that builds on a goroutine of its own.
+func proofLegionBuild(root, work string) (string, error) {
 	binary := filepath.Join(work, "legion")
 	build := exec.Command("go", "build", "-o", binary, "./cmd/legion")
 	build.Dir = filepath.Join(root, "packages", "daemon")
 	build.Env = append(os.Environ(), "GOFLAGS=")
 	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build legion from %s: %v\n%s", build.Dir, err, out)
+		return "", fmt.Errorf("build legion from %s: %v\n%s", build.Dir, err, out)
 	}
-	return binary
+	return binary, nil
 }
 
 // installProofPlugins packs this checkout's two Oh My Pi plugins as the release packs them

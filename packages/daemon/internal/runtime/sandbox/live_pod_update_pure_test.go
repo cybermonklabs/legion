@@ -1,14 +1,13 @@
-// The Stage 4a update-round check's pure logic. Neither function touches a cluster, so it sits
-// apart from live_pod_update_test.go, which the kind job runs whole, and daemon-go exercises it
-// directly (live_pod_update_unit_test.go).
+// The Stage 4a update-round checks' pure logic: their issue keys, and the contract they record as
+// the maker of a running pod. It touches no cluster; live_pod_update_unit_test.go tests it.
 package sandbox
 
 import "strconv"
 
 // podUpdateRunIssue is the key of pod-update-fleet's first issue, update-a and update-b's, in the
 // run whose project is project, seeded by that project and the name pod-update (runIssue), so it
-// is neither cache-b's key (cacheRunIssue) nor another run's. Both workers of the issue push its
-// branch, legion/<issue>, onto the run's repository, a branch no other check of the run pushes.
+// is not cache-b's key (cacheRunIssue). Both workers of the issue push its branch,
+// legion/<issue>, onto the run's repository, a branch no other check of the run pushes.
 func podUpdateRunIssue(project string) string { return runIssue(project + " pod-update") }
 
 // podUpdateFleetRunIssue is pod-update-fleet's second issue key in the run whose project is

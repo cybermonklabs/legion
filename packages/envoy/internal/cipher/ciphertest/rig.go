@@ -240,6 +240,9 @@ type rigConfig struct {
 	storeFields map[string]string
 	listen      string
 	cluster     *clusterIssuer
+	// ownDatabase is WithDatabaseOfItsOwn: the store is a database of the test's own
+	// (storetest.OpenDatabase), not a schema in the binary's (storetest.Open).
+	ownDatabase bool
 }
 
 // clusterIssuer is a real cluster's service-account issuer a Rig verifies pod and login tokens
@@ -322,6 +325,17 @@ func WithMinters(minters map[string]requests.Minter) Option {
 // address of the kind network's gateway. URL names that address.
 func WithListen(address string) Option {
 	return func(c *rigConfig) { c.listen = address }
+}
+
+// WithDatabaseOfItsOwn puts the broker's store in a migrated database of the test's own on the
+// BROKER_TEST_DATABASE_URL server (storetest.OpenDatabase), closed and dropped when the test ends,
+// rather than in a schema of the test binary's own database, which storetest.Main drops only once
+// every test of the binary has ended. It is for a test whose server does not outlive it, as a
+// Postgres in a kind cluster the test deletes: the drop runs before every cleanup the test
+// registered before NewRig, the cluster's deletion among them. A package whose rigs all take it
+// needs no storetest.Main or storetest.Run.
+func WithDatabaseOfItsOwn() Option {
+	return func(c *rigConfig) { c.ownDatabase = true }
 }
 
 // WithClusterIssuer has the broker verify every pod's enrolment token, every service login's
@@ -431,7 +445,8 @@ func WithSecretStore(name string, store secretstore.Store, fields map[string]str
 // newTestServer mount it, but with no answer recorder in front (answer.Middleware): its answers
 // carry no answer id, and its Registry counts none of them. It skips t when
 // BROKER_TEST_DATABASE_URL is unset, and fails it when the calling package's TestMain does not
-// run its tests through storetest.Main or storetest.Run (storetest.Open's own contract).
+// run its tests through storetest.Main or storetest.Run (storetest.Open's own contract), unless
+// WithDatabaseOfItsOwn gives it a database of the test's own.
 func NewRig(t *testing.T, options ...Option) *Rig {
 	t.Helper()
 	config := rigConfig{lease: time.Hour, accessLifetime: 15 * time.Minute}
@@ -448,7 +463,11 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	if config.maxConns > 0 {
 		params = append(params, "pool_max_conns="+strconv.Itoa(config.maxConns))
 	}
-	st := storetest.Open(t, params...)
+	openStore := storetest.Open
+	if config.ownDatabase {
+		openStore = storetest.OpenDatabase
+	}
+	st := openStore(t, params...)
 	operator := "ada@example.com"
 	fixtures := []memory.Secret{
 		policytest.Secret("TEST_SECRET", operator, policy.TierHuman, "test-secret-v1"),

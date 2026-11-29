@@ -56,11 +56,9 @@ func workspaceCache(ctx context.Context, ws workspaceProcess, repo, root, listen
 	if refresh <= 0 {
 		return fmt.Errorf("--refresh must be positive (got %s)", refresh)
 	}
-	base := ""
-	if githubURL != "" {
-		if base, err = workspace.ParseGitHubURL("--github-url", githubURL); err != nil {
-			return err
-		}
+	base, err := workspace.ParseOptionalGitHubURL("--github-url", githubURL)
+	if err != nil {
+		return err
 	}
 	tokenFile, err := ws.secretFile(provisionTokenFileEnv)
 	if err != nil {

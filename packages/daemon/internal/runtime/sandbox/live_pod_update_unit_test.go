@@ -11,35 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// Both workers of pod-update-fleet's first issue (podUpdateRunIssue) push that issue's branch onto
-// the run's repository, so it must be a branch of its own, never cache-b's, and another run's key
-// is another branch. The key is a claim token's issue, the same key every time the run asks for it.
-func TestEachRunsPodUpdateIssueNamesABranchOfItsOwn(t *testing.T) {
-	t.Parallel()
-	runs := []string{"s4a-20261019144300-4108", "s4a-20261019144300-4109", "s4a-20261019145627-1308"}
-	branches := map[string]string{}
-	for _, project := range runs {
-		issue := podUpdateRunIssue(project)
-		if !claim.IsIssueKey(issue) {
-			t.Fatalf("podUpdateRunIssue(%q) = %q, not an issue key", project, issue)
-		}
-		if _, err := claim.NewToken("s4a20261019144300", issue, claim.RoleArchitect); err != nil {
-			t.Fatalf("podUpdateRunIssue(%q) = %q, which a claim token refuses: %v", project, issue, err)
-		}
-		if again := podUpdateRunIssue(project); again != issue {
-			t.Fatalf("podUpdateRunIssue(%q) is %q, then %q", project, issue, again)
-		}
-		if cached := cacheRunIssue(project); cached == issue {
-			t.Fatalf("run %s gives podUpdateRunIssue and cache-b the one issue %q, so they push one branch", project, issue)
-		}
-		branch := workspace.Bookmark(issue)
-		if other, taken := branches[branch]; taken {
-			t.Fatalf("runs %s and %s both push %s", other, project, branch)
-		}
-		branches[branch] = project
-	}
-}
-
 // The live checks write belowTheFloor as the maker of a running pod and then hold the runtime's own
 // answer to one reason: a pod so recorded gives exactly one reason, of the floor's kind, which
 // breaks, under the floor every daemon of this release holds at the least, the first floor.

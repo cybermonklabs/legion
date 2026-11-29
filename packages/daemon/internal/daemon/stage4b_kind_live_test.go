@@ -7,9 +7,9 @@
 // checkpoints, each on a rig of its own and run by a kind leg of its own, since one rig running
 // all thirteen runs past the kind chain's budget. One subtest per checkpoint prints
 // `CHECK <name>: PASS`, and in each test the first that fails ends the test, since every
-// checkpoint reads the state the ones before it left. The checkpoints hold the checks of
-// scripts/e2e/stage4b-sandbox-tree.sh, the devbox script this replaces, in the sections of the same
-// names, with that script's expectations as main left it after #4592, #5645, #5646 and #5571.
+// checkpoint reads the state the ones before it left. The checkpoints hold the checks of the
+// deleted devbox script this replaces, scripts/e2e/stage4b-sandbox-tree.sh, in the sections of the
+// same names.
 //
 // The trees: tree 1 is seeded in planning, its architect and planner launched into its pod by the
 // boot. A second root is seeded in accepting on an open pull request, with two children filed
@@ -89,8 +89,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The daemon's own lines the checkpoints read.
@@ -104,7 +106,10 @@ const (
 	stage4bReported    = "capabilities: session reported"
 	stage4bLaunched    = "supervise: launched"
 	stage4bReturned    = "workflow: a parent's open children are finished, so it goes back to the step its return takes"
-	stage4bGhOwnersDir = "/var/run/legion/gh"
+	// stage4bRetroOpened and stage4bRetroReported are the opening and the report of the retro
+	// after a close (workflow's openRetroAfterClose and retroReported).
+	stage4bRetroOpened   = "workflow: the retro after the close opened"
+	stage4bRetroReported = "workflow: the retro after the close reported"
 )
 
 // The capability rows: those the image probe proves, and those each live session reports.
@@ -226,7 +231,7 @@ func (r *stage4bLive) bootCheck() {
 	}
 	r.note("image probe: %v", probe.Attrs)
 	var state kindState
-	r.await("the capability report to carry the probe's verdict on every image row", time.Minute, func() bool {
+	r.await("the capability report to carry the probe's verdict on every image row", time.Minute, kindPoll, func() bool {
 		state = r.state()
 		return !slices.ContainsFunc(state.Capabilities, func(row kindCapability) bool {
 			return slices.Contains(stage4bImageRows, row.Name) && row.Status == "unchecked"
@@ -288,7 +293,7 @@ func (r *stage4bLive) advertiseHost() {
 	stream := r.stream()
 	var pods map[string]kindPod
 	var streams map[string]string
-	r.await("the pod watch to record the architects' pods ready", time.Minute, func() bool {
+	r.await("the pod watch to record the architects' pods ready", time.Minute, kindPoll, func() bool {
 		pods, streams = r.watch.recorded()
 		_, one := pods[architect.Locator.Sandbox.PodUID]
 		_, other := pods[accepting.Locator.Sandbox.PodUID]
@@ -369,7 +374,7 @@ func (r *stage4bLive) awaitingChildren() {
 	}
 	// The child that takes the cap's free slot starts; the other waits in the line, open all the
 	// same, so exactly one of them stands in admission.waiting once the pass has placed both.
-	r.await(root+" to leave accepting for awaiting_children, held by "+r.child3+" and "+r.child4, 5*time.Minute, func() bool {
+	r.await(root+" to leave accepting for awaiting_children, held by "+r.child3+" and "+r.child4, 5*time.Minute, kindPoll, func() bool {
 		state = r.state()
 		oneWaits := slices.Contains(state.Admission.Waiting, r.child3) != slices.Contains(state.Admission.Waiting, r.child4)
 		return state.Issues[root].Phase == string(phase.AwaitingChildren) && blockedByBoth() && oneWaits
@@ -384,7 +389,7 @@ func (r *stage4bLive) awaitingChildren() {
 		t.Errorf("%s in awaiting_children reads active %v, waiting %v, held %v, want no slot, no place in the line and held as awaiting_children",
 			root, state.Admission.Active, state.Admission.Waiting, held)
 	}
-	r.await("the daemon's in_progress status for "+root+" on the Dispatch board", 2*time.Minute, func() bool { return r.dispatchStatus(root) == "in_progress" })
+	r.await("the daemon's in_progress status for "+root+" on the Dispatch board", 2*time.Minute, kindPoll, func() bool { return r.dispatchStatus(root) == "in_progress" })
 	ran, waited := r.child3, r.child4
 	if slices.Contains(state.Admission.Waiting, r.child3) {
 		ran, waited = r.child4, r.child3
@@ -397,7 +402,7 @@ func (r *stage4bLive) awaitingChildren() {
 	r.assertClaimEndpoints(planner)
 
 	notice := root + " is in awaiting_children, holding the start of accepting"
-	r.await("the awaiting-children notice to reach "+root+"'s architect", 5*time.Minute, func() bool { return len(r.turnsWith(time.Time{}, notice)) > 0 })
+	r.await("the awaiting-children notice to reach "+root+"'s architect", 5*time.Minute, kindSlowPoll, func() bool { return len(r.turnsWith(time.Time{}, notice)) > 0 })
 	told := r.turnsWith(time.Time{}, notice)
 	if len(told) != 1 || !strings.Contains(told[0].turn, r.child3) || !strings.Contains(told[0].turn, r.child4) {
 		turns := make([]string, len(told))
@@ -417,7 +422,7 @@ func (r *stage4bLive) awaitingChildren() {
 		marker := "Kind proof acceptance operation " + label + " " + root
 		r.model.callOn(func(seen kindSeen) bool { return strings.Contains(seen.turn, marker) }, "legion", map[string]any{"op": "sign_off", "issue": root})
 		r.send(architect.Session, marker+": sign off "+root+" now.")
-		r.await(fmt.Sprintf("the daemon to refuse %s's sign_off WAITING_ON_CHILDREN naming %v", root, open), 5*time.Minute, func() bool { return refusedNaming(since, open) })
+		r.await(fmt.Sprintf("the daemon to refuse %s's sign_off WAITING_ON_CHILDREN naming %v", root, open), 5*time.Minute, kindSlowPoll, func() bool { return refusedNaming(since, open) })
 		if now := r.state().Issues[root].Phase; now != string(phase.AwaitingChildren) {
 			t.Errorf("%s is %s after the refused sign_off, want it still in awaiting_children", root, now)
 		}
@@ -429,7 +434,7 @@ func (r *stage4bLive) awaitingChildren() {
 	since := time.Now()
 	r.setStatus(ran, "backlog")
 
-	r.await(root+" to go back to testing once neither child is open", 5*time.Minute, func() bool {
+	r.await(root+" to go back to testing once neither child is open", 5*time.Minute, kindPoll, func() bool {
 		return r.state().Issues[root].Phase == string(phase.Testing)
 	})
 	if returned := r.logged(stage4bReturned, map[string]string{"issue": root, "held": string(phase.Accepting), "to": string(phase.Testing)}); len(returned) != 1 {
@@ -441,7 +446,7 @@ func (r *stage4bLive) awaitingChildren() {
 	}
 	task := []string{"Issue: " + root + ". Phase: testing.", "starts testing in place of the start of accepting it held",
 		"Test the head merged with the tip of the pull request's base branch"}
-	r.await("the tester's task after the wait to name the start it held and the base-merge round", 5*time.Minute, func() bool {
+	r.await("the tester's task after the wait to name the start it held and the base-merge round", 5*time.Minute, kindSlowPoll, func() bool {
 		return len(r.turnsWith(since, task...)) > 0
 	})
 	r.awaitLeft(ran, planner.Locator.Sandbox.Name)
@@ -451,7 +456,7 @@ func (r *stage4bLive) awaitingChildren() {
 	if out, err := stage4bRun(r.legion, "issue", "status", root, "backlog", "--operator-token-file", filepath.Join(r.work, "operator-token"), "--config", r.configPath); err != nil {
 		t.Fatalf("legion issue status %s backlog from the operator shell: %v %s", root, err, out)
 	}
-	r.await(root+" to leave the workflow and Dispatch to show it in backlog", 2*time.Minute, func() bool {
+	r.await(root+" to leave the workflow and Dispatch to show it in backlog", 2*time.Minute, kindPoll, func() bool {
 		return !slices.Contains(r.state().Admission.Active, root) && r.dispatchStatus(root) == "backlog"
 	})
 }
@@ -460,15 +465,15 @@ func (r *stage4bLive) awaitingChildren() {
 // record, with no Sandbox or pod, and with no disk of pod where it ran in one. A child that ran
 // has its planner suspended, as a park leaves it.
 func (r *stage4bLive) awaitLeft(child, pod string) {
-	r.await(child+" to leave the workflow", 5*time.Minute, func() bool { return r.state().Issues[child].Phase == string(phase.Done) })
+	r.await(child+" to leave the workflow", 5*time.Minute, kindPoll, func() bool { return r.state().Issues[child].Phase == string(phase.Done) })
 	if pod == "" {
-		r.await(child+" to have no Sandbox and no pod", 5*time.Minute, func() bool {
+		r.await(child+" to have no Sandbox and no pod", 5*time.Minute, kindSlowPoll, func() bool {
 			out, err := r.kubectl("get", "sandboxes,pods", "-l", "legion.dev/project="+r.project+",legion.dev/issue="+child, "-o", "name")
 			return err == nil && strings.TrimSpace(out) == ""
 		})
 		return
 	}
-	r.await(child+"'s park to suspend its planner", 5*time.Minute, func() bool {
+	r.await(child+"'s park to suspend its planner", 5*time.Minute, kindPoll, func() bool {
 		held, ok := r.claimOf(child, claim.RolePlanner)
 		return ok && held.State == string(supervise.StateSuspended)
 	})
@@ -484,19 +489,19 @@ func (r *stage4bLive) turnsWith(since time.Time, needles ...string) []kindSeen {
 	})
 }
 
-// assertClaimEndpoints holds the Oh My Pi of held's role to the run's own services, as the devbox
-// script's assert_claim_endpoints held a claim's: its environment names the Dispatch, the Envoy
-// listener, the NATS and the daemon the run's file hands the pods, and carries no Anthropic key, so
-// a turn off the operator route or a pod reaching another rig would not pass for this run.
+// assertClaimEndpoints holds the Oh My Pi of held's role to the run's own services: its
+// environment names the Dispatch, the Envoy listener, the NATS and the daemon the run's file hands
+// the pods, and carries no Anthropic key, so a turn off the operator route or a pod reaching
+// another rig would not pass for this run.
 func (r *stage4bLive) assertClaimEndpoints(held api.OperatorClaim) {
 	env, err := r.agentEnviron(held.Locator.Sandbox.Name, held.Role)
 	if err != nil {
 		r.t.Errorf("no readable Oh My Pi environment in %s's %s namespaces: %v", held.Issue, held.Role, err)
 		return
 	}
-	for name, want := range map[string]string{"DISPATCH_URL": r.dispatchURL, "ENVOY_URL": r.envoyURL, "ENVOY_NATS_URL": r.natsURL,
+	for name, want := range map[string]string{"DISPATCH_URL": r.dispatchURL, "ENVOY_URL": r.listenerURL, "ENVOY_NATS_URL": r.natsURL,
 		"LEGION_DAEMON_URL": fmt.Sprintf("http://%s:%d", r.kind.Gateway, r.apiPort)} {
-		if got := kindEnvValue(env, name); got != want {
+		if got, _ := envValue(env, name); got != want {
 			r.t.Errorf("%s's %s in pod %s has %s=%s, want %s", held.Issue, held.Role, held.Locator.Sandbox.Name, name, got, want)
 		}
 	}
@@ -530,7 +535,7 @@ func (r *stage4bLive) issueIndependence() {
 	}
 	r.tree2 = r.newIssue("stage 4b tree 2", "")
 	r.setStatus(r.tree2, "todo")
-	r.await("the cap full of tree 1's two children, tree 1 waiting on them and tree 2 in the line", 5*time.Minute, func() bool {
+	r.await("the cap full of tree 1's two children, tree 1 waiting on them and tree 2 in the line", 5*time.Minute, kindPoll, func() bool {
 		state := r.state()
 		active := slices.Sorted(slices.Values(state.Admission.Active))
 		want := slices.Sorted(slices.Values([]string{r.child1, r.child2}))
@@ -596,14 +601,18 @@ func (r *stage4bLive) assertOwnDisk(pod string) string {
 	return fields[1]
 }
 
-// child-release: child 1 closed done is released while its parent waits on its children: every
-// claim of it is retired keeping its session, its Sandbox is deleted, logged once, its pod goes and
-// its disk with it, and no lost volume is reported; the root's Sandbox stays Running, its own disk
-// Bound and its pod the same. Child 2 parked in backlog leaves no Sandbox, pod or disk either. The
-// two slots go, and tree 2, first in the line, takes one. With neither child open, tree 1 goes back
-// to planning, the start it held (#4592), logged once, and takes the other slot. Its planner,
-// handed that start, completes planning through the `legion` tool, naming the plan record written
-// under its session, and its implementer starts in the same pod.
+// child-release: child 1, which ran and had no retro, closed done opens the retro after its close,
+// logged once: its implementer runs it in the child's pod, which is kept until the retro is
+// reported (workflow's openRetroAfterClose), and the stand-in reports it on the turn the retro's
+// task starts, through the `legion` tool's handoff_complete with the plan's rating. Child 1 is then
+// released while its parent waits on its children: every claim of it is retired keeping its
+// session, its Sandbox is deleted, logged once, its pod goes and its disk with it, and no lost
+// volume is reported; the root's Sandbox stays Running, its own disk Bound and its pod the same.
+// Child 2 parked in backlog leaves no Sandbox, pod or disk either, and opens no retro, since a
+// backlog is no close. The two slots go, and tree 2, first in the line, takes one. With neither
+// child open, tree 1 goes back to planning, the start it held (#4592), logged once, and takes the
+// other slot. Its planner, handed that start, completes planning through the `legion` tool, naming
+// the plan record written under its session, and its implementer starts in the same pod.
 func (r *stage4bLive) childRelease() {
 	t := r.t
 	root, err := r.pod(r.rootPod)
@@ -614,7 +623,22 @@ func (r *stage4bLive) childRelease() {
 	if n := len(r.logged(stage4bDeleted, map[string]string{"issue": r.child1})); n != 0 {
 		t.Fatalf("the daemon deleted %s's Sandbox before its done", r.child1)
 	}
+	retroTask := []string{"Issue: " + r.child1 + ". Phase: retro.", "Report the retro with the legion tool's handoff_complete"}
+	r.model.callOn(func(seen kindSeen) bool {
+		return !slices.ContainsFunc(retroTask, func(needle string) bool { return !strings.Contains(seen.turn, needle) })
+	}, "legion", map[string]any{"op": "handoff_complete", "summary": "The retro of " + r.child1 + ", closed done.",
+		"plan_rating": 5, "plan_reason": "The plan fit the closed child's work."})
 	r.setStatus(r.child1, "done")
+	r.await("the daemon to open "+r.child1+"'s retro after the close", time.Minute, kindSlowPoll, func() bool {
+		return len(r.logged(stage4bRetroOpened, map[string]string{"issue": r.child1})) > 0
+	})
+	agent := string(r.token(r.child1, claim.RoleImplementer))
+	if opened := r.logged(stage4bRetroOpened, map[string]string{"issue": r.child1, "agent": agent, "running": "false"}); len(opened) != 1 {
+		t.Errorf("the daemon logged %q for %s with agent %s and running false %d times, want once", stage4bRetroOpened, r.child1, agent, len(opened))
+	}
+	r.await(r.child1+"'s implementer to report the retro after the close", kindTreeWait, kindSlowPoll, func() bool {
+		return len(r.logged(stage4bRetroReported, map[string]string{"issue": r.child1, "agent": agent})) > 0
+	})
 	r.awaitReleased(r.child1, r.child1Pod)
 	mode, err := r.kubectl("get", "sandbox", r.rootPod, "-o", "jsonpath={.spec.operatingMode}")
 	if err != nil || (mode != "" && mode != "Running") {
@@ -627,7 +651,7 @@ func (r *stage4bLive) childRelease() {
 	// The daemon logs the deletion once the API server has answered it, so the line can land a
 	// moment after the Sandbox, the pod and the disk read gone (CI run 44656539661: 02:17:01.77,
 	// after the read above returned).
-	r.await("the daemon to log its deletion of "+r.child1+"'s Sandbox", time.Minute, func() bool {
+	r.await("the daemon to log its deletion of "+r.child1+"'s Sandbox", time.Minute, kindSlowPoll, func() bool {
 		return len(r.logged(stage4bDeleted, map[string]string{"issue": r.child1})) > 0
 	})
 	if n := len(r.logged(stage4bDeleted, map[string]string{"issue": r.child1})); n != 1 {
@@ -637,7 +661,7 @@ func (r *stage4bLive) childRelease() {
 		t.Errorf("the daemon reported a lost volume across %s's release", r.child1)
 	}
 	retired := 0
-	for _, held := range r.claims() {
+	for _, held := range r.d.claims() {
 		if held.Issue != r.child1 {
 			continue
 		}
@@ -653,7 +677,10 @@ func (r *stage4bLive) childRelease() {
 	since := time.Now()
 	r.setStatus(r.child2, "backlog")
 	r.awaitReleased(r.child2, r.child2Pod)
-	r.await("tree 2 to take a slot the two children freed, and tree 1 back in planning the other", 5*time.Minute, func() bool {
+	if opened := r.logged(stage4bRetroOpened, map[string]string{"issue": r.child2}); len(opened) != 0 {
+		t.Errorf("the daemon opened a retro after the close of %s, which moved to the backlog: %+v", r.child2, opened)
+	}
+	r.await("tree 2 to take a slot the two children freed, and tree 1 back in planning the other", 5*time.Minute, kindPoll, func() bool {
 		state := r.state()
 		return slices.Contains(state.Admission.Active, r.tree2) && !slices.Contains(state.Admission.Waiting, r.tree2) &&
 			slices.Contains(state.Admission.Active, r.tree1) && state.Issues[r.tree1].Phase == string(phase.Planning)
@@ -661,12 +688,12 @@ func (r *stage4bLive) childRelease() {
 	if returned := r.logged(stage4bReturned, map[string]string{"issue": r.tree1, "held": string(phase.Planning), "to": string(phase.Planning)}); len(returned) != 1 {
 		t.Errorf("the daemon logged %q for %s with held=planning to=planning %d times, want once", stage4bReturned, r.tree1, len(returned))
 	}
-	r.note("%s done and %s in backlog left no Sandbox, pod or disk; the root kept pod uid %s; tree 2 took a slot and tree 1, back in planning, the other",
+	r.note("%s done ran its retro after the close in its pod and, with %s in backlog, left no Sandbox, pod or disk; the root kept pod uid %s; tree 2 took a slot and tree 1, back in planning, the other",
 		r.child1, r.child2, root.Metadata.UID)
 
 	// The planner completes planning on the entry the return raised: its start reaches it first,
 	// as a turn that names the phase, and the plan record is written under its session after it.
-	r.await("tree 1's planner to be handed the start of planning the return made", kindTreeWait, func() bool {
+	r.await("tree 1's planner to be handed the start of planning the return made", kindTreeWait, kindSlowPoll, func() bool {
 		return len(r.turnsWith(since, "Issue: "+r.tree1+". Phase: planning.")) > 0
 	})
 	marker := "Kind proof planning operation " + r.tree1
@@ -674,7 +701,7 @@ func (r *stage4bLive) childRelease() {
 	r.model.callOn(func(seen kindSeen) bool { return strings.Contains(seen.turn, marker) }, "legion",
 		map[string]any{"op": "handoff_complete", "summary": "Planned the one-file smoke change."})
 	r.send(planner.Session, marker+": complete planning now.")
-	r.await(r.tree1+" in implementing", kindTreeWait, func() bool { return r.state().Issues[r.tree1].Phase == string(phase.Implementing) })
+	r.await(r.tree1+" in implementing", kindTreeWait, kindPoll, func() bool { return r.state().Issues[r.tree1].Phase == string(phase.Implementing) })
 	implementer := r.awaitLive(r.tree1, claim.RoleImplementer)
 	if implementer.Locator.Sandbox.PodUID != root.Metadata.UID {
 		t.Errorf("tree 1's implementer runs in pod uid %s, not its issue's pod %s", implementer.Locator.Sandbox.PodUID, root.Metadata.UID)
@@ -684,7 +711,7 @@ func (r *stage4bLive) childRelease() {
 
 // awaitReleased waits until the cluster holds no Sandbox or pod of issue and no disk of pod.
 func (r *stage4bLive) awaitReleased(issue, pod string) {
-	r.await(issue+"'s Sandbox, pod and disk to be gone", 10*time.Minute, func() bool {
+	r.await(issue+"'s Sandbox, pod and disk to be gone", 10*time.Minute, kindSlowPoll, func() bool {
 		out, err := r.kubectl("get", "sandboxes,pods", "-l", "legion.dev/project="+r.project+",legion.dev/issue="+issue, "-o", "name")
 		if err != nil || strings.TrimSpace(out) != "" {
 			return false
@@ -713,11 +740,11 @@ func (r *stage4bLive) githubCredential() {
 	t := r.t
 	implementer := r.awaitLive(r.tree1, claim.RoleImplementer)
 	pod := implementer.Locator.Sandbox.Name
-	configDir := stage4bGhOwnersDir + "/" + strings.ToLower(r.repo.Owner)
+	configDir := sandbox.GHConfigDir + "/" + strings.ToLower(r.repo.Owner)
 	if bin, err := r.roleExec(pod, claim.RoleImplementer, "sh", "-c", "command -v gh"); err != nil || bin != "/opt/legion/bin/gh" {
 		t.Errorf("the implementer's gh is %q (%v), want the image's wrapper /opt/legion/bin/gh", bin, err)
 	}
-	status, err := r.agentShell(pod, claim.RoleImplementer, "LEGION_GH_PATH=/usr/local/bin/gh LEGION_GH_OWNERS_DIR="+stage4bGhOwnersDir+
+	status, err := r.agentShell(pod, claim.RoleImplementer, "LEGION_GH_PATH=/usr/local/bin/gh LEGION_GH_OWNERS_DIR="+sandbox.GHConfigDir+
 		" GH_CONFIG_DIR="+configDir+" GH_TOKEN= GITHUB_TOKEN= GH_HOST= gh auth status 2>&1")
 	if err != nil || !strings.Contains(status, "x-access-token") {
 		t.Errorf("gh auth status in the implementer's namespaces names no x-access-token account, or failed: %q (%v)", status, err)
@@ -727,25 +754,25 @@ func (r *stage4bLive) githubCredential() {
 		if viewer := r.viewer(pod, role); viewer != app+"[bot]" {
 			t.Errorf("gh in the %s's namespaces of %s acts as %q, want %s[bot]", role, pod, viewer, app)
 		}
-		root, rootErr := r.roleExec(pod, role, "ls", "-A", stage4bGhOwnersDir)
+		root, rootErr := r.roleExec(pod, role, "ls", "-A", sandbox.GHConfigDir)
 		owned, ownedErr := r.roleExec(pod, role, "ls", "-A", configDir)
 		if rootErr != nil || ownedErr != nil {
 			t.Errorf("list the %s's gh bundle in %s: %v %v", role, pod, rootErr, ownedErr)
 		}
 		for _, problem := range stage4bGhBundleProblems(strings.ToLower(r.repo.Owner), root, owned) {
-			t.Errorf("the %s's %s in %s: %s", role, stage4bGhOwnersDir, pod, problem)
+			t.Errorf("the %s's %s in %s: %s", role, sandbox.GHConfigDir, pod, problem)
 		}
 		inside, err := r.roleExec(pod, role, "sh", "-c", "sha256sum "+configDir+"/hosts.yml | cut -d' ' -f1")
 		if err != nil {
 			t.Fatalf("hash the %s's hosts.yml: %v", role, err)
 		}
-		outside, err := r.podExec(pod, "sh", "-c", fmt.Sprintf("sha256sum %s/%s/gh/%s/hosts.yml | cut -d' ' -f1", stage4bRolesDir, role, strings.ToLower(r.repo.Owner)))
+		outside, err := r.podExec(pod, "sh", "-c", fmt.Sprintf("sha256sum %s/%s/gh/%s/hosts.yml | cut -d' ' -f1", sandbox.RolesDir, role, strings.ToLower(r.repo.Owner)))
 		if err != nil || outside != inside {
-			t.Errorf("the %s's %s/hosts.yml (sha256 %s) is not its own %s/%s/gh copy (sha256 %s, %v)", role, configDir, inside, stage4bRolesDir, role, outside, err)
+			t.Errorf("the %s's %s/hosts.yml (sha256 %s) is not its own %s/%s/gh copy (sha256 %s, %v)", role, configDir, inside, sandbox.RolesDir, role, outside, err)
 		}
 		hashes[role] = inside
-		if seen, err := r.roleExec(pod, role, "ls", "-A", stage4bRolesDir); err != nil || seen != "" {
-			t.Errorf("the %s's namespaces of %s see %s holding %q (%v), want it covered empty", role, pod, stage4bRolesDir, seen, err)
+		if seen, err := r.roleExec(pod, role, "ls", "-A", sandbox.RolesDir); err != nil || seen != "" {
+			t.Errorf("the %s's namespaces of %s see %s holding %q (%v), want it covered empty", role, pod, sandbox.RolesDir, seen, err)
 		}
 		shims, err := r.roleExec(pod, role, "sh", "-c", `for d in /proc/[0-9]*; do [ "$(tr '\0' '\n' 2>/dev/null <"$d/cmdline" | sed -n 2p)" = worker-shim ] && echo "${d##*/}"; done; true`)
 		if err != nil || len(strings.Fields(shims)) != 1 {
@@ -759,31 +786,31 @@ func (r *stage4bLive) githubCredential() {
 	if err != nil {
 		t.Fatalf("no readable Oh My Pi environment in the implementer's namespaces of %s: %v", pod, err)
 	}
-	for _, want := range []string{"GH_CONFIG_DIR=" + configDir, "GH_TOKEN=", "GITHUB_TOKEN=", "GH_HOST=", "LEGION_GH_OWNERS_DIR=" + stage4bGhOwnersDir, "LEGION_GH_PATH=/usr/local/bin/gh"} {
+	for _, want := range []string{"GH_CONFIG_DIR=" + configDir, "GH_TOKEN=", "GITHUB_TOKEN=", "GH_HOST=", "LEGION_GH_OWNERS_DIR=" + sandbox.GHConfigDir, "LEGION_GH_PATH=/usr/local/bin/gh"} {
 		if !slices.Contains(env, want) {
 			t.Errorf("the implementer's Oh My Pi environment lacks %s", want)
 		}
 	}
 	for _, absent := range []string{"LEGION_GIT_PATH", "LEGION_JJ_PATH", "LEGION_CREDENTIAL_HELPER", "LEGION_GRANT_FILE", "LEGION_GRANT", "LEGION_IMPLEMENT_APP_LOGIN", "LEGION_REVIEW_APP_LOGIN"} {
-		if value := kindEnvValue(env, absent); value != "" || slices.Contains(env, absent+"=") {
+		if _, set := envValue(env, absent); set {
 			t.Errorf("the implementer's Oh My Pi environment still carries %s", absent)
 		}
 	}
-	if path := kindEnvValue(env, "PATH"); !strings.HasPrefix(path+":", "/opt/legion/bin:") || strings.Contains(":"+path+":", "worker-bin") {
+	if path, _ := envValue(env, "PATH"); !strings.HasPrefix(path+":", "/opt/legion/bin:") || strings.Contains(":"+path+":", "worker-bin") {
 		t.Errorf("the implementer's PATH is %s, want the image's legion directory first and no worker-bin shim", path)
 	}
 	if spec, err := r.pod(pod); err != nil || (spec.Spec.ShareProcessNamespace != nil && *spec.Spec.ShareProcessNamespace) {
 		t.Errorf("%s shares its process namespace (%v)", pod, err)
 	}
-	held, err := r.podExec(pod, "ls", "-A", stage4bRolesDir)
+	held, err := r.podExec(pod, "ls", "-A", sandbox.RolesDir)
 	if err != nil {
-		t.Fatalf("list %s in the roles container of %s: %v", stage4bRolesDir, pod, err)
+		t.Fatalf("list %s in the roles container of %s: %v", sandbox.RolesDir, pod, err)
 	}
-	for _, role := range []string{"architect", "planner", "implementer", "tester", "reviewer", "merger"} {
-		if !slices.Contains(strings.Fields(held), role) {
-			t.Errorf("the roles container of %s holds no %s/%s: %s", pod, stage4bRolesDir, role, held)
+	for _, role := range claim.Roles {
+		if !slices.Contains(strings.Fields(held), string(role)) {
+			t.Errorf("the roles container of %s holds no %s/%s: %s", pod, sandbox.RolesDir, role, held)
 		}
-		if len(r.logged(stage4bWritten, map[string]string{"sandbox": pod, "role": role})) == 0 {
+		if len(r.logged(stage4bWritten, map[string]string{"sandbox": pod, "role": string(role)})) == 0 {
 			t.Errorf("the daemon log has no %q line for %s of %s", stage4bWritten, role, pod)
 		}
 	}
@@ -796,8 +823,7 @@ func (r *stage4bLive) githubCredential() {
 		t.Errorf("gh with GH_CONFIG_DIR=/nonexistent answered %q (%v), want gh's own not-logged-in refusal", out, err)
 	}
 	// The planner's handoff is a record on the Dispatch issue written under the planner's claim
-	// session, which its completion named, at review round 0 (the devbox script's
-	// assert_handoff_record): no phase pushes a commit to hand off.
+	// session, which its completion named, at review round 0: no phase pushes a commit to hand off.
 	planner, _ := r.claimOf(r.tree1, claim.RolePlanner)
 	id, version := r.handoffRecordOf(r.tree1, claim.RolePlanner)
 	var handoff handoffRecord
@@ -817,7 +843,7 @@ func (r *stage4bLive) githubCredential() {
 	jj := "Kind proof jj operation " + r.tree1
 	r.model.callOn(func(seen kindSeen) bool { return strings.Contains(seen.turn, jj) }, "bash", map[string]any{"command": "jj undo --help | head -n 1"})
 	r.send(implementer.Session, jj+": run jj undo --help.")
-	r.await("the implementer's bash to read jj undo --help's first line", 5*time.Minute, func() bool {
+	r.await("the implementer's bash to read jj undo --help's first line", 5*time.Minute, kindSlowPoll, func() bool {
 		return len(r.model.requests(since, "Undo the last operation")) > 0
 	})
 	push := "Kind proof push operation " + r.tree1
@@ -827,7 +853,7 @@ func (r *stage4bLive) githubCredential() {
 		"cd %s && mkdir -p smoke && echo %s > smoke/%s.md && jj commit -m 'Add the smoke file' && jj bookmark set legion/%s -r @- && jj git push --bookmark legion/%s",
 		workspace, r.tree1, strings.ToLower(r.tree1), r.tree1, r.tree1)})
 	r.send(implementer.Session, push+": commit and push the smoke file.")
-	r.await("the implementer's push to reach the listener as a signed webhook it takes", 5*time.Minute, func() bool {
+	r.await("the implementer's push to reach the listener as a signed webhook it takes", 5*time.Minute, kindPoll, func() bool {
 		return slices.ContainsFunc(r.kind.GitHub.Deliveries()[before:], func(line string) bool {
 			return strings.HasPrefix(line, "push from "+r.implement.Slug+"[bot] ") && strings.Contains(line, "-> 200")
 		})
@@ -898,7 +924,7 @@ func agentShellIn(in func(command ...string) (string, error), script string) (st
 	}
 	var exports strings.Builder
 	for _, name := range agentGhEnv {
-		if value := kindEnvValue(env, name); value != "" {
+		if value, _ := envValue(env, name); value != "" {
 			fmt.Fprintf(&exports, "export %s='%s'; ", name, strings.ReplaceAll(value, "'", `'\''`))
 		}
 	}
@@ -912,9 +938,10 @@ func (r *stage4bLive) agentEnviron(pod string, role claim.Role) ([]string, error
 
 // agentEnvironIn is the environment of the agent in, an exec that sees its processes: the child
 // of its worker-shim that holds the gh bundle's variable (LEGION_GH_OWNERS_DIR), one NAME=value a
-// line. The shim has other children beside the agent at times (agent-secrets renews, a codegraph
-// warm-up), and a role's processes come and go across a launch, so the read is tried again for up
-// to half a minute before it fails, naming what it found.
+// line, each name once, since the shim starts the agent through os/exec, which keeps one value of
+// each name. The shim has other children beside the agent at times (agent-secrets renews, a
+// codegraph warm-up), and a role's processes come and go across a launch, so the read is tried
+// again every two seconds for up to half a minute before it fails, naming what it found.
 func agentEnvironIn(in func(command ...string) (string, error)) ([]string, error) {
 	const read = `for d in /proc/[0-9]*; do [ "$(tr '\0' '\n' 2>/dev/null <"$d/cmdline" | sed -n 2p)" = worker-shim ] && shim=${d##*/}; done
 [ -n "$shim" ] || { echo "no worker-shim among the processes"; exit 1; }
@@ -924,30 +951,20 @@ for d in /proc/[0-9]*; do
   case "$env" in *LEGION_GH_OWNERS_DIR=*) printf '%s\n' "$env"; exit 0 ;; esac
 done
 echo "no child of worker-shim $shim holds LEGION_GH_OWNERS_DIR"; exit 1`
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		out, err := in("sh", "-c", read)
-		if err == nil {
-			return strings.Split(out, "\n"), nil
-		}
-		if time.Now().After(deadline) {
-			return nil, fmt.Errorf("%w: %s", err, strings.TrimSpace(out))
-		}
-		time.Sleep(2 * time.Second)
+	var out string
+	var err error
+	if testwait.Holds(30*time.Second, 2*time.Second, func() bool {
+		out, err = in("sh", "-c", read)
+		return err == nil
+	}) {
+		return strings.Split(out, "\n"), nil
 	}
-}
-
-// kindEnvValue is NAME's value in an environment of NAME=value lines, "" when it is unset.
-func kindEnvValue(env []string, name string) string {
-	if i := slices.IndexFunc(env, func(line string) bool { return strings.HasPrefix(line, name+"=") }); i >= 0 {
-		return strings.TrimPrefix(env[i], name+"=")
-	}
-	return ""
+	return nil, fmt.Errorf("%w: %s", err, strings.TrimSpace(out))
 }
 
 // hostsToken is the oauth_token role's hosts.yml holds in pod.
 func (r *stage4bLive) hostsToken(pod string, role claim.Role) string {
-	out, err := r.roleExec(pod, role, "sh", "-c", "sed -n 's/^ *oauth_token: *//p' "+stage4bGhOwnersDir+"/"+strings.ToLower(r.repo.Owner)+"/hosts.yml | head -n 1")
+	out, err := r.roleExec(pod, role, "sh", "-c", "sed -n 's/^ *oauth_token: *//p' "+sandbox.GHConfigDir+"/"+strings.ToLower(r.repo.Owner)+"/hosts.yml | head -n 1")
 	if err != nil {
 		r.t.Fatalf("read the %s's hosts.yml in %s: %v", role, pod, err)
 	}
@@ -973,7 +990,7 @@ func (r *stage4bLive) githubCredentialRefresh() {
 			return (l.Message == stage4bWritten || l.Message == stage4bRefreshed) && fmt.Sprint(l.Attrs["sandbox"]) == pod && fmt.Sprint(l.Attrs["role"]) == "architect"
 		})
 	}
-	r.await("the daemon to refresh the architect's github credential", 20*time.Minute, func() bool {
+	r.await("the daemon to refresh the architect's github credential", 20*time.Minute, kindSlowPoll, func() bool {
 		return slices.ContainsFunc(chain(), func(l loggedRecord) bool { return l.Message == stage4bRefreshed && l.at.After(read) })
 	})
 	leases := chain()
@@ -994,7 +1011,7 @@ func (r *stage4bLive) githubCredentialRefresh() {
 		}
 	}
 	var refreshed string
-	r.await("the architect's hosts.yml in its pod to carry the refreshed token", 5*time.Minute, func() bool {
+	r.await("the architect's hosts.yml in its pod to carry the refreshed token", 5*time.Minute, kindSlowPoll, func() bool {
 		refreshed = r.hostsToken(pod, claim.RoleArchitect)
 		return refreshed != "" && refreshed != token
 	})
@@ -1027,7 +1044,7 @@ func stage4bTime(t *testing.T, value any) time.Time {
 func (r *stage4bLive) fullAgent() {
 	t := r.t
 	var rows []kindCapability
-	r.await("the six live capability rows to read present", 5*time.Minute, func() bool {
+	r.await("the six live capability rows to read present", 5*time.Minute, kindPoll, func() bool {
 		rows = rows[:0]
 		for _, row := range r.state().Capabilities {
 			if slices.Contains(stage4bLiveRows, row.Name) {
@@ -1125,7 +1142,7 @@ func (r *stage4bLive) killRoleResume() {
 		t.Fatalf("kill the planner's worker-shim process group at generation %d in %s: %v %s", generation, pod, err, out)
 	}
 	var now []string
-	r.await(fmt.Sprintf("the end of the planner's generation %d in pod %s to land", generation, pod), 5*time.Minute, func() bool {
+	r.await(fmt.Sprintf("the end of the planner's generation %d in pod %s to land", generation, pod), 5*time.Minute, kindSlowPoll, func() bool {
 		now, err = r.roleInits(pod)
 		return err == nil && !slices.ContainsFunc(now, func(line string) bool { return strings.HasPrefix(line, killed) })
 	})
@@ -1133,9 +1150,9 @@ func (r *stage4bLive) killRoleResume() {
 		t.Errorf("the kill of the planner's generation %d ended another role's generation in pod %s: gone %q, now %q", generation, pod, lost, now)
 	}
 	var resumed api.OperatorClaim
-	r.await("the planner to resume after only its generation ended", kindTreeWait, func() bool {
+	r.await("the planner to resume after only its generation ended", kindTreeWait, kindPoll, func() bool {
 		resumed, _ = r.claimOf(r.tree1, claim.RolePlanner)
-		return kindLive(resumed) && resumed.Locator != nil && resumed.Locator.Incarnation != planner.Locator.Incarnation
+		return idleRigWorking(resumed.State) && resumed.Locator != nil && resumed.Locator.Incarnation != planner.Locator.Incarnation
 	})
 	if resumed.Locator.Sandbox.PodUID != uid || resumed.Session != planner.Session {
 		t.Errorf("the planner resumed in pod uid %s with session %s, want %s and %s", resumed.Locator.Sandbox.PodUID, resumed.Session, uid, planner.Session)
@@ -1168,7 +1185,7 @@ func (r *stage4bLive) fence() {
 	planner := r.awaitLive(r.tree1, claim.RolePlanner)
 	pod, uid := planner.Locator.Sandbox.Name, planner.Locator.Sandbox.PodUID
 	bootToken := func(held api.OperatorClaim) (string, error) {
-		return r.podExec(held.Locator.Sandbox.Name, "cat", fmt.Sprintf("%s/planner/private/g%d/LEGION_BOOT_TOKEN", stage4bRolesDir, held.Locator.Sandbox.Generation))
+		return r.podExec(held.Locator.Sandbox.Name, "cat", fmt.Sprintf("%s/planner/private/g%d/LEGION_BOOT_TOKEN", sandbox.RolesDir, held.Locator.Sandbox.Generation))
 	}
 	old, err := bootToken(planner)
 	if err != nil || old == "" {
@@ -1182,14 +1199,14 @@ func (r *stage4bLive) fence() {
 		t.Fatalf("delete pod %s: %v", pod, err)
 	}
 	var replaced api.OperatorClaim
-	r.await("the planner to resume in a replacement pod", kindTreeWait, func() bool {
+	r.await("the planner to resume in a replacement pod", kindTreeWait, kindPoll, func() bool {
 		replaced, _ = r.claimOf(r.tree1, claim.RolePlanner)
-		return kindLive(replaced) && replaced.Locator != nil && replaced.Locator.Sandbox != nil && replaced.Locator.Sandbox.PodUID != uid
+		return idleRigWorking(replaced.State) && replaced.Locator != nil && replaced.Locator.Sandbox != nil && replaced.Locator.Sandbox.PodUID != uid
 	})
 	if replaced.Session != planner.Session {
 		t.Errorf("the replacement planner has session %s, want %s", replaced.Session, planner.Session)
 	}
-	r.await("the planner's boot token to rotate in its replacement pod", 5*time.Minute, func() bool {
+	r.await("the planner's boot token to rotate in its replacement pod", 5*time.Minute, kindSlowPoll, func() bool {
 		now, err := bootToken(replaced)
 		return err == nil && now != "" && now != old
 	})
@@ -1198,7 +1215,7 @@ func (r *stage4bLive) fence() {
 	if err == nil {
 		t.Fatalf("the worker stream accepted a hello with the previous generation's boot token: %s", out)
 	}
-	r.await("the daemon to log the replaced generation's hello as stale", 30*time.Second, func() bool {
+	r.await("the daemon to log the replaced generation's hello as stale", 30*time.Second, kindSlowPoll, func() bool {
 		return len(r.logs(func(l loggedRecord) bool { return l.Message == stage4bStaleHello })) > refused
 	})
 	r.note("the replacement pod is uid %s; the former boot token was refused: %v %s", replaced.Locator.Sandbox.PodUID, err, out)
@@ -1222,9 +1239,9 @@ func (r *stage4bLive) restartMidTree() {
 	before := r.liveClaims()
 	stale := len(r.logs(func(l loggedRecord) bool { return l.Message == stage4bStale }))
 	r.restart()
-	r.await("the planner to be re-adopted", 5*time.Minute, func() bool {
+	r.await("the planner to be re-adopted", 5*time.Minute, kindPoll, func() bool {
 		held, ok := r.claimOf(r.tree1, claim.RolePlanner)
-		return ok && kindLive(held)
+		return ok && idleRigWorking(held.State)
 	})
 	after, _ := r.claimOf(r.tree1, claim.RolePlanner)
 	if after.Session != planner.Session || after.Locator.Incarnation != planner.Locator.Incarnation || *after.Locator.Sandbox != *planner.Locator.Sandbox {
@@ -1260,12 +1277,12 @@ func (r *stage4bLive) controllerCheck() {
 	since := time.Now()
 	r.restart()
 	var state kindState
-	r.await("the controller's locator in the state", kindTreeWait, func() bool {
+	r.await("the controller's locator in the state", kindTreeWait, kindPoll, func() bool {
 		state = r.state()
 		return state.ControllerLocator != nil && state.ControllerLocator.SessionID != ""
 	})
 	var controllerPod string
-	for _, held := range r.claims() {
+	for _, held := range r.d.claims() {
 		if held.Role == claim.RoleController && held.Locator != nil && held.Locator.Sandbox != nil {
 			controllerPod = held.Locator.Sandbox.Name
 		}
@@ -1276,7 +1293,7 @@ func (r *stage4bLive) controllerCheck() {
 	// The controller's gh run as its agent runs it: an exec into the container carries none of
 	// the agent's gh environment (agentGhEnv), which `legion gh` refuses to run without.
 	inController := func(command ...string) (string, error) {
-		out, err := r.kubectl(append([]string{"exec", controllerPod, "-c", "controller", "--"}, command...)...)
+		out, err := r.kubectl(append([]string{"exec", controllerPod, "-c", runtime.ControllerPodContainer, "--"}, command...)...)
 		return strings.TrimSpace(out), err
 	}
 	viewer, err := agentShellIn(inController, "gh api graphql -f query='{viewer{login}}' --jq .data.viewer.login")
@@ -1286,11 +1303,11 @@ func (r *stage4bLive) controllerCheck() {
 	if out, err := inController("sh", "-c", "GH_CONFIG_DIR=/nonexistent GH_TOKEN= GITHUB_TOKEN= GH_HOST= /usr/local/bin/gh api graphql -f query='{viewer{login}}' --jq .data.viewer.login 2>&1"); err == nil {
 		t.Errorf("the controller's gh with GH_CONFIG_DIR=/nonexistent answered %q, want gh's own refusal", out)
 	}
-	r.await("the controller's first turn to start from the daemon's start message", 5*time.Minute, func() bool {
+	r.await("the controller's first turn to start from the daemon's start message", 5*time.Minute, kindSlowPoll, func() bool {
 		return len(r.turnsWith(since, "Legion controller start: follow skill://legion-controller")) > 0
 	})
 	tick := "tick on " + r.cfg.Project
-	r.await("'"+tick+"' to reach the controller's session", 5*time.Minute, func() bool { return len(r.model.requests(since, tick)) > 0 })
+	r.await("'"+tick+"' to reach the controller's session", 5*time.Minute, kindSlowPoll, func() bool { return len(r.model.requests(since, tick)) > 0 })
 	// pi-envoy renders a delivery into the session as TOON, where the tick's list reads
 	// `openCapabilities[<n>]: <name>,<name>` on one line (envoy-client's renderInbound), which the
 	// request body carries inside a JSON string, so the line ends at its escaped newline.
@@ -1411,7 +1428,7 @@ func (r *stage4bLive) podShape() {
 	bursting := last
 	bursting.Spec.Containers = slices.Clone(last.Spec.Containers)
 	for i, container := range bursting.Spec.Containers {
-		if container.Name == "roles" {
+		if container.Name == runtime.IssuePodContainer {
 			limits := map[string]string{}
 			for k, v := range container.Resources.Limits {
 				limits[k] = v

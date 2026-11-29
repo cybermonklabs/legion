@@ -49,12 +49,12 @@ func TestAPushAndAnOpenedPullRequestReachTheWebhookSignedWithItsSecret(t *testin
 	s.Route(t)
 	env := gitEnv(t, s)
 	clone := filepath.Join(t.TempDir(), "widgets")
-	if out, err := git(t.TempDir(), env, append(presenting("ghs_writer"), "clone", "--quiet", repo.URL(), clone)...); err != nil {
+	if out, err := git(t, t.TempDir(), env, append(presenting("ghs_writer"), "clone", "--quiet", repo.URL(), clone)...); err != nil {
 		t.Fatalf("git clone: %v: %s", err, out)
 	}
 	before := head(t, repo.Bare, "refs/heads/main")
 	commitIn(t, clone, env, "pushed.txt")
-	if out, err := git(clone, env, append(presenting("ghs_writer"), "push", "--quiet", "origin", "HEAD:refs/heads/legion/acme-1")...); err != nil {
+	if out, err := git(t, clone, env, append(presenting("ghs_writer"), "push", "--quiet", "origin", "HEAD:refs/heads/legion/acme-1")...); err != nil {
 		t.Fatalf("git push: %v: %s", err, out)
 	}
 	pushed := head(t, repo.Bare, "refs/heads/legion/acme-1")

@@ -1927,10 +1927,11 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 	env = append(env, GitConfigEnv(r.github)...)
 	// The deployment's GitHub base (Options.GitHubURL), told where it sets one other than GitHub's
 	// own, so the `legion` processes the role runs that reach GitHub reach the base: `legion
-	// git-credential`, `legion gh`'s child and the leak guard's read with no credential
-	// (workspace.GitHubURLVar). A deployment that sets none tells nothing, and its roles reach
-	// https://github.com as before the setting existed. The name is the runtime's (runtimeOwned)
-	// in every pod, so neither a spec nor an operator's pod env may point a role at another base.
+	// git-credential` and `legion gh`'s child (workspace.GitHubURLVar). The leak guard's read with
+	// no credential reads https://github.com alone. A deployment that sets none tells nothing, and
+	// its roles reach https://github.com as before the setting existed. The name is the runtime's
+	// (runtimeOwned) in every pod, so neither a spec nor an operator's pod env may point a role at
+	// another base.
 	if r.github != "" {
 		add(workspace.GitHubURLVar, r.github)
 	}

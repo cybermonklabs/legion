@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/cipher"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/testbuild"
 )
 
 // secretsBlocked reports r.secretsBlockReason: the broker refused the token login newLiveRig ran.
@@ -483,9 +484,15 @@ func (r *liveRig) checkSecretsOldUIDAndRevocation() error {
 
 // runAgentSecretsInHarness runs the checkout's agent-secrets against the broker with a copied key
 // directory, as a process of the harness's own: the pod's environment is reproduced from the run's
-// setup.
+// setup. The binary is packages/envoy's ./cmd/cipher, built on the first run of the test process
+// (testbuild.BuildEnvoy), so only the secrets group builds it; a build that fails answers its
+// error with code -1, as a binary that does not start does.
 func runAgentSecretsInHarness(r *liveRig, keyDir string, args ...string) (string, int) {
-	cmd := exec.CommandContext(r.ctx, r.env.agentSecretsBin, args...)
+	binary, err := testbuild.BuildEnvoy("./cmd/cipher")
+	if err != nil {
+		return err.Error(), -1
+	}
+	cmd := exec.CommandContext(r.ctx, binary, args...)
 	cmd.Env = append(os.Environ(), "AGENT_SECRETS_URL="+r.env.agentSecretsURL, "AGENT_SECRETS_KEY_DIR="+keyDir)
 	out, err := cmd.CombinedOutput()
 	code := 0

@@ -1,6 +1,5 @@
-// The Stage 4a cache checks' pure logic. None of it touches a cluster, so it sits apart from
-// live_cache_test.go, which the kind job runs whole, and daemon-go exercises it directly
-// (live_cache_unit_test.go).
+// The Stage 4a cache checks' pure logic: the issue key of a check that pushes its issue's branch,
+// and the message of the commit it pushes. It touches no cluster.
 package sandbox
 
 import (

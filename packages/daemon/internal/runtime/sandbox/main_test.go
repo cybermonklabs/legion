@@ -7,8 +7,8 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/sjawhar/envoy/ciphertest"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
+	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testparallel"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
@@ -30,16 +30,19 @@ const sandboxTestParallelism = 8
 // process every variable that could lead the init containers' and the roles' real git, which these
 // tests run on this machine, to a repository, remote or credential not the test's own
 // (fixtureenv.MustGuard). The kind live test (TestStage4aSandboxRuntimeLive) takes the process's
-// own environment back for its run (fixtureenv.Live). It then drops the migrated template
-// migratedStore clones its databases from (testpg.Main), and the database of this binary's own
-// that the live test's secrets broker makes its schema in (ciphertest.Run).
+// own environment back for its run (fixtureenv.Live). It then removes the directory the live
+// test's agent-secrets binary and packed plugins were built into (testbuild.Main), and drops the
+// migrated template migratedStore clones its databases from (testpg.Main). The live test's secrets
+// broker keeps its store in a database of the test's own, which the test drops itself while the
+// cluster serving it is still up (ciphertest.WithDatabaseOfItsOwn), so nothing of it is left to
+// drop here.
 func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(sandboxTestParallelism)); err != nil {
 		fmt.Fprintf(os.Stderr, "TestMain: set this package's default -parallel: %v\n", err)
 		os.Exit(1)
 	}
 	fixtureenv.MustGuard()
-	os.Exit(testpg.Main("legion_sandbox_test", func() int { return ciphertest.Run(m.Run) }))
+	os.Exit(testpg.Main("legion_sandbox_test", func() int { return testbuild.Main(m.Run) }))
 }
 
 // Every test of this package calls t.Parallel() as its first statement or says why not

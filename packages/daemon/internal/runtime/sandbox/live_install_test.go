@@ -38,7 +38,7 @@ func (r *liveRig) prober(ctx context.Context, edit func(*Options)) (*Runtime, er
 
 // probeSandbox is the name of the probe Sandbox the prober makes for the run's image.
 func (r *liveRig) probeSandbox() string {
-	_, digest, _ := strings.Cut(r.env.image, "@sha256:")
+	_, digest, _ := strings.Cut(r.env.kind.Image, "@sha256:")
 	return probeName(r.env.project, digest, "")
 }
 
@@ -105,7 +105,7 @@ func (r *liveRig) checkImageProbe() error {
 	if !ok || contract != api.DaemonAPIVersion() {
 		return fmt.Errorf("the probe log confirms contract %d (found %t), want %d: %s", contract, ok, api.DaemonAPIVersion(), passed["log"])
 	}
-	note("runtime", "probe Sandbox %s passed on %s: %s", passed["sandbox"], r.env.image, lastLine(passed["log"], bootprobe.OKPrefix))
+	note("runtime", "probe Sandbox %s passed on %s: %s", passed["sandbox"], r.env.kind.Image, lastLine(passed["log"], bootprobe.OKPrefix))
 	note("runtime", "daemon-api-version=%d parsed, the daemon's contract", contract)
 	if models := bootprobe.AgentModels(passed["log"]); models != bootprobe.AgentModelsResolved {
 		return fmt.Errorf("the probe log says agent-models=%q, want %q: %s", models, bootprobe.AgentModelsResolved, passed["log"])

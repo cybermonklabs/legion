@@ -77,7 +77,7 @@ const ExchangeProject = internal.ExchangeProject
 
 // NewRig forwards to internal/cipher/ciphertest.NewRig, including its own skip when
 // BROKER_TEST_DATABASE_URL is unset, and its failure when the calling package's tests do not run
-// through Main or Run.
+// through Main or Run and no WithDatabaseOfItsOwn gives it a database of the test's own.
 func NewRig(t *testing.T, opts ...Option) *Rig {
 	return internal.NewRig(t, opts...)
 }
@@ -92,6 +92,12 @@ func WithAccessLifetime(d time.Duration) Option {
 // process outside the test's own reaches.
 func WithListen(address string) Option { return internal.WithListen(address) }
 
+// WithDatabaseOfItsOwn is internal/cipher/ciphertest.WithDatabaseOfItsOwn: the broker's store is a
+// migrated database of the test's own, dropped when the test ends, before the cleanups the test
+// registered earlier, so a server that ends with the test serves it to the end. A package whose
+// rigs all take it needs no Main or Run.
+func WithDatabaseOfItsOwn() Option { return internal.WithDatabaseOfItsOwn() }
+
 // WithClusterIssuer is internal/cipher/ciphertest.WithClusterIssuer: the broker verifies pod,
 // login and caller tokens against a real cluster's service-account issuer for audience.
 func WithClusterIssuer(issuer, audience string, client *http.Client, logins, services map[string]string) Option {
@@ -99,11 +105,12 @@ func WithClusterIssuer(issuer, audience string, client *http.Client, logins, ser
 }
 
 // Main runs the calling package's tests and then drops the test binary's own database that every
-// Rig makes its schema in (internal/cipher/store/storetest's Main). A package whose tests call
-// NewRig uses it as its TestMain: func TestMain(m *testing.M) { os.Exit(ciphertest.Main(m)) }.
+// Rig without WithDatabaseOfItsOwn makes its schema in (internal/cipher/store/storetest's Main). A
+// package whose tests call NewRig so uses it as its TestMain:
+// func TestMain(m *testing.M) { os.Exit(ciphertest.Main(m)) }.
 func Main(m *testing.M) int { return storetest.Main(m) }
 
 // Run is Main for a package whose TestMain also runs another harness's Main: run runs the
-// package's tests, and Run then drops the database every Rig made its schema in
-// (internal/cipher/store/storetest's Run).
+// package's tests, and Run then drops the database every Rig without WithDatabaseOfItsOwn made its
+// schema in (internal/cipher/store/storetest's Run).
 func Run(run func() int) int { return storetest.Run(run) }

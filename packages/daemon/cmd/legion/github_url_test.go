@@ -12,10 +12,10 @@ import (
 )
 
 // `legion git-credential get` answers the protocol and host of the GitHub base its role is told
-// (workspace.GitHubURLVar), and https://github.com where it is told none, as it did before the
-// base existed; a request for any other protocol or host answers nothing, naming why. A told value
-// that is no base is read as GitHub's own, so a role's own value can change at most the scheme of
-// github.com and never sends a token to another host.
+// (workspace.GitHubURLVar); a request for any other protocol or host answers nothing, naming why. A
+// told value that is no base is read as GitHub's own, so a role's own value can change at most the
+// scheme of github.com and never sends a token to another host. A role told no base answers
+// https://github.com alone, as TestGitCredentialAnswersFromTheOwnersDirectory holds.
 func TestGitCredentialAnswersTheGitHubBaseItIsTold(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it sets the package variable gitCredentialStdin (runGitCredentialHere).
 	root, defaultDir := gitCredentialBundle(t)
@@ -26,8 +26,6 @@ func TestGitCredentialAnswersTheGitHubBaseItIsTold(t *testing.T) {
 		name, base, protocol, host string
 		stdout, stderrIn           string
 	}{
-		{name: "GitHub's own over https", protocol: "https", host: "github.com", stdout: answer},
-		{name: "GitHub's own over http", protocol: "http", host: "github.com", stderrIn: `protocol "http" is not https`},
 		{name: "a base over its protocol", base: "http://github.com", protocol: "http", host: "github.com", stdout: answer},
 		{name: "a base over another protocol", base: "http://github.com", protocol: "https", host: "github.com", stderrIn: `protocol "https" is not http`},
 		{name: "a told value that is no base", base: "https://github.com/", protocol: "https", host: "github.com", stdout: answer},
@@ -68,20 +66,14 @@ func TestGhsGitFollowsTheGitHubBase(t *testing.T) {
 	if got := gitConfigPairsOf(t, ghChildGitConfig(append([]string{"PATH=/usr/bin"}, told...))); !slices.Equal(got, unscoped) {
 		t.Errorf("gh's git told no base reads the base's pairs as %q, want %q", got, unscoped)
 	}
-	env, err := withGitHubUseHTTPPath(ghChildEnviron(caller, nil))
-	if err != nil {
-		t.Fatal(err)
-	}
+	env := mustUseHTTPPath(t, ghChildEnviron(caller, nil))
 	if envValue(env, workspace.GitHubURLVar) != base {
 		t.Errorf("gh's environment holds %s=%q, want %s", workspace.GitHubURLVar, envValue(env, workspace.GitHubURLVar), base)
 	}
 	if pairs := gitConfigPairsOf(t, gitConfigBlock(env)); pairs[len(pairs)-1] != [2]string{"credential." + base + ".useHttpPath", "true"} {
 		t.Errorf("gh's git reads %q last, want useHttpPath for %s", pairs[len(pairs)-1], base)
 	}
-	plain, err := withGitHubUseHTTPPath(ghChildEnviron([]string{"PATH=/usr/bin"}, nil))
-	if err != nil {
-		t.Fatal(err)
-	}
+	plain := mustUseHTTPPath(t, ghChildEnviron([]string{"PATH=/usr/bin"}, nil))
 	if pairs := gitConfigPairsOf(t, gitConfigBlock(plain)); pairs[len(pairs)-1] != [2]string{"credential.https://github.com.useHttpPath", "true"} {
 		t.Errorf("gh's git told no base reads %q last, want useHttpPath for https://github.com", pairs[len(pairs)-1])
 	}

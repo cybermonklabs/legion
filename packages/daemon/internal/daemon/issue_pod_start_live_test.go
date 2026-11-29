@@ -57,10 +57,6 @@ const issuePodStartLiveTipWait = 10 * time.Minute
 // The script runs the test binary with a -test.timeout above it.
 const issuePodStartLiveBound = 3*issuePodStartLiveWait + issuePodStartLiveTipWait + 5*time.Minute
 
-// issuePodStartLiveInit is the issue pod's one init container, whose run the proof measures
-// (internal/runtime/sandbox's initContainer).
-const issuePodStartLiveInit = "workspace-init"
-
 // BenchmarkTwoIssuePodsStartLive writes the proof's legion.yaml and launches two issues' roots on
 // the repository LEGION_E2E_REPOSITORY names, whose default branch is LEGION_E2E_DEFAULT_BRANCH:
 // the first, whose launch makes the repository cache, then, once that cache is Ready, it reads the
@@ -158,20 +154,20 @@ func BenchmarkTwoIssuePodsStartLive(b *testing.B) {
 	secondClaim, secondVolume := issuePodVolume(roots, second)
 	fmt.Printf("ok pod %s's claim %s is bound to volume %s\n", second.Name, secondClaim, secondVolume)
 	refuseOutOfMemory(ctx, roots)
-	provision := liveContainerStatus(b, second, second.Status.InitContainerStatuses, issuePodStartLiveInit)
+	provision := liveContainerStatus(b, second, second.Status.InitContainerStatuses, issuePodInit)
 	ended := provision.State.Terminated
 	if ended == nil {
-		b.Fatalf("pod %s's %s has not ended: %+v", second.Name, issuePodStartLiveInit, provision.State)
+		b.Fatalf("pod %s's %s has not ended: %+v", second.Name, issuePodInit, provision.State)
 	}
 	// A run the kubelet restarted is two provisions, the second on what the first left, so its
 	// last run is not the start the proof measures.
 	if provision.RestartCount != 0 {
-		b.Fatalf("pod %s's %s ran %d times; its last run is not one provision's", second.Name, issuePodStartLiveInit, provision.RestartCount+1)
+		b.Fatalf("pod %s's %s ran %d times; its last run is not one provision's", second.Name, issuePodInit, provision.RestartCount+1)
 	}
 	roles := liveContainerStatus(b, second, second.Status.ContainerStatuses, runtime.IssuePodContainer)
 	run := ended.FinishedAt.Sub(ended.StartedAt.Time)
 	createToRoles := roles.State.Running.StartedAt.Sub(second.CreationTimestamp.Time)
-	fmt.Printf("ok pod %s: %s ran from %s to %s (%s, exit %d); created %s, roles started %s (%s)\n", second.Name, issuePodStartLiveInit,
+	fmt.Printf("ok pod %s: %s ran from %s to %s (%s, exit %d); created %s, roles started %s (%s)\n", second.Name, issuePodInit,
 		ended.StartedAt.UTC().Format(time.RFC3339), ended.FinishedAt.UTC().Format(time.RFC3339), run, ended.ExitCode,
 		second.CreationTimestamp.UTC().Format(time.RFC3339), roles.State.Running.StartedAt.UTC().Format(time.RFC3339), createToRoles)
 

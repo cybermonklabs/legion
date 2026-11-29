@@ -13,6 +13,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"hash/fnv"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -140,18 +141,21 @@ type Activity struct {
 // next number when it names none, open when it names no state, updated now when it names no time.
 func (s *Server) AddPullRequest(t testing.TB, slug string, pr PullRequest) PullRequest {
 	t.Helper()
-	s.mu.Lock()
-	repo := s.served(t, slug)
-	if pr.Number == 0 {
-		pr.Number = len(repo.pulls) + 1
-	}
-	pr.State = cmp.Or(pr.State, "open")
-	if pr.UpdatedAt.IsZero() {
-		pr.UpdatedAt = time.Now().UTC().Truncate(time.Second)
-	}
-	held := pr
-	repo.pulls = append(repo.pulls, &held)
-	s.mu.Unlock()
+	repo := func() *repository {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		repo := s.served(t, slug)
+		if pr.Number == 0 {
+			pr.Number = len(repo.pulls) + 1
+		}
+		pr.State = cmp.Or(pr.State, "open")
+		if pr.UpdatedAt.IsZero() {
+			pr.UpdatedAt = time.Now().UTC().Truncate(time.Second)
+		}
+		held := pr
+		repo.pulls = append(repo.pulls, &held)
+		return repo
+	}()
 	// The webhook's pull_request event of the opening (webhook.go), naming the head the branch
 	// holds when HeadSHA names none.
 	head := pr.HeadSHA
@@ -332,7 +336,7 @@ func (s *Server) appAPI(w http.ResponseWriter, r *http.Request, who caller, rest
 		// discovery as GitHub's last page does.
 		listed := []map[string]any{}
 		if atoi(r.URL.Query().Get("page")) <= 1 {
-			for _, id := range sortedIDs(found.owners) {
+			for _, id := range slices.Sorted(maps.Keys(found.owners)) {
 				listed = append(listed, s.installation(found, id))
 			}
 		}
@@ -354,15 +358,6 @@ func (s *Server) appAPI(w http.ResponseWriter, r *http.Request, who caller, rest
 	default:
 		notFound(w)
 	}
-}
-
-func sortedIDs(owners map[int64]string) []int64 {
-	ids := make([]int64, 0, len(owners))
-	for id := range owners {
-		ids = append(ids, id)
-	}
-	slices.Sort(ids)
-	return ids
 }
 
 // installation is installation id of found as GitHub answers it.
@@ -490,7 +485,7 @@ func (s *Server) installationRepositories(w http.ResponseWriter, r *http.Request
 	s.mu.Lock()
 	listed := []map[string]any{}
 	if atoi(r.URL.Query().Get("page")) <= 1 {
-		for _, k := range sortedKeys(s.repos) {
+		for _, k := range slices.Sorted(maps.Keys(s.repos)) {
 			if repo := s.repos[k]; who.grant.reaches(repo) {
 				listed = append(listed, s.repositoryJSON(repo))
 			}
@@ -498,15 +493,6 @@ func (s *Server) installationRepositories(w http.ResponseWriter, r *http.Request
 	}
 	s.mu.Unlock()
 	answer(w, http.StatusOK, map[string]any{"total_count": len(listed), "repository_selection": "all", "repositories": listed})
-}
-
-func sortedKeys[V any](m map[string]V) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
-	return keys
 }
 
 // visible says whether who may read repo: anyone a public one, and a token that reaches it a
@@ -644,9 +630,11 @@ func (s *Server) readRef(w http.ResponseWriter, repo *repository, ref string) {
 }
 
 // createRef is POST /git/refs: a ref at a commit the repository holds, under a token that may
-// write, refused 422 where the ref is already there or the commit is not, as GitHub refuses each.
+// write and whose installation reaches the repository (403 otherwise; a private repository the
+// token does not reach answered 404 before this), refused 422 where the ref is already there or
+// the commit is not, as GitHub refuses each.
 func (s *Server) createRef(w http.ResponseWriter, r *http.Request, repo *repository, who caller) {
-	if who.grant == nil || !who.grant.write {
+	if who.grant == nil || !who.grant.write || !who.grant.reaches(repo) {
 		refuse(w, http.StatusForbidden, "Resource not accessible by integration")
 		return
 	}
