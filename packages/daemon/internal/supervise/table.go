@@ -806,6 +806,11 @@ type RequestDeliver struct {
 	// row that queued it (record.SuperviseRequest.CheckLook and CheckOpenedAt). A phase task, an
 	// operator's own and a resume name none, and leave the look the claim is serving alone.
 	CheckLook CheckLook
+	// LookID is the secret look id that the task of the look CheckLook names gives, from the
+	// start row that queued it (record.SuperviseRequest.LookID), carried onto the delivery
+	// (Delivery.LookID). A start of a look that an older daemon queued, and every other task,
+	// names none.
+	LookID string
 	// RetroRun is the run of the retro after a close this task is of, from the start row that
 	// queued it (record.SuperviseRequest.RetroRun). A phase task, an operator's own and a resume
 	// name none, and leave the retro the claim is serving alone.
