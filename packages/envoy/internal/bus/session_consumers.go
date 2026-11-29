@@ -174,8 +174,9 @@ type SessionConsumers struct {
 	// maxAckPending is every consumer's MaxAckPending: SessionConsumerMaxAckPending, or the
 	// smaller window an edge listener sets before it creates or updates any (SetMaxAckPending).
 	maxAckPending int
-	// pullExpires and pullHeartbeat are sessionPullExpires and sessionPullHeartbeat, shortened by
-	// a test of a pull's later requests.
+	// pullExpires and pullHeartbeat are sessionPullExpires and sessionPullHeartbeat. A test of a
+	// pull's later requests shortens them, and a test that needs each pull's one request waiting at
+	// the server while it runs sets the expiry past the test binary's deadline.
 	pullExpires, pullHeartbeat time.Duration
 	// pullClock is the clock every pull it starts marks the server heard on, times its stall by
 	// (SessionPull.take) and reads the minute of its line for a dropped message on
