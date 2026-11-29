@@ -36,11 +36,11 @@ const keptExpiryReadEvery = 30 * time.Second
 
 // The outcomes an outbox_role_copy_expiries row is settled with: the copy kept again on the role's
 // kept lane, forwarded to the session that held the role by then, reached with nothing sent (the
-// holder is the event's own actor), carried - the copy cannot be kept again, but another copy of
-// the event still carries its delivery to the role (recordCannotKeep) - or recorded undelivered
-// (role.undelivered). A copy cannot be kept again when the stream no longer holds it, or holds at
-// its sequence a message no read can decode or another event's copy (readExpiredCopy), and when
-// NATS refused its keep or its forward for good.
+// holder is the event's own actor, or may not be shown the event's project), carried - the copy
+// cannot be kept again, but another copy of the event still carries its delivery to the role
+// (recordCannotKeep) - or recorded undelivered (role.undelivered). A copy cannot be kept again
+// when the stream no longer holds it, or holds at its sequence a message no read can decode or
+// another event's copy (readExpiredCopy), and when NATS refused its keep or its forward for good.
 const (
 	expiryKept        = "kept"
 	expiryForwarded   = "forwarded"
@@ -270,10 +270,12 @@ type expiryRecord struct {
 //     (roleForward.keep, handOverKept); the row settles kept once the stream acknowledged it;
 //   - a live holder is forwarded the copy, keyed by the one rule every forwarder of a role message
 //     follows (roleForward.forward), and the row settles forwarded;
-//   - a holder that is the event's own actor is reached with nothing sent, and the row settles
-//     skipped;
-//   - a holder that is not answering, or a resolution that failed, sends nothing: the row counts an
-//     attempt and backs off, as a batch's pending forward does, and is decided again when due.
+//   - a holder that is the event's own actor, or that may not be shown the event's project
+//     (withholdFromUnseenHolder, which logs it at Info), is reached with nothing sent, and the row
+//     settles skipped;
+//   - a holder that is not answering, a resolution that failed, or a holder whose sight could not
+//     be read, sends nothing: the row counts an attempt and backs off, as a batch's pending
+//     forward does, and is decided again when due.
 //
 // A send's answer is read, counted and logged by the rule the fallback pass reads its own by
 // (awaitAnswer, judgeSend): a keep or a forward NATS refuses for good means the copy cannot be
@@ -375,6 +377,7 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 		resolution, err := resolveRole(ctx, deps, held.role)
 		forward := forwardOf(held.role, item, resolution, err, time.Now())
 		forward.settledKeys, forward.keepAttempt = item.MentionDedupeKeys, held.attempt+1
+		withholdFromUnseenHolder(ctx, deps, held.role, item, forward)
 		switch {
 		case forward.skip != "":
 			records = append(records, expiryRecord{held: held, outcome: expirySkipped})

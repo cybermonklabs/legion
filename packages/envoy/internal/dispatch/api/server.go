@@ -888,7 +888,7 @@ type RouteMux interface {
 func Register(mux RouteMux, lifetime context.Context, deps Deps) Background {
 	s := register(mux, lifetime, deps)
 	return Background{Wait: s.waitBackground, ResumeDeliveries: s.resumeOwedDeliveries, EventHead: s.eventFeedHead, EventHorizon: s.horizon,
-		PostSystemMessage: s.postSystemMessage}
+		PostSystemMessage: s.postSystemMessage, RefreshListenerRecord: s.refreshListenerRecord}
 }
 
 // Background is the work a registered server does beside answering its requests, for the process
@@ -917,6 +917,11 @@ type Background struct {
 	// says a role-routed event was recorded undelivered with it (internal/dispatch/outbox,
 	// postUndeliveredNotes).
 	PostSystemMessage func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error)
+	// RefreshListenerRecord asks the listener again where the stored listener answer
+	// (route_roster) has passed its expires_at, and stores its answer for every process
+	// (refreshListenerRecord). cmd/dispatch binds it into the outbox (outbox.ListenerRefresh),
+	// which runs it before it judges a session's sight by the list of a record that had expired.
+	RefreshListenerRecord func(context.Context)
 }
 
 // waitBackground waits for every keyed handler and every delivery a request left running past

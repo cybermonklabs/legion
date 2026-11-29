@@ -74,13 +74,20 @@ func TestEveryClauseAnswersTrueOrFalseNeverNull(t *testing.T) {
 		"DocumentClause over a document of no project or session": DocumentClause("document_row", "$1"),
 		"BroadcastClause over a missing broadcast":                BroadcastClause("null::uuid", "$1"),
 		"BroadcastClause over a broadcast nobody sent":            BroadcastClause("'00000000-0000-4000-8000-000000000003'::uuid", "$1"),
+		// The session is the viewer's own, none for any viewer here, so the clause is read over a
+		// missing session; the project rows are a missing one and a private one nobody lists.
+		"SessionSeesProjectClause over a missing session and project":           SessionSeesProjectClause("$1::jsonb->>'session'", "no_project_row"),
+		"SessionSeesProjectClause over a missing session and a private project": SessionSeesProjectClause("$1::jsonb->>'session'", "private_project_row"),
 	}
 	// Two message rows the MessageClause cases read, neither of which any table holds: one on no
-	// issue whose node was never stated, and one on an issue nobody holds; and a document row that
-	// names neither a project nor a session.
+	// issue whose node was never stated, and one on an issue nobody holds; a document row that
+	// names neither a project nor a session; and the two project rows the SessionSeesProjectClause
+	// cases read, one with no key or visibility and one private that no access list names.
 	const rows = ` from (select null::text as issue_key, '00000000-0000-4000-8000-000000000001'::uuid as id) message_row,
 		(select 'NOPE-1'::text as issue_key, '00000000-0000-4000-8000-000000000002'::uuid as id) missing_issue_row,
-		(select null::text as project_key, null::text as session_id) document_row`
+		(select null::text as project_key, null::text as session_id) document_row,
+		(select null::text as key, null::text as owner, null::text as visibility) no_project_row,
+		(select 'NOPE'::text as key, null::text as owner, 'private'::text as visibility) private_project_row`
 	for viewerName, viewer := range viewers {
 		for clauseName, clause := range clauses {
 			for _, form := range []string{clause, "not " + clause} {
