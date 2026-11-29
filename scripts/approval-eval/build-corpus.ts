@@ -280,6 +280,15 @@ function approvalOf(payload: Record<string, unknown>): CaseApproval {
   };
 }
 
+export function questionArtifactId(payload: Record<string, unknown>): string | null {
+  return (
+    stringOf(recordOf(payload.anchor)?.artifact_id) ??
+    stringOf(payload.artifact_id) ??
+    stringOf(recordOf(payload.anchor_artifact)?.id) ??
+    stringOf(recordOf(payload.block_artifact)?.id)
+  );
+}
+
 /**
  * The person's own answer, excluding an agent acting with the person's token.
  */
@@ -294,6 +303,7 @@ export function caseOf(event: DispatchEvent, person: string): CaseSeed | null {
   const answeredAt = stringOf(answer.at);
   if (askId === null || answeredAt === null) return null;
   const kind: CaseKind = stringOf(payload.kind) === "approval" ? "approval" : "question";
+  const artifactId = kind === "question" ? questionArtifactId(payload) : null;
   const options = optionsOf(payload.options);
   const selected = listOf(answer.selected)
     .map(stringOf)
@@ -313,13 +323,7 @@ export function caseOf(event: DispatchEvent, person: string): CaseSeed | null {
     selected,
     words,
     hasWords: words !== null && words.trim() !== "",
-    ...(kind === "question" &&
-    stringOf(recordOf(payload.anchor)?.artifact_id ?? payload.artifact_id)
-      ? {
-          questionArtifactId:
-            stringOf(recordOf(payload.anchor)?.artifact_id ?? payload.artifact_id) ?? undefined,
-        }
-      : {}),
+    ...(artifactId ? { questionArtifactId: artifactId } : {}),
     askCreatedAt: stringOf(payload.created_at),
     answeredAt,
     eventCreatedAt: event.created_at,

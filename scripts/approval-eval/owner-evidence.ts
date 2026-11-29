@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { z } from "zod";
-import { type CaseRow, OwnerAnswers, writeCorpus } from "./build-corpus";
+import { type CaseRow, OwnerAnswers, questionArtifactId, writeCorpus } from "./build-corpus";
 import { outDirectory, readCorpus, recordOf, stringOf } from "./corpus-io";
 import { isOwnerAct } from "./dispatch-read";
 import {
@@ -207,7 +207,7 @@ export function rowForItem(item: BlindInput, events: readonly HistoricalEvent[])
   const asks = prior
     .map((event) => event.payload)
     .filter((payload) => payload.id === askId && typeof payload.question === "string");
-  const ask = asks[0] ?? {};
+  const ask = asks.at(-1) ?? {};
   const options = z
     .array(
       z.object({
@@ -248,6 +248,7 @@ export function rowForItem(item: BlindInput, events: readonly HistoricalEvent[])
       });
   }
   const kind = ask.kind === "approval" ? "approval" : "question";
+  const artifactId = kind === "question" ? questionArtifactId(ask) : null;
   return {
     caseId: `sealed:${item.id}`,
     eventId: 0,
@@ -258,12 +259,7 @@ export function rowForItem(item: BlindInput, events: readonly HistoricalEvent[])
     urgency: null,
     multiple: ask.multiple === true,
     question: stringOf(ask.question) ?? item.item,
-    ...(kind === "question" && stringOf(recordOf(ask.anchor)?.artifact_id ?? ask.artifact_id)
-      ? {
-          questionArtifactId:
-            stringOf(recordOf(ask.anchor)?.artifact_id ?? ask.artifact_id) ?? undefined,
-        }
-      : {}),
+    ...(artifactId ? { questionArtifactId: artifactId } : {}),
     options,
     selected: [],
     words: null,

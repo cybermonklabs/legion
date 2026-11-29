@@ -321,3 +321,29 @@ test("anchored questions refuse an unreadable or post-cut version timestamp", as
   }
   expect(complete).toEqual([true, false, false]);
 });
+
+test("the last pre-cut question snapshot keeps its block's document anchor", () => {
+  const opened = answered(1);
+  opened.payload.id = "abcd";
+  opened.payload.question = "The first wording.";
+  const revised = {
+    ...opened,
+    id: 2,
+    created_at: "2026-01-02T01:00:00Z",
+    payload: {
+      ...opened.payload,
+      question: "The revised wording.",
+      block_artifact: { id: "block-document", slug: "draft", primary: false },
+    },
+  };
+  const later = {
+    ...revised,
+    id: 3,
+    created_at: at,
+    payload: { ...revised.payload, question: "The later wording." },
+  };
+  const replayed = rowForItem(item, [opened, revised, later]);
+  expect(replayed.question).toBe("The revised wording.");
+  expect(replayed.questionArtifactId).toBe("block-document");
+  expect(corpus.caseOf(revised, person)?.questionArtifactId).toBe("block-document");
+});
