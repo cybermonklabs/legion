@@ -1,8 +1,10 @@
 package githubapi
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,15 +12,19 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // fakeGitHub answers the App's installation lookup and token mint, and records every other read.
 // limitMint and limitRead, when set, are the rate-limited answer the token mint and every read
-// give instead.
+// give instead; mint and read, when set, answer the token mint and every read in their place.
 type fakeGitHub struct {
 	mu            sync.Mutex
 	installations map[string]int64
@@ -26,6 +32,7 @@ type fakeGitHub struct {
 	response      string
 	limitMint     *limitedAnswer
 	limitRead     *limitedAnswer
+	mint          http.HandlerFunc
 	read          http.HandlerFunc
 	expiresIn     time.Duration
 }
@@ -56,6 +63,10 @@ func (f *fakeGitHub) handler(t *testing.T) http.Handler {
 		_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "app_slug": "envoy", "permissions": map[string]string{"pull_requests": "read", "checks": "read"}})
 	})
 	mux.HandleFunc("POST /app/installations/{id}/access_tokens", func(w http.ResponseWriter, r *http.Request) {
+		if f.mint != nil {
+			f.mint(w, r)
+			return
+		}
 		if f.limitMint != nil {
 			f.limitMint.write(w)
 			return
@@ -328,6 +339,130 @@ func TestProxyAnswersARateLimitWithRetryAfter(t *testing.T) {
 			}
 			if got := response.Header().Get("Retry-After"); got != tc.retryAfter {
 				t.Fatalf("Retry-After %q, want %q", got, tc.retryAfter)
+			}
+		})
+	}
+}
+
+// readerLeftLine is the one line the proxy writes for a reader that closed its request.
+const readerLeftLine = `level=DEBUG msg="dispatch: GitHub proxy reader closed its request before its answer"`
+
+// captureProxyLog sends the default logger's lines, debug ones included, to a buffer until the
+// test ends, through a text handler, the one cmd/dispatch installs.
+func captureProxyLog(t *testing.T) *logtest.Buffer {
+	t.Helper()
+	logged := &logtest.Buffer{}
+	logtest.SetDefault(t, slog.NewTextHandler(logged, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	return logged
+}
+
+// behindTheAccessLog is the proxy with a private cache behind the access log, as the router
+// mounts ProxyREST, so the request writes its access-log line.
+func behindTheAccessLog(client *githubapp.Client) http.HandlerFunc {
+	cache := &responseCache{}
+	return accesslog.HandlerFunc(Prefix, func(w http.ResponseWriter, r *http.Request) {
+		proxyREST(w, r, client, cache)
+	})
+}
+
+// accessLine is the one access-log line logged holds.
+func accessLine(t *testing.T, logged *logtest.Buffer) string {
+	t.Helper()
+	lines := accesslogtest.Lines(logged.String())
+	if len(lines) != 1 {
+		t.Fatalf("want one access-log line, got %d:\n%s", len(lines), logged.String())
+	}
+	return lines[0]
+}
+
+// A reader that closes its request while GitHub is asked (a closed tab) met no GitHub failure,
+// and nobody reads its answer: its access-log line says 499, and one debug line stands for it, with
+// no WARN, whether it left during the token mint or during the read. It is still answered as a
+// failure, which a client that only half-closed its side and still reads takes for what it is,
+// as api's closedByClient answers such a request.
+func TestProxyLogsAReaderThatLeftAs499WithNoWarning(t *testing.T) {
+	// Not parallel: it swaps the default logger (captureProxyLog, logtest.SetDefault).
+	for _, stage := range []string{"token mint", "read"} {
+		t.Run(stage, func(t *testing.T) {
+			client, fake := newProxyRig(t)
+			entered, release := make(chan struct{}), make(chan struct{})
+			defer close(release)
+			hold := func(w http.ResponseWriter, r *http.Request) {
+				close(entered)
+				<-release
+				http.Error(w, `{"message":"released after the reader left"}`, http.StatusInternalServerError)
+			}
+			if stage == "token mint" {
+				fake.mint = hold
+			} else {
+				if _, err := client.RepositoryToken(context.Background(), "acme", "web"); err != nil {
+					t.Fatal(err)
+				}
+				fake.read = hold
+			}
+			logged := captureProxyLog(t)
+			ctx, closeClient := context.WithCancel(context.Background())
+			defer closeClient()
+			response := httptest.NewRecorder()
+			served := make(chan struct{})
+			go func() {
+				defer close(served)
+				behindTheAccessLog(client).ServeHTTP(response, httptest.NewRequest(http.MethodGet, Prefix+"repos/acme/web/pulls/710", nil).WithContext(ctx))
+			}()
+			testwait.Receive(t, "GitHub to be asked", entered)
+			closeClient()
+			testwait.Receive(t, "the closed request's handler to return", served)
+
+			if line := accessLine(t, logged); !strings.Contains(line, fmt.Sprintf(" status=%d ", accesslog.StatusClientClosed)) {
+				t.Errorf("access-log line %s, want status=%d", line, accesslog.StatusClientClosed)
+			}
+			if warned := logged.Lines("level=WARN"); warned != "" {
+				t.Errorf("a reader that left was logged at WARN:\n%s", warned)
+			}
+			if left := logged.Lines(readerLeftLine); strings.Count(left, "\n") != 1 {
+				t.Errorf("debug lines for the reader that left: %q, want one %s", left, readerLeftLine)
+			}
+			if response.Code != http.StatusBadGateway || errorCode(t, response) != codeUpstream {
+				t.Errorf("answer to the reader that left: status %d body %s, want 502 %s", response.Code, response.Body.String(), codeUpstream)
+			}
+		})
+	}
+}
+
+// A GitHub failure for a reader still connected is logged at WARN and answered 502, at the token
+// mint and at the read alike, and its access-log line says 502: only a reader that left is quiet.
+func TestProxyWarnsOfAGitHubFailureForAConnectedReader(t *testing.T) {
+	// Not parallel: it swaps the default logger (captureProxyLog, logtest.SetDefault).
+	for _, tc := range []struct {
+		stage, path, warning string
+	}{
+		{"token mint", "repos/acme/web/pulls/711", `level=WARN msg="dispatch: GitHub proxy could not mint an installation token"`},
+		{"read", "repos/acme/web/actions/runs?head_sha=" + headSHA, `level=WARN msg="dispatch: GitHub proxy read failed"`},
+	} {
+		t.Run(tc.stage, func(t *testing.T) {
+			client, fake := newProxyRig(t)
+			if tc.stage == "token mint" {
+				fake.mint = func(w http.ResponseWriter, r *http.Request) {
+					http.Error(w, `{"message":"Server Error"}`, http.StatusInternalServerError)
+				}
+			} else {
+				fake.response = `{`
+			}
+			logged := captureProxyLog(t)
+			response := httptest.NewRecorder()
+			behindTheAccessLog(client).ServeHTTP(response, httptest.NewRequest(http.MethodGet, Prefix+tc.path, nil))
+
+			if response.Code != http.StatusBadGateway || errorCode(t, response) != codeUpstream {
+				t.Errorf("answer: status %d body %s, want 502 %s", response.Code, response.Body.String(), codeUpstream)
+			}
+			if line := accessLine(t, logged); !strings.Contains(line, " status=502 ") {
+				t.Errorf("access-log line %s, want status=502", line)
+			}
+			if warned := logged.Lines(tc.warning); strings.Count(warned, "\n") != 1 {
+				t.Errorf("WARN lines %q, want one %s", warned, tc.warning)
+			}
+			if left := logged.Lines(readerLeftLine); left != "" {
+				t.Errorf("a connected reader was logged as one that left: %q", left)
 			}
 		})
 	}

@@ -5743,6 +5743,7 @@ Each item below names a path with its method and identity, then its purpose.
   and a repository the App is not installed on, or no App key, `503 GITHUB_TOKEN_UNAVAILABLE`.
   A GitHub rate limit is `503 GITHUB_RATE_LIMITED` with `Retry-After` the whole seconds GitHub asked for (at least one), never `502 GITHUB_UPSTREAM` or GitHub's own `403`:
   GitHub's answer to the token mint or to the read, or a limit any process already met under the App or the installation, when GitHub is not asked at all (Running more than one process, above).
+  A failed token mint or read is logged at WARN, but not for a reader that closed its request first: its request line says `499` and one debug line stands for it, and it is still answered, since a client that only half-closed its side still reads.
   Each process shares successful answers across signed-in people, by GitHub path and query, since every person reads the same App data.
   An answer is fresh for 15 seconds, which absorbs repeated reads from open pages without hiding a changed pull or check result for long.
   After that window, the next read sends the stored ETag in `If-None-Match`; a `304 Not Modified` renews the cached answer and costs none of GitHub's primary rate limit, while a `200` replaces it.

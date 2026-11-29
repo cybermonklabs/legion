@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 )
@@ -96,8 +97,9 @@ func workflowRunsOfOneCommit(rawQuery string) bool {
 // 404 GITHUB_PATH_REFUSED; a repository the App is not installed on, or a deployment with no App
 // key, is 503 GITHUB_TOKEN_UNAVAILABLE. A rate limit is 503 GITHUB_RATE_LIMITED with Retry-After:
 // GitHub's answer to the token mint or to the read, or a limit another request or process already
-// met (githubapp.Limits), in which case GitHub is not asked. The caller has already established
-// that a person is asking.
+// met (githubapp.Limits), in which case GitHub is not asked. A failed token mint or read is logged
+// at WARN, but for a reader that closed its request first, whose access-log line says 499 instead
+// (readerLeft). The caller has already established that a person is asking.
 func ProxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client) {
 	proxyREST(w, r, client, &proxyResponses)
 }
@@ -129,7 +131,9 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 		unavailable(w, "the GitHub App is not installed on "+owner+"/"+repo)
 		return
 	case err != nil:
-		slog.Warn("dispatch: GitHub proxy could not mint an installation token", "repository", owner+"/"+repo, "error", err)
+		if !readerLeft(w) {
+			slog.Warn("dispatch: GitHub proxy could not mint an installation token", "repository", owner+"/"+repo, "error", err)
+		}
 		api.WriteJSON(w, http.StatusBadGateway, map[string]string{"error": "GitHub installation token: " + err.Error(), "code": codeUpstream})
 		return
 	}
@@ -165,7 +169,9 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 		return
 	}
 	if err != nil {
-		slog.Warn("dispatch: GitHub proxy read failed", "path", target, "error", err)
+		if !readerLeft(w) {
+			slog.Warn("dispatch: GitHub proxy read failed", "path", target, "error", err)
+		}
 		var tooLarge *githubapp.ResponseTooLargeError
 		switch {
 		case errors.As(err, &tooLarge):
@@ -186,6 +192,22 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 
 func unavailable(w http.ResponseWriter, message string) {
 	api.WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"error": message, "code": codeTokenUnavailable})
+}
+
+// readerLeft reports whether the reader closed its request before its answer (a closed tab, a page
+// that navigated away), as api's closedByClient does for the API's routes. When it did, its
+// access-log line says 499 (accesslog.MarkClosedByClient), and one debug line stands in for the WARN
+// a failed token mint or read logs: GitHub did not fail, and nobody waits for the answer. The
+// caller still writes the answer it writes for any other failure, since net/http also ends the
+// request's context when a client only half-closes its side and still reads, and such a client
+// would take an empty 200 for success. A cancel the reader did not cause leaves the request's
+// context live and reports false.
+func readerLeft(w http.ResponseWriter) bool {
+	if !accesslog.MarkClosedByClient(w) {
+		return false
+	}
+	slog.Debug("dispatch: GitHub proxy reader closed its request before its answer")
+	return true
 }
 
 // rateLimited answers a GitHub rate limit: 503 GITHUB_RATE_LIMITED, Retry-After the whole seconds
