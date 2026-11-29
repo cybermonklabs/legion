@@ -73,7 +73,10 @@
 #   - test-rows-fence-4.sh: the broker's pod fence: its verdict's fields, rules, and other grants.
 #
 # Every name here is an example name: example-project, example.com, and the namespaces and
-# accounts below. Run from anywhere: bash packages/envoy/infra/scripts/operator-token-minters.test.sh
+# accounts below. Run from anywhere, with bash 5.1 or later (each waits with `wait -n -p`):
+# bash packages/envoy/infra/scripts/operator-token-minters.test.sh
+# Rows (cy) and (cz) also need taskset and Linux's /proc/self/status, with which they pin review's
+# calls to one CPU (pin_one_cpu); without either, those two rows fail.
 # OPERATOR_MINTERS_TEST_ROWS="b p" runs those rows alone, as a control run by hand does, and
 # OPERATOR_MINTERS_SCRIPT names another copy of the script to run them against; a copy keeps the
 # directory operator-token-minters/ beside it, whose files it sources (the rows files are this

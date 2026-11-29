@@ -5240,7 +5240,9 @@ value of the flag's form that is not so shaped is used, and may be printed, as g
 its path.
 `scripts/operator-token-minters.test.sh` runs every plant and control against a fake `kubectl`,
 `gcloud`, `curl` and `agent-secrets`. It runs whole, or one part (one of its row files) given the
-part's name, and `--parts` lists the parts; CI runs each part as a pool entry of its own.
+part's name, and `--parts` lists the parts; CI runs each part as a pool entry of its own. It needs
+bash 5.1 or later (it waits with `wait -n -p`), and its rows (cy) and (cz) pin review's calls to
+one CPU with `taskset` and Linux's `/proc/self/status`, so without either those two rows fail.
 
 A plugin release builds the sets from Envoy's names at its own commit, so a listener built from a
 later commit that publishes or subscribes to a subject those names lacked needs a hub rendered by

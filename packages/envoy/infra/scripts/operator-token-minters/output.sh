@@ -92,6 +92,14 @@ sort_keys() {
       ;;
   esac
 }
+# renders_jq ERR ARGS...: jq ARGS with the renders, one after another, on its stdin and its stderr
+# to ERR: a render alone is its stdin itself, more come through cat. Either way an error jq prints
+# names no file.
+renders_jq() {
+  local err="$1"
+  shift
+  if [ "${#RBAC_RENDERS[@]}" -eq 1 ]; then jq "$@" <"${RBAC_RENDERS[0]}" 2>"$err"; else cat -- "${RBAC_RENDERS[@]}" | jq "$@" 2>"$err"; fi
+}
 # The unit separator joins a record's fields; rec.jq says why. JQ_REC, prepended to a small inline
 # jq program, defines rec there as `include "rec";` does in the .jq files.
 US=$'\x1f'

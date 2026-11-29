@@ -149,8 +149,8 @@ fence_verdict() {
     *) FENCE_WHY="$(jq -r --arg where "$2" '"in \($where), " + ([.objects[] | select(.state != "read") | "the \(.kind) \(.name) \(.why)"] | join("; "))' "$1")" ;;
   esac
 }
-# fence_declared: the renders' fence (the code step reads them, with renders_jq; a render that is not
-# JSON is that step's UNKNOWN), into FENCE_DECLARED or FENCE_DECLARED_WHY.
+# fence_declared: the renders' fence, read with renders_jq (output.sh) as the code step reads them
+# (a render that is not JSON is that step's UNKNOWN), into FENCE_DECLARED or FENCE_DECLARED_WHY.
 fence_declared() {
   [ "$FENCE_GUARDED" = true ] || return 0
   # shellcheck disable=SC2016 # renders_jq hands the program to jq, whose $contract it is

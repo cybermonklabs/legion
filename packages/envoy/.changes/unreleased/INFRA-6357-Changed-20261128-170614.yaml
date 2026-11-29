@@ -1,10 +1,12 @@
 kind: Changed
 body: |-
-  `infra/scripts/operator-token-minters.sh` starts fewer processes in a run (about 253 in place of
-  422 in the test's base world, and 332 in place of 559 in its broker-fence world): it joins rights,
-  counts a step's holders and credits, and sorts keys in the shell or in one `jq` where it started
-  several. Every line it prints, every exit status and every `--report` field stay as they were for
-  each input its test gives it.
+  `infra/scripts/operator-token-minters.sh` starts about half as many processes a run: 214 in place
+  of 434 in its test's base world, and 289 in place of 571 in its broker-fence world, counting every
+  process one run of the check starts there, the test's fake commands included, against main at
+  01a53304. It joins rights in one `jq`, counts a step's holders and credits in the shell, sorts
+  keys with one `sort` at most, and reads what a `jq` prints from a file rather than a subshell,
+  where it started more processes. Every line it prints, every exit status and every `--report`
+  field stay as they were for each input its test gives it.
 time: 2026-11-28T17:06:14Z
 custom:
     Issue: INFRA-6357

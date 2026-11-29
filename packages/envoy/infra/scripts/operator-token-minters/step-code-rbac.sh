@@ -6,14 +6,6 @@
 # declared_finding PRINCIPAL DETAIL ID: one grant the renders declare (ID, the binding) is a finding;
 # fence_settle (broker-fence.sh) finds the grants the fence would have credited the same way.
 declared_finding() { finding "$1" "$2, declared by $3" "$2" "cluster:$cluster_name" "$2" "$3"; }
-# renders_jq ERR ARGS...: jq ARGS with the renders, one after another, on its stdin and its stderr
-# to ERR: a render alone is its stdin itself, more come through cat. Either way an error jq prints
-# names no file.
-renders_jq() {
-  local err="$1"
-  shift
-  if [ "${#RBAC_RENDERS[@]}" -eq 1 ]; then jq "$@" <"${RBAC_RENDERS[0]}" 2>"$err"; else cat -- "${RBAC_RENDERS[@]}" | jq "$@" 2>"$err"; fi
-}
 step="code: RBAC"
 if [ "${#RBAC_RENDERS[@]}" -eq 0 ]; then
   unknown "$step" "no --rbac-render: what the cluster's RBAC program declares is not read"

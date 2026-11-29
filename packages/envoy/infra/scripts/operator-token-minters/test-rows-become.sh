@@ -112,7 +112,7 @@ custom_become_shared() {
 }
 if row cn; then
   custom_become_shared patch update create
-  passed "(cn) with gke-foo/agent seeded, legion/worker allowed patch, update or create of a custom resource in gke-foo becomes it and exits 1 (N-D)"
+  passed "(cn) with gke-foo/agent seeded, a ServiceAccount allowed patch, update or create of a custom resource in gke-foo becomes it and exits 1 (N-D)"
 fi
 
 # --- (ct) The text of a chain finding does not hang on the order the reviews are answered in.
