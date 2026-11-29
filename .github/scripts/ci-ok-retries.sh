@@ -4,18 +4,19 @@
 # Names, in ci-ok's job summary, what the Go steps' retry let through: each test that passed only
 # on its retry, a flake the merge group did not stop on, and each package that failed with no
 # test failing (a TestMain check after its tests passed, or a wrapper's own exit), which
-# .github/scripts/go-test.sh fails its step on whatever a rerun did. It reads the files the Go
-# steps upload and ci-ok downloads under one directory, each artifact in a directory named for it
-# (the legs of one job write the same jsonfile names):
+# .github/scripts/go-test.sh fails its step on whatever a rerun did. It reads the go-test-events-*
+# artifacts the Go jobs upload (.github/actions/go-test-events-upload) and ci-ok downloads under one
+# directory, each artifact in a directory named for it:
 #
 #   ci-ok-retries.sh <directory>
 #
-# Each <name>.json under the directory, at any depth, is a gotestsum --jsonfile, and the
-# <name>.rerun-fails.txt beside it, where there is one, that run's --rerun-fails-report: one line
-# per test that failed at least once, `<package>.<test>: <N> runs, <M> failures`. A test with more
-# runs than failures passed on a rerun. A package that failed with no test failing is read off the
-# jsonfile with .github/scripts/go-test.jq's no_test_failures, attempt by attempt. A pull
-# request's run takes no retry and writes no rerun report, so it can name no flake.
+# Each <name>.jsonl under the directory, at any depth, is a run's test2json events, gotestsum's
+# --jsonfile, and the <name>.rerun-fails.txt beside it, where there is one, that run's
+# --rerun-fails-report, which go-test.sh writes there: one line per test that failed at least once,
+# `<package>.<test>: <N> runs, <M> failures`. A test with more runs than failures passed on a
+# rerun. A package that failed with no test failing is read off the events with
+# .github/scripts/go-test.jq's no_test_failures, attempt by attempt. A pull request's run takes no
+# retry and writes no rerun report, so it can name no flake.
 #
 # It writes a section to $GITHUB_STEP_SUMMARY, where that is set, and the same lines to stdout.
 # A directory with no jsonfile, which is every run whose Go jobs were all skipped, is a line saying
@@ -33,7 +34,7 @@ if [ $# -ne 1 ] || [ ! -d "$1" ]; then
 fi
 directory=$1
 
-mapfile -t jsonfiles < <(find "$directory" -type f -name '*.json' | sort)
+mapfile -t jsonfiles < <(find "$directory" -type f -name '*.jsonl' | sort)
 
 # Each jsonfile's packages that failed with no test failing, read by one jq per processor at a
 # time (nproc): each run's output, standard error with it, goes to $work/<n> and its exit status
@@ -54,7 +55,7 @@ reports=0
 for index in "${!jsonfiles[@]}"; do
   jsonfile=${jsonfiles[index]}
   name=${jsonfile#"$directory"/}
-  rerun_report="${jsonfile%.json}.rerun-fails.txt"
+  rerun_report="${jsonfile%.jsonl}.rerun-fails.txt"
   if [ -f "$rerun_report" ]; then
     reports=$((reports + 1))
     while IFS= read -r line; do

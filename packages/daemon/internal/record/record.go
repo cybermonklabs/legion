@@ -2005,6 +2005,20 @@ type ProductionCheck struct {
 	ClosedAt       *time.Time
 	Outcome        CheckOutcome
 	FailedLooks    int
+	// LookID is the secret id of the current look: only the look's own task gives it to the
+	// checking role, and the role's report of the look gives it back (workflow's startLook makes
+	// it with crypto/rand's Text). LookIDLook and LookIDOpenedAt are the look number and the check
+	// instance (OpenedAt) the id was made for. An older binary writes none of the three, so its
+	// write of a later look, or of the check a later merge opens, leaves them as they were: the id
+	// names the current look only while both still name it (CurrentLookID).
+	LookID         string
+	LookIDLook     int
+	LookIDOpenedAt time.Time
+	// OpenedGeneration is the issue's generation when workflow.openCheck opened the check, which
+	// tells a later leave of the issue whether it ran again after that merge. It is 0 for a check
+	// that an older binary opened or wrote, since such a binary writes no generation, until the
+	// boot gives the check one (workflow.Engine.RepairOpenChecks).
+	OpenedGeneration uint64
 }
 
 // Open says whether the check is still open: no look has closed it.
@@ -2024,6 +2038,20 @@ func (c ProductionCheck) ID() string { return strconv.FormatInt(c.OpenedAt.UnixM
 // replaced, whose looks count from one again, or the one that replaced this.
 func (c ProductionCheck) NamedBy(openedAt time.Time) bool {
 	return openedAt.IsZero() || openedAt.Equal(c.OpenedAt)
+}
+
+// CurrentLookID is the look id of the check's current look: LookID when it was made for this look
+// of this check instance (LookIDLook is Looks, and LookIDOpenedAt is the instant OpenedAt is, as
+// NamedBy compares them), and "" otherwise. An older binary writes none of the look id's columns,
+// so after a rollback (docs/kubernetes.md, "Rolling back the release whose look report gives its
+// look id") the record can hold the id of a look that a later look replaced, or of the check that
+// a later merge replaced. Such an id names no look (R6 of dispatch://INFRA-3518): the look has no
+// id of its own, and workflow.Engine.RepairOpenChecks says when the boot gives it one.
+func (c ProductionCheck) CurrentLookID() string {
+	if c.LookID == "" || c.LookIDLook != c.Looks || !c.LookIDOpenedAt.Equal(c.OpenedAt) {
+		return ""
+	}
+	return c.LookID
 }
 
 // CheckOutcome is how a production check closed; "" while it is open.
@@ -2734,6 +2762,41 @@ type Store interface {
 	// OpenProductionChecksOfTree those of tree's issues, in the same order.
 	OpenProductionChecks(ctx context.Context, tx pgx.Tx) ([]ProductionCheck, error)
 	OpenProductionChecksOfTree(ctx context.Context, tx pgx.Tx, tree string) ([]ProductionCheck, error)
+	// MarkRunStarted records that the run (issue, generation) of tree started at at, keeping the
+	// earliest start the row holds: the one write of RunRetro.StartedAt, made where an issue's
+	// first phase starts and for each issue above it. MarkRetroStarted records the start of a
+	// retro step of the run in the transaction that writes the step's start, keeping the first
+	// (RunRetro.RetroStartedAt). Both are what the close reads to decide whether a retro is owed.
+	MarkRunStarted(ctx context.Context, tx pgx.Tx, issue string, generation uint64, tree string, at time.Time) error
+	MarkRetroStarted(ctx context.Context, tx pgx.Tx, issue string, generation uint64, tree string, at time.Time) error
+	// OpenRetroAfterClose opens the retro Legion runs after the issue's close on the run's row
+	// (openedAt, the bound it ends at, its agent's claim token, and the entry of a retro already
+	// running at the close), and refuses a run with no row or one whose retro after a close was
+	// opened already. EndRetroAfterClose ends it with an outcome and its cause, and answers the row
+	// and true, or the zero row and false where the retro is not open.
+	OpenRetroAfterClose(ctx context.Context, tx pgx.Tx, issue string, generation uint64, tree string,
+		openedAt, boundAt time.Time, agent claim.Token, entry int64) error
+	EndRetroAfterClose(ctx context.Context, tx pgx.Tx, issue string, generation uint64,
+		endedAt time.Time, outcome RetroOutcome, cause RetroEndCause) (RunRetro, bool, error)
+	// RunRetro is the row of the issue's run generation, NewestRunRetro the row of its newest run,
+	// and NewestRetroAfterClose the row of its newest run that holds a retro after a close; each
+	// nil for none.
+	RunRetro(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (*RunRetro, error)
+	NewestRunRetro(ctx context.Context, tx pgx.Tx, issue string) (*RunRetro, error)
+	NewestRetroAfterClose(ctx context.Context, tx pgx.Tx, issue string) (*RunRetro, error)
+	// OpenRetroOfIssue is the issue's open retro after a close, nil for none; OpenRetrosOfTree
+	// those of tree's issues, by bound, then by issue.
+	OpenRetroOfIssue(ctx context.Context, tx pgx.Tx, issue string) (*RunRetro, error)
+	OpenRetrosOfTree(ctx context.Context, tx pgx.Tx, tree string) ([]RunRetro, error)
+	// TreeTakesRetroWake is whether the architect of tree's root takes the wake of a retro's
+	// finding at now: a retro after a close of the tree is open, or the last one ended within
+	// pods.RetroWakeWindow of now, whatever the tree's linger. RetrosOfTreeEndedSince is every
+	// retro after a close of tree's issues that ended at since or later, by its end.
+	TreeTakesRetroWake(ctx context.Context, tx pgx.Tx, tree string, now time.Time) (bool, error)
+	RetrosOfTreeEndedSince(ctx context.Context, tx pgx.Tx, tree string, since time.Time) ([]RunRetro, error)
+	// CarryRunRetro copies the run's start and its retro's start from generation fromGen to toGen
+	// of the same issue, in toTree, for an orphan carried into a tree of its own.
+	CarryRunRetro(ctx context.Context, tx pgx.Tx, issue string, fromGen, toGen uint64, toTree string) error
 	// SessionClaimsTree says whether the agent session holds a claim in the tree.
 	SessionClaimsTree(ctx context.Context, tx pgx.Tx, tree, session string) (bool, error)
 	// ArchitectIssueOfSession is the issue of the architect claim that the agent session holds in
@@ -3457,6 +3520,12 @@ type Store interface {
 	// without its first, for a caller that judges a run by its claim and reads no queued start
 	// beside it. A token the store holds no claim for is absent, the nil claim RoleRuns reports.
 	RoleClaims(ctx context.Context, tx pgx.Tx, tokens []claim.Token) (map[claim.Token]*RoleClaim, error)
+	// QueuedLookStarts is every start row of a production check look (SuperviseRequest.CheckLook
+	// above 0) queued on issue for role, oldest first, whatever generation it carries: a look's
+	// start is fenced on its check, its look and the look's id rather than on the generation (the
+	// outbox's checkLookHolds), so a row queued before the issue's last run carries the generation
+	// before it. The boot reads it (workflow's RepairOpenChecks).
+	QueuedLookStarts(ctx context.Context, tx pgx.Tx, issue string, role claim.Role) ([]SuperviseRequest, error)
 }
 
 // RoleRunKey identifies one role's run of an issue generation.
@@ -3523,10 +3592,12 @@ type QueuedSupervise struct {
 // stepped (step_at, turn_started_at), what its own session last reported it was doing
 // (activity_at, activity_background, activity_next_reminder_at), and the task it holds, nil for
 // none, with the task's delivery id, generation, phase, entry, the moments it was queued and
-// confirmed, and whether a let-go took it back from a turn (interrupted). The id is what says the
-// task is the daemon's own delivery of a relaunch's record (supervise.Delivery.Relaunch), which a
-// reader of a run reads as no work of the claim's (supervise.HoldsTask: workflow's owed and
-// readyWorkerTask).
+// confirmed, whether a let-go took it back from a turn (interrupted), and the production check
+// look it was queued for with that look's id (check_look, check_opened_at, look_id). The
+// delivery id is what says the task is the daemon's own delivery of a relaunch's record
+// (supervise.Delivery.Relaunch), which a reader of a run reads as no work of the claim's
+// (supervise.HoldsTask: workflow's owed and readyWorkerTask), and the look and its id are what say
+// a look's task whose look no longer holds is no work either (LookHolds: readyWorkerTask).
 type RoleClaim struct {
 	State supervise.ClaimState
 	// Launch is the claim's launch (claims.generation, supervise.Claim.Generation). Its one reader
@@ -3579,7 +3650,8 @@ type RoleClaim struct {
 	// What they are for: a worker that waits on its own async job or subagent, and one whose own
 	// phase reminder is still ahead of it, take no step and are no workers nothing will prompt
 	// (workflow.SilentPhaseWorker). The idle release holds a pod on these same two readings
-	// (workflow's IdleRelease, IdleHoldBackgroundWork and IdleHoldReminder).
+	// (workflow's IdleRelease, IdleHoldBackgroundWork and IdleHoldReminder), the reminder only of
+	// the worker of the open phase that owes it, so not of the agent of a retro after a close.
 	ActivityAt             time.Time
 	ActivityBackground     bool
 	ActivityNextReminderAt time.Time
@@ -3759,6 +3831,90 @@ func PhaseRowOf(rows []PhaseRow, role claim.Role) PhaseRow {
 	return PhaseRow{}
 }
 
+// EntriesDiffer is whether entry, the one a claim serves (supervise.Claim.ServingAt, which api's
+// claimServes reads), and rowEntry, the one its role's phases row stands on
+// (PhaseRow.Entry), are both set and differ. Either one 0 is nothing to compare, for the reasons
+// the completion route's entry fence gives (api's entryFence). It is the one comparison that fence
+// and the owed answer (api's owedBy, through PhaseOwed) make, so the two routes read one rule.
+func EntriesDiffer(entry, rowEntry int64) bool {
+	return entry != 0 && rowEntry != 0 && entry != rowEntry
+}
+
+// PhaseOwed is whether a claim that works its issue's phase owes that phase's completion, from
+// the facts the record holds of it: serving, the run the claim serves, and generation, the
+// issue's; entry, the phase entry the claim serves (serving and entry as
+// supervise.Claim.ServingAt reads them), and rowEntry, the one its role's phases row stands on
+// (PhaseRow.Entry); completed, whether that row records the role's completion
+// (PhaseRow.Completed); mergeForwardHeld, whether a merge forward holds the role
+// (MergeForwardHolds, which the caller reads of the issue's pull request at the phase the issue
+// stands in); and merged, whether the issue stands in merging with its pull request merged
+// (MergedInMerging). It answers false for a claim that serves no run or a run the issue has left,
+// for one behind or above its row's entry (EntriesDiffer), for one whose completion the row
+// records, for one a merge forward holds and for one whose merging its merged pull request has
+// finished, and true otherwise. Whether the claim's role works the phase the issue stands in is
+// its caller's to ask first.
+//
+// It is the one rule the daemon holds a phase worker to wherever it asks whether that worker owes
+// its phase (dispatch://INFRA-2746 R1): the owed answer (api's owedBy), which tells the claim's
+// session whether it owes its phase; the idle release's reminder hold (workflow's IdleRelease,
+// IdleHoldReminder), which keeps a pod for a reminder only of a claim that owes its phase; and
+// the backstop of a released or pause-stopped worker (internal/daemon's getsBackstop, read by
+// armBackstops, projectPause.stopTx, and the paused cancel and the paused decline of a release),
+// which arms no wake for a claim that owes nothing but for two kinds of claim. The other two read
+// the owed answer's rule because a claim that owes nothing is reminded of nothing and mostly waits
+// on nothing a backstop stands in for: the silence sweep does not nudge a role whose completion
+// stands, so a hold on such a claim's reported wake would never end, and a backstop would wake it
+// every backstop_minutes to do nothing where any work it gets later comes as a task or a message
+// of the daemon's, which wakes the pod once it is sent. The two kinds the backstop keeps each hold
+// a task of the issue's run and phase that no turn has confirmed and that nothing else would bring
+// the pod back for; getsBackstop is their one statement (with internal/daemon's
+// holdsUndeliveredEntryTask and holdsUndeliveredNewsTask).
+func PhaseOwed(serving, generation uint64, entry, rowEntry int64, completed, mergeForwardHeld, merged bool) bool {
+	return serving != 0 && serving == generation && !EntriesDiffer(entry, rowEntry) && !completed && !mergeForwardHeld && !merged
+}
+
+// MergedInMerging is whether the issue stands in merging (at) with pr, its pull request, merged:
+// the fact that finishes merging, by the rule workflow.PhaseFinished applies, since the merger
+// merges and a merged root then stands in merging until the rest of its tree leaves, which can be
+// days. A merger in merging owes nothing once it holds (PhaseOwed), and owes the merge while the
+// pull request is not merged. A pull request the record does not hold (nil) is not merged.
+func MergedInMerging(pr *PullRequest, at phase.Phase) bool {
+	return at == phase.Merging && pr != nil && pr.State == PullRequestMerged
+}
+
+// FillIdleClaims gives each of claims, the claims of issue's pod as the idle view reads them
+// (pods.IdleView), what the record holds of its role while issue stands at at: the entry its
+// role's phases row stands on and whether that row records a completion (PhaseRowOf,
+// PhaseRow.Entry, PhaseRow.Completed), zero and false where the role has no row, whether a
+// merge forward of the issue's pull request holds the role (MergeForwardHolds), and whether that
+// pull request is merged while issue stands in merging (MergedInMerging). Those are the facts the
+// idle release's reminder hold reads beside each claim (workflow's IdleRelease, through
+// PhaseOwed), and the ones a backstop's writer reads of the one claim it would arm a backstop for
+// (internal/daemon's getsBackstop). It reads them through tx, the caller's own transaction, in two
+// statements whatever the number of claims: the issue's phases rows and its pull request's row
+// alone (Store.PullRequestRow), since it writes nothing back and reads none of what that pull
+// request remembers of its settled heads, as the completion route's position reads them (api's
+// handoffPosition). The store's idle view calls it through the reader the daemon hands it
+// (store.IdleRecords), since that package cannot import this one.
+func FillIdleClaims(ctx context.Context, store Store, tx pgx.Tx, issue string, at phase.Phase, claims []pods.IdleClaim) error {
+	rows, err := store.Phases(ctx, tx, issue)
+	if err != nil {
+		return err
+	}
+	pr, err := store.PullRequestRow(ctx, tx, issue)
+	if err != nil {
+		return err
+	}
+	merged := MergedInMerging(pr, at)
+	for i := range claims {
+		row := PhaseRowOf(rows, claims[i].Role)
+		claims[i].RowEntry, claims[i].RowCompleted = row.Entry, row.Completed()
+		claims[i].MergeForwardHeld = MergeForwardHolds(pr, at, claims[i].Role)
+		claims[i].MergedInMerging = merged
+	}
+	return nil
+}
+
 // Lingers says whether the root lingers after its close: its linger deadline is set, and
 // re-admission clears it.
 func (i Issue) Lingers() bool { return i.LingerUntil != nil }
@@ -3854,6 +4010,124 @@ func (i Issue) CarriesRun() bool { return i.Phase != phase.Admitted && i.Phase !
 // answer itself calls it too, so the rule it exercises is the one production runs.
 func PhaseHolds(issue *Issue, queuedFor phase.Phase, generation uint64) bool {
 	return issue == nil || (issue.Phase == queuedFor && (generation == 0 || generation == issue.Generation))
+}
+
+// LookHolds says whether a production check look's task (look, lookID) still holds against issue
+// and check: lookFails finds no reason. It holds while the issue and check exist, the check is
+// open, it is the check look names (NamedBy), look is its current look (Looks) and is open
+// (LookOpen), the issue is out of the workflow, and lookID is non-empty and equal to
+// check.CurrentLookID(). A delivery carrying no look id — one an older daemon queued — never
+// holds. It is the one definition of that question: the daemon answers supervise's Deps.LookHolds
+// with it (daemon's workflowRuntime.lookHolds, through ReadLookHolds). It formats no reason, so a
+// look that does not hold costs no allocation here.
+func LookHolds(issue *Issue, check *ProductionCheck, look supervise.CheckLook, lookID string) bool {
+	return lookFails(issue, check, look, lookID) == lookHoldsNoFailure
+}
+
+// LookGivesAnotherID says whether a production check look's task (look, lookID) is a task of the
+// check's current look that gives no look id or one that is not the check's current one: lookFails
+// finds lookNoID or lookOtherID, so the task fails on its look id alone. The boot asks it of the
+// tasks of an open look (workflow.Engine.RepairOpenChecks), beside LookHolds. Like LookHolds, it
+// formats no reason.
+func LookGivesAnotherID(issue *Issue, check *ProductionCheck, look supervise.CheckLook, lookID string) bool {
+	failure := lookFails(issue, check, look, lookID)
+	return failure == lookNoID || failure == lookOtherID
+}
+
+// lookFailure is the first reason a look's task does not hold (lookFails), which
+// WhyLookDoesNotHold words; lookHoldsNoFailure is a task that holds.
+type lookFailure uint8
+
+const (
+	lookHoldsNoFailure lookFailure = iota
+	lookNoIssue
+	lookNoCheck
+	lookIssueRunsAgain
+	lookCheckClosed
+	lookCheckReplaced
+	lookNoLook
+	lookNotCurrent
+	lookEnded
+	lookNoID
+	lookOtherID
+)
+
+// lookFails is the first reason a look's task (look, lookID) does not hold against issue and
+// check, in this order: no recorded issue, no check, the issue in the workflow, a closed check, a
+// check look does not name, no look, a look that is not the check's current one, a look that has
+// ended, no look id, and a look id that is not the check's current one.
+func lookFails(issue *Issue, check *ProductionCheck, look supervise.CheckLook, lookID string) lookFailure {
+	switch {
+	case issue == nil:
+		return lookNoIssue
+	case check == nil:
+		return lookNoCheck
+	case InWorkflow(*issue):
+		return lookIssueRunsAgain
+	case !check.Open():
+		return lookCheckClosed
+	case !check.NamedBy(look.OpenedAt):
+		return lookCheckReplaced
+	case look.Look <= 0:
+		return lookNoLook
+	case check.Looks != look.Look:
+		return lookNotCurrent
+	case !check.LookOpen:
+		return lookEnded
+	case lookID == "":
+		return lookNoID
+	case lookID != check.CurrentLookID():
+		return lookOtherID
+	default:
+		return lookHoldsNoFailure
+	}
+}
+
+// WhyLookDoesNotHold words the first reason a production check look's task (look, lookID) does
+// not hold against issue and check (lookFails, LookHolds), and is "" for a task that holds. The
+// words are the outbox's log of a check start row that finishes without acting (daemon's
+// checkLookHolds), which passes a recorded issue and a look above 0.
+func WhyLookDoesNotHold(issue *Issue, check *ProductionCheck, look supervise.CheckLook, lookID string) string {
+	switch lookFails(issue, check, look, lookID) {
+	case lookNoIssue:
+		return "the issue is not recorded"
+	case lookNoCheck:
+		return "the issue has no production check"
+	case lookIssueRunsAgain:
+		return fmt.Sprintf("the issue runs again (%s, %s)", issue.Phase, issue.Status)
+	case lookCheckClosed:
+		return fmt.Sprintf("the check closed as %s", check.Outcome)
+	case lookCheckReplaced:
+		return fmt.Sprintf("the check it names was replaced by the one opened %s", check.OpenedAt.UTC().Format(time.RFC3339))
+	case lookNoLook:
+		return "the task names no look"
+	case lookNotCurrent:
+		return fmt.Sprintf("the check is at look %d", check.Looks)
+	case lookEnded:
+		return "the look has ended"
+	case lookNoID:
+		return "the row gives no look id: an older daemon queued it"
+	case lookOtherID:
+		return "the row's look id is not the id the check holds for the look"
+	default:
+		return ""
+	}
+}
+
+// ReadLookHolds reads key's issue and production check in tx and answers LookHolds over them.
+// Each caller keeps its own transaction and its own wrapping of a failed read: the daemon's look
+// fence (daemon's workflowRuntime.lookHolds) and the fresh session's test of the task it owes
+// (api's owesTask).
+func ReadLookHolds(ctx context.Context, store Store, tx pgx.Tx, key string, look supervise.CheckLook, lookID string) (bool, error) {
+	issue, err := store.Issue(ctx, tx, key)
+	if err != nil {
+		return false, err
+	}
+	check, err := store.ProductionCheck(ctx, tx, key)
+	if err != nil {
+		return false, err
+	}
+	return LookHolds(issue, check, look, lookID), nil
 }
 
 // ParentOf is an observed parent key as a record holds it: nil for none. Dispatch says "no parent"

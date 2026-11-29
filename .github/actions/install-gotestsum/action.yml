@@ -1,13 +1,12 @@
 name: Install gotestsum
 description: >-
-  Installs gotestsum, which .github/scripts/go-test.sh runs every Go test under so the log names
-  each test's result and a merge group runs a failed test once more, and puts it on PATH for the
-  job's later steps.
+  Installs gotestsum, the tool that records go test events, and puts it on PATH for the job's
+  later steps.
 
-  The `gotestsum` row of .github/ci-tools.yaml, or its `gotestsum-aarch64` row on an arm64
-  runner, names the version, the one sha256 of the whole release tarball that both sources are
-  checked against, and the second source this install reads when GitHub's release assets do not
-  serve the bytes: the copy of that tarball in ghcr.io/cybermonklabs/legion/ci.
+  The `gotestsum` row of .github/ci-tools.yaml, or its `gotestsum-aarch64` row on an arm64 runner,
+  names the version, the one sha256 of the whole release tarball that both sources are checked
+  against, and the second source this install reads when GitHub's release assets do not serve the
+  bytes: the copy of that tarball in ghcr.io/cybermonklabs/legion/ci.
 runs:
   using: composite
   steps:
@@ -31,3 +30,4 @@ runs:
         mkdir -p "$RUNNER_TEMP/gotestsum"
         tar -xzf "$tarball" -C "$RUNNER_TEMP/gotestsum" gotestsum
         echo "$RUNNER_TEMP/gotestsum" >> "$GITHUB_PATH"
+        "$RUNNER_TEMP/gotestsum/gotestsum" --version

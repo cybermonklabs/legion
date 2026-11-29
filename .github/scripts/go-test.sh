@@ -2,8 +2,8 @@
 # .github/scripts/go-test.sh
 #
 # Runs one `go test` command of a CI job under gotestsum, the way every Go test step of a job
-# ci-ok needs runs its tests, so the log names each test's result, a jsonfile of the run is kept
-# for the job's upload, and a merge group runs a failed test once more:
+# ci-ok needs runs its tests, so the log names each test's result, the run's test2json events are
+# kept for the job's artifact, and a merge group runs a failed test once more:
 #
 #   go-test.sh [--race-memory] go [-C DIR] test [GO TEST ARGUMENT]...
 #
@@ -26,7 +26,7 @@
 # and `--- PASS`, `--- FAIL` or `--- SKIP` line, and gotestsum's summary after them.
 #
 # RETRY is `--rerun-fails=1 --rerun-fails-run-root-test --rerun-fails-abort-on-data-race
-# --rerun-fails-report <JSONFILE less .json>.rerun-fails.txt`, with
+# --rerun-fails-report <JSONFILE less .jsonl>.rerun-fails.txt`, with
 # `--rerun-fails-max-failures=N` where GO_TEST_RERUN_MAX_FAILURES is N. It is on when
 # GITHUB_EVENT_NAME is merge_group and off on every other event: a test that fails runs once more,
 # from its root test, and passing then passes the step, which ci-ok names as a test that passed
@@ -61,12 +61,14 @@
 # the process tree every 5 s, names the tests running at each sample from the jsonfile as it
 # grows, and fails the step when the peak passes RACE_MEM_LIMIT_KB although every test passed.
 #
-# JSONFILE is GO_TEST_JSONFILE where a script that reads it afterwards names it - a bare file name
-# ending in .json goes under REPORTS, a path stays where it says - else REPORTS/<GITHUB_JOB>-<n>.json,
-# n the next number free there, so the steps of one job never share a file. REPORTS is
-# GO_TEST_REPORTS, else $RUNNER_TEMP/go-test-reports on a runner, else
-# ${TMPDIR:-/tmp}/go-test-reports. The jsonfile and the rerun report stay there for the job's step
-# .github/actions/go-test-upload, the one before its ci-ok report, which uploads them for ci-ok.
+# JSONFILE, gotestsum's --jsonfile, is GO_TEST_JSONFILE where a script that reads it afterwards
+# names it - a bare file name ending in .jsonl goes under EVENTS, a path stays where it says - else
+# EVENTS/<GITHUB_JOB>-<n>.jsonl, n the next number free there, so no two go test runs of one job
+# share a file. EVENTS is GO_TEST_EVENTS_DIR, else $RUNNER_TEMP/go-test-events on a runner, else
+# ${TMPDIR:-/tmp}/go-test-events. gotestsum appends every attempt's events to the one jsonfile, and
+# the rerun report goes beside it. Both stay there for the job's step
+# .github/actions/go-test-events-upload, after its last go test step, which uploads the directory
+# as the artifact go-test-events-<check run id> (docs/testing.md, "Which tests a CI job ran").
 # `go-test.sh --path NAME` prints where the bare name NAME goes, for a script that reads the
 # jsonfile after the run.
 #
@@ -84,7 +86,7 @@
 set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-reports=${GO_TEST_REPORTS:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/go-test-reports}
+events=${GO_TEST_EVENTS_DIR:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/go-test-events}
 
 # The go build and test flags that take a value as the next argument when written without `=`
 # (`go help build`, `go help testflag`). Every other flag is a boolean, or written `-flag=value`.
@@ -123,9 +125,9 @@ if [ "${1:-}" = --as-go ]; then
 fi
 
 if [ "${1:-}" = --path ]; then
-  [ $# -eq 2 ] && [[ "$2" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*\.json$ ]] ||
-    usage "--path takes one bare file name ending in .json"
-  echo "$reports/$2"
+  [ $# -eq 2 ] && [[ "$2" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*\.jsonl$ ]] ||
+    usage "--path takes one bare file name ending in .jsonl"
+  echo "$events/$2"
   exit 0
 fi
 
@@ -194,16 +196,16 @@ command -v gotestsum >/dev/null 2>&1 ||
 
 if [ -n "${GO_TEST_JSONFILE:-}" ]; then
   jsonfile=$GO_TEST_JSONFILE
-  [[ "$jsonfile" == *.json ]] || usage "GO_TEST_JSONFILE is \"$jsonfile\", not a file name or path ending in .json"
-  [[ "$jsonfile" == */* ]] || jsonfile="$reports/$jsonfile"
+  [[ "$jsonfile" == *.jsonl ]] || usage "GO_TEST_JSONFILE is \"$jsonfile\", not a file name or path ending in .jsonl"
+  [[ "$jsonfile" == */* ]] || jsonfile="$events/$jsonfile"
   mkdir -p "$(dirname "$jsonfile")"
 else
-  mkdir -p "$reports"
+  mkdir -p "$events"
   n=1
-  while [ -e "$reports/${GITHUB_JOB:-go-test}-$n.json" ]; do n=$((n + 1)); done
-  jsonfile="$reports/${GITHUB_JOB:-go-test}-$n.json"
+  while [ -e "$events/${GITHUB_JOB:-go-test}-$n.jsonl" ]; do n=$((n + 1)); done
+  jsonfile="$events/${GITHUB_JOB:-go-test}-$n.jsonl"
 fi
-rerun_report="${jsonfile%.json}.rerun-fails.txt"
+rerun_report="${jsonfile%.jsonl}.rerun-fails.txt"
 # A file an earlier run left under this name is no part of this run.
 rm -f "$jsonfile" "$rerun_report"
 

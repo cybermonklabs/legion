@@ -6,6 +6,9 @@
 # variable unset, or with a t.Skip left in one of its tests, reads as green. This script runs the
 # packages under gotestsum, through .github/scripts/go-test.sh, and counts the skips in the
 # jsonfile that run writes, and fails on any.
+# On CI, the jsonfile is $RUNNER_TEMP/go-test-events/database-skips-*.jsonl, kept for the job's
+# artifact with go-test.sh's rerun report beside it. Locally it is a temporary file, removed on
+# exit.
 #
 #   database-skips.sh [--var NAME]... [--race] [--timeout D] [--skip PATTERN] [--count-table] [-run=PATTERN] [PACKAGE...]
 #   database-skips.sh --report FILE [PACKAGE...]
@@ -22,11 +25,9 @@
 # a merge group runs a failed test once more (go-test.sh's header says when, and what it refuses
 # to rerun). Then it reads the jsonfile, every attempt of the run, taking each test's result from
 # the last attempt that ran it (.github/scripts/go-test.jq, last_attempt_results): a test that
-# failed once and passed on its rerun passed. The jsonfile is
-# `<GITHUB_JOB>-database-skips-<pid>.json` under go-test.sh's reports directory, which the job
-# uploads. `--var NAME` names a variable the packages need, and repeats; with none
-# it is BROKER_TEST_DATABASE_URL. When a named variable is unset or empty it prints
-# `database_skips=UNKNOWN` naming it and exits 1, and runs no test. `--race` adds -race.
+# failed once and passed on its rerun passed. `--var NAME` names a variable the packages need, and
+# repeats; with none it is BROKER_TEST_DATABASE_URL. When a named variable is unset or empty it
+# prints `database_skips=UNKNOWN` naming it and exits 1, and runs no test. `--race` adds -race.
 # `--timeout D` sets the -timeout, and without it the -timeout is ${GO_TEST_TIMEOUT:-15m}. The
 # -timeout bounds each package's test binary, not the run, since go test runs the packages
 # several at a time, so a caller that must bound the run sets a limit of its own (CI's steps do).
@@ -53,7 +54,7 @@
 # failure of theirs fails go test and so this script. A run whose PACKAGEs hold no package of the
 # table counts nothing, and says so: it prints `database_skips=NONE` and passes or fails on go
 # test's result alone. It needs a PACKAGE.
-# `--report FILE` reads FILE instead and runs nothing, which the controls use; the six options
+# `--report FILE` reads FILE instead: it runs no test and writes no events. The six options
 # that shape a run (--var, --race, --timeout, --skip, --count-table, -run) are refused beside it.
 #
 # It prints each skipped test of a package the patterns name (as `go list` names them under the
@@ -325,16 +326,20 @@ listed="$(jq -R -s -c '[split("\n")[] | select(length > 0) | split(" ") | {(.[0]
 under='def under($pkg): $listed[$pkg] == true;'
 
 if [ -z "$report" ]; then
-  jsonfile="${GITHUB_JOB:-local}-database-skips-$$.json"
-  report="$("$scripts/go-test.sh" --path "$jsonfile")"
+  if [ -n "${RUNNER_TEMP:-}" ]; then
+    mkdir -p "$RUNNER_TEMP/go-test-events"
+    report="$(mktemp --suffix=.jsonl "$RUNNER_TEMP/go-test-events/database-skips-XXXXXX")"
+  else
+    report="$work/report.jsonl"
+  fi
   # tested is what go test runs: the counted packages, or with --count-table every package the
   # patterns name, in go list's order.
   tested=("${runs[@]}")
   [ -z "$count_table" ] || tested=("${given[@]}")
   go_test_exit=0
   # go-test.sh prints gotestsum's test log to stdout as the tests run and leaves the jsonfile at
-  # $report for the job's upload; its stderr, go test's own among it, is printed with the failures.
-  GO_TEST_JSONFILE="$jsonfile" "$scripts/go-test.sh" go test -count=1 "${race[@]}" "${skip[@]}" "${run[@]}" \
+  # $report; its stderr, go test's own among it, is printed with the failures.
+  GO_TEST_JSONFILE="$report" "$scripts/go-test.sh" go test -count=1 "${race[@]}" "${skip[@]}" "${run[@]}" \
     -timeout "${timeout:-${GO_TEST_TIMEOUT:-15m}}" "${tested[@]}" 2>"$work/stderr" || go_test_exit=$?
 fi
 

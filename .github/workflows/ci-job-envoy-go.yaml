@@ -8,18 +8,8 @@ name: CI job envoy-go
 # The split is for the filters. This job's filter names this file beside ci.yaml, so a change to
 # these steps selects this job alone, where a change to ci.yaml selects every job.
 #
-# The unit step runs in legs, all at the same time: envoy-go-legs runs it once per leg, each over
-# the packages .github/go-legs.yaml lists for that leg under envoy-go, by area (the broker, Dispatch,
-# the rest), with the step's one text, and .github/scripts/go_legs.py fails the step when that
-# file does not run each package of the module exactly once. The job's other steps run no leg's
-# packages and run beside the legs, each kind on a runner of its own: envoy-go-alone the rows that
-# measure time, on a runner nothing else loads; envoy-go-race-impossible the rest of the plain run
-# the race build cannot make; envoy-go-skips the skip counter's test, the store-form count, the
-# run of the built agent-secrets against moto, the compile of cmd/dispatch's basebuild files and
-# the route adopter; envoy-go-natslive the container-backed NATS matrix, the integration suite
-# and the callout check; and envoy-go-differential the pmdoc differential. The job envoy-go waits
-# for all of them and passes only when every one passed: it carries the check-run name
-# `envoy-go / envoy-go` that the one job had before the legs.
+# Six unit legs and five other jobs run beside one another. The envoy-go job waits for all of
+# them and keeps the check-run name `envoy-go / envoy-go`.
 # why: .github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs
 #
 # Each job's last step reports ci-ok for the caller: on a merge-group run this job's own result
@@ -101,7 +91,8 @@ jobs:
           token: ''
           cache: false
       # The unit step runs its go test under .github/scripts/go-test.sh, through database-skips.sh.
-      - uses: ./.github/actions/install-gotestsum
+      - name: Install gotestsum
+        uses: ./.github/actions/install-gotestsum
       # go-envoy-test: the envoy module's test binaries, which the jobs of this file build between
       # them, each its share, and no other job builds, so they keep a family of their own.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
@@ -146,12 +137,17 @@ jobs:
         run: |
           # shellcheck disable=SC2016 # $1 and $2 are the inner bash's arguments, expanded there
           nohup bash -c 'while :; do docker exec "$1" psql -U postgres -Atc "select count(*) from pg_stat_activity where backend_type = '"'"'client backend'"'"'" >> "$2" 2>/dev/null; sleep 2; done' _ "${{ job.services.postgres.id }}" "$RUNNER_TEMP/pg-connections.txt" >/dev/null 2>&1 &
-      # Each leg runs the packages .github/go-legs.yaml lists for its number under envoy-go, through
-      # database-skips.sh --count-table, which fails on a skip of the broker's packages; the -skip
-      # names rows other jobs run. The -timeout 20m bounds each package's test binary, and a leg's
-      # packages run several at a time, so one ends up to 20 minutes after its own start: no leg's
-      # packages sum to 40 minutes of package time (.github/go-legs.yaml's times), so each starts
-      # within the first 10, and the step's limit of 30 leaves it its whole -timeout, and its dump.
+      # go_legs.py checks the leg and `elsewhere` lists against `go list ./...`. `unlisted` puts a
+      # new package in leg 6 with a warning. pipefail makes a refused list fail the step.
+      # ci_job_reads.py's hold_envoy_legs keeps `elsewhere` in sync with the jobs that run those
+      # packages. For the package split and the exceptions:
+      # why: .github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs
+      # Each leg's packages run through database-skips.sh --count-table, which fails on a skip of
+      # the broker's packages; the -skip names rows other jobs run. The -timeout 20m bounds each
+      # package's test binary, and a leg's packages run several at a time, so one ends up to 20
+      # minutes after its own start: no leg's packages sum to 40 minutes of package time
+      # (.github/go-legs.yaml's times), so each starts within the first 10, and the step's limit of
+      # 30 leaves it its whole -timeout, and its dump.
       # why: .github/ci-notes/ci.md#what-envoy-gos-unit-legs-run-leave-out-and-count
       - name: Unit test envoy Go package
         timeout-minutes: 30
@@ -178,11 +174,14 @@ jobs:
           else
             echo "pg connections: UNKNOWN, no sample was taken (max_connections ${allowed:-UNKNOWN})"
           fi
-      - name: Upload this leg's gotestsum reports
+      # Keep each Go run's test2json events, including on failure.
+      # why: docs/testing.md#which-tests-a-ci-job-ran
+      - name: Upload the go test events
         if: always()
-        uses: ./.github/actions/go-test-upload
+        uses: ./.github/actions/go-test-events-upload
         with:
-          name: envoy-go-legs-${{ matrix.leg }}
+          check-run-id: ${{ job.check_run_id }}
+
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -239,7 +238,8 @@ jobs:
           token: ''
           cache: false
       # Every go test below runs under .github/scripts/go-test.sh.
-      - uses: ./.github/actions/install-gotestsum
+      - name: Install gotestsum
+        uses: ./.github/actions/install-gotestsum
       # go-envoy-test: the envoy module's test binaries, which the jobs of this file build between
       # them, each its share, and no other job builds, so they keep a family of their own.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
@@ -321,11 +321,14 @@ jobs:
         env:
           DISPATCH_XID_REQUIRE_GAP_JUDGMENT: "1"
           STORETEST_TEARDOWN_HOLD: "8s"
-      - name: Upload this job's gotestsum reports
+      # Keep each Go run's test2json events, including on failure.
+      # why: docs/testing.md#which-tests-a-ci-job-ran
+      - name: Upload the go test events
         if: always()
-        uses: ./.github/actions/go-test-upload
+        uses: ./.github/actions/go-test-events-upload
         with:
-          name: envoy-go-alone
+          check-run-id: ${{ job.check_run_id }}
+
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -375,7 +378,8 @@ jobs:
           token: ''
           cache: false
       # The four go tests below run under .github/scripts/go-test.sh.
-      - uses: ./.github/actions/install-gotestsum
+      - name: Install gotestsum
+        uses: ./.github/actions/install-gotestsum
       # go-envoy-test: the envoy module's test binaries, which the jobs of this file build between
       # them, each its share, and no other job builds, so they keep a family of their own.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
@@ -427,11 +431,14 @@ jobs:
           DISPATCH_TEST_DATABASE_URL='postgres://postgres:ci@localhost:5433/postgres?sslmode=disable' ../../.github/scripts/go-test.sh go test -count=1 -timeout 10m -run '^(TestThePrioritiesReadAnswersAsTheMergeBaseAnswers|TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan|TestThePrioritiesReadKeepsItsPlansWithAProjectNamed|TestThePrioritiesReadWalksIssuesOnceOnTheCorpus)$' ./internal/dispatch/api
           ../../.github/scripts/go-test.sh go test -count=1 -exec 'env GODEBUG=checkfinalizers=1' -timeout 10m -run '^(TestARoomFedOnlyByAgentWritesKeepsMemoryWithinTheBound|TestRenderReuseARandomisedEditStorm|TestRenderReuseAReplicaReplaysTheRoomsFormattingExactly|TestUploadsOverOpenAnchorsKeepMemoryWithinTheBound|TestUploadsToARoomInUseKeepMemoryWithinTheBound)$' ./internal/dispatch/docs
         working-directory: packages/envoy
-      - name: Upload this job's gotestsum reports
+      # Keep each Go run's test2json events, including on failure.
+      # why: docs/testing.md#which-tests-a-ci-job-ran
+      - name: Upload the go test events
         if: always()
-        uses: ./.github/actions/go-test-upload
+        uses: ./.github/actions/go-test-events-upload
         with:
-          name: envoy-go-race-impossible
+          check-run-id: ${{ job.check_run_id }}
+
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -489,7 +496,8 @@ jobs:
           cache: false
       # backend-count.sh and database-skips.sh run their go test under .github/scripts/go-test.sh,
       # and so does the route adopter's step.
-      - uses: ./.github/actions/install-gotestsum
+      - name: Install gotestsum
+        uses: ./.github/actions/install-gotestsum
       # go-envoy-test: the envoy module's test binaries, which the jobs of this file build between
       # them, each its share, and no other job builds, so they keep a family of their own.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
@@ -572,11 +580,14 @@ jobs:
         timeout-minutes: 5
         run: ../../.github/scripts/go-test.sh go test -count=1 -timeout 4m ./cmd/dispatch-route-adopt/
         working-directory: packages/envoy
-      - name: Upload this job's gotestsum reports
+      # Keep each Go run's test2json events, including on failure.
+      # why: docs/testing.md#which-tests-a-ci-job-ran
+      - name: Upload the go test events
         if: always()
-        uses: ./.github/actions/go-test-upload
+        uses: ./.github/actions/go-test-events-upload
         with:
-          name: envoy-go-skips
+          check-run-id: ${{ job.check_run_id }}
+
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -633,7 +644,8 @@ jobs:
           token: ''
           cache: false
       # The natslive step's and the integration step's go tests run under .github/scripts/go-test.sh.
-      - uses: ./.github/actions/install-gotestsum
+      - name: Install gotestsum
+        uses: ./.github/actions/install-gotestsum
       # go-envoy-test: the envoy module's test binaries, which the jobs of this file build between
       # them, each its share, and no other job builds, so they keep a family of their own.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
@@ -696,11 +708,14 @@ jobs:
         env:
           LEGION_TEST_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
         working-directory: packages/envoy
-      - name: Upload this job's gotestsum reports
+      # Keep each Go run's test2json events, including on failure.
+      # why: docs/testing.md#which-tests-a-ci-job-ran
+      - name: Upload the go test events
         if: always()
-        uses: ./.github/actions/go-test-upload
+        uses: ./.github/actions/go-test-events-upload
         with:
-          name: envoy-go-natslive
+          check-run-id: ${{ job.check_run_id }}
+
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

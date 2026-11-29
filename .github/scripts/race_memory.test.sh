@@ -3,7 +3,8 @@
 # step and names the tests that were running, read from the file the command's `--jsonfile`
 # names as it grows, a run within the limit ends with the peak, the command's own output passes
 # through as it stands, a command given no `--jsonfile` is refused, and a line names at most
-# NAMES_BYTES of tests.
+# NAMES_BYTES of tests. The command's jsonfile stays as the command wrote it, and the script keeps
+# no file of its own, on a runner or off one.
 #
 # Each case runs the real script around a stand-in command — a shell or a Python program that
 # writes a -json stream to the file its `--jsonfile` names and grows — so no Go, no race binary
@@ -21,6 +22,8 @@ shopt -s inherit_errexit
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 sampler="$script_dir/race_memory.py"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
 
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
@@ -39,9 +42,6 @@ run_sampler() {
   status=$?
   set -e
 }
-
-work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
 
 # peak <python expression over race_memory>: the peak functions called with no process involved.
 peak() {
@@ -188,6 +188,32 @@ check "says the running tests are read from the command's --jsonfile" \
 check "runs nothing" "$(is "$(contains "$out" '^ran$')" false)"
 run_sampler '' gotestsum --packages ./... -- --jsonfile after-the-separator.json
 check "a --jsonfile after the command's -- is go test's, and is refused too" "$(is "$status" 2)"
+
+echo "case: the events stay in the command's jsonfile as it wrote them, and the script keeps none"
+# The command's jsonfile is the run's test2json events for the job's artifact: go-test.sh names it
+# in $RUNNER_TEMP/go-test-events. The script reads it and writes no file of its own, there or
+# anywhere else, so the artifact holds each event once, as gotestsum wrote it.
+mkdir -p "$work/artifact/go-test-events" "$work/local"
+printf '%s\n' '{"Action": "run", "Test": "TestFixture"}' \
+  ' { "Action": "pass", "Test": "TestFixture" }' >"$work/want.jsonl"
+writer='
+import shutil, sys
+shutil.copyfile(sys.argv[1], sys.argv[3])
+print("not JSON")
+'
+RUNNER_TEMP="$work/artifact" run_sampler '' python3 -c "$writer" "$work/want.jsonl" \
+  --jsonfile "$work/artifact/go-test-events/fixture.jsonl"
+check "exits 0" "$(is "$status" 0)"
+check "the command's own line reaches the log" "$(contains "$out" '^not JSON$')"
+check "the events directory holds the command's jsonfile alone, byte for byte as it wrote it" \
+  "$([ "$(ls "$work/artifact/go-test-events")" = fixture.jsonl ] &&
+    cmp -s "$work/want.jsonl" "$work/artifact/go-test-events/fixture.jsonl" && echo true || echo false)"
+
+local_status=0
+env -u RUNNER_TEMP TMPDIR="$work/local" "$sampler" python3 -c "$writer" "$work/want.jsonl" \
+  --jsonfile "$work/local.jsonl" >"$work/local.log" 2>&1 || local_status=$?
+check "the local run exits 0" "$(is "$local_status" 0)"
+check "the local run leaves no file of its own" "$(is "$(find "$work/local" -mindepth 1 -print)" '')"
 
 echo "case: a line names at most NAMES_BYTES of tests and counts the rest"
 # 3,000 tests running at once, each name about as long as a generated table's subtest: main's

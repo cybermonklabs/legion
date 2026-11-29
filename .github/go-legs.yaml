@@ -394,6 +394,7 @@ packages/envoy:
       - internal/dispatch/githubapp/githubapptest
       - internal/dispatch/retry
       - internal/dispatch/api/apitest
+      - internal/dispatch/api/apicode
       - internal/dispatch/docs/crafted
       - internal/dispatch/docs/docstest
       - internal/dispatch/embed/embedtest
@@ -405,6 +406,7 @@ packages/envoy:
       - internal/dispatch/refs/refstest
       - internal/dispatch/textversions/textversionstest
       - internal/legionagents
+      - internal/legionrole
       - natsversion
       - internal/oidc/oidctest
       - internal/contracts
@@ -477,6 +479,7 @@ packages/envoy:
       - subjectforms
       - testnatsimages
       - testnatsinprocess
+      - testnatscallout
       - internal/alonetest
       - internal/clock
       - internal/clock/clocktest

@@ -121,7 +121,8 @@ FORCED_ORDER = "go test -tags odatrace -race -count=1 -timeout 10m -run '^TestFo
 # runs it under gotestsum with the same packages and flags, so no entry writes the wrapper.
 AUDITED_SCRIPTS = {
     # It moves into packages/envoy (`cd "$(dirname "$0")/.."`) and runs one `go test -count=1`
-    # over its packages under .github/scripts/go-test.sh, then counts the skips in its jsonfile.
+    # over its packages under .github/scripts/go-test.sh, then counts the skips in its jsonfile,
+    # which it keeps for the job's artifact when RUNNER_TEMP is set.
     # With no package argument it counts its DEFAULT_PACKAGES, ./internal/cipher/...,
     # ./cmd/cipherd/ and ./internal/holdrecord/, less the import paths its DEFAULT_EXCEPT takes out
     # of `go list` of them with `grep -Ev`, none today since that pattern is empty
@@ -130,8 +131,8 @@ AUDITED_SCRIPTS = {
     # those packages, `--race` adds -race, `--skip P` adds -skip P, `--timeout D` sets the
     # -timeout, and `--var NAME` decides only whether it runs at all. `--count-table` runs every
     # package its arguments name, in go list's order, and counts the table's among them; it changes
-    # what is counted, never what runs. With `--report FILE` it reads a report and runs no test.
-    # `-run=^(Name|...)$`, which a leg pipes in with its package, adds that -run.
+    # what is counted, never what runs. With `--report FILE` it reads a report, runs no test and
+    # writes no events. `-run=^(Name|...)$`, which a leg pipes in with its package, adds that -run.
     # envoy-go-race-api's legs and envoy-go's unit legs pass an xargs argument list below, each
     # leg's packages (and group) after it.
     "packages/envoy/scripts/database-skips.sh": AuditedScript(
@@ -144,14 +145,14 @@ AUDITED_SCRIPTS = {
             "--var DISPATCH_TEST_DATABASE_URL --var BROKER_TEST_DATABASE_URL --race --timeout 70m":
                 "go test -count=1 -race -timeout 70m",
         },
-        sha256="fa1014e217cbc1dd89179a65b17cd64f1f57c0830dafec167e440c36143214a2",
+        sha256="9d577c9efca2827f2769954b20a3fb1b51489aa06c07dce793daa6e25b495a6b",
     ),
     # It moves into packages/envoy (`cd "$(dirname "$0")/.."`) and runs one `go test -count=1
     # -timeout "${GO_TEST_TIMEOUT:-5m}" -run '^(TEST|…)$'` under .github/scripts/go-test.sh over the
     # packages before its `--`, the -run built from the test names after it, then counts each
-    # test's `aws` and `gcp` passes in the jsonfile's last attempts. GO_TEST_SKIP adds a -skip,
-    # which no step sets, and envoy-go's job sets neither variable. envoy-go's count step passes
-    # the argument list below.
+    # test's `aws` and `gcp` passes in the jsonfile's last attempts. It keeps the jsonfile for the
+    # job's artifact when RUNNER_TEMP is set. GO_TEST_SKIP adds a -skip. The job sets neither
+    # GO_TEST_SKIP nor GO_TEST_TIMEOUT. envoy-go's count step passes the argument list below.
     "packages/envoy/scripts/backend-count.sh": AuditedScript(
         module="packages/envoy",
         commands={
@@ -159,13 +160,14 @@ AUDITED_SCRIPTS = {
                 f"go test -count=1 -timeout 5m -run '^({'|'.join(BACKEND_COUNT_TESTS)})$' "
                 "./cmd/cipher/ ./internal/cipher/api/",
         },
-        sha256="e8b0c1506f131aa80d4e7f8d2ccd9cc7220ae901e3f41b8bdd72f7fd3b7da8c7",
+        sha256="300814c53880b681960df2aea899f16e615ce59e3cc723fb21c5d29ec2c4aa2d",
     ),
     # It moves into packages/envoy/infra (`cd "$(dirname "$0")/.."`) and, given `run`, runs one
-    # `go test -count=1 -race` under .github/scripts/go-test.sh over the packages `go list ./...`
-    # prints less those its EXCLUDE, '/internal/textcheck$' (ci_job_reads.INFRA_PLAIN_PATTERN),
-    # matches, with no -tags, -run or -skip. Given `compile`, it builds those race test binaries
-    # and runs none, which ci-caches.yaml's envoy-infra fill alone does, outside ci.yaml.
+    # `go test -count=1 -race` under .github/scripts/go-test.sh, whose gotestsum writes the run's
+    # test2json events to a file of their own, over the packages `go list ./...` prints less those
+    # its EXCLUDE, '/internal/textcheck$' (ci_job_reads.INFRA_PLAIN_PATTERN), matches, with no
+    # -tags, -run or -skip. Given `compile`, it builds those race test binaries and runs none,
+    # which ci-caches.yaml's envoy-infra fill alone does, outside ci.yaml.
     # envoy-infra-build's unit step passes `run`. Until this entry the expansion skipped that step,
     # so neither of its verdicts saw the module's race run: every untagged test of infra/core,
     # infra/seed and infra/gcp read as compiled by the natslive step and run by no step, and
@@ -175,16 +177,16 @@ AUDITED_SCRIPTS = {
         commands={
             "run": "go list ./... | grep -Ev '/internal/textcheck$' | xargs go test -count=1 -race",
         },
-        sha256="50c61cbc6bfd19697fe7c7741afbe268fa9105079868570a53f47c91d32a912d",
+        sha256="7c004c7772e2c2d5482c6d1853cce564bd6b097dd1541d103527fdc1e6ba8e9b",
     ),
     # It moves into packages/envoy/infra (`cd "$(dirname "$0")/.."`), takes the packages to run as
     # its arguments and refuses none, reads each one's -run from go-tagged-tests.sh's natslive list
     # before any run starts, then runs one `go test -count=1 -timeout 25m -tags natslive -run
     # <that package's list> <package>` per package under .github/scripts/go-test.sh, each with a
-    # jsonfile of its own (GO_TEST_JSONFILE), the three at once in the background, and waits for
-    # each by process id. What it runs is the go tests below, one per package with its own list,
-    # exactly as the step ran them one after another before it ran them at once; its output files,
-    # its jsonfiles' names, its headings and its exit status carry no test. envoy-infra-go's
+    # test2json file of its own (GO_TEST_JSONFILE), the three at once in the background, and waits
+    # for each by process id. What it runs is the go tests below, one per package with its own
+    # list, exactly as the step ran them one after another before it ran them at once; its event
+    # files, its text logs, its headings and its exit status carry no test. envoy-infra-go's
     # natslive step passes the argument list below (ci_job_reads.INFRA_NATSLIVE_PACKAGES), so a
     # package added or dropped moves the step's own run: line and this entry together.
     "packages/envoy/infra/scripts/natslive.sh": AuditedScript(
@@ -195,7 +197,7 @@ AUDITED_SCRIPTS = {
                                    "  go test -count=1 -timeout 25m -tags natslive -run \"$pattern\" \"$pkg\"\n"
                                    "done",
         },
-        sha256="64265ade73fd295dcac927888b04c227375d2b88ed2a91e52695039e5b38d362",
+        sha256="7d94df4705dc8bfb4773490fb56191d7b4209ccbd1440754a0a3f0232ed08fc1",
     ),
     # It moves into the module its -C names, from the caller's directory (packages/envoy without
     # one), builds a hooked copy of nats-server, and runs one `go test -tags odatrace -race
@@ -213,20 +215,22 @@ AUDITED_SCRIPTS = {
             "-server 2.10.29 ./internal/testnats/hooktest/": f"{FORCED_ORDER} ./internal/testnats/hooktest/",
         },
         modules={"-C packages/daemon ./internal/testnats/": "packages/daemon"},
-        sha256="2d3891be59975ab79c860981e7f9b6fa7173fe0f013e079a546162c8d938e576",
+        sha256="5e1fd0bdc43db530ae308a7c9e369e749e2d2730b73dbaa87204336430fe1270",
         search_only=True,
     ),
     # forced-order.sh's own test, which envoy-go-race's leg 6 runs from packages/envoy with no
-    # argument. Of its five cases one gets as far as a go test: forced-order.sh over the fixture
-    # package ./internal/testnats/hooktest/skiponly/, whose one forced-order test skips itself,
-    # the refusal that case holds; the other four are refused before anything is built
-    # (dispatch://INFRA-3411's test-value-md, row 9.8). So the step runs that package's tests,
+    # argument. Of its nine cases one runs a go test of this repository's packages: forced-order.sh
+    # over the fixture package ./internal/testnats/hooktest/skiponly/, whose one forced-order test
+    # skips itself, the refusal that case holds; the other four refusals are refused before
+    # anything is built (dispatch://INFRA-3411's test-value-md, row 9.8), the summary case runs
+    # forced-order.sh over a module the test writes under its temporary directory, and the three
+    # stream cases run a stand-in go that compiles nothing. So the step runs that package's tests,
     # under forced-order.sh's command. The test-reach search alone reads it, as it does that
     # script.
     "packages/envoy/scripts/forced-order.test.sh": AuditedScript(
         module="packages/envoy",
         commands={"": f"{FORCED_ORDER} ./internal/testnats/hooktest/skiponly/"},
-        sha256="7a00345dc6c667859f24c158b0ad58e58e7f6d58eb0b34fa4b23f6ea3b19abc1",
+        sha256="56f8a42b4b9217c0304f3fe176eeb78cd308f7697b6dcfd3b3598ef06c8f9472",
         search_only=True,
     ),
 }

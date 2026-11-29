@@ -89,7 +89,8 @@ jobs:
           token: ''
           cache: false
       # The race step runs its go test under .github/scripts/go-test.sh, through database-skips.sh.
-      - uses: ./.github/actions/install-gotestsum
+      - name: Install gotestsum
+        uses: ./.github/actions/install-gotestsum
       # go-envoy-race, restored only, as envoy-go-race restores it.
       # why: .github/ci-notes/ci-caches.md#the-envoy-race-lanes-family
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
@@ -178,11 +179,14 @@ jobs:
             echo "pg connections: UNKNOWN, no sample was taken (max_connections ${allowed:-UNKNOWN})"
           fi
 
-      - name: Upload this leg's gotestsum reports
+      # Keep each Go run's test2json events, including on failure.
+      # why: docs/testing.md#which-tests-a-ci-job-ran
+      - name: Upload the go test events
         if: always()
-        uses: ./.github/actions/go-test-upload
+        uses: ./.github/actions/go-test-events-upload
         with:
-          name: envoy-go-race-api-legs-${{ matrix.leg }}
+          check-run-id: ${{ job.check_run_id }}
+
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
