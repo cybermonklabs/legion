@@ -4,7 +4,7 @@ import {
   LEGION_FALLBACK_ENTRY,
   recordedFallbackCooldown,
 } from "@legion/pi-shared/fallback-cooldown";
-import type { HostModel } from "@legion/pi-shared/pi-types";
+import type { AgentEndEvent, HostModel } from "@legion/pi-shared/pi-types";
 import { createModelFallback, type ModelFallbackContext } from "./model-fallback";
 
 /**
@@ -30,6 +30,11 @@ const REFUSED = {
     { role: "assistant", stopReason: "error", errorMessage: "Refusal (reasoning_extraction): no" },
   ],
 } as const;
+/** The same refusal ending another run: a new message object, as each run's own reply is. A run
+ * whose end carries the run before's reply object appended none (`createRunEnds`). */
+function refusedAgain(): AgentEndEvent {
+  return { messages: REFUSED.messages.map((message) => ({ ...message })) };
+}
 const CLEAN = { messages: [{ role: "assistant", stopReason: "stop" }] } as const;
 const OVERLOADED = {
   messages: [{ role: "assistant", stopReason: "error", errorMessage: "529 Overloaded" }],
@@ -481,7 +486,7 @@ describe("a refusal the host did not walk", () => {
 
     // The next turn, on the model the first walk moved the session to, is refused as well.
     pane.runner.runStarted();
-    await pane.runner.turnSettled(REFUSED, pane.ctx);
+    await pane.runner.turnSettled(refusedAgain(), pane.ctx);
 
     expect(pane.setModelCalls).toEqual([SONNET, GPT]);
     expect(pane.last()?.arming).toEqual({
@@ -517,6 +522,28 @@ describe("a refusal the host did not walk", () => {
     });
   });
 
+  // The same run deferred on a background job: its first end comes before any `session_stop`
+  // pass, and carries the run before's refusal object after a start, so it is no new refusal.
+  test("a deferred run with no reply takes no step at its first end", async () => {
+    const pane = fixture();
+    pane.chain.set(OPUS, SONNET);
+    pane.chain.set(SONNET, GPT);
+    pane.runner.runStarted();
+    await pane.runner.turnSettled(REFUSED, pane.ctx);
+    expect(pane.setModelCalls).toEqual([SONNET]);
+    const saves = [...pane.saved];
+
+    pane.runner.runStarted();
+    await pane.runner.turnSettled(
+      { messages: [...REFUSED.messages], willContinue: true, awaitingAsyncWork: true },
+      pane.ctx
+    );
+    expect({ modelSwitches: pane.setModelCalls, saves: pane.saved }).toEqual({
+      modelSwitches: [SONNET],
+      saves,
+    });
+  });
+
   test("walked after another model change arms a fresh return on the model it leaves", async () => {
     const pane = fixture();
     pane.chain.set(OPUS, SONNET);
@@ -526,7 +553,7 @@ describe("a refusal the host did not walk", () => {
     // follows continues no walk of this plugin's, so it arms on the model it leaves.
     pane.modelChange(GPT);
     pane.runner.runStarted();
-    await pane.runner.turnSettled(REFUSED, pane.ctx);
+    await pane.runner.turnSettled(refusedAgain(), pane.ctx);
 
     expect(pane.setModelCalls).toEqual([SONNET, SONNET]);
     expect(pane.last()?.arming).toEqual({
@@ -663,10 +690,7 @@ describe("a refusal the host did not walk", () => {
     expect(pane.setModelCalls).toEqual([SONNET]);
 
     pane.runner.runStarted();
-    await pane.runner.turnSettled(
-      { messages: REFUSED.messages.map((message) => ({ ...message })) },
-      pane.ctx
-    );
+    await pane.runner.turnSettled(refusedAgain(), pane.ctx);
     expect(pane.setModelCalls).toEqual([SONNET, GPT]);
   });
 
@@ -785,7 +809,7 @@ describe("the return to the session's own model", () => {
     // The fallback model is refused too: the walk goes one step further and the wait doubles.
     pane.live.now += 1_000;
     pane.runner.runStarted();
-    await pane.runner.turnSettled(REFUSED, pane.ctx);
+    await pane.runner.turnSettled(refusedAgain(), pane.ctx);
     const dueAt = pane.last()?.arming?.dueAt ?? 0;
     expect(pane.timers).toHaveLength(2);
 
@@ -1249,7 +1273,7 @@ describe("the thinking level the return sets", () => {
     pane.defaultLevels.set(SONNET, "low");
     await pane.runner.turnSettled(REFUSED, pane.ctx);
     pane.runner.runStarted();
-    await pane.runner.turnSettled(REFUSED, pane.ctx);
+    await pane.runner.turnSettled(refusedAgain(), pane.ctx);
     expect(pane.setModelCalls).toEqual([SONNET, GPT]);
     expect(pane.last()?.arming?.thinkingLevel).toBe("high");
 

@@ -41,11 +41,14 @@ export type RunEnd = "republished" | "own" | "no-reply";
  * 7367`) before it publishes its end (`:7258-7268`), so the pane hears that pass first
  * (`stopPassed`). That end is the run's own, with no reply of its own (`"no-reply"`), also when a
  * retry's start reached the pane before the end it retries (`:6420-6422`), where no start comes
- * between the two ends. One case is the republication all the same: a run with no reply that the
- * host deferred while it waited on a background job, whose first end it published with
- * `awaitingAsyncWork` and no pass, and whose deferred pass has no reply either (`:7241-7257,
- * 7296-7324`); a run with no reply goes on from its end in no other way. An end with no pass
- * before it keeps the reading by message identity.
+ * between the two ends. An end with no pass before it is read by the host's copy rule instead: a
+ * run's end carries the same message objects as the context it ran on (`:7218, 7282, 7321`), so
+ * where its last assistant message is the same object as the end before it's, and a run started
+ * between the two ends, that run appended no reply of its own. That is the first end of a run
+ * with no reply that the host deferred while it waited on a background job (`:7241-7257`): it
+ * publishes that end with `awaitingAsyncWork` before any pass. Its deferred pass, which has no
+ * reply either, comes before the same end published again (`:7296-7324`), which stays a
+ * republication: a run with no reply goes on from its end in no other way.
  *
  * It counts no starts against ends, because the two need not pair: a manual compaction of a
  * running run takes the session off the agent's events before it aborts that run, so that run's
@@ -56,7 +59,12 @@ export function createRunEnds() {
   let continuingLast: AgentEndMessage | undefined;
   /** Whether that end was one the host published while it waits on a background job. */
   let continuingAwaitsJob = false;
-  /** The `session_stop` pass before the next end carried no reply of its run's own. */
+  /** The last assistant message of the newest end, and whether a run started since that end. */
+  let previousReply: AgentEndMessage | undefined;
+  let startedSinceEnd = false;
+  /** A `session_stop` pass came since the last end, and whether it carried no reply of its run's
+   * own. */
+  let passSeen = false;
   let passHadNoReply = false;
 
   return {
@@ -64,18 +72,27 @@ export function createRunEnds() {
      * (a deferred pass the host published no end for) belongs to no run after it. */
     started(): void {
       continuingLast = undefined;
+      startedSinceEnd = true;
+      passSeen = false;
       passHadNoReply = false;
     },
     /** `session_stop`: whether the run whose end comes next appended a reply of its own. */
     stopPassed(lastAssistantMessage: unknown): void {
+      passSeen = true;
       passHadNoReply = lastAssistantMessage === undefined;
     },
     /** `agent_end`: what this end is, which the pass before it decides where it had no reply. */
     ended(event: AgentEndEvent): RunEnd {
       const last = event.messages?.at(-1);
+      const reply = event.messages?.findLast((message) => message.role === "assistant");
       const repeats = last !== undefined && last === continuingLast;
-      const noReply = passHadNoReply;
+      const noReply = passSeen
+        ? passHadNoReply
+        : startedSinceEnd && reply !== undefined && reply === previousReply;
+      passSeen = false;
       passHadNoReply = false;
+      startedSinceEnd = false;
+      previousReply = reply;
       const end: RunEnd =
         repeats && (!noReply || continuingAwaitsJob) ? "republished" : noReply ? "no-reply" : "own";
       continuingLast = event.willContinue === true ? last : undefined;

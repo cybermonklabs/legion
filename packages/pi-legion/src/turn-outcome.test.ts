@@ -619,6 +619,30 @@ test("a run stopped before replying reports no earlier cyber-policy refusal", as
   expect(posted[1]).not.toHaveProperty("code");
 });
 
+// A run with no reply that the host deferred on a background job: it publishes the run's first
+// end, with `awaitingAsyncWork`, before any `session_stop` pass, and that end carries the run
+// before's refusal object. A run started between the two ends, so the copy rule says the run
+// appended no reply; its deferred pass and the same end published again post nothing more.
+test("a deferred run with no reply reports no earlier refusal at its first end", async () => {
+  const { report, runStarted, stopPassed, posted } = rig({
+    cyberPolicyRefusal: marksCyberRefusals,
+  });
+  const earlier = cyberRefused(503);
+  runStarted(SESSION);
+  await report(SESSION, earlier);
+
+  runStarted(SESSION);
+  const deferred = [...(earlier.messages ?? [])];
+  await report(SESSION, { messages: deferred, willContinue: true, awaitingAsyncWork: true });
+  stopPassed(SESSION, undefined);
+  await report(SESSION, { messages: [...deferred] });
+
+  expect(posted).toHaveLength(2);
+  expect(posted[1]).toMatchObject({ sequence: 2, outcome: "clean" });
+  expect(posted[1]).not.toHaveProperty("httpStatus");
+  expect(posted[1]).not.toHaveProperty("code");
+});
+
 // Every other refusal goes with no class, and an answered turn is asked nothing: the daemon reads
 // one class alone, and a turn the provider took is no refusal of any kind.
 test("a refusal the host does not class, and an answered turn, are reported with no code", async () => {
