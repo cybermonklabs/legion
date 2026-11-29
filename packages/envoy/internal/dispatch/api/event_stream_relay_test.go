@@ -99,18 +99,17 @@ func TestEventCommittedOnAnotherProcessReachesAnOpenEventFeed(t *testing.T) {
 // newCountedRelay is a relay of its own on deps' database, on a lifetime the test ends and waits
 // out, whose every page read is reported on reads after it returns. It watches the relay's own
 // read through aroundPage rather than replacing it, so what it counts is the read production
-// makes. Its timers run on the fake it returns (eventStreamRelay.clock), which moves only as the
-// test moves it: production's coalescing window (eventRelayCoalesce), read retry and gap re-reads,
-// and every wait of its listener at production's durations (pglisten.Listener.Clock), the redial
-// backoff among them. A test moves the fake wherever the relay waits on it (receiveRelayedOn,
-// quietRelayReads, untilOn), so no row waits a timer of the relay's out on the wall clock or
-// shortens one.
-func newCountedRelay(t *testing.T, deps Deps) (*eventStreamRelay, chan struct{}, *clocktest.Fake) {
+// makes. Its timers run on the relayClock it returns (eventStreamRelay.clock), which moves only as
+// the test moves it: production's coalescing window (eventRelayCoalesce), read retry and gap
+// re-reads, and every wait of its listener at production's durations (pglisten.Listener.Clock),
+// the redial backoff among them. A test moves the clock only to the deadline it means (relayClock),
+// so no row waits a timer of the relay's out on the wall clock or shortens one, and no move ends a
+// statement of the listener.
+func newCountedRelay(t *testing.T, deps Deps) (*eventStreamRelay, chan struct{}, *relayClock) {
 	t.Helper()
 	lifetime, stop := context.WithCancel(t.Context())
 	relay := newEventStreamRelay(directServer(deps), lifetime)
-	fake := clocktest.New(time.Now())
-	relay.clock = fake
+	fake := newRelayClock(relay)
 	reads := make(chan struct{}, 1024)
 	relay.aroundPage = func() func() {
 		return func() { reads <- struct{}{} }
@@ -120,6 +119,181 @@ func newCountedRelay(t *testing.T, deps Deps) (*eventStreamRelay, chan struct{},
 		testwait.Returns(t, "the counted relay's generation goroutines (its listener and its run) to return once its lifetime ended", relay.wait)
 	})
 	return relay, reads, fake
+}
+
+// relayClock is the clock a test drives a relay on (eventStreamRelay.clock), set on relay by
+// newRelayClock before its first generation starts: a clocktest.Fake that the relay's own waits and
+// every wait of its listener (pglisten.Listener.Clock) run on, which also records which waits are
+// armed on it, so a test moves it only to the deadline it means, as INFRA-3149's architect decided
+// (dispatch://INFRA-3149/comment/10e334a2-74d1-46f3-abb4-67a434d94ef9):
+//
+//   - The relay's own waits are its coalescing window and its read's retry, the two the relay's
+//     run sleeps (Sleep); the helpers move to those alone, never to the first deadline armed.
+//   - The listener's waits are its contexts (WithTimeout): a statement (its LISTEN, its ping and
+//     the close of a connection it gives up) runs under a deadline of the ping timeout, and its
+//     wait for a notification under what is left of its idle period. Before every move the test
+//     waits until no statement is in flight, so no move ends a LISTEN, a ping or a close.
+//   - What NewTimer arms is either the gap's fallback re-read or the listener's redial backoff,
+//     which a row that means one reads with awaitOneTimer.
+//
+// A move may pass the listener's idle wait and start a ping, as time passing does in production.
+// An idle wait armed with exactly the ping timeout left (which needs exactly the idle period less
+// the ping timeout to have passed since the connection's last round trip) counts as a statement:
+// the test then waits for it, and fails at the shared wait's give-up rather than passing.
+type relayClock struct {
+	*clocktest.Fake
+	pingWait time.Duration
+
+	mu sync.Mutex
+	// statements and idle are the deadlines of the listener's statements in flight and of its wait
+	// for a notification, own those of the relay's waits in progress, each counted by its moment.
+	statements, idle, own map[time.Time]int
+}
+
+// newRelayClock makes relay's clock a relayClock, at the fake's present of now, and returns it.
+func newRelayClock(relay *eventStreamRelay) *relayClock {
+	c := &relayClock{
+		Fake:       clocktest.New(time.Now()),
+		pingWait:   cmp.Or(relay.pingTimeout, pglisten.DefaultPingTimeout),
+		statements: map[time.Time]int{},
+		idle:       map[time.Time]int{},
+		own:        map[time.Time]int{},
+	}
+	relay.clock = c
+	return c
+}
+
+// WithTimeout is the fake's, at the moment d after the present the call reads, recorded as a
+// statement of the listener's when d is its ping timeout and as its wait for a notification
+// otherwise, from before the deadline is armed until the context's cancel returns: the relay's own
+// code arms no context on its clock.
+func (c *relayClock) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	at := c.Now().Add(d)
+	waits := c.idle
+	if d == c.pingWait {
+		waits = c.statements
+	}
+	release := c.hold(waits, at)
+	waitCtx, cancel := c.Fake.WithDeadline(ctx, at)
+	var once sync.Once
+	return waitCtx, func() {
+		cancel()
+		once.Do(release)
+	}
+}
+
+// Sleep is the fake's, recorded as a wait of the relay's own from before its deadline is armed
+// until it returns: on this clock only the relay's run sleeps, for its coalescing window or its
+// read's retry.
+func (c *relayClock) Sleep(ctx context.Context, d time.Duration) error {
+	at := c.Now().Add(d)
+	defer c.hold(c.own, at)()
+	waitCtx, cancel := c.Fake.WithDeadline(ctx, at)
+	defer cancel()
+	<-waitCtx.Done()
+	return ctx.Err()
+}
+
+// hold counts at in waits, and answers the function that counts it out again.
+func (c *relayClock) hold(waits map[time.Time]int, at time.Time) func() {
+	c.mu.Lock()
+	waits[at]++
+	c.mu.Unlock()
+	return func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if waits[at]--; waits[at] == 0 {
+			delete(waits, at)
+		}
+	}
+}
+
+// inFlight is how many statements of the listener are in flight.
+func (c *relayClock) inFlight() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	n := 0
+	for _, count := range c.statements {
+		n += count
+	}
+	return n
+}
+
+// stepOwn moves the clock to the earliest deadline of the relay's own waits in progress that is
+// still to come and armed, so that wait comes due, and does nothing while a statement of the
+// listener is in flight or no such wait is armed: a step of a wait the caller runs through
+// testwait, which asks again. Each deadline it moves to is at most the retry past the present,
+// under the listener's ping timeout, so a statement that starts between its read and the move is
+// not ended by the move either.
+func (c *relayClock) stepOwn() {
+	if c.inFlight() > 0 {
+		return
+	}
+	now := c.Now()
+	c.mu.Lock()
+	var next time.Time
+	for at := range c.own {
+		if at.After(now) && (next.IsZero() || at.Before(next)) {
+			next = at
+		}
+	}
+	c.mu.Unlock()
+	if next.IsZero() || !slices.ContainsFunc(c.Armed(), next.Equal) {
+		return
+	}
+	c.Set(next)
+}
+
+// awaitNoStatement waits until no statement of the listener is in flight; what names the move it
+// waits to make.
+func (c *relayClock) awaitNoStatement(t *testing.T, what string) {
+	t.Helper()
+	testwait.Until(t, "no statement of the relay's listener in flight before the relay's clock moves to "+what, func() (int, bool) {
+		n := c.inFlight()
+		return n, n == 0
+	})
+}
+
+// moveTo moves the clock to at, once no statement of the listener is in flight and a timer is armed
+// for at; what names the deadline the test means.
+func (c *relayClock) moveTo(t *testing.T, what string, at time.Time) {
+	t.Helper()
+	c.awaitNoStatement(t, what)
+	c.AwaitArmedAt(t, what, at)
+	c.Set(at)
+}
+
+// awaitOneTimer waits until no statement of the listener is in flight and exactly one deadline is
+// armed that none of the listener's contexts and none of the relay's sleeps holds, and answers
+// it: a timer NewTimer armed, the gap's fallback re-read or the listener's redial backoff. The
+// caller says which, and why it stands alone; what names it.
+func (c *relayClock) awaitOneTimer(t *testing.T, what string) time.Time {
+	t.Helper()
+	return testwait.Until(t, what+" (the one timer armed beside the listener's contexts and the relay's sleeps, none of the listener's statements in flight; the deadlines armed)", func() ([]time.Time, bool) {
+		if c.inFlight() > 0 {
+			return c.Armed(), false
+		}
+		armed := c.Armed()
+		c.mu.Lock()
+		held := map[time.Time]int{}
+		for _, waits := range []map[time.Time]int{c.statements, c.idle, c.own} {
+			for at, n := range waits {
+				held[at] += n
+			}
+		}
+		c.mu.Unlock()
+		timers := slices.DeleteFunc(slices.Clone(armed), func(at time.Time) bool {
+			if held[at] > 0 {
+				held[at]--
+				return true
+			}
+			return false
+		})
+		if len(timers) != 1 {
+			return armed, false
+		}
+		return timers, true
+	})[0]
 }
 
 // subscribeRelay subscribes to the relay, cancelled when the test ends if not before.
@@ -141,10 +315,10 @@ type relayReceipt struct {
 
 // receiveRelayedOn is the subscription's next event, for a relay whose timers run on fake
 // (eventStreamRelay.clock). The relay publishes an event only once the event horizon of
-// database's server has passed it, so the wait is the horizon's. While it waits it moves fake to
-// the first deadline the relay has armed, as time passing would, so a coalescing window, a read's
-// retry, a held gap's fallback re-read or a redial's backoff comes due.
-func receiveRelayedOn(t *testing.T, fake *clocktest.Fake, database *store.Store, subscription <-chan relayedEvent) relayedEvent {
+// database's server has passed it, so the wait is the horizon's. While it waits it moves fake
+// to the relay's own coalescing window or read retry each time one is armed and no statement of
+// the listener is in flight (relayClock.stepOwn), so the read that publishes comes due.
+func receiveRelayedOn(t *testing.T, fake *relayClock, database *store.Store, subscription <-chan relayedEvent) relayedEvent {
 	t.Helper()
 	var receipt relayReceipt
 	horizontest.PollInProcess(t, "the relay's next event", database, func() bool {
@@ -154,7 +328,7 @@ func receiveRelayedOn(t *testing.T, fake *clocktest.Fake, database *store.Store,
 			return true
 		default:
 		}
-		fireFirstArmed(fake)
+		fake.stepOwn()
 		return false
 	})
 	if !receipt.open {
@@ -165,7 +339,7 @@ func receiveRelayedOn(t *testing.T, fake *clocktest.Fake, database *store.Store,
 
 // receiveRelayedThroughOn reads the subscription until the event last, failing on an id out of
 // order or at or below after, and moves fake, the relay's clock, as receiveRelayedOn does.
-func receiveRelayedThroughOn(t *testing.T, fake *clocktest.Fake, database *store.Store, subscription <-chan relayedEvent, after, last int64) {
+func receiveRelayedThroughOn(t *testing.T, fake *relayClock, database *store.Store, subscription <-chan relayedEvent, after, last int64) {
 	t.Helper()
 	for previous := after; previous != last; {
 		id := receiveRelayedOn(t, fake, database, subscription).Event.ID
@@ -184,16 +358,16 @@ func receiveRelayedThroughOn(t *testing.T, fake *clocktest.Fake, database *store
 // once the relay has published through the head, a later read takes a page only for an event
 // above it. The relay publishes up to the safe horizon, so the wait is the horizon's
 // (horizontest.PollInProcess); while the relay stands below the head it moves fake, the relay's
-// clock, to the first deadline armed on it, as receiveRelayedOn does, so the read that publishes
+// clock, to the relay's own window or retry, as receiveRelayedOn does, so the read that publishes
 // an event committed after the generation's start comes due.
-func quietRelayReads(t *testing.T, fake *clocktest.Fake, relay *eventStreamRelay, database *store.Store, reads <-chan struct{}) {
+func quietRelayReads(t *testing.T, fake *relayClock, relay *eventStreamRelay, database *store.Store, reads <-chan struct{}) {
 	t.Helper()
 	head := eventHead(t, database)
 	horizontest.PollInProcess(t, fmt.Sprintf("the relay to have published through event %d, the log's head", head), database, func() bool {
 		if relayPublished(relay) >= head {
 			return true
 		}
-		fireFirstArmed(fake)
+		fake.stepOwn()
 		return false
 	})
 	drainRelayReads(reads)
@@ -210,29 +384,17 @@ func relayPublished(relay *eventStreamRelay) int64 {
 	return relay.generation.cursor
 }
 
-// fireFirstArmed moves fake to the first deadline armed on it, as time passing would, so the timer
-// armed for it fires; it does nothing while none is armed.
-func fireFirstArmed(fake *clocktest.Fake) {
-	fake.SetWhen(func(_ time.Time, armed []time.Time) (time.Time, bool) {
-		if len(armed) == 0 {
-			return time.Time{}, false
-		}
-		return armed[0], true
-	})
-}
-
-// untilOn waits until holds reports true, moving fake, the relay's clock, to the first deadline
-// armed on it each time it does not, as time passing would: for a fact the relay reaches once a
-// timer of its own has come due (the coalescing window before a read, a redial's backoff) and that
-// no event horizon holds back, where receiveRelayedOn waits on the horizon instead. Its failure
-// prints the deadlines still armed.
-func untilOn(t *testing.T, fake *clocktest.Fake, what string, holds func() bool) {
+// untilOn waits until holds reports true, moving fake, the relay's clock, to the relay's own window
+// or retry each time it does not (relayClock.stepOwn): for a fact the relay reaches once a wait of
+// its own has come due and that no event horizon holds back, where receiveRelayedOn waits on the
+// horizon instead. Its failure prints the deadlines still armed.
+func untilOn(t *testing.T, fake *relayClock, what string, holds func() bool) {
 	t.Helper()
 	testwait.Until(t, what+" (the deadlines still armed on the relay's clock)", func() ([]time.Time, bool) {
 		if holds() {
 			return nil, true
 		}
-		fireFirstArmed(fake)
+		fake.stepOwn()
 		return fake.Armed(), false
 	})
 }
@@ -471,9 +633,7 @@ func TestARelayGapRereadTakesNoSharedConnectionWhileTheHorizonStandsStill(t *tes
 	subscription, _, opened := subscribeRelay(t, relay)
 	waitListening(t, database, "the relay's listener holding a LISTEN", dials)
 	// Complete the listener's initial onConnected catch-up read before counting acquires or reads.
-	initialWindow := fake.Now().Add(relay.window())
-	fake.AwaitArmedAt(t, "the relay's initial catch-up coalescing window", initialWindow)
-	fake.Set(initialWindow)
+	fake.moveTo(t, "the relay's initial catch-up coalescing window", fake.Now().Add(relay.window()))
 	testwait.Receive(t, "the relay's initial catch-up read to finish", held)
 	quietRelayReads(t, fake, relay, database, reads)
 
@@ -483,10 +643,9 @@ func TestARelayGapRereadTakesNoSharedConnectionWhileTheHorizonStandsStill(t *tes
 	// checks for a reset on the shared pool, takes the horizon and leaves the gap unproven
 	// (publishing nothing), and the immediate re-read it asks for finds the lower id's write still
 	// running and holds the gap (GapHeld), arming the fallback timer on fake. The shared pool's
-	// connections are counted from there, across three gap re-reads driven on fake.
-	commitWindow := fake.Now().Add(relay.window())
-	fake.AwaitArmedAt(t, "the relay's coalescing window for the higher id's commit", commitWindow)
-	fake.Set(commitWindow)
+	// connections are counted from there, across three gap re-reads driven on fake. Each move is to
+	// the deadline the test means, once no statement of the listener is in flight (relayClock).
+	fake.moveTo(t, "the relay's coalescing window for the higher id's commit", fake.Now().Add(relay.window()))
 	awaitRelayReadBelow(t, relay, held, low, events.GapHeld)
 	select {
 	case event := <-subscription:
@@ -496,8 +655,10 @@ func TestARelayGapRereadTakesNoSharedConnectionWhileTheHorizonStandsStill(t *tes
 	before := acquires(deps.Store)
 	const gapRereads = 3
 	for n := range gapRereads {
-		armed := fake.AwaitArmed(t, fmt.Sprintf("the relay's gap re-read %d of %d timer", n+1, gapRereads), 1)
-		fake.Set(armed[0])
+		// The listener stays connected, so the one timer armed beside its wait for a notification
+		// and the relay's sleeps is the gap's fallback re-read, which the held read just scheduled.
+		what := fmt.Sprintf("the relay's gap re-read %d of %d timer", n+1, gapRereads)
+		fake.moveTo(t, what, fake.awaitOneTimer(t, what))
 		read := testwait.Receive(t, fmt.Sprintf("the relay's gap re-read %d of %d to report", n+1, gapRereads), held)
 		if read.gap != events.GapHeld || read.safe >= low {
 			t.Fatalf("gap re-read %d of %d reported %+v, want GapHeld with safe < %d", n+1, gapRereads, read, low)
@@ -555,16 +716,16 @@ func TestEventStreamRelayCatchesUpWhenItsListenerReconnects(t *testing.T) {
 	// fake before it dials again. Its jitter is the listener's own, so the test reads the moment
 	// off the fake, where it must stand alone: only a LISTEN or a notification wakes the relay's
 	// first read, so nothing else of the relay's is armed while it has never listened.
-	backoff := fake.AwaitArmed(t, "the backoff the relay's listener waits after its dial failed", 1)
-	if len(backoff) != 1 {
-		t.Fatalf("the relay had %v armed on its clock before it ever listened, want its listener's redial backoff alone", backoff)
+	backoff := fake.awaitOneTimer(t, "the backoff the relay's listener waits after its dial failed")
+	if armed := fake.Armed(); len(armed) != 1 {
+		t.Fatalf("the relay had %v armed on its clock before it ever listened, want its listener's redial backoff alone", armed)
 	}
 	down.Store(false)
-	fake.Set(backoff[0])
+	fake.moveTo(t, "the backoff the relay's listener waits after its dial failed", backoff)
 	fake.AwaitArmedAt(t, "the catch-up the relay's redial wakes to wait its coalescing window", fake.Now().Add(relay.window()))
 	// The fake has stood at the backoff's moment since the LISTEN, so the listener's wait for a
 	// notification ends one idle period after that moment.
-	idle := backoff[0].Add(cmp.Or(relay.listenIdle, pglisten.DefaultListenIdle))
+	idle := backoff.Add(cmp.Or(relay.listenIdle, pglisten.DefaultListenIdle))
 	fake.AwaitArmedAt(t, "the redialed listener's wait for a notification, one idle period after its LISTEN", idle)
 	// The relay waits on its window, so it has read nothing since the redial: had it read the log
 	// with no connection, the subscription would hold the event already.
@@ -573,6 +734,7 @@ func TestEventStreamRelayCatchesUpWhenItsListenerReconnects(t *testing.T) {
 		t.Fatalf("the relay published event %d before its redial's catch-up read, while it had no listening connection", event.Event.ID)
 	default:
 	}
+	fake.awaitNoStatement(t, "the redial's catch-up coalescing window")
 	if armed, moved := fake.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
 		window := now.Add(relay.window())
 		return window, slices.EqualFunc(armed, []time.Time{window, idle}, time.Time.Equal)
@@ -593,10 +755,15 @@ func TestEventStreamRelayCatchesUpWhenItsListenerReconnects(t *testing.T) {
 	if err := database.Pool.QueryRow(context.Background(), `select pg_terminate_backend($1)`, int32(listening)).Scan(&terminated); err != nil || !terminated {
 		t.Fatalf("terminate the relay's LISTEN backend, pid %d: terminated %t (%v), want true", listening, terminated, err)
 	}
-	// The listener waits its backoff again before it redials, on the fake: the test moves the fake
-	// through each deadline armed on it, that backoff among them, until the relay has dialed.
-	untilOn(t, fake, "the relay to redial after its connection was terminated", func() bool {
-		return len(dials.dialed()) > len(dialed)
+	// This row means to test a redial, so it ends the listener's connection itself, above. The
+	// listener closes that connection and waits its backoff again before it redials, on the fake:
+	// with its connection closed and no gap open, that backoff is the one timer armed, and the test
+	// moves the fake to it and no further.
+	again := fake.awaitOneTimer(t, "the backoff the relay's listener waits after its connection was terminated")
+	fake.moveTo(t, "the backoff the relay's listener waits after its connection was terminated", again)
+	testwait.Until(t, "the relay to redial after its connection was terminated", func() (int, bool) {
+		n := len(dials.dialed())
+		return n, n > len(dialed)
 	})
 	next := seedEvents(t, database, issue, 1, 0)
 	receiveRelayedThroughOn(t, fake, database, subscription, committed, next)
@@ -645,7 +812,7 @@ func TestEventStreamRelayRecoversWhenTheEventLogIsReset(t *testing.T) {
 // at its head, refilled, and is sent what commits after it. The relay's timers run on fake, which
 // it moves while it waits for the read that finds the reset (untilOn) and for the new log's event
 // (receiveRelayedThroughOn).
-func requireResetEndsTheSubscriptionAndTheNextReadsTheNewLog(t *testing.T, fake *clocktest.Fake, database *store.Store, relay *eventStreamRelay, dials *listenerDials, subscription <-chan relayedEvent, issue string, refilled int64, what string) {
+func requireResetEndsTheSubscriptionAndTheNextReadsTheNewLog(t *testing.T, fake *relayClock, database *store.Store, relay *eventStreamRelay, dials *listenerDials, subscription <-chan relayedEvent, issue string, refilled int64, what string) {
 	t.Helper()
 	var receipt relayReceipt
 	untilOn(t, fake, "the end of the subscription open across "+what+", whose reader waits on a stream whose next frame can only lie", func() bool {

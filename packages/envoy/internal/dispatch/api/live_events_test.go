@@ -410,11 +410,10 @@ func TestTheEventFeedResumeCursorOrdersConcurrentEventCommits(t *testing.T) {
 func TestTheEventFeedDoesNotResendAnEventAtOrBelowItsSince(t *testing.T) {
 	t.Parallel()
 	rig := newLiveSocketRig(t, testServerOptions{liveSocketClock: clocktest.Held()}, nil)
-	// The relay's coalescing window runs on this fake, which stands still while the second
-	// subscription opens, so the relay is guaranteed to stand behind that subscription's since on
-	// every run without waiting out a real second.
-	fake := clocktest.New(time.Now())
-	rig.served.eventRelay.clock = fake
+	// The relay's coalescing window and its listener run on this clock, which stands still while the
+	// second subscription opens, so the relay is guaranteed to stand behind that subscription's
+	// since on every run without waiting out a real second.
+	fake := newRelayClock(rig.served.eventRelay)
 	issue := createPlainIssue(t, rig.handler, "TEST")
 
 	// The first subscription starts the relay, whose cursor stops at what has committed by now.
@@ -432,10 +431,11 @@ func TestTheEventFeedDoesNotResendAnEventAtOrBelowItsSince(t *testing.T) {
 		t.Fatalf("the relay published through %d while its clock stood still (since %d): the relay-behind case was not built", published, since)
 	}
 	renameIssue(t, rig.handler, issue, "Renamed again")
-	// Move the relay's fake clock through each armed timer until the next event frame reaches the
-	// resumed subscription: the relay publishes since (which the subscription must drop) and then
-	// the rename above it. arrival passes over heartbeats, and sends every frame queued before the
-	// socket's end ahead of that end.
+	// Move the relay's clock through the relay's own waits until the next event frame reaches the
+	// resumed subscription (relayClock.stepOwn, never while a statement of its listener is in
+	// flight): the relay publishes since (which the subscription must drop) and then the rename
+	// above it. arrival passes over heartbeats, and sends every frame queued before the socket's end
+	// ahead of that end.
 	arrived := client.arrival()
 	var got socketArrival
 	horizontest.PollInProcess(t, "an event of resumed", rig.database, func() bool {
@@ -443,7 +443,7 @@ func TestTheEventFeedDoesNotResendAnEventAtOrBelowItsSince(t *testing.T) {
 		case got = <-arrived:
 			return true
 		default:
-			fireFirstArmed(fake)
+			fake.stepOwn()
 			return false
 		}
 	})
