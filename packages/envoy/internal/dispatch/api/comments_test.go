@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -29,12 +30,16 @@ func createThreadComment(t testing.TB, handler http.Handler, issueKey string, in
 }
 func TestMentionedCommentDeliversAndProjectsResolvedMention(t *testing.T) {
 	t.Parallel()
+	clock := clocktest.Held()
 	sent := []map[string]any{}
 	const sessions = `[{"session_id":"s1","title":"planner","capabilities":["aside","btw","steer"]}]`
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s1":
-			writeSessionRecord(t, w, sessions, "s1")
+			// The stub's last_seen is the server clock's moment, not the wall clock's.
+			registered := fmt.Sprintf(`[{"session_id":"s1","title":"planner","capabilities":["aside","btw","steer"],"last_seen":%d}]`,
+				clock.Now().UnixMilli())
+			writeSessionRecord(t, w, registered, "s1")
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
 			_, _ = w.Write([]byte(sessions))
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
@@ -51,7 +56,7 @@ func TestMentionedCommentDeliversAndProjectsResolvedMention(t *testing.T) {
 		}
 	}))
 	defer listener.Close()
-	handler, database := newTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
+	handler, database := newTargetedMessageHandlerOn(t, listener.URL, clock)
 	issue := createInteractionIssue(t, handler, "TEST", "Comment mentions", "before")
 
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
