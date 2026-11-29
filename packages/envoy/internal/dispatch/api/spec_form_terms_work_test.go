@@ -92,6 +92,7 @@ func (emptyRows) Scan(...any) error             { return pgx.ErrNoRows }
 // the root, whose arrival walks back each move. Each walk answers what it found, and a row whose
 // walk finds nothing at either size reads nothing, so it fails.
 func TestTheWalksOfTheListGrowInProportionToWhatTheyRead(t *testing.T) {
+	// Serial: leastWork calls runtime.GC and reads the CPU time of the thread that walks.
 	const root = "ACME-1"
 	roots := []string{root}
 	for _, row := range []struct {
@@ -188,6 +189,7 @@ func TestTheWalksOfTheListGrowInProportionToWhatTheyRead(t *testing.T) {
 // definitions of each term (orderDefinitions). Each size has a root of its own, outside the roots
 // of the server's setting, so its approvals are not judged, and the walk reads that root alone.
 func TestTheListOfTwoDocumentsThatDefineTheSameTermsIsMadeInWorkInProportionToItsTerms(t *testing.T) {
+	// Serial: leastWork calls runtime.GC and reads the CPU time of the thread that reads the list.
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
 	sizes := []int{250, 4 * 250}
 	form := tree.deps.SpecForm
