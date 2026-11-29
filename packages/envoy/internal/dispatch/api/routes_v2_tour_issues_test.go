@@ -511,7 +511,8 @@ func TestAResultsDryRunAnswersOneLineUnderBothVersions(t *testing.T) {
 	tour.issueDocument(t, issue.Key, "verification.md", tourChecks)
 	body := resultBody("k1", "pass", headCommit, map[string]any{"observed": issue.Key + "'s guard held on every row."})
 	events := issueEventTypes(t, tour.handler, issue.Key)
-	want := "- Check k1 (before_merge): pass at " + headCommit + ", recorded by implementer. guard held on every row."
+	// alice is a person, and a person's result is stored with no role (#6082), under both versions.
+	want := "- Check k1 (before_merge): pass at " + headCommit + ", recorded with no role of the issue. guard held on every row."
 	for _, version := range []string{"v1", "v2"} {
 		dry := dispatchRequest(t, tour.handler, http.MethodPost, "/api/"+version+"/issues/"+issue.Key+"/results/dry-run", body, "alice")
 		if dry.Code != http.StatusOK {
