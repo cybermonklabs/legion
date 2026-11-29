@@ -188,5 +188,11 @@ body: |-
   `workspace-taken` and `claim-write-refused` notices, the `merger-holds-changed`, `pod-kept`,
   `phase-ended`, `merge-forward-dropped` and `merge-forward-withdrawn` role messages, and the
   `children-merged` and `resting-roots` parts of a task.
+  A gate that opens on Dispatch's verdict states the version an approval stands for as fields:
+  `approved_version` and `current_for` where a person approved a version below the document's
+  latest, `gate_approved_version` on the design news, `verdict_version`, `own_current_for` and
+  `registered_version` on `basis-ended`, whose `ended_by` can be `own-verdict` or
+  `ancestor-verdict`. A catch-up delivered while a version's digest is owed tells no kept approval,
+  and names `latest` at the gate's latest version once the digest settles.
   A rollback past this release is a roll forward (docs/kubernetes.md, "Rolling back the release that
   carries a person's words in the daemon's texts").
