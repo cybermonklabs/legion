@@ -6871,6 +6871,7 @@ Each item below names a path with its method and identity, then its purpose.
   supplied markdown on a closed issue's document is `409 ISSUE_CLOSED`;
   supplied markdown held to a new document's limits - more than 65,536 elements, or stored as markdown longer than 1 MiB or making more than 65,536 elements - is `413 CAP_EXCEEDED`.
   Supplied markdown holding a check block that breaks a `ci_check` rule is `400 INVALID_CI_CHECK` (Document errors below).
+  Supplied markdown that adds a requirement block to an issue that is a view on its ancestor's spec (the `view_of` the issue's tree read answers) is `409 REQUIREMENT_BELONGS_TO_ANCESTOR`, naming that ancestor, as an upload or an edit of the document is.
   The latest saved version rebuilds whatever it weighs, except a document whose tree is more items than ygo decodes in one update (1,048,576), which no document can hold and which is `413 CAP_EXCEEDED` naming the count, from either source.
   A refused or failed rebuild leaves the document unchanged.
   It answers the report, whose `source_version` is the version the rebuilt document holds: its latest saved version, or the version supplied markdown wrote.
