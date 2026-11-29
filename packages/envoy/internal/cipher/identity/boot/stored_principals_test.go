@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"os"
-	"os/exec"
-	"strings"
 	"testing"
 	"time"
 
@@ -80,6 +78,10 @@ const (
 	storedFleet        = "example-fleet"
 	storedPodService   = "legion-daemon"
 	storedProject      = "ACME"
+	// recordedBase is the commit the fixture was recorded at: the last of main before the
+	// identity code moved into the providers. A new record moves this line and the file together,
+	// which is what makes the pair evidence of where the values came from.
+	recordedBase = "824cea7ea76f9c1e580ba168b2110aa0af98d4cb"
 	// recordedBy is how the record is made again, on the commit whose spellings it records.
 	recordedBy = "BROKER_TEST_DATABASE_URL=… go test -tags recordprincipals -run TestRecordStoredPrincipals -count=1 ./internal/cipher/enroll/"
 )
@@ -108,14 +110,14 @@ func TestStoredPrincipalsStayValid(t *testing.T) {
 			t.Fatalf("%s holds no row of %s, so this test enumerated nothing for it; record it again at %s", recordedPrincipalsFile, column, recorded.RecordedAt)
 		}
 	}
-	// The record is of the commit this branch sits on, the last of main before the identity code
-	// moved. A record from any other revision replays spellings nobody is upgrading from, and the
-	// values would look right while proving nothing about this change, so it is refused by name.
-	if base, err := exec.Command("git", "merge-base", "HEAD", "origin/main").Output(); err == nil {
-		if want := strings.TrimSpace(string(base)); want != "" && recorded.RecordedAt != want {
-			t.Fatalf("%s was recorded at %s, and this branch sits on %s; record it again on the branch's own base (%s)",
-				recordedPrincipalsFile, recorded.RecordedAt, want, recordedBy)
-		}
+	// The record is of recordedBase, the commit it was taken at. Provenance belongs to the act of
+	// recording, so it is written down when the record is made and compared with what the file
+	// says: the same answer on this branch, on main after the merge, and with no git and no
+	// network at all. A record of any other revision replays spellings nobody upgrades from, and
+	// its values would look right while proving nothing.
+	if recorded.RecordedAt != recordedBase {
+		t.Fatalf("%s was recorded at %s, and this record is of %s; record it again on that commit (%s)",
+			recordedPrincipalsFile, recorded.RecordedAt, recordedBase, recordedBy)
 	}
 	for _, row := range recorded.Rows {
 		t.Run(row.Column+"/"+row.Case, func(t *testing.T) {
