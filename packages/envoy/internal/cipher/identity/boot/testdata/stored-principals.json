@@ -1,5 +1,5 @@
 {
-  "recorded_at": "8517faba31ac145fc0d50c067ba50291b2b1e598",
+  "recorded_at": "824cea7ea76f9c1e580ba168b2110aa0af98d4cb",
   "recorded_by": "BROKER_TEST_DATABASE_URL=… go test -tags recordprincipals -run TestRecordStoredPrincipals -count=1 ./internal/cipher/enroll/",
   "rows": [
     {
@@ -8,7 +8,7 @@
       "caller": {
         "kind": "google",
         "account": "example-fleet@example-project.iam.gserviceaccount.com",
-        "thumbprint": "NFUHduotOHm3vWFKFQglO3HNrV4KNMAJMk_EgUj9kMg",
+        "thumbprint": "jAdxz4iWXaUaVmTZxSyWZLKUTHXZ-r49N34a80Ypusc",
         "service": "example-fleet",
         "session": "record-carry-machine-session"
       },
@@ -21,7 +21,7 @@
         "kind": "google",
         "person": "ada@example.com",
         "machine_account": "example-fleet@example-project.iam.gserviceaccount.com",
-        "thumbprint": "vCPyrgGi0bLxpOeWzkTvJo_YWe0_CKRNUjBmlNkLlws",
+        "thumbprint": "eB7aXZlrDPw5dN-9-uLmhqfeRKx33MgZFQWxMC3CJ6M",
         "service": "example-fleet",
         "session": "record-carry-signin-session"
       },
@@ -46,11 +46,11 @@
       "caller": {
         "kind": "google",
         "account": "example-fleet@example-project.iam.gserviceaccount.com",
-        "thumbprint": "odmXd6FoLGjzdTTtGjgPUmHZzYN2vKCMALwTFilIpmU",
+        "thumbprint": "3KYelDzEOWv6Ij5xZ2I_V1PwXfyRcyfDU_wHaPFAeh4",
         "service": "example-fleet",
         "session": "record-owner-machine-session"
       },
-      "value": "machine:example-fleet/example-fleet@example-project.iam.gserviceaccount.com#odmXd6FoLGjzdTTtGjgPUmHZzYN2vKCMALwTFilIpmU"
+      "value": "machine:example-fleet/example-fleet@example-project.iam.gserviceaccount.com#3KYelDzEOWv6Ij5xZ2I_V1PwXfyRcyfDU_wHaPFAeh4"
     },
     {
       "column": "enrollments.owner",
@@ -59,7 +59,7 @@
         "kind": "google",
         "person": "ada@example.com",
         "machine_account": "example-fleet@example-project.iam.gserviceaccount.com",
-        "thumbprint": "0y9bl_fpF044CSN3GTDtC5ARzdCJs1u7XPOtjPn3S9o",
+        "thumbprint": "t3iNvG4xme48WWHd38UmZbJLfXyqBjxBbWI-djwa9yk",
         "service": "example-fleet",
         "session": "record-owner-signin-session"
       },
@@ -100,7 +100,7 @@
         "kind": "kubernetes",
         "account": "system:serviceaccount:example-ns:example-daemon",
         "pod_uid": "record-daemon-uid-1",
-        "thumbprint": "7T7HSPaIWdRrhy0ag-ArJRAHd2mxQVuapoH-UavBRYY",
+        "thumbprint": "5nbNs8UNh2B9ljJ32RaxuITi297kc4zd41lvQFGI0Co",
         "service": "legion-daemon"
       },
       "value": "system:serviceaccount:example-ns:example-daemon"
@@ -117,10 +117,10 @@
           "instance": "example-machine-1",
           "instance_id": "1234567890"
         },
-        "thumbprint": "zgU2QA4wQdpkgFDjM6Ie7hGCELirn5DBD08BT1thnoE",
+        "thumbprint": "g0T_p5zr95nzRq6Pd3iD5_ukYYS10NWefv9noGSrZmE",
         "service": "example-fleet"
       },
-      "value": "example-fleet@example-project.iam.gserviceaccount.com@example-project/example-zone-a/1234567890#zgU2QA4wQdpkgFDjM6Ie7hGCELirn5DBD08BT1thnoE"
+      "value": "example-fleet@example-project.iam.gserviceaccount.com@example-project/example-zone-a/1234567890#g0T_p5zr95nzRq6Pd3iD5_ukYYS10NWefv9noGSrZmE"
     },
     {
       "column": "launcher_credentials.subject",
@@ -128,10 +128,10 @@
       "caller": {
         "kind": "google",
         "account": "example-fleet@example-project.iam.gserviceaccount.com",
-        "thumbprint": "ReiNqyT0RNNLLYnCAgEG1ASKbSphft8QQh5F4_QAzQU",
+        "thumbprint": "3W8H8OkmmEudeVXrrrjS41oXMo3K9GPvRE3sR47c5Jc",
         "service": "example-fleet"
       },
-      "value": "example-fleet@example-project.iam.gserviceaccount.com#ReiNqyT0RNNLLYnCAgEG1ASKbSphft8QQh5F4_QAzQU"
+      "value": "example-fleet@example-project.iam.gserviceaccount.com#3W8H8OkmmEudeVXrrrjS41oXMo3K9GPvRE3sR47c5Jc"
     },
     {
       "column": "launcher_credentials.subject",
@@ -146,10 +146,10 @@
           "instance": "example-machine-1",
           "instance_id": "1234567890"
         },
-        "thumbprint": "zbQ47T4pPzZ70-HZpjn9yj7Ega-dLqRgvwh0btt_Xa8",
+        "thumbprint": "xaz3fOvfOh6aSIkkWojo2R5157TcSBL_kxbdCdDyB3I",
         "service": "example-fleet"
       },
-      "value": "signin:ada@example.com|example-fleet@example-project.iam.gserviceaccount.com#zbQ47T4pPzZ70-HZpjn9yj7Ega-dLqRgvwh0btt_Xa8"
+      "value": "signin:ada@example.com|example-fleet@example-project.iam.gserviceaccount.com#xaz3fOvfOh6aSIkkWojo2R5157TcSBL_kxbdCdDyB3I"
     },
     {
       "column": "oauth_session_bindings.principal",

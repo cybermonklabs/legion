@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
+	"strings"
 	"testing"
 	"time"
 
@@ -78,6 +80,8 @@ const (
 	storedFleet        = "example-fleet"
 	storedPodService   = "legion-daemon"
 	storedProject      = "ACME"
+	// recordedBy is how the record is made again, on the commit whose spellings it records.
+	recordedBy = "BROKER_TEST_DATABASE_URL=… go test -tags recordprincipals -run TestRecordStoredPrincipals -count=1 ./internal/cipher/enroll/"
 )
 
 // TestStoredPrincipalsStayValid replays every identity string today's broker stored and
@@ -102,6 +106,15 @@ func TestStoredPrincipalsStayValid(t *testing.T) {
 	for _, column := range []string{columnBinding, columnSubject, columnCarry, columnOwner} {
 		if counts[column] == 0 {
 			t.Fatalf("%s holds no row of %s, so this test enumerated nothing for it; record it again at %s", recordedPrincipalsFile, column, recorded.RecordedAt)
+		}
+	}
+	// The record is of the commit this branch sits on, the last of main before the identity code
+	// moved. A record from any other revision replays spellings nobody is upgrading from, and the
+	// values would look right while proving nothing about this change, so it is refused by name.
+	if base, err := exec.Command("git", "merge-base", "HEAD", "origin/main").Output(); err == nil {
+		if want := strings.TrimSpace(string(base)); want != "" && recorded.RecordedAt != want {
+			t.Fatalf("%s was recorded at %s, and this branch sits on %s; record it again on the branch's own base (%s)",
+				recordedPrincipalsFile, recorded.RecordedAt, want, recordedBy)
 		}
 	}
 	for _, row := range recorded.Rows {
