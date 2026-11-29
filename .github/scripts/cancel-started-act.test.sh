@@ -695,14 +695,16 @@ cancellers_line=$(grep -n -m 1 'workflow merge-group-removed.yaml' "$work/calls"
 check "it reads the refs before the canceller's runs" "$(is "$([ "${refs_line:-0}" -gt 0 ] && [ "${refs_line:-0}" -lt "${cancellers_line:-0}" ] && echo yes)" yes)"
 
 echo "case: report: a canceller's error line in colour"
-# The report prints lines of a log gh hands over with its escape sequences allowed.
+# The report prints lines of a log gh hands over with its escape sequences allowed: a colour, a
+# terminal link (ESC ] 8 ;; <url> ESC \ <text> ESC ] 8 ;; ESC \) and a terminal reset (ESC c).
 one_cancel
 answers cancellers "$(list "$(canceller_run 46000000100 "$removed_ref" failure "$(iso "$canceller_created")")")"
-printf '::error::UNKNOWN: read refused: \e[31mthe list\e[0m of runs\n' > "$work/act.coloured"
+printf '::error::UNKNOWN: read refused: \e[31mthe list\e[0m of runs \e]8;;https://example.com/run\e\\the run\e]8;;\e\\ \ecend\n' \
+  > "$work/act.coloured"
 job_log "$work/act.coloured" > "$work/logs.body"
 run_report "$since"
-check "it prints the line without its escape sequences" \
-  "$(contains "$out" '^  run 46000000100 failure: ##\[error\]UNKNOWN: read refused: the list of runs$')"
+check "it prints the line with its colour off" \
+  "$(contains "$out" '^  run 46000000100 failure: ##\[error\]UNKNOWN: read refused: the list of runs ')"
 check "and no escape character at all" "$(is "$(grep -c $'\e' <<<"$out" || true)" 0)"
 
 summary "cancel-started-act.sh: the started act's read of the run list, the removal act and the report"

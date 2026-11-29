@@ -289,11 +289,13 @@ report_runs() {
   jq -n '[inputs[]] | unique_by(.databaseId)' "$file".* > "$file"
 }
 
-# first_line <pattern> <log>: the log's first line holding that fixed text, its timestamp and its
-# terminal escape sequences off (gh hands the log over with them allowed).
+# first_line <pattern> <log>: the log's first line holding that fixed text, its timestamp off, its
+# colour sequences (ESC [ … letter) removed whole and every other ESC character deleted, so no
+# escape sequence reaches the terminal (gh hands the log over with them allowed).
 first_line() {
   grep -m 1 -F -- "$1" "$2" |
-    sed -E -e 's/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z //' -e 's/\x1b\[[0-9;?]*[A-Za-z]//g' || true
+    sed -E -e 's/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z //' -e 's/\x1b\[[0-9;?]*[A-Za-z]//g' \
+      -e 's/\x1b//g' || true
 }
 
 # median: the median of the numbers on stdin, one a line.
