@@ -3,6 +3,8 @@
 The derivations and the history of `.github/workflows/ci-job-envoy-go-race-api.yaml`, which points
 into this file. Each `# why:` line of that workflow names the section below that holds the
 derivation or the record its job or step rests on. A value's own arithmetic stays beside the value.
+The SCRAM section also serves the `envoy-go` and `envoy-go-claim-model` workflows, whose steps
+point to it.
 
 ## Why the API's tests run in three legs
 
@@ -78,14 +80,3 @@ default, and no test of `internal/dispatch/api` reads the login's iteration coun
 
 `envoy-go-skips` runs the package only to test `packages/envoy/scripts/database-skips.test.sh`,
 which checks the skip counter. Two of its runs open no database, so that job is unchanged.
-
-## Why envoy-go-race-impossible starts a second Postgres
-
-The priorities read's four tests over a corpus of production's counts
-(`PG_STAT_STATEMENTS_TESTS` in `.github/scripts/ci_job_reads.py`) need `pg_stat_statements`.
-The bound's test uses the extension to read each statement's database time, and INFRA-5791's
-checks run all four on a server that preloads it. Postgres can only preload the extension
-at startup. The command from `.github/scripts/postgres-service-settings.sh --command`, which
-rule 7 of `check-workflow-files.sh` requires for every Postgres service, preloads nothing.
-The job starts another server from the same image on port 5433. It checks that the server
-preloads the extension before the race-impossible test step runs the four tests on it.

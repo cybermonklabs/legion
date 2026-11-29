@@ -79,6 +79,11 @@ func (s mentionListenerSend) is(session, body string) bool {
 
 func newMentionListener(t *testing.T) (*httptest.Server, *mentionListener) {
 	t.Helper()
+	return newMentionListenerOn(t, time.Now)
+}
+
+func newMentionListenerOn(t *testing.T, now func() time.Time) (*httptest.Server, *mentionListener) {
+	t.Helper()
 	state := &mentionListener{
 		held: map[string]chan struct{}{}, heldLookups: map[string]chan struct{}{},
 		refused:   map[string]struct{}{},
@@ -102,7 +107,7 @@ func newMentionListener(t *testing.T) (*httptest.Server, *mentionListener) {
 		}
 		switch {
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/"):
-			writeSessionRecord(t, w, senderTestSessions, strings.TrimPrefix(r.URL.Path, "/v1/registry/"))
+			writeSessionRecordAt(t, w, senderTestSessions, strings.TrimPrefix(r.URL.Path, "/v1/registry/"), now())
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/roles/reviewer":
 			_, _ = w.Write([]byte(`{"role":"reviewer","holder":"s1","title":"planner","capabilities":["steer"]}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/roles/unheld":

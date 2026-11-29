@@ -1168,10 +1168,11 @@ type projectionRun struct {
 func newProjectionRun(t *testing.T) *projectionRun {
 	t.Helper()
 	const sessions = `[{"session_id":"s1","title":"planner","capabilities":["btw","steer"]}]`
+	clock := clocktest.Held()
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s1":
-			writeSessionRecord(t, w, sessions, "s1")
+			writeSessionRecordAt(t, w, sessions, "s1", clock.Now())
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
 			_, _ = w.Write([]byte(sessions))
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
@@ -1188,7 +1189,7 @@ func newProjectionRun(t *testing.T) *projectionRun {
 	// among them.
 	documentClock := clocktest.New(time.Now())
 	handler, database, _ := newTestServer(t, testServerOptions{
-		envoyURL: listener.URL, clock: clocktest.Held(), store: storetest.TracedStore(t, storetest.Open(t), connectionWatch{}),
+		envoyURL: listener.URL, clock: clock, store: storetest.TracedStore(t, storetest.Open(t), connectionWatch{}),
 		documentClock: documentClock,
 	})
 	issue := createInteractionIssue(t, handler, "PROJ", "A projection of its node",

@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -81,7 +80,7 @@ func TestAShutdownThatLeavesOwedSettlementsRunsNoneAndKeepsTheirRows(t *testing.
 					defer close(done)
 					shutdownErr = service.Shutdown(ctx)
 				}()
-				t.Cleanup(func() { testwait.Receive(t, "Shutdown to return before cleanup", done) })
+				testcleanup.Add(t, func() { testwait.Receive(t, "Shutdown to return before cleanup", done) })
 				testwait.Until(t, "Shutdown to wait for the held append", func() (int, bool) {
 					select {
 					case <-done:
@@ -555,7 +554,7 @@ func newShutdownTestServiceOn(t *testing.T, database *store.Store, appends Versi
 func newShutdownTestServiceWithDeps(t *testing.T, deps Deps) *Service {
 	t.Helper()
 	deps.Events = events.NewBroker()
-	deps.Identity = identity.HeaderIdentity{People: store.NewPgPeopleStore(deps.Store.Pool, testSigningKey, nil)}
+	deps.Identity = headerIdentity(deps.Store)
 	deps.Settle = time.Hour
 	service := New(deps)
 	// A test that already called Shutdown runs this one a second time; it logs its own

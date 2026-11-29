@@ -518,7 +518,11 @@ func aMentionQueuedOnClock(t *testing.T, route string, clock *clocktest.Fake) qu
 // from options, with the stand-in listener's URL set on them.
 func aMentionQueuedOn(t *testing.T, route string, options testServerOptions) queuedMention {
 	t.Helper()
-	listener, state := newMentionListener(t)
+	now := time.Now
+	if options.clock != nil {
+		now = options.clock.Now
+	}
+	listener, state := newMentionListenerOn(t, now)
 	options.envoyURL = listener.URL
 	handler, database, deps, served := newRegisteredTestServer(t, options)
 	issue := createInteractionIssue(t, handler, "TEST", "A lane held past a lease", "before")

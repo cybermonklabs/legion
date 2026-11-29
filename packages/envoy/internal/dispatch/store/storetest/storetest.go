@@ -8,7 +8,8 @@
 // otherwise do, so a package's wall time would scale with its test count times the speed of the
 // Postgres it runs against. A clone creates the database and disables JIT on one admin
 // connection. Open's template is one of the templates made once per key, as OpenFrom's are
-// (makeTemplate): Open's key is openKey, and this tree's runner migrates it. A filled template
+// (makeTemplate): Open's key is openKey, and this tree's runner migrates it on a clock whose bounds
+// end at the test binary's give-up (templateClock). A filled template
 // (Filled) is a copy of Open's into which a Fill writes rows once, for tests that each need the
 // same rows; OpenFilled clones it.
 //
@@ -58,6 +59,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -96,19 +98,25 @@ func Open(t testing.TB) *store.Store {
 	return openTemplate(t, openKey, makeOpen)
 }
 
-// migrateWithThisTree migrates the database databaseURL names with this tree's runner, and turns
-// autovacuum off for embeddings (embeddingsStatistics): Open's template. It closes its pool before
-// it returns, so the template is left with no connection.
+// migrateWithThisTree builds Open's template on a clock whose bounds end at the test binary's
+// give-up (testwait.MainGiveUpAt, templateClock). It closes its pool before returning, leaving no
+// connection.
 func migrateWithThisTree(databaseURL string) error {
+	end, bounded := testwait.MainGiveUpAt()
 	return throughStore(databaseURL, func(ctx context.Context, database *store.Store) error {
-		if err := database.Migrate(ctx); err != nil {
-			return err
-		}
-		if _, err := database.Pool.Exec(ctx, embeddingsStatistics); err != nil {
-			return fmt.Errorf("turn autovacuum off for embeddings: %w", err)
-		}
-		return nil
+		return migrateTemplate(ctx, database, templateClock(end, bounded))
 	})
+}
+
+// migrateTemplate runs this tree's migrations on c and turns autovacuum off for embeddings.
+func migrateTemplate(ctx context.Context, database *store.Store, c clock.Clock) error {
+	if err := database.MigrateOn(ctx, c); err != nil {
+		return err
+	}
+	if _, err := database.Pool.Exec(ctx, embeddingsStatistics); err != nil {
+		return fmt.Errorf("turn autovacuum off for embeddings: %w", err)
+	}
+	return nil
 }
 
 // throughStore runs write on a store opened on the database databaseURL names, and closes the
@@ -377,7 +385,7 @@ func serverFromEnv() (raw string, set bool, err error) {
 func clone(t testing.TB, template string) *store.Store {
 	t.Helper()
 	name := randomName(t, "dispatch_test_")
-	createErr, jitErr := adminExec(t, name, template)
+	createErr, jitErr := createDatabase(t, name, template)
 	if createErr != nil {
 		t.Fatalf("clone isolated database from template %s: %v", template, createErr)
 	}
@@ -461,7 +469,7 @@ func Empty(t testing.TB) string {
 	t.Helper()
 	ready(t)
 	name := randomName(t, "dispatch_test_")
-	createErr, jitErr := adminExec(t, name, emptyTemplate)
+	createErr, jitErr := createDatabase(t, name, emptyTemplate)
 	if createErr != nil {
 		t.Fatalf("create empty database: %v", createErr)
 	}
@@ -757,11 +765,11 @@ func cloneStatement(name, template string) string {
 	return "create database " + name + " template " + template + " strategy file_copy"
 }
 
-// adminExec creates name from template and disables JIT with separate statements outside a
+// createDatabase creates name from template and disables JIT with separate statements outside a
 // transaction. It waits for one admin connection using t's connect end, as in adminExecUntil.
 // It registers the drop after creation succeeds, even if the JIT statement later fails.
 // It returns the connection before reporting errors. An acquisition failure is a create error.
-func adminExec(t testing.TB, name, template string) (createErr, jitErr error) {
+func createDatabase(t testing.TB, name, template string) (createErr, jitErr error) {
 	end, bounded := testdb.ConnectEnd(t)
 	connection, err := acquireAdminUntil(end, bounded)
 	if err != nil {
@@ -815,7 +823,7 @@ func adminExecUntil(end time.Time, bounded bool, statement string) error {
 }
 
 // acquireAdminUntil waits for a connection from the admin pool. The caller releases it.
-// The same wait bound applies to one statement (adminExecUntil) or several (adminExec).
+// The same wait bound applies to one statement (adminExecUntil) or several (createDatabase).
 func acquireAdminUntil(end time.Time, bounded bool) (*pgxpool.Conn, error) {
 	began := time.Now()
 	ctx, cancel := context.Background(), func() {}
@@ -940,9 +948,10 @@ func MainEager(m *testing.M, filled ...Filled) int { return RunEager(m.Run, fill
 // pool with that end, as ready would with a test's (openAdmin), so the pool's new connections take
 // it for the rest of the run; each of its admin statements' wait ends by it (adminExecUntil); and
 // each template's migrate and Fill are given a connection string bounded by it
-// (testdb.WithConnectEnd). go test's alarm starts only in m.Run, so a statement that hangs once it
-// has its connection is bounded here only by cmd/go's kill; the time RunEager takes is the
-// binary's before Run, which testdb.TeardownGrace's margin under that kill counts.
+// (testdb.WithConnectEnd), and the bounds the migration runner arms in the build of Open's
+// template end by it (templateClock). go test's alarm starts only in m.Run, so a statement that
+// hangs once it has its connection is bounded here only by cmd/go's kill; the time RunEager takes
+// is the binary's before Run, which testdb.TeardownGrace's margin under that kill counts.
 func RunEager(run func() int, filled ...Filled) int {
 	if raw, ok := eagerServer(); ok {
 		makeEagerly(raw, filled)
@@ -1152,7 +1161,7 @@ func dropThenForce(name, what string) string {
 // outlasts, failing the run and leaving the database and its template on the server. Two costs
 // follow. A drop holds a pool connection for up to two minutes while its login is held, so drops
 // a test's cleanups start can fill the pool's four; a test's own statement then fails by name at
-// end (adminExec), as it did when the drops had the tests' bound, and no drop leaks. And a drop
+// end (createDatabase), as it did when the drops had the tests' bound, and no drop leaks. And a drop
 // that starts late, where the tests end near -timeout, can take longer than Run waits: Run's wait
 // ends at its bound, testdb.TeardownGrace past -timeout from the tests' start, before cmd/go's
 // kill (testdb.TeardownGrace says when that comes), and names each drop still in flight, so a
