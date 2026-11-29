@@ -860,6 +860,8 @@ check of the CLI and the broker reading the same store:
 packages/envoy/scripts/store-forms-check.sh --store memory
 DEV_BROKER_GCP_PREFIX=projects/<number>/secrets/<id prefix> DEV_BROKER_GCP_KMS_KEY_NAME=<key name> \
   packages/envoy/scripts/store-forms-check.sh --store gcp
+DEV_BROKER_ONEPASSWORD_VAULT=<vault id> DEV_BROKER_ONEPASSWORD_TOKEN_FILE=<token file> \
+  packages/envoy/scripts/store-forms-check.sh --store onepassword
 ```
 
 It starts `dev-broker.sh` in that store's mode, takes its banner's exports, enrolls a pod session
@@ -873,23 +875,28 @@ answer: `broker: serving ...` after create, set, retag and restore, `broker: ...
 answer to an unsigned call, fails the row. The row also reads the write's effect back: `secret
 show --json` shows the tier retag set, the deletion delete scheduled and restore cleared (a
 restore only after a deletion is read), and the store itself, read without the CLI (the memory
-secrets file, or Secret Manager through `gcloud`), holds the value create and set wrote. `show`
-and `list --json` must name the secret. It prints `PASS <row>` (a write's with what it observed)
+secrets file, Secret Manager through `gcloud`, or the vault through `op`), holds the value create
+and set wrote. `show` and `list --json` must name the secret. On 1Password, which has no call that
+restores an item, the `restore` row passes on the form's refusal naming the 1Password app's
+Archive. It prints `PASS <row>` (a write's with what it observed)
 or `FAIL <row>: <why>` per form and `store-forms-check: <n> rows ran, <m> passed`, and exits 0
 only when all seven passed; a stack that printed no banner, or that the session could not be
 enrolled in, runs no row and exits 1. `--control vanished` removes the secret behind the CLI's
-back after `create` (memory: from the file the broker follows; gcp: `gcloud secrets delete`), and
-the run must then fail on `show`. The GCP run leaves its secret deleted in Secret Manager's own
-sense (an expire time 30 days out); `gcloud secrets delete` removes it outright. It needs bash,
-jq and setsid (the stack runs in a session of its own), what `dev-broker.sh` needs, and for
-`--store gcp` gcloud; a missing one of jq, setsid or gcloud is refused by name, exit 2, before
-anything starts.
-`store-forms-check.test.sh` holds it to eight controls behind stand-ins for `dev-broker.sh`,
-`dev-airlock-stands` and `agent-secrets` on `PATH`, which `envoy-go-checks` runs as "Isolation
-test for store-forms-check.sh": a full pass on the broker's answers, a failed `show`, a banner
-without its exports, the vanished control, writes that change nothing, writes that take effect
-while the broker only accepts each reread, a stack the session cannot be enrolled in, and a
-machine without setsid.
+back after `create` (memory: from the file the broker follows; gcp: `gcloud secrets delete`;
+onepassword: `op item delete`, for good), and the run must then fail on `show`. The GCP run leaves
+its secret deleted in Secret Manager's own sense (an expire time 30 days out); `gcloud secrets
+delete` removes it outright, and the 1Password run leaves its item in the vault's Archive, where a
+person deletes it in the 1Password app. It needs bash, jq and setsid (the stack runs in a session
+of its own), what `dev-broker.sh` needs, and for `--store gcp` gcloud or for `--store onepassword`
+op; a missing one of jq, setsid, gcloud or op is refused by name, exit 2, before anything starts.
+`store-forms-check.test.sh` holds it to twelve controls behind stand-ins for `dev-broker.sh`,
+`dev-airlock-stands`, `agent-secrets` and `op` on `PATH`, which `envoy-go-checks` runs as
+"Isolation test for store-forms-check.sh": a full pass on the broker's answers, a failed `show`, a
+banner without its exports, the vanished control, writes that change nothing, writes that take
+effect while the broker only accepts each reread, a stack the session cannot be enrolled in, a
+machine without setsid, and on 1Password a full pass with `restore` refused, a `restore` that
+succeeds failing its row, the vault and token file unset (exit 2), and the vanished control
+through `op`.
 
 ## aws-moto-check.sh
 

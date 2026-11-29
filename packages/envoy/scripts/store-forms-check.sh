@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/store-forms-check.sh --store memory|gcp [--control vanished]
+# packages/envoy/scripts/store-forms-check.sh --store memory|gcp|onepassword [--control vanished]
 #
 # Runs every secret form of agent-secrets against a running broker on one store, the surface check
 # of the CLI and the broker reading the same store. It starts dev-broker.sh in that store's mode
 # (memory: the default; gcp: DEV_BROKER_GCP_PREFIX and DEV_BROKER_GCP_KMS_KEY_NAME, which the
-# caller sets, under whatever Google credential the caller's environment gives agent-secrets),
-# waits for its banner, takes the banner's exports, enrolls a pod session under the stack's
+# caller sets, under whatever Google credential the caller's environment gives agent-secrets;
+# onepassword: DEV_BROKER_ONEPASSWORD_VAULT and DEV_BROKER_ONEPASSWORD_TOKEN_FILE, which the
+# caller sets, the forms signing in as 1Password's own tools do, OP_SERVICE_ACCOUNT_TOKEN or the
+# caller's op), waits for its banner, takes the banner's exports, enrolls a pod session under the stack's
 # registrar (dev-airlock-stands enroll-pod, as the banner's own example does) whose key directory
 # AGENT_SECRETS_KEY_DIR names, and with the agent-secrets the stack built runs, on a fresh name
 # STORE_CHECK_<hex>, in order:
@@ -21,13 +23,16 @@
 # unsigned one, fails the row: it says nothing of what the broker serves. A write's row also reads
 # its effect back: `secret show NAME --json` must show the tier retag set, the deletion delete
 # scheduled and restore cleared (a restore passes only after a delete that was seen), and the
-# store itself, read without the CLI (the memory secrets file, or Secret Manager through gcloud),
-# must hold the value create and set wrote. It asks no reread of its own: the broker holds rereads
+# store itself, read without the CLI (the memory secrets file, Secret Manager through gcloud, or
+# the vault through op), must hold the value create and set wrote. On a 1Password vault, which has
+# no call that restores an item, the restore row passes on the form's refusal naming the 1Password
+# app's Archive, and the run leaves the item there, archived. It asks no reread of its own: the broker holds rereads
 # to a budget (secretstore.DefaultRereadBudget), and a second reread per write would spend it on
 # the check rather than on the forms.
 #
 # --control vanished removes the secret behind the CLI's back after create (memory: from the
-# memory secrets file the broker follows; gcp: `gcloud secrets delete`), and the run must then fail
+# memory secrets file the broker follows; gcp: `gcloud secrets delete`; onepassword: `op item
+# delete`, which deletes the item for good), and the run must then fail
 # on show: a check that still passes there reads no store at all.
 #
 # It prints one `PASS <row>` (for a write, `PASS <row>: <what it observed>`) or `FAIL <row>: <why>`
@@ -36,14 +41,14 @@
 # the session in, runs no row and exits 1. It stops the stack when it ends.
 #
 # Needs bash, jq and setsid (the stack runs in a session of its own), what dev-broker.sh needs (go,
-# a Postgres: DEV_BROKER_POSTGRES_URL or Docker), and, for --store gcp, gcloud; it refuses, naming
-# the tool, before it starts anything when one of jq, setsid or gcloud is missing. dev-broker.sh,
-# agent-secrets and dev-airlock-stands are taken from PATH where a test puts stand-ins there, else
-# from this directory and the stack.
+# a Postgres: DEV_BROKER_POSTGRES_URL or Docker), and, for --store gcp, gcloud, or for --store
+# onepassword, op; it refuses, naming the tool, before it starts anything when one of jq, setsid,
+# gcloud or op is missing. dev-broker.sh, agent-secrets, dev-airlock-stands and op are taken from
+# PATH where a test puts stand-ins there, else from this directory and the stack.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-usage="usage: store-forms-check.sh --store memory|gcp [--control vanished]"
+usage="usage: store-forms-check.sh --store memory|gcp|onepassword [--control vanished]"
 
 store=""
 control=""
@@ -64,9 +69,9 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 case "$store" in
-memory | gcp) ;;
+memory | gcp | onepassword) ;;
 *)
-  echo "store-forms-check: --store must be memory or gcp; $usage" >&2
+  echo "store-forms-check: --store must be memory, gcp or onepassword; $usage" >&2
   exit 2
   ;;
 esac
@@ -78,12 +83,24 @@ if [ "$store" = gcp ] && { [ -z "${DEV_BROKER_GCP_PREFIX:-}" ] || [ -z "${DEV_BR
   echo "store-forms-check: --store gcp needs DEV_BROKER_GCP_PREFIX and DEV_BROKER_GCP_KMS_KEY_NAME" >&2
   exit 2
 fi
-if [ "$store" = memory ]; then
+if [ "$store" = onepassword ] && { [ -z "${DEV_BROKER_ONEPASSWORD_VAULT:-}" ] || [ -z "${DEV_BROKER_ONEPASSWORD_TOKEN_FILE:-}" ]; }; then
+  echo "store-forms-check: --store onepassword needs DEV_BROKER_ONEPASSWORD_VAULT and DEV_BROKER_ONEPASSWORD_TOKEN_FILE" >&2
+  exit 2
+fi
+# The stack runs on the one store asked for: dev-broker.sh refuses the settings of two.
+if [ "$store" != gcp ]; then
   unset DEV_BROKER_GCP_PREFIX DEV_BROKER_GCP_KMS_KEY_NAME
+fi
+if [ "$store" != onepassword ]; then
+  unset DEV_BROKER_ONEPASSWORD_VAULT DEV_BROKER_ONEPASSWORD_TOKEN_FILE DEV_BROKER_ONEPASSWORD_DAILY_REQUESTS
 fi
 tools=(jq setsid)
 if [ "$store" = gcp ]; then
   tools+=(gcloud)
+fi
+if [ "$store" = onepassword ]; then
+  # The check reads the vault itself through op, and --control vanished deletes an item with it.
+  tools+=(op)
 fi
 for tool in "${tools[@]}"; do
   command -v "$tool" >/dev/null || {
@@ -217,6 +234,10 @@ stored_value() {
     local project="${DEV_BROKER_GCP_PREFIX#projects/}"
     gcloud secrets versions access latest --secret "${secret_name##*/secrets/}" --project "${project%%/*}" 2>/dev/null || true
     ;;
+  onepassword)
+    # The secret is one item of the vault, titled by its name, its value the credential field.
+    op item get "${secret_name##*/}" --vault "$DEV_BROKER_ONEPASSWORD_VAULT" --fields credential --reveal 2>/dev/null || true
+    ;;
   esac
 }
 # write_row ROW WANT EFFECT VALUE ARGS...: a write form, which passes when it exits 0, prints the
@@ -270,6 +291,9 @@ if [ "$control" = vanished ]; then
     project="${project%%/*}"
     gcloud secrets delete "$id" --project "$project" --quiet >/dev/null
     ;;
+  onepassword)
+    op item delete "agent-secrets-$(echo "$name" | tr '[:upper:]_' '[:lower:]-')" --vault "$DEV_BROKER_ONEPASSWORD_VAULT" >/dev/null
+    ;;
   esac
   echo "store-forms-check: control vanished: removed $name behind the CLI's back" >&2
 fi
@@ -300,10 +324,19 @@ write_row delete "broker: $name is deleted in " '.deleted != null' "" delete "$n
 # restore's row run.
 : >"$work/restore.in"
 shown before-restore
-if jq -e '.deleted != null' "$work/before-restore.shown" >/dev/null 2>&1; then
-  write_row restore "broker: serving $name from " '.deleted == null' "" restore "$name"
-else
+if ! jq -e '.deleted != null' "$work/before-restore.shown" >/dev/null 2>&1; then
   fail restore "no deletion was seen before it, so a restore would show nothing"
+elif [ "$store" = onepassword ]; then
+  # 1Password has no call that restores an archived item, so the form must refuse and name the
+  # app's Archive; the item stays there for a person to restore by hand.
+  form restore restore "$name"
+  if [ "$(cat "$work/restore.exit")" = 1 ] && grep -qF "from the 1Password app's Archive" "$work/restore.err"; then
+    pass restore
+  else
+    fail restore "a 1Password vault has no restore, so the form must refuse naming the 1Password app's Archive: $(why restore)"
+  fi
+else
+  write_row restore "broker: serving $name from " '.deleted == null' "" restore "$name"
 fi
 
 # The secret this run made is left deleted, so a run leaves nothing a broker serves.

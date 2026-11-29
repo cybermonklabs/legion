@@ -5,7 +5,9 @@
 # prints a banner (or one without its exports), a dev-airlock-stands whose enroll-pod enrolls the
 # session the rereads are signed with, and an agent-secrets that keeps its secrets in the memory
 # secrets file the banner's DEV_BROKER_DIR names and answers each form as the real one does, `show
-# --json` among them, answering a reread with what it serves only where it is signed. Each control
+# --json` among them, answering a reread with what it serves only where it is signed; on a
+# 1Password vault its restore refuses as the real form does there, and a stand-in op deletes an
+# item of that file. Each control
 # must fail as it states, beside a run that must pass:
 #
 #   1. every form answering as it should passes: `7 rows ran, 7 passed`, exit 0, and a write's PASS
@@ -22,7 +24,12 @@
 #   7. a stack the session cannot be enrolled in (STUB_NO_ENROLL=1) runs no form: `0 rows ran`,
 #      exit 1;
 #   8. a machine without setsid (a PATH that holds none) is refused naming it, exit 2, before any
-#      stack starts.
+#      stack starts;
+#   9. --store onepassword, every form answering as on a 1Password vault, passes, its restore row
+#      on the store's refusal, and starts the stack on the vault with no GCP setting;
+#  10. on 1Password a restore that succeeds (STUB_RESTORES=1) fails the restore row;
+#  11. --store onepassword without its vault and token file exits 2 and starts no stack;
+#  12. --store onepassword --control vanished, which deletes the item through op, fails on show.
 #
 # It prints a PASS: or FAIL: line per property and then `store-forms-check.test.sh: passed` or
 # `store-forms-check.test.sh: failed (<n> of <m>)`, and exits 0 or 1.
@@ -56,6 +63,10 @@ mkdir -p "$WORK/bin"
 # STUB_NO_EXPORTS prints the ready line alone.
 cat >"$WORK/bin/dev-broker.sh" <<'EOF'
 #!/usr/bin/env bash
+# The store settings the check started this stack with, for a row that reads which they were.
+if [ -n "${STUB_STACK_ENV:-}" ]; then
+  echo "${DEV_BROKER_ONEPASSWORD_VAULT:-}|${DEV_BROKER_ONEPASSWORD_TOKEN_FILE:-}|${DEV_BROKER_GCP_PREFIX:-}|${DEV_BROKER_GCP_KMS_KEY_NAME:-}" >"$STUB_STACK_ENV"
+fi
 dir="$(mktemp -d)"
 echo '{"secrets": []}' >"$dir/memory-secrets.json"
 echo registrar >"$dir/registrar-token"
@@ -134,10 +145,42 @@ set)
   answer "broker: serving $name from the memory store" ;;
 retag) held || exit 1; change '.secrets |= map(if .name == $id then .tags.tier = "human" else . end)'; answer "broker: serving $name from the memory store" ;;
 delete) held || exit 1; change '.secrets |= map(if .name == $id then .deleted_at = "2026-11-28T00:00:00Z" else . end)'; answer "broker: $name is deleted in the memory store" ;;
-restore) held || exit 1; change '.secrets |= map(if .name == $id then del(.deleted_at) else . end)'; answer "broker: serving $name from the memory store" ;;
+restore)
+  # On a 1Password vault the real form refuses: the store has no call that restores an item.
+  if [ -n "${DEV_BROKER_ONEPASSWORD_VAULT:-}" ] && [ -z "${STUB_RESTORES:-}" ]; then
+    echo "agent-secrets secret restore: the store has no call that restores a deleted secret: 1Password has no call that restores an archived item; restore the item from the 1Password app's Archive" >&2
+    exit 1
+  fi
+  held || exit 1
+  change '.secrets |= map(if .name == $id then del(.deleted_at) else . end)'
+  answer "broker: serving $name from the memory store"
+  ;;
 esac
 EOF
-chmod +x "$WORK/bin/dev-broker.sh" "$WORK/bin/dev-airlock-stands" "$WORK/bin/agent-secrets"
+# The stand-in op: `op item get <title> --vault <vault> --fields credential` answers the value the
+# memory file holds under that title, and `op item delete <title> --vault <vault>` deletes it for
+# good, as op reads and deletes an item of the vault.
+cat >"$WORK/bin/op" <<'OP'
+#!/usr/bin/env bash
+set -euo pipefail
+[ "${1:-}" = item ] || { echo "stand-in op: unexpected command: $*" >&2; exit 2; }
+title="$3"
+file="$DEV_BROKER_DIR/memory-secrets.json"
+id="example/agent-secrets/${title#agent-secrets-}"
+case "$2" in
+get)
+  # `op item get <title> --vault <vault> --fields credential --reveal`: the item's value.
+  jq -r --arg id "$id" '.secrets[] | select(.name == $id) | .value' "$file"
+  ;;
+delete)
+  jq --arg id "$id" '.secrets |= map(select(.name != $id))' "$file" >"$file.op"
+  mv "$file.op" "$file"
+  ;;
+*) echo "stand-in op: unexpected command: $*" >&2; exit 2 ;;
+esac
+OP
+
+chmod +x "$WORK/bin/dev-broker.sh" "$WORK/bin/dev-airlock-stands" "$WORK/bin/agent-secrets" "$WORK/bin/op"
 
 # run NAME ENV... -- ARGS...: the check with the stand-ins, keeping its output and exit status.
 run() {
@@ -150,7 +193,7 @@ run() {
   done
   shift
   set +e
-  env PATH="$WORK/bin:$PATH" "${env[@]}" bash "$CHECK" "$@" >"$WORK/$name.out" 2>"$WORK/$name.err"
+  env PATH="$WORK/bin:$PATH" STUB_STACK_ENV="$WORK/$name.stack" "${env[@]}" bash "$CHECK" "$@" >"$WORK/$name.out" 2>"$WORK/$name.err"
   echo "$?" >"$WORK/$name.exit"
   set -e
 }
@@ -203,6 +246,28 @@ echo "$?" >"$WORK/no-setsid.exit"
 set -e
 judge "$([ "$(cat "$WORK/no-setsid.exit")" = 2 ] && grep -qxF 'store-forms-check: setsid is required on PATH' "$WORK/no-setsid.err" && echo 0 || echo 1)" \
   "control 8: a machine without setsid is refused naming it, before any stack starts" "exit $(cat "$WORK/no-setsid.exit"), stderr $(tr '\n' '|' <"$WORK/no-setsid.err")"
+
+vault="vault0000000000000000000aa"
+token="$WORK/onepassword-token"
+printf 'a-token-for-the-test\n' >"$token"
+onepassword=(DEV_BROKER_ONEPASSWORD_VAULT="$vault" DEV_BROKER_ONEPASSWORD_TOKEN_FILE="$token" DEV_BROKER_GCP_PREFIX=projects/0/secrets/x- DEV_BROKER_GCP_KMS_KEY_NAME=k)
+
+run op-full "${onepassword[@]}" -- --store onepassword
+judge "$([ "$(cat "$WORK/op-full.exit")" = 0 ] && has op-full 'store-forms-check: 7 rows ran, 7 passed' && has op-full 'PASS restore' \
+  && [ "$(cat "$WORK/op-full.stack")" = "$vault|$token||" ] && echo 0 || echo 1)" \
+  "control 9: on a 1Password vault every form passes, restore on the store's refusal, on a stack with no GCP setting" "$(seen op-full), stack env $(cat "$WORK/op-full.stack" 2>/dev/null)"
+
+run op-restores "${onepassword[@]}" STUB_RESTORES=1 -- --store onepassword
+judge "$([ "$(cat "$WORK/op-restores.exit")" = 1 ] && grep -q '^FAIL restore: ' "$WORK/op-restores.out" && has op-restores 'store-forms-check: 7 rows ran, 6 passed' && echo 0 || echo 1)" \
+  "control 10: on a 1Password vault a restore that succeeds fails the restore row" "$(seen op-restores)"
+
+run op-unset -- --store onepassword
+judge "$([ "$(cat "$WORK/op-unset.exit")" = 2 ] && grep -qF 'store-forms-check: --store onepassword needs DEV_BROKER_ONEPASSWORD_VAULT and DEV_BROKER_ONEPASSWORD_TOKEN_FILE' "$WORK/op-unset.err" && [ ! -e "$WORK/op-unset.stack" ] && echo 0 || echo 1)" \
+  "control 11: --store onepassword without its vault and token file exits 2 and starts no stack" "$(seen op-unset), stderr $(tr '\n' '|' <"$WORK/op-unset.err")"
+
+run op-vanished "${onepassword[@]}" -- --store onepassword --control vanished
+judge "$([ "$(cat "$WORK/op-vanished.exit")" = 1 ] && grep -q '^PASS create: ' "$WORK/op-vanished.out" && grep -q '^FAIL show: ' "$WORK/op-vanished.out" && echo 0 || echo 1)" \
+  "control 12: on a 1Password vault an item deleted through op behind the CLI's back fails the check on show" "$(seen op-vanished)"
 
 if [ "$FAILED" -ne 0 ]; then
   echo "store-forms-check.test.sh: failed ($FAILED of $((PASSED + FAILED)))"
