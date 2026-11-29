@@ -95,13 +95,10 @@ func (r *timedBootReconcile) ReconcileOrphans(ctx context.Context, known []runti
 // A boot whose orphan reconciliation waits until its context ends, as INFRA's did on 2026-11-27
 // while the Sandbox runtime's repository-cache sweep replaced every drifted cache pod one at a time,
 // spends the whole of its bound, and the reconciliation ends without failing the boot. Its own
-// bound is set to bootTimeout here (overrides.bootOrphanReconcile), the length of the one budget
-// the boot's steps shared before each of their calls had a bound of its own, and the boot starts
-// because the restore of the catch-ups the previous daemon left held runs on a bound of its own
+// bound is set to bootTimeout here (overrides.bootOrphanReconcile), and the boot starts because the
+// restore of the catch-ups the previous daemon left held runs on a bound of its own
 // (catchUpPacing.restore): the row the previous daemon held is joined to the pacing again — here,
-// with no pacer, made due at once (join) — and the daemon starts. A restore that ran on what such a
-// shared budget had left would end the boot with `read held catch-ups: context deadline exceeded`
-// (dispatch://INFRA-4131/spec#b-r-boot-budget).
+// with no pacer, made due at once (join) — and the daemon starts.
 //
 // The reconciliation's bound begins after the boot is recorded (store.RecordBoot), so the test
 // reads that it ran out no earlier than bootTimeout after the boot's recorded start, not off how
@@ -141,10 +138,9 @@ func TestBootBudgetRestoresHeldCatchUpsAfterAnOrphanReconcileSpendsItsWholeBound
 // The boot's orphan reconciliation ends at a bound of its own (bootOrphanReconcileBound): a
 // reconciliation that waits until its context ends is cut there, well before bootTimeout, and the
 // daemon starts. The reconciliation ends without failing the boot when its time runs out, so with
-// no bound of its own it would hold the boot until the daemon's stop
-// (dispatch://INFRA-4131/spec#b-r-boot-budget). The test reads the deadline the call was given
-// against the moment it began, never how long it waited, so a machine late to wake the call once
-// that deadline passed moves nothing it reads.
+// no bound of its own it would hold the boot until the daemon's stop. The test reads the deadline
+// the call was given against the moment it began, never how long it waited, so a machine late to
+// wake the call once that deadline passed moves nothing it reads.
 func TestBootBudgetBoundsTheBootOrphanReconcile(t *testing.T) {
 	t.Parallel()
 	const bound = bootOrphanReconcileBound

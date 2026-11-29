@@ -272,9 +272,8 @@ func wantHoldAskedAndStop(t *testing.T, asks int, stopped []string) {
 // row that sees no HoldSessions call proves the request's word. The launch's registration on the
 // restarted machine asks the store once for itself, which its row counts apart.
 //
-// The control (the pull request records the run): the field set but read nowhere has each row
-// ask the store once and send one clean stop, and the launch's row, whose registration asked
-// first, send the stop.
+// The control: the field set but read nowhere has each row ask the store once and send one clean
+// stop, and the launch's row, whose registration asked first, send the stop.
 func TestBootBudgetASuspensionSentWithSessionNotHeldAsksNoHoldAndSendsNoStop(t *testing.T) {
 	t.Parallel()
 	held := func(t *testing.T, h *harness, request RequestSuspend) {

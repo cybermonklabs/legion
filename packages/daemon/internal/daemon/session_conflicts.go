@@ -98,14 +98,14 @@ import (
 // session writes no claim, and the publication of an issue's role holders follows claim writes,
 // so Dispatch is shown that claim as its role's holder at the next boot, or once the claim is
 // suspended and resumed. Each suspension runs on a bound of its own (plan.claimCall), and one that
-// passes its bound, or that a stop of the daemon ends, still fails the boot with its own error
-// (dispatch://INFRA-6261/spec#b-r-claim-steps). A store that refuses the conflicts' read refuses
-// the boot, naming what failed, as the controller's boot stop does (stopLaunchedController). A
-// suspension the claim holds for later is no failure: a working claim's is held for its turn and
-// stops the process at the operator's stop timeout (holdSuspension), and a launching claim's is
-// held until its agent is ready, which an agent refused its registration never is, so its
-// registration deadline suspends it (registrationDeadline). Neither is relaunched meanwhile, and a
-// restart before either completes asks again.
+// passes its bound, or that a stop of the daemon ends, still fails the boot with its own error. A
+// store that refuses the conflicts' read refuses the boot, naming what failed, as the controller's
+// boot stop does (stopLaunchedController). A suspension the claim holds for later is no failure: a
+// working claim's is held for its turn and stops the process at the operator's stop timeout
+// (holdSuspension), and a launching claim's is held until its agent is ready, which an agent
+// refused its registration never is, so its registration deadline suspends it
+// (registrationDeadline). Neither is relaunched meanwhile, and a restart before either completes
+// asks again.
 //
 // The settle statement is a statement an operator runs, and a session's names are the agent's own
 // text, so each is written into it as an escape string literal (supervise.SQLLiteral), never as it

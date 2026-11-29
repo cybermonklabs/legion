@@ -454,16 +454,16 @@ func (m *Machine) suspendedFor(ctx context.Context, request RequestSuspend, laun
 // registration stopped, and, as stops says, the runtime's stop of the process the claim recorded
 // (Runtime.Suspend of the locator read before letGo cleared it) and the clean stop of its Envoy
 // session once that stop has returned (sessionGone). suspendNow made the runtime's stop before the
-// record (stopMade), so only the clean stop follows it. Every other suspension that lets a process
-// go — one over a process found gone or replaced, a root's exit — stops it after the record, best
-// effort: a stop the runtime refuses then is logged at Error and recorded as a process possibly
-// running (stopUnconfirmed), the suspension stands, and no clean stop follows it (stopRecorded). A
-// suspension over a process a report found gone holds that clean stop for the record itself, ahead
-// of the runtime's stop and whatever that stop answers (stopSent, suspendOverADeadProcess). A
-// suspension the store refuses acts on none of it: the claim is built again over its row, and the
-// decision answers the refusal. A claim that records no process — a start this suspension
-// cancelled, a wake parked over none, a relaunch waiting — has nothing to stop, and revokes and
-// stops what the let-go leaves.
+// record (runtimeStopMade), so at most the clean stop follows it (cleanStopOwed). Every other
+// suspension that lets a process go — one over a process found gone or replaced, a root's exit —
+// stops it after the record, best effort: a stop the runtime refuses then is logged at Error and
+// recorded as a process possibly running (stopUnconfirmed), the suspension stands, and no clean
+// stop follows it (stopRecorded). A suspension over a process a report found gone holds that clean
+// stop for the record itself, ahead of the runtime's stop and whatever that stop answers (stopSent,
+// suspendOverADeadProcess). A suspension the store refuses acts on none of it: the claim is built
+// again over its row, and the decision answers the refusal. A claim that records no process — a
+// start this suspension cancelled, a wake parked over none, a relaunch waiting — has nothing to
+// stop, and revokes and stops what the let-go leaves.
 //
 // A launch its issue pod's gate holds leaves the gate as this suspension's at the end of the
 // decision, so the start the gate grants next names a suspension as what ended its wait
@@ -472,8 +472,8 @@ func (m *Machine) suspended(ctx context.Context, by SuspendSource, stop *PauseSt
 	loc, session, file := cloneLocator(m.claim.Locator), m.claim.Session, m.claim.SessionFile
 	after := m.letGo(ctx, endSuspended(by))
 	if loc != nil {
-		s := processStop{loc: loc, made: stops == stopMade || stops == stopDone}
-		if stops == stopOwed || stops == stopMade {
+		s := processStop{loc: loc, made: stops&runtimeStopMade != 0}
+		if stops&cleanStopOwed != 0 {
 			s.session, s.sessionFile = session, file
 		}
 		after.stops = []processStop{s}
@@ -551,42 +551,56 @@ func (m *Machine) endHeld(ctx context.Context, launch bool, stops suspensionStop
 }
 
 // suspensionStops is what a suspension that lets its claim's process go owes that process once
-// the suspension's record is written (suspended): the runtime's stop, and the clean stop of the
-// process's Envoy session once that stop has returned (sessionGone).
-type suspensionStops int
+// the suspension's record is written (suspended), as two flags: runtimeStopMade, the runtime's
+// stop made before the record, so no runtime stop follows it, and cleanStopOwed, the clean stop of
+// the process's Envoy session (sessionGone) owed after the record. Without runtimeStopMade the
+// runtime's stop follows the record, best effort (stopRecorded); without cleanStopOwed no clean
+// stop follows it, whether the decision sends that stop itself or its request owes none
+// (RequestSuspend.owes).
+type suspensionStops uint8
 
 const (
-	// stopOwed owes both: the decision has stopped nothing and sent nothing, and its stop is best
-	// effort (letProcessGoFor over a replaced process, a root's exit).
-	stopOwed suspensionStops = iota
-	// stopSent owes the runtime's stop alone: the decision letting the process go sends the clean
-	// stop itself, for a process a death or a report found gone — died before its take-back, and
-	// suspendOverADeadProcess among the acts that wait for the record, ahead of this stop.
-	stopSent
-	// stopMade owes the clean stop alone: the decision made the runtime's stop before the record,
-	// and a stop the runtime refused ended the decision there (suspendNow).
-	stopMade
-	// stopDone owes nothing: the decision made the runtime's stop before the record, and its
-	// request owes no clean stop (suspendNow for a request with RequestSuspend.sessionNotHeld,
-	// RequestSuspend.owes).
-	stopDone
+	// runtimeStopMade says the decision made the runtime's stop before the record, and a stop the
+	// runtime refused ended the decision there (suspendNow), so no runtime stop follows the record
+	// (processStop.made).
+	runtimeStopMade suspensionStops = 1 << iota
+	// cleanStopOwed says the clean stop of the process's Envoy session is owed after the record:
+	// once the runtime's stop has returned, or at once where runtimeStopMade is set
+	// (processStop.session). owes clears it for a request that owes no clean stop.
+	cleanStopOwed
+)
+
+// The stops a decision tells suspended, by what it did before the record. owes may clear
+// cleanStopOwed from any of them before suspended reads them (RequestSuspend.owes).
+const (
+	// stopOwed is cleanStopOwed alone: the decision has stopped nothing and sent nothing, so the
+	// runtime's stop, best effort, and then the clean stop follow the record (letProcessGoFor over a
+	// replaced process, a root's exit). owes answers stopSent for it where the request owes no
+	// clean stop.
+	stopOwed = cleanStopOwed
+	// stopSent is neither flag: the runtime's stop alone follows the record, and no clean stop. A
+	// decision tells it where it handles the clean stop itself, for a process a death or a report
+	// found gone: died sends it before its take-back (sessionGone), and suspendOverADeadProcess joins
+	// it to the acts that wait for the record, ahead of this stop, where its request owes one. owes
+	// answers it too for stopOwed where the request owes no clean stop, which then nothing sends.
+	stopSent suspensionStops = 0
+	// stopMade is both flags: the decision made the runtime's stop before the record (suspendNow),
+	// so only the clean stop follows it. owes answers runtimeStopMade alone for it where the
+	// request owes no clean stop, and then no stop of the process follows the record.
+	stopMade = runtimeStopMade | cleanStopOwed
 )
 
 // owes is what a suspension for r owes the process it lets go once its record is written: stops,
-// less the clean stop of the process's Envoy session where r's sender read that the claim holds no
-// session name it records (RequestSuspend.sessionNotHeld). That clean stop's hold check
-// (sessionGone) would refuse it, and it asks the store on Machine.write's own bounds, which neither
-// the sender's bound nor a stop of the daemon ends, so the request owes it not and asks nothing:
-// stopOwed owes the runtime's stop alone, as stopSent does, and stopMade owes nothing (stopDone).
+// less cleanStopOwed where r's sender read that the claim holds no session name it records
+// (RequestSuspend.sessionNotHeld), and stops unchanged for any other request. That clean stop's
+// hold check (sessionGone) would refuse it, and it asks the store on Machine.write's own bounds,
+// which neither the sender's bound nor a stop of the daemon ends, so the request owes it not and
+// asks nothing: stopOwed becomes stopSent, the runtime's stop alone, whose clean stop nothing
+// sends; stopMade becomes runtimeStopMade alone, which leaves no stop of the process to follow the
+// record; and stopSent stays as it is.
 func (r RequestSuspend) owes(stops suspensionStops) suspensionStops {
-	if !r.sessionNotHeld {
-		return stops
-	}
-	switch stops {
-	case stopOwed:
-		return stopSent
-	case stopMade:
-		return stopDone
+	if r.sessionNotHeld {
+		return stops &^ cleanStopOwed
 	}
 	return stops
 }

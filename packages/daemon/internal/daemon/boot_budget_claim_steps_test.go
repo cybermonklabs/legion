@@ -76,12 +76,18 @@ func holdLock(t *testing.T, poolConfig *pgxpool.Config, what, statement string, 
 	return l
 }
 
-// commit lets the lock go by committing its transaction, and answers the moment just before the
-// commit was sent: a statement that waited on the lock went on no earlier than that.
+// commit lets the lock go by committing its transaction, and answers the server's clock
+// (clock_timestamp()) read on that transaction just before the commit: a statement that waited on
+// the lock went on no earlier than that, and a statement the daemon began only once it went on
+// has a later pg_stat_activity.query_start, which reads the same server's clock.
 func (l *testLock) commit(t *testing.T) time.Time {
 	t.Helper()
-	at := time.Now()
-	if err := l.tx.Commit(testwait.Context(t)); err != nil {
+	ctx := testwait.Context(t)
+	var at time.Time
+	if err := l.tx.QueryRow(ctx, "select clock_timestamp()").Scan(&at); err != nil {
+		t.Fatalf("read the server's clock just before letting the lock on %s go: %v", l.what, err)
+	}
+	if err := l.tx.Commit(ctx); err != nil {
 		t.Fatalf("let the lock on %s go: %v", l.what, err)
 	}
 	return at
@@ -163,7 +169,7 @@ func awaitWaiter(t *testing.T, pool *store.Pool, done <-chan error, logs *syncBu
 }
 
 // heldWrite is one of the daemon's writes the test held on its lock and then let go: the statement
-// that waited, and the moment the test sent the commit that let it go on.
+// that waited, and the server's clock just before the commit that let it go on (testLock.commit).
 type heldWrite struct {
 	waiter    lockWaiter
 	committed time.Time
@@ -211,6 +217,19 @@ func holdEachWrite(t *testing.T, pool *store.Pool, done <-chan error, logs *sync
 	return held
 }
 
+// requireBeganAfterLetGo fails t unless second's statement began after the test let first go:
+// second's start (pg_stat_activity.query_start) after first's commit, as testLock.commit read it
+// on the lock's own transaction just before committing. Both moments are the server's clock, so a
+// second call that began while the first still waited, the two overlapping, reads as no later
+// than that commit.
+func requireBeganAfterLetGo(t *testing.T, first, second heldWrite) {
+	t.Helper()
+	if !second.waiter.began.After(first.committed) {
+		t.Errorf("the second call (on %s) began at %s, no later than the test let the first (on %s) go at %s, both by the server's clock: the two calls overlapped, so one budget could have covered both",
+			second.waiter.lock.what, second.waiter.began.UTC().Format(time.RFC3339Nano), first.waiter.lock.what, first.committed.UTC().Format(time.RFC3339Nano))
+	}
+}
+
 // awaitStarted waits for the daemon to log `legion daemon started`. A daemon that returns first
 // fails the test with the error run returned, and so does the test binary's deadline.
 func awaitStarted(t *testing.T, done <-chan error, logs *syncBuffer) {
@@ -229,6 +248,27 @@ func awaitStarted(t *testing.T, done <-chan error, logs *syncBuffer) {
 	}
 }
 
+// openTestStore is a store of the test's own over cfg's database, closed when the test ends.
+func openTestStore(t *testing.T, cfg config.Config) *store.Store {
+	t.Helper()
+	st, err := store.Open(context.Background(), cfg.PostgresDSN)
+	if err != nil {
+		t.Fatalf("open the store: %v", err)
+	}
+	t.Cleanup(st.Close)
+	return st
+}
+
+// claimProjectOf is cfg's project as a claim token spells it (claim.ProjectToken).
+func claimProjectOf(t *testing.T, cfg config.Config) string {
+	t.Helper()
+	project, err := claim.ProjectToken(cfg.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return project
+}
+
 // seedUnfinishedLaunches stores one claim of cfg's project on each of issues, all on one tree, each
 // launching with no process recorded, as a daemon that stopped mid-launch leaves it, with a role
 // prompt to relaunch it with (TestRunStopsInsideAPodGraceWhileItRelaunchesAnUnfinishedLaunch's
@@ -236,10 +276,7 @@ func awaitStarted(t *testing.T, done <-chan error, logs *syncBuffer) {
 // PutClaim), one claim after another. It answers the claims' tokens, in the order of issues.
 func seedUnfinishedLaunches(t *testing.T, cfg config.Config, issues ...string) []claim.Token {
 	t.Helper()
-	project, err := claim.ProjectToken(cfg.Project)
-	if err != nil {
-		t.Fatal(err)
-	}
+	project := claimProjectOf(t, cfg)
 	mint := projectTokens(t, project)
 	tokens := make([]claim.Token, len(issues))
 	for i, issue := range issues {
@@ -266,33 +303,28 @@ func holdClaimRows(t *testing.T, poolConfig *pgxpool.Config, tokens ...claim.Tok
 }
 
 // No fixed budget covers the boot's claim steps, nor one of them that loops over the claims: each
-// call has a bound of its own (dispatch://INFRA-6261/spec#b-r-claim-steps). The boot's restore
-// writes two claims it repairs, one after the other (supervisor.restore's PutClaim), and the test
-// holds each write on a row lock of its own for three fifths of bootTimeout (18 s) before it lets
-// it go, so each write stays well inside its own bound, the production one (bootCallBound, 28 s),
-// and the two together outlast one budget of bootTimeout. The daemon still starts, and stops
-// cleanly.
+// call has a bound of its own. The boot's restore writes two claims it repairs, one after the
+// other (supervisor.restore's PutClaim), and the test holds each write on a row lock of its own for
+// three fifths of bootTimeout (18 s) before it lets it go, so each write stays well inside its own
+// bound, the production one (bootCallBound, 28 s), and the two together outlast one budget of
+// bootTimeout. The daemon still starts, and stops cleanly.
 //
 // The test reads which claim a write waits on from the transaction pg_blocking_pids names, so it
-// needs no order of the claims. It reads each write's start from PostgreSQL
-// (pg_stat_activity.query_start) and requires the second to have begun only after the test let
-// the first go: with holdEachWrite's check that each still waited on its lock just before the
-// test let it go, that proves the two writes ran one after the other and each waited the whole
-// hold, more than bootTimeout together, by what the test read, not by how long it slept.
+// needs no order of the claims. It requires the second write to have begun only after the test let
+// the first go, both moments read off the server's clock (requireBeganAfterLetGo): with
+// holdEachWrite's check that each still waited on its lock just before the test let it go, that
+// proves the two writes ran one after the other and each waited the whole hold, more than
+// bootTimeout together, by what the test read, not by how long it slept.
 //
-// The control: the shared budget the boot ran its steps on before this change (bootBudget, from
-// which starting was derived). The second write meets that budget's deadline at about 30 s while
-// the test still holds its lock, the restore returns that write's error, and the test fails with
-// run's error, which names the second claim (`put claim <token>: …`) and is a deadline.
+// The control: starting derived from one budget of bootTimeout (bootBudget). The second write
+// meets that budget's deadline at about 30 s while the test still holds its lock, the restore
+// returns that write's error, and the test fails with run's error, which names the second claim
+// (`put claim <token>: …`) and is a deadline.
 func TestBootBudgetClaimStepsLongerThanOneBoundTogetherStillStart(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
 	tokens := seedUnfinishedLaunches(t, cfg, "LEGION-2", "LEGION-3")
-	st, err := store.Open(context.Background(), cfg.PostgresDSN)
-	if err != nil {
-		t.Fatalf("open the store: %v", err)
-	}
-	t.Cleanup(st.Close)
+	st := openTestStore(t, cfg)
 	locks := holdClaimRows(t, st.Pool().Config(), tokens...)
 
 	cancel, done, logs := runLogging(t, cfg, fakeRuntime(fake.NewRuntime(), &built{}))
@@ -300,10 +332,6 @@ func TestBootBudgetClaimStepsLongerThanOneBoundTogetherStillStart(t *testing.T) 
 	writes := holdEachWrite(t, st.Pool(), done, logs, hold, locks...)
 	awaitStarted(t, done, logs)
 
-	first, second := writes[0], writes[1]
-	if !second.waiter.began.After(first.committed) {
-		t.Errorf("the second write (on %s) began at %s, no later than the test let the first (on %s) go at %s: the two calls overlapped, so one budget could have covered both",
-			second.waiter.lock.what, second.waiter.began.UTC().Format(time.RFC3339Nano), first.waiter.lock.what, first.committed.UTC().Format(time.RFC3339Nano))
-	}
+	requireBeganAfterLetGo(t, writes[0], writes[1])
 	stopRun(t, cancel, done, logs, stopHangGuard(stopBudget))
 }

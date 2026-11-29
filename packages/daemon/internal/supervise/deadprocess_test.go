@@ -391,8 +391,7 @@ func TestASuspendOverAProcessTheReadFoundGoneStopsTheDeadSessionAndKeepsTheEndsN
 // holds no name it records (SuspendSessionNotHeld). A restart forgets the gone report, so the row
 // restarts first and reads the process after the restart.
 //
-// The control (the pull request records the run): the field set but read nowhere asks the store
-// once and sends one clean stop.
+// The control: the field set but read nowhere asks the store once and sends one clean stop.
 func TestBootBudgetASuspensionSentWithSessionNotHeldOverAProcessTheReadFoundGoneAsksNoHoldAndSendsNoStop(t *testing.T) {
 	t.Parallel()
 	h, stopped := sessionStops(t)

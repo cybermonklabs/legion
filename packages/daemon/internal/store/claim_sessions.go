@@ -241,9 +241,9 @@ func sortedHolds(recorders ...map[supervise.Hold][]claim.Token) []supervise.Hold
 // It is one read of the claims and one insert of every name, whatever the project's size, both
 // inside the bound of the one boot call that runs them (the daemon's holdRecordedSessions): a
 // statement per name was one round trip per name, which at a project of 7,508 claims and 33,786
-// names took 4.2 s on a loopback and would take the whole of that bound at Cloud SQL's round trip
-// (review R2-1 of #4220). The insert takes the names in kind and name order, the order
-// HoldSessions takes them in, so it never deadlocks with a registration.
+// names took 4.2 s on a loopback and would take the whole of that bound at Cloud SQL's round trip.
+// The insert takes the names in kind and name order, the order HoldSessions takes them in, so it
+// never deadlocks with a registration.
 func (s *Store) HoldRecordedSessions(ctx context.Context, project string) (int, error) {
 	held := 0
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
