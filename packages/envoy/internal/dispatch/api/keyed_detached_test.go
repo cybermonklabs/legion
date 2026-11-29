@@ -24,8 +24,18 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The fake clock starts at a fixed moment so the tests can name the timers it should arm.
-var keyedTestEpoch = time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+// fakeClockEpoch is where a case's clocktest fake starts: a fixed moment, so a case names each
+// timer the code arms on it as an offset from this one (the keyed run bound, a renewal, a check's
+// allowance, the near-copy gate's bound).
+var fakeClockEpoch = time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+
+// detachedRunning is how much background work srv's shutdown wait counts now
+// (backgroundWork.running): the state that wait returns on, read under its own lock.
+func detachedRunning(srv *server) int {
+	srv.detached.mu.Lock()
+	defer srv.detached.mu.Unlock()
+	return srv.detached.running
+}
 
 // keyedPostContext posts body to the rig's route on server as alice under key, under ctx: the
 // request, the answer's head and its body all end when ctx does. It answers the status and body,
@@ -73,7 +83,7 @@ func TestAKeyedWriteSlowerThanItsClientFinishesAndIsReplayed(t *testing.T) {
 	t.Parallel()
 	running := make(chan struct{})
 	release, releaseOnce := heldUntilReleased(t)
-	options := testServerOptions{clock: clocktest.New(keyedTestEpoch)}
+	options := testServerOptions{clock: clocktest.New(fakeClockEpoch)}
 	rig := newWritingRigWith(t, options, func(run int32, w http.ResponseWriter, r *http.Request, write rigWrite) {
 		// Only the first run is held: a later run, which only a key the first run lost makes,
 		// answers at once, so a repeat that ran it fails by its answer rather than waiting.
@@ -149,7 +159,7 @@ func TestARunningHandlerRenewsItsKeyPastTheLease(t *testing.T) {
 	t.Parallel()
 	release, releaseOnce := heldUntilReleased(t)
 	running := make(chan struct{})
-	fake := clocktest.New(keyedTestEpoch)
+	fake := clocktest.New(fakeClockEpoch)
 	rig := newKeyedRigWith(t, testServerOptions{clock: fake}, keyedRigPattern, func(run int32, w http.ResponseWriter, r *http.Request) {
 		if run == 1 {
 			close(running)
@@ -161,7 +171,7 @@ func TestARunningHandlerRenewsItsKeyPastTheLease(t *testing.T) {
 	go func() { answered <- rig.send(t, "a", nil, "alice", "long-run") }()
 	testwait.Receive(t, "the first run to start", running)
 	lapseRequestKeyLease(t, rig, "long-run")
-	renewal := keyedTestEpoch.Add(keyedLeaseRenewal)
+	renewal := fakeClockEpoch.Add(keyedLeaseRenewal)
 	fake.AwaitArmedAt(t, "the first lease renewal", renewal)
 	ctx := testwait.Context(t)
 	var since time.Time
@@ -231,7 +241,7 @@ func TestAKeyedHandlerRunsUnderTheServersOwnBound(t *testing.T) {
 	t.Parallel()
 	running := make(chan context.Context, 1)
 	proceed, release := heldUntilReleased(t)
-	fake := clocktest.New(keyedTestEpoch)
+	fake := clocktest.New(fakeClockEpoch)
 	rig := newKeyedRigWith(t, testServerOptions{clock: fake}, keyedRigPattern, func(run int32, w http.ResponseWriter, r *http.Request) {
 		running <- r.Context()
 		<-proceed
@@ -250,7 +260,7 @@ func TestAKeyedHandlerRunsUnderTheServersOwnBound(t *testing.T) {
 		rig.handler.ServeHTTP(response, request)
 	}()
 	run := testwait.Receive(t, "the keyed handler's run context", running)
-	bound := keyedTestEpoch.Add(keyedHandlerLimit)
+	bound := fakeClockEpoch.Add(keyedHandlerLimit)
 	fake.AwaitArmedAt(t, "the handler's own run bound", bound)
 	cancel()
 	fake.Set(bound.Add(-time.Nanosecond))
@@ -283,10 +293,7 @@ func TestTheBackgroundWaitWaitsForARunningKeyedHandler(t *testing.T) {
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- rig.send(t, "a", nil, "alice", "draining") }()
 	testwait.Receive(t, "the keyed handler to start", running)
-	rig.server.detached.mu.Lock()
-	active := rig.server.detached.running
-	rig.server.detached.mu.Unlock()
-	if active != 1 {
+	if active := detachedRunning(rig.server); active != 1 {
 		t.Fatalf("background work while the keyed handler is held = %d, want 1", active)
 	}
 	waited := make(chan struct{})
@@ -332,7 +339,7 @@ func TestTheBackgroundWaitWaitsForWorkStartedWhileItWaits(t *testing.T) {
 // whose context ends during the delay never reaches its handler.
 func TestTheSlowWriteHookDelaysEveryKeyedRunOfItsPath(t *testing.T) {
 	t.Parallel()
-	fake := clocktest.New(keyedTestEpoch)
+	fake := clocktest.New(fakeClockEpoch)
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{testHooks: true, clock: fake})
 	issue := createTestIssue(t, handler, "SLOW", "Slow writes")
 	path := "/api/v1/issues/" + issue + "/comments"
@@ -378,7 +385,7 @@ func TestTheSlowWriteHookDelaysEveryKeyedRunOfItsPath(t *testing.T) {
 		}
 	}
 	// Cancel the handler context after the direct hook has entered its delay.
-	cutClock := clocktest.New(keyedTestEpoch)
+	cutClock := clocktest.New(fakeClockEpoch)
 	direct := directServer(Deps{TestHooksEnabled: true, Clock: cutClock})
 	direct.slowWrites.Store(http.MethodPost+" /cut", time.Minute)
 	reached := false
@@ -391,7 +398,7 @@ func TestTheSlowWriteHookDelaysEveryKeyedRunOfItsPath(t *testing.T) {
 		direct.slowedByTestHook(func(http.ResponseWriter, *http.Request) { reached = true })(cut,
 			httptest.NewRequestWithContext(ctx, http.MethodPost, "/cut", nil))
 	}()
-	cutClock.AwaitArmedAt(t, "the direct hook's delay before cancellation", keyedTestEpoch.Add(time.Minute))
+	cutClock.AwaitArmedAt(t, "the direct hook's delay before cancellation", fakeClockEpoch.Add(time.Minute))
 	cancel()
 	testwait.Receive(t, "the cancelled hook to finish", returned)
 	if runs, _ := direct.slowWriteRunsOn(http.MethodPost + " /cut"); runs != 1 {
@@ -573,7 +580,7 @@ func TestARunPastItsLimitStopsRenewingItsLease(t *testing.T) {
 	t.Parallel()
 	release, releaseOnce := heldUntilReleased(t)
 	runContext := make(chan context.Context, 1)
-	fake := clocktest.New(keyedTestEpoch)
+	fake := clocktest.New(fakeClockEpoch)
 	stopped := make(chan struct{})
 	options := testServerOptions{clock: renewalStopClock{Fake: fake, stopped: sync.OnceFunc(func() { close(stopped) })}}
 	rig := newKeyedRigWith(t, options, keyedRigPattern, func(run int32, w http.ResponseWriter, r *http.Request) {
@@ -586,9 +593,9 @@ func TestARunPastItsLimitStopsRenewingItsLease(t *testing.T) {
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- rig.send(t, "a", nil, "alice", "overrun") }()
 	run := testwait.Receive(t, "the first handler's run context", runContext)
-	bound := keyedTestEpoch.Add(keyedHandlerLimit)
+	bound := fakeClockEpoch.Add(keyedHandlerLimit)
 	fake.AwaitArmedAt(t, "the handler's run bound", bound)
-	for tick := keyedTestEpoch.Add(keyedLeaseRenewal); !tick.After(bound); tick = tick.Add(keyedLeaseRenewal) {
+	for tick := fakeClockEpoch.Add(keyedLeaseRenewal); !tick.After(bound); tick = tick.Add(keyedLeaseRenewal) {
 		if tick.Equal(bound) {
 			fake.AwaitArmedCountAt(t, "the run bound and the renewal due with it", tick, 2)
 		} else {
@@ -617,18 +624,18 @@ func TestARunPastItsLimitStopsRenewingItsLease(t *testing.T) {
 	awaitResponse(t, answered)
 }
 
-// settleKeyedCloseSpec triggers the seeded spec's settlement and waits for its pending row
-// to disappear. The two close tests configure the timer to fire past the test binary's run.
-func settleKeyedCloseSpec(t *testing.T, documents *docs.Service, database *store.Store, artifactID string) {
+// settleDocumentNow triggers settlement through the document service's hook and waits through
+// the shared wait for the pending row to disappear. Callers set a settle delay past the run.
+func settleDocumentNow(t *testing.T, documents *docs.Service, database *store.Store, artifactID string) {
 	t.Helper()
 	documents.SettleNow(artifactID)
 	ctx := testwait.Context(t)
-	testwait.Until(t, "the seeded spec's settlement to clear its pending row", func() (bool, bool) {
+	testwait.Until(t, "the document's settlement to clear its pending row", func() (bool, bool) {
 		var pending bool
 		if err := database.Pool.QueryRow(ctx, `
 			select exists (select 1 from doc_settlements_pending where artifact_id = $1)
 		`, artifactID).Scan(&pending); err != nil {
-			t.Fatalf("read the spec's pending settlement: %v", err)
+			t.Fatalf("read the document's pending settlement: %v", err)
 		}
 		return pending, !pending
 	})
@@ -643,10 +650,10 @@ func settleKeyedCloseSpec(t *testing.T, documents *docs.Service, database *store
 // shutdown's wait for it, as long as that lock stayed held.
 func TestAKeyedCloseWhoseSettlementIsHeldOnTheIssuesOwnerLockEndsAtItsRunsBound(t *testing.T) {
 	t.Parallel()
-	fake := clocktest.New(keyedTestEpoch)
-	handler, database, deps := newTestServer(t, testServerOptions{clock: fake, settle: time.Hour})
+	fake := clocktest.New(fakeClockEpoch)
+	handler, database, deps := newTestServer(t, testServerOptions{clock: fake, settle: pastTheRun})
 	issue := createInteractionIssue(t, handler, "TEST", "Closed while its owner lock is held", "Context\n")
-	settleKeyedCloseSpec(t, deps.Docs.(*docs.Service), database, issue.PrimaryArtifactID)
+	settleDocumentNow(t, deps.Docs.(*docs.Service), database, issue.PrimaryArtifactID)
 	ctx := context.Background()
 	// The spec owes a settlement, which the close runs before its own transaction, and another
 	// writer holds the issue's owner lock, which that settlement's transaction waits for: an
@@ -671,7 +678,7 @@ func TestAKeyedCloseWhoseSettlementIsHeldOnTheIssuesOwnerLockEndsAtItsRunsBound(
 		answered <- keyedRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, closing, "alice", "close-held")
 	}()
 	waitForDatabaseLocks(t, holder, 1)
-	bound := keyedTestEpoch.Add(keyedHandlerLimit)
+	bound := fakeClockEpoch.Add(keyedHandlerLimit)
 	fake.AwaitArmedAt(t, "the close's run bound", bound)
 	fake.Set(bound)
 	// The owner lock is still held, so a close its run's bound did not end never answers.
@@ -725,10 +732,10 @@ func (h *closeCommitHold) Join(ctx context.Context, tx pgx.Tx) (context.Context,
 // background-work slot all the while.
 func TestAKeyedCloseWhoseSweepIsHeldOnTheIssuesOwnerLockEndsAtItsRunsBound(t *testing.T) {
 	t.Parallel()
-	fake := clocktest.New(keyedTestEpoch)
-	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{clock: fake, settle: time.Hour})
+	fake := clocktest.New(fakeClockEpoch)
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{clock: fake, settle: pastTheRun})
 	issue := createInteractionIssue(t, handler, "TEST", "Swept while its row is held", "Context\n")
-	settleKeyedCloseSpec(t, deps.Docs.(*docs.Service), database, issue.PrimaryArtifactID)
+	settleDocumentNow(t, deps.Docs.(*docs.Service), database, issue.PrimaryArtifactID)
 	ctx := context.Background()
 	// Installed once the issue is seeded and settled, so the close's own transaction is the first
 	// write to join the document service through the hold and its sweep the second.
@@ -757,7 +764,7 @@ func TestAKeyedCloseWhoseSweepIsHeldOnTheIssuesOwnerLockEndsAtItsRunsBound(t *te
 	}
 	releaseHold()
 	waitForDatabaseLocks(t, holder, 1)
-	bound := keyedTestEpoch.Add(keyedHandlerLimit)
+	bound := fakeClockEpoch.Add(keyedHandlerLimit)
 	fake.AwaitArmedAt(t, "the close's run bound", bound)
 	fake.Set(bound)
 	// The owner lock is still held, so a sweep its run's bound did not end never lets the close answer.

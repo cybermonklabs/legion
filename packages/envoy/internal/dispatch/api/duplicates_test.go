@@ -37,13 +37,7 @@ func createIssueRequest(t *testing.T, handler http.Handler, body map[string]any)
 
 func createIssueOnTheSide(t *testing.T, handler http.Handler, body map[string]any) <-chan *httptest.ResponseRecorder {
 	t.Helper()
-	ctx := t.Context()
-	withContext := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		handler.ServeHTTP(w, r.WithContext(ctx))
-	})
-	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() { answered <- createIssueRequest(t, withContext, body) }()
-	return answered
+	return startJSONRequest(t, t.Context(), handler, http.MethodPost, "/api/v1/issues", body)
 }
 
 func createDuplicateTestProject(t *testing.T, handler http.Handler, key string) {
@@ -92,11 +86,17 @@ func requireDuplicateRefusal(t *testing.T, response *httptest.ResponseRecorder) 
 // of the test reaches, so the case passes it rather than only holding the server's clock.
 func nearCopyVerdictBound(t *testing.T) time.Duration {
 	t.Helper()
-	end, bounded := testwait.GiveUpAt(t)
-	if !bounded {
-		return pastTheRun
+	return sharedWaitBound(t)
+}
+
+// nearCopyVerdictOptions is the server of a case that reads the gate's verdict: its clock held, so
+// no bound on it ends a read or a check on its own; its gate under nearCopyVerdictBound; and a settle
+// past the run, so a document settles only when the case starts it (settleDocumentNow).
+func nearCopyVerdictOptions(t *testing.T) testServerOptions {
+	t.Helper()
+	return testServerOptions{
+		clock: clocktest.Held(), settle: pastTheRun, duplicateBound: nearCopyVerdictBound(t),
 	}
-	return max(time.Nanosecond, end.Sub(testwait.Now()))
 }
 
 // newDuplicateTestHandler is the server a near-copy case drives: its gate runs under
@@ -104,9 +104,7 @@ func nearCopyVerdictBound(t *testing.T) time.Duration {
 // starts it, so no settlement competes with the case's own writes.
 func newDuplicateTestHandler(t *testing.T) (http.Handler, *store.Store) {
 	t.Helper()
-	handler, database, _ := newTestServer(t, testServerOptions{
-		clock: clocktest.Held(), settle: time.Hour, duplicateBound: nearCopyVerdictBound(t),
-	})
+	handler, database, _ := newTestServer(t, nearCopyVerdictOptions(t))
 	return handler, database
 }
 
@@ -185,9 +183,7 @@ func TestCreateIssueDuplicateRefusesANearCopyOfAnOpenIssue(t *testing.T) {
 
 func TestCreateIssueDuplicateCreatesACopyOfADoneIssue(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{
-		clock: clocktest.Held(), settle: time.Hour, duplicateBound: nearCopyVerdictBound(t),
-	})
+	handler, database, deps := newTestServer(t, nearCopyVerdictOptions(t))
 	createDuplicateTestProject(t, handler, "TEST")
 
 	first := requireCreatedIssue(t, createIssueRequest(t, handler, map[string]any{
@@ -195,7 +191,7 @@ func TestCreateIssueDuplicateCreatesACopyOfADoneIssue(t *testing.T) {
 		"spec": duplicateSpecAstrolabe,
 	}))
 	// Settle the spec before PATCH so the close does not compete with a scheduled settlement.
-	settleKeyedCloseSpec(t, deps.Docs.(*docs.Service), database, first.PrimaryArtifactID)
+	settleDocumentNow(t, deps.Docs.(*docs.Service), database, first.PrimaryArtifactID)
 	closed := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+first.Key, map[string]string{
 		"status": "done",
 	}, "alice")
@@ -596,7 +592,7 @@ func (s gateBoundStandIn) read(ctx context.Context) error {
 // server's clock once the read has begun and the production bound is armed.
 func TestCreateIssueGoesInUncheckedWhenTheGateRunsPastItsBound(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLogs, logtest.SetDefault).
-	fake := clocktest.New(relatedCheckEpoch)
+	fake := clocktest.New(fakeClockEpoch)
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{clock: fake})
 	createDuplicateTestProject(t, handler, "BOUND")
 	const title = "Astrolabe calibration drifts after a reseat"

@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -208,7 +207,7 @@ func TestDecisionBlockChecksPastFiveAreNotMade(t *testing.T) {
 // behind a lock on the term statistics every check reads.
 func TestDecisionBlockCheckDoesNotHoldTheConditionalEditGate(t *testing.T) {
 	t.Parallel()
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{clock: clocktest.Held(), settle: time.Hour})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{clock: clocktest.Held(), settle: pastTheRun})
 	createSuggestionProject(t, handler, "GATE")
 	spec := "# Spec\n\nPlanning notes.\n"
 	issue := createAdviceIssue(t, handler, "GATE", "Gated edits", &spec)
@@ -228,8 +227,9 @@ func TestDecisionBlockCheckDoesNotHoldTheConditionalEditGate(t *testing.T) {
 	first := insertAtEnd(":::ask{#window}\n" + question + "\n:::")
 	first["precondition"] = map[string]string{"document": readDocumentPrecondition(t, handler, issue.PrimaryArtifactID).Token}
 	ctx := testwait.Context(t)
-	firstDone := startDecisionBlockEdit(t, ctx, handler, issue.PrimaryArtifactID, first)
-	awaitRelatedLockWait(t, database, "search_term_stats")
+	target := "/api/v1/artifacts/" + issue.PrimaryArtifactID + "/edits"
+	firstDone := startJSONRequest(t, ctx, handler, http.MethodPost, target, first)
+	waitForDatabaseLocks(t, lockTx, 1)
 	// The check runs after commit. The second edit guards only the paragraph it rewrites.
 	if got := readDocumentPrecondition(t, handler, issue.PrimaryArtifactID).Markdown; !strings.Contains(got, question) {
 		t.Fatalf("document while the first check is blocked = %q, want the committed question %q", got, question)
@@ -241,7 +241,7 @@ func TestDecisionBlockCheckDoesNotHoldTheConditionalEditGate(t *testing.T) {
 	}
 
 	secondResponse := testwait.Receive(t, "the second edit to answer while the first check is locked",
-		startDecisionBlockEdit(t, ctx, handler, issue.PrimaryArtifactID, second))
+		startJSONRequest(t, ctx, handler, http.MethodPost, target, second))
 	select {
 	case response := <-firstDone:
 		t.Fatalf("the first edit answered (status %d) before the second, which waited on its gate", response.Code)
@@ -260,18 +260,19 @@ func TestDecisionBlockCheckDoesNotHoldTheConditionalEditGate(t *testing.T) {
 	}
 }
 
-func startDecisionBlockEdit(t *testing.T, ctx context.Context, handler http.Handler, artifactID string, body map[string]any) <-chan *httptest.ResponseRecorder {
+// startJSONRequest builds an authenticated request as alice before serving it on another goroutine.
+func startJSONRequest(t *testing.T, ctx context.Context, handler http.Handler, method, target string, body map[string]any) <-chan *httptest.ResponseRecorder {
 	t.Helper()
 	encoded, err := json.Marshal(body)
 	if err != nil {
-		t.Fatalf("encode document edit: %v", err)
+		t.Fatalf("encode %s %s: %v", method, target, err)
 	}
-	request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", bytes.NewReader(encoded))
+	request := httptest.NewRequestWithContext(ctx, method, target, bytes.NewReader(encoded))
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("X-Dispatch-User", "alice")
+	response := httptest.NewRecorder()
 	done := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, request)
 		done <- response
 	}()

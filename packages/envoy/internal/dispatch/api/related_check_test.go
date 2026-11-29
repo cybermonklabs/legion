@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -136,14 +136,7 @@ func openRelatedFixtureAsks(t *testing.T, handler http.Handler, owners, question
 	t.Helper()
 	ids := make([]string, len(owners))
 	for i, owner := range owners {
-		response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+owner+"/asks", map[string]any{
-			"question": questions[i],
-			"options":  []map[string]string{{"label": "Brass"}, {"label": "Steel"}},
-		}, "alice")
-		if response.Code != http.StatusCreated {
-			t.Fatalf("open the ask on %s: status=%d body=%s", owner, response.Code, response.Body.String())
-		}
-		ids[i] = decodeBody[testAskWithSuggestions](t, response).ID
+		ids[i] = openRelatedAsk(t, handler, owner, questions[i])
 	}
 	return ids
 }
@@ -208,10 +201,11 @@ func TestRelatedCheckRanksMoreChosenWordsAboveOneRepeated(t *testing.T) {
 		{"meaning and keywords", &fakeEmbedder{}, "meaning_and_keywords"},
 	} {
 		t.Run(stage.name, func(t *testing.T) {
+			t.Parallel()
 			deps := deps
 			deps.Embedder = stage.embedder
-			suggestions := testwait.Receive(t, "the ranking check to answer", checkOnTheSide(directServer(deps), t.Context(),
-				relatedInput{project: "COORD", text: "Zymurgy ledger quokka marmot"}))
+			suggestions := awaitRelatedCheck(t, directServer(deps),
+				relatedInput{project: "COORD", text: "Zymurgy ledger quokka marmot"})
 			if suggestions.Search != stage.search {
 				t.Fatalf("suggestions = %+v, want searched by %s", suggestions, stage.search)
 			}
@@ -238,6 +232,13 @@ func meaningServer(t *testing.T, embedder *fakeEmbedder) (http.Handler, *store.S
 // This file's cases hold the server's clock instead (onHeldClock); the helper stays for the
 // callers in other files until they hold the clock too.
 func meaningVerdictBound(t *testing.T) time.Duration {
+	t.Helper()
+	return sharedWaitBound(t)
+}
+
+// sharedWaitBound is the time left before the shared wait gives up, or a span past the run
+// when the test binary has no deadline.
+func sharedWaitBound(t *testing.T) time.Duration {
 	t.Helper()
 	end, bounded := testwait.GiveUpAt(t)
 	if !bounded {
@@ -470,15 +471,15 @@ func TestRelatedCheckMeaningEmbedderPastThreeSecondsSearchesByKeywordsOnly(t *te
 	srv := directServer(deps)
 	embedder := &heldQueryEmbedder{fakeEmbedder: &fakeEmbedder{}, called: make(chan context.Context, 1)}
 	srv.deps.Embedder = embedder
-	clk := clocktest.New(relatedCheckEpoch)
+	clk := clocktest.New(fakeClockEpoch)
 	srv.deps.Clock = clk
 	request, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	answered := checkOnTheSide(srv, request, relatedInput{project: "MSLOW", text: "Nightly snapshots finish late"})
 	embedding := testwait.Receive(t, "the meaning stage to call the embedder", embedder.called)
-	meaningEnd := relatedCheckEpoch.Add(relatedMeaningAllowance)
-	embedEnd := relatedCheckEpoch.Add(searchEmbedTimeout)
-	checkEnd := relatedCheckEpoch.Add(relatedCheckAllowance)
+	meaningEnd := fakeClockEpoch.Add(relatedMeaningAllowance)
+	embedEnd := fakeClockEpoch.Add(searchEmbedTimeout)
+	checkEnd := fakeClockEpoch.Add(relatedCheckAllowance)
 	armed := clk.AwaitArmed(t, "the check, meaning and embedding deadlines", 3)
 	if want := []time.Time{meaningEnd, embedEnd, checkEnd}; !slices.EqualFunc(armed, want, time.Time.Equal) {
 		t.Fatalf("armed deadlines = %v, want %v", armed, want)
@@ -507,34 +508,9 @@ func TestRelatedCheckMeaningEmbedderPastThreeSecondsSearchesByKeywordsOnly(t *te
 	}
 }
 
-var relatedCheckEpoch = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-
-// relatedTableWaiters counts waiters on this test's table, not on the same relation OID in
-// another test's database.
-func relatedTableWaiters(t *testing.T, ctx context.Context, database *store.Store, table string) int {
-	t.Helper()
-	var waiting int
-	if err := database.Pool.QueryRow(ctx, `
-		select count(*) from pg_locks where relation = $1::regclass and not granted
-		  and database = (select oid from pg_database where datname = current_database())
-	`, table).Scan(&waiting); err != nil {
-		t.Fatalf("read lock waiters on %s: %v", table, err)
-	}
-	return waiting
-}
-
-func awaitRelatedLockWait(t *testing.T, database *store.Store, table string) {
-	t.Helper()
-	ctx := testwait.Context(t)
-	testwait.Until(t, "a statement waiting on the lock on "+table, func() (int, bool) {
-		waiting := relatedTableWaiters(t, ctx, database, table)
-		return waiting, waiting > 0
-	})
-}
-
 func moveToRelatedAllowance(t *testing.T, clk *clocktest.Fake, allowance time.Duration) time.Time {
 	t.Helper()
-	end := relatedCheckEpoch.Add(allowance)
+	end := fakeClockEpoch.Add(allowance)
 	clk.AwaitArmedAt(t, "the related check's allowance", end)
 	clk.Set(end)
 	return end
@@ -588,24 +564,16 @@ func TestRelatedCheckMeaningFindsAProjectsItemBeyondOtherProjectsNearerVectors(t
 	seedRelatedVectors(t, database, embedder, mine, [][]float32{relatedArcVector(0.8)})
 	own := mine[0]
 
-	config := deps.Store.Pool.Config()
-	config.ConnConfig.RuntimeParams["enable_seqscan"] = "off"
-	config.ConnConfig.RuntimeParams["enable_sort"] = "off"
-	config.ConnConfig.RuntimeParams["jit"] = "off"
-	opened, err := pgxpool.NewWithConfig(context.Background(), config)
-	if err != nil {
-		t.Fatalf("open the index-preferring pool: %v", err)
-	}
-	indexStore := &store.Store{Pool: store.NewPool(opened)}
-	t.Cleanup(func() {
-		testwait.Returns(t, "the index-preferring pool to close", indexStore.Pool.Close)
+	indexStore := storetest.Reopened(t, deps.Store, func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams["enable_seqscan"] = "off"
+		config.ConnConfig.RuntimeParams["enable_sort"] = "off"
+		config.ConnConfig.RuntimeParams["jit"] = "off"
 	})
 	indexDeps := deps
 	indexDeps.Store = indexStore
 	indexDeps.Embedder = embedder
 
-	suggestions := testwait.Receive(t, "the index-backed related check to answer", checkOnTheSide(directServer(indexDeps), t.Context(),
-		relatedInput{project: "MINE", text: text}))
+	suggestions := awaitRelatedCheck(t, directServer(indexDeps), relatedInput{project: "MINE", text: text})
 	if suggestions.Search != "meaning_and_keywords" {
 		t.Fatalf("suggestions = %+v, want the meaning search to have answered", suggestions)
 	}
@@ -622,7 +590,7 @@ func TestRelatedCheckBoundsCompletesBehindAOneSecondLock(t *testing.T) {
 	createSuggestionProject(t, handler, "SLOW")
 	key := seedRelatedTitles(t, database, "SLOW", []string{"Quarterly zymurgy ledger drifts"})[0]
 	refreshTermStats(t, database, "SLOW")
-	clk := clocktest.New(relatedCheckEpoch)
+	clk := clocktest.New(fakeClockEpoch)
 	deps.Clock = clk
 	srv := directServer(deps)
 
@@ -635,8 +603,8 @@ func TestRelatedCheckBoundsCompletesBehindAOneSecondLock(t *testing.T) {
 		t.Fatalf("lock search_term_stats: %v", err)
 	}
 	answered := checkOnTheSide(srv, t.Context(), relatedInput{project: "SLOW", text: "Zymurgy ledger totals drift"})
-	awaitRelatedLockWait(t, database, "search_term_stats")
-	checkEnd := relatedCheckEpoch.Add(relatedCheckAllowance)
+	waitForDatabaseLocks(t, lockTx, 1)
+	checkEnd := fakeClockEpoch.Add(relatedCheckAllowance)
 	clk.AwaitArmedAt(t, "the related check's allowance", checkEnd)
 	clk.Set(checkEnd.Add(-time.Nanosecond))
 	testwait.Quiet(t, "the check answering while its query is locked", answered, time.Second,
@@ -665,7 +633,7 @@ func TestRelatedCheckBoundsPastTheAllowanceIsNotMadeAndRecorded(t *testing.T) {
 	refreshTermStats(t, database, "STUCK")
 	srv := directServer(deps)
 	srv.suggestionTimeout = 500 * time.Millisecond
-	clk := clocktest.New(relatedCheckEpoch)
+	clk := clocktest.New(fakeClockEpoch)
 	srv.deps.Clock = clk
 
 	lockTx, err := database.Pool.Begin(context.Background())
@@ -681,7 +649,7 @@ func TestRelatedCheckBoundsPastTheAllowanceIsNotMadeAndRecorded(t *testing.T) {
 		source: suggestionSource{kind: "issue", issueKey: source, actor: model.Actor{Kind: "user", ID: "alice"}},
 		record: true,
 	})
-	awaitRelatedLockWait(t, database, "search_term_stats")
+	waitForDatabaseLocks(t, lockTx, 1)
 	moveToRelatedAllowance(t, clk, srv.suggestionTimeout)
 	suggestions := testwait.Receive(t, "the check's answer once its allowance ran out", answered)
 	if err := lockTx.Rollback(context.Background()); err != nil {
@@ -732,7 +700,7 @@ func TestRelatedCheckBoundsARequestThatEndsFirstIsRecordedCancelled(t *testing.T
 		source: suggestionSource{kind: "issue", issueKey: source, actor: model.Actor{Kind: "user", ID: "alice"}},
 		record: true,
 	})
-	awaitRelatedLockWait(t, database, "search_term_stats")
+	waitForDatabaseLocks(t, lockTx, 1)
 	endRequest()
 	suggestions := testwait.Receive(t, "the check's answer once its request ended", answered)
 	if err := lockTx.Rollback(context.Background()); err != nil {
@@ -769,7 +737,7 @@ func TestRelatedCheckBoundsDecisionBlocksPastTheAllowanceAreRecordedTimeout(t *t
 	refreshTermStats(t, database, "DBTO")
 	srv := directServer(deps)
 	srv.suggestionTimeout = 500 * time.Millisecond
-	clk := clocktest.New(relatedCheckEpoch)
+	clk := clocktest.New(fakeClockEpoch)
 	srv.deps.Clock = clk
 
 	lockTx, err := database.Pool.Begin(context.Background())
@@ -789,7 +757,7 @@ func TestRelatedCheckBoundsDecisionBlocksPastTheAllowanceAreRecordedTimeout(t *t
 	go func() {
 		answered <- srv.decisionBlockChecks(t.Context(), artifact, blocks, model.Actor{Kind: "user", ID: "alice"}, false)
 	}()
-	awaitRelatedLockWait(t, database, "search_term_stats")
+	waitForDatabaseLocks(t, lockTx, 1)
 	moveToRelatedAllowance(t, clk, srv.suggestionTimeout)
 	checks := testwait.Receive(t, "the blocks' checks once the edit's allowance ran out", answered)
 	if err := lockTx.Rollback(context.Background()); err != nil {
@@ -842,7 +810,7 @@ func TestRelatedCheckRecordBlockedPastItsSecondIsWrittenOnceTheLockIsReleased(t 
 	refreshTermStats(t, database, "MIGR")
 	srv := directServer(deps)
 	srv.suggestionTimeout = 500 * time.Millisecond
-	clk := clocktest.New(relatedCheckEpoch)
+	clk := clocktest.New(fakeClockEpoch)
 	srv.deps.Clock = clk
 
 	lockTx, err := database.Pool.Begin(context.Background())
@@ -853,7 +821,7 @@ func TestRelatedCheckRecordBlockedPastItsSecondIsWrittenOnceTheLockIsReleased(t 
 	if _, err := lockTx.Exec(context.Background(), "lock table asks in access exclusive mode"); err != nil {
 		t.Fatalf("lock asks: %v", err)
 	}
-	suggestions := expireRelatedRecord(t, srv, clk, relatedInput{
+	suggestions := expireRelatedRecord(t, srv, clk, lockTx, relatedInput{
 		project: "MIGR", text: "Zymurgy ledger totals drift",
 		source: suggestionSource{kind: "issue", issueKey: source, actor: model.Actor{Kind: "user", ID: "alice"}},
 		record: true,
@@ -879,11 +847,11 @@ func TestRelatedCheckRecordBlockedPastItsSecondIsWrittenOnceTheLockIsReleased(t 
 
 // expireRelatedRecord drives the check and its first record attempt to their separate deadlines
 // on one clock. The caller holds ACCESS EXCLUSIVE on asks until this observes the retry blocked.
-func expireRelatedRecord(t *testing.T, srv *server, clk *clocktest.Fake, input relatedInput) *model.Suggestions {
+func expireRelatedRecord(t *testing.T, srv *server, clk *clocktest.Fake, lockTx pgx.Tx, input relatedInput) *model.Suggestions {
 	t.Helper()
 	database := srv.deps.Store
 	answered := checkOnTheSide(srv, t.Context(), input)
-	awaitRelatedLockWait(t, database, "asks")
+	waitForDatabaseLocks(t, lockTx, 1)
 	checkEnd := moveToRelatedAllowance(t, clk, srv.suggestionTimeout)
 	recordEnd := checkEnd.Add(relatedRecordTimeout)
 	clk.AwaitArmedAt(t, "the first record attempt's deadline", recordEnd)
@@ -928,7 +896,7 @@ func expireRelatedRecord(t *testing.T, srv *server, clk *clocktest.Fake, input r
 // holds its row nor panics, and the row is written once the lock holding it up is released.
 func TestRelatedCheckRecordRetryStartedWhileShutdownWaitsIsWaitedFor(t *testing.T) {
 	t.Parallel()
-	clk := clocktest.New(relatedCheckEpoch)
+	clk := clocktest.New(fakeClockEpoch)
 	handler, database, _, srv := newRegisteredTestServer(t, testServerOptions{clock: clk})
 	createSuggestionProject(t, handler, "SHUT")
 	keys := seedRelatedTitles(t, database, "SHUT", []string{"Quarterly zymurgy ledger drifts", "Zymurgy ledger totals drift"})
@@ -955,7 +923,7 @@ func TestRelatedCheckRecordRetryStartedWhileShutdownWaitsIsWaitedFor(t *testing.
 		srv.waitBackground()
 	}()
 
-	expireRelatedRecord(t, srv, clk, relatedInput{
+	expireRelatedRecord(t, srv, clk, lockTx, relatedInput{
 		project: "SHUT", text: "Zymurgy ledger totals drift",
 		source: suggestionSource{kind: "issue", issueKey: source, actor: model.Actor{Kind: "user", ID: "alice"}},
 		record: true,
@@ -968,10 +936,7 @@ func TestRelatedCheckRecordRetryStartedWhileShutdownWaitsIsWaitedFor(t *testing.
 	// (backgroundWork.wait): with the keyed handler done, the record's retry is the one piece of
 	// that work left while the lock holds it, so the wait cannot have returned and cannot return
 	// before the retry ends. A retry counted anywhere else leaves nothing here, and the wait free.
-	srv.detached.mu.Lock()
-	running := srv.detached.running
-	srv.detached.mu.Unlock()
-	if running != 1 {
+	if running := detachedRunning(srv); running != 1 {
 		t.Fatalf("background work the shutdown wait counts once the keyed handler ended = %d, want 1: the record's retry, still held by the lock", running)
 	}
 	select {
@@ -1015,13 +980,13 @@ func TestRelatedCheckBoundsBlankTextIsNotMade(t *testing.T) {
 // The check is stopped by its own allowance, which the near-copy gate does not share: the gate
 // runs before the write under a bound of its own, the check after it. A lock would stop both,
 // since the gate prices the text's words through the check's own picker, and that case is the
-// third state of R3's record (TestCreateIssueForcedWithNoAnswerRecordsAnEmptyList). The gate's
-// bound here is longer than the test run, so the title matches are the gate's verdict and not
-// the machine's having answered inside production's 500 ms.
+// third state of R3's record (TestCreateIssueForcedWithNoAnswerRecordsAnEmptyList). The gate
+// runs on a held clock and its statement timeout comes from the shared wait, so the title matches
+// are the gate's verdict and do not depend on the machine answering within duplicateGateTimeout.
 func TestCreateIssueForceNamesTitleMatchesWhenTheSearchFails(t *testing.T) {
 	t.Parallel()
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
-		clock: clocktest.Held(), duplicateBound: pastTheRun,
+		clock: clocktest.Held(), duplicateBound: nearCopyVerdictBound(t),
 	})
 	createSuggestionProject(t, handler, "FORCE")
 	const title = "Archive search drops rows past offset fifty"
@@ -1051,15 +1016,7 @@ func TestCreateIssueForceNamesTitleMatchesWhenTheSearchFails(t *testing.T) {
 func TestCreateIssueKeepsTheCheckWhenWriteAdviceFails(t *testing.T) {
 	t.Parallel()
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{clock: clocktest.Held()})
-	var failed atomic.Bool
-	served.adviceQueryHook = func(ctx context.Context, tx pgx.Tx, query string) error {
-		if query != "session_writes_since_human" {
-			return nil
-		}
-		_, err := tx.Exec(ctx, "select 1 / 0")
-		failed.Store(err != nil)
-		return err
-	}
+	failAdviceQuery(t, served, "session_writes_since_human")
 	createAdviceProject(t, handler, "ADVISSUE")
 	spec := ""
 	existing := createAdviceIssue(t, handler, "ADVISSUE", "CSV export hangs for billing accounts", &spec)
@@ -1070,9 +1027,6 @@ func TestCreateIssueKeepsTheCheckWhenWriteAdviceFails(t *testing.T) {
 	})
 	if response.Code != http.StatusCreated {
 		t.Fatalf("create with failed write advice: status=%d body=%s", response.Code, response.Body.String())
-	}
-	if !failed.Load() {
-		t.Fatal("the write-advice read did not fail")
 	}
 	suggestions := issueSuggestions(t, "the create with failed write advice", response)
 	if suggestions.Outcome != "found" || relatedIndex(suggestions.Related, existing.Key) < 0 {
@@ -1326,7 +1280,7 @@ func TestRelatedCheckCarriesNoAskStateWhenTheAnswersCannotBeRead(t *testing.T) {
 		defer cancel()
 		answered := make(chan filled, 1)
 		go func() { answered <- fill(ctx) }()
-		awaitRelatedLockWait(t, fixture.database, "events")
+		waitForDatabaseLocks(t, lockTx, 1)
 		cancel()
 		got := testwait.Receive(t, "the related items after cancelling their answers read", answered)
 		if got.err != nil {

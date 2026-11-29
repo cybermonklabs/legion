@@ -173,7 +173,7 @@ func TestNearCopyChecksRecordANudge(t *testing.T) {
 // on search_term_stats also stalls the later related-item check, which is not under test.
 func TestNearCopyChecksRecordACheckNotMadeAndNoneForAnExternalCreate(t *testing.T) {
 	t.Parallel()
-	fake := clocktest.New(relatedCheckEpoch)
+	fake := clocktest.New(fakeClockEpoch)
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{clock: fake})
 	createDuplicateTestProject(t, handler, "TEST")
 	requireCreatedIssue(t, createIssueRequest(t, handler, map[string]any{
@@ -315,7 +315,7 @@ func createWaitsForNearCopyChecks(t *testing.T, ctx context.Context, database *s
 // the server's clock to the refusal write's bound while the write is blocked.
 func TestNearCopyChecksARefusalThatCannotBeRecordedRefusesNothing(t *testing.T) {
 	t.Parallel()
-	fake := clocktest.New(relatedCheckEpoch)
+	fake := clocktest.New(fakeClockEpoch)
 	handler, database, _ := newTestServer(t, testServerOptions{clock: fake, duplicateBound: nearCopyVerdictBound(t)})
 	createDuplicateTestProject(t, handler, "TEST")
 	title := "Astrolabe calibration drifts after a reseat"
@@ -385,9 +385,7 @@ func TestNearCopyChecksARefusalThatCannotBeRecordedRefusesNothing(t *testing.T) 
 // could not read (putUnseenRefusal).
 func TestNearCopyChecksARefusalRowTheServerCannotConfirmGivesWayToTheCreate(t *testing.T) {
 	t.Parallel()
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-		clock: clocktest.Held(), settle: time.Hour, duplicateBound: nearCopyVerdictBound(t),
-	})
+	handler, database, _, served := newRegisteredTestServer(t, nearCopyVerdictOptions(t))
 	createDuplicateTestProject(t, handler, "TEST")
 	title := "Astrolabe calibration drifts after a reseat"
 	first := requireCreatedIssue(t, createIssueRequest(t, handler, map[string]any{
@@ -454,9 +452,7 @@ func putUnseenRefusal(t *testing.T, database *store.Store, id, title string) {
 // row stands beside no issue. So the refusal and the issue never both stand.
 func TestNearCopyChecksACreateWhoseRowCannotReplaceTheRefusalIsNotAdmitted(t *testing.T) {
 	t.Parallel()
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-		clock: clocktest.Held(), settle: time.Hour, duplicateBound: nearCopyVerdictBound(t),
-	})
+	handler, database, _, served := newRegisteredTestServer(t, nearCopyVerdictOptions(t))
 	createDuplicateTestProject(t, handler, "TEST")
 	title := "Astrolabe calibration drifts after a reseat"
 	requireCreatedIssue(t, createIssueRequest(t, handler, map[string]any{
@@ -632,7 +628,7 @@ func awaitNearCopyInsertCancelled(t *testing.T, database *store.Store, first nea
 // the first attempt's deadline and holds the lock until that insert is cancelled.
 func TestNearCopyChecksARowHeldUpPastItsSecondIsWrittenOnceTheLockIsReleased(t *testing.T) {
 	t.Parallel()
-	fake := clocktest.New(relatedCheckEpoch)
+	fake := clocktest.New(fakeClockEpoch)
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{clock: fake, duplicateBound: nearCopyVerdictBound(t)})
 	createDuplicateTestProject(t, handler, "TEST")
 
