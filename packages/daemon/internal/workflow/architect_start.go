@@ -118,8 +118,9 @@ type ArchitectStart struct {
 // (record.Store.UnclaimedKept), and it takes a lock on every decision of the tree besides.
 //
 // The hand-over row is read only for a root past phase.Admitted, the one root the derivation
-// reads Carried for (its first rule). At admission's promotion that row already stands for a root
-// a hand-over carried in with its phase: the re-admission that carried it (admit's readmit) writes
+// reads Carried for (its first rule, and its rule 0 where a hand-over carried the root in). At
+// admission's promotion that row already stands for a root a hand-over carried in with its phase:
+// the re-admission that carried it (admit's readmit) writes
 // it at the generation it opens, in the promotion's own pass or one before it, and nothing raises
 // a queued root's generation before its promotion. A root whose mark says it left another tree
 // without its run (record.Issue.HandedOverFrom) holds no row, and it stands at phase.Admitted,
@@ -195,8 +196,11 @@ func ArchitectStartOf(ctx context.Context, tx pgx.Tx, store record.Store, steps 
 //
 //  0. The root's open next change carries a request for new work (Requested, D17). Whatever
 //     phase it stands in and whatever its gate, it is told that its work merged, that a request
-//     started this change, and what the request asks of it (requestInstruction). It names none of
-//     the change's reasons: the first start of the change's phase names each.
+//     started this change, and what the request asks of it (requestedTask). It names none of
+//     the change's reasons: the first start of the change's phase names each. Where rule 1's
+//     hand-over carried it in, as it carries a child that a request made a root of its own
+//     (admit's carryGateTo), the hand-over's lines follow the request's (writeCarriedPhase), so
+//     its architect reads that a hand-over made it a root, with the gate where one came.
 //  1. A hand-over carried the root in (Carried) and it is past phase.Admitted. It came into that
 //     run with its phase records, its pull request and, where the row says so, its design gate
 //     (GateCarried), so it is told to take up the phase it stands in and that it decomposes
@@ -298,16 +302,8 @@ func ArchitectStartOf(ctx context.Context, tx pgx.Tx, store record.Store, steps 
 // label of its own shape alone.
 func ArchitectStartTask(start ArchitectStart) string {
 	lead := architectLead(start)
-	if start.Requested {
-		var task strings.Builder
-		if lead != "" {
-			task.WriteString(lead)
-			task.WriteString("\n\n")
-		}
-		writeRequested(&task, start)
-		return task.String()
-	}
-	if start.Root.Phase != phase.Admitted && !start.Carried {
+	carried := start.Carried && start.Root.Phase != phase.Admitted
+	if !start.Requested && start.Root.Phase != phase.Admitted && !carried {
 		return lead
 	}
 	var task strings.Builder
@@ -316,7 +312,13 @@ func ArchitectStartTask(start ArchitectStart) string {
 		task.WriteString("\n\n")
 	}
 	switch {
-	case start.Root.Phase != phase.Admitted:
+	case start.Requested:
+		task.WriteString(requestedTask(start.Root))
+		if carried {
+			task.WriteString(" ")
+			writeCarriedPhase(&task, start)
+		}
+	case carried:
 		writeCarriedPhase(&task, start)
 	case start.Gate.Open():
 		writeGateOpen(&task, start)
@@ -342,14 +344,6 @@ func architectLead(start ArchitectStart) string {
 		return start.Decided
 	}
 	return start.Decided + "\n\n" + start.Resting
-}
-
-// writeRequested writes the task of a root whose open next change a request for new work started
-// (D17, "The instruction"), requestedTask of the root: the change runs with the root's approved
-// design, and the request's instruction follows. The change's reasons are not listed here: the
-// first start of its phase names each of them, the request among them.
-func writeRequested(task *strings.Builder, start ArchitectStart) {
-	task.WriteString(requestedTask(start.Root))
 }
 
 // changeCarriesRequest says whether issue's open next change (record.OnNextChange) carries a request

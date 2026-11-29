@@ -30,7 +30,7 @@ const requestInstruction = "This issue's work merged, and " + RequestInstruction
 	"This change's first phase does not wait for that edit."
 
 // requestedTask is the task of the architect that owns issue's open next change a request for new
-// work started, a root's (writeRequested) or a child's own (childArchitectStart): the change runs
+// work started, a root's (ArchitectStartTask) or a child's own (childArchitectStart): the change runs
 // with issue's approved design kept, and the request's instruction follows (requestInstruction).
 // It names none of the change's reasons: the first start of the change's phase names each.
 func requestedTask(issue record.Issue) string {

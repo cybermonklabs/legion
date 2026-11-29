@@ -370,7 +370,7 @@ func TestTheArchitectTaskLabelsOfEachShape(t *testing.T) {
 	}
 }
 
-// The rule that chooses the shape, case by case. Six readings of it are easy to get wrong: a
+// The rule that chooses the shape, case by case. Seven readings of it are easy to get wrong: a
 // root at admitted whose architect claim served the root's own generation and no phase entry, and
 // whose run never stood in a phase of its own, is a tree nobody has architected, since a task of
 // this run and of no entry, a wake's, says nothing of an earlier run; a claim that served a phase
@@ -381,8 +381,11 @@ func TestTheArchitectTaskLabelsOfEachShape(t *testing.T) {
 // same member at generation 1 leaves the tree one nobody has architected, told nothing that
 // member makes false; a root a hand-over carried in past admitted takes the carried shape
 // whatever its gate rows say; a carried root that never left admitted has no phase of its own to
-// take up, so it reads as any other root standing there; and a root whose gate rows open its gate
-// reads apart from one whose rows stand part way, since the daemon starts its first phase itself.
+// take up, so it reads as any other root standing there; a root whose gate rows open its gate
+// reads apart from one whose rows stand part way, since the daemon starts its first phase itself;
+// and a root whose open next change a request started is told the request first, with the
+// hand-over's lines beside it where a hand-over carried it in past admitted, as one carries a child
+// that a request made a root of its own (admit's carryGateTo), and with no hand-over otherwise.
 func TestTheArchitectTaskShapeRule(t *testing.T) {
 	t.Parallel()
 	registered := registeredSpec()
@@ -400,7 +403,9 @@ func TestTheArchitectTaskShapeRule(t *testing.T) {
 		name  string
 		start ArchitectStart
 		label string
-		// never is what the task must not say, where the case names it.
+		// also is each label the task carries beside label, and never what the task must not
+		// say, where the case names them.
+		also  []string
 		never []string
 	}{
 		{
@@ -495,15 +500,40 @@ func TestTheArchitectTaskShapeRule(t *testing.T) {
 			start: ArchitectStart{Root: admittedRoot(), Carried: true, Gate: record.TreeGate{Steps: specGated, Rows: approvedSpec()}},
 			label: ArchitectGateOpenLabel,
 		},
+		{
+			name: "a requested change of a root a hand-over carried in",
+			start: func() ArchitectStart {
+				start := carried(record.TreeGate{Steps: specGated, Rows: approvedSpec()}, false)
+				start.GateCarried, start.Requested = true, true
+				return start
+			}(),
+			label: RequestInstructionLabel,
+			also:  []string{ArchitectCarriedPhaseLabel},
+			never: []string{ArchitectDecompositionLabel},
+		},
+		{
+			name:  "a requested change of a root no hand-over carried in",
+			start: ArchitectStart{Root: rootAt(phase.Reviewing), Requested: true, Gate: record.TreeGate{Steps: specGated, Rows: approvedSpec()}},
+			label: RequestInstructionLabel,
+			never: []string{ArchitectCarriedPhaseLabel, ArchitectDecompositionLabel},
+		},
+		{
+			name:  "a requested change of a carried root standing at admitted",
+			start: ArchitectStart{Root: admittedRoot(), Carried: true, Requested: true, Gate: record.TreeGate{Steps: specGated}},
+			label: RequestInstructionLabel,
+			never: []string{ArchitectCarriedPhaseLabel, ArchitectFreshTreeLabel, ArchitectDecompositionLabel},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			task := ArchitectStartTask(tc.start)
-			if !strings.Contains(task, tc.label) {
-				t.Fatalf("the architect's start task is %q, want the shape labelled %q", task, tc.label)
+			for _, label := range append([]string{tc.label}, tc.also...) {
+				if !strings.Contains(task, label) {
+					t.Fatalf("the architect's start task is %q, want the shape labelled %q", task, label)
+				}
 			}
 			for _, untrue := range tc.never {
 				if strings.Contains(task, untrue) {
-					t.Fatalf("the architect's start task is %q; it says %q, which is false of a tree a member of which runs", task, untrue)
+					t.Fatalf("the architect's start task is %q; it says %q, which is false of this root", task, untrue)
 				}
 			}
 		})
