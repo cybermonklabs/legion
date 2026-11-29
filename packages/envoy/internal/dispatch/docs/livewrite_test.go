@@ -7,7 +7,6 @@ import (
 	"reflect"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -22,7 +21,7 @@ import (
 func TestSettlementBetweenCommitAndPublishWaitsForTheWrite(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "before")
 	paused := make(chan struct{})
 	resume := make(chan struct{})
@@ -96,6 +95,7 @@ func TestSettlementBetweenCommitAndPublishWaitsForTheWrite(t *testing.T) {
 func TestFailedLiveWritesReloadTheDurableDocument(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "before")
 	ctx := context.Background()
 	tx, err := service.store.Pool.Begin(ctx)
@@ -126,6 +126,7 @@ func TestFailedLiveWritesReloadTheDurableDocument(t *testing.T) {
 func TestARolledBackWriteIsNoAuthorOfTheNextVersion(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "before")
 	ctx := context.Background()
 	tx, err := service.store.Pool.Begin(ctx)
@@ -146,7 +147,14 @@ func TestARolledBackWriteIsNoAuthorOfTheNextVersion(t *testing.T) {
 	if _, err := joinedReplaceText(service, artifactID, "after", alice); err != nil {
 		t.Fatalf("replace text: %v", err)
 	}
-	version := waitForDocumentVersion(t, service.store, artifactID, 2)
+	settleCurrentGeneration(t, service, artifactID)
+	version, ok, err := loadDocumentVersion(ctx, service.store, artifactID, 2)
+	if err != nil {
+		t.Fatalf("read version 2: %v", err)
+	}
+	if !ok {
+		t.Fatal("the settlement wrote no version 2")
+	}
 	if !reflect.DeepEqual(version.Authors, []model.Actor{alice}) {
 		t.Fatalf("version 2 authors = %#v, want only %v", version.Authors, alice)
 	}
@@ -167,7 +175,7 @@ func TestARolledBackWriteIsNoAuthorOfTheNextVersion(t *testing.T) {
 func TestAJoinedWritesVersionNamesItsWriterNotAConnectedBrowser(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "before")
 	browser := model.Actor{Kind: "user", ID: "alice"}
 	connectionID := service.nextConnection.Add(1)
