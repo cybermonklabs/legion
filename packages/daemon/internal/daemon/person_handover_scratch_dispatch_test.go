@@ -955,27 +955,6 @@ func (r *personHandoverRig) gates(key string) map[record.DesignStep]record.Desig
 	return gates
 }
 
-// entryTask is the work the daemon raised role's entry of key's current phase with (the phases
-// row's EntryTask): the task its start gave the role.
-func (r *personHandoverRig) entryTask(key string, role claim.Role) string {
-	r.t.Helper()
-	var rows []record.PhaseRow
-	if err := store.Transact(r.t.Context(), r.pool, func(_ context.Context, tx pgx.Tx) error {
-		var err error
-		rows, err = record.NewStore().Phases(r.t.Context(), tx, key)
-		return err
-	}); err != nil {
-		r.t.Fatalf("read the phases of %s: %v", key, err)
-	}
-	for _, row := range rows {
-		if row.Role == role {
-			return row.EntryTask
-		}
-	}
-	r.t.Fatalf("the daemon records no %s phase of %s among %+v", role, key, rows)
-	return ""
-}
-
 // quiet waits until the daemon has applied the newest event of each of keys among those it always
 // reads as a fact (factEvent), so a record read next stands where every write made so far left
 // it: each later event of the issue is one the daemon applies behind it, in order.
