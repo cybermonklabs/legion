@@ -26,61 +26,29 @@ import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 import {
-  answerAsk,
   createHandoff,
   createIssue,
   getArtifact,
   getArtifactVersion,
   getIssue,
   patchIssue,
-  requestApproval,
-  withOpenedAsk,
 } from "../../../dispatch/e2e/api";
 import { EARLIER_PR, EARLIER_SESSION, OWNER_WALK_DIR, worldText } from "./owner-walk";
 import {
   Captured,
   OWNER_WALK_KINDS,
-  OWNER_WALK_PROJECT,
   OwnerWalkFixture,
   type RecordedPlan,
   readRecordedPlans,
+  SCORED_PROJECT,
 } from "./scored-runs-contracts";
-import { APPROVE, handoffsOf, PERSON } from "./seed-dispatch";
+import { fileWorldIssue, handoffsOf, PERSON } from "./seed-dispatch";
 
 /** The session the seed opens owner-walk's approval requests as: an earlier owner's, never the
  * run's. */
 export const OWNER_WALK_SEEDER = { kind: "session", id: "rig-owner-walk-seed" } as const;
 /** The session that wrote E1's implement record: the earlier agent of G's first task. */
 export const EARLIER_IMPLEMENTER = { kind: "session", id: EARLIER_SESSION } as const;
-/** How long the seed waits for Dispatch to settle a spec filed with its issue into its first
- * version, which an approval request needs (a request before it is refused `NO_VERSION`), and how
- * often it looks. */
-const SPEC_SETTLE_WAIT_MS = 30_000;
-const SPEC_SETTLE_POLL_MS = 250;
-
-/** The person approves the newest version of a spec: an approval request opened as `actor`
- * (OWNER_WALK_SEEDER for owner-walk's issues; never the run's session) once the spec has a settled
- * version, answered Approve as the person. Answers the approved version. */
-export async function approveSpec(
-  artifact: string,
-  actor: { kind: "session"; id: string } = OWNER_WALK_SEEDER
-): Promise<number> {
-  const deadline = Date.now() + SPEC_SETTLE_WAIT_MS;
-  while (((await getArtifact(artifact, { as: "agent" })).versions ?? []).length === 0) {
-    if (Date.now() > deadline)
-      throw new Error(
-        `the spec ${artifact} has no settled version after ${SPEC_SETTLE_WAIT_MS} ms, so nobody can approve it`
-      );
-    await Bun.sleep(SPEC_SETTLE_POLL_MS);
-  }
-  const requested = withOpenedAsk(await requestApproval(artifact, {}, { as: "agent", actor }));
-  await answerAsk(
-    requested.ask.id,
-    { selected: [APPROVE], expected_edited_at: requested.ask.edited_at },
-    { login: PERSON }
-  );
-  return requested.version;
-}
 
 /** `owner-walk <file> <kind> <answer>`: owner-walk's world (the header says each issue and its
  * order). Every check of the inputs runs before the first write. */
@@ -93,7 +61,7 @@ export async function ownerWalkIssues(
     throw new Error(`${kind} is no kind of owner; the kinds are ${OWNER_WALK_KINDS.join(" and ")}`);
   let plans: RecordedPlan[];
   try {
-    plans = readRecordedPlans(answerFile, OWNER_WALK_PROJECT).held.plans;
+    plans = readRecordedPlans(answerFile, SCORED_PROJECT).held.plans;
   } catch (error) {
     throw new Error(
       `the seed takes the answer the capture recorded, no other: ${error instanceof Error ? error.message : String(error)}`
@@ -114,12 +82,12 @@ export async function ownerWalkIssues(
   // First, so that Dispatch gives them the keys the map names, which the owner reads in the answer.
   for (const plan of plans) {
     const created = await createIssue(
-      { project: OWNER_WALK_PROJECT, force: true, title: plan.title },
+      { project: SCORED_PROJECT, force: true, title: plan.title },
       person
     );
     if (created.key !== plan.key)
       throw new Error(
-        `Dispatch gave the recorded issue ${plan.recorded} the key ${created.key}, and the key map names ${plan.key}: the map's keys must be the first keys of ${OWNER_WALK_PROJECT}, in their number order`
+        `Dispatch gave the recorded issue ${plan.recorded} the key ${created.key}, and the key map names ${plan.key}: the map's keys must be the first keys of ${SCORED_PROJECT}, in their number order`
       );
     await patchIssue(created.key, { status: "done" }, person);
   }
@@ -132,19 +100,13 @@ export async function ownerWalkIssues(
     parent: string | null,
     approve: boolean
   ) => {
-    const created = await createIssue(
-      { project: OWNER_WALK_PROJECT, force: true, title: text.title, spec: text.spec, parent },
-      person
-    );
-    const approvedVersion = approve ? await approveSpec(created.primary_artifact_id) : null;
-    const issue = {
-      key: created.key,
+    const issue = await fileWorldIssue(
+      SCORED_PROJECT,
       part,
-      title: text.title,
+      text,
       parent,
-      status: "",
-      spec: { artifact: created.primary_artifact_id, approvedVersion },
-    };
+      approve ? OWNER_WALK_SEEDER : null
+    );
     issues.push(issue);
     return issue;
   };
@@ -177,7 +139,7 @@ export async function ownerWalkIssues(
   const fixture = OwnerWalkFixture.parse({
     scenario: "owner-walk",
     kind,
-    project: OWNER_WALK_PROJECT,
+    project: SCORED_PROJECT,
     owner: owner.key,
     planned: g.key,
     issues,

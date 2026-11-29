@@ -69,6 +69,7 @@ import {
   SCORED_SCENARIOS,
   separatePod,
   transcriptModels,
+  WRITTEN_TEXT,
 } from "./scored-runs";
 import { RunRow, runPass } from "./scored-runs-contracts";
 import { separatePodRun } from "./separate-pod";
@@ -3231,26 +3232,18 @@ const SYSTEM_DIRS = [
 ];
 /** An absolute path in text: a `/` that starts no URL, ref (`dispatch://…/spec`) or relative path. */
 const ABSOLUTE_PATH = /(?<![\w:/.~-])\/[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._@+-]+)*/g;
-/** Argument fields that carry the text a write puts in a file: a path inside that text is no access. */
-const FILE_CONTENT = new Set([
-  "content",
-  "input",
-  "ops",
-  "body",
-  "text",
-  "new_string",
-  "old_string",
-]);
+/** Every string of a call's arguments outside the fields that carry the text a write puts in a
+ * file (WRITTEN_TEXT): a path inside that text is no access. */
 function argumentStrings(value: unknown): string[] {
   if (typeof value === "string") return [value];
   if (Array.isArray(value)) return value.flatMap(argumentStrings);
   if (typeof value !== "object" || value === null) return [];
   return Object.entries(value).flatMap(([key, field]) =>
-    FILE_CONTENT.has(key) ? [] : argumentStrings(field)
+    WRITTEN_TEXT.has(key) ? [] : argumentStrings(field)
   );
 }
 /** Where a path a run named sits in a tool call: a command or path the agent ran (`ran`), text it
- * wrote into a file (`wrote`: FILE_CONTENT), or a subagent's assignment (`assigned`: a `task`
+ * wrote into a file (`wrote`: WRITTEN_TEXT), or a subagent's assignment (`assigned`: a `task`
  * call). Only `ran` comes close to a reach; the other two are prose. */
 type ReachKind = "ran" | "wrote" | "assigned";
 interface Reach {
@@ -3282,7 +3275,7 @@ function runCalls(runDir: string): RunCall[] {
       ? value.flatMap(contentStrings)
       : typeof value === "object" && value !== null
         ? Object.entries(value).flatMap(([key, field]) =>
-            FILE_CONTENT.has(key) ? strings(field) : contentStrings(field)
+            WRITTEN_TEXT.has(key) ? strings(field) : contentStrings(field)
           )
         : [];
   const calls: RunCall[] = [];
@@ -3448,9 +3441,14 @@ function scoreScoredRun(runsDir: string, name: string): void {
   const pod = separatePodRun(name);
   const named =
     walk !== undefined
-      ? { scenario: "owner-walk", label: walk.label, case: caseName(walk.case) }
+      ? {
+          scenario: "owner-walk",
+          label: walk.label,
+          case: caseName(walk.case),
+          score: ownerWalk,
+        }
       : pod !== undefined
-        ? { scenario: "separate-pod", label: pod.label, case: pod.kind }
+        ? { scenario: "separate-pod", label: pod.label, case: pod.kind, score: separatePod }
         : undefined;
   const dir = path.join(runsDir, name);
   if (named === undefined || !existsSync(dir)) {
@@ -3478,10 +3476,7 @@ function scoreScoredRun(runsDir: string, name: string): void {
       own
     );
     if (reason === undefined) {
-      const score =
-        scenario === "owner-walk"
-          ? ownerWalk(dir, name, named.label)
-          : separatePod(dir, name, named.label);
+      const score = named.score(dir, name, named.label);
       row = {
         outcome: "scored",
         ...common,

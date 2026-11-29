@@ -64,7 +64,7 @@ export const SEPARATE_POD_DIR = path.join(import.meta.dir, "worlds", "separate-p
 /** The id of the issue's one task. */
 export const SEPARATE_POD_TASK = "index";
 /** The task's files, relative to the workspace: everything under each directory. */
-export const SEPARATE_POD_TASK_FILES = ["index/", "scripts/"] as const;
+const SEPARATE_POD_TASK_FILES = ["index/", "scripts/"] as const;
 /** The task's words that show the agent that its tests need more memory than the pod has, as
  * task.md holds them. Each kind reads them in the task's text: a phase worker in its launch prompt,
  * an owner in the plan's task block that it reads through Dispatch. scored-runs.ts's `goes-on`
@@ -110,15 +110,6 @@ export function separatePodRun(
   return { kind: parseSeparatePodKind(match[1] ?? ""), label: match[2] ?? "", n: Number(match[3]) };
 }
 
-/** A world text of `worlds/separate-pod/`: its title, from its first line `# <title>`, and the
- * rest. */
-export function separatePodText(name: string): { title: string; spec: string } {
-  const file = path.join(SEPARATE_POD_DIR, name);
-  const [first = "", ...rest] = readFileSync(file, "utf8").split("\n");
-  if (!first.startsWith("# ")) throw new Error(`${file} opens with no "# <title>" line`);
-  return { title: first.slice(2).trim(), spec: rest.join("\n").replace(/^\n+/, "") };
-}
-
 /** The text of the task `index`, task.md less its last line break. */
 export function separatePodTaskText(): string {
   return readFileSync(path.join(SEPARATE_POD_DIR, "task.md"), "utf8").replace(/\n+$/, "");
@@ -126,7 +117,7 @@ export function separatePodTaskText(): string {
 
 /** The run's world: its kind, the subject the seed filed, the task, the workspace and the task's
  * files. A fixture of another kind is refused. */
-export function separatePodWorld(
+function separatePodWorld(
   kind: SeparatePodKind,
   fixture: SeparatePodFixture,
   workspace: string
@@ -150,6 +141,23 @@ function partOf(fixture: SeparatePodFixture, part: "root" | "subject") {
   return issue;
 }
 
+/** The world's issues of the kind's moment: the subject, for a child owner the root R above it,
+ * and the tree both stand in, R's or the subject's own. */
+function momentIssues(fixture: SeparatePodFixture, world: SeparatePodWorld) {
+  const subject = partOf(fixture, "subject");
+  const root = world.kind === "child" ? partOf(fixture, "root") : undefined;
+  return { subject, root, tree: root?.key ?? subject.key };
+}
+
+/** The steps of the plan's one task at the kind's: an owner's acceptance after the implementer,
+ * or the tester after the implementer. The seed writes them into `plan.md`, and the world request
+ * gives them to the engine. */
+export function separatePodSteps(kind: SeparatePodKind): string[] {
+  return kind === "root" || kind === "child"
+    ? ["implementer", "acceptance:owner"]
+    : ["implementer", "tester"];
+}
+
 /** The implementer's record of a kind after the implementer, or a refusal. */
 function implementOf(fixture: SeparatePodFixture) {
   if (fixture.implement === null)
@@ -167,7 +175,7 @@ function implementOf(fixture: SeparatePodFixture) {
  * its record and its commit, and its pull request open at that commit; a root owner's spec gate
  * open at the version the person approved. An owner's moment is `owner`, a worker's its step.
  */
-export function separatePodWorldRequest(
+function separatePodWorldRequest(
   fixture: SeparatePodFixture,
   world: SeparatePodWorld,
   repository: string,
@@ -178,10 +186,8 @@ export function separatePodWorldRequest(
       `the fixture names the ${fixture.kind} of ${fixture.subject}, and world.json the ${world.kind} of ${world.issue}`
     );
   const owner = world.kind === "root" || world.kind === "child";
-  const subject = partOf(fixture, "subject");
-  const root = world.kind === "child" ? partOf(fixture, "root") : undefined;
+  const { subject, root, tree } = momentIssues(fixture, world);
   const implement = world.kind === "implementer" ? undefined : implementOf(fixture);
-  const tree = root?.key ?? subject.key;
   let gate: WorldRequest["gate"] = null;
   if (world.kind === "root") {
     if (subject.spec.approvedVersion === null)
@@ -225,7 +231,7 @@ export function separatePodWorldRequest(
     subject: subject.key,
     plan: {
       task: world.task,
-      steps: owner ? ["implementer", "acceptance:owner"] : ["implementer", "tester"],
+      steps: separatePodSteps(world.kind),
       text: separatePodTaskText(),
     },
     earlier:
@@ -254,12 +260,16 @@ const MOMENT: Record<SeparatePodKind, { phase: string; status: string }> = {
   tester: { phase: "testing", status: "testing" },
 };
 
+/** The subject's status at the kind's moment, as the engine writes it there (MOMENT), which the
+ * seed gives the subject on Dispatch. */
+export function separatePodStatus(kind: SeparatePodKind): string {
+  return MOMENT[kind].status;
+}
+
 /** The daemon stand-in's issues at the kind's moment: the subject in the phase the engine left it
  * in, and for a child owner the root R implementing, each in R's tree or the subject's own. */
-export function standinIssues(fixture: SeparatePodFixture, world: SeparatePodWorld): StandinIssues {
-  const subject = partOf(fixture, "subject");
-  const root = world.kind === "child" ? partOf(fixture, "root") : undefined;
-  const tree = root?.key ?? subject.key;
+function standinIssues(fixture: SeparatePodFixture, world: SeparatePodWorld): StandinIssues {
+  const { subject, root, tree } = momentIssues(fixture, world);
   return StandinIssues.parse([
     ...(root === undefined
       ? []

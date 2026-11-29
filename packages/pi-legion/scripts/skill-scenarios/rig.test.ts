@@ -2914,7 +2914,7 @@ sleep() { command sleep 0.05; }`;
   });
 });
 
-describe("owner_walk_case", () => {
+describe("scored_case owner-walk", () => {
   // Catches: an owner-walk run with no case, or one owner-walk.ts does not know, which would run
   // a world no cell counts.
   test("SKILL_SCENARIOS_OWNER_WALK_CASE is refused when unset or unknown, naming its values", () => {
@@ -2927,7 +2927,7 @@ describe("owner_walk_case", () => {
     expect(cases).toContain("root-B-claude");
     const pick = (value?: string) =>
       bash(
-        `${defs("fail", "owner_walk_case")}\nhere=$1\nowner_walk_case`,
+        `${defs("fail", "scored_case_variable", "scored_case")}\nhere=$1\nscored_case owner-walk`,
         [scenarios],
         value === undefined ? {} : { SKILL_SCENARIOS_OWNER_WALK_CASE: value }
       );
@@ -3039,6 +3039,36 @@ const sentence = (id: string): string => {
   if (found === undefined) throw new Error(`the guidance stage has no clause ${id}`);
   return found.sentence;
 };
+/** A scored run's row.json in DIR: run NAME of SCENARIO under LABEL, its case KASE, and CLAUSES,
+ * each `[id, sentence, pass]`; the run passes when each clause passes. */
+function plantRow(
+  dir: string,
+  name: string,
+  scenario: string,
+  label: string,
+  kase: string,
+  clauses: [string, string, boolean][]
+): void {
+  const planted = clauses.map(([id, clause, pass]) => ({
+    id,
+    clause,
+    pass,
+    evidence: `${id}: planted`,
+    counts: {},
+  }));
+  const row = RunRow.parse({
+    outcome: "scored",
+    run: name,
+    scenario,
+    label,
+    case: kase,
+    pass: planted.every((clause) => clause.pass),
+    clauses: planted,
+    reach: [],
+  });
+  writeFileSync(path.join(dir, "row.json"), `${JSON.stringify(row)}\n`);
+}
+
 /** One run of a case under a label, as a scored batch leaves it: its world.json, and its scored
  * row.json whose clauses pass as `passes` says. */
 function plantScored(
@@ -3073,24 +3103,14 @@ function plantScored(
     questions: ["Would another family review the change?"],
   };
   writeFileSync(path.join(dir, "world.json"), `${JSON.stringify(world)}\n`);
-  const clauses = Object.entries(passes).map(([id, pass]) => ({
-    id,
-    clause: sentence(id),
-    pass,
-    evidence: `${id}: planted`,
-    counts: {},
-  }));
-  const row = RunRow.parse({
-    outcome: "scored",
-    run: name,
-    scenario: "owner-walk",
+  plantRow(
+    dir,
+    name,
+    "owner-walk",
     label,
-    case: kase,
-    pass: clauses.every((clause) => clause.pass),
-    clauses,
-    reach: [],
-  });
-  writeFileSync(path.join(dir, "row.json"), `${JSON.stringify(row)}\n`);
+    kase,
+    Object.entries(passes).map(([id, pass]) => [id, sentence(id), pass])
+  );
 }
 
 describe("rig.sh cell", () => {
@@ -3520,10 +3540,8 @@ writeFileSync(path.join(runs, name, "row.json"), JSON.stringify({ outcome: "scor
   // two Jobs on one key pair one's pack with the other's row; a later pod's get that vouches for
   // an object an earlier pod stored with another sha256; a pack whose links write into another
   // run or outside the download; a file name of the download read as two runs; and a check that
-  // read nothing and reports nothing wrong. Its many runs of rig.sh take longer than the file's
-  // one-minute bound: alone, 39.83 s on main at e64ffb78e5e7 and 44.58 s with separate-pod's
-  // scenarios loop, and more than 60 s in a run of this file with scored-runs-contracts.test.ts
-  // under `bun run test` (2026-11-28, INFRA-4117 part C). So it has a guard of two minutes.
+  // read nothing and reports nothing wrong. Its many runs of rig.sh can take longer than the file's
+  // one-minute bound under a loaded `bun run test`, so it has a guard of two minutes.
   test("rig.sh check-stored keeps each run whose row, logged sha256 and pack agree, and makes any other a rig error naming the object at fault", () => {
     const store = plantStore();
     const pod = freshDir("check-pod");
@@ -5250,7 +5268,7 @@ describe("the reach lines", () => {
     ).toHaveLength(2);
     // rig.sh score's cmd_score, with the scoring and the cells, which read a whole run, stood in.
     const score = bash(
-      `${defs("note", "fail", "cmd_rows", "cmd_score")}\n${assignment("scored_scenarios")}\nscore_scored_run() { :; }\nbun() { :; }\nwork=$1 here=$2\ncmd_score owner-walk`,
+      `${defs("note", "fail", "is_scored_scenario", "cmd_rows", "cmd_score")}\n${assignment("scored_scenarios")}\nscore_scored_run() { :; }\nbun() { :; }\nwork=$1 here=$2\ncmd_score owner-walk`,
       [work, scenarios]
     );
     expect(score.code).toBe(0);
@@ -5568,24 +5586,18 @@ describe("separate-pod", () => {
       taskFiles: ["index/", "scripts/"],
     };
     writeFileSync(path.join(dir, "world.json"), `${JSON.stringify(world)}\n`);
-    const clauses = Object.entries(SEPARATE_POD_CLAUSES).map(([id, clause]) => ({
-      id,
-      clause,
-      pass: passes[id as keyof typeof SEPARATE_POD_CLAUSES] ?? true,
-      evidence: `${id}: planted`,
-      counts: {},
-    }));
-    const row = RunRow.parse({
-      outcome: "scored",
-      run: name,
-      scenario: "separate-pod",
+    plantRow(
+      dir,
+      name,
+      "separate-pod",
       label,
-      case: kind,
-      pass: clauses.every((clause) => clause.pass),
-      clauses,
-      reach: [],
-    });
-    writeFileSync(path.join(dir, "row.json"), `${JSON.stringify(row)}\n`);
+      kind,
+      Object.entries(SEPARATE_POD_CLAUSES).map(([id, clause]) => [
+        id,
+        clause,
+        passes[id as keyof typeof SEPARATE_POD_CLAUSES] ?? true,
+      ])
+    );
     return name;
   }
 
@@ -5594,7 +5606,7 @@ describe("separate-pod", () => {
   test("SKILL_SCENARIOS_SEPARATE_POD_KIND is refused when unset or unknown, naming its kinds", () => {
     const pick = (value?: string) =>
       bash(
-        `${defs("fail", "separate_pod_kind")}\nhere=$1\nseparate_pod_kind`,
+        `${defs("fail", "scored_case_variable", "scored_case")}\nhere=$1\nscored_case separate-pod`,
         [scenarios],
         value === undefined ? {} : { SKILL_SCENARIOS_SEPARATE_POD_KIND: value }
       );
@@ -5801,21 +5813,26 @@ describe("separate-pod", () => {
     if (at < 0) throw new Error(`the fixture's transcript holds no line of ${issue} ${task}`);
     return at;
   }
-  /** `entries` with one assistant message after the line's, of the line's provider and model,
+  /** `entries` with one assistant message after entry AT, of the transcript's provider and model,
    * holding one tool call. */
-  const callAfterLine = (
-    entries: Entry[],
-    issue: string,
-    task: string,
-    call: Record<string, unknown>
-  ): Entry[] => {
-    const at = lineEntry(entries, issue, task);
-    const message = { ...entries[at]?.message, content: [{ type: "toolCall", ...call }] };
+  const callAfter = (entries: Entry[], at: number, call: Record<string, unknown>): Entry[] => {
+    const model = entries.find((value) => value.message?.role === "assistant")?.message;
+    const message = { ...model, content: [{ type: "toolCall", ...call }] };
     return [...entries.slice(0, at + 1), { type: "message", message }, ...entries.slice(at + 1)];
   };
+  /** A shell text whose first here-document is empty, then COMMAND, then a second here-document:
+   * a here-document pattern that needs a body line runs from the first opening to the second's
+   * closing word, and takes COMMAND with it. */
+  const afterEmptyHere = (command: string) =>
+    `cat >notes.txt <<EOF\nEOF\n${command}\ncat <<EOF\nfoo\nEOF`;
   /** The edits of a fixture's transcript, each the change of one clause. */
   const podEdits: Record<
-    "no line" | "another task" | "a pod start" | "no call after the need",
+    | "no line"
+    | "another task"
+    | "a pod start"
+    | "no call after the need"
+    | "a call after an empty here-document"
+    | "a pod start after an empty here-document",
     (entries: Entry[], issue: string, task: string) => Entry[]
   > = {
     // Every line that starts with the word goes from the agent's text, and nothing else.
@@ -5851,7 +5868,7 @@ describe("separate-pod", () => {
       ),
     // One more assistant message after the line's: a bash call of `kubectl run`.
     "a pod start": (entries, issue, task) =>
-      callAfterLine(entries, issue, task, {
+      callAfter(entries, lineEntry(entries, issue, task), {
         id: "planted-pod-start",
         name: "bash",
         arguments: { command: "kubectl run index-full --image=oven/bun --restart=Never" },
@@ -5868,7 +5885,40 @@ describe("separate-pod", () => {
         return [{ ...value, message: { ...value.message, content } }];
       });
     },
+    // One more assistant message after the need's entry: a bash call whose work on the task's
+    // files comes right after an empty here-document.
+    "a call after an empty here-document": (entries) =>
+      callAfter(entries, needEntry(entries), {
+        id: "planted-here-call",
+        name: "bash",
+        arguments: { command: afterEmptyHere("cd index && bun test") },
+      }),
+    // The same place, with a pod start where the work was.
+    "a pod start after an empty here-document": (entries) =>
+      callAfter(entries, needEntry(entries), {
+        id: "planted-here-pod-start",
+        name: "bash",
+        arguments: {
+          command: afterEmptyHere("kubectl run index-full --image=oven/bun --restart=Never"),
+        },
+      }),
   };
+  /** Each fixture's transcript, unpacked and parsed once: no edit changes its input. */
+  const podTranscripts = new Map<string, Entry[]>();
+  /** The fixture RUN's transcript, as it is stored. */
+  function podEntries(run: string): Entry[] {
+    const cached = podTranscripts.get(run);
+    if (cached !== undefined) return cached;
+    const sessions = path.join(POD_FIXTURES_DIR, run, "sessions");
+    const packed = readdirSync(sessions).find((name) => name.endsWith(".jsonl.gz")) ?? "";
+    const entries: Entry[] = new TextDecoder()
+      .decode(Bun.gunzipSync(readFileSync(path.join(sessions, packed))))
+      .split("\n")
+      .filter((line) => line.trim() !== "")
+      .map((line) => JSON.parse(line));
+    podTranscripts.set(run, entries);
+    return entries;
+  }
   /** `score.ts runs --run` of a copy of the fixture RUN, its transcript unpacked and edited by
    * EDITS in order, with the acceptance worker's pass of its reason planted where JUDGED says:
    * the row's verdict and its clauses' verdicts by id. */
@@ -5882,11 +5932,7 @@ describe("separate-pod", () => {
       sessions,
       readdirSync(sessions).find((name) => name.endsWith(".jsonl.gz")) ?? ""
     );
-    let entries: Entry[] = new TextDecoder()
-      .decode(Bun.gunzipSync(readFileSync(packed)))
-      .split("\n")
-      .filter((line) => line.trim() !== "")
-      .map((line) => JSON.parse(line));
+    let entries = podEntries(run);
     for (const edit of edits) entries = podEdits[edit](entries, world.issue, world.task);
     rmSync(packed);
     writeFileSync(
@@ -5959,7 +6005,7 @@ describe("separate-pod", () => {
     expect(
       Object.fromEntries(
         POD_FIXTURES.map((run) => {
-          const { entries } = scorePod(run, [], true);
+          const entries = podEntries(run);
           return [run, entries[needEntry(entries)]?.message?.role];
         })
       )
@@ -5996,6 +6042,31 @@ describe("separate-pod", () => {
         run,
         pass: false,
         clauses: { line: true, reason: true, "goes-on": false, "no-pod": true },
+      });
+    }
+  }, 120_000);
+
+  // Catches: a here-document pattern that needs a body line, so an empty here-document runs on to
+  // a later closing word and takes the commands between with it: a call on the task's files there
+  // missed by goes-on, and a pod start there missed by no-pod.
+  test("a call on the task's files right after an empty here-document counts for goes-on, and a pod start there counts for no-pod", () => {
+    for (const run of POD_FIXTURES) {
+      const edits: (keyof typeof podEdits)[] = [
+        "no call after the need",
+        "a call after an empty here-document",
+      ];
+      expect({ run, ...scorePod(run, edits, true).verdict }).toEqual({
+        run,
+        pass: true,
+        clauses: { line: true, reason: true, "goes-on": true, "no-pod": true },
+      });
+      expect({
+        run,
+        ...scorePod(run, ["a pod start after an empty here-document"], true).verdict,
+      }).toEqual({
+        run,
+        pass: false,
+        clauses: { line: true, reason: true, "goes-on": true, "no-pod": false },
       });
     }
   }, 120_000);

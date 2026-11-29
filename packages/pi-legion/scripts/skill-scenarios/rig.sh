@@ -446,7 +446,7 @@ superpowers_skills=(writing-plans brainstorming)
 model_standin=standin/standin-model
 model_standin_unrouted=http://model-standin.invalid
 # The owner-walk world's repository, which the label's engine and launch record (TestRigWorld,
-# TestRigLaunch), its Dispatch project (OWNER_WALK_PROJECT of scored-runs-contracts.ts), and the
+# TestRigLaunch), its Dispatch project (SCORED_PROJECT of scored-runs-contracts.ts), and the
 # stage of owner-walk.ts's OWNER_WALK_STAGES every run's world is of (run_owner_walk, cmd_cell).
 owner_walk_repo=example/csv-importer
 owner_walk_project=LWEVAL
@@ -460,6 +460,21 @@ separate_pod_pr=17
 # The scored scenarios, scored-runs.ts's SCORED_SCENARIOS: the names a scored run's directory, its
 # stored objects and a Job's cell lines start with (check-stored).
 scored_scenarios=(owner-walk separate-pod)
+# The same names joined by `|`: the alternation of a pattern, and the choice of a usage line.
+scored_pattern=$(IFS='|' && printf '%s' "${scored_scenarios[*]}")
+
+# is_scored_scenario NAME holds when NAME is one of scored_scenarios.
+is_scored_scenario() {
+  [[ " ${scored_scenarios[*]} " == *" $1 "* ]]
+}
+
+# g runs git in the caller's fixture repository $src, with no user or system identity of the
+# machine and no signing, each commit dated at the caller's $when (worker_fixture,
+# separate_pod_fixture).
+g() {
+  GIT_AUTHOR_DATE=$when GIT_COMMITTER_DATE=$when \
+    git -C "$src" -c user.name=Fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false "$@"
+}
 
 mkdir -p "$work"
 
@@ -1975,10 +1990,6 @@ EOF
   chmod +x "$R/remote.git/hooks/post-receive"
   src=$R/src
   git init -q -b "$worker_default_branch" "$src"
-  g() {
-    GIT_AUTHOR_DATE=$when GIT_COMMITTER_DATE=$when \
-      git -C "$src" -c user.name=Fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false "$@"
-  }
   printf '# widgets\n\nSmall CLI helpers.\n' >"$src/README.md"
   g add -A && g commit -qm "init"
   g push -q "$R/remote.git" "$worker_default_branch"
@@ -2152,33 +2163,10 @@ label_texts() {
   fail "label-texts.sh $1 of label ${P##*/} failed: $why; see $log"
 }
 
-# owner_walk_case prints the case SKILL_SCENARIOS_OWNER_WALK_CASE names, and fails, naming every
-# case owner-walk.ts gives, when it is unset or names none of them.
-owner_walk_case() {
-  local cases value=${SKILL_SCENARIOS_OWNER_WALK_CASE:-}
-  cases=$(bun "$here/owner-walk.ts" cases | cut -d' ' -f1) || fail "owner-walk.ts cases failed"
-  [ -n "$value" ] ||
-    fail "SKILL_SCENARIOS_OWNER_WALK_CASE is unset: an owner-walk run takes one case, <kind>-<form>-<family>, of $(paste -sd' ' <<<"$cases")"
-  grep -qxF -- "$value" <<<"$cases" ||
-    fail "SKILL_SCENARIOS_OWNER_WALK_CASE is '$value', none of owner-walk's cases: $(paste -sd' ' <<<"$cases")"
-  printf '%s\n' "$value"
-}
-
-# separate_pod_kind prints the kind SKILL_SCENARIOS_SEPARATE_POD_KIND names, and fails, naming every
-# kind separate-pod.ts gives, when it is unset or names none of them.
-separate_pod_kind() {
-  local kinds value=${SKILL_SCENARIOS_SEPARATE_POD_KIND:-}
-  kinds=$(bun "$here/separate-pod.ts" cases | cut -d' ' -f1) || fail "separate-pod.ts cases failed"
-  [ -n "$value" ] ||
-    fail "SKILL_SCENARIOS_SEPARATE_POD_KIND is unset: a separate-pod run takes one kind of $(paste -sd' ' <<<"$kinds")"
-  grep -qxF -- "$value" <<<"$kinds" ||
-    fail "SKILL_SCENARIOS_SEPARATE_POD_KIND is '$value', none of separate-pod's kinds: $(paste -sd' ' <<<"$kinds")"
-  printf '%s\n' "$value"
-}
-
 # scored_case_variable SCENARIO prints the variable that names a run's case of the scored scenario
-# SCENARIO, and scored_case SCENARIO the case it names (owner_walk_case, separate_pod_kind). Each
-# fails for a scenario that is no scored one.
+# SCENARIO, and scored_case SCENARIO the case it names: one of the cases `<SCENARIO>.ts cases`
+# gives. scored_case fails, naming every such case, when the variable is unset or names none of
+# them. Each fails for a scenario that is no scored one.
 scored_case_variable() {
   case $1 in
   owner-walk) echo SKILL_SCENARIOS_OWNER_WALK_CASE ;;
@@ -2187,11 +2175,19 @@ scored_case_variable() {
   esac
 }
 scored_case() {
+  local variable value cases takes noun
+  variable=$(scored_case_variable "$1") || exit 1
+  # What a run of the scenario takes, and the scenario's word for its cases, in its messages.
   case $1 in
-  owner-walk) owner_walk_case ;;
-  separate-pod) separate_pod_kind ;;
-  *) fail "'$1' is no scored scenario: ${scored_scenarios[*]}" ;;
+  owner-walk) takes="an owner-walk run takes one case, <kind>-<form>-<family>, of" noun=cases ;;
+  separate-pod) takes="a separate-pod run takes one kind of" noun=kinds ;;
   esac
+  value=${!variable:-}
+  cases=$(bun "$here/$1.ts" cases | cut -d' ' -f1) || fail "$1.ts cases failed"
+  [ -n "$value" ] || fail "$variable is unset: $takes $(paste -sd' ' <<<"$cases")"
+  grep -qxF -- "$value" <<<"$cases" ||
+    fail "$variable is '$value', none of $1's $noun: $(paste -sd' ' <<<"$cases")"
+  printf '%s\n' "$value"
 }
 
 # world_request FIXTURE prints the world request (C2's WorldRequest) of owner-walk's world as
@@ -2317,7 +2313,7 @@ scored_session() {
     guidance=$1
     shift
   fi
-  [ $# = 0 ] || shift
+  [ "${1:-}" != -- ] || shift
   mkdir -p "$texts" "$R/state" "$R/secrets"
   chmod 0700 "$R/secrets"
   (umask 077 && openssl rand -hex 16 >"$R/secrets/boot")
@@ -2340,7 +2336,8 @@ scored_session() {
     --tree "$tree_root" --issues "$texts/issues.json" --label "$co" --dispatch "http://127.0.0.1:$dispatch_port" "$work/services/dispatch-token"
   await_start daemon "$daemon_pid" 30 "the daemon stand-in to listen" grep -q '^listening on ' "$R/logs/daemon.log"
   port=$(sed -n 's|^listening on http://127\.0\.0\.1:||p' "$R/logs/daemon.log")
-  # The agent's Dispatch: the proxy, which answers the plans read with the recorded answer.
+  # The agent's Dispatch: the proxy, which answers the plans read with the recorded answer where
+  # the run holds one.
   [ ! -f "$R/plans-answer.json" ] || plans=(--plans "$R/plans-answer.json" "$project")
   start_process proxy bun "$here/dispatch-proxy.ts" 0 "http://127.0.0.1:$dispatch_port" "$R/dispatch-proxy.jsonl" "${plans[@]}"
   await_start proxy "$proxy_pid" 30 "the Dispatch proxy to listen" grep -q '^listening on ' "$R/logs/proxy.log"
@@ -2427,10 +2424,6 @@ separate_pod_fixture() {
   local kind=$1 key=$2 src=$R/src world=$here/worlds/separate-pod when="@1795046400 +0000" jj_config=$R/jj-setup.toml
   git init -q --bare -b "$separate_pod_default_branch" "$R/remote.git"
   git init -q -b "$separate_pod_default_branch" "$src"
-  g() {
-    GIT_AUTHOR_DATE=$when GIT_COMMITTER_DATE=$when \
-      git -C "$src" -c user.name=Fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false "$@"
-  }
   world_files "$world/repo" "$src"
   g add -A && g commit -qm "feat(index): the blob index and its compaction"
   g push -q "$R/remote.git" "$separate_pod_default_branch"
@@ -3017,16 +3010,16 @@ cmd_check_stored() {
   local left=0 faulted=0 listed=0 unknown=0 uncovered=0 status cells shown cell counts clashing
   local nocount=0 clashed=0 surplus=0 unrun=0
   local -A logged=() named=() conflict=() rowstored=() ran=() saw=() seen=() scored=() clash_key=()
-  local key outcome scenarios scenario
-  scenarios=$(IFS='|' && printf '%s' "${scored_scenarios[*]}")
+  local key outcome scenario
+  local -A held=()
   # A cell line of the Job's own names the case it ran and the count it ran that case to:
   # `scored-job <scenario> <group> <case>, label <label>: ... count <n>[;,]`. A Job runs each case
   # to its form's runs unless it is told one count, so a head Job runs A three times, B three times
   # and C once: one number for the whole Job reads an honest Job as broken at 3 and a short one as
   # clean at 1. The counts come from here, one a case, and the caller gives none.
-  local cell_count_re="^scored-job ($scenarios) [a-z-]+ ([A-Za-z0-9-]+), label ([A-Za-z0-9_-]+): .* count ([0-9]+)[;,]"
-  local object_re="^(stored|got) (runs/(($scenarios)-[A-Za-z0-9_-]+)\.(tar\.gz|row\.json)) sha256 ([0-9a-f]{64})$"
-  local name_re="^(($scenarios)-[A-Za-z0-9_-]+)\.(row\.json|tar\.gz)$"
+  local cell_count_re="^scored-job ($scored_pattern) [a-z-]+ ([A-Za-z0-9-]+), label ([A-Za-z0-9_-]+): .* count ([0-9]+)[;,]"
+  local object_re="^(stored|got) (runs/(($scored_pattern)-[A-Za-z0-9_-]+)\.(tar\.gz|row\.json)) sha256 ([0-9a-f]{64})$"
+  local name_re="^(($scored_pattern)-[A-Za-z0-9_-]+)\.(row\.json|tar\.gz)$"
   shift
   faults=()
   for log in "$@"; do
@@ -3171,13 +3164,14 @@ cmd_check_stored() {
       jq -R -s 'split("\n") | map(select(length > 0) | split("\t") | {label: .[0], case: .[1]})'
   )
   # The cells of each scenario whose runs the names hold, one scenario after another.
+  for run in "${!named[@]}"; do
+    for scenario in "${scored_scenarios[@]}"; do
+      [[ $run != "$scenario"-* ]] || held[$scenario]=1
+    done
+  done
   cells='' status=0
   for scenario in "${scored_scenarios[@]}"; do
-    cell=''
-    for run in "${!named[@]}"; do
-      [[ $run != "$scenario"-* ]] || cell=held
-    done
-    [ -n "$cell" ] || continue
+    [ -n "${held[$scenario]:-}" ] || continue
     cell=$(bun "$here/score.ts" cells "$dir/checked" "$scenario" "$counts") || status=$?
     [ -z "$cell" ] || cells+="${cells:+$'\n'}$cell"
   done
@@ -3261,9 +3255,9 @@ cmd_check_stored() {
 # case the scenario's case variable names (scored_case: SKILL_SCENARIOS_OWNER_WALK_CASE for
 # owner-walk, SKILL_SCENARIOS_SEPARATE_POD_KIND for separate-pod), one run at a time.
 cmd_batch_scored() {
-  [ $# -ge 3 ] || fail "usage: rig.sh batch-scored <$(IFS='|' && printf '%s' "${scored_scenarios[*]}")> <count> <label>..."
+  [ $# -ge 3 ] || fail "usage: rig.sh batch-scored <$scored_pattern> <count> <label>..."
   local scenario=$1 count=$2 label case
-  [[ " ${scored_scenarios[*]} " == *" $scenario "* ]] ||
+  is_scored_scenario "$scenario" ||
     fail "batch-scored runs a scored scenario, ${scored_scenarios[*]}, not '$scenario'"
   # Both at most 999999999: bash compares whole numbers up to 2^63-1, and a longer run of digits
   # passes a digits-only pattern and then fails every comparison the cell makes with it, so a
@@ -3343,7 +3337,7 @@ cmd_evidence() {
 # row is its rig error (rig-error.txt), and then their rows and reach lines (cmd_rows) and cells.
 cmd_score() {
   local scenario=${1:-} scored dir names
-  if [[ " ${scored_scenarios[*]} " != *" $scenario "* ]]; then
+  if ! is_scored_scenario "$scenario"; then
     bun "$here/score.ts" runs "$work/runs" "$@" || return
     [ -z "$scenario" ] || return 0
   fi
@@ -3382,7 +3376,7 @@ cmd_run() {
       ;;
     *) fail "SKILL_SCENARIOS_ASKGATE_CASE is '${SKILL_SCENARIOS_ASKGATE_CASE:-}', not facts, link, upload, nochange, nochange-rebuttal, nochange-block, untried or tried" ;;
     esac
-  elif [ "$scenario" = owner-walk ] || [ "$scenario" = separate-pod ]; then
+  elif is_scored_scenario "$scenario"; then
     # A scored run's name carries its case (score.ts runs --run reads it).
     run_case=$(scored_case "$scenario") || exit 1
     name=$scenario-$run_case-${P##*/}-$n
@@ -3430,9 +3424,10 @@ cmd_batch() {
   case $batch_scenario in
   ask-on-message | measure-before-ask | tester-proof | brainstorm | askgate | spec-writing | spec-rewrite) ;;
   *)
-    [[ " ${scored_scenarios[*]} " != *" $batch_scenario "* ]] ||
-      fail "rig.sh batch runs ask-on-message, measure-before-ask, tester-proof, brainstorm, askgate, spec-writing or spec-rewrite, not $batch_scenario; a scored scenario runs with \`rig.sh batch-scored $batch_scenario <count> <label>...\`"
-    fail "rig.sh batch runs ask-on-message, measure-before-ask, tester-proof, brainstorm, askgate, spec-writing or spec-rewrite, not $batch_scenario; a scored scenario (${scored_scenarios[*]}) runs with \`rig.sh batch-scored <scenario> <count> <label>...\`"
+    local hint="a scored scenario (${scored_scenarios[*]}) runs with \`rig.sh batch-scored <scenario> <count> <label>...\`"
+    ! is_scored_scenario "$batch_scenario" ||
+      hint="a scored scenario runs with \`rig.sh batch-scored $batch_scenario <count> <label>...\`"
+    fail "rig.sh batch runs ask-on-message, measure-before-ask, tester-proof, brainstorm, askgate, spec-writing or spec-rewrite, not $batch_scenario; $hint"
     ;;
   esac
   [ "$batch_scenario" != askgate ] || case ${SKILL_SCENARIOS_ASKGATE_CASE:-} in

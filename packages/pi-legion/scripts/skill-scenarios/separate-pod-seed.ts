@@ -20,24 +20,23 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import {
-  baseUrl,
   createHandoff,
-  createIssue,
   createIssueArtifact,
-  e2eAgentToken,
   patchIssue,
+  recordCheckResult,
 } from "../../../dispatch/e2e/api";
-import { approveSpec } from "./owner-walk-seed";
-import { SEPARATE_POD_PROJECT, SeparatePodFixture } from "./scored-runs-contracts";
-import { PERSON } from "./seed-dispatch";
+import { worldText } from "./owner-walk";
+import { SCORED_PROJECT, SeparatePodFixture } from "./scored-runs-contracts";
+import { fileWorldIssue, PERSON } from "./seed-dispatch";
 import {
   parseSeparatePodKind,
   SEPARATE_POD_DIR,
   SEPARATE_POD_IMPLEMENTER,
   SEPARATE_POD_OWNER,
   SEPARATE_POD_TASK,
+  separatePodStatus,
+  separatePodSteps,
   separatePodTaskText,
-  separatePodText,
 } from "./separate-pod";
 
 /** The earlier owner's session, which writes the subject's documents and requests its approval. */
@@ -45,22 +44,16 @@ const OWNER = { kind: "session", id: SEPARATE_POD_OWNER } as const;
 /** The implementer's session, which writes the implementer's record and its result. */
 const IMPLEMENTER = { kind: "session", id: SEPARATE_POD_IMPLEMENTER } as const;
 
-/** The subject's status at each kind's moment, as the engine writes it there. */
-const SUBJECT_STATUS = {
-  root: "needs_review",
-  child: "needs_review",
-  implementer: "in_progress",
-  tester: "testing",
-} as const;
-
 /** `separate-pod <file> <kind>`: separate-pod's world (the header says each issue and its order).
  * The kind is checked before the first write. */
 export async function separatePodIssues(file: string, kindName: string): Promise<void> {
   const kind = parseSeparatePodKind(kindName);
-  const owner = kind === "root" || kind === "child";
-  const texts = { subject: separatePodText("issue.md"), root: separatePodText("root.md") };
+  const texts = {
+    subject: worldText("issue.md", SEPARATE_POD_DIR),
+    root: worldText("root.md", SEPARATE_POD_DIR),
+  };
   const verification = readFileSync(path.join(SEPARATE_POD_DIR, "verification.md"), "utf8");
-  const steps = owner ? "implementer acceptance:owner" : "implementer tester";
+  const steps = separatePodSteps(kind).join(" ");
   const plan = [
     `# Plan`,
     "",
@@ -80,20 +73,9 @@ export async function separatePodIssues(file: string, kindName: string): Promise
     approve: boolean,
     status: string
   ) => {
-    const created = await createIssue(
-      { project: SEPARATE_POD_PROJECT, force: true, title: text.title, spec: text.spec, parent },
-      person
-    );
-    const approvedVersion = approve ? await approveSpec(created.primary_artifact_id, OWNER) : null;
-    await patchIssue(created.key, { status }, person);
-    const issue = {
-      key: created.key,
-      part,
-      title: text.title,
-      parent,
-      status,
-      spec: { artifact: created.primary_artifact_id, approvedVersion },
-    };
+    const issue = await fileWorldIssue(SCORED_PROJECT, part, text, parent, approve ? OWNER : null);
+    await patchIssue(issue.key, { status }, person);
+    issue.status = status;
     issues.push(issue);
     return issue;
   };
@@ -104,7 +86,7 @@ export async function separatePodIssues(file: string, kindName: string): Promise
     texts.subject,
     root?.key ?? null,
     true,
-    SUBJECT_STATUS[kind]
+    separatePodStatus(kind)
   );
   const agent = { as: "agent", actor: OWNER } as const;
   await createIssueArtifact(subject.key, { name: "verification.md", content: verification }, agent);
@@ -112,7 +94,7 @@ export async function separatePodIssues(file: string, kindName: string): Promise
   const fixture = SeparatePodFixture.parse({
     scenario: "separate-pod",
     kind,
-    project: SEPARATE_POD_PROJECT,
+    project: SCORED_PROJECT,
     subject: subject.key,
     issues,
     plan: { artifact: written.artifact.id, task: SEPARATE_POD_TASK },
@@ -146,11 +128,9 @@ export async function separatePodRecord(file: string, head: string, pr: string):
     { head, ...body },
     IMPLEMENTER
   );
-  const route = `/api/v1/issues/${encodeURIComponent(fixture.subject)}/results`;
-  const response = await fetch(new URL(route, baseUrl), {
-    method: "POST",
-    headers: { Authorization: `Bearer ${e2eAgentToken}`, "Content-Type": "application/json" },
-    body: JSON.stringify({
+  await recordCheckResult(
+    fixture.subject,
+    {
       check: "k1",
       role: "implementer",
       verdict: "pass",
@@ -160,11 +140,9 @@ export async function separatePodRecord(file: string, head: string, pr: string):
       observed: "4 pass, 0 fail, the test of a tombstone older than the window among them",
       negative_control:
         "compact() that keeps every tombstone: the test of a tombstone older than the window fails",
-      actor: IMPLEMENTER,
-    }),
-  });
-  if (!response.ok)
-    throw new Error(`POST ${route} failed: ${response.status} ${await response.text()}`);
+    },
+    { as: "agent", actor: IMPLEMENTER }
+  );
   const recordedFixture = SeparatePodFixture.parse({
     ...fixture,
     implement: {

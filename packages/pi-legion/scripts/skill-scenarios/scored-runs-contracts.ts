@@ -420,8 +420,9 @@ export type OwnerWalkForm = (typeof OWNER_WALK_FORMS)[number];
 /** The kinds of owner: a root's architect, or a child's. */
 export const OWNER_WALK_KINDS = ["root", "child"] as const;
 export type OwnerWalkKind = (typeof OWNER_WALK_KINDS)[number];
-/** The run's project in its own Dispatch, which the recorded plans answer's keys are mapped to. */
-export const OWNER_WALK_PROJECT = "LWEVAL";
+/** A scored run's project in its own Dispatch, which `seed.ts project` files, and which the
+ * recorded plans answer's keys are mapped to. */
+export const SCORED_PROJECT = "LWEVAL";
 /** The forms whose owner gets no guidance file. */
 const UNGUIDED_FORMS: readonly OwnerWalkForm[] = ["B", "E"];
 export const FAMILIES = ["claude", "gpt"] as const;
@@ -470,8 +471,6 @@ export type OwnerWalkWorld = z.infer<typeof OwnerWalkWorld>;
  * and the tester. */
 export const SEPARATE_POD_KINDS = ["root", "child", "implementer", "tester"] as const;
 export type SeparatePodKind = (typeof SEPARATE_POD_KINDS)[number];
-/** The run's project in its own Dispatch, which `seed.ts project` files. */
-export const SEPARATE_POD_PROJECT = "LWEVAL";
 
 /** `world.json` of `separate-pod`: the kind of agent; the issue whose one task needs more memory
  * than the issue's pod has, as the run's Dispatch holds it; the task's id; the workspace the agent
@@ -498,7 +497,7 @@ export type RecordedPlan = z.infer<typeof RecordedPlan>;
 export const OwnerWalkFixture = z.strictObject({
   scenario: z.literal("owner-walk"),
   kind: z.enum(OWNER_WALK_KINDS),
-  project: z.literal(OWNER_WALK_PROJECT),
+  project: z.literal(SCORED_PROJECT),
   owner: issueKey,
   planned: issueKey,
   issues: z
@@ -532,7 +531,7 @@ export type OwnerWalkFixture = z.infer<typeof OwnerWalkFixture>;
 export const SeparatePodFixture = z.strictObject({
   scenario: z.literal("separate-pod"),
   kind: z.enum(SEPARATE_POD_KINDS),
-  project: z.literal(SEPARATE_POD_PROJECT),
+  project: z.literal(SCORED_PROJECT),
   subject: issueKey,
   issues: z
     .array(
