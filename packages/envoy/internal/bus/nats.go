@@ -1070,8 +1070,8 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 
 // jetStreamOn keeps nats.go's acknowledgement timeout in production. With a custom clock the
 // bus ends the wait instead, so nats.go's wall timer must not race it. nats.go keeps unanswered
-// futures until a reply or disconnect and limits the number of pending publishes. Its requests
-// wait the client's own JetStream wait (jetStreamWait, WithRequestWait).
+// futures until a reply or disconnect and limits the number of pending publishes. Its requests wait
+// the client's request wait (jetStreamWait, WithRequestWait), RequestTimeout when it set none.
 func (c *Client) jetStreamOn(nc *nats.Conn) (nats.JetStreamContext, error) {
 	timeout := publishAcknowledgementTimeout
 	if c.customAcknowledgementClock() {
