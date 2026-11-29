@@ -31,16 +31,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # The worker's image, as the release builds it (release-envoy-listener.yaml), into the
-      # runner's own Docker and never pushed. Its build compiles the worker, writes its notices and
-      # runs the git probe: a git without `merge-tree --merge-base` or `--strategy-option` fails
-      # here, before the release.
       # why: .github/ci-notes/ci.md#the-merge-window-workers-image-is-built-on-every-change-to-what-it-builds-from
       - name: Build the merge window worker's image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         env:
-          # As ci-job-envoy-smoke.yaml's builds: nothing here pushes, and neither the provenance nor
-          # the build summary is wanted in the log.
           BUILDX_METADATA_PROVENANCE: disabled
           DOCKER_BUILD_SUMMARY: "false"
         with:

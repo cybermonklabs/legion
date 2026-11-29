@@ -173,7 +173,7 @@ func (r *repository) create(ctx context.Context) error {
 		return err
 	}
 	g := gitRunner{repo: r, dir: made}
-	if _, err := g.run(ctx, nil, "init", "--bare", "--quiet", "--template=", "--", made); err != nil {
+	if err := g.initBare(ctx); err != nil {
 		_ = os.RemoveAll(made)
 		return err
 	}
@@ -213,7 +213,7 @@ func (r *repository) judgeShared(ctx context.Context, token, base string, q Ques
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
 	g := &gitRunner{repo: r, dir: dir, token: token, shared: true}
-	if _, err := g.run(ctx, nil, "init", "--bare", "--quiet", "--template=", "--", dir); err != nil {
+	if err := g.initBare(ctx); err != nil {
 		return VerdictError, nil, err
 	}
 	return g.judge(ctx, base, q)
@@ -232,10 +232,7 @@ func (r *repository) forwardShared(ctx context.Context, token, base string, pair
 	r.objects.RLock()
 	defer r.objects.RUnlock()
 	g := gitRunner{repo: r, dir: r.dir, token: token}
-	if _, err := g.run(ctx, nil, "merge-base", "--is-ancestor", "--", pair.From, pair.To); err != nil {
-		if exitOne(err) {
-			return false, nil
-		}
+	if ancestor, err := g.isAncestor(ctx, pair.From, pair.To); err != nil || !ancestor {
 		return false, err
 	}
 	out, err := g.run(ctx, nil, "rev-list", "--parents", pair.From+".."+pair.To, "--not", base, "--")
@@ -322,8 +319,9 @@ func (g *gitRunner) execute(ctx context.Context, stdin []byte, extraEnv []string
 	if g.shared {
 		env = append(env, "GIT_OBJECT_DIRECTORY="+filepath.Join(g.repo.dir, "objects"))
 	}
+	var auth string
 	if g.token != "" {
-		auth := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + g.token))
+		auth = base64.StdEncoding.EncodeToString([]byte("x-access-token:" + g.token))
 		env = append(env, "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http.extraHeader", "GIT_CONFIG_VALUE_0=Authorization: Basic "+auth)
 	}
 	cmd.Env = append(env, extraEnv...)
@@ -340,7 +338,7 @@ func (g *gitRunner) execute(ctx context.Context, stdin []byte, extraEnv []string
 		message := strings.TrimSpace(stderr.String())
 		if g.token != "" {
 			message = strings.ReplaceAll(message, g.token, "[redacted]")
-			message = strings.ReplaceAll(message, base64.StdEncoding.EncodeToString([]byte("x-access-token:"+g.token)), "[redacted]")
+			message = strings.ReplaceAll(message, auth, "[redacted]")
 		}
 		if len(message) > 2048 {
 			message = message[:2048]
@@ -352,6 +350,25 @@ func (g *gitRunner) execute(ctx context.Context, stdin []byte, extraEnv []string
 
 func (g *gitRunner) run(ctx context.Context, stdin []byte, args ...string) ([]byte, error) {
 	return g.execute(ctx, stdin, nil, args...)
+}
+
+// isAncestor answers whether ancestor is an ancestor of commit, or the error of a git that could
+// not tell.
+func (g *gitRunner) isAncestor(ctx context.Context, ancestor, commit string) (bool, error) {
+	_, err := g.run(ctx, nil, "merge-base", "--is-ancestor", "--", ancestor, commit)
+	if err == nil {
+		return true, nil
+	}
+	if exitOne(err) {
+		return false, nil
+	}
+	return false, err
+}
+
+// initBare makes the runner's directory an empty bare repository.
+func (g *gitRunner) initBare(ctx context.Context) error {
+	_, err := g.run(ctx, nil, "init", "--bare", "--quiet", "--template=", "--", g.dir)
+	return err
 }
 
 type gitError struct {

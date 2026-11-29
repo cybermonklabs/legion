@@ -122,7 +122,8 @@ func TestWorkerRefusesMalformedRequestsBeforeGit(t *testing.T) {
 func TestWorkerCachesImmutableAnswersAndKeepsQuestionOrder(t *testing.T) {
 	t.Parallel()
 	o := mergewindowtest.NewOrigin(t)
-	server := httptest.NewServer(conflicts.NewHandler(t.TempDir(), o.URL(), 2))
+	gitDir := t.TempDir()
+	server := httptest.NewServer(conflicts.NewHandler(gitDir, o.URL(), 2))
 	defer server.Close()
 	client := conflicts.NewClient(server.URL, server.Client())
 	req := conflicts.Request{Repo: "o/r", Base: o.SHA("main"), Questions: []conflicts.Question{{Head: o.SHA("m_conflict"), Protected: o.SHA("p11")}, {Head: o.SHA("m_new"), Protected: o.SHA("p11")}}}
@@ -140,7 +141,11 @@ func TestWorkerCachesImmutableAnswersAndKeepsQuestionOrder(t *testing.T) {
 		})
 	}
 	wg.Wait()
+	// With the origin gone and the clone deleted, only the cache can answer.
 	moveOriginAway(t, o)
+	if err := os.RemoveAll(filepath.Join(gitDir, "o", "r")); err != nil {
+		t.Fatal(err)
+	}
 	r, err := client.Conflicts(t.Context(), req)
 	if err != nil {
 		t.Fatal(err)
