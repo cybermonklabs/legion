@@ -763,6 +763,19 @@ type commitMessagePayload struct {
 // request, and a PR beyond that is not worth the API cost of chasing its full history.
 const maxCommitPages = 5
 
+// commitPageLimit bounds the body of one page of a pull request's commits, in place of
+// githubapp's generic 1 MiB. Each commit in that list carries its message, which GitHub cuts to
+// 65,536 characters, and a signed commit also carries its verification payload: the raw commit,
+// whose message GitHub does not cut. Measured on 2026-11-29, a deployment's pull request had a
+// second page of 97 commits that was 1,694,058 bytes, its largest commit 202,339 bytes (a message
+// cut to 65,536 characters and a payload of 127,720), so every reconcile pass failed on that
+// page. Sixteen MiB holds 100 commits of 167,772 bytes each, about ten times that page's mean
+// commit, and is the bound githubapp reads the CI reconcile's pages within (pollResponseLimit).
+// A page is read whole and only its messages are decoded (commitMessagePayload). A page past the
+// bound is a *githubapp.ResponseTooLargeError for that one pull request, which each caller logs
+// before it goes on to the next.
+const commitPageLimit = 16 << 20
+
 // fetchCommitMessages reads a pull request's commit messages, in commit order: what its session
 // trailers (sessionTrailers) and its commit-message issue keys (AttributionInputs.CommitKeys) are
 // read from. Shared by Intake and Reconcile (both complete a PR the same way; reconcile must read
@@ -787,7 +800,7 @@ func fetchCommitMessagesWithToken(ctx context.Context, client *githubapp.Client,
 			return messages, page - 1, fmt.Errorf("mint installation token for %s/%s PR #%d commits page %d: %w", owner, repo, number, page, err)
 		}
 		commitsPath := fmt.Sprintf("/repos/%s/%s/pulls/%d/commits?per_page=100&page=%d", url.PathEscape(owner), url.PathEscape(repo), number, page)
-		body, status, header, err := readGitHubPage(ctx, client, current, commitsPath)
+		body, status, header, err := readGitHubPageWithin(ctx, client, current, commitsPath, commitPageLimit)
 		if err != nil {
 			return messages, page, fmt.Errorf("fetch commits of PR #%d page %d: %w", number, page, err)
 		}

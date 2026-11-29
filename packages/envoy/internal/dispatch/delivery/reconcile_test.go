@@ -1320,6 +1320,48 @@ func TestALeasedReconcilePassReadsACommitsPagePastOneMiB(t *testing.T) {
 	}
 }
 
+// A leased reconcile pass gives up a stored pull request whose page of commits is past
+// commitPageLimit and reads the next one: it records failed, with the client's
+// *ResponseTooLargeError for that page as its cause, stores the inputs of the other pull request,
+// and leaves the large one's unread for a later pass.
+func TestALeasedReconcilePassSkipsAPullRequestWhoseCommitsPagePassesItsLimit(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedDeliverySettings(t, ctx, pool)
+	seedUnreadAttribution(t, ctx, pool, 22)
+	seedUnreadAttribution(t, ctx, pool, 23)
+	fake := newFakeGitHub(t)
+	answerGitHub(t, fake, map[string]http.HandlerFunc{
+		"GET /repos/acme/widgets/pulls/22": storedPullRequestAnswer(t, 22),
+		"GET /repos/acme/widgets/pulls/22/commits": func(w http.ResponseWriter, _ *http.Request) {
+			fmt.Fprint(w, strings.Repeat("x", commitPageLimit+1))
+		},
+		"GET /repos/acme/widgets/pulls/23": storedPullRequestAnswer(t, 23),
+		"GET /repos/acme/widgets/pulls/23/commits": func(w http.ResponseWriter, _ *http.Request) {
+			encodeCommitPage(t, w, []string{"fix: a step\n\nOmp-Session: ses-23"})
+		},
+	})
+	pass, reads := leasedReconciles(t, ctx, pool, NewReconcile(pool, fake.newTestClient(), events.NewBroker(), unrenamed()))
+
+	pass()
+
+	got := reads.take()
+	if len(got) != 1 || got[0].read != githubreads.DeliveryReconcile || got[0].succeeded {
+		t.Fatalf("the pass recorded %+v, want one failed %s attempt", got, githubreads.DeliveryReconcile)
+	}
+	for _, text := range []string{"/repos/acme/widgets/pulls/22/commits", fmt.Sprintf("exceeds the %d-byte limit", commitPageLimit)} {
+		if !strings.Contains(got[0].cause, text) {
+			t.Fatalf("the recorded cause %q does not name %q", got[0].cause, text)
+		}
+	}
+	if large := readStoredPullRequest(t, ctx, pool, 22); large.Attribution != nil {
+		t.Fatalf("#22, whose page is past the limit, has inputs %+v; want them unread", large.Attribution)
+	}
+	if read := readStoredPullRequest(t, ctx, pool, 23); read.Attribution == nil || !reflect.DeepEqual(read.Sessions, []string{"ses-23"}) {
+		t.Fatalf("#23 after the pass: inputs = %+v, sessions = %v; want its inputs stored with its trailer", read.Attribution, read.Sessions)
+	}
+}
+
 // seedUnreadAttribution stores acme/widgets' merged pull request number complete, before its
 // attribution inputs were read, so the next pass's backfill reads them
 // (ListUnreadAttributionPullRequests).
