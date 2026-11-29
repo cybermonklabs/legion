@@ -7109,8 +7109,9 @@ Each item below names a path with its method and identity, then its purpose.
   A check block that breaks a `ci_check` rule is `400 INVALID_CI_CHECK` (Document errors below).
   On an issue Legion runs, an upload of its spec or Verification document, a file under the name `verification.md` among them, from a writer that is no person and no architect of the issue or of an issue above it is `403 DOCUMENT_WRITER_NOT_ARCHITECT` (Document errors below).
   A markdown document over 1 MiB, or any file over 25 MiB, is `413 CAP_EXCEEDED`, and so is a document whose markdown makes more than 65,536 elements (weighed as Element weights below lists), naming the line that passes the limit;
-  a document or version whose markdown as stored (what `.../text` answers) would be longer than 1 MiB and longer than the document's was, or make more than 65,536 elements and more than the document's did, or that would leave a live state ygo could not decode as one update;
+  a document or version whose markdown as stored (what `.../text` answers) would be longer than 1 MiB and longer than the document's was, or make more than 65,536 elements and more than the document's did;
   or whose formatting is more items than one document update can store (1,048,576), naming the count.
+  An upload over a document whose live state would pass the 1,048,576 items ygo decodes in one update, which the items its earlier versions deleted take there whatever its size, is taken: it replaces the document's stored history with one update of its own result, keeping every saved version, block id, anchor and margin record. It does so only on a cold read of the document while no Dispatch process holds a room of it, every one of them answering; otherwise it is `413 CAP_EXCEEDED` with the next step for its cause: close the document in every browser and upload again after two minutes (a room is open, here or in another process), upload again after two minutes (a process did not answer), or read the document again and upload again (another rebuild runs).
   A file the configured bucket refuses is `502 FILE_STORE_UNAVAILABLE`, with no version written.
   A fresh POST to a closed issue is `409 ISSUE_CLOSED` before its body is spooled, keyed or not, and claims no key;
   a repeat under a key Dispatch answers itself (a stored answer, a first still running, a write that committed and lost its answer) is answered as that key says whatever the issue's state now, so an upload that landed before the close is replayed its `201`;
@@ -7123,8 +7124,9 @@ Each item below names a path with its method and identity, then its purpose.
   one or more paragraphs, then at most one bullet list, last) is `400 INVALID_ASK_BLOCK`; a new version is held to it only for the asks it writes or changes.
   A check block that breaks a `ci_check` rule is `400 INVALID_CI_CHECK` (Document errors below).
   A markdown document over 1 MiB, or any file over 25 MiB, is `413 CAP_EXCEEDED`, and so is a document whose markdown makes more than 65,536 elements (weighed as Element weights below lists), naming the line that passes the limit;
-  a document or version whose markdown as stored (what `.../text` answers) would be longer than 1 MiB and longer than the document's was, or make more than 65,536 elements and more than the document's did, or that would leave a live state ygo could not decode as one update;
+  a document or version whose markdown as stored (what `.../text` answers) would be longer than 1 MiB and longer than the document's was, or make more than 65,536 elements and more than the document's did;
   or whose formatting is more items than one document update can store (1,048,576), naming the count.
+  An upload whose live state would pass the decode cap is taken and rebuilds the document's stored history, or is `413 CAP_EXCEEDED` with the next step for its cause, as an issue upload is.
   A file the configured bucket refuses is `502 FILE_STORE_UNAVAILABLE`, with no version written.
 
 - `/api/v1/artifacts/{id}` (GET; cookie, trusted header, or bearer)

@@ -3,7 +3,9 @@ package docs
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"runtime"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"weak"
@@ -15,12 +17,6 @@ import (
 
 const fragmentName = "prosemirror"
 const marksMapName = "marks"
-
-// retiredMapName is the root under which a rebuilt history lists the clients of the history it
-// replaced, each with the clock it had reached, so a browser still holding that history cannot
-// hand it back (rebuiltSeed, refuseRetiredClients). Only a rebuild writes it, and no rendering
-// reads it.
-const retiredMapName = "retired"
 
 // outsideSchemaRepair ends every refusal of a tree a document holds outside the Proof schema: what
 // its one repair, a replacement from markdown, discards, and that a person decides it.
@@ -266,18 +262,23 @@ func asUploaded(tree *pmdoc.Node) *pmdoc.Node {
 // encodeDocumentTree writes tree into a fresh document and returns the first durable update for
 // callers that create or rebuild a document outside a live room.
 func encodeDocumentTree(tree *pmdoc.Node) ([]byte, error) {
-	return encodeDocumentTreeHolding(tree, nil)
+	return encodeDocumentTreeHolding(tree, nil, nil)
 }
 
 // encodeDocumentTreeHolding is encodeDocumentTree for a tree whose content the document holds
-// already as held (pmdoc.UpdateHolding): a rebuild from the latest saved version puts back what
-// that version holds, an element this build may not create yet among it. held nil is
-// encodeDocumentTree.
-func encodeDocumentTreeHolding(tree, held *pmdoc.Node) ([]byte, error) {
+// already as held (pmdoc.UpdateHolding), with margin, the margin records the document keeps, in
+// its marks map under their keys, in the order of the keys. A rebuild from the latest saved
+// version puts back what that version holds, an element this build may not create yet among it,
+// and an upload's rebuild (rebuildUpload) puts back the tree and the margin its fork holds. held
+// and margin nil are encodeDocumentTree.
+func encodeDocumentTreeHolding(tree, held *pmdoc.Node, margin map[string]any) ([]byte, error) {
 	doc := crdt.New()
 	fragment := doc.GetXmlFragment(fragmentName)
-	doc.GetMap(marksMapName)
+	marks := doc.GetMap(marksMapName)
 	if err := doc.TransactE(func(transaction *crdt.Transaction) error {
+		for _, key := range slices.Sorted(maps.Keys(margin)) {
+			marks.Set(transaction, key, margin[key])
+		}
 		return pmdoc.UpdateHolding(transaction, fragment, tree, held)
 	}); err != nil {
 		return nil, err

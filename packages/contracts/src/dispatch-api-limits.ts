@@ -725,7 +725,11 @@ export function parseAsOfAbsent(header: string | null | undefined): string[] {
  * `DOCUMENT_SCHEMA_CLOSE_REASON`, before any sync, so a browser editor never receives a tree it
  * would normalize and write back. It is in the private 4000-4999 range beside Hocuspocus's own 4401
  * and 4403, and the dashboard reads it as the document's repair state, never as a dropped
- * connection to retry. Generated into Go as `contracts.DocumentSchemaCloseCode`.
+ * connection to retry: it drops its copy of the document and reads the document again before it
+ * connects again. The websocket also closes with this code, with the reason "the document was
+ * rebuilt after this page loaded it", a read-write browser whose update hands back the history a
+ * rebuild of the document replaced, which needs that same fresh copy; a change to how the
+ * dashboard reads this code keeps that. Generated into Go as `contracts.DocumentSchemaCloseCode`.
  */
 export const DOCUMENT_SCHEMA_CLOSE_CODE = 4409;
 

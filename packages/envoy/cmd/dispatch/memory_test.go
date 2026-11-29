@@ -920,10 +920,16 @@ func TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound(t *testing.
 // limits, take that state past what ygo can decode at the fourteenth version, though that version's
 // text is no larger than the first's: the live state keeps every struct the versions before it
 // deleted. That version was refused with 413 CAP_EXCEEDED. Now the upload that would pass the cap
-// rebuilds the document's history from its own text (docs.Service.ReplaceText), so all twenty
-// versions are taken and read back, and the stored history ends with fewer rows than the versions
-// written. Settlement waits an hour here, so no settlement loads the document's room between two
-// uploads: an open room holds an upload's rebuild off until it closes.
+// rebuilds the document's history from its own text (docs.Service.ReplaceText) while no room of
+// the document is open.
+//
+// The first server waits an hour to settle, so no settlement loads the document's room between two
+// uploads: all twenty versions are taken and read back, every one of them stays a version, and the
+// stored history ends with fewer rows than the versions written. The second server settles as
+// production does, two seconds after each upload (docs.DefaultSettle), and that settlement loads
+// the document's room, which stays resident for at least a minute: so when the versions it takes
+// reach the cap again, the room is open and the upload is refused, 413 CAP_EXCEEDED with the
+// refusal's next step, leaving the versions and the stored history as they were.
 func TestVersionsPastTheDecodeCapRebuildTheDocument(t *testing.T) {
 	t.Parallel()
 	memory := newMemoryHarness(t)
@@ -937,35 +943,75 @@ func TestVersionsPastTheDecodeCapRebuildTheDocument(t *testing.T) {
 		return markdown.String()
 	}
 	paragraphs, headings := numbered("p%d\n\n"), numbered("# h%d\n")
+	version := func(index int) (string, string) {
+		if index%2 == 1 {
+			return headings, "# h15999"
+		}
+		return paragraphs, "p15999"
+	}
+	count := func(table string, artifactID string) int {
+		t.Helper()
+		var rows int
+		if err := memory.database.Pool.QueryRow(context.Background(),
+			`select count(*) from `+table+` where artifact_id = $1`, artifactID).Scan(&rows); err != nil {
+			t.Fatalf("count the document's %s: %v", table, err)
+		}
+		return rows
+	}
 	var artifactID string
 	const versions = 20
 	for upload := range versions {
-		markdown, marker := paragraphs, "p15999"
-		if upload%2 == 1 {
-			markdown, marker = headings, "# h15999"
-		}
-		version, err := server.tryUploadNamed("multipart", memory.issue, "item-cap.md", markdown)
+		markdown, marker := version(upload)
+		answer, err := server.tryUploadNamed("multipart", memory.issue, "item-cap.md", markdown)
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Logf("version %d answered %d", upload+1, version.status)
-		if version.status != http.StatusCreated {
-			t.Fatalf("version %d answered %d %.500s, want 201: an upload past the decode cap rebuilds the document's history", upload+1, version.status, version.body)
+		t.Logf("version %d answered %d", upload+1, answer.status)
+		if answer.status != http.StatusCreated {
+			t.Fatalf("version %d answered %d %.500s, want 201: an upload past the decode cap rebuilds the document's history", upload+1, answer.status, answer.body)
 		}
-		artifactID = version.artifactID
+		artifactID = answer.artifactID
 		if text := server.text(t, artifactID); !strings.Contains(text, marker) {
 			t.Fatalf("version %d reads back %d bytes without %q", upload+1, len(text), marker)
 		}
 	}
-	var rows int
-	if err := memory.database.Pool.QueryRow(context.Background(),
-		`select count(*) from doc_updates where artifact_id = $1`, artifactID).Scan(&rows); err != nil {
-		t.Fatalf("count the document's stored updates: %v", err)
-	}
+	rows := count("doc_updates", artifactID)
 	t.Logf("after %d versions the document's stored history holds %d updates", versions, rows)
 	if rows >= versions {
 		t.Fatalf("after %d versions the document's stored history holds %d updates, want fewer: the version past the decode cap rebuilds it", versions, rows)
 	}
+	if saved := count("artifact_versions", artifactID); saved != versions {
+		t.Fatalf("after %d uploads the document holds %d versions, want every one: a rebuild keeps them", versions, saved)
+	}
+	server.stop(t)
+
+	memory.env = nil
+	server = memory.start(t)
+	for upload := versions; upload < 2*versions; upload++ {
+		markdown, _ := version(upload)
+		saved, stored := count("artifact_versions", artifactID), count("doc_updates", artifactID)
+		answer, err := server.tryUploadNamed("multipart", memory.issue, "item-cap.md", markdown)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("version %d, with production settlement, answered %d", upload+1, answer.status)
+		if answer.status == http.StatusCreated {
+			memory.waitForSettlement(t, answer)
+			continue
+		}
+		if answer.status != http.StatusRequestEntityTooLarge || !strings.Contains(string(answer.body), `"code":"CAP_EXCEEDED"`) ||
+			!strings.Contains(string(answer.body), "Close it in every browser, then upload again after two minutes") {
+			t.Fatalf("version %d answered %d %.500s, want 201, or 413 CAP_EXCEEDED saying to close the document and upload again after two minutes", upload+1, answer.status, answer.body)
+		}
+		if now := count("artifact_versions", artifactID); now != saved {
+			t.Fatalf("the refused version %d left the document %d versions, want the %d it had", upload+1, now, saved)
+		}
+		if now := count("doc_updates", artifactID); now != stored {
+			t.Fatalf("the refused version %d left the stored history %d updates, want the %d it had", upload+1, now, stored)
+		}
+		return
+	}
+	t.Fatalf("all %d versions with production settlement were taken, want the one that passes the decode cap refused while the settlement's room is open", versions)
 }
 
 // An upload's parse does not count front matter, so a new spec of front matter and the 16,384

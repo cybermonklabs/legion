@@ -677,14 +677,16 @@ func (p *PgVersioned) PruneAfter(ctx context.Context, room string, target persis
 }
 
 // RebuildTx replaces a room's durable history with one fresh update at the next version, inside
-// tx, which holds the room's lock until it ends. Its caller has already proved that ygo cannot load
-// the old merged history, as it stood at loaded; this method never makes that destructive
-// decision itself, and refuses with ErrDocumentLive, writing nothing, when the head it reads
-// under the lock is no longer loaded. Another rebuild committed since (on this process or
-// another, which loaded the same history and was let through the owner's lock first), or an
-// append landed: either way the history the caller judged is not the one it would replace. What
-// the rebuild removes is counted under the lock, before its deletes, which go through write with
-// the seed's insert, so a joined transaction runs them in its write phase.
+// tx, which holds the room's lock until it ends. Its caller has already decided that the history,
+// as it stood at loaded, may be replaced: a person's rebuild (RebuildDocument) of a history ygo
+// cannot load, or an upload's (rebuildUpload) whose live state would pass the decode cap, which
+// the seed holds the whole of. This method never makes that destructive decision itself, and
+// refuses with ErrDocumentLive, writing nothing, when the head it reads under the lock is no
+// longer loaded. Another rebuild committed since (on this process or another, which loaded the
+// same history and was let through the owner's lock first), or an append landed: either way the
+// history the caller judged is not the one it would replace. What the rebuild removes is counted
+// under the lock, before its deletes, which go through write with the seed's insert, so a joined
+// transaction runs them in its write phase.
 func (p *PgVersioned) RebuildTx(ctx context.Context, tx pgx.Tx, room string, loaded persistence.Version, seed []byte) (RebuildReport, error) {
 	if err := validateUpdate(seed, p.maxPendingItems); err != nil {
 		return RebuildReport{}, wrapUnlessTooLarge(itemCapError(seed, p.maxPendingItems, err), "validate rebuilt document seed")

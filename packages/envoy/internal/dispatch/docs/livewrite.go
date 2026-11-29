@@ -88,7 +88,13 @@ type liveWrite struct {
 	forkSeq    uint64
 	forkHold   *roomHold
 	cold       bool
-	updates    [][]byte
+	// rebuilt says the transaction replaced the document's stored history (rebuildUpload,
+	// reseatRebuilt), whose fresh history is updates from rebuiltAt on: the store this
+	// transaction reads still holds the replaced history until it commits, so a fork built again
+	// (rebuildFork) starts from an empty document, not from the store.
+	rebuilt   bool
+	rebuiltAt int
+	updates   [][]byte
 	// renderings are, one for each of updates and index for index, what the room's update
 	// observer may take in place of rendering the room after that update (publishedRendering):
 	// the operation's own rendering of the fork it left, for an operation whose fork was read warm,
@@ -454,7 +460,13 @@ var errForkReleased = fmt.Errorf("%w: the transaction can no longer write this d
 // since the fork holds those updates and the replica does not yet.
 func (s *Service) rebuildFork(ctx context.Context, write *liveWrite) (*crdt.Doc, error) {
 	var fork *crdt.Doc
-	if write.cold {
+	updates := write.updates
+	switch {
+	case write.rebuilt:
+		// The transaction's stored history is its own rebuild's seed and what followed it; the
+		// store it reads still holds the history the seed replaces (reseatRebuilt).
+		fork, updates = crdt.New(forkOptions(write.clientID)...), write.updates[write.rebuiltAt:]
+	case write.cold:
 		loaded, err := s.persistence.Load(ctx, write.artifactID)
 		if err != nil {
 			return nil, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
@@ -462,7 +474,7 @@ func (s *Service) rebuildFork(ctx context.Context, write *liveWrite) (*crdt.Doc,
 		if fork, err = buildFork(write.clientID, loaded.Update); err != nil {
 			return nil, fmt.Errorf("fork live document: %w", err)
 		}
-	} else {
+	default:
 		live := s.srv.GetDoc(write.artifactID)
 		if live == nil {
 			return nil, errForkReleased
@@ -472,7 +484,7 @@ func (s *Service) rebuildFork(ctx context.Context, write *liveWrite) (*crdt.Doc,
 			return nil, err
 		}
 	}
-	for _, update := range write.updates {
+	for _, update := range updates {
 		if err := crdt.ApplyUpdateV1(fork, update, nil); err != nil {
 			return nil, fmt.Errorf("fork live document with transaction writes: %w", err)
 		}
@@ -677,6 +689,27 @@ func (s *Service) coldFork(ctx context.Context, write *liveWrite, head int64) (*
 	// (applyMargin) and its operations' renderings are never published (publishedRendering).
 	write.forkedFrom, write.forkRead, write.forkMarkdown = weak.Pointer[crdt.Doc]{}, forkReadMark{}, nil
 	write.forkHold = &roomHold{loaded: int64(loaded.Version)}
+	return fork, nil
+}
+
+// reseatRebuilt seats write on the history its transaction has just stored in place of the one
+// its fork was read from (rebuildUpload, RebuildTx): seed, that history's one update, decoded under
+// a client of its own, since every client of the replaced history is retired. It sets every fork
+// field coldFork sets, as a cold fork of the seed would: no room behind it, so no read point, no
+// replica's mark or rendering, and no in-flight credit. The fork hold stays what the transaction's
+// read held, the replaced history through its head, which is what the upload's version takes out
+// of the pending authors (uploadCapture). The seed is the next of write's updates once the
+// operation records it, so rebuiltAt is that index, from which a fork built again starts
+// (rebuildFork).
+func (w *liveWrite) reseatRebuilt(seed []byte) (*crdt.Doc, error) {
+	fork, err := buildFork(crdt.NewClientID(), seed)
+	if err != nil {
+		return nil, fmt.Errorf("decode rebuilt document: %w", err)
+	}
+	w.clientID = fork.ClientID()
+	w.fork, w.point, w.forkSeq, w.cold = fork, roomPoint{}, 0, true
+	w.forkedFrom, w.forkRead, w.forkMarkdown = weak.Pointer[crdt.Doc]{}, forkReadMark{}, nil
+	w.rebuilt, w.rebuiltAt = true, len(w.updates)
 	return fork, nil
 }
 
