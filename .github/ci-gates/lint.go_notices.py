@@ -1,5 +1,13 @@
 # The go_notices filter's gate: what job lint reads.
-GATE = gate("go_notices", "lint", step=NOTICES_STEP, runs=go_notices_runs(), reads=reads(
+#
+# The lint job's quality report builds tools/quality/cmd/quality in its step QUALITY_BUILD_STEP, which
+# runs on every pull-request run and which no filter gates. Rule 4 of check-ci-filters.sh needs a Run
+# of a gate on job lint to claim that go command, and this file holds one of the job's two gates, so
+# the Run is here: the go_notices filter gains the command's own closure, and a change to it also runs
+# the notices step. The tools module's tests run in the text-checks job (text-checks.py).
+GATE = gate("go_notices", "lint", step=NOTICES_STEP, runs=go_notices_runs() + [
+    step_run("lint", QUALITY_BUILD_STEP, "go -C tools/quality/cmd/quality build .", "tools/quality/cmd/quality", ["."], mode="build"),
+], reads=reads(
     (NOTICES_LOOPS, f"{at('lint', NOTICES_STEP)} runs it; it holds the loops"),
     (NOTICES, f"{NOTICES_LOOPS} runs it once per release target"),
     (f"{SCRIPTS}/release-push.sh", f"{NOTICES_LOOPS} runs its legion-targets for the legion loop"),

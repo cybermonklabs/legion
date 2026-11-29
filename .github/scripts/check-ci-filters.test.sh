@@ -6892,6 +6892,29 @@ run_generate "$root"
 check "the generation computes the filter" "$(computed_app)"
 check "and so it does where the step runs in the module and its Run names another directory" "$(selects app tools/notes.txt)"
 
+echo "case: a hand glob whose but leaves out an own-workspace module stays as written"
+root=$(fixture own-workspace-hand-glob)
+own_workspace_tree "$root" mod
+printf 'package tools\n' > "$root/tools/b.go"
+cat > "$root/.github/ci-gates/app.py" <<'PY'
+GATE = gate("app", "app", runs=[
+    run("mod", ["./..."], at("app", "Test the app") + ": go test ./...", step="Test the app", text="go test ./..."),
+], reads=[
+    Read(".github/workflows/ci.yaml", "a job reads its own definition"),
+    Read("**/*.go", "every Go file but the tools module's", but=("**/*_test.go", "tools/**")),
+    Read("tools/a.go", "the one Go file of the tools module this job reads"),
+])
+PY
+replace "$root/.github/workflows/ci.yaml" "run: go test ./cmd/app ./lib" "run: go test ./..."
+run_generate "$root"
+check "the generation computes the filter" "$(computed_app)"
+check "carries the glob as written" "$(contains "$(filter_of app)" '^\*\*/\*\.go$')"
+check "  so it selects a Go file a change adds anywhere else" "$(selects app other/new.go)"
+check "keeps out the module's file no read names, by its path" "$(contains "$(filter_of app)" '^!tools/b\.go$')"
+check "  so the filter does not select it" "$(is "$(selects app tools/b.go)" false)"
+check "and still selects the module's file another read names" "$(selects app tools/a.go)"
+check "and a Go file of the module the command runs in" "$(selects app mod/a.go)"
+
 echo "case: a mode this check does not have"
 root=$(fixture generated-mode)
 run_check "$root" rewrite

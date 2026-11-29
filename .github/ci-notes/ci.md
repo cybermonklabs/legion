@@ -2460,11 +2460,14 @@ with but its own tip.
 
 ## Why the lint job holds each of its scopes
 
-The ci-ok-report step is the whole of this job's GitHub writing: it posts a failing ci-ok
-with `checks: write` and names the run's jobs in it with `actions: read`. `contents: read`
-is the checkout's. The daemon API contract check reads no pull request: it fetches its base
-from origin with git, with no token. The pull request's text is the `pr-title` job's, which
-declares the scopes its own routes read.
+The ci-ok-report step is the whole of this job's GitHub writing but one: it posts a failing ci-ok
+with `checks: write` and names the run's jobs in it with `actions: read`. The quality report is
+the one: its post step uses `checks: write` for the `quality-report` check run, and its report
+step reads this job's own record with `actions: read`, for the queue wait its busy limit tests
+(.github/ci-notes/ci.md#the-quality-report-in-the-lint-job). `contents: read` is the checkout's.
+The daemon API contract check reads no pull request: it fetches its base from origin with git,
+with no token. The pull request's text is the `pr-title` job's, which declares the scopes its own
+routes read.
 
 ## The census of file classes and the ShellCheck error gate
 
@@ -2512,6 +2515,51 @@ files each. It exits 123 when any run exits non-zero, which a ShellCheck error a
 that cannot start its container (status 125) both do, 125 when a run is killed, and 127 when it
 cannot start docker at all; each fails the step. With no changed `shell` file, xargs runs nothing
 and exits 0.
+
+## The quality report in the lint job
+
+The last steps of the lint job build tools/quality/cmd/quality and run `quality report`: for each
+of eight standard linters (golangci-lint, tsc, dependency-cruiser, Knip, ShellCheck, sqruff, ryl
+and markdownlint), the findings the change adds, removes and keeps, read on the merge commit's
+first parent (the base) and on the merge commit (the head), with the head's tool versions and the
+base's configuration files. A tool runs only when the change touches a file of a class it reads
+(tools/quality/internal/census/classes.go), so with no such file the report installs nothing.
+The job summary holds the table and the findings, the artifact `quality-report` holds
+report.json for 30 days, and a step posts the check run `quality-report` on the pull request's
+head.
+
+The steps run in the lint job, which every pull-request run already starts, and not in a job of
+their own: a job of its own would add one runner allocation and one queue wait to every non-draft
+push (the lint job's p90 wait was 3.7 minutes over 2026-11-21 to 2026-11-27, when the shared pool
+of 360 jobs was full at its busiest hours), repeat the 26 seconds of checkout and setup this job
+has already done, and hold the daemon's read of the head's checks open while it ran
+(`packages/daemon/internal/daemon/merge_state_query.go#headChecks` waits on every running check
+run).
+
+The build and report steps run on `pull_request` alone, never on a merge group or a dispatch, so
+the merge queue runs none of it. Each step carries `continue-on-error`, and the report step has
+`timeout-minutes: 15` beside the report's own deadline of 14 minutes, so a finding, a tool that
+cannot read its input or a hang never fails lint, and ci-ok never depends on the report. The
+report's verdict is the check run `quality-report`, posted complete through
+.github/scripts/post-check-run.sh, which no ruleset requires: success, or failure when a tool
+could not read its input, ran past its deadline or was not at its pin, or when a path has no
+class or one the table does not hold. A new finding never fails it. A fork's read-only token
+cannot post a check run, so the post step skips a fork's pull request; its job summary still
+holds the report.
+
+Rule 4 of .github/scripts/check-ci-filters.sh needs a Run of a gate on the lint job to claim the
+build's go command, and no gate file is added for it, since no new Python file is: the Run is in
+.github/ci-gates/lint.go_notices.py, one of the job's two gates. So a change to the quality
+command's own closure also runs the notices step and the release-path check. The tools module's
+unit tests run in the text-checks job and block like any test; the ones that need a real linter
+skip there (no step sets QUALITY_REQUIRE_TOOLS), since the report's own run on every pull request
+reads the real tools.
+
+The report sheds the four tools that read a whole tree (golangci-lint, tsc, dependency-cruiser and
+Knip) when the lint job waited more than 5 minutes for its runner, which it reads from its own
+job's record, and says so in their rows. The repository variable `QUALITY_REPORT=off` (Settings,
+Secrets and variables, Actions, Variables) turns the build and the report off at once, without a
+commit; deleting the variable turns them on again.
 
 ## Why every Biome step prints every warning and error
 

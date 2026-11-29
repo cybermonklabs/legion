@@ -3611,14 +3611,18 @@ class GateFiles:
     wheres: list = field(default_factory=list)
 
 
-def verbatim_globs(g: Gate) -> set:
+def verbatim_globs(g: Gate, own_modules=()) -> set:
     """The globs a gate declares that its filter carries as written, beside the files they match
-    now: each wildcard read the gate itself declares whose `but` leaves out Go test files alone.
-    Such a glob also selects a file a change deletes or adds under it, which the files of the
-    tree the changes job computes on cannot name, and the Go test files it matches that the job
-    does not compile are kept out by the filter's computed `!` patterns, as `but` says."""
+    now: each wildcard read the gate itself declares whose `but` leaves out Go test files, a module
+    with a workspace of its own (`<module>/**`, one of own_modules), or both. Such a glob also
+    selects a file a change deletes or adds under it, which the files of the tree the changes job
+    computes on cannot name; the Go test files it matches that the job does not compile are kept
+    out by the filter's computed `!` patterns, as `but` says, and so is each file of such a module
+    it matches that no read of the filter names, by a `!` pattern of that file's path
+    (compute_filters)."""
+    allowed = {f"**/*{TEST_SUFFIX}"} | {f"{m}/**" for m in own_modules}
     return {r.glob for r in g.reads
-            if any(c in r.glob for c in "*?[") and set(r.but) <= {f"**/*{TEST_SUFFIX}"}}
+            if any(c in r.glob for c in "*?[") and set(r.but) <= allowed}
 
 
 # ---------------------------------------- the filters, computed from what each job reads
@@ -3833,6 +3837,7 @@ def gate_read_sets(session: Session, data, files: list, expander: Expander, unre
     report.append(f"go commands: {len(session.cache)} answers prefetched for {len(set(runs))} commands, "
                   f"{jobs} at a time")
     fallback: dict = {}  # (the Run's directory, the modules left out) -> what the command counts as reading
+    own_modules = own_workspace_modules(files)
     for g in data.GATES:
         found: dict = {}  # (glob, but) -> one Read of it; whys are kept on the Reads themselves
         seen: set = set()
@@ -3857,7 +3862,7 @@ def gate_read_sets(session: Session, data, files: list, expander: Expander, unre
         own[id(g)] = reads
         where = g.job + (f' step "{g.step}"' if g.step else "")
         gate_files[g.filter].reads.update(reads)
-        gate_files[g.filter].globs.update(verbatim_globs(g))
+        gate_files[g.filter].globs.update(verbatim_globs(g, own_modules))
         gate_files[g.filter].wheres.append(where)
         note = (f"; every Go file and every file under a Go module's directory, since {'; '.join(widened)}"
                 if widened else "")
@@ -3867,7 +3872,7 @@ def gate_read_sets(session: Session, data, files: list, expander: Expander, unre
         name = jobs.get((g.workflow, g.job))
         if g.step and name and name != g.filter:
             gate_files[name].reads.update(own[id(g)])
-            gate_files[name].globs.update(verbatim_globs(g))
+            gate_files[name].globs.update(verbatim_globs(g, own_modules))
     return gate_files, report
 
 
@@ -3883,6 +3888,7 @@ def compute_filters(data, gate_files: dict, listed: dict, files: list, expander:
     tree = Tree(files)
     tests = [f for f in files if f.endswith(TEST_SUFFIX)]
     known = set(files)
+    own_modules = own_workspace_modules(files)
     held = tag_held_files(data, gate_files, selection, listed)
     computed = {}
     for name in sorted(gate_files):
@@ -3897,6 +3903,10 @@ def compute_filters(data, gate_files: dict, listed: dict, files: list, expander:
         picked = selected([*positives, *block], expander)
         read_tests = {f for f in read if f.endswith(TEST_SUFFIX)}
         negations = negation_patterns({f for f in picked if f.endswith(TEST_SUFFIX)} - read_tests, read_tests, tests)
+        # A glob as written whose `but` leaves out a module with a workspace of its own selects that
+        # module's files too: each one no read names is kept out by its own path (verbatim_globs).
+        negations += [f"!{f}" for f in sorted(picked - read - set(block))
+                      if not f.endswith(TEST_SUFFIX) and any(f.startswith(m + "/") for m in own_modules)]
         result = Computed(tuple(positives), block, tuple(negations))
         got = selected(result.patterns, expander)
         if got != read | set(block):

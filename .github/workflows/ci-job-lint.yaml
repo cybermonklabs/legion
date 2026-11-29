@@ -337,6 +337,47 @@ jobs:
           xargs -0 -r -n 32 -P 4 -a "$RUNNER_TEMP/shell-files" docker run --rm -v "$PWD:/repo" -w /repo --entrypoint shellcheck \
             ghcr.io/cybermonklabs/legion/ci@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 --norc --severity=error --format=gcc
 
+      # why: .github/ci-notes/ci.md#the-quality-report-in-the-lint-job
+      - id: quality-build
+        name: Build the quality report
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && vars.QUALITY_REPORT != 'off' }}
+        continue-on-error: true
+        run: go -C tools/quality/cmd/quality build .
+
+      # why: .github/ci-notes/ci.md#the-quality-report-in-the-lint-job
+      - id: quality-report
+        name: Report each tool's findings on the base and the head
+        if: ${{ !cancelled() && steps.quality-build.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 15
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: tools/quality/cmd/quality/quality report --out "$RUNNER_TEMP/quality" --summary "$GITHUB_STEP_SUMMARY"
+
+      - if: ${{ !cancelled() && steps.quality-report.outcome != 'skipped' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: quality-report
+          path: ${{ runner.temp }}/quality/report.json
+          retention-days: 30
+          if-no-files-found: error
+
+      # why: .github/ci-notes/ci.md#the-quality-report-in-the-lint-job
+      - name: Post the quality-report check on the pull request's head
+        if: ${{ !cancelled() && steps.quality-report.outcome != 'skipped' && github.event.pull_request.head.repo.full_name == github.repository }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          CHECK_NAME: quality-report
+          CONCLUSION: ${{ steps.quality-report.outcome == 'success' && 'success' || 'failure' }}
+          TITLE: ${{ steps.quality-report.outcome == 'success' && 'Report only' || 'A tool could not read its input, or the report did not finish' }}
+          SUMMARY_FILE: ${{ runner.temp }}/quality/summary.md
+          DETAILS_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          EXTERNAL_ID: quality-report:${{ github.run_id }}
+        run: .github/scripts/post-check-run.sh
+
       - name: Keep the bun test reports
         if: always()
         uses: ./.github/actions/bun-test-reports-upload
