@@ -23,12 +23,12 @@ What the work taught is a `dispatch comment` for the skill librarian; no role wr
 When a step fails (the body cannot be computed, read or written, Dispatch refuses a write, or `report_defect` is refused), do not call `handoff_complete`:
 send the command and its output to the architect's topic on your `Legion addressing` line.
 
-## A defect you find
+## Defects
 
-A defect you find in the change goes to the issue's next change: call `report_defect` with `issue`, `head` (step 1's) and `defect`: what is wrong, with a file and line or a command and its output.
+A defect in the change goes to the issue's next change: call `report_defect` with `issue`, `head` (step 1's) and `defect`: what is wrong, with its file and line or command and output.
 Then finish and complete: no `request_backward_move` for it, no wait for an answer.
-Other returns stay: a check with no pass at the head, a news task whose approved version makes the work stale, another text's goal check, and an ancestor's take-back your architect asks for.
-Their `reason` names each defect you found; none goes to `report_defect`.
+After your issue's close it goes instead to the tree's root architect with your other findings, as your task says, and `DEFECT_ISSUE_CLOSED` from `report_defect` is no failed step.
+Other returns stay as step 1 and other texts give them; each `reason` names each defect you found; none goes to `report_defect`.
 
 ## Steps
 
@@ -52,7 +52,7 @@ Their `reason` names each defect you found; none goes to `report_defect`.
      name the check's block id in the reason.
 
    - With no reviewer step, list the unresolved bot threads and answer the ones you find, as `skill://legion-worker/references/review-threads.md` says.
-     For a thread that needs a fix, call `report_defect` with its URL in `defect`, reply `Reported as defect <id>: <one line>` with the id it answered, and resolve it.
+     For a thread that needs a fix, call `report_defect` with its URL, reply `Reported as defect <id>: <one line>` with that id, and resolve it.
 
 2. **Get a second reading.**
    First list in your session the constraints the issue did not state, choices between two working options, abandoned approaches and reusable code.
