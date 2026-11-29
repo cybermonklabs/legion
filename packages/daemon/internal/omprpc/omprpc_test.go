@@ -1,0 +1,385 @@
+package omprpc
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/testbin"
+)
+
+// peerVariable makes the test binary a stand-in RPC peer (TestMain) whose behaviour the variable's
+// value names: "frames", "exits" or "stubborn".
+const peerVariable = "LEGION_OMPRPC_TEST_PEER"
+
+func TestMain(m *testing.M) {
+	if mode := os.Getenv(peerVariable); mode != "" {
+		peer(mode)
+		return
+	}
+	os.Exit(m.Run())
+}
+
+// peer is a stand-in for Oh My Pi's RPC mode. Every mode writes the ready frame first.
+//   - frames: writes a line that is no JSON, a frame of a type the pin never writes, then a notice;
+//     answers `slow` only after the next command, and every other command at once, echoing its
+//     type; exits on stdin's end.
+//   - exits: answers nothing, writes "dying" on stderr after reading one command and exits 3.
+//   - stubborn: ignores SIGTERM and stdin's end, starts a child of its own in its process group, and
+//     waits to be killed.
+func peer(mode string) {
+	out := bufio.NewWriter(os.Stdout)
+	write := func(line string) {
+		_, _ = out.WriteString(line + "\n")
+		_ = out.Flush()
+	}
+	write(`{"type":"ready","protocolVersion":1,"maxFrameBytes":1048576}`)
+	switch mode {
+	case "stubborn":
+		signal.Ignore(syscall.SIGTERM)
+		child := exec.Command("sleep", "300")
+		_ = child.Start()
+		write(fmt.Sprintf(`{"type":"notice","level":"info","message":"child %d"}`, child.Process.Pid))
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		time.Sleep(time.Hour)
+	case "exits":
+		reader := bufio.NewReader(os.Stdin)
+		_, _ = reader.ReadString('\n')
+		fmt.Fprintln(os.Stderr, "dying")
+		os.Exit(3)
+	}
+	write(`not json at all`)
+	write(`{"type":"mystery_frame","value":1}`)
+	write(`{"type":"notice","level":"info","message":"hello","source":"peer"}`)
+	scanner := bufio.NewScanner(os.Stdin)
+	var held string
+	for scanner.Scan() {
+		var command struct {
+			ID   string `json:"id"`
+			Type string `json:"type"`
+		}
+		if json.Unmarshal(scanner.Bytes(), &command) != nil {
+			continue
+		}
+		answer := func(id, typ string) string {
+			if typ == "fails" {
+				return fmt.Sprintf(`{"type":"response","id":%q,"command":%q,"success":false,"error":"it failed","code":"busy"}`, id, typ)
+			}
+			return fmt.Sprintf(`{"type":"response","id":%q,"command":%q,"success":true,"data":{"echo":%q}}`, id, typ, typ)
+		}
+		if command.Type == "slow" {
+			held = answer(command.ID, command.Type)
+			continue
+		}
+		write(answer(command.ID, command.Type))
+		if held != "" {
+			write(held)
+			held = ""
+		}
+	}
+}
+
+// startPeer starts the stand-in peer in mode.
+func startPeer(t *testing.T, mode string, grace time.Duration, log *slog.Logger) *Client {
+	t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := Start(Spec{Path: self, Args: []string{"-test.run=^$"}, Env: []string{peerVariable + "=" + mode, "PATH=/usr/bin:/bin"},
+		Dir: t.TempDir(), Start: procgroup.NoReaper, Grace: grace, Log: log})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if _, err := c.Ready(ctx); err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+// lockedBuffer is a log sink safe for the client's goroutines.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// TestClientDropsWhatIsNoFrameOfThePin reads a line that is no JSON and a frame of a type the pin
+// never writes: each is logged and dropped, the next frame is delivered, and calls go on working.
+func TestClientDropsWhatIsNoFrameOfThePin(t *testing.T) {
+	logs := &lockedBuffer{}
+	c := startPeer(t, "frames", time.Second, slog.New(slog.NewTextHandler(logs, nil)))
+	select {
+	case frame := <-c.Events():
+		var notice Notice
+		if frame.Type != TypeNotice || frame.Decode(&notice) != nil || notice.Message != "hello" {
+			t.Fatalf("the first event = %s %s; want the notice", frame.Type, frame.Raw)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("no event")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if resp, err := c.Call(ctx, "get_state", nil); err != nil || !strings.Contains(string(resp.Data), "get_state") {
+		t.Fatalf("a call after the dropped lines = %+v, %v", resp, err)
+	}
+	for _, want := range []string{"a line that is no frame", "not json at all", "a type the client does not know", "mystery_frame"} {
+		if !strings.Contains(logs.String(), want) {
+			t.Errorf("the log does not name %q:\n%s", want, logs.String())
+		}
+	}
+}
+
+// TestClientAnswersEachCallByItsID has two calls in flight whose responses come in the other order:
+// each call gets its own, and a response that is no success is the call's error with its code.
+func TestClientAnswersEachCallByItsID(t *testing.T) {
+	c := startPeer(t, "frames", time.Second, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	slow := make(chan Response, 1)
+	go func() {
+		resp, err := c.Call(ctx, "slow", nil)
+		if err != nil {
+			t.Error(err)
+		}
+		slow <- resp
+	}()
+	time.Sleep(200 * time.Millisecond)
+	fast, err := c.Call(ctx, "fast", nil)
+	if err != nil || fast.Command != "fast" {
+		t.Fatalf("fast = %+v, %v", fast, err)
+	}
+	if resp := <-slow; resp.Command != "slow" || !strings.Contains(string(resp.Data), "slow") {
+		t.Fatalf("slow = %+v", resp)
+	}
+	if _, err := c.Call(ctx, "fails", nil); err == nil || !strings.Contains(err.Error(), "fails failed (busy): it failed") {
+		t.Fatalf("a failed command's error = %v", err)
+	}
+}
+
+// TestClientFailsACallWhoseProcessExits has the process exit with a call in flight: the call fails
+// with ErrExited, naming the exit and what the process wrote on stderr, and the events close.
+func TestClientFailsACallWhoseProcessExits(t *testing.T) {
+	c := startPeer(t, "exits", time.Second, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	_, err := c.Call(ctx, "get_state", nil)
+	if !errors.Is(err, ErrExited) || !strings.Contains(err.Error(), "dying") {
+		t.Fatalf("the call's error = %v; want ErrExited with the process's stderr", err)
+	}
+	for range c.Events() {
+	}
+	<-c.Exited()
+	if !strings.Contains(fmt.Sprint(c.ExitErr()), "exit status 3") {
+		t.Errorf("exit = %v; want exit status 3", c.ExitErr())
+	}
+}
+
+// TestCloseKillsAProcessThatWillNotEnd closes a process that ignores stdin's end and SIGTERM, and
+// holds a child of its own in its group: once the grace is over, Close kills the whole group and
+// returns with the process reaped.
+func TestCloseKillsAProcessThatWillNotEnd(t *testing.T) {
+	c := startPeer(t, "stubborn", 300*time.Millisecond, nil)
+	var child int
+	select {
+	case frame := <-c.Events():
+		var notice Notice
+		if frame.Decode(&notice) != nil || notice.Message == "" {
+			t.Fatalf("event %s", frame.Raw)
+		}
+		if _, err := fmt.Sscanf(notice.Message, "child %d", &child); err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("no notice of the child")
+	}
+	start := time.Now()
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if took := time.Since(start); took > 300*time.Millisecond+procgroup.StopGraceNow()+abortWait+5*time.Second {
+		t.Errorf("Close took %s", took)
+	}
+	select {
+	case <-c.Exited():
+	default:
+		t.Fatal("Close returned before the process was reaped")
+	}
+	if !strings.Contains(fmt.Sprint(c.ExitErr()), "killed") {
+		t.Errorf("exit = %v; want killed", c.ExitErr())
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for syscall.Kill(child, 0) == nil && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if err := syscall.Kill(child, 0); err == nil {
+		t.Errorf("the process's child %d outlived Close", child)
+	}
+	if err := c.Close(); err != nil {
+		t.Errorf("a second Close = %v", err)
+	}
+}
+
+// TestClientRunsThePinnedOMP drives the pinned Oh My Pi in RPC mode against a stand-in Anthropic
+// endpoint: it is ready, takes a host tool, lists it in get_state, sends the host tool call the
+// model makes, takes its result, ends the prompt with prompt_result, keeps the result in the
+// session, and exits once Close closes its stdin, well within the grace.
+func TestClientRunsThePinnedOMP(t *testing.T) {
+	omp := testbin.OMP(t)
+	var mu sync.Mutex
+	calls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/v1/messages") {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"input_tokens":10}`)
+			return
+		}
+		_, _ = io.ReadAll(r.Body)
+		mu.Lock()
+		calls++
+		n := calls
+		mu.Unlock()
+		w.Header().Set("Content-Type", "text/event-stream")
+		event := func(name, data string) { fmt.Fprintf(w, "event: %s\ndata: %s\n\n", name, data) }
+		event("message_start", `{"type":"message_start","message":{"id":"m","type":"message","role":"assistant","model":"claude-sonnet-5-5","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":11,"output_tokens":1}}}`)
+		if n == 1 {
+			event("content_block_start", `{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"echo","input":{}}}`)
+			event("content_block_delta", `{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"text\":\"hi\"}"}}`)
+			event("content_block_stop", `{"type":"content_block_stop","index":0}`)
+			event("message_delta", `{"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":7}}`)
+		} else {
+			event("content_block_start", `{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`)
+			event("content_block_delta", `{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"done"}}`)
+			event("content_block_stop", `{"type":"content_block_stop","index":0}`)
+			event("message_delta", `{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":3}}`)
+		}
+		event("message_stop", `{"type":"message_stop"}`)
+	}))
+	defer server.Close()
+	dir := t.TempDir()
+	home := filepath.Join(dir, "home")
+	testbin.OMPHome(t, omp, home)
+	agent := filepath.Join(home, ".omp", "agent")
+	if err := os.MkdirAll(agent, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{
+		"models.yml": "providers:\n  anthropic:\n    baseUrl: " + server.URL + "\n    auth: apiKey\n    api: anthropic-messages\n    apiKey: a-key\n" +
+			"    models:\n      - id: claude-sonnet-5-5\n        maxTokens: 4000\n",
+		"config.yml": "modelRoles:\n  default: anthropic/claude-sonnet-5-5\n",
+	}
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(agent, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c, err := Start(Spec{Path: omp,
+		Args: []string{"--mode", "rpc", "--session-dir", filepath.Join(dir, "sessions"), "--no-tools", "--no-skills", "--no-rules", "--no-context-files", "--no-extensions", "--no-lsp"},
+		Env:  []string{"HOME=" + home, "PATH=/usr/bin:/bin", "AWS_EC2_METADATA_DISABLED=true"}, Dir: dir, Start: procgroup.NoReaper})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	if _, err := c.Ready(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SetEventFilter(ctx, []string{TypeMessageEnd}); err != nil {
+		t.Fatal(err)
+	}
+	names, err := c.SetHostTools(ctx, []HostTool{{Name: "echo", Description: "Echo the text.", LoadMode: LoadEssential,
+		Parameters: json.RawMessage(`{"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}`)}})
+	if err != nil || len(names) != 1 || names[0] != "echo" {
+		t.Fatalf("set_host_tools = %v, %v", names, err)
+	}
+	state, err := c.GetState(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(state.DumpTools) != 1 || state.DumpTools[0].Name != "echo" || state.Model == nil || state.Model.MaxTokens != 4000 || state.SessionID == "" {
+		t.Fatalf("state = %+v (model %+v)", state, state.Model)
+	}
+	id, err := c.Prompt(ctx, "Echo hi.")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sawCall bool
+	var result PromptResult
+	for result.ID != id {
+		select {
+		case frame, ok := <-c.Events():
+			if !ok {
+				t.Fatalf("Oh My Pi exited: %s", c.Stderr())
+			}
+			switch frame.Type {
+			case TypeHostToolCall:
+				var call HostToolCall
+				if err := frame.Decode(&call); err != nil || call.ToolName != "echo" || string(call.Arguments) != `{"text":"hi"}` {
+					t.Fatalf("host tool call %s", frame.Raw)
+				}
+				sawCall = true
+				if err := c.HostToolResult(call.ID, "echoed hi", false); err != nil {
+					t.Fatal(err)
+				}
+			case TypePromptResult:
+				_ = frame.Decode(&result)
+			case TypeMessageStart:
+				t.Errorf("the event filter let a message_start through")
+			}
+		case <-ctx.Done():
+			t.Fatal("no prompt_result")
+		}
+	}
+	if !sawCall || result.Status != PromptCompleted {
+		t.Fatalf("host tool call seen %v, prompt result %+v", sawCall, result)
+	}
+	messages, err := c.GetMessages(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(messages) != 4 || messages[2].Role != RoleToolResult || messages[2].Text() != "echoed hi" || messages[3].Text() != "done" {
+		t.Fatalf("messages = %+v", messages)
+	}
+	start := time.Now()
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if took := time.Since(start); took > DefaultGrace {
+		t.Errorf("Close took %s; want Oh My Pi to exit on its own once its stdin closed", took)
+	}
+	if err := c.ExitErr(); err != nil {
+		t.Errorf("Oh My Pi's exit = %v; want 0", err)
+	}
+}

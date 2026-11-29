@@ -1,0 +1,602 @@
+package answer
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/ghtool"
+	"github.com/sjawhar/legion/daemon/internal/omprpc"
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/testbin"
+)
+
+// toolUse is one tool call a stand-in's turn makes: its call id, the tool and its input (JSON).
+type toolUse struct {
+	id, name, input string
+}
+
+// usage is what a stand-in's turn says it used.
+type usage struct {
+	input, output, cacheRead, cacheWrite int
+}
+
+// standInUsage is the usage every stand-in turn reports unless a test gives its own.
+var standInUsage = usage{input: 1000, output: 200, cacheRead: 300, cacheWrite: 50}
+
+// apiCase is one provider API an answer runs on, as a stand-in speaks it: the API's name, the
+// provider name the routes give it, the model it serves, the path the base URL ends in, a turn that
+// answers text, a turn that calls tools, and how a request names its output limit.
+type apiCase struct {
+	api, provider, model, suffix string
+	text                         func(text string, u usage) string
+	calls                        func(u usage, calls ...toolUse) string
+	limitFields                  []string
+}
+
+var (
+	anthropicMessages = apiCase{
+		api: "anthropic-messages", provider: "anthropic", model: "claude-sonnet-5-5",
+		text: func(text string, u usage) string {
+			return anthropicStream("end_turn", u, anthropicText(text))
+		},
+		calls: func(u usage, calls ...toolUse) string {
+			var blocks []sseBlock
+			for _, call := range calls {
+				blocks = append(blocks, anthropicToolUse(call))
+			}
+			return anthropicStream("tool_use", u, blocks...)
+		},
+		limitFields: []string{"max_tokens"},
+	}
+	openaiResponses = apiCase{
+		api: "openai-responses", provider: "openai", model: "gpt-5.2", suffix: "/v1",
+		text: func(text string, u usage) string {
+			return responsesStream("gpt-5.2", u, responsesMessage("msg_1", text))
+		},
+		calls: func(u usage, calls ...toolUse) string {
+			var items []responsesItem
+			for i, call := range calls {
+				items = append(items, responsesFunctionCall(fmt.Sprintf("fc_%d", i), call))
+			}
+			return responsesStream("gpt-5.2", u, items...)
+		},
+		limitFields: []string{"max_output_tokens"},
+	}
+	openaiCompletions = apiCase{
+		api: "openai-completions", provider: "gateway", model: "kimi-k2", suffix: "/v1",
+		text: func(text string, u usage) string {
+			return completionStream("kimi-k2", u, `"role":"assistant","content":`+quote(text), "stop")
+		},
+		calls: func(u usage, calls ...toolUse) string {
+			var deltas []string
+			for i, call := range calls {
+				deltas = append(deltas, fmt.Sprintf(`"tool_calls":[{"index":%d,"id":%s,"type":"function","function":{"name":%s,"arguments":%s}}]`,
+					i, quote(call.id), quote(call.name), quote(call.input)))
+			}
+			return completionStream("kimi-k2", u, strings.Join(deltas, "\x00"), "tool_calls")
+		},
+		limitFields: []string{"max_completion_tokens", "max_tokens"},
+	}
+)
+
+func quote(s string) string {
+	encoded, _ := json.Marshal(s)
+	return string(encoded)
+}
+
+// sseBlock is one content block of an Anthropic stream: its start and its deltas.
+type sseBlock struct {
+	start  string
+	deltas []string
+}
+
+func anthropicText(text string) sseBlock {
+	return sseBlock{start: `{"type":"text","text":""}`, deltas: []string{`{"type":"text_delta","text":` + quote(text) + `}`}}
+}
+
+func anthropicToolUse(call toolUse) sseBlock {
+	return sseBlock{
+		start:  `{"type":"tool_use","id":` + quote(call.id) + `,"name":` + quote(call.name) + `,"input":{}}`,
+		deltas: []string{`{"type":"input_json_delta","partial_json":` + quote(call.input) + `}`},
+	}
+}
+
+// anthropicStream is an Anthropic Messages streaming response of blocks.
+func anthropicStream(stopReason string, u usage, blocks ...sseBlock) string {
+	var b strings.Builder
+	event := func(name, data string) { fmt.Fprintf(&b, "event: %s\ndata: %s\n\n", name, data) }
+	event("message_start", fmt.Sprintf(`{"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"claude-sonnet-5-5",`+
+		`"content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":%d,"output_tokens":1,"cache_read_input_tokens":%d,"cache_creation_input_tokens":%d}}}`,
+		u.input, u.cacheRead, u.cacheWrite))
+	for i, block := range blocks {
+		event("content_block_start", fmt.Sprintf(`{"type":"content_block_start","index":%d,"content_block":%s}`, i, block.start))
+		for _, delta := range block.deltas {
+			event("content_block_delta", fmt.Sprintf(`{"type":"content_block_delta","index":%d,"delta":%s}`, i, delta))
+		}
+		event("content_block_stop", fmt.Sprintf(`{"type":"content_block_stop","index":%d}`, i))
+	}
+	event("message_delta", fmt.Sprintf(`{"type":"message_delta","delta":{"stop_reason":%q,"stop_sequence":null},"usage":{"output_tokens":%d}}`, stopReason, u.output))
+	event("message_stop", `{"type":"message_stop"}`)
+	return b.String()
+}
+
+// responsesItem is one output item of an OpenAI Responses stream, as response.output_item.added
+// announces it and as response.output_item.done completes it.
+type responsesItem struct {
+	added, done string
+}
+
+func responsesMessage(id, text string) responsesItem {
+	return responsesItem{
+		added: `{"id":"` + id + `","type":"message","role":"assistant","status":"in_progress","content":[]}`,
+		done:  `{"id":"` + id + `","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":` + quote(text) + `,"annotations":[]}]}`,
+	}
+}
+
+func responsesFunctionCall(id string, call toolUse) responsesItem {
+	return responsesItem{
+		added: `{"id":"` + id + `","type":"function_call","status":"in_progress","call_id":` + quote(call.id) + `,"name":` + quote(call.name) + `,"arguments":""}`,
+		done:  `{"id":"` + id + `","type":"function_call","status":"completed","call_id":` + quote(call.id) + `,"name":` + quote(call.name) + `,"arguments":` + quote(call.input) + `}`,
+	}
+}
+
+// responsesStream is an OpenAI Responses streaming response of items.
+func responsesStream(model string, u usage, items ...responsesItem) string {
+	var b strings.Builder
+	sequence := 0
+	event := func(name, data string) {
+		fmt.Fprintf(&b, "event: %s\ndata: {\"type\":%q,\"sequence_number\":%d,%s}\n\n", name, name, sequence, data)
+		sequence++
+	}
+	response := func(status string) string {
+		return fmt.Sprintf(`"response":{"id":"resp_1","object":"response","created_at":1,"status":%q,"model":%q,"output":[],`+
+			`"usage":{"input_tokens":%d,"output_tokens":%d,"total_tokens":%d,"input_tokens_details":{"cached_tokens":%d},"output_tokens_details":{"reasoning_tokens":0}}}`,
+			status, model, u.input+u.cacheRead, u.output, u.input+u.cacheRead+u.output, u.cacheRead)
+	}
+	event("response.created", response("in_progress"))
+	for i, item := range items {
+		event("response.output_item.added", fmt.Sprintf(`"output_index":%d,"item":%s`, i, item.added))
+		event("response.output_item.done", fmt.Sprintf(`"output_index":%d,"item":%s`, i, item.done))
+	}
+	event("response.completed", response("completed"))
+	return b.String()
+}
+
+// completionStream is an OpenAI chat completion stream: one chunk per delta (deltas joined by NUL),
+// then the chunk that finishes it, then the usage chunk.
+func completionStream(model string, u usage, deltas, finish string) string {
+	var b strings.Builder
+	chunk := func(delta, finish string) {
+		reason := "null"
+		if finish != "" {
+			reason = quote(finish)
+		}
+		fmt.Fprintf(&b, "data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":%q,"+
+			"\"choices\":[{\"index\":0,\"delta\":{%s},\"finish_reason\":%s}]}\n\n", model, delta, reason)
+	}
+	for _, delta := range strings.Split(deltas, "\x00") {
+		chunk(delta, "")
+	}
+	chunk("", finish)
+	fmt.Fprintf(&b, "data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":%q,\"choices\":[],"+
+		"\"usage\":{\"prompt_tokens\":%d,\"completion_tokens\":%d,\"total_tokens\":%d,\"prompt_tokens_details\":{\"cached_tokens\":%d}}}\n\n",
+		model, u.input+u.cacheRead, u.output, u.input+u.cacheRead+u.output, u.cacheRead)
+	b.WriteString("data: [DONE]\n\n")
+	return b.String()
+}
+
+// step is one model call's answer a stand-in gives: an SSE body after a delay, or an error status
+// with a JSON body.
+type step struct {
+	body   string
+	delay  time.Duration
+	status int
+	// during runs before the stand-in answers, while the model call is open.
+	during func()
+}
+
+// captured is one model request a stand-in got: its path, headers and body, and when the caller
+// gave up on it before the stand-in answered (zero when it did not).
+type captured struct {
+	path      string
+	header    http.Header
+	body      []byte
+	at        time.Time
+	abandoned time.Time
+}
+
+// standIn is a model endpoint of one API that records every model request it gets and answers each
+// with the next step of its script, and a text turn once the script is spent. A token-count request
+// and a model listing are answered and not recorded: neither is a model call.
+type standIn struct {
+	t      *testing.T
+	api    apiCase
+	server *httptest.Server
+	mu     sync.Mutex
+	script []step
+	got    []*captured
+}
+
+func newStandIn(t *testing.T, api apiCase) *standIn {
+	t.Helper()
+	s := &standIn{t: t, api: api}
+	s.server = httptest.NewServer(http.HandlerFunc(s.serve))
+	t.Cleanup(s.server.Close)
+	return s
+}
+
+// then appends steps to the script.
+func (s *standIn) then(steps ...step) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.script = append(s.script, steps...)
+}
+
+// baseURL is the base URL the routes give the stand-in's provider.
+func (s *standIn) baseURL() string { return s.server.URL + s.api.suffix }
+
+func (s *standIn) serve(w http.ResponseWriter, r *http.Request) {
+	body, _ := io.ReadAll(r.Body)
+	switch {
+	case strings.HasSuffix(r.URL.Path, "/count_tokens"):
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"input_tokens":1000}`)
+		return
+	case r.Method == http.MethodGet:
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"data":[]}`)
+		return
+	}
+	request := &captured{path: r.URL.Path, header: r.Header.Clone(), body: body, at: time.Now()}
+	s.mu.Lock()
+	s.got = append(s.got, request)
+	next := step{body: s.api.text("Nothing more.", standInUsage)}
+	if len(s.script) > 0 {
+		next, s.script = s.script[0], s.script[1:]
+	}
+	s.mu.Unlock()
+	if next.during != nil {
+		next.during()
+	}
+	if next.delay > 0 {
+		select {
+		case <-time.After(next.delay):
+		case <-r.Context().Done():
+			s.mu.Lock()
+			request.abandoned = time.Now()
+			s.mu.Unlock()
+			return
+		}
+	}
+	if next.status != 0 {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(next.status)
+		_, _ = io.WriteString(w, next.body)
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	_, _ = io.WriteString(w, next.body)
+}
+
+// requests are the model requests the stand-in got so far.
+func (s *standIn) requests() []*captured {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	got := make([]*captured, len(s.got))
+	for i, request := range s.got {
+		copied := *request
+		got[i] = &copied
+	}
+	return got
+}
+
+// toolNames are the names of the tools a request offers the model, sorted.
+func toolNames(t *testing.T, body []byte) []string {
+	t.Helper()
+	var request struct {
+		Tools []struct {
+			Name     string `json:"name"`
+			Function struct {
+				Name string `json:"name"`
+			} `json:"function"`
+		} `json:"tools"`
+	}
+	if err := json.Unmarshal(body, &request); err != nil {
+		t.Fatalf("decode a model request: %v", err)
+	}
+	names := []string{}
+	for _, tool := range request.Tools {
+		name := tool.Name
+		if name == "" {
+			name = tool.Function.Name
+		}
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return names
+}
+
+// outputLimit is the output limit a request carries, in the member the API names it in.
+func outputLimit(t *testing.T, api apiCase, body []byte) int {
+	t.Helper()
+	var request map[string]json.RawMessage
+	if err := json.Unmarshal(body, &request); err != nil {
+		t.Fatalf("decode a model request: %v", err)
+	}
+	for _, field := range api.limitFields {
+		if raw, ok := request[field]; ok {
+			var limit int
+			if err := json.Unmarshal(raw, &limit); err != nil {
+				t.Fatalf("decode %s: %v", field, err)
+			}
+			return limit
+		}
+	}
+	t.Fatalf("the %s request carries none of %v:\n%.2000s", api.api, api.limitFields, body)
+	return 0
+}
+
+// agentRoutes is the agents' model-routes file a test writes (answers.routes_file): api's provider
+// at baseURL with the agents' own key and header, and a second provider the engine's settings do
+// not name.
+func agentRoutes(api apiCase, baseURL string) string {
+	return "providers:\n" +
+		"  " + api.provider + ":\n" +
+		"    baseUrl: " + baseURL + "\n" +
+		"    auth: apiKey\n" +
+		"    api: " + api.api + "\n" +
+		"    apiKey: agents-own-key\n" +
+		"    headers:\n" +
+		"      X-Api-Key: agents-own-key\n" +
+		"      X-Team: legion\n" +
+		"    models:\n" +
+		"      - id: " + api.model + "\n" +
+		"        name: Stand-in\n" +
+		"        reasoning: false\n" +
+		"        maxTokens: 128000\n" +
+		"        omitMaxOutputTokens: true\n" +
+		"  elsewhere:\n" +
+		"    baseUrl: http://127.0.0.1:9/elsewhere\n" +
+		"    api: anthropic-messages\n" +
+		"    apiKey: elsewhere-key\n" +
+		"    models:\n" +
+		"      - id: other-model\n"
+}
+
+// agentKey is the key every rig's engine reads for its provider, from a file
+// (config.AnswerCredential.File).
+const agentKey = "engine-key-0f3a"
+
+// rig is one test's stand-in, the agent's session it made on a files store, and the engine.
+type rig struct {
+	t        *testing.T
+	omp      string
+	stand    *standIn
+	dir      string
+	routes   string
+	sessions string
+	session  string
+	engine   *Engine
+	answers  config.Answers
+	gh       *fakeGH
+}
+
+// rigOption changes the engine's settings before New.
+type rigOption func(*config.Answers)
+
+func withBounds(change func(*config.AnswerBounds)) rigOption {
+	return func(a *config.Answers) { change(&a.Bounds) }
+}
+
+// newRig makes the stand-in, the agent's session (agentSession) and the engine.
+func newRig(t *testing.T, api apiCase, options ...rigOption) *rig {
+	t.Helper()
+	r := &rig{t: t, omp: testbin.OMP(t), stand: newStandIn(t, api), dir: t.TempDir(), gh: &fakeGH{output: "PR #7 is OPEN; its head is 4f2a9c1."}}
+	r.routes = filepath.Join(r.dir, "agents-models.yml")
+	writeFile(t, r.routes, agentRoutes(api, r.stand.baseURL()))
+	r.sessions = filepath.Join(r.dir, "sessions")
+	r.session = r.agentSession()
+	keyFile := filepath.Join(r.dir, "engine.key")
+	writeFile(t, keyFile, agentKey+"\n")
+	r.answers = config.Answers{
+		RoutesFile: r.routes,
+		Providers: map[config.AnswerProvider]config.AnswerEndpoint{
+			config.AnswerProvider(api.provider): {BaseURL: r.stand.baseURL(), Credential: config.AnswerCredential{File: keyFile}},
+		},
+		Prices: map[string]config.AnswerPrice{api.provider + "/" + api.model: {Input: 3, Output: 15, CacheWrite: 3.75, CacheRead: 0.3}},
+		Bounds: config.AnswerBounds{
+			Answer: 2 * time.Minute, ModelCalls: 8, OutputTokens: 4000, GHCall: 30 * time.Second, GHOutputChars: 60000, GHCalls: 20,
+		},
+	}
+	for _, option := range options {
+		option(&r.answers)
+	}
+	engineDir := filepath.Join(r.dir, "engine")
+	testbin.OMPHome(t, r.omp, filepath.Join(engineDir, "home"))
+	host, err := ReadHostOMP(context.Background(), "", envOf(map[string]string{"LEGION_OMP_PATH": r.omp, "PATH": "/usr/bin:/bin"}), procgroup.NoReaper)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.engine, err = New(Config{OMP: host, Dir: engineDir, Answers: r.answers, Environ: []string{"PATH=/usr/bin:/bin"}, Start: procgroup.NoReaper})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+// agentSession makes the agent's own session as a pane's Oh My Pi would, on a files store under
+// r.sessions: the pinned Oh My Pi in RPC mode with its built-in tools off, in a home and a working
+// directory of the agent's own, routed to the stand-in by the agents' routes file, given one prompt
+// the stand-in answers. It answers the session's full id.
+func (r *rig) agentSession() string {
+	t := r.t
+	t.Helper()
+	home := filepath.Join(r.dir, "agent-home")
+	testbin.OMPHome(t, r.omp, home)
+	agent := filepath.Join(home, ".omp", "agent")
+	writeFile(t, filepath.Join(agent, "models.yml"), agentRoutes(r.stand.api, r.stand.baseURL()))
+	writeFile(t, filepath.Join(agent, "config.yml"), "modelRoles:\n  default: "+r.stand.api.provider+"/"+r.stand.api.model+"\n")
+	work := filepath.Join(r.dir, "agent-work")
+	if err := os.MkdirAll(work, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r.stand.then(step{body: r.stand.api.text("Noted: the code word is plum.", standInUsage)})
+	client, err := omprpc.Start(omprpc.Spec{
+		Path: r.omp, Args: append([]string{"--mode", "rpc", "--session-dir", r.sessions}, offFlags...),
+		Env: []string{"HOME=" + home, "PATH=/usr/bin:/bin", "AWS_EC2_METADATA_DISABLED=true"}, Dir: work, Start: procgroup.NoReaper,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	if _, err := client.Ready(ctx); err != nil {
+		t.Fatal(err)
+	}
+	id, err := client.Prompt(ctx, "Remember this: the code word is plum.")
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitPromptResult(t, ctx, client, id)
+	state, err := client.GetState(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.SessionID == "" {
+		t.Fatal("the agent's Oh My Pi named no session")
+	}
+	return state.SessionID
+}
+
+// waitPromptResult reads client's events until the prompt id's result, which must be completed.
+func waitPromptResult(t *testing.T, ctx context.Context, client *omprpc.Client, id string) {
+	t.Helper()
+	for {
+		select {
+		case frame, ok := <-client.Events():
+			if !ok {
+				t.Fatalf("Oh My Pi exited: %s", client.Stderr())
+			}
+			if frame.Type != omprpc.TypePromptResult {
+				continue
+			}
+			var result omprpc.PromptResult
+			if err := frame.Decode(&result); err != nil || result.ID != id {
+				continue
+			}
+			if result.Status != omprpc.PromptCompleted {
+				t.Fatalf("the prompt ended %s: %+v", result.Status, result.Error)
+			}
+			return
+		case <-ctx.Done():
+			t.Fatalf("no prompt_result: %v", ctx.Err())
+		}
+	}
+}
+
+// request is the question every test asks the agent, on the rig's session.
+func (r *rig) request() Request {
+	return Request{
+		Agent: Agent{
+			Role: claim.RoleImplementer, Issue: "INFRA-7", Session: r.session, Phase: "implement",
+			GHUsage: ghtool.Usage{Repository: ghrepo.MustParse("acme/widgets"), PullRequest: 7},
+		},
+		Store:      Store{SessionDir: r.sessions},
+		ChangeNote: "Status: in_review. Phase: review. Pull request acme/widgets#7: open, head 4f2a9c1.",
+		Question:   Question{ID: "q-1", Text: "What is the code word, and is the pull request still open?", Asker: "Sami", Where: "a comment thread on INFRA-7"},
+		GH:         r.gh,
+	}
+}
+
+// answer runs the engine on req within a generous deadline.
+func (r *rig) answer(req Request) Reply {
+	r.t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	reply, err := r.engine.Answer(ctx, req)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return reply
+}
+
+// readSession reads the agent's session through RPC with a new Oh My Pi process, as the engine's
+// own would resume it, and answers its messages.
+func (r *rig) readSession() []omprpc.Message {
+	t := r.t
+	t.Helper()
+	p := r.engine.process(r.request(), t.TempDir(), nil)
+	path, args := r.engine.launch(p)
+	client, err := omprpc.Start(omprpc.Spec{Path: path, Args: args, Env: p.env, Dir: p.dir, Start: procgroup.NoReaper})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	if _, err := client.Ready(ctx); err != nil {
+		t.Fatal(err)
+	}
+	messages, err := client.GetMessages(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return messages
+}
+
+// fakeGH is a gh tool that records each call and answers output.
+type fakeGH struct {
+	mu     sync.Mutex
+	output string
+	calls  []GHCall
+}
+
+func (g *fakeGH) Run(_ context.Context, call GHCall) ghtool.Result {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.calls = append(g.calls, call)
+	return ghtool.Result{Output: g.output, Ran: true}
+}
+
+func (g *fakeGH) made() []GHCall {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.Clone(g.calls)
+}
+
+// envOf is a getenv over values.
+func envOf(values map[string]string) func(string) string {
+	return func(name string) string { return values[name] }
+}
+
+func writeFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// holds says whether a request's body holds text, in any member.
+func holds(body []byte, text string) bool {
+	encoded, _ := json.Marshal(text)
+	return bytes.Contains(body, encoded[1:len(encoded)-1])
+}

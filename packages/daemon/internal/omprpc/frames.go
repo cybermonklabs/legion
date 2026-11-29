@@ -1,0 +1,290 @@
+package omprpc
+
+import (
+	"encoding/json"
+	"strings"
+)
+
+// The frames are the pinned Oh My Pi's RPC wire as packages/coding-agent/src/modes/rpc/rpc-types.ts
+// and wire/rpc-wire.schema.json define it at v18.18.6-sami.20261127-055727: each type below holds
+// the members of its frame the engine reads, and encoding/json drops every other member, so a
+// frame that grows a member still decodes.
+
+// Response is the frame that answers one command (`type: "response"`): the command's id and name,
+// whether it succeeded, the error and its machine-readable code when it did not, and its data.
+type Response struct {
+	ID      string          `json:"id"`
+	Command string          `json:"command"`
+	Success bool            `json:"success"`
+	Error   string          `json:"error"`
+	Code    string          `json:"code"`
+	Data    json.RawMessage `json:"data"`
+}
+
+// Ready is the frame Oh My Pi writes once its stdin is read (RpcReadyFrame): the protocol version
+// it speaks and the largest line it writes.
+type Ready struct {
+	ProtocolVersion int `json:"protocolVersion"`
+	MaxFrameBytes   int `json:"maxFrameBytes"`
+}
+
+// State is the part of get_state's answer (RpcSessionState) the engine reads: the session's model,
+// its thinking level, its id and file, whether it streams, how many messages it holds, and the
+// tools the agent offers the model (dumpTools).
+type State struct {
+	Model         *Model     `json:"model"`
+	ThinkingLevel string     `json:"thinkingLevel"`
+	SessionID     string     `json:"sessionId"`
+	SessionFile   string     `json:"sessionFile"`
+	IsStreaming   bool       `json:"isStreaming"`
+	MessageCount  int        `json:"messageCount"`
+	DumpTools     []ToolInfo `json:"dumpTools"`
+}
+
+// Model is the part of a model descriptor the engine reads: its id and provider, which make the
+// `<provider>/<model>` prices are keyed by, its API, its base URL and its output limit
+// (maxTokens), which the routes set to the answer's output bound.
+type Model struct {
+	ID        string `json:"id"`
+	Provider  string `json:"provider"`
+	API       string `json:"api"`
+	BaseURL   string `json:"baseUrl"`
+	MaxTokens int    `json:"maxTokens"`
+}
+
+// ToolInfo is one tool get_state lists (dumpTools): its name, description and parameters.
+type ToolInfo struct {
+	Name        string          `json:"name"`
+	Description string          `json:"description"`
+	Parameters  json.RawMessage `json:"parameters"`
+}
+
+// HostTool is one tool the host offers through set_host_tools (RpcHostToolDefinition): its name,
+// label, description, parameters (a JSON schema) and load mode.
+type HostTool struct {
+	Name        string          `json:"name"`
+	Label       string          `json:"label,omitempty"`
+	Description string          `json:"description"`
+	Parameters  json.RawMessage `json:"parameters"`
+	LoadMode    string          `json:"loadMode,omitempty"`
+}
+
+// LoadEssential is the load mode that keeps a host tool among the tools every model call carries
+// (ToolLoadMode "essential"); a host tool that names none is "discoverable" (essential-tools.ts).
+const LoadEssential = "essential"
+
+// HostToolCall is Oh My Pi asking the host to run one of its tools (RpcHostToolCallRequest): the
+// call's id, which the host's host_tool_result names, the model's tool-call id, the tool and the
+// arguments the model gave it.
+type HostToolCall struct {
+	ID         string          `json:"id"`
+	ToolCallID string          `json:"toolCallId"`
+	ToolName   string          `json:"toolName"`
+	Arguments  json.RawMessage `json:"arguments"`
+}
+
+// HostToolCancel is Oh My Pi withdrawing a host tool call it is still waiting on
+// (RpcHostToolCancelRequest): TargetID is the call's id. Oh My Pi has already recorded the call as
+// aborted, and reads no result for it.
+type HostToolCancel struct {
+	ID       string `json:"id"`
+	TargetID string `json:"targetId"`
+}
+
+// PromptResult is the one frame that ends a prompt's work (RpcPromptResultFrame): the prompt's id,
+// how its work ended (completed, aborted or error) and, for an error, why.
+type PromptResult struct {
+	ID             string       `json:"id"`
+	AgentInvoked   bool         `json:"agentInvoked"`
+	Status         string       `json:"status"`
+	Error          *PromptError `json:"error"`
+	SessionSettled bool         `json:"sessionSettled"`
+}
+
+// The statuses of a prompt_result (RpcPromptStatus).
+const (
+	PromptCompleted = "completed"
+	PromptAborted   = "aborted"
+	PromptFailed    = "error"
+)
+
+// PromptError is why a prompt's work failed (RpcPromptError): the provider's message, the provider
+// and model, the HTTP status, whether a later try may pass, and the code where one applies
+// (cost_cap, session_busy, cyber_policy).
+type PromptError struct {
+	Message    string `json:"message"`
+	Provider   string `json:"provider"`
+	Model      string `json:"model"`
+	HTTPStatus int    `json:"httpStatus"`
+	Retryable  bool   `json:"retryable"`
+	Code       string `json:"code"`
+}
+
+// CyberPolicy is the prompt error code of OpenAI's cyber-policy refusal, or of a request Oh My Pi
+// held after one: the same content sent again is refused again.
+const CyberPolicy = "cyber_policy"
+
+// MessageEvent is a message_start, message_update or message_end frame: the message as it stands.
+type MessageEvent struct {
+	MessageID string  `json:"messageId"`
+	Message   Message `json:"message"`
+}
+
+// Message is the part of a transcript message (AgentMessage) the engine reads: its role and
+// content; for an assistant message the API, provider and model that wrote it, what it used and
+// why it stopped; for a tool result the call it answers and whether it is an error.
+type Message struct {
+	Role         string          `json:"role"`
+	Content      json.RawMessage `json:"content"`
+	API          string          `json:"api"`
+	Provider     string          `json:"provider"`
+	Model        string          `json:"model"`
+	Usage        *Usage          `json:"usage"`
+	StopReason   string          `json:"stopReason"`
+	ErrorMessage string          `json:"errorMessage"`
+	ToolCallID   string          `json:"toolCallId"`
+	ToolName     string          `json:"toolName"`
+	IsError      bool            `json:"isError"`
+}
+
+// The roles and stop reasons the engine reads (StopReason in wire/content.ts).
+const (
+	RoleUser       = "user"
+	RoleAssistant  = "assistant"
+	RoleToolResult = "toolResult"
+	StopToolUse    = "toolUse"
+	StopLength     = "length"
+	StopError      = "error"
+	StopAborted    = "aborted"
+	BlockText      = "text"
+	BlockToolCall  = "toolCall"
+	BlockThinking  = "thinking"
+)
+
+// Usage is an assistant message's token counts (Usage in wire/content.ts).
+type Usage struct {
+	Input           int64 `json:"input"`
+	Output          int64 `json:"output"`
+	CacheRead       int64 `json:"cacheRead"`
+	CacheWrite      int64 `json:"cacheWrite"`
+	TotalTokens     int64 `json:"totalTokens"`
+	ReasoningTokens int64 `json:"reasoningTokens"`
+}
+
+// Block is one content block of a message: its type, and the members of a text, thinking or tool
+// call block.
+type Block struct {
+	Type      string          `json:"type"`
+	Text      string          `json:"text"`
+	Thinking  string          `json:"thinking"`
+	ID        string          `json:"id"`
+	Name      string          `json:"name"`
+	Arguments json.RawMessage `json:"arguments"`
+}
+
+// Blocks are the message's content blocks. A user message whose content is a plain string is one
+// text block of it; content that is neither is no blocks.
+func (m Message) Blocks() []Block {
+	if strings.HasPrefix(strings.TrimSpace(string(m.Content)), `"`) {
+		var text string
+		if json.Unmarshal(m.Content, &text) == nil {
+			return []Block{{Type: BlockText, Text: text}}
+		}
+		return nil
+	}
+	var blocks []Block
+	if json.Unmarshal(m.Content, &blocks) != nil {
+		return nil
+	}
+	return blocks
+}
+
+// Text is the message's text blocks joined, each on a line of its own.
+func (m Message) Text() string {
+	var texts []string
+	for _, block := range m.Blocks() {
+		if block.Type == BlockText {
+			texts = append(texts, block.Text)
+		}
+	}
+	return strings.Join(texts, "\n")
+}
+
+// Notice is a notice frame: a level, a message and the part of Oh My Pi it came from.
+type Notice struct {
+	Level   string `json:"level"`
+	Message string `json:"message"`
+	Source  string `json:"source"`
+}
+
+// UIRequest is an extension_ui_request frame: its id and method. A dialog (Dialog) waits for an
+// extension_ui_response; every other method only shows something.
+type UIRequest struct {
+	ID     string `json:"id"`
+	Method string `json:"method"`
+}
+
+// Dialog says whether the request waits for the host's answer: select, confirm, input, editor and
+// ask do (RpcExtensionUIRequest).
+func (r UIRequest) Dialog() bool {
+	switch r.Method {
+	case "select", "confirm", "input", "editor", "ask":
+		return true
+	}
+	return false
+}
+
+// Frame is one frame Oh My Pi wrote that is no response and no ready frame: its type and the
+// whole frame, which Decode reads into the type's own Go value.
+type Frame struct {
+	Type string
+	Raw  json.RawMessage
+}
+
+// Decode reads the frame into v.
+func (f Frame) Decode(v any) error { return json.Unmarshal(f.Raw, v) }
+
+// Frame types the engine reads.
+const (
+	TypeHostToolCall   = "host_tool_call"
+	TypeHostToolCancel = "host_tool_cancel"
+	TypePromptResult   = "prompt_result"
+	TypeUIRequest      = "extension_ui_request"
+	TypeNotice         = "notice"
+	TypeMessageStart   = "message_start"
+	TypeMessageUpdate  = "message_update"
+	TypeMessageEnd     = "message_end"
+	TypeAgentStart     = "agent_start"
+	TypeAgentEnd       = "agent_end"
+	TypeTurnStart      = "turn_start"
+	TypeTurnEnd        = "turn_end"
+	TypeToolStart      = "tool_execution_start"
+	TypeToolEnd        = "tool_execution_end"
+	TypeRetryStart     = "auto_retry_start"
+	TypeRetryEnd       = "auto_retry_end"
+	typeResponse       = "response"
+	typeReady          = "ready"
+)
+
+// known are the types of every frame the pin writes to its stdout: the session events (RpcAgentEvent
+// in wire/events.ts) and every other output frame (wire/frames.ts, wire/state.ts and rpc-types.ts's
+// extension UI request). A frame of any other type is logged and dropped.
+var known = map[string]bool{
+	// Session events.
+	"agent_start": true, "agent_end": true, "turn_start": true, "turn_end": true,
+	"message_start": true, "message_update": true, "message_end": true,
+	"tool_execution_start": true, "tool_execution_update": true, "tool_stream_update": true, "tool_execution_end": true,
+	"auto_compaction_start": true, "auto_compaction_end": true, "manual_compaction_start": true, "manual_compaction_end": true,
+	"auto_retry_start": true, "auto_retry_end": true, "cache_warming_start": true, "cache_warming_end": true,
+	"retry_fallback_applied": true, "retry_fallback_succeeded": true, "model_changed": true, "config_warnings_changed": true,
+	"advisor_cost_changed": true, "advisor_yielded": true, "ttsr_triggered": true, "todo_reminder": true, "todo_auto_clear": true,
+	"irc_message": true, "notice": true, "thinking_level_changed": true, "goal_updated": true, "queue_update": true,
+	"user_wait_start": true, "user_wait_end": true,
+	// Every other output frame.
+	"available_commands_update": true, "btw_delta": true, "btw_record": true, "command_output": true, "config_update": true,
+	"dictation_end": true, "dictation_state": true, "dictation_transcript": true, "extension_error": true,
+	"extension_ui_request": true, "host_tool_call": true, "host_tool_cancel": true, "host_uri_cancel": true,
+	"host_uri_request": true, "live_end": true, "live_levels": true, "live_phase": true, "live_transcript": true,
+	"prompt_result": true, "rpc_frame_error": true, "session_info_update": true, "session_settled": true,
+	"subagent_event": true, "subagent_lifecycle": true, "subagent_progress": true,
+}

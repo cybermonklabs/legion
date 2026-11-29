@@ -1,0 +1,208 @@
+package answer
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatchtool"
+	"github.com/sjawhar/legion/daemon/internal/websearch"
+)
+
+// promptText is the one prompt an answer sends: the loop's system prompt (systemPrompt), what
+// changed on the issue since the agent stopped, and the question with who asked and where. Oh My Pi
+// keeps it in the agent's session as the question's user message.
+func promptText(req Request, bounds config.AnswerBounds) string {
+	var b strings.Builder
+	b.WriteString(systemPrompt(req, bounds))
+	b.WriteString("\n\n")
+	if note := strings.TrimSpace(req.ChangeNote); note != "" {
+		fmt.Fprintf(&b, "What has changed on your issue since you stopped:\n%s\n\n", note)
+	}
+	fmt.Fprintf(&b, "%s asked you, in %s:\n%s", req.Question.Asker, req.Question.Where, req.Question.Text)
+	return b.String()
+}
+
+// systemPrompt is the loop's short system prompt, at the head of the answer's one prompt: who the
+// agent is and that it answers while it is not running, from its own conversation above; when it
+// replies and when it calls a tool; where the daemon posts the reply, and that the agent posts no
+// copy of it; its tools (reply, and those the request offers: gh, with the sentence on where gh
+// runs and what every call names that the gh tool's description and its refusals carry too,
+// ghtool.Usage.Checkout; dispatch, named with the session it runs as, and when the agent can use it
+// to write; web_search, with the sources its reply names), the Legion footer and the loop's mark
+// the tools put on what they post, the bounds of each tool's calls and of the model calls, and,
+// while the project is paused as the answer starts (Request.Paused), that its tools run their reads
+// and refuse every write; then the work it declines, and how it replies.
+//
+// It has the model reply as soon as it can answer, on whichever call that is, having made first
+// each write the message asks for, and make a tool call only to do what the message asks for or
+// for what the reply needs and the conversation does not hold: never one to try a tool, to wait or
+// to pass a turn, and `--help` only before a command the message asks for. The bounds are limits:
+// on proof run 45683361567 (#2230's engine), of the Claude answers with no fault 6 ran to the
+// 8-call bound and 2 to 7 under a prompt that made the last call the reply's place, each replying
+// on or near its last call after calls that did nothing.
+func systemPrompt(req Request, bounds config.AnswerBounds) string {
+	names := []string{"`" + replyTool + "`"}
+	for _, t := range req.offeredTools() {
+		names = append(names, "`"+t.name+"`")
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "You are the %s of issue %s (session %s, phase %s), and the conversation above is yours.", req.Agent.Role, req.Agent.Issue, req.Agent.Session, req.Agent.Phase)
+	b.WriteString(" You are not running now. Legion resumed your conversation for one message to you. Answer it as yourself.\n\n")
+	b.WriteString("Your conversation is your first source. Answer from it what it holds. " +
+		"Reply as soon as you can answer. You can reply on any model call. " +
+		"If the message asks for a write and you make it, make it before you reply. " +
+		"Make a tool call only to do what the message asks for, or to get something that your reply needs and your conversation does not hold. " +
+		"Never make a tool call to try a tool, to wait or to pass a turn. " +
+		"Use `--help` only before a command that the message asks for.\n\n")
+	b.WriteString("The daemon posts your reply where the message reached you:\n" +
+		"- In the same comment thread.\n" +
+		"- On the same ask.\n" +
+		"- As the reply to the Dispatch message.\n" +
+		"- To the Envoy session that asked.\n\n" +
+		"Never post your answer or a copy of it with any tool, including `gh`.\n\n")
+	fmt.Fprintf(&b, "Your tools now: %s. ", strings.Join(names, ", "))
+	fmt.Fprintf(&b, "The `gh` tool is GitHub's own command line with your GitHub access. %s Give it gh's arguments without the leading gh. Its description lists the commands it takes and gives an example. ", req.Agent.GHUsage.Checkout())
+	b.WriteString("Every comment or review that you post with it carries your Legion footer, which the tool adds. Do not write a footer.\n\n")
+	if req.Dispatch != nil {
+		fmt.Fprintf(&b, "The `dispatch` tool is Dispatch's own command line, run as your own session, %s. "+
+			"Use it to read any issue. Its description lists the commands it runs, and it refuses every other command. "+
+			"Every comment or message that you post with it carries the loop's mark, which the tool adds. "+
+			"Never use `comment`, `message` or `send-to-agent` to post your answer or a copy of it. "+
+			"Use a `dispatch` write only if the message explicitly asks you to:\n"+
+			"- Post other content somewhere else, such as on another issue, in another thread, or to another agent.\n"+
+			"- Resolve a comment.\n\n", req.Agent.Session)
+	}
+	if req.WebSearch != nil {
+		b.WriteString("The `web_search` tool runs one web search for you. Use it only for facts that your conversation and your other tools do not hold. " +
+			"If you use it, name in your reply the address of each source you use.\n\n")
+	}
+	b.WriteString("The other tools that your conversation used are not available now: reading and editing files, running commands, and your Legion and Envoy tools. Do not call them. ")
+	limits := []string{fmt.Sprintf("at most %d gh calls", bounds.GHCalls)}
+	if req.Dispatch != nil {
+		limits = append(limits, fmt.Sprintf("at most %d dispatch calls, counted apart from its gh calls", bounds.GHCalls))
+	}
+	if req.WebSearch != nil {
+		limits = append(limits, fmt.Sprintf("at most %d web searches", websearch.MaxSearches))
+	}
+	and := " and "
+	if len(limits) > 1 {
+		and = ", and "
+	}
+	fmt.Fprintf(&b, "This answer may make %s%sat most %d model calls. These are limits, not targets. "+
+		"Nothing you write after your last model call reaches the asker, so reply before it ends.\n\n", strings.Join(limits, ", "), and, bounds.ModelCalls)
+	if req.paused() {
+		writes := "a gh comment, review, merge or other write"
+		if req.Dispatch != nil {
+			writes += ", and the dispatch writes " + strings.Join(dispatchtool.WriteCommands, ", ")
+		}
+		fmt.Fprintf(&b, "Legion has paused your project, and until it resumes the daemon makes no write in your name: your tools run their reads, and refuse every write (%s) as the call's result. When the message asks for a write, say in your reply that the project is paused and the write was not made.\n\n", writes)
+	}
+	b.WriteString("Decline work your tools cannot do, such as work that needs your working copy or a run of your phase: say plainly that you cannot do it now and what it needs, and do not promise to do it later. Say plainly when you do not know.\n\n")
+	b.WriteString("Reply by calling the `reply` tool once, with all three of kind, text and needs. Only your first reply in this form reaches the asker. Text you write outside it reaches no one. " +
+		"The daemon ends this run the moment it takes your reply, so that call then shows as aborted: the reply was taken all the same. The kinds:\n")
+	b.WriteString("- \"answered\": text is your answer to the message; needs is \"\".\n")
+	b.WriteString("- \"not_answered\": you cannot answer from your conversation or what your tools read; text says so to the asker, and needs says what you would need, such as your working copy.\n")
+	b.WriteString("- \"needs_work\": the message asks for work your tools cannot do; text tells the asker you cannot do it now, and needs names the work.\n")
+	if req.MayAskNothing {
+		b.WriteString("- \"none\": the message asks nothing of you; text is \"\" and needs is \"\".\n")
+	}
+	b.WriteString("\nThe message follows.")
+	return b.String()
+}
+
+// form is a reply in the form.
+type form struct {
+	kind  Kind
+	text  string
+	needs string
+}
+
+// replySchema is the JSON schema of the reply tool's arguments: exactly one object of the form, its
+// kind one of those this message offers (none only for a message that may ask nothing), and its
+// text and needs strings, all three required and no other property. What the schema cannot say in
+// the strict subset providers constrain generation to — a not_answered or needs_work reply names a
+// need, and every kind but none carries text — its descriptions say to the model and parseReply
+// checks, a reply it refuses answered as an error result the model may reply again after.
+func replySchema(mayAskNothing bool) json.RawMessage {
+	var schema replyArgsSchema
+	schema.Type = "object"
+	schema.Properties.Kind.Type = "string"
+	schema.Properties.Kind.Enum = []Kind{Answered, NotAnswered, NeedsWork}
+	schema.Properties.Text.Type = "string"
+	schema.Properties.Text.Description = "What the asker reads. Never empty."
+	schema.Properties.Needs.Type = "string"
+	schema.Properties.Needs.Description = "For not_answered, what you would need to answer, such as your working copy; for needs_work, the work the message asks for. Never empty for those two kinds; empty for answered."
+	if mayAskNothing {
+		schema.Properties.Kind.Enum = append(schema.Properties.Kind.Enum, None)
+		schema.Properties.Text.Description = "What the asker reads. Never empty, but for none, where it is empty."
+		schema.Properties.Needs.Description = "For not_answered, what you would need to answer, such as your working copy; for needs_work, the work the message asks for. Never empty for those two kinds; empty for answered and for none."
+	}
+	schema.Required = []string{"kind", "text", "needs"}
+	encoded, _ := json.Marshal(schema)
+	return encoded
+}
+
+// replyArgsSchema is the shape of the reply form (replySchema). Its fields are structs rather than
+// maps so the form is declared in one fixed order, kind, text, needs, and it is one Go value
+// marshalled once, so no text is joined into JSON by hand.
+type replyArgsSchema struct {
+	Type       string `json:"type"`
+	Properties struct {
+		Kind struct {
+			Type string `json:"type"`
+			Enum []Kind `json:"enum"`
+		} `json:"kind"`
+		Text  describedString `json:"text"`
+		Needs describedString `json:"needs"`
+	} `json:"properties"`
+	Required             []string `json:"required"`
+	AdditionalProperties bool     `json:"additionalProperties"`
+}
+
+// describedString is a string property of a schema with the description the model reads.
+type describedString struct {
+	Type        string `json:"type"`
+	Description string `json:"description"`
+}
+
+// parseReply reads a reply call's arguments by the form's rules: one JSON object whose kind is one
+// the request offers, whose text is not empty but for none, and whose needs is not empty for
+// not_answered and needs_work.
+func parseReply(value json.RawMessage, mayAskNothing bool) (form, error) {
+	var reply struct {
+		Kind  *string `json:"kind"`
+		Text  *string `json:"text"`
+		Needs *string `json:"needs"`
+	}
+	if err := json.Unmarshal(value, &reply); err != nil {
+		return form{}, fmt.Errorf("the reply is not the reply form: %w", err)
+	}
+	if reply.Kind == nil || reply.Text == nil {
+		return form{}, errors.New("the reply has no kind or no text")
+	}
+	f := form{kind: Kind(*reply.Kind), text: *reply.Text}
+	if reply.Needs != nil {
+		f.needs = *reply.Needs
+	}
+	switch f.kind {
+	case Answered:
+	case NotAnswered, NeedsWork:
+		if strings.TrimSpace(f.needs) == "" {
+			return form{}, fmt.Errorf("a %s reply names no needs", f.kind)
+		}
+	case None:
+		if !mayAskNothing {
+			return form{}, errors.New("the reply is none, which this message does not offer")
+		}
+		return f, nil
+	default:
+		return form{}, fmt.Errorf("the reply's kind %q is none of the form's", f.kind)
+	}
+	if strings.TrimSpace(f.text) == "" {
+		return form{}, fmt.Errorf("a %s reply with no text", f.kind)
+	}
+	return f, nil
+}
