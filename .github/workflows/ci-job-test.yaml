@@ -109,9 +109,10 @@ jobs:
     # 130805958692); and release-push.test.sh's two npm reads that a 504 fails (round 49), which
     # wait out retry_fetch's sleeps for real: the one that fails once waits the first sleep, 10 s,
     # and the one that fails on every attempt waits all of them, 150 s, 151 s measured in an issue
-    # pod. Its four other npm reads that fail on every attempt wait nothing, each run with a stub
-    # sleep that returns at once: three 504s whose body carries an E404's text (rounds 50 and 53)
-    # and a 200 that names no version (round 53). 2177 + 10 + 151 = 2338 s, the unretried term.
+    # pod. Its seven other npm reads that fail on every attempt wait nothing, each run with a stub
+    # sleep that returns at once: three 504s whose body carries an E404's text (rounds 50 and 53),
+    # a 504 whose body holds a carriage return, a 200 that names no version (round 53), a refused
+    # connection and a failure that prints nothing. 2177 + 10 + 151 = 2338 s, the unretried term.
     # To it the budget adds its slowest retried step alone: setup-bun's two `ci_tools_fetch`
     # calls at 3416 s, above the ci-ok report's 2460 s, install-changie's one at 1708 s and the
     # workspace install's, the Go module download's and the root workspace checksum check's 1050 s
