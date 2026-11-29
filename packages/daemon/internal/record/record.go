@@ -3148,10 +3148,13 @@ type Store interface {
 	// the person's word, so it empties no gate and answers no issue.
 	ClearChangeGeneration(ctx context.Context, tx pgx.Tx, issue string) error
 	// PutMergeSnapshot records merge as issue's newest merge (Issue.Merge), in this transaction. It
-	// is the one writer of the snapshot. It replaces a
-	// snapshot only with a later merge: where one stands, merge replaces it only if its merged_at
-	// is known and later than the stored one, or the stored one is unknown. It answers whether the
-	// snapshot was written. A merge that names no pull request is refused.
+	// is the one writer of the snapshot. Where one stands, merge replaces it if its merged_at is
+	// known and later than the stored one, or the stored one is unknown, and also, whatever its
+	// time, where merge is of the issue's own pull request row in state merged and the stored
+	// snapshot is of another pull request (Postgres.PutMergeSnapshot says why). It answers whether
+	// the snapshot was written: false leaves the snapshot as it stands, while a standing
+	// never-merged confirmation is taken all the same. A merge that names no pull request is
+	// refused.
 	PutMergeSnapshot(ctx context.Context, tx pgx.Tx, issue string, merge Merge) (bool, error)
 	// MergeHistoryOf is issue key's merge history as its rows show it now (MergeHistoryRow): its
 	// evidence and the class derived from it, read through the one evidence projection. It writes

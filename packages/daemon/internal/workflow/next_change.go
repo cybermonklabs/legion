@@ -788,6 +788,8 @@ func withChangeReasons(reason string, carried []record.Defect) string {
 // (record.StartAt): the issue's branch, legion/<KEY>, and the base its last pull request merged
 // into, or its recorded default branch where the snapshot names none. Only the gate's opening of a
 // generation that is a next change (record.OnNextChange) names one; every other move names none.
+// A start that replaces that first start in the outbox before it runs carries it too
+// (record.Store.EnqueueStart).
 func firstStartAt(trigger TriggerKind, issue record.Issue) *record.StartAt {
 	if trigger != TriggerGateOpened || !record.OnNextChange(issue) {
 		return nil

@@ -365,6 +365,55 @@ func TestAComputedFailStartsTheNextChangeOfAChild(t *testing.T) {
 	}
 }
 
+// The operator's retry of the next change's first worker, while that worker's start still waits in
+// the outbox behind the branch row, writes its start in that start's place (record.Store.EnqueueStart)
+// and names no place for the working copy of its own (restart). The one start that stands carries
+// the retry's task, still comes after the branch row, and still moves the working copy to the
+// branch first (record.StartAt): the start it replaced never ran, so no other start of the
+// generation would move it there, and the worker would work on whatever working copy it held.
+func TestARetryWhileTheFirstStartWaitsKeepsItsStartAtTheBranch(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, "")
+	mergedChild(t, rig)
+	approvedGate(t, rig, waitChild)
+	rig.read(waitChild, answerOf(waitChild, nil, failing("c-after", waitChildMerge)))
+	rig.started(waitChild, changeGeneration, 1)
+	firstStep(t, rig.pool, rig.engine, waitChild)
+	ids, branches := rig.branchRows(waitChild)
+	if len(branches) != 1 {
+		t.Fatalf("the branch rows of %s = %+v, want one", waitChild, branches)
+	}
+	first, start, ok := rig.workerStart(waitChild, changeGeneration)
+	if !ok || first < ids[0] || start.StartAt == nil {
+		t.Fatalf("the first worker start of %s = %d %+v (%t), want one after the branch row %d that starts the working copy at the branch",
+			waitChild, first, start, ok, ids[0])
+	}
+
+	if result := rig.fact(intake.RestartPhase{Issue: waitChild, Role: start.Role}); result.Refusal != nil {
+		t.Fatalf("the operator's retry of %s's %s = %+v, want it applied", waitChild, start.Role, result.Refusal)
+	}
+
+	var starts []int64
+	var retry record.SuperviseRequest
+	for _, row := range issueOutboxOf(t, rig.pool, waitChild, "supervise") {
+		request := decodeSupervise(t, row)
+		if request.Op == "start" && request.Task != "" && request.Phase != "" && request.Generation == changeGeneration && request.CheckLook == 0 {
+			starts, retry = append(starts, row.id), request
+		}
+	}
+	if len(starts) != 1 || starts[0] <= first || !strings.Contains(retry.Task, "the operator retried this phase's worker") {
+		t.Fatalf("the worker starts of %s at generation %d = %v, the last %+v; want one, the retry's, written in place of the first start %d",
+			waitChild, changeGeneration, starts, retry, first)
+	}
+	if starts[0] < ids[0] {
+		t.Fatalf("the retry's start %d of %s comes before the branch row %d, want it after", starts[0], waitChild, ids[0])
+	}
+	if retry.StartAt == nil || *retry.StartAt != (record.StartAt{Bookmark: claim.IssueBranch(waitChild), Base: "main"}) {
+		t.Fatalf("the retry's start of %s starts its working copy at %+v, want %s from main, as the start it replaced did",
+			waitChild, retry.StartAt, claim.IssueBranch(waitChild))
+	}
+}
+
 // The same fail after a root's merge starts the root's next change through the same function: a
 // new generation of the root alone, with its gate kept. The tree's architect is not started again,
 // at the start or at the change's first step.
