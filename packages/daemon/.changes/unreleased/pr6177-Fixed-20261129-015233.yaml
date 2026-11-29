@@ -11,6 +11,10 @@ body: |-
     The settings answer lists it as `provider_keys entry <n>`. The pod checks name it
     `a variable that holds a token's run`, and the image probe and the pod events
     `a provider_keys variable that holds a token's run`. An ordinary variable is named as before.
+    Every refusal that names a value only where it holds no token's run counts the run of 16
+    letters and digits too, the loader's `provider_keys` refusals among them, which name such a
+    variable `the variable of entry <n>`, and `private_key_command`'s stderr shows such a run as
+    `[a token's run]`.
 time: 2026-11-29T01:52:33Z
 custom:
     Issue: pr6177

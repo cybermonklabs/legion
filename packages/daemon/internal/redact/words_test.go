@@ -58,3 +58,21 @@ func TestTokenShapedFindsATokensRunInAnyCase(t *testing.T) {
 		}
 	}
 }
+
+// TokenRunsShown replaces each run TokenShaped finds, wherever it stands in the text and in any
+// case, and keeps the rest: a hex run, a run of 10 letters and digits that holds a digit, and a run
+// of 16 letters inside a longer word are each replaced; a run of 10 letters with no digit is kept.
+// The tokens are made up; the access key id is joined so that no scanner of this file reads one.
+func TestTokenRunsShownReplacesEachRunTokenShapedFinds(t *testing.T) {
+	for _, tc := range []struct{ text, want string }{
+		{"error: key DEADBEEF01 not found", "error: key [run] not found"},
+		{"token madeup0token1base36 refused", "token [run] refused"},
+		{"app/" + "AKIA" + "QWERTYUIOPASDFGH" + ": denied", "app/[run]: denied"},
+		{"--name=" + "akia" + "qwertyuiopasdfgh", "--name=[run]"},
+		{"the secretsd daemon is unreachable", "the secretsd daemon is unreachable"},
+	} {
+		if got := TokenRunsShown(tc.text, "[run]"); got != tc.want {
+			t.Errorf("TokenRunsShown(%q) = %q, want %q", tc.text, got, tc.want)
+		}
+	}
+}

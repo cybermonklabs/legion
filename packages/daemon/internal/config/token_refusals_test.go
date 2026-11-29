@@ -28,8 +28,8 @@ type fakeToken struct {
 // token, an `sk-ant-api03-` token and a `glpat-` token of 20 characters, each of mixed case. The
 // `glpat-` token, 26 characters of [A-Za-z0-9-], is the one of mixed case an owner takes
 // (repositoryShape, 39 characters at most), and its run of letters and digits shows only in lower
-// case (tokenShapedInAnyCase). Each prefix is joined at run time, as cmd/legion's ghFakeToken is,
-// so the source holds no literal of a credential's shape for a leak check to stop.
+// case, which tokenShaped reads too. Each prefix is joined at run time, as cmd/legion's
+// ghFakeToken is, so the source holds no literal of a credential's shape for a leak check to stop.
 func fakeTokens() []fakeToken {
 	return []fakeToken{
 		{shape: "32-hex", text: "deadbeefcafe0123456789abcdef0123"},
@@ -45,8 +45,8 @@ func fakeTokens() []fakeToken {
 // fakeHexRun and fakeAlphanumericRun are a token's two runs as the tests check their own fake
 // tokens: a run of 8 or more hex digits, and a run of 10 or more letters and digits that holds a
 // digit. They are written here, not read from the code under test, so a check of a fake token's
-// shape holds whatever tokenShaped and tokenShapedInAnyCase answer, and a test whose guard stops
-// finding a run fails on its rows, never on its fixture.
+// shape holds whatever tokenShaped answers, and a test whose guard stops finding a run fails on
+// its rows, never on its fixture.
 var (
 	fakeHexRun          = regexp.MustCompile(`[0-9a-f]{8,}`)
 	fakeAlphanumericRun = regexp.MustCompile(`[a-z0-9]{10,}`)
@@ -179,8 +179,8 @@ func TestATokenThatFitsTheRoleGrammarIsNeverPrinted(t *testing.T) {
 // since any other is refused as no such value first, as the rows of parseRepository, of a watched
 // workflow's form and of a metadata workload pool show. A repository's name, an owner and a
 // workflow's file each take a token of mixed case whose token's run shows only in lower case (for
-// an owner, the `glpat-` token alone), so each such row tries the case tokenShapedInAnyCase
-// guards; the test fails where none does.
+// an owner, the `glpat-` token alone), so each such row tries the case tokenShaped reads in lower
+// case; the test fails where none does.
 //
 // It reads the refusal's text for each 8-character piece of the token, as its sibling does.
 func TestATokenWhereAWordANameOrAPathGoesIsNeverPrinted(t *testing.T) {
@@ -198,9 +198,9 @@ func TestATokenWhereAWordANameOrAPathGoesIsNeverPrinted(t *testing.T) {
 	asFile := func(token string) bool { return workflowFilePattern.MatchString(token + ".yaml") }
 	asPool := func(token string) bool { return workloadPool.MatchString(token + ".svc.id.goog") }
 	// Some token of mixed case whose token's run shows only in lower case fits each place below,
-	// so its rows try what tokenShapedInAnyCase guards. The check reads the token's runs with the
-	// test's own patterns (holdsFakeRun), so a tokenShapedInAnyCase that stopped reading the lower
-	// case, or a tokenShaped that found no run, fails those rows, not this check.
+	// so its rows try what tokenShaped reads in any case. The check reads the token's runs with the
+	// test's own patterns (holdsFakeRun), so a tokenShaped that stopped reading the lower case, or
+	// that found no run, fails those rows, not this check.
 	for place, takes := range map[string]func(string) bool{"a repository's name": asName, "an owner": asOwner, "a workflow's file": asFile} {
 		if !slices.ContainsFunc(fakeTokens(), func(token fakeToken) bool {
 			return token.mixed && takes(token.text) && !holdsFakeRun(token.text) && holdsFakeRun(strings.ToLower(token.text))
