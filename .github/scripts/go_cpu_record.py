@@ -21,9 +21,9 @@ its conclusion is `success`; every other job-run is listed with its conclusion. 
 its `completed_at` less its `started_at`, in seconds, which leaves out the time it queued.
 
 `spread` and `factors` read, through gh, each run (`gh api repos/cybermonklabs/legion/actions/
-runs/<id>`: its head_sha, run_attempt and created_at) and every page of 100 of the jobs of its
-first attempt (`.../runs/<id>/attempts/1/jobs?per_page=100&page=<n>`, until the pages hold the
-run's total_count; a run holds about 111 jobs, and the aggregator is on page 2). Both refuse,
+runs/<id>`: its head_sha, run_attempt and created_at) and every page of 30 of the jobs of its
+first attempt (`.../runs/<id>/attempts/1/jobs?per_page=30&page=<n>`, until the pages hold the
+run's total_count; a run holds about 111 jobs, and the aggregator is on page 4). Both refuse,
 with exit 2 and the reason, before they read any run's jobs: fewer than five runs or a run given
 twice (a spread over fewer runs says little, and the same run twice is no second run); runs whose
 head_sha differ, naming each run and its sha (the spread is that of one commit); and a run whose
@@ -198,8 +198,9 @@ is_number, read_rows = go_cpu_runner.is_number, go_cpu_runner.read_rows
 ROW_CLASSES, IN_TOTAL = go_cpu_runner.ROW_CLASSES, go_cpu_runner.IN_TOTAL
 
 REPO = "cybermonklabs/legion"
-# The largest page of jobs GitHub gives.
-PAGE = 100
+# The page of a run's jobs: GitHub answers a page of 100 jobs of a large run with HTTP 502, and
+# one of 30 in time, as `.github/scripts/harness_case_times.py#JOBS_PAGE` measured.
+JOBS_PAGE = 30
 # The fewest runs a spread is measured over.
 MIN_RUNS = 5
 UNKNOWN = "UNKNOWN"
@@ -357,12 +358,12 @@ def gh_json(endpoint: str) -> object:
 
 
 def read_jobs(run_id: int) -> list[dict]:
-    """Every job of the run's first attempt, a page of PAGE at a time, until the pages hold the
+    """Every job of the run's first attempt, a page of JOBS_PAGE at a time, until the pages hold the
     run's total_count."""
     jobs: list[dict] = []
     page = 1
     while True:
-        endpoint = f"repos/{REPO}/actions/runs/{run_id}/attempts/1/jobs?per_page={PAGE}&page={page}"
+        endpoint = f"repos/{REPO}/actions/runs/{run_id}/attempts/1/jobs?per_page={JOBS_PAGE}&page={page}"
         payload = gh_json(endpoint)
         batch = payload.get("jobs") if isinstance(payload, dict) else None
         total = payload.get("total_count") if isinstance(payload, dict) else None
