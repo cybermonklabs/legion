@@ -484,6 +484,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		{"serving generation", c.ServingGeneration},
 		{"handshake's generation", c.Handshake.Generation},
 		{"generation of its resume by Oh My Pi's own lookup", c.AgentResumeGeneration},
+		{"serving retro run", uint64(c.ServingRetroRun)},
 	} {
 		if fit.value > math.MaxInt64 {
 			return refusedRow(supervise.RuleBigintFit, "put claim %s: its %s %d does not fit a bigint", c.Token, fit.what, fit.value)
@@ -491,9 +492,6 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 	}
 	if column, unfit := unfitInt4(claimInt4Columns(c)); unfit {
 		return refusedRow(supervise.RuleInt4Fit, "put claim %s: %s %d does not fit an integer column", c.Token, column.name, column.value)
-	}
-	if c.ServingRetroRun > math.MaxInt64 {
-		return fmt.Errorf("put claim %s: the retro run %d it serves does not fit a bigint", c.Token, c.ServingRetroRun)
 	}
 	var locator []byte
 	if c.Locator != nil {
@@ -986,17 +984,18 @@ func (s *Store) PutDelivery(ctx context.Context, token claim.Token, d supervise.
 // not hold, and no confirmation commits without telling what it confirmed.
 //
 // It refuses, before any statement, a delivery no column holds, as upsertClaim refuses a claim:
-// a generation past its bigint column, an int past its integer column (deliveryInt4Columns) and a
-// resume mark whose JSON does not encode, each a supervise.RowRefusedError.
+// a generation or retro run past its bigint column, an int past its integer column
+// (deliveryInt4Columns) and a resume mark whose JSON does not encode, each a
+// supervise.RowRefusedError.
 func putDelivery(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.Delivery) error {
 	if d.Generation > math.MaxInt64 {
 		return refusedRow(supervise.RuleBigintFit, "put delivery %s on %s: generation %d does not fit a bigint", d.ID, token, d.Generation)
 	}
+	if d.RetroRun > math.MaxInt64 {
+		return refusedRow(supervise.RuleBigintFit, "put delivery %s on %s: retro run %d does not fit a bigint", d.ID, token, d.RetroRun)
+	}
 	if column, unfit := unfitInt4(deliveryInt4Columns(d)); unfit {
 		return refusedRow(supervise.RuleInt4Fit, "put delivery %s on %s: %s %d does not fit an integer column", d.ID, token, column.name, column.value)
-	}
-	if d.RetroRun > math.MaxInt64 {
-		return fmt.Errorf("put delivery %s on %s: retro run %d does not fit a bigint", d.ID, token, d.RetroRun)
 	}
 	kept, news, carried := keptDecisions(d.Kept), designNews(d.News), designNews(d.Carried)
 	resume, err := resumeColumn(d)
