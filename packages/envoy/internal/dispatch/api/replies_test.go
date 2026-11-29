@@ -420,7 +420,9 @@ func TestMarkThreadReadClearsTheRowUntilTheNextReply(t *testing.T) {
 
 func TestMarkThreadReadRefusesWhatItCannotStore(t *testing.T) {
 	t.Parallel()
-	fake := clocktest.New(time.Now())
+	// The server's clock stands still an hour behind the wall clock, so only a cutoff judged on
+	// the server's clock refuses the mark below: judged on time.Now(), the mark is in the past.
+	fake := clocktest.New(time.Now().Add(-time.Hour))
 	handler, _, _ := newTestServer(t, testServerOptions{clock: fake})
 	issue := createInteractionIssue(t, handler, "TEST", "Refusals", "A spec")
 	root := createThreadComment(t, handler, issue.Key, map[string]any{"body": "Root"}, "alice")
@@ -431,13 +433,13 @@ func TestMarkThreadReadRefusesWhatItCannotStore(t *testing.T) {
 	if response := markThreadRead(t, handler, "alice", root.ID, fake.Now().Add(time.Minute+time.Second)); response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"INVALID_STATE"`) {
 		t.Fatalf("future mark: status=%d body=%s", response.Code, response.Body.String())
 	}
-	if response := markThreadRead(t, handler, "alice", "not-a-uuid", time.Now()); response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"THREAD_ID_INPUT"`) {
+	if response := markThreadRead(t, handler, "alice", "not-a-uuid", fake.Now()); response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"THREAD_ID_INPUT"`) {
 		t.Fatalf("non-uuid thread: status=%d body=%s", response.Code, response.Body.String())
 	}
 	if response := dispatchRequest(t, handler, http.MethodPut, "/api/v1/me/threads/"+root.ID+"/read", map[string]string{}, "alice"); response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"INVALID_STATE"`) {
 		t.Fatalf("missing read_through: status=%d body=%s", response.Code, response.Body.String())
 	}
-	if bearer := sessionRequest(t, handler, http.MethodPut, "/api/v1/me/threads/"+root.ID+"/read", map[string]string{"read_through": time.Now().UTC().Format(time.RFC3339)}); bearer.Code != http.StatusForbidden {
+	if bearer := sessionRequest(t, handler, http.MethodPut, "/api/v1/me/threads/"+root.ID+"/read", map[string]string{"read_through": fake.Now().UTC().Format(time.RFC3339)}); bearer.Code != http.StatusForbidden {
 		t.Fatalf("bearer mark: status=%d body=%s", bearer.Code, bearer.Body.String())
 	}
 }
