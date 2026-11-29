@@ -1683,7 +1683,7 @@ only to stop a merge-group run the queue has already thrown away, so it runs onl
 `merge_group`, holds `actions: write`, runs no dependency code, reports no result to ci-ok
 and is no job any verdict waits for. `ci-ok` is the verdict: it reports nothing to itself,
 and the jobs it judges are its `needs:`, which check-ci-filters.sh holds to every job of this
-file but these four. `pr-title` is the other check main's ruleset requires, carried by that
+file but the exempt jobs. `pr-title` is the other check main's ruleset requires, carried by that
 job's own check run: its result is nothing the verdict waits for, it carries no report step,
 and the queue reads it as a check of its own, so a verdict that needed it would only make one
 required check wait for the other. `dispatch-references` runs a slice of the browser suite on
@@ -1692,6 +1692,12 @@ and a required check is the repository owner's to change, so it carries no repor
 the verdict waits for nothing of it
 (.github/ci-notes/ci.md#the-reference-rows-preview-job
 says the rest).
+`changelog-fragments` gives pull request authors warnings and never gates a merge.
+It checks out the pull request's merge commit and checks only fragments added relative to its first parent.
+Use `--custom Issue=pr<number>` for the filename's issue part and the `Issue` field.
+The checker finds deployment project prefixes in the repository's `legion/<KEY>-<number>` branches.
+In other fields and the body, it warns only for keys with one of those prefixes, apart from `LEGION` and the placeholder `ACME`.
+The step log lists every finding, including findings past GitHub's annotation limit.
 That check asks none of the ci-ok rules of a job named here, and refuses
 one that carries the ci-ok-report step: ci-ok.sh fails a result for a job CI_OK_SELECTED_BY
 cannot map. The list is a JSON array written over lines rather than one long one, as ci.yaml's
@@ -3897,9 +3903,8 @@ merge-group-cancels.sh it runs, so the .github cone is the whole checkout it nee
 ## The verdict, and one of the two checks main's ruleset requires of
 
 The verdict, and one of the two checks main's ruleset requires of this router. It needs every
-job of this file but itself, `cancel-started` and `pr-title`
-(.github/ci-notes/ci.md#the-jobs-outside-ci-oks-accounting says why those three are outside
-ci-ok's accounting), runs under `always()` so that a failed,
+job of this file but the jobs outside its accounting
+(.github/ci-notes/ci.md#the-jobs-outside-ci-oks-accounting), runs under `always()` so that a failed,
 skipped or cancelled job still reaches a verdict, and fails when .github/scripts/ci-ok.sh's
 verdict over `toJSON(needs)` is failure. ci-ok is therefore this job's own check run, which
 GitHub puts in this run's own check suite, where a check run created with POST

@@ -1,5 +1,0 @@
-kind: Added
-body: Pull request CI warns when an added changelog fragment uses a filename without a pull request number or names a non-Legion issue key in its text.
-time: 2026-11-29T06:31:05.55017495Z
-custom:
-    Issue: pr6226
