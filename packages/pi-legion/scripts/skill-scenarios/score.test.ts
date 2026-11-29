@@ -4281,8 +4281,8 @@ run("owner-walk-root-B-claude-head-3", scoredRun(null), [
 ]);
 
 /** The row.json `score.ts runs <runs> --run <name>` writes for the run. */
-function scoredRowOf(name: string): { outcome: string; error?: string } {
-  const scored = Bun.spawnSync([
+async function scoredRowOf(name: string): Promise<{ outcome: string; error?: string }> {
+  const scored = await exitOf(`\`bun score.ts runs --run ${name}\` to exit`, [
     "bun",
     path.join(import.meta.dir, "score.ts"),
     "runs",
@@ -4296,13 +4296,13 @@ function scoredRowOf(name: string): { outcome: string; error?: string } {
 
 // Catches: a scored run on a model its label did not name counted in its label's cells, as when a
 // fallback answered for the gateway's model.
-test("a run on another model is a rig error", () => {
-  expect(scoredRowOf("owner-walk-root-B-claude-head-1")).toMatchObject({
+test("a run on another model is a rig error", async () => {
+  expect(await scoredRowOf("owner-walk-root-B-claude-head-1")).toMatchObject({
     outcome: "rig-error",
     error:
       "its transcript names 2 models, anthropic/claude-opus-4-8 and openai/gpt-6.1-sol: a scored run runs on its label's model alone",
   });
-  expect(scoredRowOf("owner-walk-root-B-claude-head-2")).toMatchObject({
+  expect(await scoredRowOf("owner-walk-root-B-claude-head-2")).toMatchObject({
     outcome: "rig-error",
     error:
       "its transcript names the model anthropic/claude-sonnet-5-5, and its label's built-from names anthropic/claude-opus-4-8",
@@ -4310,8 +4310,8 @@ test("a run on another model is a rig error", () => {
 });
 
 // Catches: a model check that passes a run whose label names no model, which it cannot check.
-test("a scored run whose label's built-from names no model line is a rig error, saying so", () => {
-  expect(scoredRowOf("owner-walk-root-B-claude-head-3")).toMatchObject({
+test("a scored run whose label's built-from names no model line is a rig error, saying so", async () => {
+  expect(await scoredRowOf("owner-walk-root-B-claude-head-3")).toMatchObject({
     outcome: "rig-error",
     error: "its label's built-from names no model line, so the run's model cannot be checked",
   });
