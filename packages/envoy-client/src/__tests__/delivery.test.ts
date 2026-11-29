@@ -245,7 +245,7 @@ describe("renderInbound dispatch events", () => {
     });
   });
 
-  // R14: an answer reaches each agent and role its text names, beside whoever asked. The card of a
+  // An answer reaches each agent and role its text names, beside whoever asked. The card of a
   // session the answer named - by its own session, or by the role whose topic carried the frame -
   // says so and gives the command that replies in the ask's thread. The asker's card is the card
   // the same frame drew before the answer recorded whom it named: no such line and no command.
@@ -298,12 +298,12 @@ describe("renderInbound dispatch events", () => {
     expect(askerCard).toEqual(cardOf(frameOn(askers, named), asker, askers));
   });
 
-  // R14: the card of a party an answer named gives the command that replies in the ask's thread,
-  // on a project document's ask as on an issue's. The frame below is the one a server built from
-  // 7cd30e52 published to the named session for an answer to a project document's ask, with this
-  // file's ids: the event names the document by its project and its artifact id alone (no issue
-  // key, no anchor, no anchor document), and the session reads it on its own agent subject, which
-  // names no document either.
+  // The card of a party an answer named gives the command that replies in the ask's thread, on a
+  // project document's ask as on an issue's. The frame below is the frame that the server
+  // publishes to the named session for an answer to a project document's ask, with this file's
+  // ids: the event names the document by its project and its artifact id alone (no issue key, no
+  // anchor, no anchor document), and the session reads it on its own agent subject, which names
+  // no document either.
   test("an answer to a project document's ask gives the session it named the command that replies in that ask's thread", () => {
     const document = "9a112364-22f0-4963-80cd-d27bfe8ca7ce";
     const own = `notifications.agent.${reader}`;

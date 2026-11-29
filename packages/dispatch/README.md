@@ -1254,9 +1254,9 @@ engine, viewport, origin and server-process count. The iPhone project uses Chrom
 13 viewport, touch, and user-agent emulation. A deployed run (`bun run e2e:deployed`) uses the
 same projects but the two stubbed ones, the three `-alone` ones and `chromium-bus`, so its
 `iphone` project also runs only the `@phone` tests, and it holds no wall-clock row: that command
-names no project, and the three wall-clock projects are out of the default selection. Listed at
-this head, a deployed run holds 1,302 rows in 169 files, and the other 51 are a wall-clock run of
-its own, under the same base URL:
+names no project, and the three wall-clock projects are out of the default selection. A deployed
+run holds every row of its projects but the wall-clock ones, which are a run of their own, under
+the same base URL:
 `bun run build:contracts && PLAYWRIGHT_BASE_URL=… bunx playwright test --config e2e/playwright.config.ts --project=chromium-alone --project=firefox-alone --project=webkit-alone --workers=1`,
 which is `bun run e2e:clock` less the SPA build that script runs first and a deployed run has
 no use for. `bunx` and not a bare `playwright`, which is on no PATH here (`command -v

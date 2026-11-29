@@ -320,8 +320,8 @@ export const clockSpecPattern = new RegExp(`(${clockSpecNames.join("|")})\\.e2e\
  *  e2e/harness-bus.ts), which the stack's Dispatch server publishes its events through and its
  *  fake listener reads (`GET /__fixture/bus-frames`, e2e/fake-envoy.ts). Their rows are the ones
  *  whose claim is a delivery the outbox makes - an answer reaching each agent its text names, and
- *  a later reply in the ask's thread reaching the agent that replied there (dispatch://INFRA-341,
- *  R14) - and the outbox runs only with a bus (`OutboxPublishes`, packages/envoy/cmd/dispatch).
+ *  a later reply in the ask's thread reaching the agent that replied there - and the outbox runs
+ *  only with a bus (`OutboxPublishes`, packages/envoy/cmd/dispatch).
  *  A bus changes the server for every row of a run: a mention's send waits for the events before
  *  it, and `GET /api/v1/messages/_test/queued` answers 404. So these rows are projects of their
  *  own, out of the default selection, and `e2e/global-setup.ts` refuses a run that selects one of

@@ -24,14 +24,18 @@
  *  port chosen here and handed to it would be any other process's to take first. Its JetStream
  *  store is under the stack's own directory of the run's, which the pool removes. */
 import { execFile } from "node:child_process";
-import { accessSync, constants, createWriteStream, mkdirSync } from "node:fs";
+import { accessSync, constants, mkdirSync } from "node:fs";
 import { join } from "node:path";
-import type { Readable } from "node:stream";
-import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
-import { Interrupted, Supervisor } from "./local-instance-support";
+import {
+  Interrupted,
+  Supervisor,
+  startCheck,
+  startRefusal,
+  watchOutput,
+} from "./local-instance-support";
 
 const execFileAsync = promisify(execFile);
 
@@ -47,9 +51,6 @@ const builtDir = join(envoyDir, "out", "dispatch-e2e-bus");
 /** How long natsd may take to say it is ready. A JetStream start reads its store directory, which
  *  is empty here, and the server answers in well under a second on a quiet machine. */
 const readyMs = 30_000;
-
-/** How many of natsd's last lines a refusal quotes. */
-const tailLines = 20;
 
 /** natsd's own readiness line, which it logs once its client listener is bound. */
 const readyLine = "Server is ready";
@@ -114,51 +115,6 @@ async function natsdBinary(env: NodeJS.ProcessEnv, signal?: AbortSignal): Promis
   return binary;
 }
 
-/** natsd's output, copied to `log` or this process's stderr and read line by line for its client
- *  port and its readiness. */
-function watchOutput(
-  stdout: Readable,
-  stderr: Readable,
-  log: string | undefined
-): {
-  port: () => number | undefined;
-  ready: () => boolean;
-  tail: string[];
-  drained: Promise<void>;
-} {
-  const file = log === undefined ? undefined : createWriteStream(log);
-  const tail: string[] = [];
-  let port: number | undefined;
-  let ready = false;
-  const see = (line: string) => {
-    tail.push(line);
-    if (tail.length > tailLines) tail.shift();
-    const match = port === undefined ? clientLine.exec(line) : null;
-    if (match !== null) port = Number(match[1]);
-    if (line.includes(readyLine)) ready = true;
-  };
-  const pump = async (stream: Readable) => {
-    const decoder = new TextDecoder();
-    let partial = "";
-    for await (const chunk of stream as AsyncIterable<Uint8Array>) {
-      if (file === undefined) process.stderr.write(chunk);
-      else file.write(chunk);
-      const lines = (partial + decoder.decode(chunk, { stream: true })).split("\n");
-      partial = lines.pop() ?? "";
-      for (const line of lines) see(line);
-    }
-    partial += decoder.decode();
-    if (partial !== "") see(partial);
-  };
-  const drained = Promise.allSettled([pump(stdout), pump(stderr)]).then(() => {
-    const ended = Promise.withResolvers<void>();
-    if (file === undefined) ended.resolve();
-    else file.end(ended.resolve);
-    return ended.promise;
-  });
-  return { drained, port: () => port, ready: () => ready, tail };
-}
-
 /** The buses of a run whose own directory is `dir`: stack `index`'s JetStream store is
  *  `<dir>/worker-<index>/nats-store`, beside the data directory the binaries Postgres provider
  *  gives that stack (e2e/harness-postgres.ts). natsd is resolved once, by the first stack to
@@ -191,36 +147,31 @@ export function stackBus(options: {
       );
       const log = logDir === undefined ? undefined : join(logDir, "natsd.log");
       if (logDir !== undefined) mkdirSync(logDir, { recursive: true });
-      const output = watchOutput(running.child.stdout, running.child.stderr, log);
+      let clientPort: number | undefined;
+      let ready = false;
+      // natsd's lines are read for its client port and its readiness.
+      const output = watchOutput(running, log, (line) => {
+        const match = clientPort === undefined ? clientLine.exec(line) : null;
+        if (match !== null) clientPort = Number(match[1]);
+        if (line.includes(readyLine)) ready = true;
+      });
+      // The client port once natsd has said it is ready, read through a call because the watcher
+      // sets both while the wait below sleeps.
+      const reported = () => (ready ? clientPort : undefined);
       const stop = async () => {
         await supervisor.stop();
         await output.drained;
       };
-      const refusal = (reason: string) => {
-        const where = log === undefined ? "" : ` (${log})`;
-        return new Error(
-          `The Dispatch e2e harness cannot start: ${what} ${reason}${where}. Its last lines:\n` +
-            output.tail.join("\n")
-        );
-      };
       try {
-        const deadline = Date.now() + readyMs;
-        for (;;) {
-          const port = output.port();
-          if (output.ready() && port !== undefined) {
-            return { stop, url: `nats://127.0.0.1:${port}` };
-          }
-          const { child } = running;
-          if (child.exitCode !== null || child.signalCode !== null) {
-            // The last lines are the reason; let the output reach the tail first.
-            await Promise.race([output.drained, sleep(1000)]);
-            throw refusal(`exited ${child.exitCode ?? child.signalCode} before it was ready`);
-          }
-          if (Date.now() > deadline) {
-            throw refusal(`did not say "${readyLine}" within ${readyMs / 1000} s`);
-          }
-          await supervisor.untilInterrupted(sleep(100));
+        const check = startCheck(output, supervisor, readyMs, (reason) =>
+          startRefusal(output, `${what} ${reason}`)
+        );
+        let port = reported();
+        while (port === undefined) {
+          await check("before it was ready", `say "${readyLine}"`);
+          port = reported();
         }
+        return { stop, url: `nats://127.0.0.1:${port}` };
       } catch (error) {
         await stop();
         throw error;

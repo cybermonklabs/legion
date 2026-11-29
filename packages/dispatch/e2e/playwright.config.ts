@@ -667,14 +667,13 @@ const aloneProjects = [
 
 /**
  * The project whose stack runs a bus (`busProjectNames`, e2e/configurations.ts): the rows whose
- * claim is a delivery Dispatch's outbox makes, which runs only where the server has NATS
- * (dispatch://INFRA-341, R14). `e2e/global-setup.ts` sees it among the run's projects and has
- * the pool start a JetStream server for each stack before its harness (e2e/harness-bus.ts), and
- * hands the stack its address as `DISPATCH_E2E_NATS_URLS`, which e2e/run-server.sh gives the
- * server as its `NATS_URLS` and e2e/fake-envoy.ts reads its frames from. A bus changes the server
- * for every row of the run, so that hook refuses a run that selects this project beside any
- * other, and every project above that would otherwise see its files ignores them
- * (`busSpecPattern`).
+ * claim is a delivery Dispatch's outbox makes, which runs only where the server has NATS.
+ * `e2e/global-setup.ts` sees it among the run's projects and has the pool start a JetStream
+ * server for each stack before its harness (e2e/harness-bus.ts), and hands the stack its address
+ * as `DISPATCH_E2E_NATS_URLS`, which e2e/run-server.sh gives the server as its `NATS_URLS` and
+ * e2e/fake-envoy.ts reads its frames from. A bus changes the server for every row of the run, so
+ * that hook refuses a run that selects this project beside any other, and every project above
+ * that would otherwise see its files ignores them (`busSpecPattern`).
  *
  * `default: false`, so a run that names no project holds no row of it, and `bun run e2e:bus`
  * names it; Desktop Chrome, the configuration `chromium` runs the rest of the suite in. `workers:

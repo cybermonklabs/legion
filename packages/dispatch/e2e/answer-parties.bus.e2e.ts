@@ -5,14 +5,13 @@
  * alone, whose stack starts one (e2e/harness-bus.ts), and a recording of the API could hold
  * none of what they read.
  *
- * What they hold is R14 of dispatch://INFRA-341, check c-a14's browser part: a person's answer to
- * an ask goes to each agent its text names, as well as to whoever asked (the answer route
- * records the parties on `ask.answered` as `named_targets`, and the outbox's `addAnswerParties`
- * sends the event to each named session on that session's own subject); an agent the answer
- * named that replies in the ask's thread follows the ask from then on, and gets the next reply
- * there (`addFollowerRoutes`); and the ask card's box of the writing list, whose answer is held
- * to the copy its party gets on the bus, run with the driver `e2e/writing-surfaces.e2e.ts` runs
- * every other box with (`BUS_BOXES`, e2e/writing-boxes.ts).
+ * What they hold: a person's answer to an ask goes to each agent its text names, as well as to
+ * whoever asked (the answer route records the parties on `ask.answered` as `named_targets`, and
+ * the outbox's `addAnswerParties` sends the event to each named session on that session's own
+ * subject); an agent the answer named that replies in the ask's thread follows the ask from then
+ * on, and gets the next reply there (`addFollowerRoutes`); and the ask card's box of the writing
+ * list, whose answer is held to the copy its party gets on the bus, run with the driver
+ * `e2e/writing-surfaces.e2e.ts` runs every other box with (`BUS_BOXES`, e2e/writing-boxes.ts).
  *
  * A stack with no bus answers the read of the frames 409, and `getBusFrames` throws on it, so a
  * row here on such a stack fails, at its first line, and never passes by reading no frame.

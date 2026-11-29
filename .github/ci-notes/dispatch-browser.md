@@ -958,10 +958,9 @@ fires first.
 The fourth entry of the alone job's matrix is the Playwright project
 `packages/dispatch/e2e/configurations.ts#busProjectNames` names, `chromium-bus`
 (`packages/dispatch/e2e/playwright.config.ts#busProjects`): the rows whose claim is a delivery
-Dispatch's outbox makes, which are check c-a14's browser part of R14 (dispatch://INFRA-341). An
-answer goes to each agent its text names, an agent the answer named that replies in the ask's
-thread gets the next reply there, and the writing list's answer box holds its answer to the
-copy its party gets. They are the rows of the one file
+Dispatch's outbox makes. An answer goes to each agent its text names, an agent the answer named
+that replies in the ask's thread gets the next reply there, and the writing list's answer box
+holds its answer to the copy its party gets. They are the rows of the one file
 `packages/dispatch/e2e/configurations.ts#busSpecPattern` selects, answer-parties.bus.e2e.ts,
 whose box rows run the driver writing-surfaces.e2e.ts runs every other box with.
 
@@ -1006,7 +1005,7 @@ script exports as DISPATCH_E2E_BROKER_BIN_DIR
 with the rest. A run outside CI builds natsd once itself, with the caller's toolchain, into
 packages/envoy/out.
 
-What it costs. It has no reading of this job yet. Three rows on one stack: the two c-a14 rows,
+What it costs. It has no reading of this job yet. Three rows on one stack: the two answer rows,
 each an answer through the Inbox and the outbox's publish and record of it, and the answer
 box's row, a walk of the writing list's box with a question back and an answer, so 10 to 20 s
 each for the first two and 30 to 60 s for the third is the expectation, with natsd's start of
