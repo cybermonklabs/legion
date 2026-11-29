@@ -160,6 +160,9 @@ func TestTheMergeStateFollowsGitHubAfterTheLadderEndsOnUnknown(t *testing.T) {
 			return conflictingPull
 		})
 		rig.start(t)
+		// Implementing has no approval for the settlement to resume. Start the same ladder
+		// with an explicit read request so its confirmed answer can ask the implementer.
+		rig.w.queueMergeState("CAPTURE-1")
 		testwait.Eventually(t, "the read after the ladder to record GitHub's CONFLICTING and log itself", func() bool {
 			_, pr := capturePhase(t, rig.pool)
 			return pr.ConflictRead != nil && len(rig.follows(t)) >= 1
