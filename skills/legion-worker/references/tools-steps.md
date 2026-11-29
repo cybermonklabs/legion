@@ -1,7 +1,5 @@
 # The commands of the tools reference
 
-Read this when `skill://legion-worker/references/tools.md` sends you here; that file states the rule each command here carries out.
-
 ## Reading a shared database
 
 The read `tools.md`, "Reading a shared database", asks for: the reader URL piped to psql as a service file, in one read-only transaction, with no `COMMIT` in `<file>`.
