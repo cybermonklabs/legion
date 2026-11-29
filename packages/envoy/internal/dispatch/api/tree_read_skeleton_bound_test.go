@@ -1662,11 +1662,13 @@ func requireSmallPages(t *testing.T) {
 
 // TestTheTreeReadAnswersTheSkeletonWithinItsBounds is c-tree-read-bound. It first holds every Go
 // file of packages/envoy outside the _test.go files to no write of Deps.IssueTreePageSize, in any
-// form (requireIssueTreePageSizeUnset), and reads its two cases of a smaller node limit on a test
-// server of its own (requireSmallPages). Then it boots the build of BASELINE_SHA over a database of
-// its own, seeds the four issues of skeletonShapes, with the view content each holds, through that
-// build's routes, waits until no document owes its block index and the block index's window arm
-// owes no document and no item its windows, and reads on each issue each of the old page's reads.
+// form (requireIssueTreePageSizeUnset), holds skeletonDatabaseTimeOf to the sum the check's words
+// name (requireSkeletonDatabaseTimeCountsEveryStatement), and reads its two cases of a smaller node
+// limit on a test server of its own (requireSmallPages). Then it boots the build of BASELINE_SHA
+// over a database of its own, seeds the four issues of skeletonShapes, with the view content each
+// holds, through that build's routes, waits until no document owes its block index and the block
+// index's window arm owes no document and no item its windows, and reads on each issue each of the
+// old page's reads.
 // Then it stops that build, boots this checkout's over the same database, waits until the boot's
 // backfill is done, each issue holds its mark, no document owes its block index and the window arm
 // owes nothing, follows each read of skeletonFilters on each issue through its cursor
@@ -1693,6 +1695,7 @@ func TestTheTreeReadAnswersTheSkeletonWithinItsBounds(t *testing.T) {
 		t.Logf("c-tree-read-bound: TestTheTreeReadAnswersTheSkeletonWithinItsBounds took %s of wall time", time.Since(began).Round(time.Second))
 	})
 	requireIssueTreePageSizeUnset(t)
+	requireSkeletonDatabaseTimeCountsEveryStatement(t)
 	baseCommit := skeletonBaseCommit(t)
 	requireSmallPages(t)
 	databaseURL := skeletonDatabase(t)
