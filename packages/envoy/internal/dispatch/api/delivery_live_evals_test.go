@@ -1298,6 +1298,9 @@ const (
 	evalsRebuild  = "the rebuild's eval_days change"
 	evalsApplied  = "the settings applied"
 	evalsDefaults = "the defaults published"
+	// evalsPage is a step's kind for an eval_days change the refresher's page wrote of the days its
+	// changes name, which carries the page's mark (delivery.EvalDaysWrittenByPage).
+	evalsPage = "the page's eval_days change"
 )
 
 // markEvalsView is an evals view of INFRA after steps, from start: each change marked as the
@@ -1318,11 +1321,13 @@ func markEvalsViewOf(view *deliveryView, start time.Time, steps []evalsMarkStep)
 		now := start.Add(step.after)
 		switch step.kind {
 		case evalsReadHeld:
-			view.computing, view.readingSeq, view.dirty, view.immediate = true, seq, false, false
+			view.computing, view.readingSeq = true, seq
+			view.takeMarksLocked(now)
 		case evalsRecomputed:
 			view.seq, view.computing, view.readingSeq = view.readingSeq, false, 0
 		case evalsAnswered:
-			view.seq, view.dirty, view.immediate = seq, false, false
+			view.seq = seq
+			view.takeMarksLocked(now)
 		case evalsRetryHeld:
 			view.notBefore = now.Add(deliveryLiveRetry)
 		default:
@@ -1342,6 +1347,9 @@ func markEvalsViewOf(view *deliveryView, start time.Time, steps []evalsMarkStep)
 			case evalsRebuild:
 				change = evalsChange(delivery.ChangeKindEvalDays, "INFRA", slug, &today, &today)
 				change.RunKind = delivery.EvalDaysWrittenByRebuild
+			case evalsPage:
+				change = evalsChange(delivery.ChangeKindEvalDays, "INFRA", slug, &today, &today)
+				change.RunKind = delivery.EvalDaysWrittenByPage
 			case evalsApplied:
 				change = delivery.Change{Kind: delivery.ChangeKindEvalDays, RunKind: delivery.EvalDaysWrittenBySettingsRewrite}
 			case evalsDefaults:
@@ -1420,6 +1428,101 @@ func TestASettingsRewriteIsRecomputedAtOnce(t *testing.T) {
 			t.Logf("%s: due %s after the first step, its last step %s after it, cause %s", c.name, at.Sub(start), last, cause)
 		}
 	}
+}
+
+// TestAPagesWriteIsDueAtOnceWhereNoReadTookTheViewsMarksForAPace (dispatch://INFRA-2918, T33): an
+// eval_days change the refresher's page wrote of the days its changes name carries the page's mark
+// (delivery.EvalDaysWrittenByPage) and is due at once, with cause change, where no recompute's read
+// took the view's marks over in the last viewPace (dirtyDue): with no read before it; 300 ms after
+// a read; 100 ms after a day write that is no page's, due then at that one's mark, which the page's
+// write makes due at once; and a second after a recompute that answered every mark. Red where such a
+// change waited the quiet, evalsViewMaxWait after its first mark.
+func TestAPagesWriteIsDueAtOnceWhereNoReadTookTheViewsMarksForAPace(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 11, 13, 12, 0, 0, 0, time.UTC)
+	days, page := delivery.ChangeKindEvalDays, evalsPage
+	for _, c := range []struct {
+		name  string
+		steps []evalsMarkStep
+		due   time.Duration
+	}{
+		{"a page's write with no read before it", []evalsMarkStep{{0, page, ""}}, 0},
+		{"a page's write 300 ms after a read took the view's marks over", []evalsMarkStep{
+			{0, evalsReadHeld, ""}, {20 * time.Millisecond, evalsRecomputed, ""}, {300 * time.Millisecond, page, ""},
+		}, 300 * time.Millisecond},
+		{"a page's write 100 ms after a day write that is no page's", []evalsMarkStep{
+			{0, days, ""}, {100 * time.Millisecond, page, evals.SlugMergeToProduction},
+		}, 0},
+		{"a page's write a second after a recompute answered every mark", []evalsMarkStep{
+			{0, days, ""}, {evalsViewMaxWait, evalsAnswered, ""}, {evalsViewMaxWait + time.Second, page, ""},
+		}, evalsViewMaxWait + time.Second},
+	} {
+		at, cause, ok := markEvalsView(start, c.steps).dueAt()
+		if !ok || !at.Equal(start.Add(c.due)) || cause != deliveryCauseChange {
+			t.Errorf("%s: due %t, %s after the first step (%s), want %s after it (%s), at once", c.name, ok, at.Sub(start), cause, c.due, deliveryCauseChange)
+			continue
+		}
+		t.Logf("%s: due %s after the first step, cause %s", c.name, at.Sub(start), cause)
+	}
+}
+
+// TestAViewUnderABurstOfPagesWritesRecomputesAtMostOnceAPace (dispatch://INFRA-2918, T33): under a
+// burst of the refresher's page writes (delivery.EvalDaysWrittenByPage) 50 ms apart for 2 s, an
+// evals view no facet narrows begins a recompute at the first write, at once, and each one after it
+// no sooner than viewPace after the read before took its marks over (dirtyDue): at most one
+// recompute each viewPace, as the quiet holds a burst of other marks to, and the burst's last write
+// is answered by a recompute that begins at or after it. The view is driven as the worker drives
+// it: begun once due (dueAt), its marks taken over by its read as it begins (takeMarksLocked), and
+// ended 20 ms on, the bench's read and encode. Red where a page's write waited the quiet (the first
+// recompute evalsViewMaxWait after the first write), and where it was due at once with no pace (a
+// recompute each write, 50 ms apart).
+func TestAViewUnderABurstOfPagesWritesRecomputesAtMostOnceAPace(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 11, 13, 12, 0, 0, 0, time.UTC)
+	today := measures.Midnight(start)
+	view := evalsViewOf("INFRA", 28, time.Time{}, time.Time{})
+	hub := &deliveryHub{}
+	g := &hubGeneration{wakeWork: make(chan struct{}, 1), views: map[string]*deliveryView{"INFRA": view}}
+	const gap, burst, took = 50 * time.Millisecond, 2 * time.Second, 20 * time.Millisecond
+	var began []time.Duration
+	var seq int64
+	var ends time.Time
+	for step := time.Duration(0); step <= burst+time.Second; step += time.Millisecond {
+		now := start.Add(step)
+		if view.computing && !now.Before(ends) {
+			view.seq, view.computing, view.readingSeq = view.readingSeq, false, 0
+		}
+		if step <= burst && step%gap == 0 {
+			seq++
+			change := evalsChange(delivery.ChangeKindEvalDays, "INFRA", evals.SlugDeployFrequency, &today, &today)
+			change.RunKind, change.Seq = delivery.EvalDaysWrittenByPage, seq
+			hub.mu.Lock()
+			hub.markChangesLocked(g, []delivery.Change{change}, now)
+			hub.mu.Unlock()
+		}
+		if at, _, ok := view.dueAt(); ok && !at.After(now) {
+			began = append(began, step)
+			view.computing, view.readingSeq, ends = true, seq, now.Add(took)
+			view.takeMarksLocked(now)
+		}
+	}
+	if len(began) == 0 || began[0] != 0 {
+		t.Fatalf("the burst's recomputes began at %v, want the first at its first write, at once", began)
+	}
+	for i := 1; i < len(began); i++ {
+		if began[i]-began[i-1] < viewPace {
+			t.Errorf("recomputes began %s and %s after the burst's first write, %s apart, want at least viewPace (%s): %v",
+				began[i-1], began[i], began[i]-began[i-1], viewPace, began)
+			break
+		}
+	}
+	if most := int(burst/viewPace) + 1; len(began) > most {
+		t.Errorf("the burst of %s began %d recomputes, want at most %d: %v", burst, len(began), most, began)
+	}
+	if last := began[len(began)-1]; last < burst {
+		t.Errorf("the last recompute began %s after the burst's first write, before its last write at %s: %v", last, burst, began)
+	}
+	t.Logf("a burst of page writes %s apart for %s began %d recomputes, at %v", gap, burst, len(began), began)
 }
 
 // TestEveryOtherEvalsViewMarkWaitsTheQuiet: every other mark of an evals view coalesces, due

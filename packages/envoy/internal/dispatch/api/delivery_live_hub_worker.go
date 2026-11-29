@@ -149,10 +149,11 @@ func besideSerial(spec deliveryLiveSpec) bool {
 
 // dueAt is when the view is next due, and why: a dirty view viewQuiet after its last mark or
 // viewMaxWait after its first (evalsViewMaxWait for an evals view no facet narrows), whichever is
-// sooner, or at once for a mark that waits for no quiet (immediate, markDirtyLocked), never before
-// a failed read's retry; a clean one with an answer at its expiry. A view being computed is not
-// due, so it is never recomputed twice at once: a mark made meanwhile falls due by these rules
-// once that recompute has ended.
+// sooner, or at once for a mark that waits for no quiet (immediate, markDirtyLocked), or at once
+// but no sooner than viewPace after its last recompute's read for a page's write of its days
+// (paced, markChangesLocked), never before a failed read's retry; a clean one with an answer at
+// its expiry. A view being computed is not due, so it is never recomputed twice at once: a mark
+// made meanwhile falls due by these rules once that recompute has ended.
 func (view *deliveryView) dueAt() (time.Time, string, bool) {
 	if view.computing {
 		return time.Time{}, "", false
@@ -168,8 +169,14 @@ func (view *deliveryView) dueAt() (time.Time, string, bool) {
 
 // dirtyDue is when a dirty view falls due (dueAt): viewQuiet after its last mark or its kind's
 // longest wait after its first (evalsViewMaxWait for an evals view no facet narrows, viewMaxWait
-// for any other), whichever is sooner, or at its first mark where that mark waits for no quiet,
-// never before a failed read's retry.
+// for any other), whichever is sooner; or, where a page's write of its days marked it (paced), at
+// its first mark or viewPace after its last recompute's read took its marks over (lastRead),
+// whichever is later, where that is sooner; or at its first mark where a mark waits for no quiet
+// (immediate); never before a failed read's retry. A mark made after a read took the marks over is
+// later than that read, and viewPace is no longer than the quiet, so a burst of marks of page
+// writes, and of every other change but those that wait for no quiet, recomputes the view at most
+// once each viewPace; and a page write that finds the view's last read viewPace ago or more is due
+// at once.
 func (view *deliveryView) dirtyDue() time.Time {
 	longest := viewMaxWait
 	if view.spec.classes().reads == viewReadsEvals && !view.spec.narrowed {
@@ -179,6 +186,15 @@ func (view *deliveryView) dirtyDue() time.Time {
 	if latest := view.firstDirty.Add(longest); latest.Before(at) {
 		at = latest
 	}
+	if view.paced {
+		paced := view.firstDirty
+		if next := view.lastRead.Add(viewPace); paced.Before(next) {
+			paced = next
+		}
+		if paced.Before(at) {
+			at = paced
+		}
+	}
 	if view.immediate {
 		at = view.firstDirty
 	}
@@ -186,6 +202,13 @@ func (view *deliveryView) dirtyDue() time.Time {
 		at = view.notBefore
 	}
 	return at
+}
+
+// takeMarksLocked clears every mark of view at now, the moment a recompute's read holds a change
+// position that answers them (deliveryHub.read), from which a page write's next mark is paced
+// (dirtyDue). mu is held.
+func (view *deliveryView) takeMarksLocked(now time.Time) {
+	view.dirty, view.immediate, view.paced, view.lastRead = false, false, false, now
 }
 
 // nextWakeLocked is the earliest moment after now a view whose lane has room is due or g's
@@ -238,17 +261,18 @@ type deliveryViewRead struct {
 
 // recomputeTrace is what one recompute's debug line states (log), kept only while the server
 // logs at slog's debug level, so one that does not times nothing: how its view stood marked as it
-// began (whether dirty, whether a mark waited for no quiet, its first and last mark since its last
-// read, and when those made it due, dirtyDue, or its expiry for a clean view), when the worker
-// picked it (runDue), how long each step of its read took: the change position (head), the read
-// and compute of its body (read), within it an evals view's list read (list), and the encode of
-// the body (encode), and when it ended, once its frames were queued to the sockets (ended).
+// began (whether dirty, whether a mark waited for no quiet, whether a page's write paced it, its
+// first and last mark since its last read, and when those made it due, dirtyDue, or its expiry for
+// a clean view), when the worker picked it (runDue), how long each step of its read took: the
+// change position (head), the read and compute of its body (read), within it an evals view's list
+// read (list), and the encode of the body (encode), and when it ended, once its frames were queued
+// to the sockets (ended).
 type recomputeTrace struct {
-	marked, immediate       bool
-	firstMarked, lastMarked time.Time
-	due, picked, ended      time.Time
-	head, read, encode      time.Duration
-	list                    evalReadTimes
+	marked, immediate, paced bool
+	firstMarked, lastMarked  time.Time
+	due, picked, ended       time.Time
+	head, read, encode       time.Duration
+	list                     evalReadTimes
 }
 
 // newRecomputeTrace is the trace of a recompute or an expiry of view the worker picked at picked,
@@ -260,7 +284,7 @@ func newRecomputeTrace(ctx context.Context, view *deliveryView, cause string, pi
 	trace := &recomputeTrace{picked: picked}
 	switch {
 	case view.dirty:
-		trace.marked, trace.immediate, trace.firstMarked, trace.lastMarked = true, view.immediate, view.firstDirty, view.lastDirty
+		trace.marked, trace.immediate, trace.paced, trace.firstMarked, trace.lastMarked = true, view.immediate, view.paced, view.firstDirty, view.lastDirty
 		trace.due = view.dirtyDue()
 	case cause == deliveryCauseExpiry:
 		trace.due = view.expiry
@@ -285,7 +309,7 @@ func (trace *recomputeTrace) log(spec deliveryLiveSpec, cause string, seq int64,
 		"view", spec.kind, "evals_kind", spec.query.Get("kind"), "offset", spec.query.Get("offset"), "narrowed", spec.narrowed,
 		"slug", spec.slug, "sort", spec.query.Get("sort"),
 		"preset", spec.preset, "lane", lane, "cause", cause, "seq", seq, "sent", sent, "failed", failed,
-		"marked", trace.marked, "immediate", trace.immediate, "first_marked_unix_us", logUnixMicros(trace.firstMarked),
+		"marked", trace.marked, "immediate", trace.immediate, "paced", trace.paced, "first_marked_unix_us", logUnixMicros(trace.firstMarked),
 		"last_marked_unix_us", logUnixMicros(trace.lastMarked), "due_unix_us", logUnixMicros(trace.due),
 		"picked_unix_us", logUnixMicros(trace.picked),
 		"began_unix_us", logUnixMicros(began), "head_ms", logMillis(trace.head), "read_ms", logMillis(trace.read),
@@ -445,13 +469,14 @@ func (h *deliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLi
 	}
 	read.seq, read.changedAt = head.Seq, head.At
 	h.note(deliveryHubNote{what: "recompute position", view: spec.key, through: read.seq})
+	taken := h.clock.Now()
 	h.mu.Lock()
 	view.readingSeq, view.reading = read.seq, true
 	if g.epoch == epoch {
 		// The log has not been reset since the recompute began, so the position names the log the
 		// marks were made against and the reads that follow answer them. A reset leaves them:
 		// the position may name the old log, and the reset's own mark recomputes the view again.
-		view.dirty, view.immediate = false, false
+		view.takeMarksLocked(taken)
 	}
 	if classes.unownedP0 {
 		g.p0Heard = map[string]bool{}

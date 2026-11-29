@@ -164,6 +164,14 @@ type dayWriteTimes struct {
 // is the one that says the stored rows are whole through it (eval_days_serving). Where times is
 // not nil, the write records there when its steps ended (dayWriteTimes).
 func (s *Store) writeDays(ctx context.Context, family dayFamily, days []ProjectDay, builtBy string, figures bool, then func(tx pgx.Tx) error, times *dayWriteTimes) error {
+	return s.writeDaysAs(ctx, "", family, days, builtBy, figures, then, times)
+}
+
+// writeDaysAs is writeDays in a transaction that names cause as the cause of every eval_days
+// change it logs (markCause), before its first write of a day row, where cause is not empty: a
+// page's write of its own days (writePageDays).
+func (s *Store) writeDaysAs(ctx context.Context, cause string, family dayFamily, days []ProjectDay, builtBy string, figures bool,
+	then func(tx pgx.Tx) error, times *dayWriteTimes) error {
 	if len(days) == 0 {
 		return nil
 	}
@@ -176,6 +184,11 @@ func (s *Store) writeDays(ctx context.Context, family dayFamily, days []ProjectD
 		times.began = time.Now()
 	}
 	if err := s.inTx(ctx, "the day rows of "+daysNamed(days), func(tx pgx.Tx) error {
+		if cause != "" {
+			if err := markCause(ctx, tx, cause, "the write of "+daysNamed(days)); err != nil {
+				return err
+			}
+		}
 		if err := writeDayRowsIn(ctx, tx, days, family.slugs, builtBy); err != nil {
 			return err
 		}

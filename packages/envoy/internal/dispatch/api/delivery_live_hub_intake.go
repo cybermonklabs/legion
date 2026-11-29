@@ -448,10 +448,15 @@ func (h *deliveryHub) dirtyAllLocked(g *hubGeneration, now time.Time) {
 // (delivery.EvalDaysWrittenByRebuild, evals.MarkRebuild), and marks with cause rebuild; and one its
 // page logs in the commit that publishes the projects' default repositories carries the
 // publishing's (delivery.EvalDaysWrittenByDefaults), and marks with cause defaults. None of them
-// waits for a quiet (delivery.EvalDaysImmediate, markDirtyLocked). Every other change waits the
-// quiet. The mark is the change's own. The rewrite, the rebuild and the publishing each write what
-// they move in one transaction, so their changes reach the log together, and the one recompute
-// they make due answers them all. It answers how many marks it made, one for each change and view.
+// waits for a quiet (delivery.EvalDaysImmediate, markDirtyLocked). One the refresher's page wrote
+// of the days its changes name (delivery.EvalDaysWrittenByPage, evals' writePageDays) marks with
+// cause change and paces the view: it waits for no quiet either, but for viewPace after the
+// view's last recompute's read took its marks over (dirtyDue), since a burst of writes reaches
+// the refresher's pages and the pages commit one after another. Every other change waits the
+// quiet. The mark is the change's own. The rewrite, the rebuild, the publishing and the page's
+// write each write what they move in one transaction, so their changes reach the log together,
+// and the one recompute they make due answers them all. It answers how many marks it made, one
+// for each change and view.
 func (h *deliveryHub) markChangesLocked(g *hubGeneration, changes []delivery.Change, now time.Time) int {
 	marks := 0
 	for _, change := range changes {
@@ -466,9 +471,11 @@ func (h *deliveryHub) markChangesLocked(g *hubGeneration, changes []delivery.Cha
 				cause = deliveryCauseSettingsRewrite
 			}
 		}
+		paced := delivery.EvalDaysPaced(change)
 		for _, view := range g.views {
 			if change.Seq > max(view.seq, view.readingSeq) && view.touchedBy(change, now) {
 				h.markDirtyLocked(g, view, now, cause)
+				view.paced = view.paced || paced
 				marks++
 			}
 		}
@@ -480,7 +487,8 @@ func (h *deliveryHub) markChangesLocked(g *hubGeneration, changes []delivery.Cha
 // whatever their cause, so one recompute answers every mark made before its read takes them over
 // (deliveryHub.read). Four marks wait for no quiet (immediate): a subscribe's, whose sub waits
 // for its first answer, a settings rewrite's, a rebuild's and a publishing of the defaults'
-// (markChangesLocked). The quiet gathers a burst of changes into one recompute, and a rewrite, a
+// (markChangesLocked), and a page's write of its days waits for its pace alone (paced, set by
+// markChangesLocked). The quiet gathers a burst of changes into one recompute, and a rewrite, a
 // rebuild or a publishing has no burst left to gather, since the refresher writes what it moves in
 // one transaction, whose changes arrive in one drain. Its page has meanwhile waited for the
 // refresher's pass, which shares with the recompute the 2 s R14 gives the change.

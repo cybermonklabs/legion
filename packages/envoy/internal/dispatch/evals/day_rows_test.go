@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -665,4 +666,73 @@ func TestALargeNamedFigureReadBoundsItsDefinitionStatements(t *testing.T) {
 	if largest > 256<<10 {
 		t.Errorf("definition read sent %d parameter bytes, past 256 KiB", largest)
 	}
+}
+
+// TestAPagesWriteOfItsDaysCarriesThePageMark (dispatch://INFRA-2918, T33): the refresher's page
+// writes the days its changes name in one transaction marked a page's write (writePageDays,
+// delivery.EvalDaysWrittenByPage), so each eval_days change it logs of the delivery and CI evals
+// carries the mark the live hub paces the views it marks by (delivery.EvalDaysPaced); the walks'
+// writes of the first whole build carry none. Red where the page's write was unmarked.
+func TestAPagesWriteOfItsDaysCarriesThePageMark(t *testing.T) {
+	t.Parallel()
+	r := newRefresherRig(t)
+	ctx, pool := t.Context(), r.database.Pool
+	deliveries, _ := r.seedHistories(t)
+	marksSince := func(what string, after int64) map[string][]string {
+		t.Helper()
+		if _, err := delivery.DrainPending(ctx, pool); err != nil {
+			t.Fatalf("%s: drain the change log's outbox: %v", what, err)
+		}
+		changes, err := delivery.ChangesSince(ctx, pool, after, 100000)
+		if err != nil {
+			t.Fatalf("%s: read the changes after %d: %v", what, after, err)
+		}
+		marks := map[string][]string{}
+		for _, change := range changes {
+			if change.Kind == delivery.ChangeKindEvalDays && change.Ref != "" {
+				marks[change.RunKind] = append(marks[change.RunKind], change.Ref)
+			}
+		}
+		return marks
+	}
+	built := r.latestSeq(t)
+	r.settle(t)
+	if walked := marksSince("the first whole build", built); len(walked[delivery.EvalDaysWrittenByPage]) > 0 || len(walked[""]) == 0 {
+		t.Fatalf("the first whole build's walks logged the eval_days changes %v by mark, want some and none with the page's mark", walked)
+	}
+
+	var run delivery.DeliveryRun
+	var job delivery.DeliveryRunJob
+	for _, candidate := range deliveries.Runs {
+		for _, one := range deliveries.Jobs[candidate.RunID] {
+			if candidate.Kind == delivery.DeliveryRunKindDeploy && slices.Contains(deliveries.Settings.ProductionJobNames, one.Name) &&
+				one.Conclusion != nil && *one.Conclusion == delivery.DeliveryJobConclusionSuccess {
+				run, job = candidate, one
+			}
+		}
+	}
+	if job.Name == "" {
+		t.Fatal("the history holds no production job that succeeded, and the check needs one to fail")
+	}
+	before := r.latestSeq(t)
+	r.exec(t, "fail a production job", `update delivery_run_jobs set conclusion = 'failure' where repo = $1 and run_id = $2 and name = $3`, run.Repo, run.RunID, job.Name)
+	r.pass(t)
+	marks := marksSince("the page of a failed production job", before)
+	var paged []string
+	for mark, refs := range marks {
+		for _, ref := range refs {
+			slug := ref[strings.LastIndex(ref, "/")+1:]
+			if !slices.Contains(deliveryDaySlugs, slug) {
+				continue
+			}
+			if mark != delivery.EvalDaysWrittenByPage {
+				t.Errorf("the page of the failed job of run %d logged the eval_days change of %s with mark %q, want %q", run.RunID, ref, mark, delivery.EvalDaysWrittenByPage)
+			}
+			paged = append(paged, ref)
+		}
+	}
+	if len(paged) == 0 {
+		t.Fatalf("the page of the failed job of run %d logged no eval_days change of a delivery or CI eval: %v", run.RunID, marks)
+	}
+	t.Logf("the page of the failed job of run %d logged %d eval_days changes of the delivery and CI evals, each with the page's mark: %v", run.RunID, len(paged), paged)
 }

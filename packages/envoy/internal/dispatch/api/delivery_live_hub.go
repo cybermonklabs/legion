@@ -346,16 +346,18 @@ type deliveryView struct {
 	subs map[*deliverySub]struct{}
 	// dirty is set when a change can have moved the view's answer; immediate when the mark waits
 	// for no quiet: a sub waits for its first answer, or a settings rewrite's, a rebuild's or a
-	// publishing of the defaults' day rows arrived (markDirtyLocked). firstDirty and lastDirty time
-	// the coalescing, and notBefore holds a failed read's retry back. A recompute clears dirty and
-	// immediate once its read holds its change position (deliveryHub.read), not when it begins:
-	// whatever marked the view until then was committed before the reads that follow, which answer
-	// it.
-	dirty, immediate      bool
-	firstDirty, lastDirty time.Time
-	notBefore             time.Time
-	cause                 string
-	computing             bool
+	// publishing of the defaults' day rows arrived (markDirtyLocked); paced when the refresher's
+	// page's write of its days arrived (delivery.EvalDaysPaced, markChangesLocked), which waits for
+	// no quiet but holds viewPace after lastRead, when the last recompute's read took the view's
+	// marks over (dirtyDue). firstDirty and lastDirty time the coalescing, and notBefore holds a
+	// failed read's retry back. A recompute clears dirty, immediate and paced once its read holds
+	// its change position (deliveryHub.read, takeMarksLocked), not when it begins: whatever marked
+	// the view until then was committed before the reads that follow, which answer it.
+	dirty, immediate, paced bool
+	firstDirty, lastDirty   time.Time
+	notBefore, lastRead     time.Time
+	cause                   string
+	computing               bool
 	// reading is set once recompute's read holds its change position and takes the view's marks
 	// over, and until it installs that read's answer. heardIssues and heardSessions record what
 	// the events applied meanwhile acted on (applyEventLocked): each issue with whether it was a
@@ -533,6 +535,20 @@ const (
 	viewQuiet        = 250 * time.Millisecond
 	viewMaxWait      = time.Second
 	evalsViewMaxWait = 250 * time.Millisecond
+	// viewPace is the least time between two recomputes' reads of a view that the refresher's
+	// page's writes of their days mark (delivery.EvalDaysPaced): such a mark is due at once, as a
+	// rebuild's is, where no read of the view took its marks over in the last viewPace, and else
+	// viewPace after the last one did (dirtyDue), so a burst of them costs a recompute each quarter
+	// second, as the quiet holds a burst of other marks to. Each such write holds every day a page
+	// names of one family in one transaction, so the quarter second the quiet waited after it
+	// gathered nothing of it: replayed through the hub's rules, the eval_days changes a bench seed
+	// at a quarter of INFRA's rate logged under the Evals tab bench's phases A to D recomputed the
+	// delivery view 1.5 to 2 times as often under this pace as under the quiet (phase A 113 times
+	// in 55 s where the quiet made 64), at most 4 times in any second under either, and its
+	// slowest write showed about 250 ms sooner (phase A 1,169 ms after its commit where the quiet
+	// took 1,419, phase C 1,008 where it took 1,233); due at once with no pace, the same bursts
+	// made up to 16 recomputes in a second (dispatch://INFRA-2918, T33).
+	viewPace = 250 * time.Millisecond
 	// deliveryLiveRetry is how long a view whose read failed waits before the next.
 	deliveryLiveRetry = 5 * time.Second
 	// deliveryLivePage is how many changes one catch-up read takes.

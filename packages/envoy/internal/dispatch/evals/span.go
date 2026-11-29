@@ -601,6 +601,18 @@ func MarkRebuild(ctx context.Context, tx pgx.Tx) error {
 	return markCause(ctx, tx, delivery.EvalDaysWrittenByRebuild, "the rebuild of a span")
 }
 
+// writePageDays writes days, a page's own days of family that move no other day (writeNamed), in
+// one transaction with their stored figures folded (writeDays), that transaction marked a page's
+// write (delivery.EvalDaysWrittenByPage, markCause) before its first write of a day row; where
+// times is not nil, it records there when the write's steps ended. The Delivery page's live hub
+// recomputes a view such a change marks at once, but no sooner than a pace after the view's last
+// recompute began (delivery.EvalDaysPaced): the page's day rows arrive together, and a burst of
+// writes reaches the pages, each one such transaction a family, at the pace of the refresher's
+// passes. A walk's day writes stay unmarked, and their quiet gathers a batch of them.
+func (s *Store) writePageDays(ctx context.Context, family dayFamily, days []ProjectDay, builtBy string, times *dayWriteTimes) error {
+	return s.writeDaysAs(ctx, delivery.EvalDaysWrittenByPage, family, days, builtBy, true, nil, times)
+}
+
 // markCause sets, in tx, the transaction-local setting dispatch.eval_days_cause to cause, which
 // eval_days_change_log records as the run_kind of each eval_days change the transaction logs
 // (migration 20261117100014); what names the write in an error.
@@ -741,13 +753,13 @@ type keptMove struct {
 // theirs left (nameLeft). Where the days move no series' first input day, kept names no change of
 // a day the stored rows are whole through (or no walk or rebuild has served the family's rows yet),
 // and withPage is not set (the page's commit publishes no default move beside them), it writes
-// every day in one transaction of their own (writeProjectDays, through writeDays, which records the
-// write's times on the page's trace: dayWrite), by the stored first input days,
-// with its zero rows where the stored rows are whole through it (servingNext), and answers nil:
-// one commit, which logs one change of each eval the days moved. Where withPage is set with no
-// span to build, it answers a span write of the named days alone, so the page's commit writes them
-// with its default move. Otherwise it builds the span (span.go's rules) and answers the span write
-// the caller commits with its cursors, having written nothing.
+// every day in one transaction of their own, marked a page's write (writePageDays, through
+// writeDays, which records the write's times on the page's trace: dayWrite), by the stored first
+// input days, with its zero rows where the stored rows are whole through it (servingNext), and
+// answers nil: one commit, which logs one change of each eval the days moved. Where withPage is
+// set with no span to build, it answers a span write of the named days alone, so the page's commit
+// writes them with its default move. Otherwise it builds the span (span.go's rules) and answers
+// the span write the caller commits with its cursors, having written nothing.
 func (r *refresh) writeNamed(ctx context.Context, days *pageDays, kept *keptMove, withPage bool) (*spanWrite, error) {
 	if err := r.nameLeft(ctx, days); err != nil {
 		return nil, err
@@ -825,7 +837,7 @@ func (r *refresh) writeNamed(ctx context.Context, days *pageDays, kept *keptMove
 			}
 			return b, nil
 		}
-		if err := r.store.writeDays(ctx, family, written, r.build, true, nil, r.dayWrite(family.walk)); err != nil {
+		if err := r.store.writePageDays(ctx, family, written, r.build, r.dayWrite(family.walk)); err != nil {
 			return nil, err
 		}
 		for _, day := range written {

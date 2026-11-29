@@ -89,7 +89,9 @@ const (
 // write of a day row, and eval_days_change_log records that setting as the change's run_kind
 // (migration 20261117100014). The Delivery page's live hub recomputes an evals view such a change
 // marks at once, as it does for a rebuild's and a publishing of the defaults (EvalDaysImmediate),
-// where every other change waits the quiet that gathers a burst into one recompute.
+// and for a page's write of its days once a pace has passed since the view's last recompute
+// (EvalDaysPaced), where every other change waits the quiet that gathers a burst into one
+// recompute.
 //
 // It is also the RunKind of the eval_days change of no eval (SettingsApplied): the one change the
 // refresher logs where the page's commit that brings the day rows to the delivery settings moves
@@ -124,6 +126,23 @@ const EvalDaysWrittenByRebuild = "rebuild"
 // repository's, and the first paint of each marked cut, folded under the new defaults
 // (evals.foldMarkedFirstPaints), visible together, so a view of them is recomputed at once.
 const EvalDaysWrittenByDefaults = "defaults"
+
+// EvalDaysWrittenByPage is the RunKind of an eval_days change that the refresher's page wrote in
+// the one transaction of a family's days it names that move no other day (evals' writeNamed,
+// markPageWrite): the delivery and CI days, or one project's Legion days, that its changes, or the
+// days a write left owed, name, with their stored figures folded in the same transaction. Its day
+// rows arrive together, as a span's do, and a burst of writes reaches the refresher's pages
+// together too, each page one such transaction a family: the live hub recomputes a view such a
+// change marks at once, but no sooner than a pace after its last recompute began (EvalDaysPaced),
+// so a view under a burst still recomputes at most once a pace.
+const EvalDaysWrittenByPage = "page"
+
+// EvalDaysPaced reports whether change is an eval_days change the refresher's page wrote
+// (EvalDaysWrittenByPage): a view of it is recomputed at once, unless it began a recompute less
+// than the hub's pace before, and then once the pace has passed.
+func EvalDaysPaced(change Change) bool {
+	return change.Kind == ChangeKindEvalDays && change.RunKind == EvalDaysWrittenByPage
+}
 
 // DefaultsJudgingRef is the Ref of the change that says the project judging the delivery views
 // moved (EvalDaysWrittenByDefaults).
