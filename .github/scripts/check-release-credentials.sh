@@ -114,14 +114,14 @@
 # action and no DEPENDENCY_USES entry is read through that action's action.yml: a composite action's
 # steps are read as a job's steps are (each `run:` under its own `shell:`), and any other kind of
 # action, or one this check cannot read, runs dependency code. Each step's walk reads each local
-# action folder once, so a cycle ends and nesting costs one read per action; a folder outside the
-# checkout, with `..` and symbolic links resolved, is one this check cannot read and never reads.
-# Command position is found by `.github/scripts/shell_commands.py#commands_of`, whose docstring
-# gives the rules it reads a `run:` by, as bash does: comments, quotes, line joins, substitutions,
-# redirections, the assignments and keywords before a command, and an interpreter, `-c` or `eval`
-# looked through. A variable in command position (`"$tool" build`), a command behind `xargs` or
-# `nohup`, or a program not on the list passes here; the job-level tripwire (`release-push.sh
-# no-credential`) and review hold the rest.
+# action folder once, so a cycle ends and nesting costs one read per action; a folder or an action
+# file outside the checkout, every symbolic link followed, is one this check cannot read and never
+# reads. Command position is found by `.github/scripts/shell_commands.py#commands_of`, whose
+# docstring gives the rules it reads a `run:` by, as bash does: comments, quotes, line joins,
+# substitutions, redirections, the assignments and keywords before a command, and an interpreter,
+# `-c` or `eval` looked through. A variable in command position (`"$tool" build`), a command behind
+# `xargs` or `nohup`, or a program not on the list passes here; the job-level tripwire
+# (`release-push.sh no-credential`) and review hold the rest.
 #
 # What this check is for, so it is held to the right bar: it pins the release workflows' shape
 # against drift — a later well-meant edit that puts dependency code, a cache or a credential in the
@@ -182,8 +182,8 @@ RELEASE = Path(".github/workflows/release.yaml")
 LISTENER = Path(".github/workflows/release-envoy-listener.yaml")
 INFRA = Path(".github/workflows/release-envoy-infra.yaml")
 NOTES_NAMES = Path(".github/workflows/release-notes-names.yaml")
-# The repository's checkout, where the script cds before Python runs: a local action's folder is
-# read only inside it.
+# The repository's checkout, where the script cds before Python runs: a local action's folder and
+# action file are read only inside it, every symbolic link followed.
 CHECKOUT = Path.cwd().resolve()
 
 # What makes a job credentialed: one of these scopes, or the deploy key's name anywhere in it, by
@@ -356,12 +356,20 @@ NO_SCOPE = Mapping()
 NO_SCOPE.lines = {}
 
 
+def resolved(path: Path) -> Path | None:
+    """path with every symbolic link followed, or None where that fails: a loop, a missing path or
+    a NUL byte. Strict, because Python 3.12's non-strict realpath stops at a loop and drops a `..`
+    after it as text, which can name a link out of the checkout."""
+    try:
+        return Path(os.path.realpath(path, strict=True))
+    except (OSError, ValueError):
+        return None
+
+
 def local_action_code(uses: str, seen: set[Path]) -> str | None:
     """How a local action runs dependency code, read off its action.yml in the checkout: each step
     of a composite action as dependency_code reads a job's step, under no job or workflow default;
-    any other kind of action, or one this check cannot read, as dependency code itself. seen holds
-    the folders the step's walk has visited (composite_steps), so an action visited before adds
-    nothing."""
+    any other kind of action, or one this check cannot read, as dependency code itself."""
     steps, unread = composite_steps(uses, seen)
     if unread:
         return unread
@@ -375,14 +383,14 @@ def local_action_code(uses: str, seen: set[Path]) -> str | None:
 
 def composite_steps(uses: str, seen: set[Path]) -> tuple[list, str | None]:
     """A local action's steps, read off its action.yml in the checkout, or none and why it cannot
-    be read as a composite action's (a folder outside the checkout, with `..` and symbolic links
-    resolved, which it never opens; no action.yml; YAML that does not parse; another kind of
-    action). The one reader local_action_code and action_uses share: seen holds the folders the
-    step's walk has visited, each one entered before its action.yml is looked for, so each is read
-    once and one visited before gives no steps and no reason. os.path.realpath, unlike
-    Path.resolve on Python 3.12, raises nothing on a symbolic-link loop: such a folder has no
-    action.yml to read."""
-    directory = Path(os.path.realpath(CHECKOUT / uses))
+    be read as a composite action's (a folder that does not resolve; a folder or an action file
+    outside the checkout, every symbolic link followed, which it never opens; no action.yml; YAML
+    that does not parse; another kind of action). The one reader local_action_code and action_uses
+    share: seen holds the folders the step's walk has visited, and one visited before gives no
+    steps and no reason."""
+    directory = resolved(CHECKOUT / uses)
+    if directory is None:
+        return [], "has no action.yml in the checkout for this check to read"
     if not directory.is_relative_to(CHECKOUT):
         return [], "is outside the repository's checkout"
     if directory in seen:
@@ -391,8 +399,13 @@ def composite_steps(uses: str, seen: set[Path]) -> tuple[list, str | None]:
     files = [directory / name for name in ("action.yml", "action.yaml") if (directory / name).is_file()]
     if not files:
         return [], "has no action.yml in the checkout for this check to read"
+    action_file = resolved(files[0])
+    if action_file is None:
+        return [], "has no action.yml in the checkout for this check to read"
+    if not action_file.is_relative_to(CHECKOUT):
+        return [], f"has an {files[0].name} outside the repository's checkout"
     try:
-        action = yaml.load(files[0].read_text(), Loader=LineLoader)
+        action = yaml.load(action_file.read_text(), Loader=LineLoader)
     except yaml.YAMLError:
         return [], f"has a {files[0].name} that is not valid YAML"
     runs = action.get("runs") if isinstance(action, Mapping) else None
@@ -404,9 +417,8 @@ def composite_steps(uses: str, seen: set[Path]) -> tuple[list, str | None]:
 
 def action_uses(uses: str, seen: set[Path]) -> list[str]:
     """The remote actions a step's `uses:` brings into its job: itself, or, for a local composite
-    action, every remote `uses:` of its steps at any depth, each action read once in the step's
-    walk (composite_steps). A local action this check cannot read brings one entry that names it
-    and why, which no allow-list holds."""
+    action, every remote `uses:` of its steps at any depth. A local action this check cannot read
+    brings one entry that names it and why, which no allow-list holds."""
     if not uses.startswith("./"):
         return [uses]
     steps, unread = composite_steps(uses, seen)
@@ -421,8 +433,7 @@ def action_uses(uses: str, seen: set[Path]) -> list[str]:
 
 def dependency_code(step: Mapping, job: Mapping, workflow: Mapping, seen: set[Path]) -> str | None:
     """How the step runs dependency code (`runs 'bun'`, `uses 'actions/setup-go@…'`, `runs its body
-    under shell 'python', not bash or sh`, `uses './.github/actions/x', whose step …`), or None.
-    seen holds the local action folders the step's walk has visited (composite_steps)."""
+    under shell 'python', not bash or sh`, `uses './.github/actions/x', whose step …`), or None."""
     found = []
     uses = step.get("uses")
     if isinstance(uses, str) and uses.lower().startswith(DEPENDENCY_USES):

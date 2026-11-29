@@ -1291,17 +1291,17 @@ check "names the linked folder as outside the checkout" \
   "$(contains "$out" "uses './.github/actions/beside', which is outside the repository's checkout")"
 check "never reads its action.yml (read: $reads)" "$(is "$reads" 0)"
 
-# A link that loops is a folder this check cannot read, reported as one, not a crash (Python
-# 3.12's Path.resolve raises on a loop).
-root=$(fixture loop-symlink)
-mkdir -p "$root/.github/actions"
-ln -s loop "$root/.github/actions/loop"
-mutate "$root/$RELEASE" $'      - run: echo hello\n' $'      - uses: ./.github/actions/loop\n'
+root=$(fixture outside-action-file)
+record_reads "$root"
+mkdir -p "$root/.github/actions/linked"
+ln -s "$work/beside-checkout/action.yml" "$root/.github/actions/linked/action.yml"
+mutate "$root/$RELEASE" $'      - run: echo hello\n' $'      - uses: ./.github/actions/linked\n'
 run_check "$root"
-check "a symbolic link that loops: exits 1" "$(is "$status" 1)"
-check "names it as an action with no action.yml" \
-  "$(contains "$out" "uses './.github/actions/loop', which has no action.yml in the checkout for this check to read")"
-check "reports it, not a traceback" "$(is "$(contains "$out" "Traceback")" false)"
+reads=$(reads_of "$root")
+check "a symbolic link for action.yml to a file outside the checkout: exits 1" "$(is "$status" 1)"
+check "names the linked action.yml as outside the checkout" \
+  "$(contains "$out" "uses './.github/actions/linked', which has an action.yml outside the repository's checkout")"
+check "never reads its action.yml (read: $reads)" "$(is "$reads" 0)"
 
 root=$(fixture outside-names)
 record_reads "$root"
@@ -1312,6 +1312,49 @@ check "./../ in a names job's step: exits 1" "$(is "$status" 1)"
 check "the names job's walk refuses it as an action off the allow-list" \
   "$(contains "$out" "which brings in './../beside-checkout (is outside the repository's checkout)', which is not on the checker's allow-list")"
 check "neither walk reads its action.yml (read: $reads)" "$(is "$reads" 0)"
+
+echo "case: a symbolic link that loops is refused as an action with no action.yml, not a crash, and a .. after it does not leave the checkout"
+# A link that loops is a folder this check cannot read, reported as one, not a crash.
+root=$(fixture loop-symlink)
+mkdir -p "$root/.github/actions"
+ln -s loop "$root/.github/actions/loop"
+mutate "$root/$RELEASE" $'      - run: echo hello\n' $'      - uses: ./.github/actions/loop\n'
+run_check "$root"
+check "a symbolic link that loops: exits 1" "$(is "$status" 1)"
+check "names it as an action with no action.yml" \
+  "$(contains "$out" "uses './.github/actions/loop', which has no action.yml in the checkout for this check to read")"
+check "reports it, not a traceback" "$(is "$(contains "$out" "Traceback")" false)"
+
+# Python 3.12's non-strict realpath stops at the loop and drops the `..` as text, so a check
+# resolving that way would read `evil`'s target outside the checkout.
+root=$(fixture loop-dotdot-outside)
+record_reads "$root"
+mkdir -p "$root/.github/actions"
+ln -s loop "$root/.github/actions/loop"
+ln -s "$work/beside-checkout" "$root/.github/actions/evil"
+mutate "$root/$RELEASE" $'      - run: echo hello\n' $'      - uses: ./.github/actions/loop/../evil\n'
+run_check "$root"
+reads=$(reads_of "$root")
+check "a looping link followed by .. and a link outside the checkout: exits 1" "$(is "$status" 1)"
+check "names it as an action with no action.yml" \
+  "$(contains "$out" "uses './.github/actions/loop/../evil', which has no action.yml in the checkout for this check to read")"
+check "never reads an action.yml (read: $reads)" "$(is "$reads" 0)"
+check "reports it, not a traceback" "$(is "$(contains "$out" "Traceback")" false)"
+
+echo "case: a uses: path holding a NUL byte is refused as an action with no action.yml, not a crash"
+root=$(fixture nul-uses)
+mutate "$root/$RELEASE" $'      - run: echo hello\n' $'      - uses: "./.github/actions/x\\0y"\n'
+# Capture to a file before stripping NUL bytes: command substitution strips NULs with a bash
+# warning, and PIPESTATUS after a command substitution would not see a pipeline inside it.
+set +e
+(cd "$root" && "./.github/scripts/check-release-credentials.sh") >"$root/out" 2>&1
+status=$?
+set -e
+out=$(tr -d '\000' <"$root/out")
+check "a uses: path holding a NUL byte: exits 1" "$(is "$status" 1)"
+check "names it as an action with no action.yml" \
+  "$(contains "$out" "which has no action.yml in the checkout for this check to read")"
+check "reports it, not a traceback" "$(is "$(contains "$out" "Traceback")" false)"
 
 echo "case: the term list in a build job's verify-build step is refused, as any secret but GITHUB_TOKEN is"
 root=$(fixture terms-in-build-job)
