@@ -45,11 +45,7 @@ func requireHeldLeaseRetries(t *testing.T, fake *clocktest.Fake, logs *storetest
 	t.Helper()
 	var retry time.Time
 	for skipped := 1; skipped <= 2; skipped++ {
-		armed := fake.AwaitArmed(t, "the "+lease+" loop's retry timer after it found the lease held", 1)
-		if len(armed) != 1 {
-			t.Fatalf("the %s loop armed %v after it found the lease held; want one retry timer", lease, armed)
-		}
-		retry = armed[0]
+		retry = editNoticeLoopOneTimer(t, fake, "the "+lease+" loop's retry timer after it found the lease held")
 		if wait := retry.Sub(fake.Now()); wait < gap || wait > gap+gap/10 {
 			t.Fatalf("the %s loop's retry %d waits %v; want its gap %v plus up to a tenth", lease, skipped, wait, gap)
 		}
@@ -86,20 +82,6 @@ func newExcerptLeaseRunner(t *testing.T, database *store.Store, fake *clocktest.
 	service := New(deps)
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), service) })
 	return service
-}
-
-func runExcerptLeaseLoop(t *testing.T, service *Service, leases *pgxpool.Pool) {
-	t.Helper()
-	ctx, cancel := context.WithCancel(testwait.Context(t))
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		service.RunReferenceExcerptReconciliation(ctx, leases, nil)
-	}()
-	testcleanup.Add(t, func() {
-		cancel()
-		testwait.Receive(t, "the excerpt reconciliation to return once its context ended", done)
-	})
 }
 
 // Two envoy-dispatch processes reconcile one database's reference excerpts, each through
@@ -144,12 +126,16 @@ func TestTwoExcerptReconciliationRunnersNeverPassAtOnceAndBothPass(t *testing.T)
 		t.Fatalf("hold refs: %v", err)
 	}
 
-	runExcerptLeaseLoop(t, first, firstLeases)
+	runEditNoticeLoop(t, "the excerpt reconciliation", func(ctx context.Context) {
+		first.RunReferenceExcerptReconciliation(ctx, firstLeases, nil)
+	})
 	pid := testwait.Receive(t, "the first runner's marking statement to identify its backend", started.pid)
 	if _, early := storetest.WaitForQueuedBehind(t, gate, pid, firstPassed); early {
 		t.Fatalf("the first runner finished its attempt before backend %d queued behind the refs gate", pid)
 	}
-	runExcerptLeaseLoop(t, other, secondLeases)
+	runEditNoticeLoop(t, "the excerpt reconciliation", func(ctx context.Context) {
+		other.RunReferenceExcerptReconciliation(ctx, secondLeases, nil)
+	})
 	// The second runner's boot attempt and first retry both find the lease held.
 	retry := requireHeldLeaseRetries(t, secondClock, logs, referenceExcerptLease, referenceExcerptSchedule.minGap)
 	if ran := countExcerptLeaseLines(logs.String(), "dispatch duty: leased pass ran", referenceExcerptLease); ran != 0 {

@@ -135,9 +135,8 @@ const (
 )
 
 // editNoticeMinGap is the least time between sweep starts, whatever woke them
-// (duty.WokenLoop.MinGap). Five seconds was the period of the timer this loop replaced, so
-// under load it sweeps no more often than before and a notice goes within five seconds of its
-// due time. A sweep that finds its lease held waits this gap plus up to a tenth before retrying.
+// (duty.WokenLoop.MinGap), so a notice goes within five seconds of its due time. A sweep that
+// finds its lease held waits this gap plus up to a tenth before retrying.
 const editNoticeMinGap = 5 * time.Second
 
 // dueEditNotices lists the documents whose quiet window has ended, oldest first. It is read with no

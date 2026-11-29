@@ -101,16 +101,10 @@ const (
 // none, so one broken document does not hold the rest back. Retries wait on the service's clock.
 // It returns once no drift is left, the retries are spent, or ctx ends.
 func (s *Service) RunTaskProgressReconciliation(ctx context.Context) {
-	s.runTaskProgressReconciliation(ctx, taskProgressBootRetryFirst)
-}
-
-// runTaskProgressReconciliation runs the boot pass, then waits on the service's clock between
-// passes while drift remains.
-func (s *Service) runTaskProgressReconciliation(ctx context.Context, firstRetry time.Duration) {
 	if !s.ReconcileTaskProgress(ctx) {
 		return
 	}
-	wait := firstRetry
+	wait := taskProgressBootRetryFirst
 	for range taskProgressBootRetries {
 		select {
 		case <-ctx.Done():
