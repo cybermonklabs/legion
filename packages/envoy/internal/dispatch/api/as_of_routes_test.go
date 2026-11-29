@@ -365,15 +365,18 @@ func TestAnAnswersRowRefusesAMalformedOrFutureAsOf(t *testing.T) {
 	if route.Handler == nil {
 		t.Fatalf("the table mounts no row %s", name)
 	}
-	now := databaseNow(t, database.Pool)
-	past := now.Add(-time.Hour).UTC().Truncate(time.Second)
+	past := databaseNow(t, database.Pool).Add(-time.Hour).UTC().Truncate(time.Second)
 	pastText := past.Format(time.RFC3339)
 	for _, row := range []struct {
 		name   string
 		values []string
 		// query, when it is set, is the request's query as it is sent, in place of values:
 		// url.Values.Encode would escape what makes it malformed.
-		query   string
+		query string
+		// future, when it is set, sends as_of one second after the database's now(), read just
+		// before the request: the gate compares as_of with a now it reads itself, so the second
+		// between the two reads covers this request alone, not the rows sent before it.
+		future  bool
 		wantCut string
 	}{
 		{name: "not a time", values: []string{"yesterday"}},
@@ -385,7 +388,7 @@ func TestAnAnswersRowRefusesAMalformedOrFutureAsOf(t *testing.T) {
 		{name: "a percent sign that escapes nothing", query: asOfParameter + "=" + pastText + "%"},
 		{name: "an escape that is no hex", query: asOfParameter + "=%zz"},
 		{name: "a semicolon", query: asOfParameter + "=" + pastText + ";x"},
-		{name: "one second after the database's now", values: []string{now.Add(time.Second).UTC().Format(time.RFC3339Nano)}},
+		{name: "one second after the database's now", future: true},
 		{
 			name:    "nine fractional digits, taken rounded down",
 			values:  []string{past.Format("2006-01-02T15:04:05") + ".999999999Z"},
@@ -396,7 +399,10 @@ func TestAnAnswersRowRefusesAMalformedOrFutureAsOf(t *testing.T) {
 			recorder := &cutRecorder{}
 			route.Handler = recorder.handler
 			query := row.query
-			if query == "" {
+			switch {
+			case row.future:
+				query = url.Values{asOfParameter: {databaseNow(t, database.Pool).Add(time.Second).UTC().Format(time.RFC3339Nano)}}.Encode()
+			case query == "":
 				query = url.Values{asOfParameter: row.values}.Encode()
 			}
 			response := httptest.NewRecorder()
