@@ -11,6 +11,7 @@
 package stacktest
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"regexp"
@@ -32,9 +33,11 @@ const maxStackEnv = "ENVOY_TEST_MAX_STACK_BYTES"
 // ignores it.
 const raceOptionsEnv = "GORACE"
 
-// childWaitDelay is how long Under's wait for a child it killed gives a process the child
-// started, which still holds the child's output, before it closes that output itself and returns
-// what was read. It bounds nothing a child does while it runs.
+// childWaitDelay is how long Under's wait for a child, once the child has exited or been killed,
+// gives a process the child started, which still holds the child's output, before it closes that
+// output itself and returns what was read (exec.Cmd.WaitDelay). It decides no verdict: after a
+// child that exited on its own and wrote its PASS line, Under takes the exec.ErrWaitDelay it can
+// cause as that pass (dispatch://INFRA-3149/comment/df2452c5-2ef9-4092-a953-25981d077abb).
 const childWaitDelay = 10 * time.Second
 
 // Under runs body with every goroutine's stack capped at maxStackBytes.
@@ -82,7 +85,13 @@ func Under(t *testing.T, maxStackBytes int, body func(t *testing.T), env ...stri
 	if err == nil && hasVerdict(string(output), "SKIP", t.Name()) {
 		t.Skipf("under a %d-byte stack cap, %s skipped:\n%s", maxStackBytes, t.Name(), output)
 	}
-	if ran := hasVerdict(string(output), "PASS", t.Name()); err != nil || !ran {
+	ran := hasVerdict(string(output), "PASS", t.Name())
+	if errors.Is(err, exec.ErrWaitDelay) && ran {
+		// The child exited on its own (the context had not ended), with status 0 and its PASS
+		// line written: only a process it started still held its output past childWaitDelay.
+		err = nil
+	}
+	if err != nil || !ran {
 		t.Fatalf("under a %d-byte stack cap, %s: %v\n%s", maxStackBytes, t.Name(), err, output)
 	}
 }
