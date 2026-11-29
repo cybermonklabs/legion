@@ -95,6 +95,7 @@ func setCorpusFirstSpec(t testing.TB, ctx context.Context, database *store.Store
 // rule, with no corpus and no database: a pointer into another issue's spec is taken out, one
 // into the issue's own spec is kept, and a spec with no pointer out is written as it is.
 func TestACorpusSpecIsWrittenWithoutItsPointersIntoOtherDocuments(t *testing.T) {
+	t.Parallel()
 	const own, other = "dispatch://CORE-2/spec#b-r1", "dispatch://CORE-1/spec#b-r9"
 	spec := ":::requirement{#r1}\nThe page lists every open ask.\n:::\n\n" +
 		":::check{#k1 serves=\"" + other + " " + own + "\" when=\"after_merge\"}\nNo answered ask is drawn.\n:::\n"

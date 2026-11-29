@@ -2055,6 +2055,31 @@ set -e
 check "an empty legion list: exits 1 with legion-targets' message, writing no notice" \
   "$(is "$rc|$(contains "$out" "^$empty_list\$")|$(find "$nf/notices" -type f 2>/dev/null | wc -l)" '1|true|0')"
 
+echo "Case: go-release-notices.sh refuses each failed target list read"
+mkdir -p "$nf/packages/daemon" "$nf/scripts" "$nf/bin"
+printf '#!/usr/bin/env bash\nprintf "notice\\n" > "$1"\n' > "$nf/scripts/go-third-party-notices.sh"
+chmod +x "$nf/scripts/go-third-party-notices.sh"
+printf '{"legion":["linux/amd64"],"envoy":[]}\n' > "$nf/.github/go-release-targets.json"
+printf '{"agent-secrets-client":[]}\n' > "$nf/.github/agent-secrets-client-targets.json"
+printf '{"envoy-infra":[]}\n' > "$nf/.github/envoy-infra-targets.json"
+cat > "$nf/bin/jq" <<'JQ'
+#!/usr/bin/env bash
+# Match the loop's read, not the separate legion-targets read of the same file.
+if [ "$#" = 3 ] && [ "$3" = "$FAIL_TARGETS" ]; then exit 42; fi
+exec "$REAL_JQ" "$@"
+JQ
+chmod +x "$nf/bin/jq"
+for target_list in go-release-targets agent-secrets-client-targets envoy-infra-targets; do
+  set +e
+  out=$(REAL_JQ="$(command -v jq)" FAIL_TARGETS=".github/$target_list.json" PATH="$nf/bin:$PATH" \
+    "$nf/.github/scripts/go-release-notices.sh" "$nf/notices" 2>"$nf/err")
+  rc=$?
+  set -e
+  check "a failed $target_list read prints no notice summary (got $rc|$out)" \
+    "$(is "$rc|$out" '1|')"
+  check "names the unread file" "$(contains "$(<"$nf/err")" "could not read targets from .github/$target_list.json")"
+done
+
 echo
 echo "Case: no-credential names a reachable credential and never shows it"
 # Each case runs the tripwire from a clean clone under an environment of only PATH, a throwaway
