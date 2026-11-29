@@ -451,3 +451,95 @@ test("a press on a row puts the caret where it lands @phone", async ({ browser }
     );
   });
 });
+
+/** A decision of the issue's decisions document: its heading, and the paragraph under it, which
+ *  the outline draws in the decision's row with the heading, and the word of it pressed. */
+const DECISION = {
+  heading: "The table keeps the writes",
+  pressed: {
+    at: 3,
+    word: "append",
+    words: "The file loses a write when two agents append together.",
+  },
+} as const;
+
+/** One issue whose decisions document holds one decision, a heading and a paragraph under it,
+ *  written through `e2e/api.ts` as alice. */
+async function seedDecision(): Promise<{
+  readonly decisionsArtifactId: string;
+  readonly key: string;
+}> {
+  await createProject({ key: PROJECT, name: "Acme" });
+  const issue = await createIssue({
+    force: true,
+    project: PROJECT,
+    spec: ":::requirement{#r-one}\nOne statement of the issue.\n:::\n",
+    title: "A press on a decision's words",
+  });
+  const decisions = await createIssueArtifact(issue.key, {
+    content: `## ${DECISION.heading}\n\n${DECISION.pressed.words}\n`,
+    name: "decisions.md",
+  });
+  return { decisionsArtifactId: decisions.artifact.id, key: issue.key };
+}
+
+// R8: a decision's row takes a caret, and its words are its heading and the paragraph under it,
+// so a press on a word of that paragraph opens its editor with the caret in that word, where the
+// press landed, and a letter typed goes in there and is stored there; it is then taken out again.
+// SLOW(>=2s): an issue seeded with a spec and a decisions document, one load of the page read
+// once it has gone quiet, and one press followed by a letter typed, stored and taken out again.
+test("a press on the words under a decision's heading puts the caret where it lands @phone", async ({
+  browser,
+}, testInfo) => {
+  test.setTimeout(120_000);
+  const phone = testInfo.project.name === "iphone";
+  await phase(browser, seedDecision, async (page, seeded) => {
+    await page.setViewportSize(phone ? PHONE : DESKTOP);
+    const load = watchApiRequests(page);
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+    await expectIssuePageDrawn(page);
+    await expectOpeningLanded(page);
+    await expectLoadSettled(load);
+    await focusThePage(page);
+    const decision = page
+      .locator('[data-node-row][data-node-type="decision"]')
+      .filter({ hasText: DECISION.heading })
+      .first();
+    await expect(
+      decision,
+      "the outline draws the decision's row unmarked as taking typing"
+    ).toHaveAttribute("data-editable", "");
+    await expect(
+      decision.locator("[data-node-words]").first(),
+      "the decision's row does not draw the paragraph under its heading"
+    ).toContainText(DECISION.pressed.words);
+
+    const { at, word, words } = DECISION.pressed;
+    const before = await storedMarkdown(seeded.decisionsArtifactId);
+    await pressAt(page, await wordPoint(page, decision, DECISION.pressed, "decision"), phone);
+    await expect
+      .poll(() => caretInNode(page), { message: "a press on the text opened no editor" })
+      .toBe(true);
+    await expect
+      .poll(() => caretWord(page, "selection"), {
+        message: `a press ${at} characters into "${word}" under the decision's heading put the caret elsewhere`,
+      })
+      .toEqual({ offset: at, word });
+    await page.keyboard.type(TYPED);
+    await expect
+      .poll(() => storedMarkdown(seeded.decisionsArtifactId), {
+        message: "the letter typed in the decision was not stored where the press landed",
+      })
+      .toContain(words.replace(word, `${word.slice(0, at)}${TYPED}${word.slice(at)}`));
+    await page.keyboard.press("Backspace");
+    await expect
+      .poll(() => storedMarkdown(seeded.decisionsArtifactId), {
+        message: "the stored decisions document is not as it was before the press",
+      })
+      .toBe(before);
+    await page.keyboard.press("Escape");
+    await expect
+      .poll(() => caretInNode(page), { message: "Escape left the caret in the decision" })
+      .toBe(false);
+  });
+});
