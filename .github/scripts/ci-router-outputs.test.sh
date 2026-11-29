@@ -15,14 +15,19 @@
 # nothing. Two copies of ci.yaml, each with one label literal broken, show that a broken term
 # fails its case rather than leaving the set.
 #
-# It fixes the terms of three outputs the changes job does not have yet, each with the job it
-# gates (dispatch://INFRA-5794/spec#b-r8): daemon_live and agent_harness held, lifted on a pull
+# It fixes the terms of three outputs the sibling children add, each with the job it gates
+# (dispatch://INFRA-5794/spec#b-r8): daemon_live and agent_harness held, lifted on a pull
 # request by full-ci or lane:<own name> alone, and named as that label names them, with an
 # underscore; kind on no pull request whatever the labels, and on a merge group or a dispatch its
 # filter selects, or on every-job. A copy of ci.yaml with the three written so passes; a kind
 # written as a held output, an agent_harness lifted by lane:agent-harness, a daemon_live lifted by
 # lane:agent_harness and an agent_harness written agent-harness, with a dash, each fail, naming
-# the output; and this ci.yaml is held to the same terms for each of the three it has.
+# the output; and this ci.yaml is held to the same terms for each of the three it has. This
+# ci.yaml's kind carries the dispatch input's term beside them (dispatch://INFRA-5795/spec#b-r2):
+# a dispatch of a branch given kind=true runs it whatever its filter says, one not given it runs
+# it by its filter, and no other event reads the input; a copy whose kind is true on every merge
+# group fails the case of a group its filter does not select, and one without the input's term
+# leaves a dispatch that asks for kind off.
 #
 # It holds a dispatched run's selection and the workflow's cancel key the same way, through the
 # changes job's own steps and the workflow's own `concurrency:`
@@ -296,6 +301,86 @@ broken=$(copy_with "$work/siblings-kind-held" ci.yaml "$ref_line" "$(held_term k
 got=$(sibling_terms "$broken" "$sibling_filters")
 check "full-ci and lane:kind turn it on, and say so" \
   "$(is "$(grep '^kind: ' <<<"$got" | tr '\n' '|')" "kind: a pull request under full-ci its filter selects turns it on|kind: a pull request under lane:kind its filter selects turns it on|")"
+
+# The kind output of this ci.yaml carries one term beside the base's (dispatch://INFRA-5795/spec#b-r2):
+# a dispatch that asks for kind with the workflow_dispatch input `kind` runs it, whatever the kind
+# filter says of the branch's diff, and only a dispatch reads the input. The rows above hold the
+# base's terms; these hold the input's, on this ci.yaml.
+kind_input="github.event_name == 'workflow_dispatch' && inputs.kind && 'true' || "
+echo "case: a dispatch of a branch that asks for kind runs it, and one that does not runs it by its filter"
+asked=$(outputs --event workflow_dispatch --ref refs/heads/feature --input kind=true --verdicts false)
+unasked=$(outputs --event workflow_dispatch --ref refs/heads/feature --verdicts false)
+check "this ci.yaml's kind output carries the input's term" \
+  "$(is "$(grep -cF "      kind: \${{ steps.scope.outputs.every_job && 'true' || $kind_input" "$repo/.github/workflows/ci.yaml")" 1)"
+check "kind=true with the kind filter saying no: kind is true" "$(is "$(value "$asked" kind)" true)"
+check "  and every other output is as the same dispatch without the input has it" "$(others_equal "$asked" "$unasked" kind)"
+check "the same dispatch without the input: kind is false" "$(is "$(value "$unasked" kind)" false)"
+check "kind=false: kind is false" \
+  "$(is "$(value "$(outputs --event workflow_dispatch --ref refs/heads/feature --input kind=false --verdicts false)" kind)" false)"
+check "kind=false with the kind filter saying yes: kind is true, by its filter" \
+  "$(is "$(value "$(outputs --event workflow_dispatch --ref refs/heads/feature --input kind=false --verdicts false --verdict kind=true)" kind)" true)"
+check "the input given to a pull request, which no dispatch input reaches, turns nothing on" \
+  "$(is "$(value "$(outputs --event pull_request --input kind=true --verdicts false --verdict kind=true)" kind)" false)"
+check "nor to a merge group its filter does not select" \
+  "$(is "$(value "$(outputs --event merge_group --input kind=true --verdicts false)" kind)" false)"
+
+echo "case: a kind output true on every merge group fails the case of a group its filter does not select"
+broken=$(copy_with "$work/kind-every-merge-group" ci.yaml "$kind_input" \
+  "github.event_name == 'merge_group' && 'true' || $kind_input")
+got=$(sibling_terms "$broken" "$filters")
+check "a merge group its filter does not select turns it on, and it says so" \
+  "$(is "$(grep '^kind: ' <<<"$got")" "kind: a merge group its filter does not select turns it on")"
+
+echo "case: a kind output without the input's term leaves off a dispatch that asks for kind"
+broken=$(copy_with "$work/kind-no-input" ci.yaml "$kind_input" "")
+check "kind=true with the kind filter saying no: kind is false" \
+  "$(is "$(value "$(outputs_of "$broken" --event workflow_dispatch --ref refs/heads/feature --input kind=true --verdicts false)" kind)" false)"
+
+# The paths dispatch://INFRA-5795/spec#b-r5 names among what the kind job reads, each as a list of
+# one changed file (the file itself, or a file the job reads under the directory it names), matched
+# with the pinned dorny/paths-filter's own matcher (workflow_paths.PathsFilter, under the changes
+# job's some-with-excludes) against the kind filter the changes job computed: each must select
+# kind. The kind job's actions are its own two and the three it uses; under packages/daemon, a file
+# of the rig the tests import; under packages/envoy, the listener the tree rig builds; and of
+# worker.Dockerfile's inputs, the file and its context's .dockerignore, whose COPY sources
+# check-image-trigger-paths.sh holds the filter to whole. The control takes out of a copy of the
+# filter each pattern that matches a file of this tree under deploy/kubernetes/, and that case then
+# fails.
+kind_reads=(bun.lock package.json .bun-version .github/ci-images.yaml .github/ci-tools.yaml .github/workflows/ci.yaml
+  .github/actions/kind/action.yml .github/actions/kind/image/action.yml .github/actions/go-test-upload/action.yml
+  .github/actions/install-gotestsum/action.yml .github/actions/setup-bun/action.yml go.work
+  deploy/kubernetes/operator-route/pod.yml .github/scripts/ci-tools.sh .github/scripts/test-fence.sh
+  .github/scripts/go-test.sh packages/daemon/internal/kindtest/kindtest.go packages/envoy/cmd/listener/main.go
+  packages/pi-envoy/package.json packages/pi-legion/package.json scripts/e2e/lib/kind-sandbox.sh
+  scripts/e2e/leak-guard-image-probe.sh packages/daemon/docker/worker.Dockerfile .dockerignore)
+# kind_misses <filters file> <path>...: each path, a list of one changed file, the file's kind
+# filter does not select, one per line.
+kind_misses() {
+  PYTHONPATH="$script_dir" python3 - "$@" <<'PY'
+import sys
+import yaml
+from workflow_paths import PathsFilter
+kind = PathsFilter(list((yaml.safe_load(open(sys.argv[1])) or {}).get("kind") or []), "some-with-excludes")
+for path in sys.argv[2:]:
+    if not kind.covers(path):
+        print(path)
+PY
+}
+echo "case: each path the spec names among the kind job's reads selects kind, by the paths filter's own matcher"
+check "the computed filters hold a kind filter" "$(is "$(grep -c '^kind:' "$filters")" 1)"
+check "each of the ${#kind_reads[@]} selects it" "$(is "$(kind_misses "$filters" "${kind_reads[@]}" | tr '\n' ' ')" "")"
+PYTHONPATH="$script_dir" python3 - "$filters" "$work/kind-no-deploy.yaml" "$(git -C "$repo" ls-files deploy/kubernetes)" <<'PY'
+import sys
+import yaml
+from workflow_paths import glob_regex
+filters = yaml.safe_load(open(sys.argv[1]))
+files = sys.argv[3].split()
+filters["kind"] = [p for p in filters["kind"]
+                   if p.startswith("!") or not any(glob_regex(p).fullmatch(f) for f in files)]
+yaml.safe_dump(filters, open(sys.argv[2], "w"))
+PY
+check "a copy with each pattern matching a file under deploy/kubernetes/ taken out misses exactly that case" \
+  "$(is "$(kind_misses "$work/kind-no-deploy.yaml" "${kind_reads[@]}" | tr '\n' ' ')" "deploy/kubernetes/operator-route/pod.yml ")"
 
 echo "case: an agent_harness lifted by lane:agent-harness, a label with a dash, fails its lane row"
 broken=$(copy_with "$work/siblings-dashed" ci.yaml "$ref_line" "$(held_term agent_harness lane:agent-harness)"$'\n'"$ref_line")

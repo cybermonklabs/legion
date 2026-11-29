@@ -237,11 +237,13 @@ jobs:
       # It skips internal/ompsessions' TestTheClientHoldsUnderEveryLeftSetting too, which the step
       # "Test the session client under left settings" below runs by name: ci_job_reads.py's
       # SESSION_CLIENT_LEFT_TESTS builds both steps' texts and joins its name and the two pins into
-      # this one -skip, sorted.
+      # this one -skip, sorted. And it skips internal/runtime/sandbox's TestStage4aSandboxRuntimeLive,
+      # which ci.yaml's kind job runs, one group of its checks in each runtime leg, on a kind rig of
+      # the leg's own (ci_job_reads.py's KIND_TESTS).
       - name: Test the Go daemon
         run: |
           set -o pipefail
-          python3 ../../.github/scripts/go_legs.py packages/daemon daemon-go ${{ matrix.leg }} ${{ strategy.job-total }} | xargs -r ../../.github/scripts/go-test.sh go test -count=1 -timeout 15m -skip '^(TestNoTwoEventTypesShareAKind|TestTheClientHoldsUnderEveryLeftSetting|TestTheTableHasARowOrANamedIgnoreForEveryEventInEveryState)$'
+          python3 ../../.github/scripts/go_legs.py packages/daemon daemon-go ${{ matrix.leg }} ${{ strategy.job-total }} | xargs -r ../../.github/scripts/go-test.sh go test -count=1 -timeout 15m -skip '^(TestNoTwoEventTypesShareAKind|TestStage4aSandboxRuntimeLive|TestTheClientHoldsUnderEveryLeftSetting|TestTheTableHasARowOrANamedIgnoreForEveryEventInEveryState)$'
         working-directory: packages/daemon
 
       # internal/ompsessions' TestTheClientHoldsUnderEveryLeftSetting, which the next step runs,

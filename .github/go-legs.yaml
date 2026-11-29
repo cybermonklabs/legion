@@ -146,6 +146,8 @@ packages/daemon:
       - internal/repocache/fakegcs/cmd/fakegcs
       - internal/subreaper
       - internal/startwalk
+      - internal/fakegithub
+      - internal/kindtest
     3:
       - internal/workspace                      # 176 s
       - internal/runtime/sandbox                # 156 s

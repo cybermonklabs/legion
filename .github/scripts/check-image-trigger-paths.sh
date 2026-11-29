@@ -57,6 +57,14 @@
 #     filter selects, so it is admitted only for a job whose every `docker/build-push-action`
 #     step publishes nothing (step_publishes): there a change the filter selects publishes no
 #     image either way, so no pin can name the commit it skipped. Every other shape is refused.
+#     A gate of a job that CALLS the building workflow (triggers_for) is refused on the same
+#     terms where this check cannot read it: for a build that publishes, and never for one whose
+#     every build publishes nothing, since such a gate can only make the build run on fewer
+#     changes than the caller's trigger, and a build that publishes nothing names no pin a
+#     skipped commit could miss; the caller's trigger stays, held to every filter the check can
+#     read. ci.yaml's kind-image job builds the worker image into an OCI archive and publishes
+#     nothing, and .github/workflows/large-pr-lanes.yaml's approval job calls ci.yaml behind an
+#     approved review and its lead job's output, which no paths filter is.
 #     GitHub compares case-insensitively,
 #     so this check does too. A filter is read under its step's `predicate-quantifier`: under
 #     `some` (the default) a file matches when any pattern does, and a `!` pattern, which
@@ -1045,6 +1053,7 @@ def gating_filters(
     holder: dict,
     modes: dict[str, str | None] | None,
     job_name: str,
+    unreadable: list[str] | None = None,
 ) -> tuple[list[tuple[str, PathsFilter, str]], set[str]]:
     """The dorny/paths-filter filters an `if:` is gated on, each with the refusal its narrowing
     term earns ("" when the output hands the filter's value unnarrowed), and the trigger events
@@ -1055,11 +1064,17 @@ def gating_filters(
     so the refusal is written here and reported there (narrowed_refusals). A gate this check
     cannot evaluate is reported, never ignored, since ignoring it would treat a gated build as
     one that runs on every change. So is a draft term under a trigger that does not build the
-    head once the draft is marked ready (the comment above NEUTRAL). `job_name` is the job the
+    head once the draft is marked ready (the comment above NEUTRAL). Where `unreadable` is a list
+    (triggers_for passes one for the gates of a job that calls the building workflow), a gate this
+    check cannot evaluate goes into it instead, and the build loop reports it for a published build
+    alone, as it reports a narrowed output: such a gate can only make the build run on fewer changes
+    than the trigger, and a build that publishes nothing names no pin a skipped commit could miss.
+    The trigger stays, held to every filter it can read. `job_name` is the job the
     `if:` decides — the holder itself for a job, the job it is a step of for a step — and is
     what a PINNED_IMAGE_GATES entry is keyed to beside the workflow and the term. It and `modes`
     carry no default, because every caller has both to hand and a gate read without the job it
     is in could excuse no term at all."""
+    unread_refusals = problems if unreadable is None else unreadable
     document = documents[workflow]
     condition = str(holder.get("if", ""))
     try:
@@ -1067,7 +1082,7 @@ def gating_filters(
             condition, modes or {}, excused_gate_terms(workflow, job_name)
         )
     except Unreadable as error:
-        problems.append(f"::error::{describe} builds or calls an image, and its if: {error}")
+        unread_refusals.append(f"::error::{describe} builds or calls an image, and its if: {error}")
         return [], set(PATH_EVENTS)
     for entry in taken:
         gate_matches.setdefault(entry, set()).add(describe)
@@ -1094,7 +1109,7 @@ def gating_filters(
                 None,
             )
         if step is None:
-            problems.append(
+            unread_refusals.append(
                 f"::error::{describe} builds or calls an image and is gated on "
                 f"needs.{needed}.outputs.{output}, which is not a dorny/paths-filter filter "
                 f"this check can read; make that output a paths-filter filter, or drop the gate"
@@ -1377,17 +1392,18 @@ def deciding_jobs(document: dict, job_name: str) -> list[str]:
 
 
 def inherited_gates(
-    workflow: Path, job_name: str
+    workflow: Path, job_name: str, unreadable: list[str] | None = None
 ) -> list[tuple[str, list[tuple[str, PathsFilter, str]], set[str]]]:
     """(label, filters, admitted events) for every gate that decides whether `job_name` runs:
     the `if:` of each of its deciding_jobs, in `workflow`. Each filter carries the refusal a
-    narrowed output earns, which narrowed_refusals reads for a published build."""
+    narrowed output earns, which narrowed_refusals reads for a published build; a gate this check
+    cannot evaluate goes into `unreadable` where it is given (gating_filters)."""
     document = documents[workflow]
     modes = call_inputs(document)
     gates = []
     for name in deciding_jobs(document, job_name):
         job = (document.get("jobs") or {}).get(name) or {}
-        found, admitted = gating_filters(workflow, f"jobs.{name}", job, modes, name)
+        found, admitted = gating_filters(workflow, f"jobs.{name}", job, modes, name, unreadable)
         gates.append((f"jobs.{name}.if", found, admitted))
     return gates
 
@@ -1429,9 +1445,10 @@ def apply_gates(triggers: list, gates: list, workflow: Path) -> list:
 def triggers_for(workflow: Path) -> tuple[list[tuple[str, str, list, Path, tuple]], list[str]]:
     """(label, event, filters that must all cover an input, the workflow whose trigger it is,
     the paths-filter filters that select it) for every trigger that runs `workflow`, and the
-    refusals the callers' gates earn for a published build. A called workflow's
-    `github.event_name` is its caller's event, so a caller's trigger carries the caller's
-    event."""
+    refusals the callers' gates earn for a published build: a narrowed output, and a gate this
+    check cannot evaluate, either of which only makes the build run on fewer changes than the
+    caller's trigger. A called workflow's `github.event_name` is its caller's event, so a
+    caller's trigger carries the caller's event."""
     document = documents[workflow]
     found = [
         (f"{workflow} {label}", event, [f], workflow, ())
@@ -1441,8 +1458,9 @@ def triggers_for(workflow: Path) -> tuple[list[tuple[str, str, list, Path, tuple
     for caller, caller_document, job_name in calling_jobs(workflow):
         # The calling job is gated by its own `if:` and by every job it transitively needs,
         # exactly as a building job is.
-        gates = inherited_gates(caller, job_name)
-        refusals += narrowed_refusals(gates)
+        unreadable: list[str] = []
+        gates = inherited_gates(caller, job_name, unreadable)
+        refusals += unreadable + narrowed_refusals(gates)
         base = [
             (f"{caller} {label}", event, [caller_filter], caller, ())
             for event, label, caller_filter in event_filters(caller, caller_document)

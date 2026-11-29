@@ -910,6 +910,35 @@ run_check tree "$root"
 check "fails" "$(is "$status" 1)"
 check "says to rename it" "$(contains "$out" 'Rename it, or widen the two globs')"
 
+echo "case: an action nested under another action's directory is in CI's reach"
+# .github/actions/kind/image/action.yml, beside .github/actions/kind/action.yml, runs BuildKit by
+# its driver-opts image=: a nested action's reference is read as a top-level action's is.
+root=$(fixture nested-action)
+mkdir -p "$root/.github/actions/outer/inner"
+printf 'name: Outer\ndescription: The outer action.\nruns:\n  using: composite\n  steps:\n    - shell: bash\n      run: "true"\n' \
+  > "$root/.github/actions/outer/action.yml"
+cat > "$root/.github/actions/outer/inner/action.yml" <<YAML
+name: Inner
+description: The inner action.
+runs:
+  using: composite
+  steps:
+    - uses: docker/setup-buildx-action@v4
+      with:
+        driver-opts: |
+          image=docker.io/moby/buildkit@$NATS
+YAML
+run_check tree "$root"
+check "a nested action's reference on another registry fails" "$(is "$status" 1)"
+check "naming the nested action" "$(contains "$out" '.github/actions/outer/inner/action.yml')"
+sed -i "s|docker.io/moby/buildkit@|$REGISTRY@|" "$root/.github/actions/outer/inner/action.yml"
+run_check tree "$root"
+check "and passes once it names a row's digest in the package (control)" "$(is "$status" 0)"
+cp "$root/.github/actions/outer/inner/action.yml" "$root/.github/actions/outer/inner/action.yaml"
+run_check tree "$root"
+check "a nested action spelled action.yaml fails, which neither glob reads" "$(is "$status" 1)"
+check "  saying to rename it" "$(contains "$out" 'outer/inner/action.yaml:1: .*Rename it, or widen the two globs')"
+
 echo "case: .github/ci-images.yaml itself"
 root=$(fixture file-missing)
 rm "$root/.github/ci-images.yaml"

@@ -124,12 +124,14 @@
 #      the controller's decision, no such attack having been seen, and no by-hand reading stands
 #      in for it (one was written and withdrawn).
 #
-# CI'S REACH is every .github/workflows/*.yaml, every .github/actions/*/action.yml, and each
-# other file a CI job runs that names an image. The first two kinds come from those two globs;
-# REACH below is the explicit list of the other files, each entry a file and never a directory.
-# A REACH entry that is gone fails this check rather than silently checking nothing. A
-# .github/workflows/*.yml, or a .github/actions/*/action.yaml, fails too: this check reads the
-# two spellings the repository uses, and a third would be in no list.
+# CI'S REACH is every .github/workflows/*.yaml, every action.yml under .github/actions at any
+# depth (.github/actions/kind/image/action.yml is an action of its own beside
+# .github/actions/kind/action.yml), and each other file a CI job runs that names an image. The
+# first two kinds come from those two globs; REACH below is the explicit list of the other files,
+# each entry a file and never a directory. A REACH entry that is gone fails this check rather than
+# silently checking nothing. A .github/workflows/*.yml, or an action.yaml under .github/actions,
+# fails too: this check reads the two spellings the repository uses, and a third would be in no
+# list.
 #
 # A REFERENCE in those files is one of:
 #   * a job's `services:` or `container:` image, read from the parsed YAML, never grepped;
@@ -375,6 +377,11 @@ IMAGE_FROM = {
     (".github/workflows/ci-job-envoy-smoke.yaml", "ENVOY_SMOKE_IMAGE"): (
         "the local tag the envoy-smoke job's own build loaded (the job sets it to "
         "legion-envoy-smoke:<sha>); no registry holds it, so the run fetches nothing"
+    ),
+    (".github/actions/kind/action.yml", "image"): (
+        "the name the leak-guard leg's own `docker load` gave the worker image it loaded from the "
+        "archive the kind-image job built; no registry holds it, and the run passes --pull never, "
+        "so it fetches nothing"
     ),
 }
 
@@ -932,12 +939,12 @@ if not any(carried.partition("-")[0] == go_pin for carried in carried_by[GOLANG_
 
 # ---------------------------------------------------------------- CI's reach
 workflows = sorted(Path(".github/workflows").glob("*.yaml"))
-actions = sorted(Path(".github/actions").glob("*/action.yml"))
+actions = sorted(Path(".github/actions").glob("**/action.yml"))
 for stray in sorted(Path(".github/workflows").glob("*.yml")) + sorted(
-    Path(".github/actions").glob("*/action.yaml")
+    Path(".github/actions").glob("**/action.yaml")
 ):
     problems.append(
-        f"{stray}:1: CI's reach is .github/workflows/*.yaml and .github/actions/*/action.yml, so "
+        f"{stray}:1: CI's reach is .github/workflows/*.yaml and .github/actions/**/action.yml, so "
         f"this file is in no list and its images are checked by nothing. Rename it, or widen the "
         f"two globs in this check."
     )

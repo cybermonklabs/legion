@@ -153,7 +153,7 @@ for family in iptables ip6tables; do
   printf '%s\n' "Chain LEGION-TEST (1 references)" \
     "    3901   330211 RETURN     all  $opt  *      lo      $any            $any" >"$out/$family-LLEGION-TEST"
 done
-echo "1764000000 tag sha256:aa legion-worker-stand-ins:rig" >"$work/events"
+echo "1764000000 tag sha256:aa kind.local/legion-worker" >"$work/events"
 status=0
 said=$(bash "$script" report --docker-events 2>&1) || status=$?
 printed=0

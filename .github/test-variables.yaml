@@ -112,6 +112,10 @@ variables:
     class: set
     jobs: [claude-envoy]
     why: The Claude Code binary install-claude-code puts in claude-envoy's environment.
+  LEGION_TEST_KIND_IMAGE_ARCHIVE:
+    class: set
+    jobs: [kind]
+    why: The worker image under test, the zstd OCI archive kind-image builds, which each test step of the kind job's legs (.github/actions/kind) hands the rig; the rig fails naming it where it is unset (testprereq.Require).
   LEGION_TEST_NATS_URL:
     class: set
     jobs: [pi-envoy, pi-legion, pi-legion-build]

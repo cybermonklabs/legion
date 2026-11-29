@@ -46,9 +46,10 @@
 # attempt: the line stops the rerun as a panic does, and gotestsum exits 3.
 # GO_TEST_RETRY=off turns the retry off on any event. It is the switch for a run whose expected
 # result is a failure (each run of packages/envoy/scripts/airlock-mutants.sh against a mutant) or
-# whose -run a rerun of the root test would drop (kind's runtime legs), where a job runs such a run
-# under this script. No workflow sets GO_TEST_RETRY: CI runs airlock-mutants.sh only in its
-# harness, over a fixture tree and a stand-in go, and kind's runtime legs are no job of ci.yaml.
+# whose -run a rerun of the root test would drop (the kind job's runtime legs), where a job runs
+# such a run under this script. The kind job's runtime legs set it in their test steps
+# (.github/actions/kind), and no other step of a workflow sets GO_TEST_RETRY: CI runs
+# airlock-mutants.sh only in its harness, over a fixture tree and a stand-in go.
 # Beside this script's own harness, which sets the event and GO_TEST_RETRY each case needs, the
 # only runs CI makes under it whose expected result is a failure are the planted failures of
 # packages/envoy/scripts/database-skips.test.sh (envoy-go-skips), through database-skips.sh: each

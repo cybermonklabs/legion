@@ -248,8 +248,6 @@ unhomed:
     row: "test-value-md 1.9 dispatch-two-builds.sh (devbox-tests-md section 1): delete; INFRA-5797"
   - finding: "script: scripts/e2e/leak-guard-image-job.sh: leak-guard-image-job.sh"
     row: "test-value-md 1.16 leak-guard-image-job.sh (devbox-tests-md section 1): delete; INFRA-5797"
-  - finding: "script: scripts/e2e/leak-guard-image-probe.sh: leak-guard-image-probe.sh"
-    row: "test-value-md 1.17 leak-guard-image-probe.sh (devbox-tests-md section 1): keep, a kind leg of its own; INFRA-5795"
   - finding: "script: scripts/e2e/lib/two-builds.sh: two-builds.sh"
     row: "test-value-md 1.9 and 1.10, the two-build scripts whose library this is (devbox-tests-md section 1): delete; INFRA-5797"
   - finding: "script: scripts/e2e/pack-memory-job.sh: pack-memory-job.sh"

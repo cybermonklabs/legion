@@ -22,6 +22,11 @@ on:
         description: Run every job on a branch too, as a run on main does.
         type: boolean
         default: false
+      # why: .github/ci-notes/ci.md#the-kind-job-and-its-legs
+      kind:
+        description: Run the kind job on this branch's dispatch, whatever its paths select.
+        type: boolean
+        default: false
   workflow_call:
 
 # why: .github/ci-notes/ci.md#what-a-newer-push-cancels-and-what-is-never-cancelled
@@ -85,6 +90,8 @@ env:
       "ci-images": "ci_images",
       "tool-fallback": "tool_fallback",
       "tool-fallback-arm": "tool_fallback",
+      "kind-image": "kind",
+      "kind": "kind",
       "proof-sdk-offline": "proof_sdk_offline",
       "worker-image": "worker_image",
       "browser-image": "browser_image"
@@ -201,6 +208,8 @@ jobs:
       ci_images: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.ci_images }}
       # why: .github/ci-notes/ci.md#why-the-tool-fallback-proof-carries-no-full-ci-term
       tool_fallback: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.tool_fallback }}
+      # why: .github/ci-notes/ci.md#the-kind-job-and-its-legs
+      kind: ${{ steps.scope.outputs.every_job && 'true' || github.event_name == 'workflow_dispatch' && inputs.kind && 'true' || github.event_name != 'pull_request' && steps.filter.outputs.kind || 'false' }}
       proof_sdk_offline: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.proof_sdk_offline }}
       # why: .github/ci-notes/ci.md#the-paths-filters-own-verdict-for-every-filter-before-the-full-ci-term
       filter_verdicts: ${{ steps.scope.outputs.every_job && '{}' || toJSON(steps.filter.outputs) }}
@@ -1031,6 +1040,49 @@ jobs:
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
+  # why: .github/ci-notes/ci.md#the-kind-image-job
+  kind-image:
+    needs: changes
+    if: needs.changes.outputs.kind == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    name: kind / image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env: {JOB_TIMEOUT_MINUTES: 45}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - uses: ./.github/actions/kind/image
+      - name: Report ci-ok when this job decides a merge-group run
+        if: always()
+        uses: ./.github/actions/ci-ok-report
+        with: {changes: '${{ toJSON(needs.changes) }}', job-status: '${{ job.status }}'}
+
+  # why: .github/ci-notes/ci.md#the-kind-job-and-its-legs
+  kind:
+    needs: [changes, kind-image]
+    if: needs.changes.outputs.kind == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    name: kind / ${{ matrix.leg }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ matrix.t || 40 }}
+    env: {JOB_TIMEOUT_MINUTES: '${{ matrix.t || 40 }}'}
+    strategy:
+      fail-fast: false
+      matrix:
+        leg: [runtime-root, runtime-secrets, runtime-roles, runtime-adopt, runtime-issues, runtime-pod-update-fleet, tree-stage4b, tree-stage4b-restart, tree-stage4b-controller, leak-guard]
+        include: [{leg: tree-stage4b, t: 39}, {leg: tree-stage4b-restart, t: 38}, {leg: tree-stage4b-controller, t: 37}, {leg: leak-guard, t: 20}]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - name: Download the worker image the image job built
+        timeout-minutes: 10
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with: {name: kind-image-worker-image, path: '${{ runner.temp }}/kind-image'}
+      - {uses: ./.github/actions/kind, with: {leg: '${{ matrix.leg }}'}}
+      - name: Report ci-ok when this job decides a merge-group run
+        if: always()
+        uses: ./.github/actions/ci-ok-report
+        with: {changes: '${{ toJSON(needs.changes) }}', job-status: '${{ job.status }}'}
+
   # why: .github/ci-notes/ci.md#the-pr-title-job-what-it-checks-and-why-it-posts-nothing
   pr-title:
     # why: .github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own
@@ -1153,6 +1205,8 @@ jobs:
       - proof-sdk-offline
       - worker-image
       - browser-image
+      - kind-image
+      - kind
     if: ${{ always() }}
     # arm64, as .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64 says.
     runs-on: ubuntu-24.04-arm

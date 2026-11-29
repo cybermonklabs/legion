@@ -24,6 +24,13 @@
 # why and ci-ok.sh's not-run line both give it.
 def queue_runs:
   "the merge queue runs the suites its own generator selects against its own base, which may be fewer than this head's selection";
+# `held_remedy` is what runs such a suite at this head: its own lane:<output> label, or, for the
+# kind output, which no label lifts on a pull request, a dispatch of ci.yaml on the branch with
+# its kind input (.github/ci-notes/ci.md#the-kind-job-and-its-legs).
+def held_remedy($output):
+  if $output == "kind" then
+    "a workflow_dispatch of ci.yaml on this branch with the input kind runs it at this head (gh workflow run ci.yaml --ref <branch> -f kind=true), since no label runs it on a pull request"
+  else "lane:\($output) runs it here only for a need the pull request names" end;
 def selection($job; $map; $out; $pr; $event):
   $map[$job] as $output
   | ($out[$output] // "unset") as $value

@@ -1516,9 +1516,27 @@ if SUPERVISE_TABLE_PACKAGE not in DAEMON_PLAIN_PACKAGES:
     raise ValueError(f"the table pins are in {SUPERVISE_TABLE_PACKAGE}, which no plain leg of {GO_LEGS} runs, so "
                      f"nothing skips them there; name that package's step here, or move the -skip to the step "
                      f"that runs them")
-# The plain legs' step skips both lists' tests, the supervise table's pins and the session client's
-# left-setting test, as one anchored pattern of their names, sorted as each list's own pattern is.
-DAEMON_PLAIN_SKIP = names_pattern(SUPERVISE_TABLE_TESTS + SESSION_CLIENT_LEFT_TESTS)
+# The kind job's tests a daemon-go step compiles: TestStage4aSandboxRuntimeLive, the live test of
+# internal/runtime/sandbox, which carries no build tag. ci.yaml's kind job runs it, one group of its
+# checks in each runtime leg, on a kind rig of the leg's own (.github/actions/kind), so the plain
+# legs' step, which runs its package, skips it by name and each group runs once per run of the
+# router, there. The Stage 4b tests the kind job runs carry the e2e tag, which no daemon-go step
+# passes, so neither step compiles them and no -skip names them; the race step's packages hold no
+# kind test either.
+KIND_TESTS = ["TestStage4aSandboxRuntimeLive"]
+KIND_TESTS_PACKAGE = "internal/runtime/sandbox"
+KIND_TESTS_SOURCE = f"{DAEMON}/{KIND_TESTS_PACKAGE}"
+# The skip belongs to the step that would otherwise run the test, so the two are held together here
+# rather than by a reader noticing: the package moved into a race leg would run it there, since only
+# the plain step skips it.
+if KIND_TESTS_PACKAGE not in DAEMON_PLAIN_PACKAGES:
+    raise ValueError(f"the kind job's untagged test is in {KIND_TESTS_PACKAGE}, which no plain leg of {GO_LEGS} runs, "
+                     f"so nothing skips it there; name that package's step here, or move the -skip to the step that "
+                     f"runs it")
+# The plain legs' step skips the three lists' tests, the supervise table's pins, the session client's
+# left-setting test and the kind job's live test, as one anchored pattern of their names, sorted as
+# each list's own pattern is.
+DAEMON_PLAIN_SKIP = names_pattern(SUPERVISE_TABLE_TESTS + SESSION_CLIENT_LEFT_TESTS + KIND_TESTS)
 DAEMON_PLAIN_SCRIPT = legs_script(DAEMON, DAEMON_PLAIN_JOB,
                                   under_runner(DAEMON, f"go test -count=1 -timeout 15m -skip {DAEMON_PLAIN_SKIP}"))
 DAEMON_RACE_SCRIPT = legs_script(DAEMON, DAEMON_RACE_JOB,
@@ -1572,6 +1590,29 @@ def hold_supervise_table_tests():
 
 
 hold_supervise_table_tests()
+
+
+def hold_kind_tests():
+    """Refuse a KIND_TESTS that is no longer the truth about internal/runtime/sandbox's tests: a name
+    this list holds that no file of the package that the daemon-go legs' runner compiles with no
+    -tags declares as a test `go test` runs. Held to nothing, a rename passes every other check
+    green: the plain step's -skip then skips nothing, so the renamed live test runs in a plain leg,
+    where no kind rig is, while the kind legs' -run names a test that is gone. A test is what
+    hold_supervise_table_tests() reads one as (declared_tests), on the daemon-go legs' runner
+    (ubuntu-24.04, amd64); a name a tag keeps out of that build is a test the plain step never
+    compiles, which needs no -skip."""
+    files = declared_tests(DAEMON, [KIND_TESTS_SOURCE], KIND_TESTS, (AMD64,))
+    declared = {name for names in files.values() for name in names}
+    gone = ", ".join(name for name in sorted(KIND_TESTS) if name not in declared)
+    if gone:
+        raise ValueError(f"KIND_TESTS names {gone}, which no file of {KIND_TESTS_SOURCE} that the daemon-go legs' "
+                         f"linux/amd64 build compiles with no -tags declares as a test `go test` runs (a top-level "
+                         f"`func Test…`, `func Fuzz…` or `func Example…`, TestMain apart): the plain step's -skip "
+                         f"skips nothing of that name. Follow the rename, or take the name out where the test now "
+                         f"carries a tag the plain step does not pass")
+
+
+hold_kind_tests()
 
 
 # ---------------------------------------------------------------- the envoy race lane

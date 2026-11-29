@@ -11,7 +11,7 @@
 # plugin-pack.py: with them goes the Bun install, which no other test of this module needs, and with
 # that the lockfile and the workspace manifests, and with them skills/ and the prepack script
 # that stages each plugin's partition of it, which no other test of this module reads.
-# The plain step leaves three tests out as well. Two are internal/supervise's table pins
+# The plain step leaves four tests out as well. Two are internal/supervise's table pins
 # (SUPERVISE_TABLE_TESTS), which the text-check job runs by name: they read that package's
 # source and the source of everything it imports, which their type-checker reads from source
 # too (`packages/daemon/internal/supervise/table_test.go#importer.ForCompiler`) and which of this repository
@@ -20,7 +20,10 @@
 # plain leg 2 runs by name, so that its summary line stands in that step's log: the step runs the
 # package the plain step runs there, and starts its servers from PgBouncer, which the plain legs'
 # pull step pulls, and PostgreSQL 16, which a pull step of leg 2 alone pulls, so no read leaves
-# this gate with it.
+# this gate with it. The fourth is internal/runtime/sandbox's TestStage4aSandboxRuntimeLive
+# (KIND_TESTS), which ci.yaml's kind job runs, one group of its checks in each runtime leg, on a
+# kind rig; what it reads is the kind gates' (.github/ci-gates/kind.py), and this job compiles its
+# file all the same, so no read leaves this gate with it either.
 # Every step here is in a job of the file daemon-go calls whose id is not ci.yaml's, so each
 # citation names that file (DAEMON_FILE).
 DAEMON_FILE = job_file("daemon-go")

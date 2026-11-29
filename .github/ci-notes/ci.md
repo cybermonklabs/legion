@@ -1435,8 +1435,10 @@ ubuntu-24.04, each a reason of its own machine and not of the job's code:
   * a browser: dispatch-browser, dispatch-browser-pr and dispatch-references (the container of
     their shard and alone legs is an image built for linux/amd64 alone), dispatch-two-builds and
     docs (Playwright's Chromium on the runner's own libraries);
-  * an image of this repository built for linux/amd64: worker-image, browser-image, and
-    envoy-smoke;
+  * an image of this repository built for linux/amd64: worker-image, browser-image, kind-image
+    and envoy-smoke;
+  * the kind job, whose rig installs gVisor's release, which is x86_64, and runs the worker image
+    kind-image built for linux/amd64;
   * envoy-go-build, whose pack step builds the release's listener archives with no
     CGO_ENABLED, as release-envoy-listener.yaml does on ubuntu-24.04: Go's default turns cgo on
     for a native build and off for a cross build, so only an x86_64 runner builds the release's
@@ -3771,9 +3773,10 @@ gotestsum runs, writes such a line, since a rerun of that test alone would not r
 it. go-test.sh also fails a package that failed with no test failing whatever a rerun did.
 GO_TEST_RETRY=off is the switch that takes the retry away from a run whose expected result is a
 failure (airlock-mutants.sh against a mutant) or whose -run a rerun of the root test would widen
-(kind's runtime legs), where a job runs such a run under go-test.sh. No workflow sets
-GO_TEST_RETRY: CI runs airlock-mutants.sh only in its harness, over a fixture tree and a stand-in
-go, and kind's runtime legs are no job of ci.yaml. Beside go-test.sh's own harness, which sets the
+(the kind job's runtime legs), where a job runs such a run under go-test.sh. The kind job's
+runtime legs set GO_TEST_RETRY=off in their test steps (.github/actions/kind), and no other step
+of a workflow sets it: CI runs airlock-mutants.sh only in its harness, over a fixture tree and a
+stand-in go. Beside go-test.sh's own harness, which sets the
 event and GO_TEST_RETRY each case needs, the only runs CI makes under go-test.sh whose expected
 result is a failure are the planted failures of packages/envoy/scripts/database-skips.test.sh
 (envoy-go-skips), through database-skips.sh: each fails on every attempt or panics on its
@@ -3852,6 +3855,101 @@ and attestations: write. That `attest` job runs whenever the build pushed, whate
 event, a pull request's run included, because the two-push order .github/ci-images.yaml's
 header describes has a pull request's run push the image the rows then pin
 (`.github/workflows/browser-image.yaml#attest` job says why).
+
+## The kind-image job
+
+Builds the worker image the kind legs test, once per run, as worker-image.yaml's build builds it
+(.github/actions/kind/image): the same Dockerfile and context, platform, build arguments
+(LEGION_REVISION, the contract order stamp the same step as worker-image.yaml's computes, and the
+plugin versions left empty, as on a pull request), BuildKit and main's layer cache (`cache-from:
+type=gha,scope=worker-image`, read and never written), the Dockerfile's final probe run in full.
+It publishes nothing. BuildKit writes the image once, as an OCI layout tar (`type=oci`) whose
+layers it leaves uncompressed; the job writes the digest of the one manifest the layout's
+index.json names to worker-image.tar.zst.digest, compresses the tar whole into
+worker-image.tar.zst, and uploads both as the artifact kind-image-worker-image. Each rig leg
+imports the archive onto its kind node by that digest (packages/daemon/internal/kindtest, through
+`ctr -n k8s.io images import --base-name kind.local/legion-worker --digests`), so no registry holds
+the image and no node pulls it, and the leak-guard leg loads it into the runner's Docker. The kind
+job never runs on a pull request, so no run of it has a worker-image build of its head to take
+the image from, and main builds no worker image in a merge group: this is the one built there.
+
+It needs `changes` alone. Its builder runs BuildKit's row of .github/ci-images.yaml by digest,
+which the package holds already, and it reads no output of ci-images, so it does not wait for that
+job (at 97c620377c it did, for 40 s of run 45523492636's chain). Its check run is `kind / image`,
+its literal `name:`, and .github/scripts/ci-ok-report.sh reads a check run as the job's whose name
+it carries, so that check run is this job's and not the kind job's. It runs on ubuntu-24.04, the
+image being linux/amd64. Its 45 minutes hold worker-image.yaml's build job's 30 and what this one
+adds, the history fetch of the contract order, the compression and the upload; in #4397's run
+45523492636 it ended 7.55 minutes after the run started.
+
+The archive is zstd's, whole: its layers left uncompressed by the build, then one zstd frame at
+level 3 with a 1 GiB window (`-T0 -3 --long=30`), which the leak-guard leg and each rig leg
+decompress as they read it (`zstd -dc --long=31`), zstd being the runner image's own. The build's
+archive of gzip layers was 2,343.7 MB, which zstd cannot shrink. On the uncompressed layers of
+main's worker image, 6,173 MB, zstd 1.5.5 wrote 1,957 MB at that setting in 69 s of CPU: level 3
+without the long window wrote 2,170 MB, level 6 with it 1,877 MB for twice the CPU (measured on a
+devbox, not a runner).
+
+## The kind job and its legs
+
+The kind tests of the Sandbox runtime, which every Legion deployment runs, on a kind cluster on
+the runner: ten legs, each named `kind / <leg>` (`kind / ${{ matrix.leg }}`), each running one
+test step of .github/actions/kind, which says what each leg runs. runtime-root, runtime-secrets,
+runtime-roles, runtime-adopt, runtime-issues and runtime-pod-update-fleet run the groups of
+TestStage4aSandboxRuntimeLive (live_test.go's liveGroups), each group in exactly one leg's -run,
+the image group in runtime-roles' beside roles. tree-stage4b, tree-stage4b-restart and
+tree-stage4b-controller run one Stage 4b test of internal/daemon each, under `-tags e2e`, which
+the live-proof harness they use carries; the restart and controller checkpoints keep a leg each,
+since the two tests one after the other took 1,062.89 s in run 45523492636. leak-guard runs the
+leak guard's test of the image. The daemon-go plain step skips TestStage4aSandboxRuntimeLive by
+name (.github/scripts/ci_job_reads.py's KIND_TESTS), and no daemon-go step passes `-tags e2e`, so
+each kind test runs once per run of the router, here; the fake GitHub's own tests and
+internal/kindtest's TLS stand-in test run in daemon-go's plain legs.
+
+When it runs: `changes`' output kind is `${{ steps.scope.outputs.every_job && 'true' ||
+github.event_name == 'workflow_dispatch' && inputs.kind && 'true' || github.event_name !=
+'pull_request' && steps.filter.outputs.kind || 'false' }}`. So it runs in each merge group whose
+diff the kind filter selects, on a run that selects every job, in a dispatch of a branch whose diff
+the filter selects or that asks for it with the boolean input `kind` (`gh workflow run ci.yaml
+--ref <branch> -f kind=true`), and on an approval's run of a large pull request, which reads as a
+merge group (#a-large-pull-request-runs-its-slow-suites-once-at-the-approved-head). It runs on no
+pull_request event, whatever the labels: no lane label lifts it, and ci-ok's line for a kind job
+a pull request held back names the dispatch input instead (`.github/scripts/ci-ok.jq#held_remedy`).
+.github/scripts/ci-router-outputs.test.sh holds each of those terms. The filter is computed from
+two gates, one per job: .github/ci-gates/kind.py, whose Runs are each leg's go test line of the
+action (no rule of .github/scripts/check-ci-filters.sh reads a go command inside a composite
+action), the go builds the rig starts from packages/envoy, and the leg's other reads; and
+.github/ci-gates/kind-image.py, which reads the worker image's inputs out of
+.github/ci-gates/worker-image.py. Not fail-open: its tests were in no job that `changes` failing
+runs. ci-ok needs both jobs, and CI_OK_SELECTED_BY maps both to kind. Their shared steps are
+composite actions, since ci.yaml calls as many reusable workflows as
+.github/scripts/check-workflow-files.sh allows it.
+
+Each leg's "Download the worker image the image job built" stays a step of this job with its own
+10-minute bound: one download in CI run 44829535701 stalled for 38 minutes. The runtime legs take
+no retry (GO_TEST_RETRY=off), since a rerun of the root test would drop the group the leg's -run
+selects; they keep 40 minutes against a slowest attempt of 23.0. The tree legs take go-test.sh's
+retry on a merge group, each with a timeout-minutes of at least its slowest set-up, its slowest
+test step, one run of its root test at its slowest and 3 minutes, in CI runs 44816526076 to
+44868985209: tree-stage4b 39, tree-stage4b-restart 38 and tree-stage4b-controller 37. leak-guard's
+20 minutes hold the download's own 10, the load and the test (115 s in an image job) and the
+checkout. A failed leg leaves its logs: each leg uploads its gotestsum jsonfiles
+(.github/actions/go-test-upload) and the rig's evidence, kind-<leg>-logs, on every run.
+
+Each rig leg fetches what the rig runs first (kind's release, gVisor's release, the node image,
+the kind network, the Go modules) and then runs its test step in a cgroup of its own, as the
+runner's user, whose outbound connections, and those of every process it starts, reach loopback
+and the kind network's bridge alone (.github/scripts/test-fence.sh, an iptables and an ip6tables
+rule matched with `-m cgroup --path`); the step after it prints the rule, its match and counters in
+both families, the connections it refused and Docker's image events since it began, and fails on a
+missing match, a refusal or a pull, since Docker pulls as root, outside the rule. The node's
+containerd pulls from ghcr.io alone, and CoreDNS answers NXDOMAIN for every name outside
+cluster.local and the rig's stand-ins; the rig's teardown names the refused names and each image
+the nodes pulled (scripts/e2e/lib/kind-sandbox.sh), and the leg uploads each node's containerd
+journal and the stand-ins' requests. The leak-guard leg brings up no rig, no fence and no cluster:
+it loads the archive into the runner's Docker and runs scripts/e2e/leak-guard-image-probe.sh in
+the image, as a leg of its own so that kind-image, which every other leg waits on, ends at its
+upload.
 
 ## The pr-title job: what it checks, and why it posts nothing
 

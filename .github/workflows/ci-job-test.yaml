@@ -294,6 +294,12 @@ jobs:
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"repo_paths_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/repo-paths.test.sh .github/scripts/repo-paths.test.sh
 
+      # The fence the kind job's test steps run in (.github/actions/kind), over fakes of sudo,
+      # iptables, ip6tables, docker and dmesg and a directory standing for /sys/fs/cgroup.
+      - name: Test the test-process fence
+        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"test_fence_test"')
+        run: .github/scripts/harness-pool.sh start .github/scripts/test-fence.test.sh .github/scripts/test-fence.test.sh
+
       # The proof selector e2e.yaml's select job runs, over fixture trees and over this
       # repository's own .github/e2e-scripts.json and scripts/e2e/.
       - name: Test the e2e proof selector
