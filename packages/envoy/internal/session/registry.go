@@ -1029,10 +1029,12 @@ func (r *SessionRegistry) cachedEntry(epoch uint64, sessionID string) (SessionEn
 // source's sequence, from the Nats-Sequence header the copy carries first, so the bucket refuses
 // the write at it, and write's next pass reads the leader, which reports the sequence a message is
 // stored at (bus.KeyValue.NewestFromLeader). A value that does not decode as sessionID's
-// registration (DecodeEntry: one that is no JSON, and one naming another key the server copied
-// under this one) is found false, as the cache, which evicts it, sees no registration either, and
-// so is a put the server wrote, which only the leader's read tells apart (readLatest): write
-// replaces either at the sequence it is stored at, carrying no mark and no field of it.
+// registration (DecodeEntry, which refuses, among others, a value that is no JSON, one naming
+// another key the server copied under this one, and one naming this key but no machine, no
+// registration time or no projects, as the server's copy of the session's own interest row does)
+// is found false, as the cache, which evicts it, sees no registration either, and so is a put the
+// server wrote, which only the leader's read tells apart (readLatest): write replaces either at
+// the sequence it is stored at, carrying no mark and no field of it.
 func (r *SessionRegistry) readStored(ctx context.Context, kv bus.KeyValue, epoch uint64, sessionID string, fromLeader bool) (SessionEntry, uint64, bool, error) {
 	read, err := readLatest(ctx, kv, sessionID, fromLeader)
 	if errors.Is(err, nats.ErrKeyNotFound) {
