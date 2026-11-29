@@ -147,12 +147,16 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	if err != nil {
 		return api.State{}, err
 	}
-	// The starts that wait for their issue's pod, by issue (pods.WaitingStart: the pod lacks the
-	// slot of the start's claim or the role of its step, the start re-roles its claim in a slot whose
-	// launcher was built before the credential wait, or the pod refused the launch of the start's
-	// claim), each with its role and the claim its row names: a start waiting on its backoff, which
-	// may have no claim to show yet. Each issue's view names them below, once its phases rows are
-	// read.
+	// The starts that wait for their issue's pod, by issue (the pod lacks the slot of the start's
+	// claim or the role of its step, the start re-roles its claim in a slot whose launcher was built
+	// before the credential wait, or the pod refused the launch of the start's claim), each as the
+	// claim it starts with the role of its step (record.WaitingClaim), each claim once: a start
+	// waiting on its backoff, which may have no claim to show yet. The record names each by the
+	// claim the outbox's next try of its row acts on (record.Store.StartsWaitingForPod, which reads
+	// it by the same rule, record.QueuedClaim). Two claims of one issue can hold one role, so a role
+	// alone would name a second agent of the role as the role's own agent. The rule fails only for
+	// a role or an issue no token spells, a fault of the record, and the read fails the state
+	// rather than serving a start unnamed.
 	waitingForPod, err := in.Store.StartsWaitingForPod(ctx, in.Tx, in.Project)
 	if err != nil {
 		return api.State{}, err
@@ -326,20 +330,8 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		}
 
 		rows := phases[issue.Key]
-		// Each start that waits for the issue's pod, by its role and the claim it starts, each once
-		// (record.StartClaims): the claim its row names, or, for a row that names none, the claim the
-		// record gives the role's step, which is the claim the outbox's next try of that row acts on,
-		// since the outbox's start reads it by the same rule (record.QueuedClaim). Two claims of one
-		// issue can hold one role, so a role alone would name a second agent of the role as the
-		// role's own agent. The rule fails only for a role or an issue no token spells, and the
-		// outbox read this same claim from the same row's role and issue on the try that wrote its
-		// wait, so a failure is a fault of the record and fails the state rather than serving a
-		// start unnamed.
-		starts, err := record.StartClaims(projectToken, issue.Key, waitingForPod[issue.Key], rows)
-		if err != nil {
-			return api.State{}, fmt.Errorf("name the starts of %s that wait for its pod: %w", issue.Key, err)
-		}
-		for _, start := range starts {
+		// Each start that waits for the issue's pod, by its role and the claim it starts.
+		for _, start := range waitingForPod[issue.Key] {
 			view.StartWaitsForPod = append(view.StartWaitsForPod, api.StartWaitView{Role: start.Role, Token: start.Token})
 		}
 		// The reviewer's row now (record.PhaseRowOf), the row with the highest entry: a role that

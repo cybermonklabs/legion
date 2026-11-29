@@ -205,7 +205,7 @@ func TestAReroleThatWaitsForTheCredentialOpensTheRoundThatLetsItRun(t *testing.T
 
 // The start of a second agent of one role waits for the credential wait of the launcher of its own
 // slot, `implementer-2`, and opens its pod's update round over that slot: the sweep reads each start
-// that waits for its pod in the slot of the claim it starts (reachedClaims, record.StartClaimsOf),
+// that waits for its pod in the slot of the claim it starts (record.Store.StartsWaitingForPod, record.StartClaimsOf),
 // the claim its row names or, for a row that names none, the claim its step's phases row names,
 // here the tester's step of `…-implementer-2`. The two rows, one naming that claim and one naming
 // none, are one start of one claim, dated by the older row, so the pod's reading carries one

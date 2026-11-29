@@ -1,13 +1,17 @@
 package record
 
 import (
+	"context"
 	"encoding/json"
 	"reflect"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 )
 
 // The claim of a role's worker is the claim its row names while that row runs a step of the
@@ -280,4 +284,63 @@ func TestAPayloadRefusesAClaimThatIsNoClaimToken(t *testing.T) {
 			t.Errorf("%T naming the claim %q was written, want it refused", payload, "tester")
 		}
 	}
+}
+
+// A start that waits for its issue's pod reaches a claim when it runs: the one its row names, else
+// the claim of the worker on its role's step (WorkerClaim), a keyed agent's where the role's phases
+// row runs a step of the plan and names that agent's claim, and the role's own claim otherwise.
+// The store answers that claim (WaitingClaim.Token), so each reader of the waiting starts reads the
+// slot a start runs in from the store's answer as it is. Here key a's agent works the tester's step
+// of LEGION-840, whose waiting start a row names the claim of and an older row names none: both
+// reach that agent and are one start, dated by the older row. LEGION-841 runs no plan, so its
+// tester's waiting start, which names no claim, reaches the tester's own claim, and its reviewer's
+// start, which waits for no pod, is none.
+func TestAStartWaitingForItsPodNamesTheClaimItReaches(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	keyed, plain := issueFixture("LEGION-840"), issueFixture("LEGION-841")
+	const agent claim.Token = "legion-legion-legion-840-implementer"
+	own, err := claim.NewToken("legion", plain.Key, claim.RoleTester)
+	must(t, err)
+	older := time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC)
+	waits := pods.StartWaitsForPodPrefix + "tester of the issue: the pod pod-1 was built before the deployment defined checker; its update round or its release replaces it"
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.PutIssue(ctx, tx, keyed))
+		must(t, records.PutIssue(ctx, tx, plain))
+		must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: keyed.Key, Role: claim.RoleTester, Claim: agent, StepTask: "t", StepPlace: 2, Entry: 2}))
+		for _, row := range []struct {
+			issue, payload, lastError string
+			queued                    time.Time
+		}{
+			{keyed.Key, `{"op":"start","tree":"LEGION-840","role":"tester","claim":"` + string(agent) + `","generation":1}`, waits, older.Add(time.Minute)},
+			{keyed.Key, `{"op":"start","tree":"LEGION-840","role":"tester","generation":1}`, waits, older},
+			{plain.Key, `{"op":"start","tree":"LEGION-841","role":"tester","generation":1}`, waits, older},
+			{plain.Key, `{"op":"start","tree":"LEGION-841","role":"reviewer","generation":1}`, "", older},
+		} {
+			_, err := tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token)
+				values ('supervise', $1, $2, 1, $3, $4, $5, '')`, row.issue, row.payload, older.Add(24*time.Hour), row.lastError, row.queued)
+			must(t, err)
+		}
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		waiting, err := records.StartsWaitingForPod(ctx, tx, "LEGION")
+		must(t, err)
+		want := map[string][]WaitingClaim{
+			keyed.Key: {{Role: claim.RoleTester, Token: agent, QueuedAt: older}},
+			plain.Key: {{Role: claim.RoleTester, Token: own, QueuedAt: older}},
+		}
+		same := len(waiting) == len(want)
+		for issue, starts := range want {
+			got := waiting[issue]
+			same = same && len(got) == len(starts)
+			for i := 0; same && i < len(starts); i++ {
+				same = got[i].Role == starts[i].Role && got[i].Token == starts[i].Token && got[i].QueuedAt.Equal(starts[i].QueuedAt)
+			}
+		}
+		if !same {
+			t.Fatalf("the starts that wait for their pod = %+v, want %+v: each start once, by the claim it reaches", waiting, want)
+		}
+	})
 }

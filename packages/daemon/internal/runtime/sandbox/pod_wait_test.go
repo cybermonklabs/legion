@@ -112,15 +112,15 @@ func TestABuiltinRoleLaunchesIntoAPodBuiltBeforeADeploymentRole(t *testing.T) {
 // A pod built before a role of the deployment drifts on its roles only where it is read for that
 // role, whether or not its template records the configuration it was built from. Read for the
 // implementer's claim alone, a role it was built with, it drifts on no kind at all, so nothing
-// opens a round over it for the role the deployment added. Read for the implementer and a checker
-// by the issue (IssuePodDrift, as the daemon reads it for the roles of the issue's claims), it
-// drifts on its roles, of the kind a start waits on, which drains and opens a round at once, and
-// the phrase names the roles it was built with and the role it lacks. A pod built with that role
-// names no such reason.
+// opens a round over it for the role the deployment added. Read for the implementer's and a
+// checker's slots by the issue (IssuePodDrift, as the daemon reads it for the slots of the issue's
+// claims), it drifts on its roles, of the kind a start waits on, which drains and opens a round at
+// once, and the phrase names the roles it was built with and the role it lacks. A pod built with
+// that role names no such reason.
 func TestAPodBuiltBeforeARoleDriftsOnItsRoles(t *testing.T) {
 	t.Parallel()
 	want := []string{"roles architect, planner, implementer, tester, reviewer, merger, without checker"}
-	readFor := []claim.Role{claim.RoleImplementer, "checker"}
+	readFor := []claim.Agent{claim.Agent(claim.RoleImplementer), "checker"}
 	g := newRig(t, nil)
 	loc := g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
 	restarted := secondRuntime(t, g, withChecker)()

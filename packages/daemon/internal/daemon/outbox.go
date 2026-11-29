@@ -5237,6 +5237,15 @@ func (r *outbox) pausedCancel() store.ReleaseCancelPause {
 // claim holds until the turn that takes it ends, so the end of another retro of the tree leaves
 // the architect to the turn it reads the finding in (workflow's retroWakeOwed) rather than suspend
 // it.
+//
+// The resume that carries the retro's run names the retro's role (workflow.RetroAgentRole), the
+// role the close's start of the retro names, and not role, the role the claim held when the cancel
+// read it: every start that carries the run gives its claim the role it names (the outbox's
+// prepareClaimForStep). A key's agent can hold the role of another step at the cancel, and the
+// close's start of the retro, queued before the cancel, can run before this resume and give the
+// claim the retro's role; a resume in the earlier role would take it back while the claim works
+// the retro. RoundNamed is read of role all the same, since it says what the task carries, and the
+// task of a dropped wake was written for the role the claim held then.
 func (r *outbox) releaseResume(issue, tree string) store.ReleaseWokenRow {
 	return func(token claim.Token, role claim.Role, generation uint64, wake store.DroppedWake) (store.IdleReleaseRow, error) {
 		task := workflow.CancelledWakeTask(wake.Kind, wake.Detail, wake.Task)
@@ -5245,6 +5254,9 @@ func (r *outbox) releaseResume(issue, tree string) store.ReleaseWokenRow {
 		}
 		start := record.SuperviseRequest{Op: "start", Tree: tree, Role: role, Claim: token, Generation: generation, Task: task,
 			RoundNamed: task != "" && role == claim.RoleReviewer, RetroRun: wake.RetroRun}
+		if wake.RetroRun != 0 {
+			start.Role = workflow.RetroAgentRole()
+		}
 		if wake.RetroWake {
 			start.RetroWake, start.WakeKind, start.WakeDetail = true, wake.Kind, wake.Detail
 		}
@@ -5954,10 +5966,10 @@ func (r *outbox) podWaitPrefix(ctx context.Context, row record.OutboxRow, issue,
 // the walk would open the update round, so the decline holds the wait only where its read came
 // after the oldest wait on the pod began (podKeepStands, waitBegan): this row's own, queued at
 // row.CreatedAt, among the issue's other waiting starts, each as the claim it starts
-// (reachedClaims), and claims. The rule is the walk's for both kinds a start waits on, a slot or
-// role the pod lacks and a launcher before the credential wait. Where no claim records a process
-// in the pod or waits on it, no round can open, and a decline that stands holds the pod against
-// the idle release too (workflow's noRoleDiskHold, LeftPodClose).
+// (record.WaitingClaim, as the record names it), and claims. The rule is the walk's for both kinds
+// a start waits on, a slot or role the pod lacks and a launcher before the credential wait. Where
+// no claim records a process in the pod or waits on it, no round can open, and a decline that
+// stands holds the pod against the idle release too (workflow's noRoleDiskHold, LeftPodClose).
 func (r *outbox) startHeldByDecline(ctx context.Context, row record.OutboxRow, issue string, role claim.Role, pod, made string, claims []supervise.Claim) (string, bool, error) {
 	declined, err := r.supervisor.store.IdleDeclineOf(ctx, r.project, issue)
 	if err != nil {
@@ -5971,11 +5983,8 @@ func (r *outbox) startHeldByDecline(ctx context.Context, row record.OutboxRow, i
 	if round {
 		var waiting map[string][]record.WaitingClaim
 		if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-			starts, err := r.records.StartsWaitingForPod(ctx, tx, r.dispatchProject)
-			if err != nil {
-				return err
-			}
-			waiting, err = reachedClaims(ctx, r.records, tx, r.project, starts)
+			var err error
+			waiting, err = r.records.StartsWaitingForPod(ctx, tx, r.dispatchProject)
 			return err
 		}); err != nil {
 			return "", false, fmt.Errorf("read the starts of %s that wait for its pod: %w", issue, err)

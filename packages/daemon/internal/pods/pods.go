@@ -227,11 +227,12 @@ const StartWaitsForPodPrefix = "the start waits for its issue's pod: "
 // that names none, whose claim is the one record.QueuedClaim gives it. Two claims of one issue can
 // hold one role (record.WorkerClaim), so the role alone does not say which agent a start brings up,
 // and the claim the start acts on is another type (record.WaitingClaim). QueuedAt is the moment the
-// row was queued, as the record's own read gives it (record.Store.StartsWaitingForPod): the wait
-// began no earlier, so the daemon's update round reads it against a decline of the pod
-// (internal/daemon's podKeepStands, waitBegan). The idle view's read does not read it and leaves it
-// zero. It is a type of this package, which record imports, so the idle view and the record's own
-// read of these rows share it.
+// row was queued, as the record's own read scans it (record.Store.StartsWaitingForPod, which answers
+// each start as its WaitingClaim with the moment its oldest row was queued): the wait began no
+// earlier, so the daemon's update round reads it against a decline of the pod (internal/daemon's
+// podKeepStands, waitBegan). The idle view's read does not read it and leaves it zero. It is a type
+// of this package, which record imports, so the idle view and the record's own read of these rows
+// share it.
 type WaitingStart struct {
 	Role     claim.Role
 	Claim    claim.Token

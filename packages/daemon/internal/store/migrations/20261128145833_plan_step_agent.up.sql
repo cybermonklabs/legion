@@ -61,7 +61,9 @@
 --   update outbox set payload = payload - 'refusedPod' - 'leaveSession' where kind = 'supervise' and (payload ? 'refusedPod' or payload ? 'leaveSession');
 --   update outbox set payload = payload - 'oneAgent' where kind = 'merge_forward' and payload ? 'oneAgent';
 --   update run_retros set agent = regexp_replace(agent, '^(legion-[^-]+-[^-]+-[0-9]+)-.+$', '\1-implementer')
---   where opened_at is not null and ended_at is null and substring(agent from '^legion-[^-]+-[^-]+-[0-9]+-(.+)$') <> 'implementer';
+--   where opened_at is not null and ended_at is null and substring(agent from '^legion-[^-]+-[^-]+-[0-9]+-(.+)$') <> 'implementer'
+--     and exists (select 1 from outbox o where o.issue = run_retros.issue and o.kind = 'supervise' and o.payload->>'op' = 'start'
+--       and o.payload->>'retroRun' = run_retros.generation::text);
 --   update claims set role = coalesce((select p.role from plan_steps p where p.issue = claims.issue and p.agent = substring(claims.token from '^legion-[^-]+-[^-]+-[0-9]+-(.+)$') and claims.token ~ '-(?:[2-9]|[1-9][0-9]+)$' order by p.generation, p.task, p.position limit 1), substring(token from '^legion-[^-]+-[^-]+-[0-9]+-(.+)$'))
 --   where role <> coalesce((select p.role from plan_steps p where p.issue = claims.issue and p.agent = substring(claims.token from '^legion-[^-]+-[^-]+-[0-9]+-(.+)$') and claims.token ~ '-(?:[2-9]|[1-9][0-9]+)$' order by p.generation, p.task, p.position limit 1), substring(token from '^legion-[^-]+-[^-]+-[0-9]+-(.+)$')) and substring(token from '^legion-[^-]+-[^-]+-[0-9]+-(.+)$') is distinct from (left(role, 32 - length(substring(token from '-(?:[2-9]|[1-9][0-9]+)$'))) || substring(token from '-(?:[2-9]|[1-9][0-9]+)$'));
 --   alter table plan_steps drop column if exists agent;
@@ -118,15 +120,31 @@
 -- a retro after a close by the claim of the retro's place on the run's walk (workflow's
 -- retroAgent): the agent of the task's last implementation step, which can be a key's agent, or a
 -- second agent of the role (`implementer-2`), whose token ends in another name than the
--- implementer's. The release before runs the retro after a close too, and starts it only on the
--- implementer's own token of the issue (claim.NewToken), which it compares with run_retros.agent,
--- so a retro left open with such an agent would never start under it and would end at its bound
--- with no rating. The update names each open retro after a
--- close (opened_at set, ended_at null) whose agent's name is not the implementer's by the
--- implementer's own token of its issue: the agent's token with its last part, the name, replaced,
--- read as the update of claims below reads a token (claim.Token.Cut). An ended retro starts nothing
--- and keeps its agent. The release before then starts the retro on the implementer's own claim, in
--- the session that claim records rather than the key's.
+-- implementer's. The release before runs the retro after a close too, and a start of the retro
+-- that is still queued reaches only the implementer's own token of the issue there
+-- (claim.NewToken), which it compares with run_retros.agent, so a retro left open with such an
+-- agent and its start still queued would never start under it and would end at its bound with no
+-- rating. The update names each open retro after a close (opened_at set, ended_at null) whose
+-- agent's name is not the implementer's and whose start is still queued by the implementer's own
+-- token of its issue: the agent's token with its last part, the name, replaced, read as the update
+-- of claims below reads a token (claim.Token.Cut). That start is a supervise row of the issue whose
+-- op is `start` and whose `retroRun` (record.SuperviseRequest.RetroRun) is the retro's run: the
+-- outbox deletes a row once it has delivered it, and a start that waits, for the issue pod's update
+-- round or for the slot's credential, is still queued and has handed its claim no task. The release
+-- before then starts the retro on the implementer's own claim, in the session that claim records
+-- rather than the key's. An ended retro starts nothing and keeps its agent.
+--
+-- The agent of a retro whose start ran keeps that retro: the start handed the key's claim the
+-- retro's task, the close that queued it has run, and in a keyed plan the implementer's own token
+-- may hold no claim, so the release before starts the retro on no other claim. The update of
+-- claims below puts that claim back in the role its token names, and the claim's report then
+-- lands under the release before: it mints the claim's grant for the claim's own token
+-- (credential.Grants.Mint), reads the completion as the retro's report because the claim serves
+-- the retro (api's servedRetroRun, from the claim's task), and compares that token with
+-- run_retros.agent (api's retroReport, RETRO_AGENT_MISMATCH), which still names it. So the
+-- operator leaves that claim running through the rollback, or resumes it where it was suspended,
+-- rather than suspending it with the other claims moved below (docs/kubernetes.md): a suspended
+-- claim works no turn to report the retro in, and the retro would end at its bound with no rating.
 --
 -- The update of claims is owed to the release before too. This release moves a claim to the role of
 -- the step its key works, or of the production check's look it is started for
@@ -148,7 +166,8 @@
 -- as every other claim does, which for a numbered agent whose rows a later version deleted is no
 -- role. A claim moved while it works a step or a look is suspended before the rollback
 -- (docs/kubernetes.md), since the update moves no process: the release before then starts that
--- step's own worker, and resumes the moved claim only in its own role.
+-- step's own worker, and resumes the moved claim only in its own role. The agent of a retro after
+-- a close whose start ran is not suspended, as the paragraph above says.
 alter table plan_steps add column agent text not null default '';
 update plan_steps s set agent = case when s.agent_key = '' then s.role else
   (select k.role from plan_steps k where k.issue = s.issue and k.agent_key = s.agent_key

@@ -572,15 +572,15 @@ func PodLacks(lacks func(name claim.Role) bool, slot claim.Agent, role claim.Rol
 
 // IssuePodDriftReader reads the drift of the pod issue's Sandbox holds, asked by the issue alone,
 // as PodDrift reads it of a claim's pod: one reason per facet with its kind, nil when nothing
-// differs, and ErrPodGone where the Sandbox holds no pod podUID or none at all. roles are the
-// launchers whose own facets are read (a launcher's overlays and its gh directories are its own),
-// each named as the slot of a claim of the issue (claim.Token.Slot), as PodDrift reads a claim's
-// pod by its slot. It exists beside PodDrift for an update round whose claims record no pod
-// (internal/daemon's podlessRound): a round still open at a daemon's boot ends with no
-// replacement where its pod's drift only drains, and such a round has no claim to ask PodDrift
-// through. A runtime whose processes run in no pod implements nothing here.
+// differs, and ErrPodGone where the Sandbox holds no pod podUID or none at all. slots are the slots
+// of the issue's claims (claim.Token.Slot), whose launchers' own facets are read (a launcher's
+// overlays and its gh directories are its own), as PodDrift reads a claim's pod by its slot. It
+// exists beside PodDrift for an update round whose claims record no pod (internal/daemon's
+// podlessRound): a round still open at a daemon's boot ends with no replacement where its pod's
+// drift only drains, and such a round has no claim to ask PodDrift through. A runtime whose
+// processes run in no pod implements nothing here.
 type IssuePodDriftReader interface {
-	IssuePodDrift(ctx context.Context, issue, podUID string, roles []claim.Role) (DriftReasons, error)
+	IssuePodDrift(ctx context.Context, issue, podUID string, slots []claim.Agent) (DriftReasons, error)
 }
 
 // IssuePodReplacer ends the pod of an update round that has no role process in it, asked by the
