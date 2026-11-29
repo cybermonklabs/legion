@@ -2,17 +2,15 @@ package main
 
 import (
 	"bytes"
-	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testexec"
@@ -444,12 +442,14 @@ func batchesOf(scripts int) int {
 // everyBatch or batchesOf of the number of scripts, and script n runs in batch n modulo batches.
 // Before each script's calls the driver writes a byte 1, the script's number and a byte 1, and
 // each call's first argument with a NUL after it; firstArguments gives each record to the script
-// of that number, whichever batch ran it. Each batch runs under testwait's context, so a batch
-// that has not ended when the test's waits give up, the binary's deadline less testwait's margin,
-// is killed and fails the test by name, naming the batch and the script it was running, before
-// the binary's guard. After a batch ends or is killed, its output is waited for batchWaitDelay at
-// most: a process that a script left in the background can hold the pipe, and a batch whose pipe
-// such a process still holds then fails the test by name too.
+// of that number, whichever batch ran it. Each bash has a pipe as its standard output and a file
+// as its standard error, so its own end is not held by a process that a script left in the
+// background. On the test goroutine, firstArguments waits for each bash to end and then for its
+// output to close, each through testwait.Receive: a batch that hangs, or whose output such a
+// process still holds after its bash ended, fails the test by name, naming the batch, at the
+// shared give-up, the binary's deadline less testwait's margin, before the binary's guard. The
+// bash of a batch runs under testwait's context, so one still alive then, or when the test ends,
+// is killed. No wait here holds a number of its own.
 func firstArguments(t *testing.T, bash string, scripts []string, batches int) [][]string {
 	t.Helper()
 	dir := t.TempDir()
@@ -470,38 +470,53 @@ func firstArguments(t *testing.T, bash string, scripts []string, batches int) []
 		inputs[n%batches] = fmt.Appendf(inputs[n%batches], "%d\x00%s\x00", n, s)
 	}
 	outputs := make([][]byte, batches)
-	failures := make([]error, batches)
 	ctx := testwait.Context(t)
-	var wg sync.WaitGroup
+	logs := t.TempDir()
+	ended := make([]chan error, batches)
+	closed := make([]chan []byte, batches)
+	stderrs := make([]string, batches)
 	for b, batch := range inputs {
-		wg.Add(1)
+		out, write, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		stderr, err := os.Create(filepath.Join(logs, fmt.Sprintf("stderr-%d", b)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		run := exec.CommandContext(ctx, bash, driver)
+		run.Stdin = bytes.NewReader(batch)
+		run.Dir = dir
+		run.Env = []string{"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH"), "LC_ALL=C"}
+		run.Stdout, run.Stderr = write, stderr
+		err = run.Start()
+		// The parent's copy of the pipe's write end closes here; bash and its children hold theirs.
+		_ = write.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		ended[b], closed[b], stderrs[b] = make(chan error, 1), make(chan []byte, 1), stderr.Name()
 		go func() {
-			defer wg.Done()
-			run := exec.CommandContext(ctx, bash, driver)
-			run.WaitDelay = batchWaitDelay
-			run.Stdin = bytes.NewReader(batch)
-			run.Dir = dir
-			run.Env = []string{"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH"), "LC_ALL=C"}
-			var stderr strings.Builder
-			run.Stderr = &stderr
-			if outputs[b], failures[b] = run.Output(); failures[b] != nil {
-				failures[b] = fmt.Errorf("%w: %s", failures[b], stderr.String())
-			}
+			data, _ := io.ReadAll(out)
+			_ = out.Close()
+			closed[b] <- data
+		}()
+		go func() {
+			err := run.Wait()
+			_ = stderr.Close()
+			ended[b] <- err
 		}()
 	}
-	wg.Wait()
+	for b := range inputs {
+		if err := testwait.Receive(t, fmt.Sprintf("batch %d of %d to end (a script of it hangs)", b, batches), ended[b]); err != nil {
+			written, _ := os.ReadFile(stderrs[b])
+			t.Fatalf("batch %d of %d: %v (the test's waits gave up: %t): %s", b, batches, err, ctx.Err() != nil, written)
+		}
+		outputs[b] = testwait.Receive(t, fmt.Sprintf("the output of batch %d of %d to close after its bash ended (a process that a script of it left in the background holds it)", b, batches), closed[b])
+	}
 	calls := make([][]string, len(scripts))
 	ran := 0
 	for b, out := range outputs {
-		switch {
-		case failures[b] == nil:
-		case ctx.Err() != nil:
-			t.Fatalf("batch %d of %d had not ended when the test's waits gave up, in the script %s (its last record), so a script of it hangs: %v", b, batches, lastScript(out), failures[b])
-		case errors.Is(failures[b], exec.ErrWaitDelay):
-			t.Fatalf("batch %d of %d ended, and a process that a script of it left in the background still held its output %v later (its last record is of the script %s): %v", b, batches, batchWaitDelay, lastScript(out), failures[b])
-		default:
-			t.Fatal(failures[b])
-		}
 		records := strings.Split(string(out), "\x01")
 		for k := 1; k+1 < len(records); k += 2 {
 			var n int
@@ -518,26 +533,6 @@ func firstArguments(t *testing.T, bash string, scripts []string, batches int) []
 		t.Fatalf("bash wrote the calls of %d of %d scripts", ran, len(scripts))
 	}
 	return calls
-}
-
-// batchWaitDelay is how long firstArguments waits for a batch's output to close after its bash
-// ends or is killed: a process that a script left in the background can hold the pipe after that.
-const batchWaitDelay = time.Second
-
-// lastScript is the number of the last script whose record out holds, the script that a batch was
-// running when it stopped, or "none" when out holds no record. out is a byte 1, a number, a byte 1
-// and its calls, for each script that the batch began, so the numbers stand at the odd places of
-// out cut at each byte 1.
-func lastScript(out []byte) string {
-	records := strings.Split(string(out), "\x01")
-	last := len(records) - 1
-	if last%2 == 0 {
-		last--
-	}
-	if last < 1 {
-		return "none"
-	}
-	return records[last]
 }
 
 // Each script of a batch runs in its own subshell. A script at the start of the batch sets a
