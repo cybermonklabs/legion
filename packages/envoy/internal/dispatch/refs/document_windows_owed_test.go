@@ -105,11 +105,10 @@ var documentWindowStates = []documentWindowState{{
 	stamp:   new(""),
 	window:  true,
 }, {
-	// A document indexed at a version that holds no block: an issue created with no spec
-	// carries a spec.md whose markdown is empty. It has no row in document_blocks, so the
-	// semi-join the read had before this round dropped it, and since the write of a
-	// document's windows is the only statement that clears the marker, its row stayed
-	// marked for ever.
+	// A document indexed at a version that holds no block: an issue created with no spec carries a
+	// spec.md whose markdown is empty. It has no row in document_blocks, so a listing that
+	// semi-joins document_blocks drops it, and since the write of a document's windows is the only
+	// statement that clears the marker, its row would stay marked for ever.
 	name:       "indexed at a version holding no block, and marked",
 	block:      false,
 	version:    new(1),
@@ -338,8 +337,9 @@ func TestDocumentsOwedWindowsAnswersWhatTheShapeBeforeTheMarkerAnswered(t *testi
 // are read as behaviour - a version written, listed, windowed, a second version written and
 // windowed again - rather than from the text of a statement.
 //
-// The control is the shape before this change, where the version write wrote the document's
-// windows in its own transaction and that statement cleared the marker in the same breath:
+// The control is the shape where the version write writes the document's windows in its own
+// transaction and that statement clears the marker in the same breath; against it this test fails
+// with:
 //
 //	--- FAIL: TestAVersionWriteOwesADocumentItsWindowsAndWritingThemClearsIt (1.49s)
 //	    after the version write, document bb64e60e-d8ba-48f5-90b4-24bbf955dd75 is owed
@@ -383,15 +383,15 @@ func TestAVersionWriteOwesADocumentItsWindowsAndWritingThemClearsIt(t *testing.T
 	requireDocumentOwedWindows(t, tx, artifact, false, "the window arm's second write")
 }
 
-// A document whose version holds no block keeps no marker. An issue created with no spec
-// carries a spec.md whose markdown is empty, and a version can empty a document that had
-// blocks; either way the index holds no row of document_blocks for it. The semi-join this
-// arm's listing had before this round dropped such a document while the version write went on
-// marking it, and WriteDocumentWindows, the only statement that clears the marker, runs only
-// for a document the arm listed: the row stayed marked for ever, an entry in the partial index
-// every later pass paid for and no pass could remove. Both halves are read here as behaviour:
-// the arm lists it, and the write of its windows - of which it has none - deletes the windows
-// left from the version that did hold blocks and clears the marker.
+// A document whose version holds no block keeps no marker. An issue created with no spec carries a
+// spec.md whose markdown is empty, and a version can empty a document that had blocks; either way
+// the index holds no row of document_blocks for it. A listing that semi-joins document_blocks drops
+// such a document while the version write goes on marking it, and WriteDocumentWindows, the only
+// statement that clears the marker, runs only for a document the arm lists: the row would stay
+// marked for ever, an entry in the partial index every later pass pays for and no pass can remove.
+// Both halves are read here as behaviour: the arm lists it, and the write of its windows - of which
+// it has none - deletes the windows left from the version that did hold blocks and clears the
+// marker.
 func TestADocumentWhoseVersionHoldsNoBlockIsListedAndWindowed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

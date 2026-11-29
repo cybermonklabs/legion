@@ -51,12 +51,9 @@ var markedItems = []markedItem{{
 // behaviour - an item written, indexed, windowed, written again, indexed and windowed again,
 // with ItemsOwedWindows asked at each step - rather than from the text of a statement.
 //
-// What an index of the item's blocks leaves is read here too, since it is the whole of this
-// change: the index writes the blocks, clears the block arm's owed_at and leaves this marker
-// standing with no window written, so the item it indexed is the window arm's to window a
-// tick later (queueRecordIndexed). Before it, the index wrote the windows in its own
-// transaction and cleared the marker in the same statement, and the two steps below that
-// read an indexed item as owed and unwindowed read it as windowed and owing nothing.
+// What an index of the item's blocks leaves is read here too: the index writes the blocks, clears
+// the block arm's owed_at and leaves this marker standing with no window written, so the item it
+// indexed is the window arm's to window a tick later (queueRecordIndexed).
 func TestTheTriggerOwesAnItemItsWindowsAndWritingThemClearsIt(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -206,14 +203,14 @@ func TestTheWindowArmWaitsForTheItemsOwnerLockHoldingNoTransactionID(t *testing.
 	}
 }
 
-// A comment the index holds at no block keeps no marker. A comment whose body is empty holds
-// none - api's createCommentFor takes such a comment when it carries a suggestion - and so
-// does one whose last block an edit removed, whose block rows are all `position is null`.
-// Neither holds a current block row, so the semi-join this arm's listing had before this round
-// dropped it while the index went on marking it, and WriteItemWindows, the only statement that
-// clears the marker, runs only for an item the arm listed: the row stayed marked for ever, an
-// entry in the partial index every later pass paid a probe for and no pass could ever remove.
-// It is the item side of the hole measured on documents.
+// A comment the index holds at no block keeps no marker. A comment whose body is empty holds none -
+// api's createCommentFor takes such a comment when it carries a suggestion - and so does one whose
+// last block an edit removed, whose block rows are all `position is null`. Neither holds a current
+// block row, so a listing that semi-joins the kind's blocks drops it while the index goes on
+// marking it, and WriteItemWindows, the only statement that clears the marker, runs only for an
+// item the arm lists: the row would stay marked for ever, an entry in the partial index every later
+// pass pays a probe for and no pass can remove.
+// TestADocumentWhoseVersionHoldsNoBlockIsListedAndWindowed holds the document side.
 //
 // Both halves are read as behaviour: the arm lists the item once the index has reached it -
 // and not before, since an item no block-aware build has indexed is the block arm's - and the

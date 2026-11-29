@@ -322,9 +322,9 @@ func TestScopeSourcesSeedArmsAnswerTheOneSeed(t *testing.T) {
 }
 
 // scopeSeedScaleIssues and scopeSeedScaleComments are the size the plan below is read at: a few
-// thousand comments over forty issues, enough that reading one document's comments through an
-// index beats a scan of the table and small enough to build in a test. The measured deployment
-// holds 494,000 comments, where the scan cost 867.7 ms a document.
+// thousand comments over forty issues, enough that reading one document's comments through an index
+// beats a scan of the table and small enough to build in a test. scopeSourcesQuery's doc records
+// the deployment's size and the scan's cost there.
 const (
 	scopeSeedScaleIssues   = 40
 	scopeSeedScaleComments = 4000
@@ -334,9 +334,9 @@ const (
 // held to reading comments through an index: no scan of the whole table, and every arm read
 // through the index it is written for, keyed on that index's own first column.
 //
-// The control is the one `or`-ed seed this replaced, planned over the same rows: it scans
-// comments, which is the plan this change is here to stop. A test whose control did not scan
-// would be proving nothing.
+// The control is the one `or`-ed seed (scopeSourcesOneSeedQuery), planned over the same rows: it
+// scans comments, the plan the arms are written to avoid. A test whose control did not scan would
+// be proving nothing.
 func TestScopeSourcesSeedReadsCommentsThroughItsIndexes(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -376,18 +376,17 @@ func buildScopeSeedScale(t *testing.T, tx pgx.Tx) string {
 	ctx := context.Background()
 	// The rows are written with the user triggers of issues, asks, comments and messages off, and
 	// the triggers are on again once they are written, as loadFixture writes its fixtures
-	// (statement_reads_test.go): with them on, the 4,019 comments were most of this test's time.
-	// They fill each row's search columns and written version and write the search, embedding,
-	// block and reference queues, the search coverage, the user threads and the comment
-	// watermarks, none of which either statement reads: scopeSourcesQuery and the control read
-	// artifacts (id, issue_key, is_primary), asks (id, issue_key, artifact_id, block_artifact_id,
-	// anchor), comments (id, issue_key, artifact_id, ask_id, reply_to, anchor) and messages (id,
-	// issue_key), each a column this fixture writes or its default fills. So the rows they plan
-	// over and their counts are the same; the comments' heap is smaller without the search
-	// vectors, so a scan of it is cheaper than with the triggers on, and the arms' indexes are
-	// held to beating that. Projects and artifacts keep theirs, which fill a project's owner and a
-	// document's ref_key: forty-one rows, which cost the fixture little. The transaction is rolled
-	// back, so no other session sees a trigger off.
+	// (statement_reads_test.go). They fill each row's search columns and written version and write
+	// the search, embedding, block and reference queues, the search coverage, the user threads and
+	// the comment watermarks, none of which either statement reads: scopeSourcesQuery and the
+	// control read artifacts (id, issue_key, is_primary), asks (id, issue_key, artifact_id,
+	// block_artifact_id, anchor), comments (id, issue_key, artifact_id, ask_id, reply_to, anchor)
+	// and messages (id, issue_key), each a column this fixture writes or its default fills. So the
+	// rows they plan over and their counts are the same; the comments' heap is smaller without the
+	// search vectors, so a scan of it is cheaper than with the triggers on, and the arms' indexes
+	// are held to beating that. Projects and artifacts keep theirs, which fill a project's owner
+	// and a document's ref_key: forty-one rows, which cost the fixture little. The transaction is
+	// rolled back, so no other session sees a trigger off.
 	quiet := []string{"issues", "asks", "comments", "messages"}
 	setUserTriggers(t, tx, false, quiet...)
 	createReferenceProject(t, tx, "ACME")
