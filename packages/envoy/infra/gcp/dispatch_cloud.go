@@ -38,7 +38,8 @@ type dispatchNetwork struct {
 	// connection is the private services peering the component's own Cloud SQL instance takes its
 	// private IP through. It registers beside existingDatabaseInstance too, unchanged, so naming an
 	// instance the component does not make removes no peering. clusterOnly builds no database, so
-	// it registers no peering and connection is nil.
+	// it registers no peering and connection is nil, and so is it with
+	// callerOwnsNetworkAdmissionAndSeedIam, where the consumer's other program owns the peering.
 	connection *servicenetworking.Connection
 	// project is the project whose number and id name the principal and the issuer, and whose id
 	// names the Workload Identity pool of the component's own cluster.
@@ -109,8 +110,9 @@ type dispatchDatabase struct {
 	poolRoot pulumi.StringOutput
 	// seedAccessor is the NATS seed's grant by name to the app's account, and listenerSeedAccessor
 	// its grant to the listener's own account, ServiceAccount <hostname>-listener, the one grant
-	// that account holds. Both are nil with natsAudience, where no pod mounts the seed
-	// (newDispatchNATSCredential).
+	// that account holds. Both are nil where dispatchSettings.natsSeedGrantsByName is false: with
+	// natsAudience, where no pod mounts the seed (newDispatchNATSCredential), and with
+	// callerOwnsNetworkAdmissionAndSeedIam, where the consumer's other program grants it.
 	seedAccessor         *secretmanager.SecretIamMember
 	listenerSeedAccessor *secretmanager.SecretIamMember
 	// azureKeyAccessor is set only with azureEmbedKeySecret, and chatTokenAccessor only with
@@ -142,6 +144,9 @@ func providerFor(ctx context.Context, pkg string, opts ...pulumi.ResourceOption)
 // through, Subnetwork, Router and RouterNat <hostname>; and, outside clusterOnly, which builds no
 // database, the private services range and its peering, GlobalAddress and Connection
 // <hostname>-services, through which the component's own Cloud SQL instance takes its private IP.
+// callerOwnsNetworkAdmissionAndSeedIam leaves out the Router, the RouterNat and the Connection,
+// which the consumer's other program owns, and registers the rest of this half as it does without
+// it.
 // Each registers identically whether the component makes its cluster and its instance or runs on
 // the ones existingCluster and existingDatabaseInstance name, and the Network, the GlobalAddress
 // and the Connection whatever regionalNetwork says too, so turning it false deletes the regional
@@ -160,7 +165,8 @@ func newDispatchNetwork(ctx *pulumi.Context, comp *Dispatch, s dispatchSettings,
 	// component's own cluster takes its addresses from, and the router and Cloud NAT its private
 	// nodes reach the internet through. regionalNetwork false, which the resolvers take only beside
 	// existingCluster, registers none of the three, so a consumer whose cluster runs elsewhere can
-	// empty the region once nothing uses the subnetwork.
+	// empty the region once nothing uses the subnetwork. callerOwnsNetworkAdmissionAndSeedIam
+	// registers the subnetwork alone, the router and Cloud NAT being the other program's.
 	if s.regionalNetwork {
 		subnetwork, err := compute.NewSubnetwork(ctx, s.hostname, &compute.SubnetworkArgs{
 			Network: network.ID(), Region: pulumi.String(s.region), IpCidrRange: pulumi.String("10.64.0.0/20"), PrivateIpGoogleAccess: pulumi.Bool(true),
@@ -168,15 +174,17 @@ func newDispatchNetwork(ctx *pulumi.Context, comp *Dispatch, s dispatchSettings,
 		if err != nil {
 			return nil, err
 		}
-		router, err := compute.NewRouter(ctx, s.hostname, &compute.RouterArgs{Network: network.ID(), Region: pulumi.String(s.region)}, child)
-		if err != nil {
-			return nil, err
-		}
-		_, err = compute.NewRouterNat(ctx, s.hostname, &compute.RouterNatArgs{
-			Router: router.Name, Region: pulumi.String(s.region), NatIpAllocateOption: pulumi.String("AUTO_ONLY"), SourceSubnetworkIpRangesToNat: pulumi.String("ALL_SUBNETWORKS_ALL_IP_RANGES"),
-		}, child)
-		if err != nil {
-			return nil, err
+		if !s.callerOwnsNetworkAdmissionAndSeedIam {
+			router, err := compute.NewRouter(ctx, s.hostname, &compute.RouterArgs{Network: network.ID(), Region: pulumi.String(s.region)}, child)
+			if err != nil {
+				return nil, err
+			}
+			_, err = compute.NewRouterNat(ctx, s.hostname, &compute.RouterNatArgs{
+				Router: router.Name, Region: pulumi.String(s.region), NatIpAllocateOption: pulumi.String("AUTO_ONLY"), SourceSubnetworkIpRangesToNat: pulumi.String("ALL_SUBNETWORKS_ALL_IP_RANGES"),
+			}, child)
+			if err != nil {
+				return nil, err
+			}
 		}
 		vpc.subnetwork = subnetwork
 	}
@@ -188,6 +196,11 @@ func newDispatchNetwork(ctx *pulumi.Context, comp *Dispatch, s dispatchSettings,
 	}, child)
 	if err != nil {
 		return nil, err
+	}
+	// The peering's reserved range stays the component's; the peering over it is the other
+	// program's with callerOwnsNetworkAdmissionAndSeedIam.
+	if s.callerOwnsNetworkAdmissionAndSeedIam {
+		return vpc, nil
 	}
 	vpc.connection, err = servicenetworking.NewConnection(ctx, s.hostname+"-services", &servicenetworking.ConnectionArgs{
 		Network: network.ID(), Service: pulumi.String("servicenetworking.googleapis.com"), ReservedPeeringRanges: pulumi.StringArray{address.Name},
@@ -457,11 +470,13 @@ func newDispatchDatabase(ctx *pulumi.Context, comp *Dispatch, name string, args 
 		return pulumi.Sprintf("%s/subject/ns/%s/sa/%s", poolRoot, s.namespace, account)
 	}
 	principal := principalOf(s.hostname)
-	// The NATS seed is granted only where the pods mount it: with natsAudience each pod presents its
-	// own account's projected token instead (newDispatchNATSCredential), and nothing of the seed is
-	// mounted, classed or granted.
+	// The NATS seed is granted only where the pods mount it and the component holds its IAM
+	// (dispatchSettings.natsSeedGrantsByName): with natsAudience each pod presents its own account's
+	// projected token instead (newDispatchNATSCredential), and nothing of the seed is mounted,
+	// classed or granted; with callerOwnsNetworkAdmissionAndSeedIam the pods mount it and the
+	// consumer's other program grants it.
 	var seedAccessor, listenerSeedAccessor *secretmanager.SecretIamMember
-	if s.natsAudience == "" {
+	if s.natsSeedGrantsByName {
 		seedAccessor, err = secretmanager.NewSecretIamMember(ctx, s.hostname+"-nats-seed-accessor", &secretmanager.SecretIamMemberArgs{SecretId: refuseDispatchSeed(args.NatsSeedSecret, dispatch, "natsSeedSecret"), Role: pulumi.String("roles/secretmanager.secretAccessor"), Member: principal}, child, pulumi.DependsOn(cloud.waitFor))
 		if err != nil {
 			return nil, err
@@ -502,11 +517,13 @@ func newDispatchDatabase(ctx *pulumi.Context, comp *Dispatch, name string, args 
 }
 
 // dispatchServiceAccountUID is account's metadata.uid as the cluster's API server gave it, the
-// one check of that value: the NATS seed's grants by uid and the serviceAccountUid output both take
-// it from here, the app's account's in either mode and the listener's only without natsAudience,
-// where its seed grant reads it. In an update an account with no uid fails the apply, naming it,
-// since no grant can name it by uid. In a preview, pulumi-kubernetes' Create answers a
-// ServiceAccount it cannot dry-run with the registered inputs alone, which hold metadata and no
+// one check of that value: the NATS seed's grants by uid and the serviceAccountUid and
+// listenerServiceAccountUid outputs take it from here, the app's account's in either mode and the
+// listener's only without natsAudience, where the listener's pods mount the seed, which a grant by
+// uid may name them for. In an update an account with no uid fails the apply, naming it, since
+// neither a grant by uid nor the component's output of its uid, which a consumer grants by, can
+// name it. In a preview, pulumi-kubernetes' Create answers a ServiceAccount it cannot dry-run with
+// the registered inputs alone, which hold metadata and no
 // uid: a namespace the same update creates (turning Dispatch on after clusterOnly, the move onto
 // existingCluster without existingNamespace, a change of namespace), a cluster the preview cannot
 // reach, or server-side apply's AlreadyExists. There the uid is unknown, and so is everything built
@@ -520,14 +537,15 @@ func dispatchServiceAccountUID(ctx *pulumi.Context, dispatch, accountName string
 		case ctx.DryRun():
 			return pulumi.UnsafeUnknownOutput(nil).ApplyT(func(any) string { return "" }).(pulumi.StringOutput), nil
 		}
-		return pulumi.StringOutput{}, fmt.Errorf("%s: ServiceAccount %s has no uid, so no grant can name it by uid", dispatch, accountName)
+		return pulumi.StringOutput{}, fmt.Errorf("%s: ServiceAccount %s has no uid, so neither a grant by uid nor the component's output of its uid can name it", dispatch, accountName)
 	}).(pulumi.StringOutput)
 }
 
 // newDispatchSeedGrantByUID registers the NATS seed's grant that names ServiceAccount accountName
 // by uid, SecretIamMember <accountName>-nats-seed-uid-accessor, roles/secretmanager.secretAccessor
 // on natsSeedSecret alone, beside the grant by name that newDispatchDatabase registers; with
-// natsAudience neither is registered (newDispatchNATSCredential). A member by name,
+// natsAudience neither is registered, and with natsSeedGrantsByUid false or
+// callerOwnsNetworkAdmissionAndSeedIam no grant by uid is (newDispatchNATSCredential). A member by name,
 // <pool>/subject/ns/<namespace>/sa/<name>, is every pod that runs as a ServiceAccount of that
 // namespace and name in any cluster of the project's pool, so whoever can make one in another
 // cluster of the project reads the seed. A member by uid,
@@ -545,9 +563,11 @@ func newDispatchSeedGrantByUID(ctx *pulumi.Context, comp *Dispatch, name string,
 // newDispatchOwnInstance registers the component's own Cloud SQL instance, which
 // existingDatabaseInstance replaces: DatabaseInstance <hostname> in region, which takes its
 // private IP on network through connection, the private services peering, and on it Database and
-// User <hostname>, the database dispatch and the login dispatch with password. It answers with the
-// instance's connection name and the resources that must come before anything that waits out its
-// in-place restart (dispatchDatabase.waitFor): the DatabaseInstance alone.
+// User <hostname>, the database dispatch and the login dispatch with password. connection is nil
+// with callerOwnsNetworkAdmissionAndSeedIam, where the consumer's other program owns the peering
+// and the instance waits for nothing of it. It answers with the instance's connection name and the
+// resources that must come before anything that waits out its in-place restart
+// (dispatchDatabase.waitFor): the DatabaseInstance alone.
 func newDispatchOwnInstance(ctx *pulumi.Context, dispatch string, args *DispatchArgs, s dispatchSettings, child pulumi.ResourceOption, network *compute.Network, connection *servicenetworking.Connection, password *random.RandomPassword) (pulumi.StringOutput, []pulumi.Resource, error) {
 	// databaseWaitsFor names a value of a resource the consumer wants the instance's update to
 	// follow, its own step before the restart (deleting the old tailnet device, say). The value
@@ -555,7 +575,10 @@ func newDispatchOwnInstance(ctx *pulumi.Context, dispatch string, args *Dispatch
 	// dependsOnInput reads off it. A seed is still refused once it resolves, as it is in every
 	// other Pulumi input of this component, since refuseDispatchSeed's ApplyT keeps the input's
 	// own dependencies.
-	instanceOpts := []pulumi.ResourceOption{child, pulumi.DependsOn([]pulumi.Resource{connection})}
+	instanceOpts := []pulumi.ResourceOption{child}
+	if connection != nil {
+		instanceOpts = append(instanceOpts, pulumi.DependsOn([]pulumi.Resource{connection}))
+	}
 	if args.DatabaseWaitsFor != nil {
 		instanceOpts = append(instanceOpts, dependsOnInput(refuseDispatchSeed(args.DatabaseWaitsFor, dispatch, "databaseWaitsFor")))
 	}
