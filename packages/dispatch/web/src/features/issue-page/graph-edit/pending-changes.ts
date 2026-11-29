@@ -239,8 +239,9 @@ function trustServerReads(client: QueryClient, state: ChangesState): void {
       event.type === "removed" ||
       (event.type === "updated" && event.action.type === "success" && !event.action.manual);
     if (!begins && !answers) return;
-    const [, issue] = event.query.queryKey;
-    if (typeof issue !== "string") return;
+    // Graph's outline is a read of the tree's family: no other read's key is made and hashed.
+    const [family, issue] = event.query.queryKey;
+    if (family !== "issue-tree" || typeof issue !== "string") return;
     if (event.query.queryHash !== hashKey(outlineQuery(issue, "graph").queryKey)) return;
     if (begins) {
       state.seq += 1;
@@ -273,15 +274,24 @@ export function subscribeChanges(
   };
 }
 
+/** Has `listener` hear each change of the changes of `issue` under `client`, and none of another
+ *  issue's (`subscribeChanges`), until the answer is called. */
+export function subscribeIssueChanges(
+  client: QueryClient,
+  issue: string,
+  listener: () => void
+): () => void {
+  return subscribeChanges(client, (changed) => {
+    if (changed === issue) listener();
+  });
+}
+
 /** The changes of `issue` under the page's query client (`IssueChanges`): the caller is drawn
  *  again at each change of them, and holds one record for one state. */
 export function useIssueChanges(issue: string): IssueChanges {
   const client = useQueryClient();
   const subscribe = useCallback(
-    (listener: () => void) =>
-      subscribeChanges(client, (changed) => {
-        if (changed === issue) listener();
-      }),
+    (listener: () => void) => subscribeIssueChanges(client, issue, listener),
     [client, issue]
   );
   return useSyncExternalStore(subscribe, () => changesOf(client, issue));

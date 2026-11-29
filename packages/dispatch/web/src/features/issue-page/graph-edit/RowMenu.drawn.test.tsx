@@ -1372,7 +1372,7 @@ test("a refused delete keeps the tree and draws its line", async () => {
     if (found === null) throw new Error("the refused delete did not draw its row again");
     return found;
   });
-  await waitFor(() => expect(row?.textContent).toContain(ANSWER_LINES.refused_parent_contended));
+  await waitFor(() => expect(row.textContent).toContain(ANSWER_LINES.refused_parent_contended));
   await waitInAct(50);
   expect(reads.outline()).toBe(1);
   expect(focusedRow(), "the focus left the row the press gave it").toBe(

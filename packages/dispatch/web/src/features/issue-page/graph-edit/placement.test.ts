@@ -41,8 +41,8 @@ import { retypeKinds } from "./room-writes";
  *     the editor make (the default is `RETYPE_KINDS`; a child that is a view of its ancestor's
  *     spec gives the schema in which `requirement` may not be made, so no `statement`);
  *   - `input.unplaced: boolean`, whether the node is a new row the reader typed in that no
- *     `PATCH` has placed yet: its moves, New node below, New node under and Delete are grey with
- *     `grey_not_placed`;
+ *     `PATCH` has placed yet: its moves and both new rows are offered from where its row is drawn,
+ *     and Delete alone is grey with `grey_not_placed`;
  *   - `input.open: ReadonlySet<string>`, the nodes whose children may go on past the loaded
  *     pages, as the server's walk of its read stands them (`openOf` of that read); here the held
  *     read is the server's, so `openOf(held)`;
@@ -711,7 +711,7 @@ test("a new row's moves are taken before the node holds a rank and a placement_s
       expect(verdict.kind === "grey" ? verdict.reason : "", entry).not.toBe("grey_not_placed");
     }
   }
-  // Placed, the same node's moves are no longer grey as unplaced.
+  // Placed, the same node's moves are not grey as unplaced either.
   const placed = place("<owed-paragraph>", {}, indexed);
   for (const entry of ["indent", "outdent", "move_up", "move_down"] as const) {
     const verdict = placed[entry];

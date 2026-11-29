@@ -23,8 +23,10 @@ import {
   serverRead,
   withNodeAt,
 } from "./node-writes";
-import { subscribeChanges } from "./pending-changes";
+import { ownPathWhere } from "./own-path";
+import { subscribeIssueChanges } from "./pending-changes";
 import {
+  ITEM_BLOCK_KINDS,
   type MoveBody,
   markNewRow,
   type NewPlace,
@@ -349,8 +351,7 @@ function watchHeld(client: QueryClient, issue: string, held: IssueRows): void {
       queueMicrotask(() => letPlacedGo(client, issue));
     }
   });
-  const unwatchChanges = subscribeChanges(client, (changed) => {
-    if (changed !== issue) return;
+  const unwatchChanges = subscribeIssueChanges(client, issue, () => {
     // Once the act that changed them has ended, so a chain it emptied is no longer busy.
     queueMicrotask(() => {
       letPlacedGo(client, issue);
@@ -389,6 +390,7 @@ function listen(client: QueryClient, issue: string, held: IssueRows): void {
   }
   if (held.unlisten !== undefined) return;
   const unsubscribe = subscribeFeedEvents(client, (event) => {
+    if (event.type !== "artifact.version" && event.type !== "artifact.indexed") return;
     const tree = treeOf(client, issue, held);
     if (tree !== undefined && namesTree(event, tree)) readProse(client, issue);
   });
@@ -760,10 +762,7 @@ export function queueNewRowMove(
   const held = stateOf(client).issues.get(issue);
   const answer = drawnRead(client, issue);
   if (held === undefined || answer === undefined) return undefined;
-  const row = held.rows.find(
-    (each) =>
-      each.blockId === node || each.node === node || readNodeOf(answer, each.blockId)?.id === node
-  );
+  const row = newRowOf(held.rows, answer, node);
   if (row?.stage !== "drawn" && row?.stage !== "typed") return undefined;
   const view = heldWithNewRows(answer, held.rows);
   const own = readNodeOf(view, row.blockId);
@@ -792,13 +791,6 @@ export function queueNewRowMove(
   change(client, issue, row.blockId, (each) => ({ ...each, moved }));
   return promise;
 }
-
-/** The item blocks the outline draws in their item's row, never in a row of their own. */
-const ITEM_BLOCK_KINDS: Readonly<Record<string, true>> = {
-  ask_block: true,
-  comment_block: true,
-  message_block: true,
-};
 
 /** Where `own`, a new row's node in `view`, the read the verdicts read, is drawn once it stands at
  *  the place `body` asks for (`NewRowMoved`): under the row of its parent there, right after the
@@ -882,7 +874,7 @@ function keptByServer(stage: NewRowStage): boolean {
 export function withNewRows(root: TreeNode, rows: readonly NewRow[]): TreeNode {
   let drawn = root;
   for (const row of rows) {
-    const node = ownRowWhere(drawn, (each) => each.id === row.blockId);
+    const node = ownPathWhere(drawn, (each) => each.id === row.blockId)?.at(-1);
     const read = node?.readId === undefined ? undefined : node;
     if (keptByServer(row.stage) && read !== undefined) continue;
     const rest = read === undefined ? drawn : (withoutChild(drawn, row.blockId) ?? drawn);
@@ -890,27 +882,13 @@ export function withNewRows(root: TreeNode, rows: readonly NewRow[]): TreeNode {
     const under =
       moved === undefined
         ? row.under
-        : ownRowWhere(rest, (each) => moved.under.includes(each.readId ?? each.id))?.id;
+        : ownPathWhere(rest, (each) => moved.under.includes(each.readId ?? each.id))?.at(-1)?.id;
     if (under === undefined) continue;
     const after = moved === undefined ? row.place.after : moved.after;
     const named = after === null ? null : typeof after === "string" ? [after] : after;
     drawn = withChild(rest, under, named, read ?? rowNode(row)) ?? drawn;
   }
   return drawn;
-}
-
-/** The own row `match` answers in the tree under `node` - its placement that is no transclusion
- *  (part T's second rows) - or undefined, as `row-reveal.ts`' `ownPathWhere` finds it, which this
- *  module does not import: the node menu imports this module, and `row-reveal.ts` imports the
- *  menu's module through the tree's keys (`useTreeKeymap.ts`), which the lint refuses as a cycle. */
-function ownRowWhere(node: TreeNode, match: (node: TreeNode) => boolean): TreeNode | undefined {
-  if (match(node)) return node;
-  for (const child of node.children) {
-    if (child.transcluded) continue;
-    const found = ownRowWhere(child, match);
-    if (found !== undefined) return found;
-  }
-  return undefined;
 }
 
 /** The prose row a new row draws while the read holds no node of it. */
@@ -1029,20 +1007,37 @@ function madeNode(row: NewRow, parent: TreeAnswerNode): TreeAnswerNode {
   };
 }
 
-/** Whether the node of read id `node` is a new row's of `rows` whose placing the server has not
- *  taken (`letPlacedGo`): one named by its block id while the read does not hold it, the node its
- *  placing went for, or the node `answer` holds by that block id. */
-export function newRowUnplaced(
+/** The new row of `rows` whose node the read id `node` names: one named by its block id while the
+ *  read does not hold it, the node its placing went for, or the node `answer` holds by that block
+ *  id; undefined where none of `rows` is it. */
+function newRowOf(
   rows: readonly NewRow[],
   answer: TreeAnswer | undefined,
   node: string
-): boolean {
-  return rows.some(
+): NewRow | undefined {
+  return rows.find(
     (row) =>
       row.blockId === node ||
       row.node === node ||
       (answer !== undefined && readNodeOf(answer, row.blockId)?.id === node)
   );
+}
+
+/** Whether the node of read id `node` is a new row's of `rows` whose placing the server has not
+ *  taken (`letPlacedGo`). */
+export function newRowUnplaced(
+  rows: readonly NewRow[],
+  answer: TreeAnswer | undefined,
+  node: string
+): boolean {
+  return newRowOf(rows, answer, node) !== undefined;
+}
+
+/** Graph's drawn read of `issue` (`drawnRead`) with the issue's new rows drawn into it
+ *  (`heldWithNewRows`); undefined where Graph holds no read of the issue. */
+export function drawnWithNewRows(client: QueryClient, issue: string): TreeAnswer | undefined {
+  const read = drawnRead(client, issue);
+  return read === undefined ? undefined : heldWithNewRows(read, newRowsOf(client, issue));
 }
 
 /** The line the row of the node `id` (`TreeNode.id`) draws as a new row (R3): that its block is

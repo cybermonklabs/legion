@@ -8,11 +8,12 @@ import { baseUrl, e2eAgentToken } from "./api";
 import { asPlanner, PLANNER } from "./issue-layout-seed-support";
 import { phase } from "./issue-page";
 import {
-  ANSWER_WINDOW_MS,
   assertGateSpread,
   classifyTreeRequests,
   deleteTest,
   END_MS,
+  type EndArg,
+  type EndTest,
   endReading,
   expectRowStableFor,
   expectWriteKey,
@@ -25,9 +26,8 @@ import {
   markWindow,
   moveTest,
   newRowTest,
-  newRowUnder,
-  PLACED_MS,
   pairOrder,
+  type ResolvedClockRequest,
   type RouteHold,
   type RowPair,
   RUNS,
@@ -60,6 +60,7 @@ import {
   dryRuns,
   EDIT_LABELS,
   EDIT_LINES,
+  expectCaretInNewRow,
   expectOffered,
   focusOn,
   insertInto,
@@ -67,10 +68,12 @@ import {
   menuEntry,
   type NodeAnswer,
   type NodeRequest,
+  newRowUnder,
   nodeOf,
   nodeWrites,
   nthWrite,
   openRowMenu,
+  PLACED_MS,
   rankedProse,
   readRow,
   treeOf,
@@ -91,11 +94,37 @@ import { asUser } from "./users";
  * until the end frame is read, so a page that waits for the server cannot pass.
  */
 
+const DRAWN_BEFORE_ANSWER = "the row is drawn at its new place before the answer";
+
 const WIDTHS = [
   { key: "desktop", label: "1440x900", rate: 2, size: DESKTOP },
   { key: "phone", label: "390x844", rate: 4, size: PHONE },
 ] as const;
 
+/** Filters `requests` to node `PATCH` writes (`/nodes/`). */
+function nodePatches(requests: readonly ResolvedClockRequest[]): ResolvedClockRequest[] {
+  return requests.filter((req) => req.method === "PATCH" && req.pathname.includes("/nodes/"));
+}
+
+/** Installs the change clock, request watchers and node-write hold for a seeded issue. */
+async function setupChangeTime(
+  page: Page,
+  seeded: { readonly key: string; readonly posts: readonly string[] }
+): Promise<{
+  readonly key: string;
+  readonly post: string;
+  readonly sent: NodeRequest[];
+  readonly traffic: ApiRequests;
+  readonly writesHold: RouteHold;
+}> {
+  await installChangeClock(page);
+  const key = seeded.key;
+  const post = seeded.posts[0] ?? "";
+  const sent = watchNodeRequests(page, key);
+  const traffic = watchApiRequests(page);
+  const writesHold = await installNodeWriteHold(page, key);
+  return { key, post, sent, traffic, writesHold };
+}
 /** Moves a node as the planner agent session, for the count-moved delete refusal. */
 async function moveNodeAsPlanner(
   key: string,
@@ -138,28 +167,28 @@ async function leaveCaret(page: Page, what: string): Promise<void> {
     .toBe(false);
 }
 
-/** Opens the node menu of the focused row, focuses `word`, arms `Enter` and presses it while
- *  holding node writes (when `hold` is given). */
-async function timeMenuPick(
+/** Options shared by `timeHeldKey` and `timeMenuPick`. */
+interface PressOptions {
+  readonly cdp?: CDPSession;
+  readonly failMessage?: string;
+  readonly hold?: RouteHold;
+  readonly rate?: number;
+}
+
+/** Arms `chord` for `end(arg)` and presses it, optionally holding `hold` around the press and
+ *  throttling CPU via `cdp` at `rate`. Returns `pressToDrawn` in ms. */
+async function timeHeldKey(
   page: Page,
-  word: string,
-  end: Parameters<typeof timeKey>[2],
-  arg: Parameters<typeof timeKey>[3],
+  chord: string,
+  end: EndTest,
+  arg: EndArg,
   what: string,
-  options: {
-    readonly cdp?: CDPSession;
-    readonly failMessage?: string;
-    readonly hold?: RouteHold;
-    readonly rate?: number;
-  } = {}
+  options: PressOptions = {}
 ): Promise<number> {
-  await openRowMenu(page, "m", what);
-  await expectOffered(page, word, `${what}: ${word} is grey`);
-  await menuEntry(page, word).focus();
   const run = async () => {
     options.hold?.hold();
     try {
-      const reading = await timeKey(page, "Enter", end, arg, what, options.failMessage);
+      const reading = await timeKey(page, chord, end, arg, what, options.failMessage);
       return reading.pressToDrawn;
     } finally {
       await options.hold?.release();
@@ -168,6 +197,22 @@ async function timeMenuPick(
   return options.cdp !== undefined && options.rate !== undefined
     ? withCpuThrottle(options.cdp, options.rate, run)
     : run();
+}
+
+/** Opens the node menu of the focused row, focuses `word`, arms `Enter` and presses it while
+ *  holding node writes (when `hold` is given). */
+async function timeMenuPick(
+  page: Page,
+  word: string,
+  end: EndTest,
+  arg: EndArg,
+  what: string,
+  options: PressOptions = {}
+): Promise<number> {
+  await openRowMenu(page, "m", what);
+  await expectOffered(page, word, `${what}: ${word} is grey`);
+  await menuEntry(page, word).focus();
+  return timeHeldKey(page, "Enter", end, arg, what, options);
 }
 
 /** Waits for `count` node writes in `sent` and asserts the `count`th answered 200. */
@@ -181,7 +226,7 @@ async function expectWrite200(
   return write;
 }
 
-/** Makes `n` prose rows under `post` via New row under and returns their read ids in drawn order. */
+/** Makes `count` prose rows under `post` via New row under and returns their read ids in drawn order. */
 async function makeProseRows(
   page: Page,
   sent: readonly NodeRequest[],
@@ -257,27 +302,15 @@ async function runMoveSuite(
       await untilQuiet(traffic, `${width.label} indent key run ${run}`);
       const mark = await markWindow(page);
       const countBefore = nodeWrites(sent).length;
-      const runIndent = async () => {
-        writesHold.hold();
-        try {
-          return (
-            await timeKey(
-              page,
-              "Tab",
-              moveTest,
-              { anchor: pair.above, focus: "caret", moved: pair.below, shape: "indented" },
-              `${width.label} indent key run ${run}`,
-              "the row is drawn at its new place before the answer"
-            )
-          ).pressToDrawn;
-        } finally {
-          await writesHold.release();
-        }
-      };
       results.indentKey[width.key].push(
-        cdp !== undefined && rate !== undefined
-          ? await withCpuThrottle(cdp, rate, runIndent)
-          : await runIndent()
+        await timeHeldKey(
+          page,
+          "Tab",
+          moveTest,
+          { anchor: pair.above, focus: "caret", moved: pair.below, shape: "indented" },
+          `${width.label} indent key run ${run}`,
+          { cdp, failMessage: DRAWN_BEFORE_ANSWER, hold: writesHold, rate }
+        )
       );
       await expectWrite200(sent, countBefore + 1, `${width.label} indent key run ${run}`);
       if (!slowed && run === 1) {
@@ -286,36 +319,22 @@ async function runMoveSuite(
         const filtered = withoutReadMarks(win.requests);
         const tree = classifyTreeRequests(filtered, key);
         expect(tree.all, "a move reads no tree page").toEqual([]);
-        const patches = filtered.filter(
-          (req) => req.method === "PATCH" && req.pathname.includes("/nodes/")
-        );
+        const patches = nodePatches(filtered);
         expect(patches, `${width.label} indent key: expected one PATCH`).toHaveLength(1);
         expectWriteKey(patches[0], win.frames, key, `${width.label} indent key`);
       }
 
       await untilQuiet(traffic, `${width.label} outdent key run ${run}`);
       const outdentCount = nodeWrites(sent).length;
-      const runOutdent = async () => {
-        writesHold.hold();
-        try {
-          return (
-            await timeKey(
-              page,
-              "Shift+Tab",
-              moveTest,
-              { anchor: pair.above, focus: "caret", moved: pair.below, shape: "after" },
-              `${width.label} outdent key run ${run}`,
-              "the row is drawn at its new place before the answer"
-            )
-          ).pressToDrawn;
-        } finally {
-          await writesHold.release();
-        }
-      };
       results.outdentKey[width.key].push(
-        cdp !== undefined && rate !== undefined
-          ? await withCpuThrottle(cdp, rate, runOutdent)
-          : await runOutdent()
+        await timeHeldKey(
+          page,
+          "Shift+Tab",
+          moveTest,
+          { anchor: pair.above, focus: "caret", moved: pair.below, shape: "after" },
+          `${width.label} outdent key run ${run}`,
+          { cdp, failMessage: DRAWN_BEFORE_ANSWER, hold: writesHold, rate }
+        )
       );
       await expectWrite200(sent, outdentCount + 1, `${width.label} outdent key run ${run}`);
       if (!slowed && run === 1) {
@@ -327,27 +346,15 @@ async function runMoveSuite(
     for (let run = 1; run <= RUNS; run += 1) {
       await untilQuiet(traffic, `${width.label} move up key run ${run}`);
       const upCount = nodeWrites(sent).length;
-      const runUp = async () => {
-        writesHold.hold();
-        try {
-          return (
-            await timeKey(
-              page,
-              "Alt+Shift+ArrowUp",
-              moveTest,
-              { anchor: pair.above, focus: "caret", moved: pair.below, shape: "before" },
-              `${width.label} move up key run ${run}`,
-              "the row is drawn at its new place before the answer"
-            )
-          ).pressToDrawn;
-        } finally {
-          await writesHold.release();
-        }
-      };
       results.moveUpKey[width.key].push(
-        cdp !== undefined && rate !== undefined
-          ? await withCpuThrottle(cdp, rate, runUp)
-          : await runUp()
+        await timeHeldKey(
+          page,
+          "Alt+Shift+ArrowUp",
+          moveTest,
+          { anchor: pair.above, focus: "caret", moved: pair.below, shape: "before" },
+          `${width.label} move up key run ${run}`,
+          { cdp, failMessage: DRAWN_BEFORE_ANSWER, hold: writesHold, rate }
+        )
       );
       await expectWrite200(sent, upCount + 1, `${width.label} move up key run ${run}`);
       if (!slowed && run === 1) {
@@ -356,27 +363,15 @@ async function runMoveSuite(
 
       await untilQuiet(traffic, `${width.label} move down key run ${run}`);
       const downCount = nodeWrites(sent).length;
-      const runDown = async () => {
-        writesHold.hold();
-        try {
-          return (
-            await timeKey(
-              page,
-              "Alt+Shift+ArrowDown",
-              moveTest,
-              { anchor: pair.above, focus: "caret", moved: pair.below, shape: "after" },
-              `${width.label} move down key run ${run}`,
-              "the row is drawn at its new place before the answer"
-            )
-          ).pressToDrawn;
-        } finally {
-          await writesHold.release();
-        }
-      };
       results.moveDownKey[width.key].push(
-        cdp !== undefined && rate !== undefined
-          ? await withCpuThrottle(cdp, rate, runDown)
-          : await runDown()
+        await timeHeldKey(
+          page,
+          "Alt+Shift+ArrowDown",
+          moveTest,
+          { anchor: pair.above, focus: "caret", moved: pair.below, shape: "after" },
+          `${width.label} move down key run ${run}`,
+          { cdp, failMessage: DRAWN_BEFORE_ANSWER, hold: writesHold, rate }
+        )
       );
       await expectWrite200(sent, downCount + 1, `${width.label} move down key run ${run}`);
       if (!slowed && run === 1) {
@@ -430,7 +425,7 @@ async function runMoveSuite(
           `${width.label} menu indent run ${run}`,
           {
             cdp,
-            failMessage: "the row is drawn at its new place before the answer",
+            failMessage: DRAWN_BEFORE_ANSWER,
             hold: writesHold,
             rate,
           }
@@ -453,7 +448,7 @@ async function runMoveSuite(
           `${width.label} menu outdent run ${run}`,
           {
             cdp,
-            failMessage: "the row is drawn at its new place before the answer",
+            failMessage: DRAWN_BEFORE_ANSWER,
             hold: writesHold,
             rate,
           }
@@ -479,7 +474,7 @@ async function runMoveSuite(
           `${width.label} menu move up run ${run}`,
           {
             cdp,
-            failMessage: "the row is drawn at its new place before the answer",
+            failMessage: DRAWN_BEFORE_ANSWER,
             hold: writesHold,
             rate,
           }
@@ -502,7 +497,7 @@ async function runMoveSuite(
           `${width.label} menu move down run ${run}`,
           {
             cdp,
-            failMessage: "the row is drawn at its new place before the answer",
+            failMessage: DRAWN_BEFORE_ANSWER,
             hold: writesHold,
             rate,
           }
@@ -536,8 +531,7 @@ async function runMoveSuite(
 /**
  * Runs New row below (Enter and menu), New row under (menu), Tab/Enter/New row under on an
  * unplaced new row, and Delete from confirm 5x at each width. When `slowed` is false, holds the
- * 200 ms gate and also checks new-row placing requests, Delete requests, and statement Indents
- * (shaped vs unshaped).
+ * 200 ms gate and also checks new-row placing and Delete requests.
  */
 async function runNewRowsAndDeleteSuite(
   page: Page,
@@ -571,20 +565,15 @@ async function runNewRowsAndDeleteSuite(
     for (let run = 1; run <= RUNS; run += 1) {
       await putCaretIn(page, anchorRow, `${width.label} new below key run ${run}`);
       await untilQuiet(traffic, `${width.label} new below key run ${run}`);
-      const runEnter = async () =>
-        (
-          await timeKey(
-            page,
-            "Enter",
-            newRowTest,
-            { origin: anchorRow, originAttr: "data-node-read-id", shape: "below" },
-            `${width.label} new below key run ${run}`
-          )
-        ).pressToDrawn;
       results.newBelowKey[width.key].push(
-        cdp !== undefined && rate !== undefined
-          ? await withCpuThrottle(cdp, rate, runEnter)
-          : await runEnter()
+        await timeHeldKey(
+          page,
+          "Enter",
+          newRowTest,
+          { origin: anchorRow, originAttr: "data-node-read-id", shape: "below" },
+          `${width.label} new below key run ${run}`,
+          { cdp, rate }
+        )
       );
       await leaveCaret(page, `${width.label} new below key run ${run}`);
     }
@@ -635,36 +624,25 @@ async function runNewRowsAndDeleteSuite(
       const winMark = await markWindow(page);
       proseHold.hold();
       writesHold.hold();
-      let placedId = "";
       try {
         await openRowMenu(page, "m", `${width.label} unplaced Tab run ${run}`);
         await menuEntry(page, EDIT_LABELS.edit_new_below).click();
-        await expect
-          .poll(
-            async () => ({ inRow: await caretInARow(page), readId: await caretRowReadId(page) }),
-            {
-              message: `${width.label} unplaced Tab run ${run}: caret not in new row`,
-            }
-          )
-          .toEqual({ inRow: true, readId: null });
+        await expectCaretInNewRow(
+          page,
+          `${width.label} unplaced Tab run ${run}: caret not in new row`
+        );
         const nodeId = (await caretRow(page).getAttribute("data-node-id")) ?? "";
         expect(nodeId, "new row holds no data-node-id").not.toBe("");
         await page.keyboard.type(`Unplaced tab ${seq}.`);
-        const runTab = async () =>
-          (
-            await timeKey(
-              page,
-              "Tab",
-              unplacedIndentTest,
-              { anchor: anchorRow, nodeId },
-              `${width.label} unplaced Tab run ${run}`,
-              "the row is drawn at its new place before the answer"
-            )
-          ).pressToDrawn;
         results.unplacedTab[width.key].push(
-          cdp !== undefined && rate !== undefined
-            ? await withCpuThrottle(cdp, rate, runTab)
-            : await runTab()
+          await timeHeldKey(
+            page,
+            "Tab",
+            unplacedIndentTest,
+            { anchor: anchorRow, nodeId },
+            `${width.label} unplaced Tab run ${run}`,
+            { cdp, failMessage: DRAWN_BEFORE_ANSWER, rate }
+          )
         );
         await leaveCaret(page, `${width.label} unplaced Tab run ${run}`);
       } finally {
@@ -677,13 +655,10 @@ async function runNewRowsAndDeleteSuite(
         `${width.label} unplaced Tab placing ${run}`
       );
       await expectWrite200(sent, countBefore + 2, `${width.label} unplaced Tab move ${run}`);
-      placedId = placing.id;
-      deletable.push(placedId);
+      deletable.push(placing.id);
       if (!slowed) {
         const win = await readWindow(page, winMark);
-        const patches = win.requests.filter(
-          (req) => req.method === "PATCH" && req.pathname.includes("/nodes/")
-        );
+        const patches = nodePatches(win.requests);
         expect(
           patches.length,
           `${width.label} unplaced Tab: expected placing and move PATCHes`
@@ -708,30 +683,21 @@ async function runNewRowsAndDeleteSuite(
       try {
         await openRowMenu(page, "m", `${width.label} unplaced Enter run ${run}`);
         await menuEntry(page, EDIT_LABELS.edit_new_below).click();
-        await expect
-          .poll(
-            async () => ({ inRow: await caretInARow(page), readId: await caretRowReadId(page) }),
-            {
-              message: `${width.label} unplaced Enter run ${run}: caret not in first new row`,
-            }
-          )
-          .toEqual({ inRow: true, readId: null });
+        await expectCaretInNewRow(
+          page,
+          `${width.label} unplaced Enter run ${run}: caret not in first new row`
+        );
         const firstNodeId = (await caretRow(page).getAttribute("data-node-id")) ?? "";
         await page.keyboard.type(`Unplaced enter first ${seq}.`);
-        const runEnter = async () =>
-          (
-            await timeKey(
-              page,
-              "Enter",
-              newRowTest,
-              { origin: firstNodeId, originAttr: "data-node-id", shape: "below" },
-              `${width.label} unplaced Enter run ${run}`
-            )
-          ).pressToDrawn;
         results.unplacedEnter[width.key].push(
-          cdp !== undefined && rate !== undefined
-            ? await withCpuThrottle(cdp, rate, runEnter)
-            : await runEnter()
+          await timeHeldKey(
+            page,
+            "Enter",
+            newRowTest,
+            { origin: firstNodeId, originAttr: "data-node-id", shape: "below" },
+            `${width.label} unplaced Enter run ${run}`,
+            { cdp, rate }
+          )
         );
         await page.keyboard.type(`Unplaced enter second ${seq}.`);
         await leaveCaret(page, `${width.label} unplaced Enter run ${run}`);
@@ -751,9 +717,7 @@ async function runNewRowsAndDeleteSuite(
       );
       if (!slowed) {
         const win = await readWindow(page, winMark);
-        const patches = win.requests.filter(
-          (req) => req.method === "PATCH" && req.pathname.includes("/nodes/")
-        );
+        const patches = nodePatches(win.requests);
         expect(
           patches.length,
           `${width.label} unplaced Enter: expected two placing PATCHes`
@@ -781,14 +745,10 @@ async function runNewRowsAndDeleteSuite(
       try {
         await openRowMenu(page, "m", `${width.label} unplaced New under run ${run}`);
         await menuEntry(page, EDIT_LABELS.edit_new_below).click();
-        await expect
-          .poll(
-            async () => ({ inRow: await caretInARow(page), readId: await caretRowReadId(page) }),
-            {
-              message: `${width.label} unplaced New under run ${run}: caret not in first new row`,
-            }
-          )
-          .toEqual({ inRow: true, readId: null });
+        await expectCaretInNewRow(
+          page,
+          `${width.label} unplaced New under run ${run}: caret not in first new row`
+        );
         const firstNodeId = (await caretRow(page).getAttribute("data-node-id")) ?? "";
         await page.keyboard.type(`Unplaced under parent ${seq}.`);
         await leaveCaret(page, `${width.label} unplaced New under parent ${run}`);
@@ -820,9 +780,7 @@ async function runNewRowsAndDeleteSuite(
       );
       if (!slowed) {
         const win = await readWindow(page, winMark);
-        const patches = win.requests.filter(
-          (req) => req.method === "PATCH" && req.pathname.includes("/nodes/")
-        );
+        const patches = nodePatches(win.requests);
         expect(
           patches.length,
           `${width.label} unplaced New under: expected two placing PATCHes`
@@ -839,7 +797,6 @@ async function runNewRowsAndDeleteSuite(
     // 5. Delete from the confirm (5 runs, deleting the 5 leaf prose rows from unplaced Tab).
     for (let run = 1; run <= RUNS; run += 1) {
       const target = deletable[run - 1] ?? "";
-      expect(target, `${width.label} Delete run ${run}: missing deletable row`).not.toBe("");
       await focusOn(readRow(page, target).first(), `${width.label} Delete run ${run}`);
       await openRowMenu(page, "m", `${width.label} Delete run ${run}`);
       expect(
@@ -855,31 +812,19 @@ async function runNewRowsAndDeleteSuite(
       await untilQuiet(traffic, `${width.label} Delete run ${run}`);
       const delMark = await markWindow(page);
       const delCount = nodeWrites(sent).length;
-      const runDelete = async () => {
-        writesHold.hold();
-        try {
-          return (
-            await timeKey(
-              page,
-              "Enter",
-              deleteTest,
-              { gone: target },
-              `${width.label} Delete run ${run}`,
-              "the row is gone before the answer"
-            )
-          ).pressToDrawn;
-        } finally {
-          await writesHold.release();
-        }
-      };
       results.deleteConfirm[width.key].push(
-        cdp !== undefined && rate !== undefined
-          ? await withCpuThrottle(cdp, rate, runDelete)
-          : await runDelete()
+        await timeHeldKey(
+          page,
+          "Enter",
+          deleteTest,
+          { gone: target },
+          `${width.label} Delete run ${run}`,
+          { cdp, failMessage: "the row is gone before the answer", hold: writesHold, rate }
+        )
       );
       await expectWrite200(sent, delCount + 1, `${width.label} Delete run ${run}`);
       if (!slowed && run === 1) {
-        await waitAnswerWindow(page, ANSWER_WINDOW_MS);
+        await waitAnswerWindow(page);
         const win = await readWindow(page, delMark);
         const filtered = withoutReadMarks(win.requests);
         const tree = classifyTreeRequests(filtered, key);
@@ -934,12 +879,7 @@ test("moves by key and from the menu, and two move keys with no pause, draw with
 }) => {
   test.setTimeout(360_000);
   await phase(browser, seedLargestShape, async (page, seeded) => {
-    await installChangeClock(page);
-    const key = seeded.key;
-    const post = seeded.posts[0] ?? "";
-    const sent = watchNodeRequests(page, key);
-    const traffic = watchApiRequests(page);
-    const writesHold = await installNodeWriteHold(page, key);
+    const { key, post, sent, traffic, writesHold } = await setupChangeTime(page, seeded);
 
     await landOn(page, key, post, "the first post");
     const rows = await makeProseRows(page, sent, post, "Gate moves", 2);
@@ -964,25 +904,17 @@ test("new rows, unplaced new row changes, Delete and statement Indents draw with
 }) => {
   test.setTimeout(360_000);
   await phase(browser, seedLargestShape, async (page, seeded) => {
-    await installChangeClock(page);
-    const key = seeded.key;
-    const post = seeded.posts[0] ?? "";
-    const sent = watchNodeRequests(page, key);
-    const traffic = watchApiRequests(page);
-    const writesHold = await installNodeWriteHold(page, key);
+    const { key, post, sent, traffic, writesHold } = await setupChangeTime(page, seeded);
     const proseHold = await installProseReadHold(page, key);
 
     await landOn(page, key, post, "the first post");
     const [anchorRow] = await makeProseRows(page, sent, post, "Gate new rows", 1);
-    expect(anchorRow, "failed to create anchor prose row").toBeDefined();
-
     // A. New row placing requests & 200 ms placing timing after the prose read that holds the rank.
     const treeArtifactId = (await treeOf(key)).tree ?? "";
     expect(treeArtifactId, "tree read names no tree artifact").not.toBe("");
     await focusOn(readRow(page, post).first(), "the first post for new row placing check");
     await untilQuiet(traffic, "before new row placing check");
     const placingMark = await markWindow(page);
-    const placingWriteCount = nodeWrites(sent).length;
     const placedId = await newRowUnder(
       page,
       sent,
@@ -1051,7 +983,6 @@ test("new rows, unplaced new row changes, Delete and statement Indents draw with
       key,
       "new row placing"
     );
-    expect(nodeWrites(sent).length).toBeGreaterThanOrEqual(placingWriteCount + 1);
 
     // B. New rows, unplaced new-row changes, and Delete gate at both widths.
     await runNewRowsAndDeleteSuite(
@@ -1115,7 +1046,7 @@ test("new rows, unplaced new row changes, Delete and statement Indents draw with
         { anchor: above, focus: "row", moved, shape: "indented" },
         label,
         {
-          failMessage: "the row is drawn at its new place before the answer",
+          failMessage: DRAWN_BEFORE_ANSWER,
           hold: writesHold,
         }
       );
@@ -1126,9 +1057,7 @@ test("new rows, unplaced new row changes, Delete and statement Indents draw with
       const win = await readWindow(page, stmtMark);
       const filtered = withoutReadMarks(win.requests);
       const tree = classifyTreeRequests(filtered, key);
-      const patches = filtered.filter(
-        (req) => req.method === "PATCH" && req.pathname.includes("/nodes/")
-      );
+      const patches = nodePatches(filtered);
       expect(patches, `${label}: expected one PATCH`).toHaveLength(1);
       expect(tree.outlines, "an own move of a statement reads no outline page").toEqual([]);
       if (expectDecisions === 0) {
@@ -1151,19 +1080,12 @@ test("new rows, unplaced new row changes, Delete and statement Indents draw with
 test("refusals draw back and settle within 200 ms", async ({ browser }) => {
   test.setTimeout(300_000);
   await phase(browser, seedLargestShape, async (page, seeded) => {
-    await installChangeClock(page);
-    const key = seeded.key;
-    const post = seeded.posts[0] ?? "";
-    const sent = watchNodeRequests(page, key);
-    const traffic = watchApiRequests(page);
-    const writesHold = await installNodeWriteHold(page, key);
+    const { key, post, sent, traffic, writesHold } = await setupChangeTime(page, seeded);
     const outlineHold = await installOutlineReadHold(page, key);
 
     await landOn(page, key, post, "the first post");
     // Three sibling prose rows [A, B, C] for 412 (so C can queue two Move ups), plus D for 409.
-    const rows = await makeProseRows(page, sent, post, "Refusal", 4);
-    const [rowA, rowB, rowC, rowD] = rows;
-    expect([rowA, rowB, rowC, rowD].every((id) => id !== undefined)).toBe(true);
+    const [, rowB, rowC, rowD] = await makeProseRows(page, sent, post, "Refusal", 4);
 
     const end1Times = { desktop: [] as number[], phone: [] as number[] };
     const end2Times = { desktop: [] as number[], phone: [] as number[] };
@@ -1258,9 +1180,7 @@ test("refusals draw back and settle within 200 ms", async ({ browser }) => {
 
           await untilQuiet(traffic, `412 ${width.label} run ${run} settle`);
           const win = await readWindow(page, mark);
-          const patches = win.requests.filter(
-            (req) => req.method === "PATCH" && req.pathname.includes("/nodes/")
-          );
+          const patches = nodePatches(win.requests);
           expect(
             patches,
             `412 ${width.label} run ${run}: no request writes after the refusal`
@@ -1393,12 +1313,7 @@ test("slowed legs: moves by key and from the menu, and two move keys, recorded a
 }) => {
   test.setTimeout(360_000);
   await phase(browser, seedLargestShape, async (page, seeded) => {
-    await installChangeClock(page);
-    const key = seeded.key;
-    const post = seeded.posts[0] ?? "";
-    const sent = watchNodeRequests(page, key);
-    const traffic = watchApiRequests(page);
-    const writesHold = await installNodeWriteHold(page, key);
+    const { key, post, sent, traffic, writesHold } = await setupChangeTime(page, seeded);
 
     await landOn(page, key, post, "the first post");
     const rows = await makeProseRows(page, sent, post, "Slowed moves", 2);
@@ -1422,18 +1337,11 @@ test("slowed legs: new rows, unplaced new row changes and Delete, recorded and n
 }) => {
   test.setTimeout(360_000);
   await phase(browser, seedLargestShape, async (page, seeded) => {
-    await installChangeClock(page);
-    const key = seeded.key;
-    const post = seeded.posts[0] ?? "";
-    const sent = watchNodeRequests(page, key);
-    const traffic = watchApiRequests(page);
-    const writesHold = await installNodeWriteHold(page, key);
+    const { key, post, sent, traffic, writesHold } = await setupChangeTime(page, seeded);
     const proseHold = await installProseReadHold(page, key);
 
     await landOn(page, key, post, "the first post");
     const [anchorRow] = await makeProseRows(page, sent, post, "Slowed new rows", 1);
-    expect(anchorRow, "failed to create anchor prose row").toBeDefined();
-
     await runNewRowsAndDeleteSuite(
       page,
       key,

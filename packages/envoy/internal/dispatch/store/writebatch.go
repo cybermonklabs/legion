@@ -74,7 +74,7 @@ type writeKeyKey struct{}
 // request header, contracts.WriteKeyHeader), as the lowercase text of a uuid: every event a batch
 // built for that context appends records it (NewWriteBatch, events.Broker.QueueAppendWithLogins),
 // so a client knows each event its own write caused. It changes nothing a write does or answers.
-// Its caller has read the key as a uuid (api's writeKeyNamed); nothing here asks again. The empty
+// Its caller has read the key as a uuid (api's writeKeyContext); nothing here asks again. The empty
 // key is no key, so WithWriteKey(ctx, "") takes a key off ctx.
 func WithWriteKey(ctx context.Context, key string) context.Context {
 	return context.WithValue(ctx, writeKeyKey{}, key)

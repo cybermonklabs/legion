@@ -765,6 +765,7 @@ replaced by the measured reading of the browser step on the first full-lane run 
 five rows. Each row sets its own `test.setTimeout` (300 s or 360 s), well under the step's
 1,440 s, so a row that hangs is cut by its own limit, which names it, before the step's budget
 cuts the run.
+
 The job budget, the alone job's `timeout-minutes`, is the rule's arithmetic, read on sha256:ba003193 and not on the
 digest this file pins, for the reason the shard job's head gives, which also says why a
 reading taken on that build carries across the rebuilds after it: the figures it replaces
@@ -907,6 +908,7 @@ measured maximum of `chromium-alone`'s other three clock files (run 42316487530;
 carries them is to replace. The containerised reading taken on sha256:ba003193 does not move it:
 the most this step took over the nine legs the job's head lists is 69 s, well under
 webkit-alone's 141 s there, so the measured maxima the rule reads are still the sharded head's.
+
 ## Why the alone job's blob upload is always
 
 This leg's half of the run's report. Always, not on failure alone: the merge job reads

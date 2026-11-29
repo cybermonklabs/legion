@@ -1295,3 +1295,56 @@ export async function expectApprovalWordsChanged(
     .not.toBe(before);
   expect(await sameDocument(page), `${message}, with no reload`).toBe(true);
 }
+
+/** Waits until the caret is in a new row: in a row's text, where the row holds no read id yet. */
+export async function expectCaretInNewRow(page: Page, message: string): Promise<void> {
+  await expect
+    .poll(async () => ({ inRow: await caretInARow(page), readId: await caretRowReadId(page) }), {
+      message,
+    })
+    .toEqual({ inRow: true, readId: null });
+}
+
+/** How long a new block takes to be indexed and placed: the block index reads a room write on
+ *  the tree artifact's version, and the page's `PATCH` follows the read that holds its rank. */
+export const PLACED_MS = 90_000;
+
+/**
+ * Types `words` in the new row that holds the caret, leaves the caret for the row with Escape,
+ * and waits until the page's `PATCH` that places the new block, the write after the `from`
+ * writes `sent` held as the row was made, has been taken. Answers the new node's read id, the
+ * `{id}` that `PATCH` names.
+ */
+export async function typeNewRow(
+  page: Page,
+  sent: readonly NodeRequest[],
+  from: number,
+  words: string,
+  what: string
+): Promise<string> {
+  await page.keyboard.type(words);
+  await page.keyboard.press("Escape");
+  const placed = await nthWrite(
+    sent,
+    from + 1,
+    `the page sends no PATCH that places ${what}`,
+    PLACED_MS
+  );
+  expect((await placed.answer)?.status, `the PATCH that places ${what} is refused`).toBe(200);
+  return placed.id;
+}
+
+/** Makes a new row under the focused node from its menu, typed with `words` and placed, and
+ *  answers its read id. */
+export async function newRowUnder(
+  page: Page,
+  sent: readonly NodeRequest[],
+  words: string,
+  what: string
+): Promise<string> {
+  const from = nodeWrites(sent).length;
+  await openRowMenu(page, "press", what);
+  await menuEntry(page, EDIT_LABELS.edit_new_under).click();
+  await expectCaretInNewRow(page, `New row under on ${what} puts the caret in no new row`);
+  return typeNewRow(page, sent, from, words, `the new row under ${what}`);
+}

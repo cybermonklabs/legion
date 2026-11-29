@@ -9,6 +9,7 @@ import { rowKeyOf } from "../tree-keys";
 import type { EditedRow, MoveKeyBridge } from "../useNodeEditing";
 import { queueNewRowMove } from "./new-rows";
 import { useNodeActs } from "./node-writes";
+import { ownPathTo } from "./own-path";
 import { isTyped, type MoveEntry, NOT_ADMITTED } from "./placement";
 import {
   type NodeDrawnRow,
@@ -20,7 +21,6 @@ import {
   writesIssueOf,
   zoomReadOf,
 } from "./row-edits";
-import { ownPathTo } from "./row-reveal";
 
 /**
  * Graph's move keys in a row's editor (this part's R4): with the caret in the text of a block R2

@@ -32,11 +32,10 @@ import {
 import { pageChrome } from "../page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, LENS_WORDS } from "../page-words";
 import { abortOnReaderAct } from "../useNodeEditing";
-import { heldWithNewRows, newRowsOf, queueNewRowMove } from "./new-rows";
+import { drawnWithNewRows, queueNewRowMove } from "./new-rows";
 import {
   type DeleteCount,
   type DeleteOutcome,
-  drawnRead,
   type MoveOutcome,
   type NewEntry,
   useNodeWriteLine,
@@ -222,8 +221,7 @@ function keepInView(
   const { key } = edit.outline.issue;
   const acts = abortOnReaderAct();
   const reveal = () => {
-    const read = drawnRead(client, key);
-    const drawn = read === undefined ? undefined : heldWithNewRows(read, newRowsOf(client, key));
+    const drawn = drawnWithNewRows(client, key);
     const parent = drawn?.nodes?.find((each) => each.id === node)?.parent?.id;
     if (drawn === undefined || parent === undefined) return;
     edit.outline.reveal?.moved(id, rowReadIds(drawn, parent));

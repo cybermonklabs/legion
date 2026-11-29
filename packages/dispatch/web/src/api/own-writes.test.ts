@@ -1,12 +1,11 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
-import { type QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { type QueryClient, useQuery } from "@tanstack/react-query";
 import { act, renderHook } from "@testing-library/react";
 import { http } from "msw";
-import { createElement, type ReactNode } from "react";
-import { MemoryRouter } from "react-router-dom";
 
 import { installFakeLiveSockets } from "../__tests__/live-socket-harness";
 import { answerRequests } from "../__tests__/network";
+import { pageWrapper } from "../__tests__/query-provider";
 import { issueDecisionsQuery } from "../features/doc/spec-marks";
 import { KEY } from "../features/issue-page/decisions-filter/decisions-fixtures";
 import {
@@ -28,7 +27,13 @@ import { api } from "./client";
 import { BATCH_WINDOW_MS, useEventFeed } from "./event-feed";
 import { liveSocketFor } from "./live-socket";
 import { holdOpenInRoom } from "./own-writes";
-import { issueTreeKey } from "./queries";
+import {
+  issueAsksQuery,
+  issueCoverageQuery,
+  issueQuery,
+  issueResultsQuery,
+  issueTreeKey,
+} from "./queries";
 import type { Actor, DispatchEvent } from "./types";
 
 /**
@@ -145,15 +150,15 @@ function readsOf(
     conversation: { data: held, key: outlineQuery(KEY, "conversation").queryKey },
     specView: { data: held, key: viewKey(KEY, "spec") },
     parentTree: { data: parentTree, key: issueTreeKey(PARENT) },
-    issue: { data: { key: KEY }, key: ["issue", KEY] },
+    issue: { data: { key: KEY }, key: issueQuery(KEY).queryKey },
     log: { data: { pageParams: [null], pages: [[]] }, key: ["events", KEY] },
-    coverage: { data: {}, key: ["issue", KEY, "coverage"] },
-    results: { data: {}, key: ["issue", KEY, "results"] },
+    coverage: { data: {}, key: issueCoverageQuery(KEY).queryKey },
+    results: { data: {}, key: issueResultsQuery(KEY).queryKey },
     comments: { data: [], key: ["comments", KEY] },
     documents: { data: [], key: ["artifacts", KEY] },
     document: { data: {}, key: ["artifact", SPEC] },
     summary: { data: { key: KEY }, key: issueSummaryQuery(KEY).queryKey },
-    asks: { data: [], key: ["asks", KEY] },
+    asks: { data: [], key: issueAsksQuery(KEY).queryKey },
   };
 }
 
@@ -171,12 +176,7 @@ afterEach(() => {
 
 /** The page's query client and router, over `client`, as a hook's wrapper. */
 function wrapperOf(client: QueryClient) {
-  return ({ children }: { children: ReactNode }) =>
-    createElement(
-      QueryClientProvider,
-      { client },
-      createElement(MemoryRouter, { initialEntries: [`/issues/${KEY}/graph`] }, children)
-    );
+  return pageWrapper(client, `/issues/${KEY}/graph`);
 }
 
 /** A page whose event feed runs, as `feedPage` gives it. */

@@ -264,7 +264,7 @@ const CALLOUT = "callout";
 const ITEM_KINDS: Readonly<Record<string, true>> = { ask: true, comment: true, message: true };
 
 /** An item's own blocks, drawn in the item's row, never in one of its own. */
-const ITEM_BLOCK_KINDS: Readonly<Record<string, true>> = {
+export const ITEM_BLOCK_KINDS: Readonly<Record<string, true>> = {
   ask_block: true,
   comment_block: true,
   message_block: true,
@@ -348,7 +348,8 @@ export function placementOf(input: PlacementInput): Placement {
     // A taken move left the node right after a sibling past the loaded pages: a move that names
     // a sibling reads the next page first, or, drawn rather than read for, is made as if the pages
     // showed where the node stands.
-    const verdict = focus.provisional ? verdictOf(entry) : READ_NEXT;
+    if (!focus.provisional) return READ_NEXT;
+    const verdict = verdictOf(entry);
     return verdict.kind === "move" ? readOrDraw(focus, verdict.body) : READ_NEXT;
   };
   return {

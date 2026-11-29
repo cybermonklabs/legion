@@ -21,6 +21,7 @@ import {
 import { moveToRow } from "../useTreeKeymap";
 import {
   drawNewRow,
+  drawnWithNewRows,
   dropNewRow,
   heldWithNewRows,
   type NewRow,
@@ -31,7 +32,8 @@ import {
   subscribeRefusedPlacings,
   typeNewRow,
 } from "./new-rows";
-import { drawnRead, heldRead, type NewEntry, readAfterRoomWrite } from "./node-writes";
+import { heldRead, type NewEntry, readAfterRoomWrite } from "./node-writes";
+import { ownPathTo, ownPathWhere } from "./own-path";
 import {
   type NewPlace,
   type PlaceLine,
@@ -41,7 +43,6 @@ import {
 } from "./placement";
 import { retypeKinds, writeNewBlock, writeRetype } from "./room-writes";
 import type { RowEditor, RowReveal } from "./row-edits";
-import { ownPathTo, ownPathWhere } from "./row-reveal";
 
 /**
  * How Graph's outline makes and edits a new row (this part's R3), and retypes a prose block (R5),
@@ -301,9 +302,7 @@ export function useNewRowEditing({
       if (issue === undefined) return;
       // The read the verdicts read, the new rows drawn in it, so a row made from a new row not
       // placed yet finds that row's parent where its row is drawn (this issue's R1).
-      const drawn = drawnRead(client, issue);
-      const held =
-        drawn === undefined ? undefined : heldWithNewRows(drawn, newRowsOf(client, issue));
+      const held = drawnWithNewRows(client, issue);
       const parent =
         entry === "new_under" ? node : held?.nodes?.find((each) => each.id === node)?.parent?.id;
       // The row is drawn under the row the tree draws its place's parent in, found from the own

@@ -17,8 +17,10 @@ import type { DispatchEvent } from "./types";
  *   new rows let the records of an issue go with Graph's outline of it (`letOwnWritesGo`): a key
  *   let go names no write of the page's, and its events read as another's. No window of time is
  *   kept.
- * - each document the page holds open in its room, a row editing a block of it, while it does
- *   (`holdOpenInRoom`, `useOpenInRoom`): the reader's own words reach the page through that room.
+ * - each document the page holds open in its room, while it does (`holdOpenInRoom`): the one a
+ *   row's editor edits a block of (`useOpenInRoom`, `IssuePresetPanels.tsx`), and the tree
+ *   document while a new row waits for its place (`new-rows.ts`' `listen`). The reader's own words
+ *   reach the page through that room.
  *
  * The event feed asks which of an event's reads to leave out (`dropOwnReads`). An event is the
  * page's own only where its actor is the signed-in reader with no `act`: an agent that writes with

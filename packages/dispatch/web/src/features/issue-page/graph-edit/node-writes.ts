@@ -33,7 +33,7 @@ import {
   type IssueChanges,
   type PendingChange,
   repointPending,
-  subscribeChanges,
+  subscribeIssueChanges,
   type TakenEntry,
   type TakenMove,
   takeAnswer,
@@ -156,16 +156,16 @@ import {
  * goes, with whether the Decisions read holds or ties the change's node (`sendChange`,
  * `api/own-writes.ts`), so an event of the page's own write reads no tree of the issue (R3).
  *
- * A taken move reads no page of the outline: its answer and its body give the node's place, and
- * the rank and the attributes the answer does not give change nothing the page reads. Nor does a
- * taken delete whose held subtree holds only nodes the delete takes, as many as its confirm named:
- * its answer takes them all (`keptUnderDelete`). Once a node's chain is empty after either, the
- * page marks stale Conversation's read and each view of the issue, which the write store's hold
- * reads once as it ends where the page draws them, and the rest when a view next draws them
- * (`markOutlinesStale`). Once it is empty after any other taken delete, a taken placing, a move
- * that landed with no answer, or a refusal that says the page read a stale tree or a node that is
- * gone (412, `409 NODE_GONE`, 404), the page reads each outline read it holds again, once, its
- * loaded pages included (`readOutlinesAgain`). After any other refusal it reads nothing. A
+ * A taken move or placing reads no page of the outline: its answer and its body give the node's
+ * place, and the rank and the attributes the answer does not give change nothing the page reads.
+ * Nor does a taken delete whose held subtree holds only nodes the delete takes, as many as its
+ * confirm named: its answer takes them all (`keptUnderDelete`). Once a node's chain is empty after
+ * either, the page marks stale Conversation's read and each view of the issue, which the write
+ * store's hold reads once as it ends where the page draws them, and the rest when a view next
+ * draws them (`markOutlinesStale`). Once it is empty after any other taken delete, a move or
+ * placing that landed with no answer, or a refusal that says the page read a stale tree or a node
+ * that is gone (412, `409 NODE_GONE`, 404), the page reads each outline read it holds again, once,
+ * its loaded pages included (`readOutlinesAgain`). After any other refusal it reads nothing. A
  * retype, a write of the room that sends no request, has them read again once it is taken, or
  * once its node's chain is empty where one waits (`readAfterRoomWrite`). No word of this file is
  * a literal: each is `ANSWER_LINES`' or `CONTROL_LABELS`', from `page-words-r.ts`.
@@ -365,11 +365,12 @@ interface Chain {
    *  where that read shows the place, where it names no next page, or where no read is held, and
    *  `readToPlace` clears it where a page is refused. */
   place: TakenMove | undefined;
-  /** Whether a move of the chain was taken, or a delete whose answer takes every node of the held
-   *  subtree: what marks the outline reads stale once the chain is empty (`markOutlinesStale`). */
+  /** Whether a move or placing of the chain was taken, or a delete whose answer takes every node
+   *  of the held subtree: what marks the outline reads stale once the chain is empty
+   *  (`markOutlinesStale`). */
   marks: boolean;
-  /** Whether a placing of the chain was taken, a delete whose held subtree holds a node Dispatch
-   *  keeps or another count (`keptUnderDelete`), a move landed with no answer, or an act was
+  /** Whether a delete of the chain was taken whose held subtree holds a node Dispatch keeps or
+   *  another count (`keptUnderDelete`), a move or placing landed with no answer, or an act was
    *  refused with an answer that says the tree is stale: what reads the outline reads again once
    *  the chain is empty (`readOutlinesAgain`). */
   reads: boolean;
@@ -587,9 +588,15 @@ export function drawnPlanningOf(
 }
 
 /** The planning of the node of read id `node` (`Planning`) on `server`, Graph's read as the cache
- *  holds it, with `changes`, some pending among them, drawn over it (`drawingOf`). */
-function planningOver(server: TreeAnswer, changes: IssueChanges, node: string): Planning {
-  const drawing = drawingOf(server, changes);
+ *  holds it, with `changes`, some pending among them, drawn over it (`drawingOf`, which keeps the
+ *  drawing where `keep` holds). */
+function planningOver(
+  server: TreeAnswer,
+  changes: IssueChanges,
+  node: string,
+  keep = true
+): Planning {
+  const drawing = drawingOf(server, changes, keep);
   // Only a read that names a next page has places past its pages to read for.
   const paged = nextTreeCursor(server) !== undefined;
   return {
@@ -606,7 +613,7 @@ function planningOver(server: TreeAnswer, changes: IssueChanges, node: string): 
  * read a write of the issue holds (`subscribeTreeFreshness`, which leaves it no enabled observer)
  * is only marked: the hold owes it, and reads it once the last write settles. The scheduler reads
  * an observed outline after any older request settles, so that request's answer cannot pay for
- * the refresh. A new row's wait reads Graph's alone (`new-rows.ts`).
+ * the refresh.
  */
 export function readOutlinesAgain(
   client: QueryClient,
@@ -704,6 +711,14 @@ function cutSubtree(
   };
 }
 
+/** The subtree of the node of read id `node` on `read`, on every page it stands on
+ *  (`cutSubtree`); undefined where `read` holds no such node. */
+function heldSubtree(read: TreeAnswer | undefined, node: string): TreeAnswerNode[] | undefined {
+  const nodes = read?.nodes ?? [];
+  const at = nodes.findIndex((each) => each.id === node);
+  return at < 0 ? undefined : cutSubtree(nodes, at).subtree;
+}
+
 /** The kinds of node a delete takes nothing of, nor of what stands under one, as the tree read
  *  names them (the tree model's R7; the server's `keptKinds`, `node_delete.go`): an ask and its
  *  blocks, a comment, a message and their blocks - another writer's words -, an issue - another
@@ -737,10 +752,8 @@ function keptByDispatch(node: TreeAnswerNode): boolean {
  * takes each node the page draws of the subtree, and the cut drawn at the press is the tree.
  */
 export function keptUnderDelete(held: TreeAnswer, node: string, count: number): boolean {
-  const nodes = held.nodes ?? [];
-  const at = nodes.findIndex((each) => each.id === node);
-  if (at < 0) return true;
-  const { subtree } = cutSubtree(nodes, at);
+  const subtree = heldSubtree(held, node);
+  if (subtree === undefined) return true;
   const counted = subtree.filter((each) => each.role !== "context");
   return (
     counted.length !== count ||
@@ -967,8 +980,10 @@ function readingOf(server: TreeAnswer, taken: readonly TakenEntry[]): Reading {
  *  (`Reading`), whose `read` is the read the page draws: the same one for the same server read and
  *  the same record of changes. Where the pending changes cut no other copy of a node than the
  *  taken ones did, it goes on from the reading of the taken entries (`readingOf`), the held read,
- *  writing the pending changes alone. */
-function drawingOf(server: TreeAnswer, changes: IssueChanges): Reading {
+ *  writing the pending changes alone. The drawing is kept for `server` where `keep` holds: a
+ *  drawing of part of an issue's changes (`replanProvisional`) is not, so it leaves the issue's
+ *  own drawing kept. */
+function drawingOf(server: TreeAnswer, changes: IssueChanges, keep = true): Reading {
   const kept = drawings.get(server);
   if (kept?.changes === changes) return kept;
   const reading = readingOf(server, changes.taken);
@@ -981,7 +996,7 @@ function drawingOf(server: TreeAnswer, changes: IssueChanges): Reading {
     : writeOver(fresh, { read: fresh, unshown: NO_IDS }, entries);
   const shown = goesOn ? [...reading.shown, ...steps.shown] : steps.shown;
   const drawing = { changes, entries, fresh, read: steps.read, shown, unshown: steps.unshown };
-  drawings.set(server, drawing);
+  if (keep) drawings.set(server, drawing);
   return drawing;
 }
 
@@ -1392,10 +1407,10 @@ function sendChange<T>(
  * and at the end of the issue's own blocks after it is on none. TanStack's `cancelQueries` ends
  * it at once, its request aborted and the answer held before it put back (`revert`), so the write
  * goes in the same turn, and nothing is done where no read is out. The read given up stays owed,
- * marked stale: the read after a taken placing, or a taken delete whose held subtree holds what
- * its answer does not take (`keptUnderDelete`), reads the tree again, and after any other taken
- * act or a refused one the read the settle of the issue's writes makes reads it
- * (`subscribeTreeFreshness`), which reads each marked tree read the page draws.
+ * marked stale: the read after a taken delete whose held subtree holds what its answer does not
+ * take (`keptUnderDelete`), or after a write that landed with no answer, reads the tree again,
+ * and after any other taken act or a refused one the read the settle of the issue's writes makes
+ * reads it (`subscribeTreeFreshness`), which reads each marked tree read the page draws.
  */
 function giveUpGraphRead(client: QueryClient, issue: string): void {
   const { queryKey } = outlineQuery(issue, "graph");
@@ -1497,9 +1512,7 @@ function sendDelete(
 ): void {
   giveUpGraphRead(client, chain.issue);
   const sending = heldRead(client, chain.issue);
-  const nodes = sending?.nodes ?? [];
-  const at = nodes.findIndex((each) => each.id === chain.node);
-  const subtree = at < 0 ? [] : cutSubtree(nodes, at).subtree;
+  const subtree = heldSubtree(sending, chain.node) ?? [];
   const sent = sendChange(client, chain, CONTROL_LABELS.edit_delete, request, sending, subtree);
   void sent.then(
     () => {
@@ -1660,7 +1673,7 @@ function replanProvisional(client: QueryClient, issue: string): void {
     if (server === undefined || at < 0 || act === undefined) continue;
     const before = { pending: changes.pending.slice(0, at), taken: changes.taken };
     const planning =
-      at === 0 ? planningOf(client, issue, node) : planningOver(server, before, node);
+      at === 0 ? planningOf(client, issue, node) : planningOver(server, before, node, false);
     if (planning === undefined || !(planning.held.nodes ?? []).some((each) => each.id === node)) {
       continue;
     }
@@ -1819,10 +1832,7 @@ export function useTakenTree(
 ): TreeAnswer | undefined {
   const client = useQueryClient();
   const subscribe = useCallback(
-    (listener: () => void) =>
-      subscribeChanges(client, (changed) => {
-        if (changed === issue) listener();
-      }),
+    (listener: () => void) => subscribeIssueChanges(client, issue, listener),
     [client, issue]
   );
   const taken = useSyncExternalStore(subscribe, () => changesOf(client, issue).taken);

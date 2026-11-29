@@ -65,14 +65,14 @@ func TestNodeWritesMarkTheirEventsWithTheirKey(t *testing.T) {
 	defer stop()
 	publishedSince(published)
 
-	lastIssueSeq := highestIssueEventSeq(t, handler, key)
-	lastLogID := highestEventLogID(t, handler)
+	lastIssueSeq := int64(latestIssueSeq(t, database, key))
+	lastLogID := lastEventID(t, database)
 	alice := personCaller(t, handler, "alice")
 
 	// checkWriteEvents reads the route's published events, GET /api/v1/issues/{key}/events after
-	// lastIssueSeq, and GET /api/v1/events/log after lastLogID; logs every event's type and
-	// write_key; asserts every published event is returned by both HTTP reads; and asserts every
-	// event in all three lists carries wantKey (or no write_key when wantKey is "").
+	// lastIssueSeq, and GET /api/v1/events/log after lastLogID; asserts every published event is
+	// returned by both HTTP reads; and asserts every event in all three lists carries wantKey (or
+	// no write_key when wantKey is "").
 	checkWriteEvents := func(label, wantKey string, minVersions int, wantDrain bool, wantTypes ...string) {
 		t.Helper()
 		drainedNow := drained
@@ -99,20 +99,13 @@ func TestNodeWritesMarkTheirEventsWithTheirKey(t *testing.T) {
 			}
 		}
 
-		for _, source := range []struct {
+		sources := []struct {
 			name   string
 			events []map[string]any
 		}{
 			{"published", pubMaps},
-			{"issue_events", issueMaps},
-			{"events_log", logMaps},
-		} {
-			for _, event := range source.events {
-				id := jsonInt64(t, event, "id")
-				typ, _ := event["type"].(string)
-				gotKey, hasKey := event["write_key"]
-				t.Logf("%s [%s]: id=%d type=%s write_key=%v (present=%t)", label, source.name, id, typ, gotKey, hasKey)
-			}
+			{"GET /api/v1/issues/{key}/events", issueMaps},
+			{"GET /api/v1/events/log", logMaps},
 		}
 
 		if len(pubMaps) == 0 {
@@ -153,14 +146,7 @@ func TestNodeWritesMarkTheirEventsWithTheirKey(t *testing.T) {
 		assertContainsIDs("GET /api/v1/issues/{key}/events", issueMaps)
 		assertContainsIDs("GET /api/v1/events/log", logMaps)
 
-		for _, source := range []struct {
-			name   string
-			events []map[string]any
-		}{
-			{"published", pubMaps},
-			{"GET /api/v1/issues/{key}/events", issueMaps},
-			{"GET /api/v1/events/log", logMaps},
-		} {
+		for _, source := range sources {
 			for _, event := range source.events {
 				id := jsonInt64(t, event, "id")
 				typ, _ := event["type"].(string)
@@ -295,30 +281,6 @@ func readJSONEventList(t *testing.T, handler http.Handler, path string) []map[st
 		t.Fatalf("decode GET %s: %v", path, err)
 	}
 	return out
-}
-
-// highestIssueEventSeq returns the highest seq currently present on GET /api/v1/issues/{key}/events.
-func highestIssueEventSeq(t *testing.T, handler http.Handler, key string) int64 {
-	t.Helper()
-	var highest int64
-	for _, event := range readJSONEventList(t, handler, "/api/v1/issues/"+key+"/events?after=0&limit=200") {
-		if seq := jsonInt64(t, event, "seq"); seq > highest {
-			highest = seq
-		}
-	}
-	return highest
-}
-
-// highestEventLogID returns the highest id currently present on GET /api/v1/events/log.
-func highestEventLogID(t *testing.T, handler http.Handler) int64 {
-	t.Helper()
-	var highest int64
-	for _, event := range readJSONEventList(t, handler, "/api/v1/events/log?after=0&limit=1000") {
-		if id := jsonInt64(t, event, "id"); id > highest {
-			highest = id
-		}
-	}
-	return highest
 }
 
 // jsonInt64 extracts an integer JSON member from an event object decoded with UseNumber.

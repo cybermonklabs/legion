@@ -1,13 +1,9 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
-import { type QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
-import { http } from "msw";
-import { createElement, type ReactNode } from "react";
-import { MemoryRouter } from "react-router-dom";
 
 import { jump, onFakeClock, settle } from "../../../__tests__/fake-clock";
 import { installFakeLiveSockets } from "../../../__tests__/live-socket-harness";
-import { answerRequests } from "../../../__tests__/network";
 import { api } from "../../../api/client";
 import { useEventFeed } from "../../../api/event-feed";
 import { tellFeedEvent } from "../../../api/feed-listeners";
@@ -18,7 +14,15 @@ import { KEY } from "../decisions-filter/decisions-fixtures";
 import { waitInAct } from "../outline-fixtures";
 import { ANSWER_LINES } from "../page-words";
 import { outlineQuery, type TreeAnswer } from "../tree-read/tree-read";
-import { fixture, renamed, signedIn } from "./graph-edit-fixtures";
+import {
+  answerPatches,
+  childIdsIn,
+  fixture,
+  graphWrapper,
+  renamed,
+  signedIn,
+  typeNewRowIn,
+} from "./graph-edit-fixtures";
 import {
   drawNewRow,
   dropNewRow,
@@ -145,33 +149,6 @@ function answerTreeReads(...proseAnswers: readonly TreeAnswer[]): TreeReads {
   return { outline: () => sent.outline, prose: () => sent.prose };
 }
 
-/** One `PATCH` as it reached the wire. */
-interface Patch {
-  readonly id: string;
-  readonly ifMatch: string | null;
-  readonly body: unknown;
-}
-
-/** Answers each `PATCH` of a node of the issue with the next of `answers`, and keeps each request
- *  as it came. */
-function answerPatches(...answers: readonly { status: number; body: unknown }[]): Patch[] {
-  const calls: Patch[] = [];
-  const waiting = [...answers];
-  answerRequests(
-    http.patch(`/api/v1/issues/${KEY}/nodes/:id`, async ({ params, request }) => {
-      calls.push({
-        body: await request.json(),
-        id: decodeURIComponent(String(params.id)),
-        ifMatch: request.headers.get("If-Match"),
-      });
-      const next = waiting.shift();
-      if (next === undefined) throw new Error("a PATCH came that the case answered nothing for");
-      return Response.json(renamed(next.body), { status: next.status });
-    })
-  );
-  return calls;
-}
-
 // What a case put up, ended once it is over: the reads it answered and the page it drew.
 const spies: { mockRestore(): void }[] = [];
 const ends: (() => void)[] = [];
@@ -198,12 +175,7 @@ function drawPage({ feed = false }: { readonly feed?: boolean } = {}) {
   };
   const sockets = feed ? installFakeLiveSockets() : undefined;
   const view = renderHook(feed ? useFedPage : usePage, {
-    wrapper: ({ children }: { children: ReactNode }) =>
-      createElement(
-        QueryClientProvider,
-        { client },
-        createElement(MemoryRouter, { initialEntries: [`/issues/${KEY}/graph`] }, children)
-      ),
+    wrapper: graphWrapper(client),
   });
   ends.push(() => view.unmount());
   if (sockets === undefined) {
@@ -223,18 +195,9 @@ function drawPage({ feed = false }: { readonly feed?: boolean } = {}) {
   return { client, hear, view };
 }
 
-/** Draws the new row `ask` and has its first character written in the room. */
-function typed(client: QueryClient, ask: NewRowAsk): void {
-  act(() => {
-    drawNewRow(client, KEY, ask);
-    typeNewRow(client, KEY, ask.blockId, "A");
-  });
-}
-
 let eventId = 10;
 
-/** An event of the issue as the live feed delivers it: an `artifact.version` of the document
- *  `artifact` by `actor`, or an `artifact.indexed` that names `artifacts`. */
+/** An `artifact.version` event of `artifact` by `actor`, as the live feed delivers it. */
 function versionOf(artifact: string, actor = "alice"): DispatchEvent {
   eventId += 1;
   return {
@@ -250,6 +213,7 @@ function versionOf(artifact: string, actor = "alice"): DispatchEvent {
   } as unknown as DispatchEvent;
 }
 
+/** An `artifact.indexed` event that names `artifacts`, as the live feed delivers it. */
 function indexedOf(artifacts: readonly string[]): DispatchEvent {
   eventId += 1;
   return {
@@ -265,11 +229,6 @@ function indexedOf(artifacts: readonly string[]): DispatchEvent {
   } as unknown as DispatchEvent;
 }
 
-/** The ids of `read`'s nodes under `parent`, in the read's order. */
-function childIds(read: TreeAnswer | undefined, parent: string): string[] {
-  return (read?.nodes ?? []).flatMap((node) => (node.parent?.id === parent ? [node.id] : []));
-}
-
 // R3: a typed row's node is read with the prose read, sent on the version the room's write
 // publishes for the tree artifact, and with no read of Graph's outline and no next page. That read
 // holds the node with a rank and a placement_seq, which sends the one placing PATCH under that
@@ -280,13 +239,13 @@ function childIds(read: TreeAnswer | undefined, parent: string): string[] {
 test("a new row's node is read with the prose read and no outline page", async () => {
   const reads = answerTreeReads(indexed);
   const placed = fixture.moved.after_gone;
-  const patches = answerPatches(placed);
+  const patches = answerPatches(placed).calls;
   const { client, hear, view } = drawPage();
   const ask = underCriterion();
   expect(ask.place.body, "the fixture's placing went with another body").toEqual(
     placed.request.body
   );
-  typed(client, ask);
+  typeNewRowIn(client, ask);
   await waitInAct(50);
   expect(reads.prose(), "the first character sent a prose read").toBe(0);
   hear(versionOf(TREE));
@@ -300,7 +259,7 @@ test("a new row's node is read with the prose read and no outline page", async (
   });
   await waitFor(() => expect(view.result.current.rows, "the placed row stayed").toEqual([]));
   const held = heldRead(client, KEY);
-  expect(childIds(held, CRITERION), "the node stands elsewhere under the criterion").toEqual([
+  expect(childIdsIn(held, CRITERION), "the node stands elsewhere under the criterion").toEqual([
     "<statement-1>",
     "<statement-2>",
     "<statement-3>",
@@ -322,7 +281,7 @@ test("a new row's node is read with the prose read and no outline page", async (
 test("a version of the tree document by another actor sends the prose read", async () => {
   const reads = answerTreeReads(owing);
   const { client, hear } = drawPage();
-  typed(client, underCriterion());
+  typeNewRowIn(client, underCriterion());
   hear(versionOf("<spec>", "bob"));
   await waitInAct(50);
   expect(reads.prose(), "a version of another document sent a prose read").toBe(0);
@@ -340,7 +299,7 @@ test("a version of the tree document by another actor sends the prose read", asy
 test("an artifact.indexed that names the tree document while a new row waits sends the prose read", async () => {
   const reads = answerTreeReads(owing);
   const { client, hear } = drawPage();
-  typed(client, underCriterion());
+  typeNewRowIn(client, underCriterion());
   hear(indexedOf(["<spec>", "<verification>"]));
   await waitInAct(50);
   expect(reads.prose(), "an index of other documents sent a prose read").toBe(0);
@@ -358,7 +317,7 @@ test("the 30 s tick sends the prose read while the read owes the tree document's
   await onFakeClock(async () => {
     const reads = answerTreeReads(owing);
     const { client, hear, view } = drawPage();
-    typed(client, underCriterion());
+    typeNewRowIn(client, underCriterion());
     await settle();
     await jump(NEW_ROW_READ_MS);
     expect(reads.prose(), "a tick read for a read that owes nothing").toBe(0);
@@ -389,14 +348,14 @@ test("the 30 s tick sends the prose read while the read owes the tree document's
 // block, with the line that says so. Nothing reads the outline.
 test("a refused placing draws the new row where the server keeps it and takes out the changes pressed on it after the placing", async () => {
   const reads = answerTreeReads(indexed);
-  const patches = answerPatches(fixture.refused.INVALID_POINTER);
+  const patches = answerPatches(fixture.refused.INVALID_POINTER).calls;
   const { client, hear, view } = drawPage();
   const heard: string[] = [];
   ends.push(
     subscribeRefusedPlacings(client, KEY, (node, blockId) => heard.push(`${node} ${blockId}`))
   );
   const ask = underCriterion();
-  typed(client, ask);
+  typeNewRowIn(client, ask);
   let moved: Promise<MoveOutcome> | undefined;
   act(() => {
     moved = queueNewRowMove(client, KEY, TYPED, {
@@ -409,10 +368,9 @@ test("a refused placing draws the new row where the server keeps it and takes ou
   expect(moved, "the Move down was not kept with the new row").toBeDefined();
   const verdictRead = () =>
     heldWithNewRows(drawnRead(client, KEY) ?? converted, view.result.current.rows);
-  expect(childIds(verdictRead(), CRITERION).slice(-2), "Move down was not drawn at once").toEqual([
-    "<prose-under-criterion>",
-    TYPED,
-  ]);
+  expect(childIdsIn(verdictRead(), CRITERION).slice(-2), "Move down was not drawn at once").toEqual(
+    ["<prose-under-criterion>", TYPED]
+  );
   const below = placementOf({
     closed: false,
     held: verdictRead(),
@@ -451,11 +409,11 @@ test("a refused placing draws the new row where the server keeps it and takes ou
   const drawn = drawnRead(client, KEY);
   const typedNode = drawn?.nodes?.find((node) => node.id === TYPED);
   expect(typedNode?.parent?.id, "the node stands elsewhere than under the issue").toBe(KEY);
-  const underIssue = childIds(drawn, KEY);
+  const underIssue = childIdsIn(drawn, KEY);
   expect(underIssue.indexOf(TYPED), "the node stands elsewhere among the issue's").toBe(
     underIssue.indexOf("<tree/code_block>") + 1
   );
-  expect(childIds(drawn, CRITERION), "the node is still drawn under the criterion").not.toContain(
+  expect(childIdsIn(drawn, CRITERION), "the node is still drawn under the criterion").not.toContain(
     TYPED
   );
   const rows = view.result.current.rows;
@@ -477,7 +435,7 @@ test("while a new row waits, a version of the tree document written by the reade
   const reads = answerTreeReads(owing);
   const { client, hear } = drawPage({ feed: true });
   ends.push(holdOpenInRoom(client, KEY, TREE));
-  typed(client, underCriterion());
+  typeNewRowIn(client, underCriterion());
   hear(versionOf(TREE, "alice"));
   await waitFor(() => expect(reads.prose(), "the reader's version sent no prose read").toBe(1));
   await waitInAct(1_500);
@@ -495,7 +453,7 @@ test("a version of the tree document written by the reader after the new row's e
   const reads = answerTreeReads(owing);
   const { client, hear } = drawPage({ feed: true });
   const editor = holdOpenInRoom(client, KEY, TREE);
-  typed(client, underCriterion());
+  typeNewRowIn(client, underCriterion());
   editor();
   hear(versionOf(TREE, "alice"));
   await waitFor(() => expect(reads.prose(), "the reader's version sent no prose read").toBe(1));
@@ -511,8 +469,8 @@ test("the new rows of an issue hold the tree document open in the room until non
   const reads = answerTreeReads(owing);
   const { client, hear } = drawPage({ feed: true });
   const second = "<typed-prose-2>";
-  typed(client, underCriterion());
-  typed(client, underCriterion(second));
+  typeNewRowIn(client, underCriterion());
+  typeNewRowIn(client, underCriterion(second));
   act(() => dropNewRow(client, KEY, TYPED));
   hear(versionOf(TREE, "alice"));
   await waitFor(() => expect(reads.prose(), "the reader's version sent no prose read").toBe(1));
@@ -524,4 +482,27 @@ test("the new rows of an issue hold the tree document open in the room until non
     expect(reads.outline(), "the reader's version once no row waits read no outline").toBe(1)
   );
   expect(reads.prose(), "a prose read went once no row waits").toBe(1);
+});
+
+// Once a new row's placing has gone - its prose read answered and its placing PATCH was sent - no
+// row waits for its node anymore, so the tree artifact is no longer held open in the room by the
+// new rows: a version of the tree document by the reader, with no row editing it, reads the
+// outline again.
+test("once a new row's placing has gone, a version of the tree document by the reader reads the outline again", async () => {
+  const reads = answerTreeReads(indexed);
+  const patches = answerPatches(fixture.moved.after_gone).calls;
+  const { client, hear } = drawPage({ feed: true });
+  typeNewRowIn(client, underCriterion());
+  hear(versionOf(TREE, "alice"));
+  await waitFor(() => expect(patches, "the placing PATCH did not go").toHaveLength(1));
+  await waitInAct(1_500);
+  expect(reads.outline(), "the placing read the outline").toBe(0);
+  hear(versionOf(TREE, "alice"));
+  await waitFor(() =>
+    expect(
+      reads.outline(),
+      "a version of the tree document after the placing went did not read the outline"
+    ).toBe(1)
+  );
+  expect(reads.prose(), "a prose read went after the placing").toBe(1);
 });

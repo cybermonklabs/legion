@@ -142,8 +142,8 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
   // next page of it, is refused. Until then the body draws what it draws while its own reads are
   // out for an address, and the outline takes no first focus. It is the read Graph's slot reads,
   // under the same key, which going there reads from the cache; a page that holds it already
-  // sends nothing. It is read as Graph draws it, with each move the server took drawn over it
-  // (`useTakenTree`).
+  // sends nothing. It is read with each move the server took drawn over it, and no change pressed
+  // and not answered yet (`useTakenTree`).
   const unheldId =
     address.preset === "conversation" &&
     fallback?.kind === "absent" &&
@@ -199,7 +199,8 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
   // Graph editing, `useLastHeldAddress`), by one read of its own where the tree cites the block
   // nowhere, since the names read then names it not. The Spec view's own address is its slot's
   // (`view-spec.tsx`), and an address naming no document is `useUnqualifiedLastHeld`'s (below).
-  // Graph's read is read as Graph draws it (`useTakenTree`).
+  // Graph's read is read with each move the server took drawn over it, and no change pressed and
+  // not answered yet (`useTakenTree`).
   const outlineAnswer = useTakenTree(key, useTreeRead(issue).answer);
   // Whether the page's names read asks for a reference (`published.asked`), which it then names:
   // one function while that set stands, so the address's answer is worked out again only for a

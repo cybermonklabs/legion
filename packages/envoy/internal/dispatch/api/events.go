@@ -30,7 +30,7 @@ const (
 	maxEventReplay = 1000
 )
 
-// eventSelect is the select list every read of the event log scans, column by column, into a
+// eventSelect is the select list the API's reads of the event log scan, column by column, into a
 // model.Event: readEventRows and loadCommentCreatedEvent, which scan the same columns in the same
 // order. The last, the event's write key, reads the empty string for an event no keyed write
 // appended (model.Event.WriteKey), which the event's JSON then leaves out.

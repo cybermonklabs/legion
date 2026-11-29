@@ -1,17 +1,9 @@
-import { type CDPSession, expect, type Page, type Route } from "@playwright/test";
+import { WRITE_KEY_HEADER } from "@legion/contracts";
+import { type CDPSession, expect, type Page, type Request, type Route } from "@playwright/test";
 
+import type { DispatchEvent } from "../web/src/api/types";
 import { issuePage } from "./issue-page";
-import {
-  caretInARow,
-  caretRowReadId,
-  EDIT_LABELS,
-  expectOffered,
-  menuEntry,
-  type NodeRequest,
-  nodeWrites,
-  nthWrite,
-  openRowMenu,
-} from "./issue-page-r";
+import { treePath, treeReadRoute } from "./issue-page-t-tree";
 import type { ApiRequests } from "./traffic";
 
 /**
@@ -25,15 +17,16 @@ import type { ApiRequests } from "./traffic";
  * - **Key timing (`armKey`, `armTwoKeys`).** A capture-phase `keydown` listener on `window`
  *   records `performance.now()` for the armed chord(s), and a `requestAnimationFrame` loop
  *   records `performance.now()` at the first frame whose DOM holds the end condition (`EndTest`).
- * - **Requests (`window.fetch` wrapper).** Records every `/api/` request's method, URL, path,
+ * - **Requests (`window.fetch` wrapper).** Records every `/api/` request's method, URL, pathname,
  *   `Dispatch-Write-Key` header, `sentAt`, `answeredAt`, `status`, and for `GET …/tree?kind=prose`
  *   responses the node ids that carry a non-null `rank` and numeric `placement_seq`. Resource
  *   Timing `responseEnd` is resolved against `performance.getEntriesByType("resource")`.
  * - **Live socket frames (`window.WebSocket` wrapper).** Records every `type: "event"` frame on
  *   `/ws/live` with its `at`, `type`, `issueKey`, `actor`, `artifactId` and `writeKey`.
- * - **Refusal & stability loops.** `watchRefusal412`, `watchRefusal409` and `expectStableFor`
- *   run inside `page.evaluate` on `requestAnimationFrame` so frame-accurate timing and 3 s
- *   stability checks pay no driver round trip and use no fixed sleeps.
+ * - **Refusal & stability loops.** `watchRefusal412FirstEnd`, `watchRefusal412SecondEnd`,
+ *   `watchRefusal409` and `expectRowStableFor` run inside `page.evaluate` on
+ *   `requestAnimationFrame` so frame-accurate timing and 3 s stability checks pay no driver round
+ *   trip and use no fixed sleeps.
  */
 
 /** One `/api/` request recorded by the init script's `fetch` wrapper. */
@@ -41,7 +34,6 @@ export interface ClockRequest {
   answeredAt: number | null;
   readonly id: number;
   readonly method: string;
-  readonly path: string;
   readonly pathname: string;
   rankedIds: string[] | null;
   readonly search: string;
@@ -66,7 +58,7 @@ export interface ClockFrame {
   readonly artifactId: string | null;
   readonly at: number;
   readonly issueKey: string | null;
-  readonly type: string;
+  readonly type: DispatchEvent["type"] | "";
   readonly writeKey: string | null;
 }
 
@@ -84,7 +76,6 @@ interface ChangeClock {
   ended: Promise<void>;
   frames: ClockFrame[];
   held: string;
-  keyAt: number | null;
   nextId: number;
   pressAt: number | null;
   requests: ClockRequest[];
@@ -93,7 +84,6 @@ interface ChangeClock {
   secondDrawnAt: number | null;
   secondEnded: Promise<void>;
   secondHeld: string;
-  secondKeyAt: number | null;
   secondPressAt: number | null;
 }
 
@@ -110,7 +100,7 @@ export const GATE_MS = 200;
 export const RUNS = 5;
 
 /** The quiet window before each press: no request in flight for 2 s. */
-export const QUIET_MS = 2_000;
+const QUIET_MS = 2_000;
 
 /** How long after an answer is released the row must stay unchanged and requests are counted. */
 export const ANSWER_WINDOW_MS = 3_000;
@@ -118,14 +108,11 @@ export const ANSWER_WINDOW_MS = 3_000;
 /** How long a run waits for its end frame, and for each untimed state, before it fails. */
 export const END_MS = 30_000;
 
-/** How long a new block takes to be indexed and placed. */
-export const PLACED_MS = 90_000;
-
 /** UUID pattern for `Dispatch-Write-Key` assertions. */
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 
 /** The init script (`installChangeClock`). Runs in the browser, so it closes over nothing here. */
-function changeClock(): void {
+function changeClock(writeKeyHeader: string): void {
   const order = ["Alt", "Control", "Meta", "Shift"];
   const chordOf = (key: string, held: readonly string[]): string =>
     [...order.filter((modifier) => held.includes(modifier)), key].join("+");
@@ -163,12 +150,10 @@ function changeClock(): void {
       clock.chord = normalizeChord(chord);
       clock.drawnAt = null;
       clock.held = `no press of ${chord} reached the page`;
-      clock.keyAt = null;
       clock.pressAt = null;
       clock.secondChord = null;
       clock.secondDrawnAt = null;
       clock.secondHeld = "";
-      clock.secondKeyAt = null;
       clock.secondPressAt = null;
       const ended = Promise.withResolvers<void>();
       clock.ended = ended.promise;
@@ -198,9 +183,7 @@ function changeClock(): void {
       clock.secondDrawnAt = null;
       clock.held = `no press of ${firstChord} reached the page`;
       clock.secondHeld = `no press of ${secondChord} reached the page`;
-      clock.keyAt = null;
       clock.pressAt = null;
-      clock.secondKeyAt = null;
       clock.secondPressAt = null;
       const firstEnded = Promise.withResolvers<void>();
       const secondEnded = Promise.withResolvers<void>();
@@ -238,7 +221,6 @@ function changeClock(): void {
     ended: Promise.resolve(),
     frames: [],
     held: "no key was armed",
-    keyAt: null,
     nextId: 0,
     pressAt: null,
     requests: [],
@@ -247,7 +229,6 @@ function changeClock(): void {
     secondDrawnAt: null,
     secondEnded: Promise.resolve(),
     secondHeld: "",
-    secondKeyAt: null,
     secondPressAt: null,
   };
   window.__dispatchChangeTime = clock;
@@ -259,7 +240,6 @@ function changeClock(): void {
       const pressed = chordOf(event.key, held);
       if (clock.chord !== null && clock.pressAt === null && pressed === clock.chord) {
         clock.pressAt = performance.now();
-        clock.keyAt = event.timeStamp;
         return;
       }
       if (
@@ -269,7 +249,6 @@ function changeClock(): void {
         pressed === clock.secondChord
       ) {
         clock.secondPressAt = performance.now();
-        clock.secondKeyAt = event.timeStamp;
       }
     },
     { capture: true }
@@ -288,14 +267,13 @@ function changeClock(): void {
         answeredAt: null,
         id: clock.nextId,
         method,
-        path: `${url.pathname}${url.search}`,
         pathname: url.pathname,
         rankedIds: null,
         search: url.search,
         sentAt,
         status: null,
         url: url.href,
-        writeKey: headerOf(input, init, "Dispatch-Write-Key"),
+        writeKey: headerOf(input, init, writeKeyHeader),
       };
       clock.requests.push(record);
       const isProse =
@@ -356,7 +334,7 @@ function changeClock(): void {
                   actor?: { act?: unknown; id?: string; kind?: string };
                   issue_key?: string | null;
                   payload?: { artifact_id?: string };
-                  type?: string;
+                  type?: DispatchEvent["type"];
                   write_key?: string;
                 };
                 type?: string;
@@ -385,7 +363,7 @@ function changeClock(): void {
 
 /** Adds the change clock, fetch recorder and live-socket frame recorder to `page`. */
 export async function installChangeClock(page: Page): Promise<void> {
-  await page.addInitScript(changeClock);
+  await page.addInitScript(changeClock, WRITE_KEY_HEADER);
 }
 
 /** Plain string arguments handed into an `EndTest`. */
@@ -395,7 +373,7 @@ export type EndArg = Readonly<Record<string, string>>;
 export type EndTest = (arg: EndArg) => () => true | string;
 
 /** Arms `chord` and starts the frame loop testing `end(arg)`. */
-export async function armKey(page: Page, chord: string, end: EndTest, arg: EndArg): Promise<void> {
+async function armKey(page: Page, chord: string, end: EndTest, arg: EndArg): Promise<void> {
   const holds = await page.evaluateHandle(end, arg);
   try {
     await page.evaluate(
@@ -416,7 +394,7 @@ export async function armKey(page: Page, chord: string, end: EndTest, arg: EndAr
 }
 
 /** Arms two chords pressed back-to-back with no pause between them. */
-export async function armTwoKeys(
+async function armTwoKeys(
   page: Page,
   firstChord: string,
   firstEnd: EndTest,
@@ -459,7 +437,6 @@ export async function endReading(page: Page, end: EndTest, arg: EndArg): Promise
 /** One timed press in ms from the key press. */
 export interface KeyReading {
   readonly drawnAt: number;
-  readonly keyLag: number;
   readonly pressAt: number;
   readonly pressToDrawn: number;
 }
@@ -475,13 +452,11 @@ function readClock(page: Page): Promise<KeyReading> {
     const clock = window.__dispatchChangeTime;
     const pressAt = clock?.pressAt ?? null;
     const drawnAt = clock?.drawnAt ?? null;
-    const keyAt = clock?.keyAt ?? null;
-    if (clock === undefined || pressAt === null || drawnAt === null || keyAt === null) {
+    if (clock === undefined || pressAt === null || drawnAt === null) {
       throw new Error("the change clock holds no press and end frame to read");
     }
     return {
       drawnAt,
-      keyLag: pressAt - keyAt,
       pressAt,
       pressToDrawn: drawnAt - pressAt,
     };
@@ -561,23 +536,19 @@ export async function timeTwoKeys(
       clock === undefined ||
       clock.pressAt === null ||
       clock.drawnAt === null ||
-      clock.keyAt === null ||
       clock.secondPressAt === null ||
-      clock.secondDrawnAt === null ||
-      clock.secondKeyAt === null
+      clock.secondDrawnAt === null
     ) {
       throw new Error("the change clock holds no two-key readings");
     }
     return {
       first: {
         drawnAt: clock.drawnAt,
-        keyLag: clock.pressAt - clock.keyAt,
         pressAt: clock.pressAt,
         pressToDrawn: clock.drawnAt - clock.pressAt,
       },
       second: {
         drawnAt: clock.secondDrawnAt,
-        keyLag: clock.secondPressAt - clock.secondKeyAt,
         pressAt: clock.secondPressAt,
         pressToDrawn: clock.secondDrawnAt - clock.secondPressAt,
       },
@@ -591,32 +562,25 @@ export async function timeTwoKeys(
 
 export interface RouteHold {
   readonly hold: () => void;
-  readonly heldCount: () => number;
   readonly release: () => Promise<void>;
 }
 
-/** Holds every `PATCH` and non-dry-run `DELETE` to `/api/v1/issues/{key}/nodes/*` while active. */
-export async function installNodeWriteHold(page: Page, key: string): Promise<RouteHold> {
-  const prefix = `/api/v1/issues/${encodeURIComponent(key)}/nodes/`;
+/** Holds every request matching `matches` for which `holds` returns true while active. */
+async function installRouteHold(
+  page: Page,
+  matches: (url: URL) => boolean,
+  holds: (request: Request) => boolean
+): Promise<RouteHold> {
   let active = false;
   const held: Route[] = [];
-  await page.route(
-    (url) => url.pathname.startsWith(prefix),
-    async (route) => {
-      const request = route.request();
-      const method = request.method();
-      const url = new URL(request.url());
-      const isWrite =
-        method === "PATCH" || (method === "DELETE" && url.searchParams.get("dry_run") !== "true");
-      if (active && isWrite) {
-        held.push(route);
-        return;
-      }
-      await route.continue();
+  await page.route(matches, async (route) => {
+    if (active && holds(route.request())) {
+      held.push(route);
+      return;
     }
-  );
+    await route.continue();
+  });
   return {
-    heldCount: () => held.length,
     hold: () => {
       active = true;
     },
@@ -626,63 +590,42 @@ export async function installNodeWriteHold(page: Page, key: string): Promise<Rou
       for (const route of pending) await route.continue();
     },
   };
+}
+
+/** Holds every `PATCH` and non-dry-run `DELETE` to `/api/v1/issues/{key}/nodes/*` while active. */
+export function installNodeWriteHold(page: Page, key: string): Promise<RouteHold> {
+  const prefix = `/api/v1/issues/${encodeURIComponent(key)}/nodes/`;
+  return installRouteHold(
+    page,
+    (url) => url.pathname.startsWith(prefix),
+    (request) => {
+      const method = request.method();
+      return (
+        method === "PATCH" ||
+        (method === "DELETE" && new URL(request.url()).searchParams.get("dry_run") !== "true")
+      );
+    }
+  );
 }
 
 /** Holds every `GET /api/v1/issues/{key}/tree?kind=prose` while active. */
-export async function installProseReadHold(page: Page, key: string): Promise<RouteHold> {
-  const treePath = `/api/v1/issues/${encodeURIComponent(key)}/tree`;
-  let active = false;
-  const held: Route[] = [];
-  await page.route(
-    (url) => url.pathname === treePath && url.searchParams.get("kind") === "prose",
-    async (route) => {
-      if (active && route.request().method() === "GET") {
-        held.push(route);
-        return;
-      }
-      await route.continue();
-    }
+export function installProseReadHold(page: Page, key: string): Promise<RouteHold> {
+  const isTree = treeReadRoute(key);
+  return installRouteHold(
+    page,
+    (url) => isTree(url) && url.searchParams.get("kind") === "prose",
+    (request) => request.method() === "GET"
   );
-  return {
-    heldCount: () => held.length,
-    hold: () => {
-      active = true;
-    },
-    release: async () => {
-      active = false;
-      const pending = held.splice(0, held.length);
-      for (const route of pending) await route.continue();
-    },
-  };
 }
 
 /** Holds every Graph outline read (`GET /api/v1/issues/{key}/tree` with no `view` and no `kind`). */
-export async function installOutlineReadHold(page: Page, key: string): Promise<RouteHold> {
-  const treePath = `/api/v1/issues/${encodeURIComponent(key)}/tree`;
-  let active = false;
-  const held: Route[] = [];
-  await page.route(
-    (url) =>
-      url.pathname === treePath && !url.searchParams.has("view") && !url.searchParams.has("kind"),
-    async (route) => {
-      if (active && route.request().method() === "GET") {
-        held.push(route);
-        return;
-      }
-      await route.continue();
-    }
+export function installOutlineReadHold(page: Page, key: string): Promise<RouteHold> {
+  const isTree = treeReadRoute(key);
+  return installRouteHold(
+    page,
+    (url) => isTree(url) && !url.searchParams.has("view") && !url.searchParams.has("kind"),
+    (request) => request.method() === "GET"
   );
-  return {
-    heldCount: () => held.length,
-    hold: () => {
-      active = true;
-    },
-    release: async () => {
-      active = false;
-      const pending = held.splice(0, held.length);
-      for (const route of pending) await route.continue();
-    },
-  };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -749,10 +692,8 @@ export function classifyTreeRequests(
   requests: readonly ResolvedClockRequest[],
   key: string
 ): TreeRequestBreakdown {
-  const treePath = `/api/v1/issues/${encodeURIComponent(key)}/tree`;
-  const all = requests.filter(
-    (request) => request.method === "GET" && request.pathname === treePath
-  );
+  const path = treePath(key);
+  const all = requests.filter((request) => request.method === "GET" && request.pathname === path);
   const decisions: ResolvedClockRequest[] = [];
   const outlines: ResolvedClockRequest[] = [];
   const prose: ResolvedClockRequest[] = [];
@@ -1249,38 +1190,6 @@ export const deleteTest: EndTest =
 // Setup helpers and CDP CPU throttling.
 // ---------------------------------------------------------------------------------------------
 
-/** Makes a new row under the focused node from its menu, types `words`, presses Escape, waits for
- *  its placing `PATCH` 200, and returns the placed node's read id. */
-export async function newRowUnder(
-  page: Page,
-  sent: readonly NodeRequest[],
-  words: string,
-  what: string
-): Promise<string> {
-  const from = nodeWrites(sent).length;
-  await openRowMenu(page, "press", what);
-  await expectOffered(page, EDIT_LABELS.edit_new_under, `New row under is grey on ${what}`);
-  await menuEntry(page, EDIT_LABELS.edit_new_under).click();
-  await expect
-    .poll(async () => ({ inRow: await caretInARow(page), readId: await caretRowReadId(page) }), {
-      message: `New row under on ${what} puts the caret in no new row`,
-    })
-    .toEqual({ inRow: true, readId: null });
-  await page.keyboard.type(words);
-  await page.keyboard.press("Escape");
-  const placed = await nthWrite(
-    sent,
-    from + 1,
-    `the page sends no PATCH that places the new row under ${what}`,
-    PLACED_MS
-  );
-  expect(
-    (await placed.answer)?.status,
-    `the PATCH that places the new row under ${what} is refused`
-  ).toBe(200);
-  return placed.id;
-}
-
 /** Runs `action` with Chromium's CPU throttled by `rate`, resetting to `1` in `finally`. */
 export async function withCpuThrottle<T>(
   cdp: CDPSession,
@@ -1304,18 +1213,18 @@ function inMs(value: number | null): string {
 }
 
 /** Sorted readings and the fourth smallest of five (or null where fewer than four exist). */
-export interface Spread {
+interface Spread {
   readonly fourth: number | null;
   readonly sorted: readonly number[];
 }
 
-export function spreadOf(values: readonly (number | null)[]): Spread {
+function spreadOf(values: readonly (number | null)[]): Spread {
   const sorted = values.filter((value): value is number => value !== null).sort((a, b) => a - b);
   return { fourth: sorted[3] ?? null, sorted };
 }
 
 /** Formats five readings of one width as `[12.3, 14.1, ...] (4th 18.2 ms)`. */
-export function formatSpread(values: readonly number[]): string {
+function formatSpread(values: readonly number[]): string {
   const { fourth, sorted } = spreadOf(values);
   return `[${sorted.map((value) => value.toFixed(1)).join(", ")}] (4th ${inMs(fourth)})`;
 }
