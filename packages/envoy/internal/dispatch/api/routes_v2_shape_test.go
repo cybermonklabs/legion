@@ -645,7 +645,9 @@ func TestTheV2TableKeepsTheOneShape(t *testing.T) {
 // merges of main added after it: #4374's dismiss, whose /api/v2 route is the state write
 // PUT /api/v2/credential-requests/{id}/state with {"state": "dismissed"}, and #3512's two history
 // reads, whose /api/v2 routes are GET /api/v2/comments/{id}/corrections and
-// GET /api/v2/messages/{id}/corrections.
+// GET /api/v2/messages/{id}/corrections; and #3924's four rows of the command bar, a question's
+// cancel and a run's plan approve, plan reject and undo, which await their /api/v2 routes
+// (testdata/v1-awaiting-v2-routes.txt).
 var v1ActionWordPaths = []string{
 	"DELETE /api/v1/me/asks/{id}/snooze",
 	"GET /api/v1/comments/{id}/history",
@@ -672,6 +674,10 @@ var v1ActionWordPaths = []string{
 	"POST /api/v1/credential-requests/{id}/approve",
 	"POST /api/v1/credential-requests/{id}/deny",
 	"POST /api/v1/credential-requests/{id}/dismiss",
+	"POST /api/v1/going/requests/{id}/cancel",
+	"POST /api/v1/going/runs/{id}/plan/approve",
+	"POST /api/v1/going/runs/{id}/plan/reject",
+	"POST /api/v1/going/runs/{id}/undo",
 	"POST /api/v1/machine-logins/{id}/revoke",
 	"POST /api/v1/me/inbox/dismiss",
 	"POST /api/v1/me/inbox/read",

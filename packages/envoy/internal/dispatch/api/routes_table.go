@@ -367,7 +367,8 @@ type routeDecl struct {
 	// which answers every caller that is not the daemon 403 with the route's code - STEP_WRITER
 	// for a record route, ROLE_HOLDER_FORBIDDEN for the role-holder publication - before its
 	// handler does anything with the write, so the declaration is what refuses, as ResultsScope
-	// is for a results token. The daemon is told apart by the session its write names, the one
+	// is for a results token; a path naming no issue passes to the handler, which answers it 404
+	// (refuseNonDaemon). The daemon is told apart by the session its write names, the one
 	// fact every credential it may present carries, and by that credential, which must be the
 	// daemon's own broker token, which proves the session and holds legion-status, or act for no
 	// person (isIssueDaemon). So a bearer that proves no session of its own and acts for no

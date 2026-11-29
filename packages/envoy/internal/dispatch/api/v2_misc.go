@@ -81,9 +81,13 @@ type agentsV2Query struct {
 }
 
 // listAgentsV2 answers GET /api/v2/agents: one page of the list GET /api/v1/agents answers whole
-// (agentRows).
+// (agentRows), every session read, since its `limit` is the page's size and no count of the
+// newest sessions.
 func (s *server) listAgentsV2(w http.ResponseWriter, r *http.Request) {
-	rows, ok := s.agentRows(w, r)
+	if !s.requireAuthenticated(w, r) {
+		return
+	}
+	rows, ok := s.agentRows(w, r, 0)
 	if !ok {
 		return
 	}

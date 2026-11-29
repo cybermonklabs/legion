@@ -30,7 +30,10 @@ import (
 // the code the declaration's gate names (daemonWrite.code), naming the daemon's session, and the
 // stand-in does not run; the daemon's calls run it once. The personal token holding no scope is
 // refused for the owner it names alone, and the broker token proving the daemon's session for
-// holding person alone (isIssueDaemon).
+// holding person alone (isIssueDaemon). Each of those calls of a person to a path naming no issue
+// (NOPE-404), or no project for a route under /projects/{key}, is answered 404 ISSUE_NOT_FOUND or
+// PROJECT_NOT_FOUND by the gate itself, and the stand-in does not run: the gate keeps no record of
+// a missing object from anyone, and no issue made after its read takes the write it refused.
 // That holds with DISPATCH_LEGION_STATUS_SCOPE off, where the daemon writes with the shared token
 // naming its session or with its own broker token, and on, where it writes with its own broker
 // token, which holds legion-status and proves its session.
@@ -117,14 +120,15 @@ func TestADaemonRouteRefusesAPersonAheadOfItsHandler(t *testing.T) {
 				}
 				walked[route.Version]++
 				name := route.Method + " " + route.Pattern
-				key := issue
+				key, missing, notFound := issue, "NOPE-404", apicode.IssueNotFound
 				if strings.HasPrefix(strings.TrimPrefix(route.Pattern, versionPrefix(route.Version)), "/projects/{key}") {
-					key = brokerTestProject
+					key, missing, notFound = brokerTestProject, "NOPE", apicode.ProjectNotFound
 				}
 				path := strings.NewReplacer("{key}", key, "{id}", uuid.NewString()).Replace(route.Pattern)
 				if strings.Contains(path, "{") {
 					t.Fatalf("%s: the walk fills {key} and {id} alone, and %s holds another wildcard: fill it here", name, path)
 				}
+				nowhere := strings.NewReplacer("{key}", missing, "{id}", uuid.NewString()).Replace(route.Pattern)
 				ran := 0
 				route.Handler = func(w http.ResponseWriter, _ *http.Request) {
 					ran++
@@ -161,6 +165,21 @@ func TestADaemonRouteRefusesAPersonAheadOfItsHandler(t *testing.T) {
 						if response := serve(writer.send(t, route.Method, path)); response.Code != http.StatusNoContent || ran != before+1 {
 							t.Errorf("%s: status=%d body=%s with its handler run %d times, want the gate to pass it to the handler once",
 								writer.name, response.Code, response.Body.String(), ran-before)
+						}
+					}
+					// A path naming no issue, or no project, holds no record the gate keeps: the gate
+					// answers it 404 itself, as the handler would, and the handler does not run, so no
+					// object made after the gate's read takes a write the gate refused.
+					for _, person := range persons {
+						before := ran
+						response := serve(person.send(t, route.Method, nowhere))
+						if response.Code != http.StatusNotFound || ran != before {
+							t.Errorf("%s at %s, which names nothing: status=%d body=%s with its handler run %d times, want 404 %s and no run",
+								person.name, nowhere, response.Code, response.Body.String(), ran-before, notFound.Name())
+							continue
+						}
+						if code, text := refusalOf(t, response); code != notFound.Name() {
+							t.Errorf("%s at %s: refused %s (%s), want %s", person.name, nowhere, code, text, notFound.Name())
 						}
 					}
 				})

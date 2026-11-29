@@ -88,7 +88,7 @@ func (s *server) putIssuePlan(w http.ResponseWriter, r *http.Request) {
 }
 
 // putIssuePlanFrom is the write both versions make of the plan of one run of an issue, input its
-// body: by the writer the route's gate has passed (refuseNonDaemon, requireIssueDaemon), the write,
+// body: by the writer the route's gate has passed (refuseNonDaemon, issueDaemonRefusal), the write,
 // answering the plan. unchanged is /api/v2's no-op rule (dispatch://INFRA-4071/spec R8), asked of
 // the plan the issue already holds under the id, read on the pool before the write: where it
 // answers true, the plan is answered as it stands and nothing is written. /api/v1 passes nil, and

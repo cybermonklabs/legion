@@ -130,29 +130,29 @@ func (s *server) agentLastActivity(ctx context.Context, sessionIDs []string) (ma
 // and the last activity of those alone (agentRowsOf); the command bar's roster read sends it, so
 // a run's read of a roster of any size loads no more rows than it answers.
 func (s *server) listAgents(w http.ResponseWriter, r *http.Request) {
-	rows, ok := s.agentRows(w, r)
+	if !s.requireAuthenticated(w, r) {
+		return
+	}
+	limit, err := parseAgentListLimit(r.URL.Query())
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	rows, ok := s.agentRows(w, r, limit)
 	if !ok {
 		return
 	}
 	WriteJSON(w, http.StatusOK, rows)
 }
 
-// agentRows is the list both versions of the agents route answer (listAgents says how it is
-// read), newest heartbeat first, then by session id, or the refusal it writes and false. Only
-// /api/v1 reads `limit` as the newest sessions it keeps (parseAgentListLimit): /api/v2's `limit`
-// is the size of the page listAgentsV2 cuts from the whole list.
-func (s *server) agentRows(w http.ResponseWriter, r *http.Request) ([]agentResponse, bool) {
-	if !s.requireAuthenticated(w, r) {
-		return nil, false
-	}
-	limit := 0
-	if requestAPIVersion(r) != apiV2 {
-		var err error
-		if limit, err = parseAgentListLimit(r.URL.Query()); err != nil {
-			s.writeHandlerError(w, r, err)
-			return nil, false
-		}
-	}
+// agentRows is the list both versions of the agents route answer to a caller each has
+// authenticated (listAgents says how it is read), newest heartbeat first, then by session id, at
+// most limit of them (every one for a limit of 0), or the refusal it writes and false. Only
+// /api/v1 reads `limit` as the newest sessions it keeps, off the raw query (listAgents,
+// parseAgentListLimit): /api/v2's `limit` is the size of the page listAgentsV2 cuts from the
+// whole list, which it reads through its decoder and passes 0 here, so no /api/v2 handler reads
+// the raw query (TestNoV2HandlerReadsTheRawQuery).
+func (s *server) agentRows(w http.ResponseWriter, r *http.Request, limit int) ([]agentResponse, bool) {
 	if s.deps.Envoy == nil {
 		writeError(w, r, apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
 		return nil, false

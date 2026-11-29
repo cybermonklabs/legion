@@ -49,14 +49,16 @@ import (
 // only while it holds legion-status. Like the design gates'
 // publish the writes append no issue event and notify nobody, since an event would feed the
 // daemon's intake with facts it caused; and they read the issue with no open check, because the
-// merge that closes an issue ends a step of it.
+// merge that closes an issue ends a step of it. A key no issue has passes the gate whoever writes:
+// its handler reads the issue before it writes anything and refuses that key 404 ISSUE_NOT_FOUND
+// (lockRecordedIssue, requireIssueV2).
 
 // The refusals of a step write, beside the package's own decode error and 404 ISSUE_NOT_FOUND,
 // are each the code contracts gives it, which the Legion daemon reads to end a row on:
 // apicode.StepInput, a value outside its form, or a first write of a run that does not name its
 // identity, the message naming the field (workflowstore.ErrStepInput); apicode.StepWriter, a
 // writer that is not a daemon that writes the issue's records (isIssueDaemon), which the routes'
-// gate refuses (refuseNonDaemon, requireIssueDaemon); and apicode.StepOtherIssue, an id whose
+// gate refuses (refuseNonDaemon, issueDaemonRefusal); and apicode.StepOtherIssue, an id whose
 // record is a run of another issue. /api/v2 answers the write that names no identity to an id no
 // record has 404 STEP_NOT_FOUND instead (putIssueStepV2, putIssueStepRatingV2,
 // putIssueStepExperimentV2).
@@ -155,7 +157,7 @@ func (s *server) putIssueStep(w http.ResponseWriter, r *http.Request) {
 }
 
 // putIssueStepFrom is the write both versions make of one run of one step, input its body: by the
-// writer the route's gate has passed (refuseNonDaemon, requireIssueDaemon), the write
+// writer the route's gate has passed (refuseNonDaemon, issueDaemonRefusal), the write
 // (writeIssueStep), answering the record. unmade and unchanged are writeIssueStep's: /api/v1 passes
 // 400 STEP_INPUT and nil, and /api/v2 404 STEP_NOT_FOUND and its no-op rule (putIssueStepV2).
 func (s *server) putIssueStepFrom(w http.ResponseWriter, r *http.Request, input stepRecordInput, unmade apicode.Code, unchanged func(workflowstore.StepRead) bool) {
@@ -180,7 +182,7 @@ func (s *server) putIssueStepRating(w http.ResponseWriter, r *http.Request) {
 
 // putIssueStepRatingFrom is the rating write both versions make, input its body, as
 // putIssueStepFrom makes a step write. A body that names no rating is refused once the route's
-// gate has passed its writer (requireIssueDaemon), before the transaction and the issue's lock, as
+// gate has passed its writer (issueDaemonRefusal), before the transaction and the issue's lock, as
 // the package refuses a required field it lacks: the store takes a step write with no rating, so
 // this route alone holds one required. A reason the body leaves out is "", which the store refuses
 // as a rating_reason left out, after it has checked the write's other fields and the rating.
@@ -218,7 +220,7 @@ func (s *server) putIssueStepExperiment(w http.ResponseWriter, r *http.Request) 
 
 // putIssueStepExperimentFrom is the experiment write both versions make, input its body, as
 // putIssueStepFrom makes a step write. A body that names neither is refused once the route's gate
-// has passed its writer (requireIssueDaemon), before the transaction and the issue's lock, as the
+// has passed its writer (issueDaemonRefusal), before the transaction and the issue's lock, as the
 // package refuses a required field it lacks: the store takes a step write with no experiment, so
 // this route alone holds the pair required. The one of the two the body leaves out is "", which
 // the store refuses as one stated without the other, after it has checked the write's other
@@ -245,7 +247,7 @@ func (s *server) putIssueStepExperimentFrom(w http.ResponseWriter, r *http.Reque
 }
 
 // writeIssueStep is the one write of a step record, by actor to the issue key r's path names, a
-// writer each route's gate has passed (refuseNonDaemon, requireIssueDaemon): the issue is read,
+// writer each route's gate has passed (refuseNonDaemon, issueDaemonRefusal): the issue is read,
 // write (its ID, Issue and Project filled here from the path and the issue row) is written, and the
 // record is answered as the read lists it. A write of an id no record has that names no identity to
 // make one is refused unmade: /api/v1's 400 STEP_INPUT, as any other value outside its form, and

@@ -10,6 +10,13 @@ package api
 // TestEveryPersonRouteHasATool holds the three to the route table: every route a person's
 // credential passes is a row of a tool or an excluded route.
 //
+// The bar's reach is the /api/v1 table: every row a tool names here or binds in its spec is a
+// /api/v1 route, and the catalogue a run performs is built at /api/v1 (server.going). Every
+// /api/v2 route - a row's /api/v2 mount, a test hook's /api/v2/_test path, GET /api/v2 - is
+// outside it by that one rule, and goingExcludedRoutes names none: GET /api/v2/going-actions
+// serves the /api/v2 catalogue (goingToolRoutesV2) to clients, which move to /api/v2 in
+// dispatch://INFRA-4771, and the bar calls none of its rows.
+//
 // A tool whose spec binds its routes (contracts.DispatchTool.Routes) names no rows here: its rows
 // are its bindings, each translated by goingTranslateBound, so the binding is written once, in the
 // spec, and serves the `dispatch` command and this server alike (goingToolRows).
@@ -1139,7 +1146,7 @@ const (
 
 // goingExcludedDaemonRefusing is goingExcludedDaemon for a route whose daemon's gate refuses
 // every other writer with code, such as STEP_WRITER (codeStepWriter): the code the check its
-// declaration's DaemonWrites names answers (requireIssueDaemon, requireRoleHolderPublisher).
+// declaration's DaemonWrites names answers (issueDaemonRefusal, roleHolderPublisherRefusal).
 func goingExcludedDaemonRefusing(code string) string {
 	return goingExcludedDaemon + " " + code
 }

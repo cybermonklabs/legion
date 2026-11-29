@@ -1251,10 +1251,12 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 		// large, is not one JSON value, holds U+0000 in a string or whose actor does not decode
 		// still reaches the handler, which refuses it; of any other body such a caller is answered
 		// 403 before any member beside the actor is judged (refuseNonDaemon). Nothing the handler
-		// does with the write runs for such a caller. A /api/v2 row that states it is gated here
+		// does with the write runs for such a caller. A path that names no issue (or no project)
+		// reaches the handler too, which answers it 404 as it answers the daemon: there are no
+		// records of it to keep (refuseNonDaemon). A /api/v2 row that states it is gated here
 		// too, inside its decoder, which has judged the body by then as it did before the gate
 		// took the check over from the handler.
-		handler = s.refuseNonDaemon(*route.DaemonWrites, handler)
+		handler = s.refuseNonDaemon(*route.DaemonWrites, route.ProjectOf, handler)
 	}
 	if decoder != nil {
 		// Just around the handler, inside the keyed layer that spools an upload's body as it

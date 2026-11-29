@@ -59,6 +59,12 @@ func goingCalledRoutes(t *testing.T) map[string][]string {
 // daemon's gate (routeDecl.DaemonWrites) is left out for a daemon gate's reason, and each route
 // goingDaemonUngatedRoutes names for goingExcludedDaemonUngated. It fails naming each route that
 // breaks one.
+//
+// The bar's reach is judged at /api/v1 alone (going_tools.go): every tool's rows are /api/v1
+// routes, which the catalogue a run performs is built at (server.going), and every /api/v2 route
+// - a row's /api/v2 mount, a test hook's /api/v2/_test path, GET /api/v2 - is outside it by that
+// one rule, so goingExcludedRoutes names none of them. A tool row that calls a /api/v2 route, or
+// an exclusion of one, breaks that rule and fails here.
 func goingRouteInventory(t *testing.T) {
 	t.Helper()
 	routes := (&server{deps: Deps{TestHooksEnabled: true}}).routes()
@@ -67,6 +73,15 @@ func goingRouteInventory(t *testing.T) {
 	for _, route := range routes {
 		name := route.Method + " " + route.Pattern
 		served[name] = true
+		if route.Version != apiV1 {
+			if tools := called[name]; len(tools) > 0 {
+				t.Errorf("%s: %s call it, and the bar's reach is judged at /api/v1 alone, every /api/v2 route outside it: call its /api/v1 route, or judge the bar's reach at /api/v2 too", name, strings.Join(tools, ", "))
+			}
+			if reason, excluded := goingExcludedRoutes[name]; excluded {
+				t.Errorf("%s: goingExcludedRoutes leaves it out (%s), and every /api/v2 route is outside the bar's reach already: delete its line", name, reason)
+			}
+			continue
+		}
 		switch route.Auth {
 		case authPublic, authAny, authBearer:
 			// A person's credential passes each: a public route needs none, a sign-in or a

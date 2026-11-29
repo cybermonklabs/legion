@@ -168,11 +168,14 @@ func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 	// runs no handler, whichever layer of the row looks first, and its resend under the key, once
 	// the lookup works, runs it once. Each row's control is the fallback the layer took before: the
 	// write handed on with no key, which a row that names OAuth scopes holds back at its scope gate
-	// (gateRouteScopes) and every other row runs. The walk's chain is one it builds, so each row is
-	// also sent through the server's own mux with a malformed key, which only the keyed layer
-	// answers (400 KEY_INVALID, before any handler runs): a row register mounted without that layer
-	// fails here. That every write the server mounts is a row of this table is the routes package's
-	// TestAKeyedWriteNeverRunsUnkeyed.
+	// (gateRouteScopes), a row only the Legion daemon writes at its daemon's gate (DaemonWrites,
+	// refuseNonDaemon), and every other row runs. The daemon's gate sits inside the keyed layer and
+	// refuses alice, who is no daemon, whatever her lookup does, so such a row's resend is answered
+	// by that gate, 403 with the row's code, once the keyed layer has handed it on, and runs no
+	// handler. The walk's chain is one it builds, so each row is also sent through the server's own
+	// mux with a malformed key, which only the keyed layer answers (400 KEY_INVALID, before any
+	// handler runs): a row register mounted without that layer fails here. That every write the
+	// server mounts is a row of this table is the routes package's TestAKeyedWriteNeverRunsUnkeyed.
 	t.Run("the caller lookup fails on a write route of the server", func(t *testing.T) {
 		handler, _, _, served := newRegisteredTestServer(t, testServerOptions{testHooks: true})
 		// TEST-1, open, is the issue every probe path names, so the issue upload's check of its
@@ -203,6 +206,7 @@ func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 			name := route.Method + " " + route.Pattern
 			walked++
 			var ran atomic.Int32
+			gated := route.DaemonWrites != nil
 			route.Handler = func(w http.ResponseWriter, _ *http.Request) {
 				ran.Add(1)
 				w.WriteHeader(http.StatusNoContent)
@@ -236,7 +240,7 @@ func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				t.Run("control", func(t *testing.T) {
 					want := int32(1)
-					if len(route.OAuthScopes) > 0 {
+					if len(route.OAuthScopes) > 0 || gated {
 						want = 0
 					} else {
 						handedOn++
@@ -253,7 +257,16 @@ func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 					t.Fatalf("lookup failed: handler runs=%d status=%d body=%s, want the lookup's 503 and no run",
 						ran.Load()-before, refused.Code, refused.Body.String())
 				}
-				if response := send(key, false); ran.Load() != before+1 {
+				response := send(key, false)
+				if gated {
+					if ran.Load() != before || response.Code != http.StatusForbidden {
+						t.Fatalf("resend: handler runs=%d status=%d body=%s, want the daemon's gate's 403 %s and no run",
+							ran.Load()-before, response.Code, response.Body.String(), route.DaemonWrites.code())
+					}
+					if code, _ := refusalOf(t, response); code != route.DaemonWrites.code() {
+						t.Fatalf("resend: refused %s, want the daemon's gate's %s", code, route.DaemonWrites.code())
+					}
+				} else if ran.Load() != before+1 {
 					t.Fatalf("resend: handler runs=%d status=%d body=%s, want one", ran.Load()-before, response.Code, response.Body.String())
 				}
 
@@ -280,7 +293,7 @@ func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 		if walked == 0 || walked != mounted || handedOn == 0 {
 			t.Fatalf("walked %d write rows (%d handed on with no key), want every one of the %d the server mounts and some handed on", walked, handedOn, mounted)
 		}
-		t.Logf("walked %d keyed write rows of the table (test hooks in): %d ran a write handed on with no key, %d were held by their scope gate",
+		t.Logf("walked %d keyed write rows of the table (test hooks in): %d ran a write handed on with no key, %d were held by their scope gate or the daemon's",
 			walked, handedOn, walked-handedOn)
 	})
 }
