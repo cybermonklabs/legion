@@ -72,6 +72,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
@@ -248,8 +249,8 @@ type Sweeper struct {
 	// nothing holds the next sweep (tests that are not about limits).
 	Limits *ratelimit.Store
 	Logger *slog.Logger
-	// Now is the clock; nil is time.Now.
-	Now func() time.Time
+	// Clock supplies the sweep's times and the running loop's schedule. Nil uses clock.Real().
+	Clock clock.Clock
 	// Pace is the pause between redelivery requests. GitHub asks for a second between POSTs
 	// ("Best practices for using the REST API"), under a secondary limit of 900 points a minute
 	// per endpoint at 5 points a POST.
@@ -281,10 +282,10 @@ var jittered = duty.JitteredWithin
 
 // Run sweeps now and then about every interval until ctx ends, logging each sweep's counts: the
 // failed attempts listed, the deliveries they belong to, and how many deliveries had each outcome.
-// After each sweep it waits the interval less up to a tenth of it (duty.JitteredWithin), drawn
-// afresh every time, so no wait is longer than the interval and two processes started together
-// drift apart rather than reaching the lease in step every interval for the life of both. The
-// first sweep is not delayed: a process that starts sweeps at once, as it always has.
+// After each sweep it waits on the sweeper's clock for the interval less up to a tenth of it
+// (duty.JitteredWithin), drawn afresh every time, so no wait is longer than the interval and two
+// processes started together drift apart rather than reaching the lease in step every interval
+// for the life of both. The first sweep is not delayed: a process that starts sweeps at once.
 //
 // Each sweep runs under webhookRedeliveryLease for one period of duty.LeasePeriod(interval), 0.9
 // of the interval, so one sweep's listings are what the installation's rate limit pays for that
@@ -302,20 +303,21 @@ func (s *Sweeper) Run(ctx context.Context, interval time.Duration, leases duty.L
 	s.run(ctx, interval, leases, duty.Exclusive)
 }
 
-// run is Run with the lease gate handed in (duty.ExclusiveFunc), so the schedule above - the sweep
-// at start, the jittered wait between one sweep and the next, and the period and due time each
-// sweep hands the lease - can be tested on a fake clock against a lease of the test's own, with no
-// Postgres the bubble's clock would have to wait on.
+// run is Run with a supplied lease gate (duty.ExclusiveFunc), so RunUnderLease can test the
+// schedule in a synctest bubble without Postgres. The sweeper's clock also lets a test drive
+// Run against a real lease. It supplies the first due time and the timers, and each timer
+// supplies the due time for the next sweep.
 func (s *Sweeper) run(ctx context.Context, interval time.Duration, leases duty.Leases, exclusive duty.ExclusiveFunc) {
-	due := time.Now()
+	c := s.clock()
+	due := c.Now()
 	for {
 		exclusive(ctx, nil, leases, webhookRedeliveryLease, due, duty.LeasePeriod(interval), s.sweepAndReport)
-		timer := time.NewTimer(jittered(interval))
+		timer := c.NewTimer(jittered(interval))
 		select {
 		case <-ctx.Done():
 			timer.Stop()
 			return
-		case due = <-timer.C:
+		case due = <-timer.C():
 		}
 	}
 }
@@ -909,8 +911,12 @@ func backoff(tries int) time.Duration {
 }
 
 func (s *Sweeper) now() time.Time {
-	if s.Now != nil {
-		return s.Now().UTC()
+	return s.clock().Now().UTC()
+}
+
+func (s *Sweeper) clock() clock.Clock {
+	if s.Clock != nil {
+		return s.Clock
 	}
-	return time.Now().UTC()
+	return clock.Real()
 }

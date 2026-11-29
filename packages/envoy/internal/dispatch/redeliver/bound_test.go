@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The sweep writes GitHub's text into its lines and its errors: a delivery's GUID, its event and
@@ -347,7 +348,7 @@ func TestARecordWriteFailureShowsTheGUIDToABound(t *testing.T) {
 func TestAnIndexEntryWriteFailureShowsTheGUIDToABound(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	h.clock.advance(time.Duration((90-h.clock.Now().Second())%60) * time.Second)
+	h.clock.Advance(time.Duration((90-h.clock.Now().Second())%60) * time.Second)
 	texts := textsOf("entry")
 	h.failText(texts, http.StatusServiceUnavailable, time.Minute)
 	h.removeBucketOnRedelivery(http.StatusOK)
@@ -432,7 +433,7 @@ func TestEveryOtherSweepLineNamingADeliveryShowsItToABound(t *testing.T) {
 				t.Fatalf("the first sweep's outcome %q, want %q", got, redeliver.RequestRefused)
 			}
 			h.webhook.Record(githubapptest.Attempt{GUID: texts.guid, Event: texts.event, Payload: []byte(`{}`)}, texts.action, 7, http.StatusOK, h.clock.Now())
-			h.clock.advance(redeliver.Interval)
+			h.clock.Advance(redeliver.Interval)
 			if got := outcome(h.sweep(redeliver.Options{}), texts.guid); got != redeliver.Delivered {
 				t.Fatalf("the second sweep's outcome %q, want %q", got, redeliver.Delivered)
 			}
@@ -693,7 +694,9 @@ func (h *harness) inFrontOfGitHub(front func(w http.ResponseWriter, r *http.Requ
 	}
 	fake := &httputil.ReverseProxy{Rewrite: func(r *httputil.ProxyRequest) { r.SetURL(origin) }}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { front(w, r, fake) }))
-	h.t.Cleanup(server.Close)
+	h.t.Cleanup(func() {
+		testwait.Returns(h.t, "the server in front of GitHub to close", server.Close)
+	})
 	h.client, err = githubapp.New(&auth.AppConfig{ClientID: clientID, PEM: pemText}, server.URL, githubapp.WithLimits(h.limits))
 	if err != nil {
 		h.t.Fatalf("App client: %v", err)
