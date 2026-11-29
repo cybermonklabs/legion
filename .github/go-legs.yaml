@@ -363,6 +363,10 @@ packages/envoy:
       - clitest                                 # 16 s
       - internal/pglisten                       # 14 s
       - internal/dispatch/asof                  # 10 s (run 46107251772)
+      - cmd/merge-window
+      - internal/dispatch/mergewindow
+      - internal/dispatch/mergewindow/conflicts
+      - internal/dispatch/mergewindow/mergewindowtest
       - cmd/dev-oidc-issuer                     # 5 s
       - internal/roles                          # 5 s
       - internal/legionagents                   # 4 s
