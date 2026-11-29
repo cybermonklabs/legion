@@ -29,11 +29,12 @@ type OwedRequest struct {
 // Work is empty exactly when Owes is false, so a reminder renders the phrase it is given and never
 // one of its own.
 //
-// Architect is the architect claim that owns the claim now (owningArchitect): the issue's own
-// architect while its claim holds its role, else the nearest one above it whose claim does, else
-// the tree root's. It is named for a phase worker whose issue the workflow records, whether or not
-// the claim owes, and left out for an architect, the controller, a failed claim and an issue the
-// workflow does not record. The reminder's architect notice goes to it (`tellArchitect` in
+// Architect is the claim that owns the claim's task now (owningArchitect, record.OwnerClaim): for a
+// task of the top level, and the run of an issue with no plan rows, the issue's own architect while
+// its claim holds its role, else the nearest one above it whose claim does, else the tree root's.
+// It is named for a phase worker whose issue the workflow records, whether or not the claim owes,
+// and left out for an architect, the controller, a failed claim and an issue the workflow does not
+// record. The reminder's architect notice goes to it (`tellArchitect` in
 // packages/pi-shared/src/phase-reminder.ts), and so does the stall watch's notice of a stuck call
 // (packages/pi-legion/src/stall-evidence.ts), so both reach the architect the daemon's own notices
 // of the issue reach, without a read of the daemon's whole state.
@@ -125,7 +126,7 @@ func (s *server) claimOwed(w http.ResponseWriter, r *http.Request) {
 	}
 	var owner claim.Token
 	if position.issue != nil {
-		if owner, err = s.owningArchitect(r.Context(), *position.issue); err != nil {
+		if owner, err = s.owningArchitect(r.Context(), position); err != nil {
 			s.logRequestFailure(r, err, "api: the architect that owns a claim could not be read for what it owes", "claim", req.ClaimToken)
 			s.refuse(w, r, http.StatusInternalServerError, "read the architect that owns the claim: "+err.Error())
 			return
@@ -134,22 +135,28 @@ func (s *server) claimOwed(w http.ResponseWriter, r *http.Request) {
 	s.writeAnswer(w, r, AnswerOwed, http.StatusOK, owedBy(c, position, owner, s.roleFor))
 }
 
-// owningArchitect is the architect claim that owns a phase worker on issue now (OwedResponse's
-// Architect): the end of the owner walk from issue itself (record.OwnerWalk.Architect), over the
-// architect claims of issue's tree as the store records them. That is the walk the daemon's own
+// owningArchitect is the claim that owns a phase worker on position's issue now (OwedResponse's
+// Architect): the owner of the task the issue runs (record.OwnerClaim, over position's plan and
+// task), whose answer for a task of the top level, and for the run of an issue with no plan rows,
+// is the end of the owner walk from the issue itself (record.OwnerWalk.Architect), over the
+// architect claims of the issue's tree as the store records them. That is the walk the daemon's own
 // notices about a phase worker take (workflowRuntime.owningArchitect in
 // internal/daemon/specs.go): the issue's own architect while its claim holds its role, else the
 // nearest one above it that does, else the tree root's. It reads the tree's issues and their
 // architect claims, so it grows with the tree and not with the deployment, in a read-only
 // transaction of its own, which the completion route, sharing handoffPosition, does not pay for.
-func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim.Token, error) {
+func (s *server) owningArchitect(ctx context.Context, position completionPosition) (claim.Token, error) {
 	var owner claim.Token
 	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		walk, err := record.ReadOwnerWalk(ctx, s.records, tx, s.project, issue.Tree)
+		walk, err := record.ReadOwnerWalk(ctx, s.records, tx, s.project, position.issue.Tree)
 		if err != nil {
 			return err
 		}
-		owner, err = walk.Architect(issue, false)
+		architect, err := walk.Architect(*position.issue, false)
+		if err != nil {
+			return err
+		}
+		owner, err = record.OwnerClaim(architect, position.run, position.task)
 		return err
 	})
 	return owner, err

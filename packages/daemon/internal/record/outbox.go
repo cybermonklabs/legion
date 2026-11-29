@@ -479,6 +479,16 @@ type Notice struct {
 	// reach is another claim (the daemon's deliverNotice). Published keeps it, so a re-held copy
 	// is judged the same way.
 	StoppedBy claim.Token `json:"stoppedBy,omitempty"`
+	// To is the claim the notice goes to, where its writer decided it from the task the notice is
+	// about (OwnerClaim). It names a claim a notice reaches (NoticeGoesTo), which the validation
+	// holds (validateOutboxPayload). Empty, the notice goes to the architect that owns its issue,
+	// as every notice that names no claim does (the daemon's noticeRecipient, by the owner walk at
+	// each attempt), and that is what every writer of this release leaves it: the owner of a task
+	// of the top level is that architect, and this release spells no claim of a task's sub-owner
+	// (ErrPartOwnerUnnamed). A controller notice names none: it goes to the project's controller
+	// alone, so its encoding drops To (ControllerNotice.MarshalJSON). The release before decodes a
+	// notice strictly and refuses one that holds to (docs/kubernetes.md).
+	To claim.Token `json:"to,omitempty"`
 	// Resends counts the times the notice was queued again after the listener could not forward
 	// it to its architect's session (the daemon's rehold), which stops at a cap.
 	Resends int `json:"resends,omitempty"`
@@ -1055,6 +1065,19 @@ type CatchUpIssue struct {
 
 func (Notice) OutboxKind() OutboxKind { return OutboxKindNotice }
 
+// NoticeGoesTo says whether a notice can go to the claim token names: an architect's, which a
+// notice that names no claim goes to (the daemon's noticeRecipient, by the owner walk), and which
+// is the one claim this release's notices reach. A task's sub-owner's claim joins it once a release
+// spells one (ErrPartOwnerUnnamed). It is the one statement of the claims a notice reaches: the
+// validation holds a notice's To to it (validateOutboxPayload), and the daemon reads it where a
+// claim's ready releases the notices waiting for it (its claimReady) and where an earlier listener
+// reports a forward that failed (its exceptionNotice). The controller's claim is none: its notices
+// are controller notices, on a topic of their own.
+func NoticeGoesTo(token claim.Token) bool {
+	_, role, named := token.Cut()
+	return named && role == claim.RoleArchitect
+}
+
 // Published is the notice the runner publishes for outbox row id, and the dedupe key it goes under:
 // a re-held copy goes under the key of the row it copies, and without ResendOf. The reserved
 // moment and the moment it was reserved from go out with neither: all three are the daemon's own
@@ -1102,10 +1125,19 @@ func CatchUpIsHeld(at time.Time) bool {
 // ControllerNotice is a Notice for the project's controller alone, published to the controller's
 // role topic once the registered controller session holds that role live (the daemon's outbox,
 // controllerNotice), in an outbox row of its own, so its publish retries apart from the
-// architect's notice row. It is published as the Notice it is.
+// architect's notice row. It is published as the Notice it is, with no claim it goes to
+// (MarshalJSON).
 type ControllerNotice Notice
 
 func (ControllerNotice) OutboxKind() OutboxKind { return OutboxKindControllerNotice }
+
+// MarshalJSON encodes the notice as the Notice it is without To: a controller notice goes to the
+// project's controller alone, so its row holds no claim it goes to however it was made, a copy of a
+// notice that names one (ControllerNotice of that Notice) among them.
+func (n ControllerNotice) MarshalJSON() ([]byte, error) {
+	n.To = ""
+	return json.Marshal(Notice(n))
+}
 
 // The controller notices, each of a kind this comment names and each in a row of its own
 // (#4065). A triage notice's root is unrecorded, so no architect owns it; a slot-free notice
@@ -3297,6 +3329,9 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 		if err := validateNoticeStopper(value.Kind, value.StoppedBy); err != nil {
 			return err
+		}
+		if value.To != "" && !NoticeGoesTo(value.To) {
+			return fmt.Errorf("a %s notice names %s as the claim it goes to; a notice goes to an architect's claim alone", value.Kind, value.To)
 		}
 	case ControllerNotice:
 		if !controllerOnlyNoticeKind(value.Kind) && !validNoticeKind(value.Kind) {

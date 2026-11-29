@@ -13,9 +13,10 @@ import (
 
 // completionPosition is where issue key stands as the completion route reads it, in one repeatable-read
 // snapshot: the issue record, its tree's generation (the root's) and whether the tree lingers, the
-// task the issue runs (record.StoredPlan.Task; "" for an issue with no plan rows at its
-// generation, which walks today's line), its pass — that task's count of returns to an earlier
-// step, which an issue with no plan rows keeps on its implementer's row
+// plan of its run at its generation (nil for an issue with no plan rows) and the task the issue
+// runs (record.StoredPlan.Task; "" for an issue with no plan rows at its generation, which walks
+// today's line), whose owner the owed route names (record.OwnerClaim), its pass — that task's count
+// of returns to an earlier step, which an issue with no plan rows keeps on its implementer's row
 // (record.ImplementerCounts), which tells each implementing, testing, and reviewing pass from the
 // last — the handoff record the implementer last named for a file-backed phase
 // (record.PhaseRow.LastHandoff), the phase entry the completing role's current phase is on
@@ -33,6 +34,7 @@ type completionPosition struct {
 	issue          *record.Issue
 	treeGeneration uint64
 	lingers        bool
+	run            *record.StoredPlan
 	task           string
 	pass           int
 	entry          int64
@@ -95,7 +97,7 @@ func (s *server) handoffPosition(ctx context.Context, key string, role claim.Rol
 		if err != nil {
 			return err
 		}
-		position = completionPosition{issue: issue, treeGeneration: root.Generation, lingers: root.Lingers(), task: task, pass: counts.Pass,
+		position = completionPosition{issue: issue, treeGeneration: root.Generation, lingers: root.Lingers(), run: stored, task: task, pass: counts.Pass,
 			lastHandoff: record.PhaseRowOf(rows, claim.RoleImplementer).LastHandoff, entry: completing.Entry, entryMovedBack: completing.EntryMovedBack,
 			completed: completing.Completed(), pullRequest: pr, check: check, retro: retro}
 		return nil

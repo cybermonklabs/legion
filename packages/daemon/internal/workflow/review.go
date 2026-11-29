@@ -702,33 +702,35 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 		return err
 	}
-	// The architect told is the one that owns the issue now (owningArchitect): the issue's own
-	// while its claim holds its role, else the nearest one above it that does, else the tree
-	// root's. A phase the architect itself holds (accepting) is that same architect's acceptance,
-	// so it is told once, as the owner; and an architect this settlement woke would be the issue's
-	// own released claim, which holds its role and so is that owner too.
-	recipients := []roleRecipient{}
+	// The owner told is the claim that owns the issue's run now (owningArchitect): the issue's own
+	// architect while its claim holds its role, else the nearest one above it that does, else the
+	// tree root's. A phase the architect itself holds (accepting) is that same architect's
+	// acceptance, so it is told once, as the owner; and an architect this settlement woke would be
+	// the issue's own released claim, which holds its role and so is that owner too.
+	var addressed []addressedRole
 	if woken != claim.RoleArchitect {
 		owner, err := e.owningArchitect(ctx, tx, *issue)
 		if err != nil {
 			return err
 		}
-		recipients = append(recipients, roleRecipient{issue: owner, role: claim.RoleArchitect, row: issue.Key})
+		addressed = append(addressed, addressedRole{token: owner, issue: issue.Key})
 	}
 	roles := []claim.Role{RoleFor(record.StandsAt(*issue))}
 	if !record.StandsIn(*issue, phase.Merging) {
 		roles = append(roles, claim.RoleImplementer)
 	}
+	recipients := []roleRecipient{}
 	for _, role := range roles {
 		if role == claim.RoleArchitect || role == woken {
 			continue
 		}
 		recipients = append(recipients, roleRecipient{issue: issue.Key, role: role, row: issue.Key})
 	}
-	addressed, err := e.addressRoles(issue.Project, recipients, nil)
+	workers, err := e.addressRoles(issue.Project, recipients, nil)
 	if err != nil {
 		return err
 	}
+	addressed = append(addressed, workers...)
 	body := fmt.Sprintf("Pull request #%d: %s. Nothing moved on it: decide whether to re-run the checks, wait for them, or fix the code.", pr.Number, settled)
 	for _, to := range addressed {
 		if err := e.enqueue(ctx, tx, to.issue, record.RoleMessage{Role: string(to.token), Body: body}); err != nil {
@@ -738,24 +740,31 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 	return nil
 }
 
-// owningArchitect is the key of the issue whose architect owns issue now: the end of the owner
-// walk from issue itself, as the outbox routes a notice of issue's phase, over the architect
-// claims of issue's tree this transaction reads (record.ReadOwnerWalk). That is issue's own
-// architect while its claim holds its role, else the nearest one above it whose claim does, else
-// the tree root's. A tree root is its own without a read.
-func (e *Engine) owningArchitect(ctx context.Context, tx pgx.Tx, issue record.Issue) (string, error) {
-	if claim.IsTreeRoot(issue.Key, issue.Tree) {
-		return issue.Tree, nil
+// owningArchitect is the claim that owns issue's run now: the owner of the task the run is on
+// (record.RunOwnerClaim), whose answer for a task of the top level and for an issue with no plan
+// rows is the architect of the end of the owner walk from issue itself, as the outbox routes a
+// notice of issue's phase, over the architect claims of issue's tree this transaction reads
+// (record.ReadOwnerWalk). That is issue's own architect while its claim holds its role, else the
+// nearest one above it whose claim does, else the tree root's. A tree root is the end of its own
+// walk without a read.
+func (e *Engine) owningArchitect(ctx context.Context, tx pgx.Tx, issue record.Issue) (claim.Token, error) {
+	owner := issue.Tree
+	if !claim.IsTreeRoot(issue.Key, issue.Tree) {
+		project, err := claim.ProjectToken(issue.Project)
+		if err != nil {
+			return "", err
+		}
+		walk, err := record.ReadOwnerWalk(ctx, e.store, tx, project, issue.Tree)
+		if err != nil {
+			return "", err
+		}
+		owner = walk.Owner(issue, false)
 	}
-	project, err := claim.ProjectToken(issue.Project)
+	architect, err := stepClaim(issue, owner, claim.RoleArchitect)
 	if err != nil {
 		return "", err
 	}
-	walk, err := record.ReadOwnerWalk(ctx, e.store, tx, project, issue.Tree)
-	if err != nil {
-		return "", err
-	}
-	return walk.Owner(issue, false), nil
+	return record.RunOwnerClaim(ctx, e.store, tx, issue, architect)
 }
 
 // answerSkew bounds how far GitHub's clock, which stamps a review's submission, and the daemon's,

@@ -488,11 +488,11 @@ type reportedNotice struct {
 }
 
 // exceptionNotice reads the notice a report is about: a publish of this daemon's outbox (its
-// dedupe key names a row) to the role topic of an architect of this project, in either form of
-// the lane's name (the role alone, or this daemon's Dispatch project and then the role), whose
-// summary is the executor's own "<kind> on <issue>" for an issue of this project and whose payload
-// is that notice. ok is false for a report about anything else, a lane of another project
-// among them.
+// dedupe key names a row) to the role topic of a claim of this project that a notice goes to
+// (record.NoticeGoesTo), in either form of the lane's name (the role alone, or this daemon's
+// Dispatch project and then the role), whose summary is the executor's own "<kind> on <issue>"
+// for an issue of this project and whose payload is that notice. ok is false for a report about
+// anything else, a lane of another project among them.
 func (r *outbox) exceptionNotice(exception roleLaneException) (reportedNotice, bool) {
 	row, ok := record.ParseOutboxKey(exception.DedupeKey)
 	if !ok {
@@ -503,7 +503,7 @@ func (r *outbox) exceptionNotice(exception roleLaneException) (reportedNotice, b
 		return reportedNotice{}, false
 	}
 	project, token, legacy := subjectforms.CanonicalRole(lane)
-	if (!legacy && project != r.dispatchProject) || !strings.HasPrefix(token, "legion-"+r.project+"-") || !strings.HasSuffix(token, "-"+string(claim.RoleArchitect)) {
+	if (!legacy && project != r.dispatchProject) || !strings.HasPrefix(token, "legion-"+r.project+"-") || !record.NoticeGoesTo(claim.Token(token)) {
 		return reportedNotice{}, false
 	}
 	var notice record.Notice
@@ -520,7 +520,7 @@ func (r *outbox) exceptionNotice(exception roleLaneException) (reportedNotice, b
 }
 
 // releaseWaiting makes due at once every notice waiting for a later attempt that goes to one of
-// architects now (noticeArchitect), once their claims are ready: each agent said it can be
+// recipients now (noticeRecipient), once their claims are ready: each agent said it can be
 // prompted (supervise.SaidReady), having booted or taken its Envoy role back. A boot's ready comes
 // before the name — the session claims its role at its first turn — so a notice this releases, and
 // the catch-up that same ready writes, can still be refused no_holder and wait the outbox's own
@@ -543,7 +543,7 @@ func (r *outbox) exceptionNotice(exception roleLaneException) (reportedNotice, b
 // whose reserved moment is still ahead of now (record.Notice.PacedAt), not every row the pacing
 // ever marked: a catch-up whose turn came and whose attempt then failed waits on a backoff of its
 // own, and that wait is one a ready releases like any other, since the pacing has had its say.
-func (r *outbox) releaseWaiting(ctx context.Context, architects ...claim.Token) error {
+func (r *outbox) releaseWaiting(ctx context.Context, recipients ...claim.Token) error {
 	now := r.now()
 	released := []record.OutboxRow{}
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -568,13 +568,13 @@ func (r *outbox) releaseWaiting(ctx context.Context, architects ...claim.Token) 
 			if err != nil {
 				return err
 			}
-			if owner, err := noticeArchitect(route.project, route.issues, issue, notice, r.holdsItsRole); err == nil && slices.Contains(architects, owner) {
+			if to, err := noticeRecipient(route.project, route.issues, issue, notice, r.holdsItsRole); err == nil && slices.Contains(recipients, to) {
 				released = append(released, row)
 			}
 		}
 		return nil
 	}); err != nil {
-		return fmt.Errorf("read the notices waiting for %v: %w", architects, err)
+		return fmt.Errorf("read the notices waiting for %v: %w", recipients, err)
 	}
 	if len(released) == 0 {
 		return nil
@@ -593,11 +593,11 @@ func (r *outbox) releaseWaiting(ctx context.Context, architects ...claim.Token) 
 			for i, row := range released {
 				ids[i] = row.ID
 			}
-			r.log.Info("outbox notices released: their architect is ready", "architects", architects, "rows", ids)
+			r.log.Info("outbox notices released: their architect is ready", "recipients", recipients, "rows", ids)
 		})
 		return nil
 	}); err != nil {
-		return fmt.Errorf("release the notices waiting for %v: %w", architects, err)
+		return fmt.Errorf("release the notices waiting for %v: %w", recipients, err)
 	}
 	return nil
 }

@@ -359,26 +359,29 @@ func (e *Engine) startAgent(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	return stepClaim(issue, issue.Key, phase.RoleFor(at))
 }
 
-// acceptingAgent is the agent of issue's accepting step: the claim of the architect that owns
-// issue now, the one that signs it off or moves it back. That is a child's own architect while its
-// claim holds its role (owningArchitect, the owner walk over the claims this transaction reads), or
-// while a start of it that will run waits in the outbox (ownArchitectStarting), else the nearest
-// architect above it whose claim holds its role, else the tree's. It is the one place both a start
-// of accepting (startAgent) and the boot's open of a run of accepting no start counted (upgradedStart)
-// read, so the record names the architect whose request ends the step, and that request waits for
-// that architect's stream (api's apply, record.RunsAStepOn).
+// acceptingAgent is the agent of issue's accepting step: the claim that owns issue's run now, the
+// owner of the task the run is on (record.RunOwnerClaim), the one that signs it off or moves it
+// back. For a task of the top level and an issue with no plan rows that is the architect that owns
+// issue now: a child's own architect while its claim holds its role (owningArchitect, the owner
+// walk over the claims this transaction reads), or while a start of it that will run waits in the
+// outbox (ownArchitectStarting), else the nearest architect above it whose claim holds its role,
+// else the tree's. It is the one place both a start of accepting (startAgent) and the boot's open
+// of a run of accepting no start counted (upgradedStart) read, so the record names the owner whose
+// request ends the step, and that request waits for that owner's stream (api's apply,
+// record.RunsAStepOn).
 func (e *Engine) acceptingAgent(ctx context.Context, tx pgx.Tx, issue record.Issue) (claim.Token, error) {
 	starting, err := e.ownArchitectStarting(ctx, tx, issue)
 	if err != nil {
 		return "", err
 	}
-	owner := issue.Key
 	if !starting {
-		if owner, err = e.owningArchitect(ctx, tx, issue); err != nil {
-			return "", err
-		}
+		return e.owningArchitect(ctx, tx, issue)
 	}
-	return stepClaim(issue, owner, claim.RoleArchitect)
+	own, err := stepClaim(issue, issue.Key, claim.RoleArchitect)
+	if err != nil {
+		return "", err
+	}
+	return record.RunOwnerClaim(ctx, e.store, tx, issue, own)
 }
 
 // ownArchitectStarting is whether issue's own architect, a child's, owns its accepting step by a
