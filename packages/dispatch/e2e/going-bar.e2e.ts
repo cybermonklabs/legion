@@ -36,8 +36,8 @@ function bar(page: Page): Locator {
 
 /** What the bar says it will act on: the chip inside the box, on its left, in short words ("the
  *  project CORE", "the whole project", "a block"), whose tooltip says it in full ("Acting on the
- *  project CORE · …"). Not the project chip of the filters behind the Filters button, which
- *  narrows the search and carries its own Remove control. */
+ *  project CORE · …"). Not the project chip of the filters the Filter trigger adds to the bar's
+ *  row of controls, which narrows the search and carries its own Remove control. */
 function chip(page: Page): Locator {
   return bar(page).getByTestId("going-box-chip");
 }

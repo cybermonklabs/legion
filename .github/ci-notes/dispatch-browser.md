@@ -301,6 +301,10 @@ commit a merge-group run tested; every attempt of each; and every leg of each na
   gh api --paginate 'repos/cybermonklabs/legion/actions/workflows/dispatch-browser-nightly.yaml/runs?branch=main&created=2026-11-18..2026-11-21&per_page=100'
   gh api --paginate 'repos/cybermonklabs/legion/actions/runs/<id>/attempts/<n>/jobs?per_page=100'
 
+A repeat of the last query asks for 30 jobs to a page: on 2026-11-28 GitHub answered a page of
+100 of run 46179591750's 122 jobs with HTTP 502 (.github/scripts/dispatch-browser-run-reads.sh's
+head gives the times at each page size).
+
 545 runs listed, 278 of them on main's first-parent history, and 672 legs in those, every one of
 which passed. The browser step over them, in seconds:
 
@@ -818,6 +822,21 @@ The log glob is the run directory e2e/harness-pool.ts made under $TMPDIR, which 
 (.github/scripts/dispatch-browser-shard-suite.sh) pointed at $RUNNER_TEMP; mkdtempSync gives the directory a random suffix and each
 stack writes under `worker-<its index>/log`, so the glob matches them however many
 stacks ran.
+
+Each stack's Postgres log is collected beside them, from `worker-<its index>/postgres.log` (the
+binaries provider's `-l`, e2e/harness-postgres.ts). It holds every reset's own lines - `reset:
+<phase> …`, each phase's time and the rows each table held at the reset's start (e2e/seed.ts) -
+and the plan auto_explain wrote of any statement of a reset that ran slow, so a reset that ran
+long names the statement it spent the time in. Those lines are in the server's log alone, at LOG.
+What e2e/psql.ts copies to a worker's stderr, which reaches the job's log, is
+every WARNING and NOTICE line psql prints for a statement of the worker's session - the reset's
+WARNING lines a hung row needs (the backends it ended, the table it waits for and who holds it)
+among them, and a notice such as a `drop … if exists` of nothing - but not the warning of the
+ROLLBACK the session sends of its own after a failed statement. The browser step keeps the run's
+logs whether the leg passed or not (`DISPATCH_E2E_KEEP_LOGS=1`, e2e/global-teardown.ts), so a
+green leg's record holds them too, and this job's step "What the run left behind"
+(.github/scripts/dispatch-browser-shard-record.sh) prints each stack's count of resets and its
+five slowest.
 
 Always, not `if: failure()`: the config retries a failed row once on CI
 (`retries: process.env.CI ? 1 : 0`), so a flaky row passes on its retry and this leg

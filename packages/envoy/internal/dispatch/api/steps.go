@@ -31,16 +31,17 @@ import (
 // internal/dispatch/workflowstore, the one writer of the nodes and tuples that hold them.
 //
 // Each write names as its actor legion-daemon:<PROJECT>, the session of the issue's project's
-// daemon, or the session of another project's daemon that the request's broker token proves
-// (isIssueDaemon). Dispatch refuses any other writer 403 STEP_WRITER, at the gate each of the
-// routes' declarations states (routeDecl.DaemonWrites, refuseNonDaemon) and before its handler
-// does anything with the write, so no handler here checks its writer. That holds the session
-// the body names, which a bearer bound to a session cannot make another's (403
+// daemon, or the session of another project's daemon that the request's broker token proves while
+// it holds legion-status (isIssueDaemon). Dispatch refuses any other writer 403 STEP_WRITER, at
+// the gate each of the routes' declarations states (routeDecl.DaemonWrites, refuseNonDaemon) and
+// before its handler does anything with the write, so no handler here checks its writer. That
+// holds the session the body names, which a bearer bound to a session cannot make another's (403
 // ACTOR_SESSION_MISMATCH); a credential that proves no session and acts for no person, such as
 // the shared agent token or a service account's, can name the session of the issue's project's
 // daemon and write, as the role-holders publish can while DISPATCH_LEGION_STATUS_SCOPE is off
 // (issue_role_holders.go). A credential that acts for a person cannot, a personal agent token
-// among them, whatever scopes it holds. Like the design gates'
+// among them, whatever scopes it holds, and a broker token that proves the daemon's session writes
+// only while it holds legion-status. Like the design gates'
 // publish the writes append no issue event and notify nobody, since an event would feed the
 // daemon's intake with facts it caused; and they read the issue with no open check, because the
 // merge that closes an issue ends a step of it.

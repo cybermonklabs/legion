@@ -19,16 +19,18 @@ import (
 // daemon presents the credential the deployment configured, the shared token, or, under
 // dispatch_token_broker, its own broker token, and every write of it names the session
 // legion-daemon:<PROJECT> (packages/daemon's dispatch.DaemonSession, dispatch.WritesAs). A write
-// that names that session passes only on a credential that proves it or that acts for no person
-// (isIssueDaemon). So a bearer that proves no session and acts for no person, such as the shared
-// token, and names the daemon's session in its body is taken for the daemon, as each route's
-// description says, except on the role-holder publication with Deps.LegionStatusScope on, which
-// passes only a credential that holds legion-status (roleHolderDaemonProven). A credential that
-// acts for a person is refused whatever session it names: a person's sign-in, whose actor is the
-// person, a broker token that holds the person scope, and a personal token, whether it names its
-// own session or the daemon's. A deployment whose dispatch_token_file holds a personal token gives
-// its daemon that person's credential, which the gate refuses as it refuses the person. A project's
-// proven-sessions setting also refuses the shared token on the role-holder publication.
+// that names that session passes only on the daemon's own broker token, which proves it and holds
+// legion-status, or on a credential that acts for no person (isIssueDaemon). So a bearer that
+// proves no session and acts for no person, such as the shared token, and names the daemon's
+// session in its body is taken for the daemon, as each route's description says, except on the
+// role-holder publication with Deps.LegionStatusScope on, which passes only a credential that
+// holds legion-status (roleHolderDaemonProven). A credential that acts for a person is refused
+// whatever session it names: a person's sign-in, whose actor is the person, a broker token that
+// holds the person scope, and a personal token, whether it names its own session or the daemon's.
+// So is a broker token that proves the daemon's session and holds no legion-status. A deployment
+// whose dispatch_token_file holds a personal token gives its daemon that person's credential,
+// which the gate refuses as it refuses the person. A project's proven-sessions setting also
+// refuses the shared token on the role-holder publication.
 type daemonWrite struct {
 	// Check is the check that tells the daemon apart. The routes differ in it, so each
 	// declaration names its own.
@@ -44,9 +46,10 @@ type daemonCheck int
 const (
 	// daemonRecordWriter is a write of an issue's records - a step record, its rating, its
 	// experiment, a plan - whose actor must be the session of a daemon that writes the issue's
-	// records (isIssueDaemon): the issue's project's daemon, on a credential that proves its
-	// session or acts for no person, or another project's daemon whose broker token proves its
-	// session and names its project. Every other writer is 403 STEP_WRITER (requireIssueDaemon).
+	// records (isIssueDaemon): the issue's project's daemon, on its own broker token, which holds
+	// legion-status and proves its session, or on a credential that acts for no person, or another
+	// project's daemon whose broker token holds legion-status, proves its session and names its
+	// project. Every other writer is 403 STEP_WRITER (requireIssueDaemon).
 	daemonRecordWriter daemonCheck = iota + 1
 	// daemonRoleHolderPublisher is the publication of an issue's role holders. With
 	// Deps.LegionStatusScope on, only a daemon's own broker token publishes: it holds
@@ -99,9 +102,10 @@ func (s *server) refuseNonDaemon(write daemonWrite, next http.HandlerFunc) http.
 // requireIssueDaemon is the check the daemon's gate makes of a record write (daemonRecordWriter):
 // it reports whether the caller's actor (requireActor) writes the records of the issue its path
 // names (isIssueDaemon): the session of the issue's project's Legion daemon, on a credential that
-// proves that session or acts for no person, or the session of another project's daemon that the
-// request's broker token proves. It refuses any other writer 403 STEP_WRITER, naming what record
-// and whose, and an actor that does not resolve as requireActor refuses it.
+// acts for no person or on the daemon's own broker token, or the session of another project's
+// daemon that the request's broker token proves while it holds legion-status. It refuses any other
+// writer 403 STEP_WRITER, naming what record and whose, and what credential writes it, and an
+// actor that does not resolve as requireActor refuses it.
 func (s *server) requireIssueDaemon(w http.ResponseWriter, r *http.Request, supplied *model.Actor, record string) bool {
 	actor, ok := s.requireActor(w, r, supplied)
 	if !ok {
@@ -112,8 +116,8 @@ func (s *server) requireIssueDaemon(w http.ResponseWriter, r *http.Request, supp
 		return true
 	}
 	writeError(w, codeStepWriter, http.StatusForbidden, fmt.Sprintf(
-		"only a Legion daemon writes %s of %s: the session %s, on a credential that proves that session or acts for no person, or the session legion-daemon:<P> of another project's daemon whose broker token names P and proves that session",
-		record, key, legionDaemonSessionOf(key)))
+		"only a Legion daemon writes %s of %s: the session %s, on a credential that acts for no person or on the daemon's own broker token, which holds %s and proves that session, or the session legion-daemon:<P> of another project's daemon whose broker token holds %s, names P and proves that session",
+		record, key, legionDaemonSessionOf(key), model.ScopeLegionStatus, model.ScopeLegionStatus))
 	return false
 }
 
@@ -143,8 +147,8 @@ func (s *server) requireRoleHolderPublisher(w http.ResponseWriter, r *http.Reque
 		return true
 	}
 	writeError(w, codeRoleHolderForbidden, http.StatusForbidden, fmt.Sprintf(
-		"only a Legion daemon names the sessions that hold the roles of %s: the daemon of project %s, as session %s on a credential that proves that session or acts for no person, or another project's daemon, as session legion-daemon:<P> with a broker token that names P and proves that session.",
-		key, legionProjectOf(key), daemon))
+		"only a Legion daemon names the sessions that hold the roles of %s: the daemon of project %s, as session %s on a credential that acts for no person or on its own broker token, which holds %s and proves that session, or another project's daemon, as session legion-daemon:<P> with a broker token that holds %s, names P and proves that session.",
+		key, legionProjectOf(key), daemon, model.ScopeLegionStatus, model.ScopeLegionStatus))
 	return false
 }
 

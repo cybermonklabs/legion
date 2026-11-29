@@ -229,9 +229,10 @@ test("a table shows 8 rows, its statuses in words and its issues as chips, then 
       .getAllByRole("columnheader")
       .map((head) => head.textContent)
   ).toEqual(["Issue", "Status"]);
-  // The table stands in a card, as a chart does, at the size of its chips.
+  // The table stands in a card, as a chart does, drawn by the shared table (`TableShell`) at the
+  // type of a table read beside other content: its dense size, whose type is `text-xs`.
   expect(table.parentElement?.className).toContain("rounded-lg");
-  expect(table.className).toContain("text-sm");
+  expect(table.querySelector("table")?.className).toContain("text-xs");
   // With no conversation to open it over, Show all shows every row in place.
   const all = screen.getByTestId("going-block-show-all");
   expect(all).toHaveTextContent("Show all 10 ›");

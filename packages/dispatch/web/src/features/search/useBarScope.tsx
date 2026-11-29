@@ -1,7 +1,7 @@
 import { type KeyboardEvent, useState } from "react";
-import { useLocation } from "react-router-dom";
 
 import type { GoingContextInput } from "../../api/types";
+import { usePageAddress } from "../../lib/page-address";
 import { useProjectArtifact } from "../document/useProjectArtifact";
 import { useIssuePageChoice } from "../issue-page/choice";
 import {
@@ -18,7 +18,10 @@ import {
 } from "./bar-scope";
 
 /** The chip the bar acts through: its words in the box, the two keys that move it, and what each
- *  offer acts on at the level those keys have left it at. */
+ *  offer acts on at the level those keys have left it at. The filter chips in the row of controls
+ *  are another thing and read as one: they say which items the words search, each with a Remove
+ *  control of its own, while this chip says what the bar acts on and is moved by Tab and
+ *  Backspace alone. */
 export interface BarScope {
   /** What the bar acts on, in the chip's words (design v3, state 1): the page's own - the
    *  issue's key, the document's name, the selected issues, or the project - and "the whole
@@ -57,7 +60,7 @@ export function useBarScope(
    *  alone, since with words in it that key rubs out a letter. */
   query: string
 ): BarScope {
-  const location = useLocation();
+  const address = usePageAddress();
   // Where the reader draws today's page, an address of the new issue page alone is in no issue
   // or project, as on `main` (`unknownToShell`), and each value the page gives below says so.
   const newPage = useIssuePageChoice()[0] === "outline";
@@ -65,25 +68,25 @@ export function useBarScope(
   // narrows nothing: a search from a project page searches everything, as a search from
   // anywhere does. The route reads it to tell which issue a query that is a bare number names,
   // and a reader who wants this project alone adds its chip.
-  const [pageProject] = useState(() => projectOfPage(location.pathname, newPage));
+  const [pageProject] = useState(() => projectOfPage(address.pathname, newPage));
   const [cursor] = useState(blockAtCursor);
   const blockScope = cursor?.scope;
-  const [pagePath] = useState(() => location.pathname);
-  const [projectScope] = useState(() => scopeOfProject(location.pathname, newPage));
+  const [pagePath] = useState(() => address.pathname);
+  const [projectScope] = useState(() => scopeOfProject(address.pathname, newPage));
   const [scopeLevel, setScopeLevel] = useState<BarScopeLevel>("page");
   // The issues the issue list had selected as this open was made, so no render of the list
   // behind the bar moves a chip the reader is looking at.
   const [selectedIssues] = useState(readSelectedIssues);
   // The document page's own read, under the key that page uses, so the chip names the document
   // by its name with no request of its own.
-  const [documentRoute] = useState(() => documentRouteOf(location.pathname, location.search));
+  const [documentRoute] = useState(() => documentRouteOf(address.pathname, address.search));
   // The issue the bar was opened over, which is what an offer acts on while the chip is at page
   // level.
-  const [pageIssue] = useState(() => issueOfPage(location.pathname, location.search, newPage));
+  const [pageIssue] = useState(() => issueOfPage(address.pathname, address.search, newPage));
   const documentName = useProjectArtifact(documentRoute).data?.name;
   const pageScope = scopeOfPage(
-    location.pathname,
-    location.search,
+    address.pathname,
+    address.search,
     documentName,
     selectedIssues,
     newPage
