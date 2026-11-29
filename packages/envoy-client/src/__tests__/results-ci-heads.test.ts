@@ -203,3 +203,25 @@ test("a pass and a fail at one head make one reason, named by both results", () 
     `  - #7 at ${older}: not known, as pass ci-run:9 and fail ci-run:10 count at this commit. A later pass does not end this. A retraction of the wrong one ends it, and so does a change of the check's words. A new head of the pull request gets a state of its own.`,
   ]);
 });
+
+// #6125's fourth row as it wrote it: a pass-and-fail head whose answer names no result. No server
+// sends such an answer (subjectState names the newest pass and the newest fail), and the head's
+// line then says what holds without the ids, as the yes and no paths of subjectStateWords do.
+test("a pass and a fail at one head that names no result read as both, with no id", () => {
+  const lines = block(
+    render({
+      compared_with: [olderHead],
+      ci: passAtOlder,
+      pass_stands: {
+        answer: "unknown",
+        reason: "pass_and_fail",
+        subjects: [
+          { basis: olderHead, answer: "unknown", reason: "pass_and_fail", ci: passAtOlder },
+        ],
+      },
+    })
+  );
+  expect(lines[2]).toBe(
+    `  - #7 at ${older}: not known, as a pass and a fail count at this commit. A later pass does not end this. A retraction of the wrong one ends it, and so does a change of the check's words. A new head of the pull request gets a state of its own.`
+  );
+});

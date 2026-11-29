@@ -74,9 +74,14 @@ export function subjectStateWords(subject: PassStandsSubject): string {
     return ids.length === 0 ? "no, as a fail counts there." : `no, as fail ${ids[0]} counts there.`;
   }
   if (subject.reason === "pass_and_fail") {
-    // Dispatch names the newest pass, then the newest fail, at the head (PassStandsSubject).
+    // Dispatch names the newest pass, then the newest fail, at the head (PassStandsSubject). An
+    // answer that names neither says what holds without them, as the yes and no paths do.
     const [pass, fail] = ids;
-    return `not known, as pass ${pass} and fail ${fail} count at this commit. A later pass does not end this. A retraction of the wrong one ends it, and so does a change of the check's words. A new head of the pull request gets a state of its own.`;
+    const both =
+      pass === undefined || fail === undefined
+        ? "a pass and a fail count"
+        : `pass ${pass} and fail ${fail} count`;
+    return `not known, as ${both} at this commit. A later pass does not end this. A retraction of the wrong one ends it, and so does a change of the check's words. A new head of the pull request gets a state of its own.`;
   }
   if (subject.reason === "read_failed") {
     return subject.ci?.case === "read_failed"
