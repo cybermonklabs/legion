@@ -49,10 +49,10 @@ import (
 // (relayClock), and a correct test fails where that bound ends one. Such a test runs its pair on
 // a clocktest fake (newProcessPairOnClock) that nothing moves past the bound while a send is in
 // flight: most never move it, and one that moves it to run a settlement moves it once each reader
-// it took has left, and only while the settlement's timer is the one due at the move's target
-// (settleOnFake). A connection the test registers on a room already loaded carries no awareness
-// and has the relay ask the other process for none (RoomActivated), so the relay has no send in
-// flight for it by then.
+// it took has left, and only while the settlement's timer is the one timer due at or before the
+// move's target (settleOnFake). A connection the test registers on a room already loaded carries
+// no awareness and has the relay ask the other process for none (RoomActivated), so the relay has
+// no send in flight for it by then.
 
 // roomBehind reports whether service's room for artifactID stands behind the document's head.
 func roomBehind(t *testing.T, service *Service, artifactID string) bool {
@@ -163,17 +163,21 @@ func requireRoomStillWrites(t *testing.T, service *Service, artifactID string, c
 	}
 }
 
-// settleOnFake moves pairClock to armed, the deadline the test saw a settlement of task A's armed
-// for (AwaitArmedAt), which runs that settlement, once its timer is the one due then: production's
-// settle delay is roomSyncSendTimeout, so the bound of a send the relay armed since the fake last
-// moved stands at that same deadline, and the move would end that send (see the top of this
-// file). Each reading and the move it decides are one hold of the fake's lock (SetWhen), so no
-// send arms its bound between the two; a send in flight is waited out, through the shared wait.
-func settleOnFake(t *testing.T, pairClock *clocktest.Fake, what string, armed time.Time) {
+// settleOnFake moves fake to armed, the deadline the test saw a settlement armed for
+// (AwaitArmedAt), which runs that settlement, and moves it only while that settlement's timer is
+// the one timer due at or before armed. The relay bounds each of its sends by roomSyncSendTimeout
+// on the service's clock, so a send in flight holds a timer on the fake due that bound after the
+// moment it armed it, and a move to or past that timer ends the send (see the top of this file).
+// With no other timer due at or before armed, no send whose bound the move reaches is in flight,
+// whatever moment it armed its bound at. Each reading and the move it decides are one hold of the
+// fake's lock (SetWhen), so no send arms its bound between the two; a send in flight is waited
+// out, through the shared wait.
+func settleOnFake(t *testing.T, fake *clocktest.Fake, what string, armed time.Time) {
 	t.Helper()
-	testwait.Until(t, fmt.Sprintf("%s to be the one timer due at %s, and the fake moved there", what, armed.Format(time.RFC3339Nano)), func() (string, bool) {
-		pending, moved := pairClock.SetWhen(func(_ time.Time, pending []time.Time) (time.Time, bool) {
-			return armed, len(slices.DeleteFunc(slices.Clone(pending), func(deadline time.Time) bool { return !deadline.Equal(armed) })) == 1
+	testwait.Until(t, fmt.Sprintf("%s to be the one timer due at or before %s, and the fake moved there", what, armed.Format(time.RFC3339Nano)), func() (string, bool) {
+		pending, moved := fake.SetWhen(func(_ time.Time, pending []time.Time) (time.Time, bool) {
+			due := slices.DeleteFunc(slices.Clone(pending), func(deadline time.Time) bool { return deadline.After(armed) })
+			return armed, len(due) == 1 && due[0].Equal(armed)
 		})
 		return fmt.Sprintf("armed on the fake: %v", pending), moved
 	})
@@ -1152,21 +1156,22 @@ func TestAWriteOpenedWhileASettlementRunsArmsItWhenItEnds(t *testing.T) {
 //
 // The service runs on a fake clock with production's settle delay (newTestServiceOnFakeClock): the
 // settlement the write arms as it ends is due a settle delay from the moment the fake stands at
-// then, and runs once the test moves the fake there.
+// then, and runs once the test moves the fake there. The browser's admission has the awareness
+// relay send a query for its room (connectPeer), a send of the relay's bounded by
+// roomSyncSendTimeout on this same fake, which a move to or past that bound would end: each move
+// that runs a settlement waits that send out, and any other send of the relay's in flight
+// (settleOnFake; see the top of this file).
 func TestAWriteOpenedAsASettlementStartsArmsItWhenItEnds(t *testing.T) {
 	t.Parallel()
 	for _, start := range []struct {
 		name string
-		// fire starts the settlement the write meets, its timer due a nanosecond after the moment
-		// the fake stands at.
-		fire func(fake *clocktest.Fake, browser *docstest.Peer)
+		// byTimer starts the settlement the write meets by moving the fake to its timer's
+		// deadline, a nanosecond after the moment the fake stands at (settleOnFake); otherwise
+		// the browser's leaving starts it.
+		byTimer bool
 	}{
-		{"its timer fired", func(fake *clocktest.Fake, _ *docstest.Peer) {
-			fake.Advance(time.Nanosecond)
-		}},
-		{"the last browser left", func(_ *clocktest.Fake, browser *docstest.Peer) {
-			browser.Close()
-		}},
+		{"its timer fired", true},
+		{"the last browser left", false},
 	} {
 		t.Run(start.name, func(t *testing.T) {
 			t.Parallel()
@@ -1213,14 +1218,25 @@ func TestAWriteOpenedAsASettlementStartsArmsItWhenItEnds(t *testing.T) {
 			if !armed {
 				t.Fatal("the edit armed no settlement, so no settlement starts for a write to take over")
 			}
-			requireDueAt(t, fake, "the edit's settlement", fake.Now().Add(DefaultSettle))
+			due := fake.Now().Add(DefaultSettle)
+			// No send of the relay is in flight at requireDueAt's move, whatever the send's bound.
+			testwait.Until(t, "the edit's settlement to be the one timer due at or before its deadline", func() (string, bool) {
+				pending := fake.Armed()
+				early := slices.DeleteFunc(slices.Clone(pending), func(deadline time.Time) bool { return deadline.After(due) })
+				return fmt.Sprintf("armed on the fake: %v", pending), len(early) == 1 && early[0].Equal(due)
+			})
+			requireDueAt(t, fake, "the edit's settlement", due)
 
-			start.fire(fake, browser)
+			if start.byTimer {
+				settleOnFake(t, fake, "the edit's settlement", due)
+			} else {
+				browser.Close()
+			}
 			// The write ended at the moment the fake stands at, the edit's settlement having
 			// started there, and arms the settlement it took over a settle delay on.
 			tookOver := fake.Now().Add(DefaultSettle)
 			fake.AwaitArmedAt(t, "the settlement the write took over, armed a settle delay on from the write's end,", tookOver)
-			fake.Set(tookOver)
+			settleOnFake(t, fake, "the settlement the write took over", tookOver)
 			waitFor(t, 10*time.Second, "the settlement the write took over to settle the document", func() bool {
 				owed, err := settlementPending(context.Background(), service.store.Pool, artifactID)
 				return err == nil && !owed
