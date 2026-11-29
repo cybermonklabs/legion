@@ -1,6 +1,7 @@
 package docs
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -174,6 +176,176 @@ func TestShutdownJoinsTheSettlementItsLastBrowserLeavingStarted(t *testing.T) {
 		t.Fatalf("the document owes no settlement (%v) after a shutdown that settled nothing", err)
 	}
 	waitForPersistedProofText(t, database, artifactID, "before\n\nadded\n")
+}
+
+// A settlement its timer started runs on the timer's goroutine under the timer's settleWG count.
+// Held once its transaction has ended, it holds no lock and no peer's read loop, and the document
+// it settled owes nothing, so Shutdown's drain neither settles the room nor waits on it, and a room
+// with no editor connected is not closed: Shutdown's join of the settlements under way
+// (waitSettles) is the one thing that keeps it from returning - stopping ygo, and leaving the store
+// to its caller to close - while that settlement still runs.
+//
+// The settle timer runs at production's delay (DefaultSettle) on Deps.Clock, a fake here
+// (drainClock), which the test moves to the timer's deadline to fire it: off the test goroutine
+// (StartMove), since the move waits for the settlement it fired and the settlement waits on the
+// test. Shutdown's drain budget runs on the same fake, and the test ends it once Shutdown has armed
+// it, rather than waiting nine seconds of real time out. Its budget over, Shutdown still has to
+// join the timer's settlement, and the budget's end readies no join that does. That join is a state
+// of the service the test reads from one snapshot of every goroutine, Shutdown's own parked in
+// waitSettles (shutdownInItsSettlementJoin), not a window of real time: a Shutdown that skips the
+// join answers instead, and fails by name whenever it answers. Whether the settlement had been let
+// go when Shutdown answered is read in Shutdown's goroutine at the moment it answers.
+func TestShutdownJoinsATimersSettlementUnderWay(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "before")
+	drainClock := clocktest.New(time.Now())
+	service := newShutdownTestServiceOn(t, database, nil, drainClock, nil)
+	hold := holdSettlementsPastTheirTransaction(service)
+	testcleanup.Add(t, hold.let)
+	seedServiceText(t, service, artifactID, "before")
+	settleCurrentGeneration(t, service, artifactID)
+	// The edit arms the room's settlement at production's settle delay, on the fake, in place of
+	// the day the service was given (stagedAhead): the test fires that timer by moving the fake to
+	// its deadline, and shortens no timer to do it.
+	service.settle = DefaultSettle
+	editLiveTree(t, service, artifactID, replaceRun("before", "after"))
+	waitForSettlementOwed(t, service, artifactID)
+	ctx := testwait.Context(t)
+	if err := service.waitForDurableAppends(ctx, artifactID); err != nil {
+		t.Fatalf("wait for the edit to be stored: %v", err)
+	}
+
+	// The edit armed the room's settlement a settle delay on. Moving the fake there fires it, so
+	// the settlement runs as the timer's own, on the timer's goroutine; the move waits for it, and
+	// the hold keeps it until the test lets it go, so the move runs off the test goroutine.
+	due := drainClock.Now().Add(DefaultSettle)
+	drainClock.AwaitArmedAt(t, "the room's settlement, which the edit armed a settle delay on", due)
+	hold.armed.Store(true)
+	join := drainClock.StartMove("the move of the fake to the room's settlement's deadline", due)
+	testcleanup.Add(t, func() {
+		hold.let()
+		join(t)
+	})
+	testwait.Receive(t, "the timer's settlement to end its transaction", hold.held)
+	shutdown := shutdownOnTheSide(ctx, service, hold.proceed)
+	budget := drainClock.Now().Add(ShutdownDrainBudget)
+	drainClock.AwaitArmedAt(t, "Shutdown's drain budget on Deps.Clock", budget)
+	drainClock.Advance(ShutdownDrainBudget)
+	// One buffer for every snapshot the wait reads, which every goroutine of a run of the whole
+	// package fits in.
+	stacks := make([]byte, 1<<24)
+	starter := ownGoroutine(stacks)
+	testwait.Until(t, "Shutdown, its drain budget over, to be parked in its join of the settlements under way (waitSettles)", func() (string, bool) {
+		select {
+		case got := <-shutdown:
+			t.Fatalf("Shutdown answered (%v) once its drain budget was over, while the timer's settlement was still under way", got.err)
+		default:
+		}
+		return shutdownInItsSettlementJoin(t, stacks, starter)
+	})
+	hold.let()
+	got := testwait.Receive(t, "Shutdown to answer once the timer's settlement could go on", shutdown)
+	join(t)
+	if got.held {
+		t.Fatalf("Shutdown answered %v while the timer's settlement was still under way", got.err)
+	}
+	if got.err != nil {
+		t.Fatalf("shutdown under the timer's settlement: %v", got.err)
+	}
+	// The settlement committed before Shutdown began, so the document owes nothing.
+	if owed, err := settlementPending(context.Background(), database.Pool, artifactID); err != nil || owed {
+		t.Fatalf("the document still owes its settlement (%v) after the timer's settlement committed", err)
+	}
+	if _, markdown, _ := latestDocumentVersion(t, database, artifactID); markdown != "after\n" {
+		t.Fatalf("the document's latest version holds %q, want the timer's settlement's %q", markdown, "after\n")
+	}
+}
+
+// settlementHold holds a room's next settlement once armed, after its transaction has ended and
+// before it returns (Service.afterSettleTransaction): the settlement has committed, holds no lock,
+// and still counts as under way.
+type settlementHold struct {
+	armed   atomic.Bool
+	held    chan struct{}
+	proceed chan struct{}
+	release sync.Once
+}
+
+// holdSettlementsPastTheirTransaction installs a settlementHold on service, whose settlements it
+// sees from now on.
+func holdSettlementsPastTheirTransaction(service *Service) *settlementHold {
+	hold := &settlementHold{held: make(chan struct{}), proceed: make(chan struct{})}
+	service.afterSettleTransaction = func(string) {
+		if hold.armed.CompareAndSwap(true, false) {
+			close(hold.held)
+			<-hold.proceed
+		}
+	}
+	return hold
+}
+
+func (hold *settlementHold) let() {
+	hold.release.Do(func() { close(hold.proceed) })
+}
+
+// ownGoroutine is the number of the goroutine that calls it, as the header of its own stack
+// (runtime.Stack), read into buffer, names it: "goroutine <number> [running]:".
+func ownGoroutine(buffer []byte) string {
+	header, _, _ := bytes.Cut(buffer[:runtime.Stack(buffer, false)], []byte(" ["))
+	return string(bytes.TrimPrefix(header, []byte("goroutine ")))
+}
+
+// shutdownInItsSettlementJoin reads, from one snapshot of every goroutine (runtime.Stack) taken
+// into buffer, whether the Shutdown that shutdownOnTheSide started from goroutine starter, the
+// test's own, is parked in its join of the settlements under way, and names what it saw of that
+// goroutine: its header and its functions, innermost first. Each part of the match is needed:
+//
+//   - its "created by docs.shutdownOnTheSide in goroutine <starter>" line tells this test's
+//     Shutdown from another test's: the package's tests run in parallel, each shuts its own service
+//     down, and every Shutdown waits in the same functions;
+//   - its header's "[select" says it is parked in a select, not running on past one;
+//   - its innermost function of the package being waitGroup, called from waitSettles, called from
+//     Shutdown, says the select it is parked in is the join Shutdown makes under its caller's
+//     context once it has stopped accepting work (stopAccepting). Shutdown waits in waitGroup in
+//     three other places, none of them under waitSettles: its join of its room workers and its
+//     drain's budgeted wait for the same settlements (waitGroup(drainCtx, &s.settleWG)), both
+//     called from Shutdown itself, and its join of the evictions (waitEvictions).
+//
+// It fails t by name if the snapshot filled buffer, since the goroutines past the cut go unread.
+func shutdownInItsSettlementJoin(t *testing.T, buffer []byte, starter string) (string, bool) {
+	t.Helper()
+	n := runtime.Stack(buffer, true)
+	if n == len(buffer) {
+		t.Fatalf("the snapshot of every goroutine filled its %d-byte buffer, leaving the goroutines past the cut unread", len(buffer))
+	}
+	createdBy := []byte("docs.shutdownOnTheSide in goroutine " + starter + "\n")
+	for stack := range bytes.SplitSeq(buffer[:n], []byte("\n\n")) {
+		header, frames, _ := bytes.Cut(stack, []byte("\n"))
+		if !bytes.Contains(frames, createdBy) {
+			continue
+		}
+		// A frame is its function's line, then its file's, which a tab opens; the function is
+		// named without its arguments or its package's path.
+		var functions []string
+		for line := range strings.SplitSeq(string(frames), "\n") {
+			if line == "" || strings.HasPrefix(line, "\t") || strings.HasPrefix(line, "created by ") {
+				continue
+			}
+			if arguments := strings.LastIndex(line, "("); arguments >= 0 {
+				line = line[:arguments]
+			}
+			functions = append(functions, line[strings.LastIndex(line, "/")+1:])
+		}
+		own := functions
+		for len(own) > 0 && strings.HasPrefix(own[0], "runtime.") {
+			own = own[1:]
+		}
+		joined := bytes.Contains(header, []byte("[select")) &&
+			strings.HasPrefix(strings.Join(own, " < "), "docs.waitGroup < docs.(*Service).waitSettles < docs.(*Service).Shutdown < ")
+		return string(header) + " " + strings.Join(functions, " < "), joined
+	}
+	return "no goroutine that shutdownOnTheSide started from goroutine " + starter + " in the snapshot", false
 }
 
 // shutdownAnswer is what shutdownOnTheSide's Shutdown answered: its error, and held, whether the
