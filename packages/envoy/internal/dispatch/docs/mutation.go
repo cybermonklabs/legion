@@ -306,10 +306,10 @@ func (s *Service) applyLive(ctx context.Context, artifactID string, actor model.
 
 // applyLiveOperation is applyLive's body, run by every write applyLive runs and by an upload
 // (ReplaceText), the one write that renders the tree it is about to write before it writes it:
-// upload is that tree with the rendering the write made of it, nil for every other write, which
-// this operation takes for the fork it leaves rather than rendering the same text over again, and
-// only where the fork reads back as that very tree, block ids and marks included
-// (writtenRendering). A warm operation hands the room's update observer the rendering it leaves
+// upload is that tree with the rendering the write made of it, which this operation takes for the
+// fork it leaves rather than rendering the same text over again, and only where the fork reads
+// back as that very tree, block ids and marks included (writtenRendering). upload is nil for every
+// other write. A warm operation hands the room's update observer the rendering it leaves
 // with the layout of the same render (publishedRendering), so such a write records its rendering's
 // layout too (renderTreeWithLayout). A write that put another tree in the fork - an upload that
 // marked its replacement with the anchors it carried over - renders the fork here, as every other

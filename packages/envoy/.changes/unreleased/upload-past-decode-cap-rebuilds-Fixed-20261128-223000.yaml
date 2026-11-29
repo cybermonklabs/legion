@@ -9,11 +9,13 @@ body: |-
 
   The rebuild is refused where a room of the document may be open: a room in any Dispatch process,
   a process that does not answer or whose listener is down, and a deploy that runs two builds side
-  by side. The refusal says what to do next. The check does not cover a room that another process
-  starts to load after it answered; an edit that room takes before its catch-up closes it is not
-  stored. The clients of the replaced history are stored apart from the document
-  (`doc_retired_clients`), and a browser that held the document before the rebuild is closed when
-  it sends that history back, and loads the document again.
+  by side. The refusal says what to do next. The check does not cover two cases. A room that
+  another process starts to load after it answered still opens; an edit that room takes before its
+  catch-up closes it is not stored. And the check counts processes, so a process whose heartbeat
+  stopped while its listener stays connected can hide one process that cannot be asked. The
+  clients of the replaced history are stored apart from the document (`doc_retired_clients`), and
+  a browser that held the document before the rebuild is closed when it sends that history back,
+  and loads the document again.
 time: 2026-11-28T22:30:00Z
 custom:
     Issue: upload-past-decode-cap-rebuilds

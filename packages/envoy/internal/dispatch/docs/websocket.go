@@ -639,9 +639,10 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 		return err
 	}
 	// The clients the document's rebuilds retired, which the room refuses a browser update of
-	// (refuseRetiredClients). A rebuild that retires more is refused while this room is resident
-	// or loading (holdRoomForRebuild); one that runs while this load starts replaces the history
-	// this load read, and the catch-up the room schedules closes the room for it (historyReplaced).
+	// (refuseRetiredClients). A rebuild that would retire more while this room is open is refused
+	// in the cases holdRoomForRebuild names, which also says what it does not fence: a rebuild that
+	// still runs replaces the history this load read, and the catch-up the room schedules closes
+	// the room for it (historyReplaced).
 	retired, err := readRetiredClients(ctx, rooms, room)
 	if err != nil {
 		return err

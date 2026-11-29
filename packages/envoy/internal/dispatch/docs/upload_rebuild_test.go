@@ -137,12 +137,7 @@ func TestAnUploadPastTheDecodeCapRebuildsTheDocument(t *testing.T) {
 	leave := silentMember(t, service)
 	_, refused := uploadIt()
 	leave()
-	if !errors.Is(refused, ErrDocumentTooLarge) || !strings.Contains(refused.Error(), roomUnanswered) || !strings.Contains(refused.Error(), uploadAfterAnswer) {
-		t.Fatalf("the upload beside a process that does not answer answered %v, want the decode cap's refusal naming that process and saying to upload again later", refused)
-	}
-	if after := historyCountOf(t, service, artifactID); after != historyBefore {
-		t.Fatalf("the refused upload left the stored history %+v, want it as it was, %+v", after, historyBefore)
-	}
+	rebuildRefused(t, service, artifactID, "the upload beside a process that does not answer", refused, roomUnanswered, uploadAfterAnswer, historyBefore)
 
 	written, err := uploadIt()
 	if err != nil {
@@ -204,9 +199,9 @@ func TestAnUploadPastTheDecodeCapRebuildsTheDocument(t *testing.T) {
 }
 
 // rebuildUpload refuses a rebuild wherever a room of the document may be open, as the decode cap's
-// refusal with the next step for that cause, and leaves the stored history as it was: a member
-// this process cannot hear, since its own listener is not connected, a live process that is no
-// member, a live process of another build, another rebuild of the document, and a room that starts
+// refusal with the next step for that cause, and leaves the stored history as it was: a live
+// process that is no member, a live process of another build, a member this process cannot hear,
+// since its own listener is not connected, another rebuild of the document, and a room that starts
 // to load in this process after the write read the document cold. With none of those it stores the
 // seed as the document's whole history and the replaced history's clients as retired. Each attempt
 // calls rebuildUpload on a small document inside a joined write; it does not weigh the live state
@@ -225,19 +220,20 @@ func TestAnUploadsRebuildRefusesWhereARoomMayBeOpen(t *testing.T) {
 		rebuildRefused(t, service, artifactID, name, err, cause, next, history)
 	}
 
-	// The test service runs no room sync, so it is no member: it hears no answer.
-	leave := silentMember(t, service)
-	refused("a member this process cannot hear", attemptUploadRebuild(service, artifactID, func() {}), roomUnanswered, uploadAfterAnswer)
-	leave()
-
-	// With no member at all, a live process of this build outnumbers the members, and one of
-	// another build is refused for the deploy.
+	// The test service runs no room sync, so it is no member. With no member at all, a live
+	// process of this build outnumbers the members, and one of another build is refused for the
+	// deploy.
 	gone := liveProcess(t, service, service.buildCommit)
 	refused("a live process that is no member", attemptUploadRebuild(service, artifactID, func() {}), roomUnanswered, uploadAfterAnswer)
 	gone()
 	gone = liveProcess(t, service, service.buildCommit+"-next")
 	refused("a live process of another build", attemptUploadRebuild(service, artifactID, func() {}), roomOtherBuild, uploadAfterDeploy)
 	gone()
+
+	// A member this process cannot hear, since it is no member itself.
+	leave := silentMember(t, service)
+	refused("a member this process cannot hear", attemptUploadRebuild(service, artifactID, func() {}), roomUnanswered, uploadAfterAnswer)
+	leave()
 
 	// A rebuild that starts after the write's read: one that starts before it refuses the read
 	// itself (refuseIfRebuilding).
@@ -313,6 +309,25 @@ func TestAnUploadsRebuildIsRefusedByAMemberSilentPastTheWait(t *testing.T) {
 		t.Fatalf("the rebuild answered after %v, want it to wait %v for the silent member's answer", waited, roomQueryWait)
 	}
 	rebuildRefused(t, service, artifactID, "a member silent past the wait", err, roomUnanswered, uploadAfterAnswer, history)
+}
+
+// A process counts once however many listener connections Postgres lists for it. When a listener
+// redials, Postgres can keep the old backend until TCP keepalive finds the dead peer, so the
+// process shows twice for that time; counted twice, it would hide a live process that is no
+// member. Here the service's own listener stands beside a second connection under its name, and
+// two processes of this build are live: the service's own row and one that is no member.
+func TestAnUploadsRebuildCountsAProcessOnTwoListenerConnectionsOnce(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "Text.\n")
+	runRoomSync(t, newRoomSync(service))
+	history := historyCountOf(t, service, artifactID)
+	listenerConnection(t, service, service.ProcessID())
+	liveProcess(t, service, service.buildCommit)
+	liveProcess(t, service, service.buildCommit)
+	rebuildRefused(t, service, artifactID, "a live process hidden by a stale listener connection",
+		attemptUploadRebuild(service, artifactID, func() {}), roomUnanswered, uploadAfterAnswer, history)
 }
 
 // attemptUploadRebuild calls rebuildUpload on artifactID's document inside a joined write of
@@ -429,15 +444,34 @@ func TestARebuiltRoomRefusesTheHistoryItReplaced(t *testing.T) {
 // The returned func closes it; a test that fails first has it closed when it ends.
 func silentMember(t *testing.T, service *Service) func() {
 	t.Helper()
-	member, err := service.store.Pool.Dedicated(context.Background(), ListenerApplicationPrefix+uuid.NewString())
+	return listenerConnection(t, service, uuid.NewString())
+}
+
+// listenerConnection connects to service's database under the name of process id's listener
+// connection (ListenerApplicationPrefix), which is all membership reads. The returned func closes
+// it and returns once pg_stat_activity no longer lists it: pgx's Close does not wait for the
+// server's backend to exit. A test that fails first has it closed when it ends.
+func listenerConnection(t *testing.T, service *Service, id string) func() {
+	t.Helper()
+	conn, err := service.store.Pool.Dedicated(context.Background(), ListenerApplicationPrefix+id)
 	if err != nil {
-		t.Fatalf("connect as a member that answers no query: %v", err)
+		t.Fatalf("connect as process %s's listener: %v", id, err)
 	}
-	testcleanup.Add(t, func() { _ = member.Close(context.Background()) })
+	pid := conn.PgConn().PID()
+	testcleanup.Add(t, func() { _ = conn.Close(context.Background()) })
 	return func() {
-		if err := member.Close(context.Background()); err != nil {
-			t.Fatalf("close the member that answers no query: %v", err)
+		t.Helper()
+		if err := conn.Close(context.Background()); err != nil {
+			t.Fatalf("close process %s's listener connection: %v", id, err)
 		}
+		testwait.Eventually(t, "the closed listener connection to leave pg_stat_activity", func() bool {
+			var listed bool
+			if err := service.store.Pool.QueryRow(context.Background(),
+				`select exists (select 1 from pg_stat_activity where pid = $1)`, pid).Scan(&listed); err != nil {
+				t.Fatalf("read pg_stat_activity: %v", err)
+			}
+			return !listed
+		})
 	}
 }
 

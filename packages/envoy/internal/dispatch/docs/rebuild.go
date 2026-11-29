@@ -304,7 +304,8 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 // listener is redialing or not yet up is live and no member, and a process of another build may
 // answer by an older rule (a room it is still loading answered as none) and refuses no retired
 // client: a deploy that rolls between builds holds an upload's rebuild off until it has ended.
-// Members and live processes are compared by count, since a member names its document service's
+// Members and live processes are compared by count, each member counted once however many listener
+// connections it holds (roomQueryMembersStatement), since a member names its document service's
 // process id and a live process its registry instance: a member that no longer counts as live (a
 // process whose heartbeat stopped while its listener stays connected) can hide one live process
 // that is no member.
@@ -343,7 +344,7 @@ func (s *Service) holdRoomForRebuild(ctx context.Context, tx pgx.Tx, artifactID 
 	}
 	live, err := processes.Live(ctx, tx)
 	if err != nil {
-		return "", fmt.Errorf("%w: read the live server processes: %v", ErrServiceUnavailable, err)
+		return "", fmt.Errorf("%w: %v", ErrServiceUnavailable, err)
 	}
 	for _, process := range live {
 		if process.Commit != s.buildCommit {

@@ -156,13 +156,16 @@ func newRoomQueries(service *Service) *roomQueries {
 	return &roomQueries{service: service, pending: make(map[string]*pendingRoomQuery)}
 }
 
-// roomQueryMembersStatement reads the members (roomSyncMembersStatement) and, when $2 is true,
-// whether the connection reading them holds room $1's advisory lock (lockDocumentRoom, which takes
-// pg_advisory_xact_lock on hashtext of the id: Postgres shows that bigint key's high half as the
-// lock's classid and its low half as its objid, objsubid 1). One statement, one round trip: a flush
-// reads both from inside the asker's transaction.
+// roomQueryMembersStatement reads the members (roomSyncMembersStatement), each once: a process
+// whose listener redialed while Postgres still keeps its old backend (until TCP keepalive finds the
+// dead peer) holds two listener connections, and counted twice it would hide a live process that
+// is no member (holdRoomForRebuild). When $2 is true it also reads whether the connection reading
+// them holds room $1's advisory lock (lockDocumentRoom, which takes pg_advisory_xact_lock on
+// hashtext of the id: Postgres shows that bigint key's high half as the lock's classid and its low
+// half as its objid, objsubid 1). One statement, one round trip: a flush reads both from inside
+// the asker's transaction.
 const roomQueryMembersStatement = `
-	select coalesce(array_agg(application_name order by application_name), '{}'),
+	select coalesce(array_agg(distinct application_name order by application_name), '{}'),
 	       $2::boolean and exists (
 	           select 1 from pg_locks
 	           where locktype = 'advisory' and pid = pg_backend_pid() and granted and objsubid = 1

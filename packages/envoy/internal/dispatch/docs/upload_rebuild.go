@@ -72,7 +72,9 @@ func (s *Service) rebuildUpload(ctx context.Context, op *liveOperation, tree *pm
 	if cause != "" {
 		return nil, 0, uploadRebuildRefused(cause)
 	}
-	retired := historyClients(op.fork)
+	// The rebuild retires every client the replaced history's state vector names. The clients an
+	// earlier rebuild retired are stored already, and the insert keeps them.
+	retired := op.fork.StateVector()
 	seed, err := encodeDocumentTreeHolding(tree, tree, op.fork.GetMap(marksMapName).Entries())
 	if err != nil {
 		return nil, 0, fmt.Errorf("seed rebuilt document tree: %w", err)
@@ -128,16 +130,6 @@ func uploadRebuildRefused(cause string) error {
 		ErrDocumentTooLarge, maxUpdateItems, cause, next)
 }
 
-// historyClients is what an upload's rebuild of history retires: every client its state vector
-// names. The clients an earlier rebuild retired are stored already, and the insert keeps them.
-func historyClients(history *crdt.Doc) map[crdt.ClientID]struct{} {
-	clients := make(map[crdt.ClientID]struct{})
-	for client := range history.StateVector() {
-		clients[client] = struct{}{}
-	}
-	return clients
-}
-
 // readRetiredClients is the clients the document's rebuilds retired (doc_retired_clients), read
 // through q, nil for a document no rebuild retired a client of. A client is stored as the bits of
 // its uint64 in a bigint (retiredColumn).
@@ -166,7 +158,7 @@ func readRetiredClients(ctx context.Context, q Queryer, artifactID string) (map[
 
 // retiredColumn is retired as doc_retired_clients stores it: each client's uint64 as the bigint of
 // the same bits, in the order of the clients.
-func retiredColumn(retired map[crdt.ClientID]struct{}) []int64 {
+func retiredColumn(retired crdt.StateVector) []int64 {
 	clients := slices.Sorted(maps.Keys(retired))
 	column := make([]int64, len(clients))
 	for index, client := range clients {
