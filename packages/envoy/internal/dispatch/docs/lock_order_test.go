@@ -62,7 +62,12 @@ func lockWaits(t *testing.T, ctx context.Context, database *store.Store, like st
 
 func TestConditionalEditDoesNotInvertTheRoomLockOrder(t *testing.T) {
 	t.Parallel()
-	ctx := testwait.Context(t)
+	// The code under test runs under the test's own context, which ends with the test and so after
+	// the shared wait gives up (testwait.Context's deadline is that give-up). A writer or snapshot
+	// that a lock-order inversion blocks then stays blocked until the wait below gives up and names
+	// the inversion, where a context ending at that same moment would fail the test on a context
+	// deadline instead.
+	ctx := t.Context()
 	database, service, id := lockOrderService(t)
 	seedServiceText(t, service, id, "first\n\nsecond")
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -171,10 +176,10 @@ func lockOrderDocument(t *testing.T) (*store.Store, *Service, string) {
 	return database, lockOrderServiceFor(t, database), id
 }
 
-// awaitUnblocked runs op and waits for it to return, with no span of its own: a writer the
-// document's owner lock blocks never returns, and the wait then fails at the test binary's
-// deadline less testwait's margin, naming the lock-order inversion. subject names the writer in
-// either failure.
+// awaitUnblocked runs op and waits for it to return, with no span of its own. op runs under the
+// test's own context (t.Context()), which outlives the wait, so a writer the document's owner lock
+// blocks never returns, and the wait then fails at the test binary's deadline less testwait's
+// margin, naming the lock-order inversion. subject names the writer in either failure.
 func awaitUnblocked(t *testing.T, subject string, op func() error) {
 	t.Helper()
 	var err error
@@ -195,7 +200,7 @@ func awaitUnblocked(t *testing.T, subject string, op func() error) {
 // writers that take them, including the event sequence allocation, and do not block a foreign key.
 func TestDurableAppendIsNotBlockedByTheOwnerLock(t *testing.T) {
 	t.Parallel()
-	ctx := testwait.Context(t)
+	ctx := t.Context()
 	database, service, id := lockOrderDocument(t)
 	settling := ownerLockedTransaction(t, ctx, database, id)
 
@@ -223,7 +228,7 @@ func TestDurableAppendIsNotBlockedByTheOwnerLock(t *testing.T) {
 
 func TestSnapshotIsNotBlockedByTheOwnerLock(t *testing.T) {
 	t.Parallel()
-	ctx := testwait.Context(t)
+	ctx := t.Context()
 	database, service, id := lockOrderDocument(t)
 	settling := ownerLockedTransaction(t, ctx, database, id)
 
@@ -248,7 +253,7 @@ func TestSnapshotIsNotBlockedByTheOwnerLock(t *testing.T) {
 // an error to anyone.
 func TestLiveUpdateIsNotBlockedByTheOwnerLock(t *testing.T) {
 	t.Parallel()
-	ctx := testwait.Context(t)
+	ctx := t.Context()
 	database, service, id := lockOrderDocument(t)
 	settling := ownerLockedTransaction(t, ctx, database, id)
 
