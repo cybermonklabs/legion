@@ -388,7 +388,8 @@ var ErrRunsAProcess = errors.New("the claim still runs a process")
 
 // ErrStepLeft is a machine's refusal of a request whose reading of the record no longer holds
 // under the machine's lock (Standing): the claim it read as the worker on a role's step works it no
-// more, or the step a start is for is one its issue has left. Nothing of the claim changed.
+// more, or the step a start is for is one its issue has left, or the look of the issue's production
+// check a start is for has ended. Nothing of the claim changed.
 var ErrStepLeft = errors.New("the record no longer asks this claim for the step the request was made for")
 
 // standingKey is the context key Standing puts a request's standing under.
@@ -403,10 +404,11 @@ type standing struct {
 }
 
 // Standing is ctx carrying stands, the reading of the record a request on a claim was made on: the
-// claim a route read as the worker on a role's step (api's workerToken), the step a start is for
-// (the daemon's outbox). The request reads the record before any lock its acts take, so each act a
-// machine decides for it under its lock — Handle, and so Compact, and Rerole — judges that reading
-// again there, before anything acts, and refuses with ErrStepLeft where it no longer holds.
+// claim a route read as the worker on a role's step (api's workerToken), the step or the production
+// check's look a start is for (the daemon's outbox). The request reads the record before any lock
+// its acts take, so each act a machine decides for it under its lock — Handle, and so Compact, and
+// Rerole — judges that reading again there, before anything acts, and refuses with ErrStepLeft
+// where it no longer holds.
 //
 // A request is the record's from the first act that passes: stands is asked until it first answers
 // true under a machine's lock, and every later act of the same request reads nothing again. Its
@@ -443,20 +445,22 @@ func judgeStanding(ctx context.Context, token claim.Token, pass bool) error {
 	return nil
 }
 
-// Rerole gives a claim the role of its agent's next step, which a step of another role than the
-// claim holds asks for (the daemon's outbox, the start of a phase entry): one key is one claim
-// across roles, and its next generation registers, is prompted and acts as the App of the role it
-// holds then. Only a claim that runs nothing takes a new role, so a process keeps the role it was
-// started with; one that still runs is ErrRunsAProcess, and the start suspends it first, keeping
-// its session, and waits for its turn to end. The claim keeps its session, so its next generation
-// resumes it, and that session can hold a GitHub token of the earlier role that the agent printed:
-// the claim records the change (RoleChange), unless one it has not told yet stands, and the first
-// prompt its agent takes says such a token is no longer its to use (roleChangedTask).
+// Rerole gives a claim the role of its agent's next work, which a step of another role than the
+// claim holds asks for (the daemon's outbox, the start of a phase entry), and so does a look of the
+// issue's production check whose role the claim does not hold (the start of the look): one key is
+// one claim across roles, and its next generation registers, is prompted and acts as the App of
+// the role it holds then. Only a claim that runs nothing takes a new role, so a process keeps the
+// role it was started with; one that still runs is ErrRunsAProcess, and the start suspends it
+// first, keeping its session, and waits for its turn to end. The claim keeps its session, so its
+// next generation resumes it, and that session can hold a GitHub token of the earlier role that the
+// agent printed: the claim records the change (RoleChange), unless one it has not told yet stands,
+// and the first prompt its agent takes says such a token is no longer its to use (roleChangedTask).
 //
-// The start read the step from the record before this lock, so it asks with the step's standing
-// (Standing), judged here under the lock: a step its issue has left since, by a move back or a
-// later entry, is ErrStepLeft, and the claim keeps the role it holds. A role is never stored for
-// a step the record no longer asks for, whatever reaches the claim next.
+// The start read the step or the look from the record before this lock, so it asks with its
+// standing (Standing), judged here under the lock: a step its issue has left since, by a move back
+// or a later entry, or a look that has ended since, is ErrStepLeft, and the claim keeps the role it
+// holds. A role is never stored for work the record no longer asks for, whatever reaches the claim
+// next.
 func (m *Machine) Rerole(ctx context.Context, role claim.Role) error {
 	m.mu.Lock()
 	defer m.unlock()
