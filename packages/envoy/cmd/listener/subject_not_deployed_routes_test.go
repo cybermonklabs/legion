@@ -318,9 +318,9 @@ func TestASendToAStoppedLegionAgentWhileTheDeployedStreamLacksTheHandoffSubjectA
 	withLegionAgent(t, rig.deps, legionAgentEntry(agent, "INFRA-204", "implementer"), handoffRegistryOptions()...)
 	// The hand-off's read contexts (its leader read of the session, its registry reads) run on a
 	// clock nothing moves, and the registry store opens with handoffRegistryOptions: its listings'
-	// scan idle bound on a clock nothing moves, and an hour as the JetStream MaxWait of each get and
-	// put it makes. withLegionAgent puts one hand-off on the routes and the delivery both, so this
-	// sets the clock of that one.
+	// scan idle bound on a clock nothing moves, and the bus's own request wait, 10 s, as the
+	// JetStream MaxWait of each get and put it makes. withLegionAgent puts one hand-off on the
+	// routes and the delivery both, so this sets the clock of that one.
 	rig.deps.handoff.clock = unmovedClock()
 	original := bustest.NarrowStream(t, rig.js, func(subject string) bool { return !bus.SubjectContains(subject, handoff) })
 	awaitDeployedCapture(t, rig.harness.client, handoff, false)

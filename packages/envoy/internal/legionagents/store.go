@@ -88,9 +88,8 @@ func WithScanClock(c clock.Clock) Option {
 
 // WithReadWait sets the JetStream MaxWait of the store's handle (openHandle), which bounds each
 // get and put the store makes on the bucket; Reopen opens its next handle under it too. Zero or
-// less, or no WithReadWait, is ReadTimeout, the wait production's calls make. A test sets a wait
-// longer than any of its runs, an hour, so each call ends with the server's answer however slowly
-// the machine runs, never on the wall clock.
+// less, or no WithReadWait, is ReadTimeout, the wait production's calls make. A test whose rows
+// need each call answered sets the bus's own request wait, 10 s (bus.RequestTimeout).
 func WithReadWait(d time.Duration) Option {
 	return func(o *options) { o.readWait = d }
 }

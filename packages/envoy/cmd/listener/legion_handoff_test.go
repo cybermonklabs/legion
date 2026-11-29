@@ -664,7 +664,7 @@ func TestHandOffToLegionHandsARoleOnlyToItsTokensOwnProject(t *testing.T) {
 // hand-off's read contexts and its window (legionHandoff.clock,
 // listenerDeliveryHandlerConfig.handoffGiveUpClock) run on clocks nothing moves, and the registry
 // store opens with handoffRegistryOptions: its listings' scan idle bound on a clock nothing moves,
-// and an hour as the JetStream MaxWait of each get and put it makes.
+// and the bus's own request wait, 10 s, as the JetStream MaxWait of each get and put it makes.
 func TestAnInterestPathMissForASessionTheLegionRegistryDoesNotHoldIsGivenUpAsWithoutTheHandoff(t *testing.T) {
 	t.Parallel()
 	harness := unplaceableHarness(t)
@@ -730,12 +730,13 @@ func TestAnInterestPathMissForASessionTheLegionRegistryDoesNotHoldIsGivenUpAsWit
 	}
 }
 
-// handoffRegistryOptions are the Legion agent registry store's options for a rig whose hand-off
-// reads must answer however slowly the machine runs: a listing's scan idle bound
-// (legionagents.ReadTimeout) on a clock nothing moves (unmovedClock), and an hour, longer than any
-// run, as the JetStream MaxWait of each get and put the store makes (legionagents.WithReadWait).
+// handoffRegistryOptions are the Legion agent registry store's options for the hand-off rows: a
+// listing's scan idle bound (legionagents.ReadTimeout) on a clock nothing moves (unmovedClock), and
+// the bus's own request wait, 10 s, as the JetStream MaxWait of each get and put the store makes
+// (legionagents.WithReadWait), where production's is ReadTimeout: a client a row needs answered
+// keeps the bus's 10 s.
 func handoffRegistryOptions() []legionagents.Option {
-	return []legionagents.Option{legionagents.WithScanClock(unmovedClock()), legionagents.WithReadWait(time.Hour)}
+	return []legionagents.Option{legionagents.WithScanClock(unmovedClock()), legionagents.WithReadWait(10 * time.Second)}
 }
 
 // subscribeWakes subscribes to the wake topic the Legion daemons read, before anything that
