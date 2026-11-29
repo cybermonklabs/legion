@@ -29,11 +29,11 @@ import (
 // writes two rows a block, one in document_blocks and one in document_block_texts. At the bound
 // itself a write of a list of 1,999 blocks took 234, 239 and 252 ms against 144, 145 and 157 ms
 // for the same list one block longer, which defers - 92 ms for 2,000 blocks - and the same
-// difference at 5,000 blocks is 239 ms, 48 µs a block. The heavy write measured for
-// sjawhar/legion#2519 agrees: its 8,000-item list body is 8,001 blocks and spends 347 ms in
-// IndexDocumentReferences, 43 µs a block, of a request total of 939-1,130 ms against the 1 s that
-// write is held to. A bullet list is one block for the list and one for each item's paragraph; the
-// list item itself is no block.
+// difference at 5,000 blocks is 239 ms, 48 µs a block. The heavy write of an 8,000-item list
+// measured the same: its body is 8,001 blocks and spends 347 ms in IndexDocumentReferences,
+// 43 µs a block, of a request total of 939-1,130 ms against the 1 s that write is held to. A
+// bullet list is one block for the list and one for each item's paragraph; the list item itself
+// is no block.
 //
 // The budget this holds the in-request index to is a tenth of that 1 s, 100 ms, which is well
 // inside the ±150 ms by which this pod moves the same byte-identical write, so the block index of
@@ -639,8 +639,8 @@ func (s *Service) markStaleExcerpts(ctx context.Context) bool {
 // retry's own moment, as Postgres stamped it (refs.NextExcerptRetry). Where a test set a clock, the
 // retry was stamped and is judged on that clock's reading (excerptMoment), so the due time is the
 // wait to it from that reading (refs.NextExcerptRetryAt), added to this process's wall clock, the
-// one the loop arms its timer on (duty.RunWoken) until duty takes a clock: a fake however far from
-// the wall clock moves the timer by no more than the wait.
+// one the loop arms its timer on (duty.RunWoken): a fake however far from the wall clock moves
+// the timer by no more than the wait.
 func (s *Service) reconcileExcerptPass(ctx context.Context, schedule excerptSchedule) time.Time {
 	documents, full, err := s.reconcileReferenceExcerpts(ctx, schedule.retryBase)
 	if documents > 0 {

@@ -510,9 +510,9 @@ type Service struct {
 	// reads which load of the room to end. Nil outside tests; tests use it to hold one room's
 	// unload there while a later room of the same name loads and unloads in full. The rule it
 	// pins: the unload chooses its load only from what it reads under roomSlots.mu, after this
-	// point (roomUnloaded). An unload that chose from a read made before it - ygo's live document,
-	// at 849c00dd - left a load counted for good, and the either-order test held here fails on
-	// that order.
+	// point (roomUnloaded). An unload that chose from a read made before it - ygo's live document -
+	// would leave a load counted for good, and the either-order test held here fails on that
+	// order.
 	beforeUnloadEndsLoad func(room string)
 	// retireEntered runs once a retirement of the room a late departure's settlement loaded is
 	// inside the room (its own Server.Apply), before it takes the room's close gate
@@ -1164,10 +1164,9 @@ func New(deps Deps) *Service {
 	srv.PersistCoalesceWindow = -1
 	srv.CompactEvery = 200
 	// The rooms decode under the service's own cap (Service.maxPendingItems; see maxUpdateItems),
-	// which ygo reads as each room loads. It is also the most a room's peers can park in it, about
-	// ten times ygo's default. ygo's check of each update the service broadcasts
-	// (Server.BroadcastUpdate) takes no pending queue: the room has already applied the update
-	// (reearth/ygo#268, in the pinned fork).
+	// which ygo reads as each room loads. It is also the most a room's peers can park in it. ygo's
+	// check of each update the service broadcasts (Server.BroadcastUpdate) takes no pending queue:
+	// the room has already applied the update (in the pinned fork).
 	srv.MaxPendingItems = service.maxPendingItems
 	srv.PeerWriteQueueBytes = peerWriteQueueBytes
 	// ygo's deadlines on each write to a socket and on the close frame a cancelled socket is sent:
@@ -1177,12 +1176,12 @@ func New(deps Deps) *Service {
 	srv.CloseFrameTimeout = socketWriteTimeout(deps.CloseFrameDeadline)
 	// A room whose last peer leaves, or that only Server.Apply touches, stays resident until it has
 	// been idle for roomIdleTimeout: ygo stamps a room idle when its last peer leaves, and when an
-	// Apply on a room no peer is in returns (reearth/ygo#269). Idle eviction refuses a room any
-	// Apply holds (evictIdleRoom's inflight check) and counts its idle time from the last Apply's
+	// Apply on a room no peer is in returns. Idle eviction refuses a room any Apply holds
+	// (evictIdleRoom's inflight check) and counts its idle time from the last Apply's
 	// return, and the sweeper flushes the room before it evicts it, so every write a room the
 	// sweeper evicts has taken is durable before a successor can load. No other close retires a
 	// room under a caller either: ygo's CloseRoom answers ErrRoomInUse while an Apply, a relay
-	// Inject or a browser's join is inside the room (reearth/ygo#342), so the service's closes of
+	// Inject or a browser's join is inside the room, so the service's closes of
 	// an issue's rooms (setRoomIssueOpen, closeRefusedAppendRoom), of a room with an editor at
 	// Shutdown and of a room it evicts (evictRoom) wait for those callers to leave
 	// (roomServer.closeWhenFree), and its close of a room whose stored history was replaced under

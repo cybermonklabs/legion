@@ -28,8 +28,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Closing or reopening an issue changes every process's rooms of its documents (plan
-// D5). The trigger migration 20261101181500 puts on issues.closed_at notifies
+// Closing or reopening an issue changes every process's rooms of its documents. The trigger
+// migration 20261101181500 puts on issues.closed_at notifies
 // dispatch_issue_open_changed from the transaction that wrote it, whichever process wrote it; each
 // process's room sync reads the issue and closes its rooms of the issue's documents
 // (issueOpenChanged), so their browsers reconnect with the scope the issue now allows, which ygo
@@ -302,8 +302,8 @@ func TestAKeystrokeTakenBeforeTheIssueClosedIsStoredWhenACompactionFoldedTheHist
 	taskA.beforeFailedEviction = func(string) { failed.Store(true) }
 	alice := connectWithScope(t, serverA.URL, artifactID, "alice", "read-write", "before\n")
 	// The connect stores nothing: alice's copy holds nothing the room lacks, and a transaction
-	// that changes nothing commits no update (ygo calls no update observer for one,
-	// reearth/ygo#350), so the head read below is the head her keystroke is appended on.
+	// that changes nothing commits no update (ygo calls no update observer for one), so the head
+	// read below is the head her keystroke is appended on.
 	head := storedHead(t, database, artifactID)
 
 	holder, err := database.Pool.Begin(ctx)
@@ -800,7 +800,7 @@ func roomResident(service *Service, artifactID string) bool {
 // leave, so the room can go after the call that closed it returns. The room also goes after its
 // browsers' sockets end: ygo ends them first, then flushes the room's persistence, and only then
 // takes the room out of its map, admitting a browser into the room until then (CloseRoom's doc
-// comment, provider/websocket/inject.go:480-484 in the ygo go.mod pins), so a browser that dials
+// comment, provider/websocket/inject.go in the ygo go.mod pins), so a browser that dials
 // as soon as its socket ended can land in the room being closed and have its socket ended again
 // by the same close. The dashboard's editor dials again after such a close
 // (features/doc/connection.ts); a test's browser does not, so a test reconnects a browser only

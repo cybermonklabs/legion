@@ -620,7 +620,7 @@ func dialUnreadPage(t *testing.T, dialer *gws.Dialer, serverURL, artifactID stri
 	}
 	testcleanup.Add(t, func() { _ = connection.Close() })
 	// ygo sends a joining peer the room's state only in answer to that peer's own sync step 1
-	// (sjawhar/ygo v1.55.1-sami.1, provider/websocket/server.go, reearth/ygo#342), so a page that
+	// (sjawhar/ygo v1.55.1-sami.1, provider/websocket/server.go), so a page that
 	// asks for nothing is owed nothing and the writes below would never fill its buffer. The
 	// token follows it, as a provider sends it once its socket opens, so the room's answer to it
 	// is queued behind the document: a frame after it says the server has moved on from writing

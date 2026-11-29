@@ -486,7 +486,7 @@ func TestALiveWriteAndAKeystrokeQueueOnTheRoomsLockAndNeitherIsLost(t *testing.T
 // read again, bounded by the ceiling. Run between the two gate reads instead, those two deletes
 // would open the window before the gate's verdict and before the decode a replaced history costs
 // it (gateAppend, storedHistoryHolds), which is Go work this transaction must not hold an xid
-// across (INFRA-636).
+// across.
 func TestARoomsAppendBatchHoldsItsXidForItsWritesPipelineAlone(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -580,9 +580,9 @@ func appendXidWindowFailure(trips []roundTrip) string {
 
 // The guard's check fed round-trip sequences by hand, each a shape appendRoomTx does not send,
 // and the one it does. It needs no database: the check reads the SQL each trip carried and
-// nothing else. The gap INFRA-636 is about is among them - the commit sent a round trip after
-// the writes, which the append's own pipeline rules out - so the check is known to red on the
-// one fault this transaction's shape exists to keep out, and on what each red says.
+// nothing else. The gap this transaction's shape keeps out is among them - the commit sent a
+// round trip after the writes, which the append's own pipeline rules out - so the check is
+// known to red on that gap, and on what each red says.
 func TestTheRoomAppendXidCheckRedsOnAFedSequence(t *testing.T) {
 	t.Parallel()
 	lock := `select pg_advisory_lock(hashtext($1))`
