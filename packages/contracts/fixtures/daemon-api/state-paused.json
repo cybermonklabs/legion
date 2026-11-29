@@ -10,7 +10,7 @@
     "stateRun": "5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80"
   },
   "admission": {
-    "cap": 6,
+    "cap": 7,
     "p0Holders": 1,
     "p0Bound": {
       "bound": 3,
@@ -31,7 +31,9 @@
       "LEGION-212",
       "LEGION-218",
       "LEGION-219",
-      "LEGION-220"
+      "LEGION-220",
+      "LEGION-240",
+      "LEGION-241"
     ],
     "waiting": [
       "LEGION-212",
@@ -46,7 +48,9 @@
       "LEGION-215",
       "LEGION-216",
       "LEGION-218",
-      "LEGION-219"
+      "LEGION-219",
+      "LEGION-240",
+      "LEGION-241"
     ],
     "blocked": [
       {
@@ -102,6 +106,7 @@
       "workers": {
         "implementer": {
           "claim": {
+            "token": "legion-legion-legion-207-implementer",
             "session": "ses_implementer_207",
             "state": "working",
             "locator": {
@@ -177,12 +182,14 @@
       "key": "LEGION-208",
       "generation": 3,
       "phase": "implementing",
+      "placeRole": "implementer",
       "status": "in_progress",
       "tree": "LEGION-208",
       "treeRuns": true,
       "repo": "acme/widgets",
       "defaultBranch": "main",
       "architect": {
+        "token": "legion-legion-legion-208-architect",
         "session": "ses_architect_208",
         "state": "ready",
         "locator": {
@@ -223,6 +230,7 @@
       "workers": {
         "implementer": {
           "claim": {
+            "token": "legion-legion-legion-208-implementer",
             "session": "ses_implementer_208",
             "state": "working",
             "locator": {
@@ -280,6 +288,7 @@
         },
         "planner": {
           "claim": {
+            "token": "legion-legion-legion-208-planner",
             "session": "ses_planner_208",
             "state": "suspended",
             "locator": {
@@ -310,8 +319,74 @@
           },
           "pass": 0,
           "rounds": 0
+        },
+        "reviewer": {
+          "claim": {
+            "token": "legion-legion-legion-208-implementer",
+            "session": "ses_implementer_208",
+            "state": "working",
+            "locator": {
+              "runtime": "sandbox",
+              "claim": "legion-legion-legion-208-implementer",
+              "incarnation": "7f0c2f9a-6a4b-4f2e-9a1c-2f0d5a3b7e11/5",
+              "sandbox": {
+                "namespace": "legion",
+                "name": "legion-legion-legion-208",
+                "podUid": "7f0c2f9a-6a4b-4f2e-9a1c-2f0d5a3b7e11",
+                "container": "roles",
+                "generation": 5
+              }
+            },
+            "capabilities": {
+              "measuredAt": "2126-09-22T09:17:03Z",
+              "incarnation": "7f0c2f9a-6a4b-4f2e-9a1c-2f0d5a3b7e11/5",
+              "ok": [
+                "subagents",
+                "dispatch-envoy-tools"
+              ],
+              "open": [
+                {
+                  "name": "github",
+                  "detail": "gh api user: HTTP 401: Bad credentials"
+                }
+              ]
+            },
+            "servingGeneration": 3,
+            "pluginContract": 46,
+            "updateRound": "pod:7f0c2f9a-6a4b-4f2e-9a1c-2f0d5a3b7e11",
+            "updateReasons": "the pod template changed: image ghcr.io/cybermonklabs/legion-worker moved",
+            "updateState": "asked",
+            "providerErrorRun": 2,
+            "pendingTask": {
+              "phase": "implementing",
+              "queuedAt": "2126-09-22T09:16:58Z"
+            },
+            "step": {
+              "at": "2126-09-22T09:17:12Z",
+              "turnStartedAt": "2126-09-22T09:16:30Z",
+              "tool": "bash",
+              "callId": "toolu_impl_11",
+              "argsBytes": 128,
+              "argsHash": "9b2e45c0d1f8a673",
+              "startedAt": "2126-09-22T09:17:12Z"
+            }
+          },
+          "pass": 0,
+          "rounds": 0
         }
       },
+      "otherClaims": [
+        {
+          "role": "reviewer",
+          "claim": {
+            "token": "legion-legion-legion-208-reviewer",
+            "session": "ses_reviewer_208_v1",
+            "state": "suspended",
+            "pluginContract": 0,
+            "updateState": "none"
+          }
+        }
+      ],
       "pullRequest": {
         "repo": "acme/widgets",
         "number": 1247,
@@ -420,6 +495,7 @@
       "workers": {
         "implementer": {
           "claim": {
+            "token": "legion-legion-legion-210-implementer",
             "session": "ses_implementer_210",
             "state": "failed",
             "pluginContract": 0,
@@ -468,7 +544,7 @@
       },
       "why": {
         "state": "claim_stopped",
-        "reason": "Its phase is held and the implementer's claim is stranded at failed, so nothing will wake it."
+        "reason": "Its phase is held and its implementer is stranded at failed, so nothing will wake it."
       },
       "treeMovedAt": "2126-09-22T06:18:00Z",
       "quietHours": 3.0027777777777778,
@@ -494,6 +570,7 @@
       "workers": {
         "implementer": {
           "claim": {
+            "token": "legion-legion-legion-211-implementer",
             "session": "ses_implementer_211",
             "state": "suspended",
             "pluginContract": 0,
@@ -561,6 +638,7 @@
       "workers": {
         "tester": {
           "claim": {
+            "token": "legion-legion-legion-212-tester",
             "session": "ses_tester_212",
             "state": "retired",
             "pluginContract": 0,
@@ -730,6 +808,7 @@
       "repo": "acme/widgets",
       "defaultBranch": "main",
       "architect": {
+        "token": "legion-legion-legion-218-architect",
         "session": "ses_architect_218",
         "state": "suspended",
         "pluginContract": 0,
@@ -739,6 +818,7 @@
       "workers": {
         "implementer": {
           "claim": {
+            "token": "legion-legion-legion-218-implementer",
             "session": "ses_implementer_218",
             "state": "idle",
             "locator": {
@@ -762,6 +842,7 @@
         },
         "reviewer": {
           "claim": {
+            "token": "legion-legion-legion-218-reviewer",
             "session": "ses_reviewer_218",
             "state": "idle",
             "locator": {
@@ -832,6 +913,7 @@
       "repo": "zeta/tools",
       "defaultBranch": "release/v7.1",
       "architect": {
+        "token": "legion-legion-legion-219-architect",
         "session": "ses_architect_219",
         "state": "retired",
         "pluginContract": 0,
@@ -841,6 +923,7 @@
       "workers": {
         "implementer": {
           "claim": {
+            "token": "legion-legion-legion-219-implementer",
             "session": "ses_implementer_219",
             "state": "idle",
             "locator": {
@@ -867,6 +950,7 @@
         },
         "reviewer": {
           "claim": {
+            "token": "legion-legion-legion-219-reviewer",
             "session": "ses_reviewer_219",
             "state": "idle",
             "locator": {
@@ -947,6 +1031,7 @@
       "repo": "acme/widgets",
       "defaultBranch": "main",
       "architect": {
+        "token": "legion-legion-legion-220-architect",
         "session": "ses_architect_220",
         "state": "failed",
         "pluginContract": 0,
@@ -967,6 +1052,7 @@
       "workers": {
         "implementer": {
           "claim": {
+            "token": "legion-legion-legion-220-implementer",
             "session": "ses_implementer_220",
             "state": "working",
             "locator": {
@@ -1019,6 +1105,110 @@
           "drawnAt": "2126-09-21T18:42:11Z"
         }
       ]
+    },
+    "LEGION-240": {
+      "key": "LEGION-240",
+      "generation": 1,
+      "phase": "step",
+      "stepRole": "checker",
+      "placeRole": "checker",
+      "startWaitsForPod": [
+        {
+          "role": "checker",
+          "token": "legion-legion-legion-240-checker"
+        }
+      ],
+      "status": "in_progress",
+      "tree": "LEGION-240",
+      "treeRuns": true,
+      "repo": "acme/widgets",
+      "defaultBranch": "main",
+      "priority": null,
+      "workers": {},
+      "designGate": {
+        "artifactId": "2c6e8a40-5f17-4b93-8d2e-7a1c9f3b5e60",
+        "currentVersion": 1,
+        "approvedVersion": 1
+      },
+      "gatedSteps": [
+        {
+          "step": "spec",
+          "artifactId": "2c6e8a40-5f17-4b93-8d2e-7a1c9f3b5e60",
+          "currentVersion": 1,
+          "approvedVersion": 1,
+          "status": "approved"
+        }
+      ],
+      "slot": {
+        "index": 6,
+        "admittedAt": "2126-09-22T07:58:03Z"
+      },
+      "phaseEntry": 1,
+      "treeMovedAt": "2126-09-22T08:36:09Z",
+      "quietHours": 0.7002777777777778
+    },
+    "LEGION-241": {
+      "key": "LEGION-241",
+      "generation": 1,
+      "phase": "held",
+      "stepRole": "checker",
+      "placeRole": "checker",
+      "status": "in_progress",
+      "tree": "LEGION-241",
+      "treeRuns": true,
+      "repo": "acme/widgets",
+      "defaultBranch": "main",
+      "holdReason": "escalated",
+      "heldFrom": "step",
+      "priority": null,
+      "workers": {
+        "checker": {
+          "claim": {
+            "token": "legion-legion-legion-241-checker",
+            "session": "ses_checker_241",
+            "state": "failed",
+            "pluginContract": 0,
+            "updateState": "none",
+            "failure": {
+              "cause": "died",
+              "detail": "launch failures ran out",
+              "at": "2126-09-22T08:12:40Z",
+              "attempts": {
+                "launchFailures": 4,
+                "deaths": 1,
+                "promptFailures": 0,
+                "promptRetires": 0
+              }
+            }
+          },
+          "pass": 0,
+          "rounds": 0
+        }
+      },
+      "designGate": {
+        "artifactId": "8d0f2b64-1a39-4c75-9e4b-3c7a5d9f1b82",
+        "currentVersion": 1,
+        "approvedVersion": 1
+      },
+      "gatedSteps": [
+        {
+          "step": "spec",
+          "artifactId": "8d0f2b64-1a39-4c75-9e4b-3c7a5d9f1b82",
+          "currentVersion": 1,
+          "approvedVersion": 1,
+          "status": "approved"
+        }
+      ],
+      "slot": {
+        "index": 7,
+        "admittedAt": "2126-09-22T07:41:20Z"
+      },
+      "why": {
+        "state": "claim_stopped",
+        "reason": "Its phase is held and its checker is stranded at failed, so nothing will wake it."
+      },
+      "treeMovedAt": "2126-09-22T08:12:47Z",
+      "quietHours": 1.0897222222222223
     }
   },
   "pendingStatusWrites": [],
@@ -1027,17 +1217,26 @@
     {
       "issue": "LEGION-210",
       "role": "implementer",
-      "state": "failed"
+      "state": "failed",
+      "token": "legion-legion-legion-210-implementer"
     },
     {
       "issue": "LEGION-218",
       "role": "architect",
-      "state": "suspended"
+      "state": "suspended",
+      "token": "legion-legion-legion-218-architect"
     },
     {
       "issue": "LEGION-219",
       "role": "architect",
-      "state": "retired"
+      "state": "retired",
+      "token": "legion-legion-legion-219-architect"
+    },
+    {
+      "issue": "LEGION-241",
+      "role": "checker",
+      "state": "failed",
+      "token": "legion-legion-legion-241-checker"
     }
   ],
   "wakesWaiting": [
@@ -1448,7 +1647,7 @@
         }
       }
     },
-    "admission_cap": 6,
+    "admission_cap": 7,
     "admission_p0_bound": 4,
     "daemon_url": "http://legion-daemon.internal.example:13370",
     "worker_stream_port": 13371,
@@ -1554,6 +1753,9 @@
       "tester": "omp"
     },
     "role_config_files": {},
+    "models": [
+      "checker-model"
+    ],
     "repository_renames": [
       {
         "from": "acme/widgets-legacy",
@@ -1577,6 +1779,15 @@
           "implementer"
         ],
         "prompt_file": "/etc/legion/hooks/back-to-implementing.md"
+      }
+    ],
+    "roles": [
+      {
+        "name": "checker",
+        "type": "testing",
+        "model": "checker-model",
+        "github_app": "review",
+        "prompt_file": "/etc/legion/roles/checker.md"
       }
     ]
   },

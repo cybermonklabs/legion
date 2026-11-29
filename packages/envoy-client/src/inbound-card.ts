@@ -26,6 +26,14 @@ export interface InboundCard {
   readonly note: string | undefined;
   /** The card's `body_note`: that the event carried its body in part, or not at all. */
   readonly bodyNote: string | undefined;
+  /** An Envoy message's `message` where its sender sent an object, as the card lays it out: the
+   *  payload of a structured message, such as a Legion notice (its kind, and for an `owner-step`
+   *  the run it tells, `ownerStep`). Undefined on a card whose message is text or absent, and on a
+   *  Dispatch event. */
+  readonly structured?: Readonly<Record<string, unknown>> | undefined;
+  /** The card's `summary`: the line its sender gave beside a structured message (a Legion notice's
+   *  `<kind> on <issue>`), or undefined where the card writes none. */
+  readonly summary?: string | undefined;
 }
 
 /** The line every card `renderInbound` writes as TOON opens with. */
@@ -89,11 +97,18 @@ export function readInboundCard(text: string): InboundCard | undefined {
   }
   const note = fieldOf(envoy, "note");
   const bodyNote = fieldOf(envoy, "body_note");
+  const message = dispatch === undefined ? fieldOf(envoy, "message") : undefined;
+  const summary = fieldOf(envoy, "summary");
   return {
     bodyNote: typeof bodyNote === "string" ? bodyNote : undefined,
     dispatch: dispatch !== undefined,
     from: typeof from === "string" ? from : undefined,
     note: typeof note === "string" ? note : undefined,
     words,
+    structured:
+      typeof message === "object" && message !== null && !Array.isArray(message)
+        ? (message as Readonly<Record<string, unknown>>)
+        : undefined,
+    summary: typeof summary === "string" ? summary : undefined,
   };
 }

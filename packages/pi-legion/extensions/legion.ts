@@ -34,7 +34,12 @@ import {
   LEGION_PLUGIN_LOADED_KEY,
   readEnvoyPluginInterface,
 } from "@legion/pi-shared/interface";
-import { createPhaseReminder, type EnvoyPublish } from "@legion/pi-shared/phase-reminder";
+import {
+  createPhaseReminder,
+  type EnvoyPublish,
+  OWED_READ_BOUND_MS,
+  ownerWorksItsPlace,
+} from "@legion/pi-shared/phase-reminder";
 import {
   assistantRanTool,
   isInbound,
@@ -232,6 +237,39 @@ export default function legionExtension(pi: PiApi): void {
   const phaseWorkerSession = (context: SessionContext): boolean => {
     const role = claimSession.capability(context.sessionManager.getSessionId())?.role;
     return role !== undefined && role !== "architect";
+  };
+  // An architect whose own issue stands at a place it works itself — a step or a retro of the
+  // owner's (`placeRole` is `architect`), or its acceptance on an issue with no plan rows — is the
+  // owner of that step: its session arms the phase reminder after a `WAITING` answer, as a phase
+  // worker's does, so its activity report holds the time of its next reminder (`nextReminderAt`),
+  // which the daemon reads before it tells the owner its step again. The daemon's record of the
+  // claim's own issue says whether it stands there (`ownerWorksItsPlace`), read at each turn end of
+  // an architect (`readOwnerWorks`) within the owed read's bound; a read that fails counts as no
+  // such place. At every other place an architect's report holds no such time. The owed check
+  // answers that an architect owes nothing, so no reminder is sent to it: the reminder's one use
+  // here is the time it reports.
+  let ownerWorks = false;
+  const readOwnerWorks = async (context: SessionContext): Promise<boolean> => {
+    const claim = claimSession.capability(context.sessionManager.getSessionId());
+    if (claim === undefined || claim.role !== "architect") return false;
+    try {
+      const record = await roleDaemon().record(claim.issue, {
+        signal: AbortSignal.timeout(OWED_READ_BOUND_MS),
+      });
+      return record !== undefined && ownerWorksItsPlace(record);
+    } catch {
+      return false;
+    }
+  };
+  // remindedSession is a session whose phase reminder runs: a phase worker's, and an architect's
+  // while its own issue stands at a place it works itself (`ownerWorks`). Each input of the
+  // reminder (a turn start, an inbound message, a tool call, an answered update) and its report
+  // read this one rule, so an architect's reminder sees the turns that follow its `WAITING`
+  // answer, as a worker's does, and stops waiting when one of them works.
+  const remindedSession = (context: SessionContext): boolean => {
+    if (phaseWorkerSession(context)) return true;
+    const claim = claimSession.capability(context.sessionManager.getSessionId());
+    return ownerWorks && claim?.role === "architect";
   };
   // Every Legion role falls back down Oh My Pi's model chain when a provider's content filter
   // refuses its turn (INFRA-956 R1), the architect and the controller included, so the model
@@ -450,11 +488,11 @@ export default function legionExtension(pi: PiApi): void {
     if (!options.turnEnd && betweenTurnsOpen) return;
     const claim = claimSession.capability(context.sessionManager.getSessionId());
     if (claim === undefined) return;
-    // An architect arms no phase reminder, so it waits on no reminder of its own; what it
-    // reports is its background work.
+    // An architect arms no phase reminder but at a step of its own (`ownerWorks`), so
+    // elsewhere it waits on no reminder of its own; what it reports is its background work.
     const report = sessionActivity(
       asyncJobKinds(context.getAsyncJobSnapshot?.() ?? null),
-      phaseWorkerSession(context) ? phaseReminder.phaseWake() : { nextReminderAt: null }
+      remindedSession(context) ? phaseReminder.phaseWake() : { nextReminderAt: null }
     );
     if (
       !options.turnEnd &&
@@ -463,12 +501,7 @@ export default function legionExtension(pi: PiApi): void {
     ) {
       return;
     }
-    const request = sessionActivityRequest({
-      project: process.env.LEGION_PROJECT,
-      claim,
-      report,
-    });
-    if (request === undefined) return;
+    const request = sessionActivityRequest({ claim, report });
     lastActivity = report;
     const bounded = options.turnEnd ? reportActivityWithin : reportActivityBetweenTurns;
     if (!options.turnEnd) betweenTurnsOpen = true;
@@ -588,7 +621,7 @@ export default function legionExtension(pi: PiApi): void {
       }),
       exits: createStallExits({
         stateDir: requiredEnvironment(process.env, "LEGION_STATE_DIR"),
-        session,
+        claim: paneClaim,
         now: Date.now,
         log: logger,
       }),
@@ -800,10 +833,11 @@ export default function legionExtension(pi: PiApi): void {
        * INFRA-927: the session measures its six capability rows on this interval, while it is
        * idle, up to three times, until every row is present — a check that lost the boot-time
        * race stayed reported open for the session's whole life, since the boot measured once and
-       * never again. The architect measures first at the sixth tick as every other role does
-       * (`CAPABILITY_FIRST_DUE_TICK` plus its index in `LEGION_ROLES`); its extra readies make
-       * its waiting notices due at once, which is the same release a relaunched architect's ready
-       * already makes.
+       * never again. The architect measures first at the sixth tick as every other role of
+       * `LEGION_ROLES` does (`CAPABILITY_FIRST_DUE_TICK` plus its index in `LEGION_ROLES`); its
+       * extra readies make its waiting notices due at once, which is the same release a
+       * relaunched architect's ready already makes. A role of the deployment, outside
+       * `LEGION_ROLES`, measures first at the twelfth tick.
        *
        * The measurement's input is snapshotted here, since the host's accessors answer only from
        * a handler and throw at factory time, and it is read before `registerLegionTool()` below,
@@ -995,7 +1029,7 @@ export default function legionExtension(pi: PiApi): void {
   // change during its `sendUserInput`), which then puts no count back at zero. Every message,
   // classified or not, says a turn is running and leaves every armed reminder timer stale.
   pi.on("message_start", async (event, context) => {
-    if (!phaseWorkerSession(context)) return;
+    if (!remindedSession(context)) return;
     phaseReminder.turnStarted();
     const injected =
       matchInjectedUserTurn(context.sessionManager.getSessionId(), event.message) !== undefined;
@@ -1020,7 +1054,7 @@ export default function legionExtension(pi: PiApi): void {
   // at all, and a green run after the first deletion is no licence for the second.
   pi.on("message_end", async (event, context) => {
     if (!subagentEvent(context)) stallWatch?.assistantMessage(event.message);
-    if (!phaseWorkerSession(context)) return;
+    if (!remindedSession(context)) return;
     if (assistantRanTool(event.message)) phaseReminder.apply({ kind: "tool-call" });
   });
 
@@ -1055,10 +1089,13 @@ export default function legionExtension(pi: PiApi): void {
       if (rung !== undefined) return rung;
     }
     if (!phaseWorkerSession(context)) {
-      // An architect has no phase of its own to settle, and its pod is released on the same rule
-      // as a worker's, so its turn ends with a report of its own.
-      await reportActivity(context, { turnEnd: true });
-      return undefined;
+      // An architect has no phase of its own to settle but a step of its own, and its pod is
+      // released on the same rule as a worker's, so its turn ends with a report of its own.
+      ownerWorks = await readOwnerWorks(context);
+      if (!ownerWorks) {
+        await reportActivity(context, { turnEnd: true });
+        return undefined;
+      }
     }
     const reminder = await phaseReminder.settle(turnEndOf(event.last_assistant_message));
     // After the settle, so the report carries the wake that settle armed: the daemon releases no
@@ -1072,7 +1109,7 @@ export default function legionExtension(pi: PiApi): void {
   // in — the work that continuation did would go with the pod, and the daemon would see no turn
   // end.
   const onUpdateAnswered = (context: SessionContext): void => {
-    if (phaseWorkerSession(context)) phaseReminder.apply({ kind: "update-answered" });
+    if (remindedSession(context)) phaseReminder.apply({ kind: "update-answered" });
   };
 
   const activateLegionTool = async (): Promise<void> => {
@@ -1082,8 +1119,9 @@ export default function legionExtension(pi: PiApi): void {
   };
 
   // The session the tool answers for: a claim's (a root architect's, a sub-architect's or a phase
-  // worker's, keyed by its role) or the claimed controller's; a `task` subagent holds neither and
-  // is refused, as is a session whose boot has not registered yet.
+  // worker's, under the claim token its registration was answered with, on the role its step is on
+  // now) or the claimed controller's; a `task` subagent holds neither and is refused, as is a
+  // session whose boot has not registered yet.
   let legionToolRegistered = false;
   const registerLegionTool = (): void => {
     if (legionToolRegistered) return;

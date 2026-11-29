@@ -1,4 +1,11 @@
-import { GATED_STEPS, LEGION_ROLES, type LegionRole } from "@legion/contracts";
+import {
+  GATED_STEPS,
+  isLegionRole,
+  isStepRole,
+  LEGION_ROLES,
+  type LegionStepRole,
+  zodSchemaApi,
+} from "@legion/contracts";
 import {
   LEGION_PHASES,
   LegionGateRegisterRequest,
@@ -8,6 +15,7 @@ import {
   type LegionPhase,
   LegionPlanRegisterRequest,
   type LegionState,
+  legionPlanRatingLoneField,
 } from "@legion/contracts/legion-api";
 import {
   OPEN_BLOCK_ASK_THE_HUMAN,
@@ -33,19 +41,22 @@ import {
   mintClaimGrant,
   PHASE_OP_SENTENCES,
   phaseOpParameters,
+  planRatingLoneRefusal,
   pluginBuildOf,
   readBuild,
+  recordFrom,
   unknownFieldsRefusal,
 } from "@legion/pi-shared/legion-phase-ops";
 import type { PiApi, RegisteredTool, SessionContext, ToolResult } from "@legion/pi-shared/pi-types";
 import { toolFailure, toolSuccess } from "@legion/pi-shared/tool-result";
 import pkg from "../package.json";
+import { newestOwnerStep, type ToldOwnerStep } from "./owner-step-notice";
 
 /** This plugin's own build, which `read_build` answers with: the manifest of the module this
  * process loaded, never a path on the image. A relaunch installs the plugin pair fresh under
- * the role's state home and loads it with `--extension`, so `/opt/legion/pi-legion` is another
- * build on every pod made from an older image. Its contract is `daemonContract`'s, read as the
- * module loads. */
+ * the state home of its claim's agent, the same whatever role the agent's step is on, and loads
+ * it with `--extension`, so `/opt/legion/pi-legion` is another build on every pod made from an
+ * older image. Its contract is `daemonContract`'s, read as the module loads. */
 const BUILD = pluginBuildOf(pkg, import.meta.dir);
 
 export type LegionToolRole = "architect" | "phase-worker" | "controller";
@@ -86,7 +97,8 @@ type AgentAction = (typeof AGENT_ACTIONS)[number];
 const isAgentAction = (operation: string): operation is AgentAction =>
   (AGENT_ACTIONS as readonly string[]).includes(operation);
 
-/** The fields every agent action takes: the agent, by its issue and its role. */
+/** The fields every agent action takes: the agent, by its issue and its role. The two recoveries
+ * take the claim token besides these (the stranded token's contract entry, `OPERATION_FIELDS`). */
 const AGENT_FIELDS = ["issue", "role"] as const;
 
 /** Each session kind's operations, in the order the tool's `op` enum lists them. The phase ops
@@ -102,6 +114,7 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
     "request_backward_move",
     "retry_or_escalate",
     "sign_off",
+    "complete_step",
     "close_root",
     "rerun_child",
     "read_record",
@@ -144,6 +157,18 @@ const OPERATION_FIELDS: Readonly<Record<string, readonly string[]>> = {
   release_children: ["issues"],
   retry_or_escalate: ["issue", "decision", "reason"],
   sign_off: ["issue"],
+  complete_step: [
+    "issue",
+    "step",
+    "task",
+    "run",
+    "summary",
+    "verdict",
+    "commit",
+    "return_to",
+    "plan_rating",
+    "plan_reason",
+  ],
   close_root: ["issue", "reason"],
   rerun_child: ["issue"],
   read_build: [],
@@ -151,6 +176,12 @@ const OPERATION_FIELDS: Readonly<Record<string, readonly string[]>> = {
   set_status: ["issue", "status"],
   replace_pod: ["issue"],
   ...Object.fromEntries(AGENT_ACTIONS.map((operation) => [operation, AGENT_FIELDS])),
+  // The two recoveries take the claim token besides the agent's two fields (the stranded token's
+  // contract entry), so each is written after the line that gives every agent action those two:
+  // two claims of one issue can hold one role, and issue and role reach the one that works the
+  // role's step.
+  fresh_session: [...AGENT_FIELDS, "claim"],
+  compact: [...AGENT_FIELDS, "claim"],
   pause: ["reason"],
   resume: [],
   set_p0_bound: ["bound", "unbounded", "reason"],
@@ -161,14 +192,82 @@ const OPERATION_FIELDS: Readonly<Record<string, readonly string[]>> = {
 
 const ISSUE_STATUSES = ["todo", "backlog", "icebox"] as const;
 
+/** The role the place of each phase runs as where a step of the owner's can stand, so the owner's
+ * `complete_step` carries the report a completion by that role would carry (`handoffReport`): the
+ * inverse of the daemon's `plan.RunsAs` over Legion's roles and the role acceptance, and at the
+ * retro the implementer, whom the owner's retro runs as (`record.PlaceWorker`). At `step` the
+ * place's role is the issue's `stepRole`, or the role its owner-step notice names; every other
+ * phase runs no step of the owner's. */
+const OWNER_PLACE_ROLES: Readonly<Partial<Record<LegionPhase, LegionStepRole>>> = {
+  planning: "planner",
+  implementing: "implementer",
+  testing: "tester",
+  reviewing: "reviewer",
+  accepting: "acceptance",
+  retro: "implementer",
+};
+
+/** The phases whose step of the owner's is of the type review: the reviewer's and the acceptance.
+ * Its report names the commit the owner reviewed, the agent's own `commit`, which the daemon
+ * records as the step's reviewed commit and the step's next run is told; this tool takes no
+ * commit of a review step from the workspace, which can move under the agent between its read and
+ * its call, as a merge forward that lands moves it. */
+const OWNER_REVIEW_PHASES: Readonly<Partial<Record<LegionPhase, true>>> = {
+  reviewing: true,
+  accepting: true,
+};
+
+/** The task and the run `complete_step`'s agent gives, each checked; a field it does not give is
+ * left out, for the step's owner-step notice to name. */
+function completeStepRun(parameters: Readonly<Record<string, unknown>>): {
+  readonly task?: string;
+  readonly run?: number;
+} {
+  const { task, run } = parameters;
+  if (task !== undefined && (typeof task !== "string" || task === "")) {
+    throw new Error(
+      "complete_step's task is the task of the run you report, as its owner-step notice names it (ownerStep's task)"
+    );
+  }
+  if (run !== undefined && (typeof run !== "number" || !Number.isSafeInteger(run) || run < 0)) {
+    throw new Error(
+      "complete_step's run is a whole number of 0 or more: the run of the step you report, as its owner-step notice names it (ownerStep's starts)"
+    );
+  }
+  return { ...(task === undefined ? {} : { task }), ...(run === undefined ? {} : { run }) };
+}
+
+/** The report of the step `told`, an owner-step notice, names, built by `reportOf` from the phase
+ * the notice names and the step's role (its `role`, else the role of that phase's place,
+ * `OWNER_PLACE_ROLES`); undefined where the notice names no phase of Legion's, for the issue's
+ * record to say. */
+async function toldReport(
+  told: ToldOwnerStep,
+  reportOf: (phase: LegionPhase, role: LegionStepRole | undefined) => Promise<HandoffReport>
+): Promise<HandoffReport | undefined> {
+  const phase = LEGION_PHASES.find((known) => known === told.phase);
+  if (phase === undefined) return undefined;
+  const role =
+    told.role !== undefined && isStepRole(told.role) ? told.role : OWNER_PLACE_ROLES[phase];
+  return reportOf(phase, role);
+}
+
 const jsonSuccess = (details: Readonly<Record<string, unknown>>): ToolResult =>
   toolSuccess(JSON.stringify(details), details);
 
-/** Posts one agent action, its grant minted, and answers the daemon's answer whole. */
+/** Posts one agent action, its grant minted, and answers the daemon's answer whole. `claim` is
+ * the claim token the caller named (the stranded token's contract entry), sent only when named,
+ * since a daemon below that entry refuses the member as unknown; only the two recoveries take it
+ * (`OPERATION_FIELDS`), so no other action of the six is reached with one. */
 async function agentAction(
   client: LegionDaemonClient,
   operation: AgentAction,
-  request: { readonly grantId: string; readonly issue: string; readonly role: LegionRole }
+  request: {
+    readonly grantId: string;
+    readonly issue: string;
+    readonly role: LegionStepRole;
+    readonly claim?: string;
+  }
 ): Promise<ToolResult> {
   switch (operation) {
     case "compact":
@@ -211,16 +310,39 @@ const pauseActorWords = (session: string | undefined): string =>
 const pauseWords = (id: number, since: string, by: string, reason: string): string =>
   `pause ${id} since ${since} by ${by}: ${reason}`;
 
+/** The pause line's name of a claim of `issue` on `role` whose token is `token`, by the rule the
+ * issue lines name a claim by (`stateSummary`): its issue and role, and its token beside them where
+ * the issue and the role do not reach it, so a tool reaches it by its token alone. The issue and the
+ * role reach the claim `fresh_session` and `compact` act on when they name the two: the claim the
+ * issue's `architect` or `workers` shows for the role, and, where the state shows none or shows it
+ * without its token, the role's own claim, whose token ends in the issue and the role. So a second
+ * agent of one role such as `implementer-2` beside the claim that works the role's step is named
+ * with its token, and so is the role's own claim while a second agent works it; a claim served
+ * without its token is named by its issue and role. */
+function pausedClaimName(
+  state: LegionState,
+  issue: string,
+  role: string,
+  token: string | undefined
+): string {
+  const served = state.issues[issue];
+  const shown = (role === "architect" ? served?.architect : served?.workers?.[role]?.claim)?.token;
+  const reached =
+    shown === undefined ? token?.endsWith(`-${issue.toLowerCase()}-${role}`) : token === shown;
+  return token === undefined || reached ? `${issue} ${role}` : `${issue} ${role} (claim ${token})`;
+}
+
 /**
  * The summary's line on the project's pause, in the words `legion state` prints for an operator
  * (`pausedSummary` and `lastPauseSummary` in `packages/daemon/cmd/legion/project.go`), so the
- * controller and an operator read the same words. The times are not the same text: `legion
+ * controller and an operator read the same words, but for the token beside a claim, which this line
+ * gives by the summary's rule (`pausedClaimName`). The times are not the same text: `legion
  * state` prints each at whole seconds, and this line prints the daemon's own string. While the
- * project is paused: the pause, since when, by whom and why, the roles whose stop it still waits
- * on, each by issue and role, and how many rows it holds, which `legion state` leaves to its
- * JSON. While the project runs after a pause has ended: that pause, then when and by whom it was
- * ended. The state carries one of the two at most, and neither before the project's first pause,
- * when the summary has no such line.
+ * project is paused: the pause, since when, by whom and why, the claims whose stop it still waits
+ * on, each by its issue and role and, where they do not reach it, its token, and how many rows it
+ * holds, which `legion state` leaves to its JSON. While the project runs after a pause has ended:
+ * that pause, then when and by whom it was ended. The state carries one of the two at most, and
+ * neither before the project's first pause, when the summary has no such line.
  *
  * Each field is taken off the pause it belongs to, under the state's own names, which
  * `LEGION_ANSWER_READS` declares as `paused.id`, `paused.by|0.kind` and
@@ -229,11 +351,13 @@ const pauseWords = (id: number, since: string, by: string, reason: string): stri
 function pauseSummary(state: LegionState): string | undefined {
   const paused = state.paused;
   if (paused !== undefined) {
-    const roles = paused.waitsOn.map((stop) => `${stop.issue} ${stop.role}`);
+    const claims = paused.waitsOn.map((stop) =>
+      pausedClaimName(state, stop.issue, stop.role, stop.claim)
+    );
     const waitsOn =
-      roles.length === 0
-        ? "no role"
-        : `${roles.length} ${roles.length === 1 ? "role" : "roles"} — ${roles.join(", ")}`;
+      claims.length === 0
+        ? "no claim"
+        : `${claims.length} ${claims.length === 1 ? "claim" : "claims"} — ${claims.join(", ")}`;
     const rows = paused.held.length;
     const holds = rows === 0 ? "no row" : `${rows} ${rows === 1 ? "row" : "rows"}`;
     const by = pauseActorWords(paused.by.kind === "controller" ? paused.by.session : undefined);
@@ -323,7 +447,7 @@ function intakeGiveUpsSummary(state: LegionState): readonly string[] {
 /** The first line of every summary: what the lines below it are, since they are not JSON. */
 const SUMMARY_LEGEND =
   "legion state summary. Lines: project; paused: while the project is paused (the pause, since " +
-  "when, by whom and why, the roles whose stop it still waits on, how many rows it holds) or " +
+  "when, by whom and why, the claims whose stop it still waits on, how many rows it holds) or " +
   "last pause: once a pause has ended (that pause, then when and by whom it was ended); " +
   "admission cap; p0 holders <count> [bound <n|none> [set <n|none> by <who> at <time>: <reason>]], " +
   "the P0 issues holding a slot outside the cap and the P0 bound in force, with the value set " +
@@ -458,17 +582,32 @@ function stateSummary(state: LegionState): string {
       }
       lines.push(line);
     }
-    const claims: Array<readonly [string, SummaryClaim]> = [];
-    if (issue.architect !== undefined) claims.push(["architect", issue.architect]);
-    for (const role of LEGION_ROLES) {
+    // Each claim with its label and what ends its line: the token of a claim `workers` does not
+    // show, the one rule the pause's line names a claim by too (`pausedClaimName`).
+    const claims: Array<readonly [string, SummaryClaim, string]> = [];
+    if (issue.architect !== undefined) claims.push(["architect", issue.architect, ""]);
+    // Each worker of the issue's map: Legion's six in the order of the default steps, then each
+    // other role, of the deployment (the deployment roles' contract entry) or of the issue's plan,
+    // in the map's order.
+    const deployed = Object.keys(issue.workers ?? {}).filter((role) => !isLegionRole(role));
+    for (const role of [...LEGION_ROLES, ...deployed]) {
       const claim = issue.workers?.[role]?.claim;
-      if (claim !== undefined) claims.push([role, claim]);
+      if (claim !== undefined) claims.push([role, claim, ""]);
     }
-    for (const [role, claim] of claims) {
+    // Each other claim of the issue, with the role it holds (the stranded token's contract
+    // entry): two claims of one issue can hold one role, and `workers` shows one of them, so the
+    // other is listed after the
+    // workers, marked as another claim of its role, with its token: issue and role reach only the
+    // claim `workers` shows, and fresh_session and compact reach this one by its token (`claim`).
+    for (const other of issue.otherClaims ?? []) {
+      const token = other.claim.token === undefined ? "" : ` claim ${other.claim.token}`;
+      claims.push([`${other.role} (another claim)`, other.claim, token]);
+    }
+    for (const [role, claim, token] of claims) {
       // A working claim whose last turn began hours ago is wedged; an idle claim's end is when
       // it last did anything, and a dash is a turn the daemon recorded none of.
       lines.push(
-        `  ${role} ${claim.state} ${claim.lastTurnStart ?? "-"} ${claim.lastTurnEnd ?? "-"}`
+        `  ${role} ${claim.state} ${claim.lastTurnStart ?? "-"} ${claim.lastTurnEnd ?? "-"}${token}`
       );
     }
   }
@@ -549,14 +688,15 @@ function toolSchema(pi: PiApi): unknown {
       )
       .optional(),
     version: z.number().optional(),
-    // The steps are `GATED_STEPS`, the one tuple the contracts package holds them in, so this
-    // schema and the daemon's own (`LegionGateRegisterRequest.shape.step`) admit the same words
-    // and a step added to the contract reaches both. The tuple is what crosses, not a zod
-    // schema: this schema is built with the host's own zod instance (`pi.zod`).
+    // register_gate's steps are `GATED_STEPS`, the one tuple the contracts package holds them in,
+    // so this schema and the daemon's own (`LegionGateRegisterRequest.shape.step`) admit the same
+    // words and a step added to the contract reaches both. The tuple is what crosses, not a zod
+    // schema: this schema is built with the host's own zod instance (`pi.zod`). complete_step's
+    // step is the place of a step in the issue's task, a whole number (`LegionCompleteStepRequest`).
     step: z
-      .enum(GATED_STEPS)
+      .union([z.enum(GATED_STEPS), zodSchemaApi(z).number({ int: true, min: 0 })])
       .describe(
-        "register_gate's design-gate step: decisions for the issue's decisions document, criteria for its Verification document, spec for its primary document. A deployment that gates one step takes the registration without it"
+        "register_gate's design-gate step: decisions for the issue's decisions document, criteria for its Verification document, spec for its primary document. A deployment that gates one step takes a registration of that step's document without it. complete_step's step: the place in your issue's task of the step you report, 1 for its first, as its owner-step notice names it (ownerStep's place)"
       )
       .optional(),
     // A basis (dispatch://INFRA-3320, R1): the ancestor's document for the same step, which the
@@ -578,7 +718,19 @@ function toolSchema(pi: PiApi): unknown {
     task: z
       .string()
       .describe(
-        "stop_task's task: the id of its plan_task block in the plan Legion runs for the issue, default for the project's default steps"
+        "stop_task's task: the id of its plan_task block in the plan Legion runs for the issue, default for the project's default steps. complete_step's task: the task of the run you report, as its owner-step notice names it (ownerStep's task); leave it out to take it from the newest owner-step of that step this session was shown"
+      )
+      .optional(),
+    run: z
+      .number()
+      .describe(
+        "complete_step's run: the run of the step you report, as its owner-step notice names it (ownerStep's starts, 0 for a run with no count); leave it out to take it from the newest owner-step of that step this session was shown"
+      )
+      .optional(),
+    commit: z
+      .string()
+      .describe(
+        "complete_step's commit of a review step of yours (your reviewer step, your acceptance): the commit you reviewed, which it requires. The daemon records it as the commit that step's next run reads from. A report of any other step takes its commit from the workspace and its handoff record, as handoff_complete does"
       )
       .optional(),
     to: phaseOp.to,
@@ -604,7 +756,22 @@ function toolSchema(pi: PiApi): unknown {
     status: z.enum(ISSUE_STATUSES).optional(),
     phase: z.enum([...LEGION_PHASES]).optional(),
     settings: z.boolean().optional(),
-    role: z.enum(LEGION_ROLES).optional(),
+    // A claim's role, one of Legion's six, a role of the deployment (the deployment roles' contract
+    // entry) or a role of the issue's plan: the role grammar of Dispatch's step record. The
+    // operation's own check (`isStepRole`) also refuses the controller, whose claim holds no issue.
+    role: z
+      .string()
+      .regex(/^[a-z][a-z0-9-]{0,31}$/)
+      .optional(),
+    // A claim's token (the stranded token's contract entry), for fresh_session and compact: two
+    // claims of one issue can hold one role, and issue and role reach the one that works the
+    // role's step that started last.
+    claim: z
+      .string()
+      .describe(
+        "fresh_session's and compact's claim token, as a notice names it, for a claim of the issue and role other than the one that works the role's step that started last; leave it out to reach that claim"
+      )
+      .optional(),
     // The give-ups replay_give_up and discard_give_up take: one record by its id, or a consumer's
     // open records through a stream sequence, checked whole before a grant is minted
     // (`giveUpSelection`), as `version` is.
@@ -845,7 +1012,7 @@ export function createLegionTool(deps: {
    * naming the remedy when the phase the role works has no record, Dispatch does not answer, or,
    * in implementing, the implementer's record names no head, the commit its workspace stands on
    * is not pushed, or its record's head is not that pushed commit. */
-  readonly handoffReport: (phase: LegionPhase, role: LegionRole) => Promise<HandoffReport>;
+  readonly handoffReport: (phase: LegionPhase, role: LegionStepRole) => Promise<HandoffReport>;
   /** The head of `legion/<issue>@origin` an update signal reports, read with the pane's jj
    * (`findPushedBranchHead`), and `""` when the branch is not on the remote. */
   readonly branchHead: () => Promise<string>;
@@ -878,10 +1045,10 @@ export function createLegionTool(deps: {
     // after that contract the shared sentences on request_backward_move (an architect's names
     // the issue it returns from accepting) and read_build, then the architect's register_gate
     // basis, its retry_or_escalate, its register_plan and stop_task, its sign_off and the
-    // controller's operations: the text tools.test.ts pins, stop_task's and sign_off's by their
-    // terms and the rest exactly, so a change to the shared template cannot reach an Oh My Pi agent
-    // unnoticed. The rules for ending a child are the words of the daemon's record.EndChildRule, and
-    // the sentence after them is the daemon's record.StatusNotTakenYet (both in
+    // controller's operations. tools.test.ts holds the description to the daemon's refusal codes
+    // it names after sign_off's part.
+    // The rules for ending a child are the words of the daemon's record.EndChildRule, and the
+    // sentence after them is the daemon's record.StatusNotTakenYet (both in
     // packages/daemon/internal/record/project.go). These tests hold the copies together: the
     // daemon's TestTheEndChildRuleGolden writes both texts to
     // packages/contracts/fixtures/daemon-api/end-child-rule.json, and tools.test.ts holds this
@@ -905,8 +1072,18 @@ export function createLegionTool(deps: {
         "daemon's own log line for the release, and an escalation sends it to the controller with the hold. " +
         "register_plan (issue, artifactId, version) gives Legion the plan of an issue you own: a document on that issue, by its id, slug " +
         "or filename as a dispatch command's --artifact takes it, at a version Dispatch has. Its one `plan_task` block names in `steps` the " +
-        "steps its task runs, in the order they run: some of `planner implementer tester reviewer acceptance:owner`, with `implementer` " +
-        "in it and before each `tester`, `reviewer` or `acceptance:owner` step; a " +
+        "steps its task runs, in the order they run: some of `planner implementer tester reviewer acceptance:owner`, of the roles " +
+        "the deployment defines and, from Dispatch's block schema version 10 on, which writes the block (version 9 only reads one " +
+        "already stored), " +
+        "of the roles a `plan_role` block of the document defines, whose id is the role's name, whose " +
+        "`type` and `model` are its type and its model and whose text is its prompt, a role at two steps run by one key's agent " +
+        "(`implementer:a reviewer implementer:a`) or by two agents (`implementer reviewer implementer` runs step 3 as " +
+        "`implementer-2`), with `implementer` in it, its first " +
+        "`implementer` step before each `tester`, `reviewer` or `acceptance:owner` " +
+        "step and after each other step of the type implementation; a step may carry a key after its role: acceptance carries `owner` " +
+        "and no other, any other role any key but `owner` or none, and the steps of one key run as one agent in one claim and one " +
+        "session (`planner:a implementer:a`); a `tester` or `reviewer` step that reads the work of a task gets a key that no " +
+        "step of the type implementation in that task holds, since an agent passes no work that it wrote; a " +
         "task that names none runs the project's default steps, and Legion runs the retro and the merge itself. Give it before the issue's " +
         "work starts: a root's before its design gate opens, a child's before release_children releases it. A later version that changes only " +
         "the text of a running task is taken: the task goes on at its step, and every later start of it reads the new text. The answer is the " +
@@ -914,8 +1091,8 @@ export function createLegionTool(deps: {
         "now, with its place and the role whose agent works it. That agent reads no new start, so send it a message for a decision " +
         "that is for it now. Legion records nothing when it refuses a " +
         "plan it does not carry out, with a reason for each cause, the first reasons of each kind and one more that counts the rest of " +
-        "that kind (PLAN_REFUSED, which also refuses a version that removes a running task " +
-        "or changes more of it than its text: stop it with stop_task first, and a plan of an issue " +
+        "that kind (PLAN_REFUSED, which also refuses a version that removes a running task, changes more of it than its text " +
+        "or changes a role its steps name: stop it with stop_task first, and a plan of an issue " +
         "that started its work before Legion took plans), a version Dispatch does " +
         "not have (VERSION_NOT_IN_DISPATCH), a version below the plan in force (PLAN_VERSION_OLD; the plan in force given " +
         "again is answered as taken, and adds you to its givers), another document than the plan " +
@@ -933,7 +1110,8 @@ export function createLegionTool(deps: {
         "stop_task (issue, task) stops one task of the plan Legion runs for a recorded issue: its running step stops, and the issue is " +
         "held, `holdReason` task-stopped, until a later version of the plan, given with register_plan, changes or replaces that task, " +
         "or, on a root, a person sets the root todo; the task then starts at its first step (a task that never started waits for its " +
-        "gate and its line, as any task does before its first step); retry_or_escalate does not start it again (TASK_STOPPED). On an " +
+        "gate and its line, as any task does before its first step), unless a step of it names a role the deployment no longer " +
+        "defines, whose stop stands; retry_or_escalate does not start it again (TASK_STOPPED). On an " +
         "issue whose first step has not run, the stop first settles the plan that step would walk, the newest plan you gave or the " +
         "project's default steps (task default), and then stops its task. The daemon refuses a task the plan does not hold " +
         "(TASK_NOT_FOUND, naming the plan's tasks), one that is done (TASK_DONE), a stop in a tree that lingers after it left the " +
@@ -989,9 +1167,21 @@ export function createLegionTool(deps: {
         "close_root is refused the same way, with the same three codes in the same order, while an issue beneath the root " +
         "is still in the workflow, a root rests on its approval or a Dispatch child of it is open, since closing it would " +
         "stop that work mid-turn or leave it undone. Answer that refusal the same way. " +
+        "complete_step (issue, step, summary, and the verdict, return_to, plan_rating and plan_reason that step's completion would carry) " +
+        "is your report of a step whose key is owner in your own issue's task, once Legion's owner-step notice gave it to you. step is " +
+        "its place in the task, 1 for its first. It names the run it reports by task and run, as that notice names them " +
+        "(ownerStep's task and starts); left out, they are read from the newest owner-step of that step this session was shown, " +
+        "and with neither nothing is sent. It carries the verdict pass or fail of a step that reports one. Your review step and your " +
+        "acceptance are such steps, and their report carries commit, the commit you reviewed, which it requires; any other step's " +
+        "report reads its handoff record and commit as handoff_complete does. Your acceptance's pass is your sign-off, and its fail " +
+        "sends the task back, to return_to or to the first implementation step before it. The daemon refuses a report from any " +
+        "architect but the issue's own (NOT_THE_OWNER), and one of a step or a run that does not run now or is not yours " +
+        "(OWNER_STEP_NOT_RUNNING, naming where the task stands); a report that lacks task or run is refused too. None of these " +
+        "refusals changes anything. " +
         "release_children and rerun_child are refused for a child whose ancestor is in retro or merging " +
         "(CHILD_UNDER_ACCEPTED_PARENT, naming the ancestor), since the head that ancestor's last step passed cannot carry work released " +
-        "under it now: wait for the ancestor to close, then release it, where that ancestor is not the tree's root. " +
+        "under it now. Unless the ancestor's pull request has merged, ask the role that works its phase to take it back with " +
+        "request_backward_move. Or, where the ancestor is not the tree's root, call the same operation again once it has closed. " +
         "The controller's read_state with no field returns a summary of the daemon's whole state — the project, the pause " +
         "that stands or the last one ended, admission, how many wakes the daemon's pacing holds and when the next is due, how " +
         "many give-ups each intake consumer has open and the newest stream sequence among them, each " +
@@ -1031,8 +1221,12 @@ export function createLegionTool(deps: {
         "stands), and for a pod a pause holds (POD_HELD_BY_PAUSE): the hold of a pause that began after the daemon read " +
         "the project as running, or a hold the resume left on a pod until a role of that pod is running again; neither " +
         "opens a round. " +
-        "fresh_session (issue, role) starts one agent again in a new session, leaving behind the session it ran in: the daemon " +
-        "stops the agent if it runs, forgets the session, and starts the agent, which loses everything that session held. A " +
+        "fresh_session (issue, role, and optionally claim) starts one agent again in a new session, leaving behind the session it ran in: the daemon " +
+        "stops the agent if it runs, forgets the session, and starts the agent, which loses everything that session held. " +
+        "issue and role reach the agent that works the role's step that started last (the step the task stands at, where it is " +
+        "that role's); two claims of one issue can hold one role, so name the " +
+        "other one by the token a notice gives (claim), which the daemon refuses for a token of another issue (INVALID_CLAIM) " +
+        "and for a claim that holds another role (CLAIM_NOT_OF_ROLE); compact takes claim the same way. A " +
         "phase worker that comes back owing no task is started through its issue's current phase, so it has that phase's work. " +
         "The answer is empty when the agent came back and its start is under way or queued: the daemon answers once it has " +
         "written the agent's claim launching, or once it has queued the start of the agent's phase, which runs at once while " +
@@ -1209,12 +1403,27 @@ export function createLegionTool(deps: {
             // Validated whole before its grant is minted with the registration's secret. The
             // daemon decides which agents it reaches.
             const issue = requiredString(parameters, operation, "issue");
-            const role = LEGION_ROLES.find((candidate) => candidate === parameters.role);
-            if (role === undefined) {
-              throw new Error(`${operation} requires role ${LEGION_ROLES.join(", ")}`);
+            const role = parameters.role;
+            if (typeof role !== "string" || !isStepRole(role)) {
+              throw new Error(
+                `${operation} requires role ${LEGION_ROLES.join(", ")}, a role of the deployment or a role of the issue's plan`
+              );
+            }
+            // A claim the controller names by its token (the stranded token's contract entry) is
+            // sent only when named, since a daemon below that entry refuses the member as unknown.
+            // Only the two recoveries take the field (`OPERATION_FIELDS`), so the other four are
+            // refused it before this check reads it.
+            const named = parameters.claim;
+            if (named !== undefined && (typeof named !== "string" || named.trim() === "")) {
+              throw new Error(`${operation}'s claim is a claim token, as a notice names it`);
             }
             const { grantId } = await controllerGrant(active.sessionID);
-            return await agentAction(client, operation, { grantId, issue, role });
+            return await agentAction(client, operation, {
+              grantId,
+              issue,
+              role,
+              ...(named === undefined ? {} : { claim: named }),
+            });
           }
           // The project's pause and its resume name no issue: the daemon acts on its own project.
           // Each is validated whole before its grant is minted, and each answer is the daemon's
@@ -1447,6 +1656,110 @@ export function createLegionTool(deps: {
             await retryWhileDaemonRestarts(
               "sign_off",
               async () => client.signOff({ grantId: await mintClaimGrant(client, active), issue }),
+              restart
+            );
+            return jsonSuccess({});
+          }
+          case "complete_step": {
+            // The owner of an issue's steps is that issue's own architect (the daemon's
+            // NOT_THE_OWNER for any other), which this session is for its own issue alone.
+            const issue = requiredString(parameters, operation, "issue");
+            if (issue !== active.issue) {
+              throw new Error(
+                `complete_step reports a step of ${active.issue}, the issue this session is the architect of. ${issue}'s steps are its own architect's`
+              );
+            }
+            const step = parameters.step;
+            if (typeof step !== "number" || !Number.isSafeInteger(step) || step < 0) {
+              throw new Error(
+                "complete_step's step is a whole number of 0 or more: the place of the step you report in your issue's task, 1 for its first, as its owner-step notice names it"
+              );
+            }
+            const summary = requiredString(parameters, operation, "summary");
+            const { verdict, return_to: returnTo, commit } = parameters;
+            if (verdict !== undefined && verdict !== "pass" && verdict !== "fail") {
+              throw new Error("complete_step's verdict is pass or fail");
+            }
+            // The daemon's own rules, refused in its words before anything is read or minted
+            // (RETURN_TO_NEEDS_FAIL, PLAN_RATING_INPUT).
+            if (returnTo !== undefined && verdict !== "fail") {
+              throw new Error(
+                "complete_step names return_to without the verdict fail. Only the report of a step that failed names the step its task returns to. Send it again without return_to"
+              );
+            }
+            const { plan_rating: planRating, plan_reason: planReason } = parameters;
+            const lone = legionPlanRatingLoneField(
+              planRating as number | undefined,
+              planReason as string | undefined
+            );
+            if (lone !== undefined) throw new Error(planRatingLoneRefusal(operation, lone));
+            // The run the report answers, by the whole identity its owner-step notice names: the
+            // task and the run the agent gives, else those of the newest owner-step of the step
+            // this session was shown (`newestOwnerStep`). With neither the tool sends nothing.
+            const given = completeStepRun(parameters);
+            const told = newestOwnerStep(
+              context.sessionManager.getBranch?.() ?? context.sessionManager.getEntries(),
+              issue,
+              step
+            );
+            const task = given.task ?? told?.task;
+            const run = given.run ?? told?.run;
+            if (task === undefined || run === undefined) {
+              throw new Error(
+                `complete_step names the run it reports by its task and its run, which the step's owner-step notice names (its ownerStep's task and starts), and no owner-step of step ${step} of ${issue} reached this session: give task and run as that notice names them. Nothing was sent`
+              );
+            }
+            // The report is built once, at the call, before any read of the daemon where the
+            // notice names the step's role and phase: the record and the commit a retry sends are
+            // the ones read now, and a retry renews only its grant. Where no notice names them,
+            // the report is built from the issue's record at the first attempt that reads it.
+            const reportOf = async (
+              phase: LegionPhase,
+              role: LegionStepRole | undefined
+            ): Promise<HandoffReport> => {
+              if (OWNER_REVIEW_PHASES[phase] === true) {
+                if (typeof commit !== "string" || commit === "") {
+                  throw new Error(
+                    "complete_step of a review step names the commit you reviewed (commit): the daemon records it as the commit the step's next run reads from, and this tool takes none from the workspace, which can move under you. Nothing was sent"
+                  );
+                }
+                const read =
+                  role !== undefined && phase === "reviewing"
+                    ? await handoffReport(phase, role)
+                    : {};
+                return { ...read, commit };
+              }
+              return role === undefined ? {} : handoffReport(phase, role);
+            };
+            let report = told === undefined ? undefined : await toldReport(told, reportOf);
+            // Retried whole while the daemon restarts, but for the report: a fresh grant is minted
+            // on each attempt, and a repeat after a report that landed finds its run ended
+            // (OWNER_STEP_NOT_RUNNING) and changes nothing.
+            await retryWhileDaemonRestarts(
+              "complete_step",
+              async () => {
+                if (report === undefined) {
+                  const record = await recordFrom(client, issue);
+                  report = await reportOf(
+                    record.phase,
+                    record.phase === "step" ? record.stepRole : OWNER_PLACE_ROLES[record.phase]
+                  );
+                }
+                return client.completeStep({
+                  grantId: await mintClaimGrant(client, active),
+                  issue,
+                  step,
+                  task,
+                  run,
+                  summary,
+                  ...(verdict === undefined ? {} : { verdict }),
+                  ...report,
+                  ...(returnTo === undefined ? {} : { returnTo: returnTo as number }),
+                  ...(planRating === undefined
+                    ? {}
+                    : { planRating: planRating as number, planReason: planReason as string }),
+                });
+              },
               restart
             );
             return jsonSuccess({});

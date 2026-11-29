@@ -45,8 +45,8 @@ func stoppedAtTesting(t *testing.T, pool *pgxpool.Pool, engine *Engine) record.I
 func stopsAtTesting(t *testing.T, pool *pgxpool.Pool, engine *Engine, root record.Issue) record.Issue {
 	t.Helper()
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester")
-	move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
-	move(t, pool, engine, root.Key, TriggerImplementationReady, "", record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 	if result := applyFacts(t, pool, engine)("stop", ownersStop(t, root, "a")); result.Refusal != nil {
 		t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
 	}
@@ -75,7 +75,7 @@ func TestATodoOnAStoppedRootStartsItsTaskAtStepOne(t *testing.T) {
 		engine, logged := loggedEngine()
 		root := stoppedAtTesting(t, pool, engine)
 		stopped := taskOf(t, pool, engine, root.Key)
-		entry := roleRowOf(t, pool, engine, root.Key, claim.RoleImplementer).Entry
+		entry := topEntryOf(t, pool, root.Key)
 		writes, statuses, prompts := len(stepWrites(t, pool, root.Key)), len(statusWrites(t, pool, root.Key)), len(hookPrompts(t, pool))
 		logged.Reset()
 
@@ -103,9 +103,9 @@ func TestATodoOnAStoppedRootStartsItsTaskAtStepOne(t *testing.T) {
 			t.Fatalf("the todo fired %d hook prompts, want none", got-prompts)
 		}
 		row := roleRowOf(t, pool, engine, root.Key, claim.RoleImplementer)
-		if row.Entry != entry+1 || !row.EntryMovedBack || !strings.Contains(row.EntryTask, restartedBy) {
-			t.Fatalf("the implementer's row has entry %d (moved back %v) and task %q, want entry %d, raised as a move back, whose task holds %q",
-				row.Entry, row.EntryMovedBack, row.EntryTask, entry+1, restartedBy)
+		if row.Entry <= entry || !row.EntryMovedBack || !strings.Contains(row.EntryTask, restartedBy) {
+			t.Fatalf("the implementer's row has entry %d (moved back %v) and task %q, want above the previous entry %d, raised as a move back, with its task holding %q",
+				row.Entry, row.EntryMovedBack, row.EntryTask, entry, restartedBy)
 		}
 		starts := superviseRowsOf(t, pool, root.Key, "start")
 		if start := starts[len(starts)-1]; start.Role != claim.RoleImplementer || start.Phase != phase.Implementing || start.Entry != row.Entry || start.Task != row.EntryTask {
@@ -355,8 +355,8 @@ func TestEachReleaseOutOfHeldQueuesTheReconcileOfNewsItsHoldOwedNothing(t *testi
 				seedGate(t, pool, record.DesignGate{Issue: root.Key, ArtifactID: gateDoc, LatestVersion: 3, ApprovedVersion: new(3), EverOpened: true})
 				seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
 				stepChild(t, pool, heldParentChild, phase.Implementing, nil)
-				move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
-				move(t, pool, engine, root.Key, TriggerImplementationReady, "", record.PhaseRow{})
+				move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+				move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 				approveReview(t, pool, engine)
 				held := issueOf(t, pool, engine, root.Key)
 				if !record.HeldForChildren(held) {

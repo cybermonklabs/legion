@@ -29,9 +29,10 @@ import (
 // closed (issue_close: retired, its session kept for a later todo). Its pod goes either way, and
 // the disk it ran on with it, so its Sandbox is deleted either way (record.IssueSuspend), while
 // its parent keeps running in a pod of its own. A child closed as done at its merge still owes its
-// production check, where the project opens one (Engine.checkRole): five of its claims are
-// closed, the checking role's is not, no IssueSuspend is written, and the check opens in that
-// role's live session; the check's close writes the suspension (closeCheck). A project whose
+// production check, where the project opens one (Engine.checkRole): every claim of it is closed
+// but the claim of the worker on the checking role's step (record.WorkerClaim), no IssueSuspend
+// is written, and the check opens in that claim's live session; the check's close writes the
+// suspension (closeCheck). A project whose
 // `production_check` is off checks nothing in production, so its merged child close is like any
 // other done: every claim is closed and the Sandbox deleted with the pod and the disk it ran on.
 // A done child set back to todo opens a new run, and each of its claims comes back on the session
@@ -181,15 +182,20 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 	if status == "done" {
 		op = "issue_close"
 	}
-	// The close spares the roles that still work the issue after it: the checking role of a merged
-	// child, the agent of the retro the close starts or keeps, and the agent of a retro after an
+	// The close spares the claims that still work the issue after it: the claim of the worker on
+	// the checking role's step of a merged child (Engine.workerClaim, the claim the check's close
+	// reaches), the agent of the retro the close starts or keeps, and the agent of a retro after an
 	// earlier close that is still open.
-	var spared []claim.Role
+	var spared []claim.Token
 	if merged && e.checkRole() != "" {
-		spared = append(spared, e.checkRole())
+		checking, err := e.workerClaim(ctx, tx, issue, e.checkRole())
+		if err != nil {
+			return err
+		}
+		spared = spareClaim(spared, checking)
 	}
 	if plan.kind != retroCloseNone {
-		spared = spareRole(spared, plan.agent)
+		spared = spareClaim(spared, plan.agent)
 	}
 	if spared, err = e.spareRetroAgent(ctx, tx, issue, spared); err != nil {
 		return err
@@ -295,7 +301,7 @@ func (e *Engine) endTaskWithLeave(ctx context.Context, tx pgx.Tx, issue *record.
 	if err != nil {
 		return err
 	}
-	if err := e.moveTask(ctx, tx, issue, &w, phase.Done, leaveState(w, status)); err != nil {
+	if err := e.moveTask(ctx, tx, issue, &w, phase.Done, w.Place, leaveState(w, status)); err != nil {
 		return err
 	}
 	issue.Hold, issue.Awaiting, issue.ChildrenWait = nil, nil, nil
@@ -460,8 +466,8 @@ func awaitsMerge(issue record.Issue) bool {
 
 // InWorkflow says whether an issue is in the workflow: its status is one the workflow runs in and
 // its phase short of done. One still admitted counts, since it will run — a root reopened inside
-// its linger (admit's readmit) stands in `admitted` with no role's phase until its architect
-// reaches planning, and is running again from the reopen. It is the production check's "runs
+// its linger (admit's readmit) stands in `admitted` with no role's phase until its gate opens its
+// task's first step, and is running again from the reopen. It is the production check's "runs
 // again" predicate (check.go) and the outbox's (checkLookHolds): a look of an issue that runs
 // again would resume the implementer and relaunch its Sandbox under the run, so none starts.
 //
@@ -470,29 +476,6 @@ func awaitsMerge(issue record.Issue) bool {
 // added to it moves admission, the linger, the production check and the release gate together.
 func InWorkflow(issue record.Issue) bool {
 	return issue.Standing().InWorkflow(record.OutOfWorkflow)
-}
-
-// runningTree is issue's tree's root, and whether the daemon is running that tree: the root is
-// recorded, holds an admission slot, and does not linger. byKey and slotted are one read of the
-// issues and one of the slots, indexed (indexIssues). The boot's resume and the status repair both
-// ask it, so the rule is stated once: a root waiting for a slot can carry a workflow phase of its
-// own, and a lingering tree runs nothing.
-func runningTree(byKey map[string]record.Issue, slotted map[string]bool, issue record.Issue) (record.Issue, bool) {
-	root, ok := byKey[issue.Tree]
-	return root, ok && slotted[root.Key] && !root.Lingers()
-}
-
-// indexIssues is issues by key and the keys slots holds, the pair runningTree reads.
-func indexIssues(issues []record.Issue, slots []record.Slot) (map[string]record.Issue, map[string]bool) {
-	byKey := make(map[string]record.Issue, len(issues))
-	for _, issue := range issues {
-		byKey[issue.Key] = issue
-	}
-	slotted := make(map[string]bool, len(slots))
-	for _, slot := range slots {
-		slotted[slot.Issue] = true
-	}
-	return byKey, slotted
 }
 
 // beginLinger suspends the root's whole tree and arms its linger deadline, ending the root's hold
@@ -512,12 +495,12 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 	if err != nil {
 		return err
 	}
-	spared := map[string][]claim.Role{}
+	spared := map[string][]claim.Token{}
 	for _, retro := range open {
-		spared[retro.Issue] = spareRole(spared[retro.Issue], retro.Agent)
+		spared[retro.Issue] = spareClaim(spared[retro.Issue], retro.Agent)
 	}
 	if rootRetro != "" {
-		spared[root.Key] = spareRole(spared[root.Key], rootRetro)
+		spared[root.Key] = spareClaim(spared[root.Key], rootRetro)
 	}
 	root.LingerUntil = &until
 	// The root's leave writes it done, and ends its task where it stands (endTaskWithLeave).
@@ -596,7 +579,8 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 // most.
 //
 // What the close does around the hand-over, for a member handed over under either rule: the same
-// expiry still queues a tree_close for every role of every member and a workspace removal for
+// expiry still queues a tree_close for each claim of every member — one for each stored claim, and
+// one by role for each role whose worker claim is none of those — and a workspace removal for
 // every member, handed over or not (lingerExpired), so a handed member's claims are retired, their
 // sessions kept, and its workspace removed here with the rest of the tree. Its workspace comes
 // back when the first start of its new generation reaches one of those retired claims (the
@@ -610,9 +594,10 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 //
 // The non-done clause reads the member's phase itself rather than a predicate written over a
 // hold, because the phase is the spec's own rule and a hold from the merge phase is a state no
-// live daemon writes: a hold is written only where phase.RoleFor(issue.WorkingPhase()) is the
-// role whose claim died (claimFailed), and the merger holds that phase, so its own death leaves
-// the issue held from merging with its claim failed rather than held from a phase nobody works.
+// live daemon writes: a hold is written only where the claim that died works the step of the role
+// that works issue.WorkingPhase() (claimFailed), and the merger holds that phase, so its own death
+// leaves the issue held from merging with its claim failed rather than held from a phase nobody
+// works.
 func (e *Engine) unfinishedHandOvers(ctx context.Context, tx pgx.Tx, root record.Issue, members []record.Issue) ([]record.Issue, error) {
 	done := root.Status == "done"
 	var handed []record.Issue
@@ -781,18 +766,29 @@ func (e *Engine) checksTheLingerWaitsOn(ctx context.Context, tx pgx.Tx, tree str
 }
 
 // closeTreeRows queues the close of root's tree over members, its issues: a tree_close of every
-// role of every member and the removal of every member's workspace. Each row names the root
-// generation whose linger it closes: a member keeps its own generation across re-admission, so only
-// that tells this linger's rows from a later one's. The linger's expiry writes them for every
-// member but one whose retro after its close is open (lingerExpired). The close the end of the
-// tree's last open retro queued writes them for each member whose retro after a close ended at
-// the linger's deadline or later, and for the root where a retro's wake brought its architect
-// back or where the tree's cleanup is not reserved yet, so that a tree_close of the tree reserves
-// that cleanup even once each such member has left the tree (closeAfterRetros, rootCloseOwed).
+// claim of every member, and the removal of every member's workspace. The rows reach the claims
+// every request of every claim of a member reaches (claimTargets): each stored claim by its token,
+// so each of two claims of one issue that hold one role (record.WorkerClaim) gets its close, and
+// each role the member can hold — each of Legion's six and each role the deployment defines that
+// ran on it (record.IssueRoles) — whose step's claim is none of those by the role alone, so a claim
+// that comes up after this read gets its close when the row runs. The tree's cleanup waits for every
+// claim these rows reach. Each row names the root generation whose linger it closes: a member
+// keeps its own generation across re-admission, so only that tells this linger's rows from a
+// later one's. The linger's expiry writes them for every member but one whose retro after its
+// close is open (lingerExpired). The close the end of the tree's last open retro queued writes
+// them for each member whose retro after a close ended at the linger's deadline or later, and for
+// the root where a retro's wake brought its architect back or where the tree's cleanup is not
+// reserved yet, so that a tree_close of the tree reserves that cleanup even once each such member
+// has left the tree (closeAfterRetros, rootCloseOwed).
 func (e *Engine) closeTreeRows(ctx context.Context, tx pgx.Tx, root record.Issue, members []record.Issue) error {
 	for _, member := range members {
-		for _, role := range claim.Roles {
-			closeRow := record.SuperviseRequest{Op: "tree_close", Tree: member.Tree, Role: role, Generation: member.Generation, Linger: root.Generation}
+		targets, err := e.claimTargets(ctx, tx, member)
+		if err != nil {
+			return err
+		}
+		for _, target := range targets {
+			closeRow := record.SuperviseRequest{Op: "tree_close", Tree: member.Tree, Role: target.role, Claim: target.token,
+				Generation: member.Generation, Linger: root.Generation}
 			if err := e.enqueue(ctx, tx, member.Key, closeRow); err != nil {
 				return err
 			}

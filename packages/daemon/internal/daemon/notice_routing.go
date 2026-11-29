@@ -46,9 +46,10 @@ var errNoticeWaits = wait.New("the notice waits for its architect")
 var errNoticeUnroutable = errors.New("the notice has no architect to go to")
 
 // errNoticeRowGone is a notice row, or a controller notice row, deleted while the runner held its
-// lease: a catch-up a newer ready dropped (record.Store.DropCatchUps), or a changes request, or
-// its relay to the controller, the person's approval followed that a clear of its generation
-// dropped (record.Store.DropQueuedChanges).
+// claim: a catch-up naming no kept decisions that a newer ready dropped
+// (record.Store.DropCatchUps; a catch-up carrying kept decisions is kept while a row of its
+// telling holds a claim), or a changes request, or its relay to the controller, the person's
+// approval followed that a clear of its generation dropped (record.Store.DropQueuedChanges).
 var errNoticeRowGone = errors.New("the notice row was deleted under its lease")
 
 // changesSuperseded is a changes request the person's approval followed: the gates stillOwed read
@@ -272,14 +273,17 @@ func earlierNoticeFor(tree treeSnapshot, architect claim.Token, runs func(claim.
 // will not hold its role again or, for a child's catch-up, once the child is out of the workflow
 // by its status or its phase (deliverNotice's record.InWorkflow), since a park leaves that claim
 // suspended rather than ended. A root's catch-up gets no such check: besides the endings every
-// notice has, catchUpSuperseded, stoppedWithTree and architectEnded end it. Every other notice
+// notice has, catchUpSuperseded, stoppedWithTree and architectEnded end it. An owner-step goes to
+// the owner of its issue's acceptance by rule (record.OwnerClaim), the issue's own architect,
+// whether its claim runs or not, since the acceptance is that owner's and no architect above it
+// is told it: it waits for that claim, as a catch-up does. Every other notice
 // goes to the architect that owns its issue (record.OwningArchitect), by runs, from the issue's
 // parent for a notice the architect above it must hear (record.NoticeStartsAtParent). The
 // publish (deliverNotice), the fence (earlierNoticeFor) and a ready's release (releaseWaiting)
 // all ask this, so each finds a notice the same architect. project is the tree's claim project
 // token.
 func noticeArchitect(project string, tree map[string]record.Issue, issue record.Issue, notice record.Notice, runs func(claim.Token) bool) (claim.Token, error) {
-	if notice.CatchUp != nil {
+	if notice.CatchUp != nil || notice.Kind == record.OwnerStepNotice {
 		return claim.NewToken(project, issue.Key, claim.RoleArchitect)
 	}
 	return record.OwningArchitect(project, tree, issue, record.NoticeStartsAtParent(notice.Kind, notice.Role), runs)

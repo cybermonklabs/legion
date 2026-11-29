@@ -39,8 +39,9 @@ An enabled DDL event trigger voids the exemption, and a UNIQUE build is refused,
 A Dispatch release rolls, so the old build and the new build run against this schema at once, and nothing at boot refuses a schema newer than the binary knows.
 A change is therefore expand-then-contract across two releases:
 the expanding migration adds, with a default or a backfill, and the release that ships it writes both shapes, while the migration that drops, renames or narrows ships no earlier than the next release, once no running build reads the old shape.
-No migration is an exception:
+No migration is an exception but one:
 a change that cannot be written that way is split into releases that can, so no release stops every server process.
+The exception is `20261124213825_issue_role_holders_by_session`, which drops the key on `(issue_key, role)` of `issue_role_holders` that the release before's role-holder publication names in its `on conflict` (`../../../cmd/dispatch/README.md`, "Database migrations", beside `0117`): while both builds serve, a publication that reaches the release before answers `500`, the Legion daemon, the table's one writer, retries it until a server of the new release takes it, and nothing is lost; the release before's reads of the table answer as they did.
 The same rule holds for everything else the two builds share (request bodies and routes, query values, socket frames, response members, stored documents, NATS stream and consumer settings and subjects, messages, and settings), and the two-build test checks it (`go test -tags twobuild ./cmd/dispatch`).
 **Messages:** envelope and payload members are additive, and every consumer ignores a member it does not know;
 a consumer ignores an event type or `kind` it does not know, and acks it;
@@ -157,12 +158,14 @@ This includes an event that a transaction still open will commit.
 
 3. B, the oldest `created_at` of the events above the cursor, read in a later statement with its own snapshot, which checks the cursor against the newest event again.
 
-4. The reach: the earliest of A, B and T0 less 1 s, less 1 µs.
+4. The reach: the earliest of A, B and T0 less the margin, 1 s, less 1 µs.
 
 A transaction open at step 2 is in A.
 A transaction that commits after step 2 and before step 3 is in B.
 A transaction that starts after step 2 started after T0.
-The 1 s covers the moment between the start of a transaction and its report of `xact_start`.
+The margin covers the moment between the start of a transaction and its report of `xact_start`.
+It is a parameter of `ComputeTextVersionsReach`: zero is 1 s, which every serving process uses.
+A test may pass a shorter one, through `Store.TextVersionsReachMargin` and the fill's own field, so its waits on the database's clock pass it sooner; no deployment sets either.
 No value is computed, and the stored reach stands, while a backend that can write an event is in a transaction whose start this role cannot read.
 The same is true while the cursor is more than 5,000 events behind the newest event, and while it is past the newest event after a reset of the log that the fill has not found yet.
 The fill stores the reach in each batch's transaction and never lowers it, and a reset of the event log sets it to null.

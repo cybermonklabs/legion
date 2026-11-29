@@ -68,10 +68,10 @@ func ownersPlanRows(t *testing.T, key, root string, generation uint64, task reco
 	version := record.PlanVersion{Issue: key, Generation: generation, Version: 1, ArtifactID: pathsArtifact, Source: record.PlanSourceOwner,
 		GivenBy: architectClaim(t, root), GivenAt: fixedNow.Add(-time.Hour)}
 	task.Issue, task.Generation, task.Task, task.PlanVersion, task.BlockText = key, generation, "a", 1, "Build the widget."
-	steps := []record.PlanStep{
+	steps := record.NameAgents(nil, nil, nil, []record.PlanStep{
 		{Issue: key, Generation: generation, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
 		{Issue: key, Generation: generation, Task: "a", Position: 2, Role: "reviewer", Type: "review"},
-	}
+	})
 	return version, []record.PlanTask{task}, steps
 }
 
@@ -100,6 +100,7 @@ func seedDefaultPlan(t *testing.T, pool *pgxpool.Pool, key string, generation ui
 		steps[i] = record.PlanStep{Issue: key, Generation: generation, Task: "default", Position: i + 1, Role: role, Type: types[i]}
 	}
 	steps[4].AgentKey = "owner"
+	steps = record.NameAgents(nil, nil, nil, steps)
 	inTx(t, pool, func(tx pgx.Tx) {
 		if err := record.NewStore().PutPlan(context.Background(), tx, version, tasks, steps); err != nil {
 			t.Fatalf("seed the default plan of %s at generation %d: %v", key, generation, err)
@@ -324,9 +325,9 @@ func assertCarriedOrphan(t *testing.T, pool *pgxpool.Pool, want phase.Phase, hol
 }
 
 // carriedPlan is stored as it stands at generation 1, copied to generation 2 with each task where
-// it stood (record.Store's CarryPlan with carried).
+// it stood and each role of the plan (record.Store's CarryPlan with carried).
 func carriedPlan(stored *record.StoredPlan) *record.StoredPlan {
-	carried := &record.StoredPlan{Version: stored.Version, Steps: map[string][]record.PlanStep{}}
+	carried := &record.StoredPlan{Version: stored.Version, Steps: map[string][]record.PlanStep{}, Roles: []record.PlanRole{}}
 	carried.Version.Generation = 2
 	for _, task := range stored.Tasks {
 		task.Generation = 2
@@ -337,6 +338,10 @@ func carriedPlan(stored *record.StoredPlan) *record.StoredPlan {
 			step.Generation = 2
 			carried.Steps[task] = append(carried.Steps[task], step)
 		}
+	}
+	for _, role := range stored.Roles {
+		role.Generation = 2
+		carried.Roles = append(carried.Roles, role)
 	}
 	return carried
 }
@@ -510,6 +515,19 @@ func TestAPlanGivenBeforeTheIssueIsRecordedWaitsThroughTheRootsReadmission(t *te
 			pool := migratedPool(t)
 			admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
 			lingeringRoot(t, pool)
+			// Each role of the root ran, so each holds a stored claim: the linger's close writes one
+			// row for each stored claim of each member (the workflow's lingerExpired).
+			for _, role := range claim.Roles {
+				token, err := claim.NewToken("legion", pathsRoot, role)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := pool.Exec(context.Background(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
+					state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+					values ($1, 'legion', $2, $2, $3, 1, '', '', 'suspended', 0, 0, 0, 0)`, string(token), pathsRoot, string(role)); err != nil {
+					t.Fatalf("store the %s's claim of %s: %v", role, pathsRoot, err)
+				}
+			}
 			var waiting *record.StoredPlan
 			if tc.given {
 				waiting = seedOwnersPlan(t, pool, pathsChild, pathsRoot, 0, record.PlanTask{State: record.TaskWaiting})

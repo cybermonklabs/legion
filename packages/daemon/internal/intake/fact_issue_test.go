@@ -72,6 +72,7 @@ func TestIssueOfAnswersEachFactThatNamesOneIssue(t *testing.T) {
 		"BasePush":                    BasePush{},
 		"DaemonBooted":                DaemonBooted{},
 		"CutoverMergerRepair":         CutoverMergerRepair{},
+		"OwnersAcceptanceRepair":      OwnersAcceptanceRepair{},
 		"MergeHoldsChanged":           MergeHoldsChanged{},
 		"ListenerWake":                ListenerWake{},
 	}

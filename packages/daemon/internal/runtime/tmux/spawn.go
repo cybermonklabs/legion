@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -125,7 +126,8 @@ func validateSpawnSpec(spec runtime.SpawnSpec, providerKeys []string, operatorEn
 		return err
 	}
 	// The token names the pane's secret files, and it is one file name: the shared validation
-	// above holds it to the one claim.NewToken derives, which has no separator in it.
+	// above holds it to the token of an agent of the spec's issue (claim.AgentToken), which has no
+	// separator in it.
 	token := string(spec.Claim)
 	refuse := func(format string, args ...any) error {
 		return fmt.Errorf("spawn %s: "+format, append([]any{token}, args...)...)
@@ -216,17 +218,18 @@ func sortedKeys(m map[string]string) []string {
 }
 
 // secretFiles are the files a spec's secrets are written to, under `<state_dir>/secrets`: the
-// boot token as `<claim>`, each other secret as `<claim>-<lowercased name>`, so one claim token
-// names every file its pane holds (TmuxRuntime.paneEnvPairs, runtime-tmux.ts; extraSecretName,
-// secrets.ts). The boot token's pointer is LEGION_BOOT_TOKEN_FILE and comes first; the rest follow
-// sorted by name.
+// boot token as `<claim>`, each other secret as `<claim>-<lowercased name>`
+// (runtime.SecretFileName), so one claim token names every file its pane holds
+// (TmuxRuntime.paneEnvPairs, runtime-tmux.ts; extraSecretName, secrets.ts), and the daemon's prune
+// reads them back by the same names. The boot token's pointer is LEGION_BOOT_TOKEN_FILE and comes
+// first; the rest follow sorted by name.
 func secretFiles(stateDir string, spec runtime.SpawnSpec) []runtime.SecretFile {
 	dir := runtime.SecretsDir(stateDir)
 	files := []runtime.SecretFile{{Variable: "LEGION_BOOT_TOKEN", Path: filepath.Join(dir, string(spec.Claim)), Value: spec.BootToken}}
 	for _, name := range sortedKeys(spec.Secrets) {
 		files = append(files, runtime.SecretFile{
 			Variable: name,
-			Path:     filepath.Join(dir, string(spec.Claim)+"-"+strings.ToLower(name)),
+			Path:     filepath.Join(dir, runtime.SecretFileName(spec.Claim, name)),
 			Value:    spec.Secrets[name],
 		})
 	}
@@ -686,10 +689,17 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 				"claim", spec.Claim, "why", err)
 		}
 	}
+	// A role the plan of the claim's issue defines takes none of the settings the deployment keys
+	// by its name (runtime.SpawnSpec.PlanRole), so its pane names none of the overlays
+	// role_config_files names for a deployment role of that name.
+	roleFiles := r.roleConfigFiles[spec.Role]
+	if spec.PlanRole {
+		roleFiles = nil
+	}
 	pairs := panePairs(spec, PaneInputs{
 		StateDir: r.stateDir, Workspace: workDir, DaemonURL: r.daemonURL, EnvoyURL: r.envoyURL, NATSURLs: r.natsURLs,
 		DispatchURL: r.dispatchURL, DispatchTokenFile: r.dispatchToken, GHOwnersDir: credential.root, GHDefault: ghDefault, GH: r.gh,
-		OperatorEnv: r.operatorEnv, PiConfigFiles: r.piConfigFiles, RoleConfigFiles: r.roleConfigFiles[spec.Role],
+		OperatorEnv: r.operatorEnv, PiConfigFiles: r.piConfigFiles, RoleConfigFiles: roleFiles,
 		Variants: spec.Variants, LeakCheck: leakCheck, LeakCheckManifestSHA256: r.leakCheckManifestSHA256,
 	}, files)
 	return r.openPane(ctx, spec, ghDefault, paneCommand(append(pairs, backendPairs...), command))
@@ -718,17 +728,23 @@ type launchGitHubCredential struct {
 // its default the first owner (runtime.GitHubCredential).
 //
 // It writes nothing: a mint is a network call, made before the launch lock, and the claim's
-// directories are written only after the refusal (writeGitHubCredential).
+// directories are written only after the refusal (writeGitHubCredential). It is one claim's one
+// ask, so it builds no walk's memo (appauth.ClaimBundle).
 func (r *Runtime) mintGitHubCredential(ctx context.Context, spec runtime.SpawnSpec) (launchGitHubCredential, error) {
 	if r.gitHubCredential == nil {
 		return launchGitHubCredential{}, nil
 	}
-	var bundle ghconfig.Bundle
+	// The pane holds the App of the step its claim does now (runtime.SlotRole), which is the
+	// claim's stored role: the spec's role, which the machine builds from it. The controller's
+	// is its own.
+	role := spec.Role
 	var err error
-	if spec.Role == claim.RoleController {
-		bundle, err = r.controllerCredential(ctx, "")
-	} else {
-		bundle, err = r.gitHubCredential(ctx, spec.Role, spec.Repository)
+	if role != claim.RoleController {
+		role, err = runtime.SlotRole(ctx, r.actsAs, spec.Claim, spec.Role)
+	}
+	var bundle ghconfig.Bundle
+	if err == nil {
+		bundle, err = appauth.ClaimBundle(ctx, r.gitHubCredential, r.controllerCredential, spec.Issue, role, spec.Repository, "")
 	}
 	noOwner := spec.Role == claim.RoleController && errors.Is(err, runtime.ErrNoGitHubOwner)
 	if err != nil && !noOwner {
@@ -808,7 +824,7 @@ func (r *Runtime) openPane(ctx context.Context, spec runtime.SpawnSpec, ghDefaul
 		Incarnation: incarnation{pid: report.pid, ticks: ticks}.String(),
 		Tmux:        &runtime.TmuxLocator{Window: report.window, Pane: report.pane},
 	}
-	r.track(loc, key, spec.Repository, ghDefault)
+	r.track(loc, key, spec.Repository, ghDefault, spec.Role)
 	return loc, nil
 }
 

@@ -1,4 +1,4 @@
-import { type LegionRole, zodSchemaApi } from "@legion/contracts";
+import { type LegionStepRole, zodSchemaApi } from "@legion/contracts";
 import { daemonContract, type PluginManifest } from "@legion/contracts/daemon-contract";
 import {
   LEGION_PHASE_BACKWARD_TARGETS,
@@ -31,7 +31,9 @@ export interface ClaimCapability {
   readonly sessionID: string;
   readonly tree: string;
   readonly issue: string;
-  readonly role: LegionRole;
+  /** One of Legion's six, a role of the deployment (the deployment roles' contract entry) or a
+   * role of the issue's plan. */
+  readonly role: LegionStepRole;
   readonly secret: string;
   readonly claimToken: string;
   readonly generation: number;
@@ -152,17 +154,14 @@ const planReason = legionPlanReasonRules(z.string({ error: PLAN_REASON_REQUIRED 
   long: `handoff_complete's plan_reason holds at most ${PLAN_REASON_MOST} characters`,
 });
 
-/** The refusal of a `return_to` that is not the place of a step. */
-const RETURN_TO_REFUSAL =
-  "handoff_complete's return_to is a whole number of 1 or more: the place of a step of your task, 1 for its first";
-
-/** `handoff_complete`'s `return_to`: the step of the issue's running task that a step that failed
- * names for its task to return to, by its place in the task, 1 for its first
- * (`LegionHandoffCompleteRequest`'s `returnTo`, which goes on the wire). */
-const returnTo = z
-  .number({ error: RETURN_TO_REFUSAL })
-  .int({ error: RETURN_TO_REFUSAL })
-  .min(1, { error: RETURN_TO_REFUSAL });
+/** `op`'s `return_to`: the step of the issue's running task that a step that failed, or a move
+ * back, names for its task to return to, by its place in the task, 1 for its first (the
+ * `returnTo` of `LegionHandoffCompleteRequest` and of `LegionPhaseBackwardRequest`, which goes on
+ * the wire). Anything else is refused naming the operation. */
+function returnTo(op: "handoff_complete" | "request_backward_move") {
+  const error = `${op}'s return_to is a whole number of 1 or more: the place of a step of your task, 1 for its first`;
+  return z.number({ error }).int({ error }).min(1, { error });
+}
 
 /** The refusal of the fields `refused` that `op` does not take: each named, then once the fields
  * `op` takes (`takes`), so the agent's next call can be right. The one wording every `legion`
@@ -176,6 +175,14 @@ export const unknownFieldsRefusal = (
     ...refused.map((field) => `${op} does not accept field "${field}"`),
     `it takes ${takes.length === 0 ? "none" : takes.join(", ")}`,
   ].join("; ");
+
+/** The refusal of a plan's rating sent without its reason (`lone` `"rating"`), or of its reason
+ * sent without the rating (`"reason"`), as `legionPlanRatingLoneField` names the one that came
+ * alone: the one wording `handoff_complete` and pi-legion's `complete_step` refuse it in. */
+export const planRatingLoneRefusal = (op: string, lone: "rating" | "reason"): string =>
+  lone === "rating"
+    ? `${op} names plan_rating without plan_reason: send the rating of the plan with one sentence of why, the two together`
+    : `${op} names plan_reason without plan_rating: send the reason with the rating of the plan, a whole number from ${LEGION_PLAN_RATING_LEAST} to ${LEGION_PLAN_RATING_MOST}, the two together`;
 
 /** One operation's arguments: `op` and `shape`, and nothing else. */
 const operation = <Op extends PhaseOp, Shape extends z.ZodRawShape>(op: Op, shape: Shape) =>
@@ -225,23 +232,18 @@ export const PhaseOpArguments = z.discriminatedUnion(
       look_id: lookID.optional(),
       plan_rating: planRating.optional(),
       plan_reason: planReason.optional(),
-      return_to: returnTo.optional(),
+      return_to: returnTo("handoff_complete").optional(),
     })
       // A rating of the plan carries its reason, and the daemon takes neither alone
       // (PLAN_RATING_INPUT, the contract's `legionPlanRatingLoneField`): one without the other is
       // refused with the call's other problems, naming the one missing.
       .refine(
         (args) => legionPlanRatingLoneField(args.plan_rating, args.plan_reason) !== "rating",
-        {
-          error:
-            "handoff_complete names plan_rating without plan_reason: send the rating of the plan with one sentence of why, the two together",
-        }
+        { error: planRatingLoneRefusal("handoff_complete", "rating") }
       )
       .refine(
         (args) => legionPlanRatingLoneField(args.plan_rating, args.plan_reason) !== "reason",
-        {
-          error: `handoff_complete names plan_reason without plan_rating: send the reason with the rating of the plan, a whole number from ${LEGION_PLAN_RATING_LEAST} to ${LEGION_PLAN_RATING_MOST}, the two together`,
-        }
+        { error: planRatingLoneRefusal("handoff_complete", "reason") }
       ),
     operation("request_backward_move", {
       // The issue the move names: an architect's move names the issue it returns from accepting
@@ -258,6 +260,9 @@ export const PhaseOpArguments = z.discriminatedUnion(
             : "request_backward_move requires to",
       }),
       reason: requiredString("request_backward_move", "reason"),
+      // The step the move returns to, by its place in the task: the daemon takes the place and
+      // refuses a `to` that is not the phase that step runs as.
+      return_to: returnTo("request_backward_move").optional(),
     }),
     // The signal carries one field of the agent's: the round its update message named, which the
     // daemon takes the answer for and no other. The claim says who answers, and the plugin
@@ -340,24 +345,26 @@ export const PHASE_OP_SENTENCES = {
     "counted as `heldByPause` and left out of those seconds, since its wait measures the pause. A release that suspended no role is woken by " +
     "nothing, so the pod-hours released and the woken share count the releases that suspended a role alone. ",
   requestBackwardMove:
-    "request_backward_move returns an issue to an earlier phase (`to`, `reason`). A phase worker moves its own issue. " +
+    "request_backward_move returns an issue to an earlier phase (`to`, `reason`, `return_to`). A phase worker moves its own issue. " +
     "The architect that owns an issue in accepting moves it, named by `issue`, back to the phase of an earlier step of its task. " +
-    "That move counts no review round: only a review that requests changes counts one. ",
+    "A move back counts no review round: only a review's request for changes or the fail of a step of the type review counts one. " +
+    "A move to `step` goes to the one earlier step that runs as `step`. Where two do, `return_to` names the one, by its place in the task. " +
+    "A move to another phase that two earlier steps run as goes to the later of them, unless `return_to` names the earlier one. ",
   readBuild:
     "read_build reports the build this process runs: the plugin package and version the process loaded, and the contract that build speaks. " +
     "It also reports the contract the daemon states on its answer to the health route. " +
     "That contract is null where the daemon stated none, where the daemon refused the health route and where no answer reached this process at all, and a note of its own says which. " +
     "The two numbers can differ, and the answer shows both. " +
     "Report the version this call answers, never the one at the plugin's path on the image. " +
-    "In a pod, an Oh My Pi role relaunched onto the daemon's contract loads the build that relaunch installed under the role's own state home, " +
+    "In a pod, an Oh My Pi role relaunched onto the daemon's contract loads the build that relaunch installed under its agent's own state home, " +
     "and a Claude Code role installs no plugin: it loads its pod image's own claude-envoy. " +
     "read_build reads no project state. ",
 } as const;
 
 /**
  * What a worker whose completion is refused HANDOFF_STALE_ENTRY does, word for word the text the
- * daemon ends that refusal with (`staleEntryInstruction` in
- * `packages/daemon/internal/api/handoff.go`), so the worker reads one instruction in its tool and
+ * daemon ends that refusal with (`StaleEntryInstruction` in
+ * `packages/daemon/internal/intake/facts.go`), so the worker reads one instruction in its tool and
  * in the refusal. The daemon's golden test writes its constant to
  * `packages/contracts/fixtures/daemon-api/stale-entry.json`, and `legion-phase-ops.test.ts` holds
  * the description below to that file.
@@ -383,24 +390,24 @@ export function legionToolDescription(host: {
   return (
     "Perform the workflow operation the Legion daemon assigned this role. The daemon advances phases; this tool cannot spawn workers. " +
     (host.before ?? "") +
-    "handoff_complete (phase workers alone: the daemon refuses an architect's completion, with ACCEPTANCE_IS_SIGN_OFF where nothing else refuses it first, since an architect accepts with sign_off; " +
+    "handoff_complete (phase workers alone: the daemon refuses an architect's completion, with ACCEPTANCE_IS_SIGN_OFF where nothing else refuses it first, since an architect accepts with sign_off, the architect's own operation, and no architect runs on Claude Code; " +
     "the daemon accepts a completion only from the role working the issue's current phase, " +
     "or a role's first completion of the phase it left, which it records and which moves nothing, " +
     "and the checking role's report that gives `check_opened_at` and `look_id`, or the report of the retro Legion runs after the close, which only the retro's agent makes) reports this phase complete: `summary` (two sentences for the " +
-    "architect), `verdict` pass|fail from the tester alone on a phase completion (the daemon refuses a verdict from " +
+    "architect), `verdict` pass|fail from the tester, a role of the deployment or a role of the issue's plan on a phase completion (the daemon refuses a verdict from " +
     "any other role there) and pass|pending|fail on a production check report (pending: production does not carry the merge " +
     "yet, or carries it with a requirement only the deploy can show still unobserved and a look still to follow; on the check's last look, only for an issue with no such requirement). " +
-    "A tester's fail may name `return_to`, the place of a step of the task its issue runs, 1 for its first: the step the task goes back " +
-    "to; without it, the task goes back to the first implementation step before the step that failed. Only a completion with the verdict " +
-    "fail names it (RETURN_TO_NEEDS_FAIL), a place below 1 is refused (INVALID_RETURN_TO), and so is a step the task cannot go back to " +
+    "A fail of the tester, of a role of the deployment or of a role of the issue's plan may name `return_to`, the place of a step of the task its issue runs, 1 for its first: the step the task goes back " +
+    "to; without it, the task goes back to the first implementation step before the step that failed, and stops where there is none. A completion names it only with the verdict " +
+    "fail (RETURN_TO_NEEDS_FAIL). A place below 1 is refused (INVALID_RETURN_TO), and so is a step the task cannot go back to " +
     "(RETURN_REFUSED). " +
     "A planning, implementing, testing or reviewing phase ends with a handoff record on the " +
     "Dispatch issue: write it with `dispatch handoff-write --issue <issue> --phase <plan|implement|test|review> --body-file <file>` before " +
     "calling. This call reads from Dispatch the newest record of the phase your role works or, once the issue has moved on, of the phase it left, " +
     "and reports it with `commit`, the head that record's body names " +
     "(`head`, the 40-character lower-case commit the work it reports was done against); in implementing, the implementer's must be the commit its " +
-    "workspace stands on, `@-`, pushed to `legion/<issue>@origin`, so push the branch first; retro, the merger's completion and a phase you left with no record, or with an implement record naming no head, report the commit the workspace stands on. It " +
-    "refuses, posting nothing, a phase you work with no record, a Dispatch that does not answer, and, in implementing, an implement record naming no head, an " +
+    "workspace stands on, `@-`, pushed to `legion/<issue>@origin`, so push the branch first; retro, the merger's completion, a step of a role of the deployment or a role of the issue's plan and a phase you left with no record, or with an implement record naming no head, report the commit the workspace stands on. It " +
+    "refuses, posting nothing, a planning, implementing, testing or reviewing phase you work with no record, a Dispatch that does not answer, and, in implementing, an implement record naming no head, an " +
     "implementer's `@-` not yet on `legion/<issue>@origin`, or an implement record whose head is not that pushed `@-`, each naming the remedy. " +
     "A production check report gives `check_opened_at` and `look_id`. " +
     "Copy both from the task of its look, the `Production check of <KEY>` task. " +
@@ -424,12 +431,13 @@ export function legionToolDescription(host: {
     "it needs no handoff and no commit, and the daemon refuses it when that retro is not open (RETRO_NOT_OPEN) or is another agent's (RETRO_AGENT_MISMATCH). " +
     "The daemon refuses " +
     "HANDOFF_SESSION_MISMATCH (another session wrote the record), HANDOFF_NOT_NEW (the record is the one you named for your previous phase: " +
-    "write this phase's handoff), " +
-    "HANDOFF_STALE_ENTRY (this completion is of a phase entry behind the one your role's phases row names, because the phase was entered " +
+    "write this phase's handoff), HANDOFF_NOT_THE_STEPS_WORKER (another claim of your role works the step: end this turn without " +
+    "completing), " +
+    "HANDOFF_STALE_ENTRY (this completion is of a phase entry behind the one your role's phases row of the step the task stands at names, because the phase was entered " +
     `again while your turn ran, and nothing was recorded. ${STALE_ENTRY_INSTRUCTION}), the implementer's completion of implementing with no open ` +
     "pull request on `legion/<issue>` and none recorded " +
     "merged (HANDOFF_NO_PULL_REQUEST: open it; one naming a closed pull request is the architect's to decide); a refused completion changed " +
-    "nothing, so fix what it names and complete again. " +
+    "nothing, so fix what it names and complete again, unless it says to end this turn without completing or not to complete again. " +
     "ready_for_update answers the daemon's update message on this issue's pod: `round` is the round id that message names, and the " +
     "daemon takes your answer for that round alone. The reviewer creates no commit and pushes nothing, so each commit " +
     "and push this description names is not its own, and the merger pushes the merge of the base it made. Push every commit you want kept to the issue branch " +
@@ -438,8 +446,9 @@ export function legionToolDescription(host: {
     "through the round, but a reset or a change of its disk shape still deletes it, so push first there too. If the daemon " +
     "finds work that origin does not hold, it keeps the pod and says so; push that work. A round over a drift that breaks the " +
     "pod replaces the pod anyway. The round ends at the moment the message " +
-    "names. It can end earlier, once every role has answered, no role is in a turn and each role's last report names no running " +
-    "subagent or background job. No answer delays that moment, and the end of a turn is no answer. If a subagent or a background " +
+    "names. It can end earlier, once every agent the round asks has answered, no agent of the issue is in a turn and the last " +
+    "report of each agent in the pod names no running subagent or background job. Two agents of one role answer each for itself. " +
+    "No answer delays that moment, and the end of a turn is no answer. If a subagent or a background " +
     "job finishes after you answer, commit and push what it made. Then call ready_for_update again with the same round. " +
     "The call ends no phase. The daemon holds your next task until your process comes back on the new pod, in this same session. " +
     (host.after ?? "") +
@@ -452,9 +461,9 @@ export function legionToolDescription(host: {
  * `legion.daemonApiVersion` a pack writes, which the client states on every request as
  * `pluginContract` and `read_build` answers beside the daemon's own). It is the host's manifest
  * and never a path on the image: an Oh My Pi role's relaunch onto the daemon's contract installs
- * the plugin pair fresh under the role's state home, so the build at `/opt/legion/pi-legion` is
- * another one. A Claude Code role in a pod installs no plugin, and its build is its image's own
- * claude-envoy. */
+ * the plugin pair fresh under the state home of its claim's agent, which is the same whatever role
+ * the agent's step is on, so the build at `/opt/legion/pi-legion` is another one. A Claude Code
+ * role in a pod installs no plugin, and its build is its image's own claude-envoy. */
 export interface PluginBuild {
   readonly name: string;
   readonly version: string;
@@ -485,11 +494,12 @@ export interface PhaseOpRuntime {
   /** What a completion by `role` reports beside its summary while the issue stands at `phase`
    * (`findHandoffReport` with the pane's environment and Dispatch): the newest record of the
    * phase the role works or, once the issue has moved on, of the phase it left, or `@-` alone where
-   * that left phase has none or the implementer's left record names no head. Throws naming the remedy when the phase the role works has no
-   * handoff record, Dispatch does not answer, or, while the issue stands in implementing, the
+   * that left phase has none or the implementer's left record names no head, or at `step`, the
+   * phase of a role of the deployment or a role of the issue's plan, which writes no record. Throws naming the remedy when the
+   * phase the role works writes records and has none, Dispatch does not answer, or, while the issue stands in implementing, the
    * implementer's record names no head, the commit its workspace stands on is not pushed, or its
    * record's head is not that pushed commit. */
-  readonly handoffReport: (phase: LegionPhase, role: LegionRole) => Promise<HandoffReport>;
+  readonly handoffReport: (phase: LegionPhase, role: LegionStepRole) => Promise<HandoffReport>;
   /** The head of `legion/<issue>@origin` the `ready_for_update` signal reports
    * (`findPushedBranchHead` with the pane's environment): `""` when the branch is not there. A
    * throw leaves the head out of the signal, which is still sent, and the throw's message goes
@@ -522,7 +532,7 @@ export async function mintClaimGrant(
  * about two kilobytes where the whole-project body answers megabytes. The words for an issue
  * the daemon records nothing of are the ones `read_record` answered while it read the project.
  * Every other refusal of the route throws as it came. */
-async function recordFrom(daemon: LegionDaemonClient, issue: string): Promise<LegionIssue> {
+export async function recordFrom(daemon: LegionDaemonClient, issue: string): Promise<LegionIssue> {
   const record = await daemon.record(issue);
   if (record === undefined) throw new Error(`The daemon has no record for ${issue}`);
   return record;
@@ -693,11 +703,16 @@ export async function executePhaseOp(
           throw new Error(`a phase worker moves only its own issue ${claim.issue}, not ${named}`);
         }
       }
+      // The target `step` and `return_to` arrived with the daemon's roles of a deployment
+      // (deploymentRolesContract's entry). An older daemon refuses either with a 400 and moves
+      // nothing: `step` as `INVALID_PHASE`, and `returnTo` as a body with an unknown field. So the
+      // move is sent as asked, and that refusal is the answer the caller reads.
       await daemon.phaseBackward({
         grantId: await mintClaimGrant(daemon, claim),
         to: args.to,
         reason: args.reason,
         ...(issue === undefined ? {} : { issue }),
+        ...(args.return_to === undefined ? {} : { returnTo: args.return_to }),
       });
       return {};
     }

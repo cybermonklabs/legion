@@ -64,6 +64,24 @@ func TestTheProjectsDefaultStepsReachTheEngine(t *testing.T) {
 	}
 }
 
+// The engine's deployment is the file's (config.Config.Deployment): Legion's own roles of a step
+// and each role of `roles`, each with its type, which a step of that role is stored with where the
+// plan defines no role of its name (the deployment also carries each role's model and harness and
+// the listed models, which this test does not read).
+// The package names its resolved configuration plan, so the types are written as their words.
+func TestTheDeploymentReachesTheEngine(t *testing.T) {
+	t.Parallel()
+	cfg := config.Config{Project: "DEMO", Projects: map[string]config.Project{"DEMO": {}},
+		Roles: []config.Role{{Name: "checker", Type: "testing"}}}
+	deployment := engineConfig(cfg, "legion-reviewer[bot]", nil).Deployment
+	if got := deployment.Roles["checker"].Type; got != "testing" {
+		t.Fatalf("the engine's type of checker = %q, want testing", got)
+	}
+	if got := deployment.Roles["implementer"].Type; got != "implementation" {
+		t.Fatalf("the engine's type of implementer = %q, want implementation", got)
+	}
+}
+
 // loginTokens answers each App role's lease, and its login, with the bot login named for it.
 type loginTokens map[appauth.AppRole]string
 
@@ -121,7 +139,7 @@ func TestOpenWorkflowRefusesAReviewLoginItCannotTellFromTheImplementers(t *testi
 		"no review login":        {appauth.Implement: "legion-implementer[bot]"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := openWorkflow(context.Background(), cfg, nil, "project-id", dispatch.BearerTransport("dispatch-token", nil), nil, newRepositories(cfg.Project, cfg.RepositoryRenames), appauth.NewInstalled(), log, tokens, github, nil, "", time.Now, nil, nil)
+			_, err := openWorkflow(context.Background(), cfg, nil, appauth.RoleApps{}, "project-id", dispatch.BearerTransport("dispatch-token", nil), nil, newRepositories(cfg.Project, cfg.RepositoryRenames), appauth.NewInstalled(), log, tokens, github, nil, "", time.Now, nil, nil)
 			if err == nil || !strings.Contains(err.Error(), "the workflow needs two different Apps") {
 				t.Fatalf("openWorkflow = %v, want the two-Apps refusal", err)
 			}

@@ -186,6 +186,12 @@ type Store interface {
 	// daemon's orphan sweep still knows, suspended and failed ones included. The sweep reads it under
 	// the controller's pod turn, since the known set it was handed was read before it listed.
 	ClaimUnretired(ctx context.Context, token claim.Token) (bool, error)
+	// PlanAgents is each agent of issue's plan in force by its name (the name its claim token ends
+	// in), with the role of its first step: every step of the issue's generation but the owner's,
+	// whose agent holds no name on the issue. An issue with no plan rows has none. The slots of an
+	// issue pod are the runtime's roles and each of these names no role has (issueSlots); a slot
+	// no claim has run in yet holds the App of its agent's first role.
+	PlanAgents(ctx context.Context, project, issue string) (map[claim.Agent]claim.Role, error)
 	// Claims is every stored claim, including retired claims whose session files can
 	// remain on a Sandbox-owned volume until its cleanup reaps it.
 	Claims(ctx context.Context) ([]supervise.Claim, error)
@@ -245,6 +251,13 @@ type Options struct {
 	ControllerWatchedWorkflows []WatchedWorkflow
 	// Pod is the operator's pod configuration, added to every worker pod and to the probe pod.
 	Pod Pod
+	// RoleApps is the reader of a role's App that GitHubCredential reads (the daemon's roleApps):
+	// Deployed is each role the deployment defines in its settings (`roles`) with the GitHub App it
+	// acts as, and Plan reads a role the plan in force of an issue defines. The roles of Deployed,
+	// sorted by name, follow Legion's six in the runtime's issue roles (issueRolesOf), and each takes
+	// overlays (RoleConfigFiles) as one of Legion's does. A walk's memo of bundles reads both
+	// (appauth.NewBundles). A nil Deployed is a deployment that defines no role.
+	RoleApps appauth.RoleApps
 	// RoleConfigFiles is the operator's `role_config_files`: absolute paths of Oh My Pi settings
 	// overlays a role alone names in PI_CONFIG_FILES, by role, after the operator's own (Pod.Env's
 	// PI_CONFIG_FILES), so each outranks those (mainEnvironment, roleOperatorEnv), and the shim
@@ -311,9 +324,9 @@ type Options struct {
 	// token (controllerPod.launcherContainer).
 	SessionStore ompsessions.Store
 	// Agent is the command the shim wraps, before the Oh My Pi arguments the runtime appends
-	// (`--extension <envoy plugin> --extension <legion plugin> --model @default`, `--resume`,
-	// `--mode rpc`, `--append-system-prompt <the generation's prompt file>`); Oh My Pi itself when
-	// nil.
+	// (`--extension <envoy plugin> --extension <legion plugin> --model <the spec's model, or
+	// @default>`, `--resume`, `--mode rpc`, `--append-system-prompt <the generation's prompt
+	// file>`); Oh My Pi itself when nil.
 	Agent []string
 	// Setup is the deployment's setup command (runtime.kubernetes.setup), an argv each role runs
 	// before each start of its Oh My Pi — after a stale-plugin relaunch's install, in the role's
@@ -378,23 +391,31 @@ type Options struct {
 	// ProbeInterval is how often every watched claim is evaluated again, beyond the evaluation
 	// each change to its Sandbox or pod triggers (probe_interval_seconds).
 	ProbeInterval time.Duration
-	// AdoptTimeout bounds a working-copy adoption (slow_command_timeout_seconds).
-	AdoptTimeout time.Duration
-	Tokens       ProvisionTokens
+	// SlowCommandTimeout bounds each request a role's shim or a pod's launcher answers by running jj
+	// over the issue's working copy (slow_command_timeout_seconds): the adoption of a working copy,
+	// and the read of whether the workspace holds work that origin does not hold. Both snapshot the
+	// same working copy.
+	SlowCommandTimeout time.Duration
+	Tokens             ProvisionTokens
 	// GitHubRefreshInterval is how often the runtime's gh refresher ticks once it starts
 	// (refreshGitHubCredentialsEvery): the role Secrets, the caches' tokens and their health read.
 	// Zero is gitHubRefreshInterval, a minute, which the daemon's own runtime runs at. A test sets
 	// it short to see ticks; the test rig's default (testOptions) is out of reach, so a test sees
 	// none it did not ask for.
 	GitHubRefreshInterval time.Duration
-	// GitHubCredential is the daemon's function for a role's gh files
-	// (runtime.GitHubCredential): hosts.yml and config.yml rendered from the role's App token. It
+	// GitHubCredential is the daemon's function for a role's gh files (appauth.Credential,
+	// appauth.GitHubCredential): hosts.yml and config.yml rendered from the role's App token. It
 	// is called for every launcher role when the pod's role Secrets are written
 	// (writeLauncherSecrets), and again for each by the refresher (refreshGitHubCredentials), which
 	// rewrites the Secret when the render changed: every workflow role of an issue pod and the
-	// controller's, which acts as the review App. Required: configure refuses nil as it refuses a
-	// nil Tokens.
-	GitHubCredential runtime.GitHubCredential
+	// controller's, which acts as the review App. A walk of either reads a role's App once per ask
+	// and builds through its ForApp (appauth.Bundles). Required: configure refuses nil as it
+	// refuses a nil Tokens.
+	GitHubCredential *appauth.Credential
+	// ActsAs answers the role whose App a claim's slot holds while the claim does work other than
+	// its stored role's (runtime.ActsAs), which runtime.SlotRole reads at each write of a slot's gh
+	// files. Optional: nil gives every slot its claim's stored role.
+	ActsAs runtime.ActsAs
 	// ControllerCredential is the daemon's function for the controller's own gh bundle
 	// (appauth.ControllerCredential). The refresher asks it for the owner the Secret holds
 	// (refreshGitHubCredential); a launch asks for none, taking the first owner, which is the

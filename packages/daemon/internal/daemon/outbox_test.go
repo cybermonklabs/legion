@@ -226,9 +226,10 @@ func (d *outboxDispatch) PutDesignGates(context.Context, string, []dispatch.Desi
 // upload answers the slug Dispatch files the name under, which for a message's document is its
 // name (record.MessageArtifact), a read of a plan document at a version finds none, since no
 // executor of the outbox reads one, and a read of an ask by its id Dispatch's 404, since it keeps
-// no ask either. It also takes every role-holder publication and keeps none. Every fake of the
-// client that no test drives through a message's document, an ask's read or a role-holder
-// publication embeds it.
+// no ask either. It also takes every role-holder publication and keeps none, and lists no parked
+// labelled issue, so a person's approval prepared over it queues nothing. Every fake of the client
+// that no test drives through a message's document, an ask's read, a role-holder publication or a
+// person's handover by approval embeds it.
 type noArtifacts struct{}
 
 func (noArtifacts) Artifacts(context.Context, string) ([]dispatch.Artifact, error) {
@@ -248,6 +249,9 @@ func (noArtifacts) Ask(context.Context, string) (dispatch.Ask, error) {
 	return dispatch.Ask{}, &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "ask not found"}
 }
 func (noArtifacts) PutRoleHolders(context.Context, string, []dispatch.RoleHolder) error { return nil }
+func (noArtifacts) ParkedLabelled(context.Context, string) ([]dispatch.IssueSummary, error) {
+	return nil, nil
+}
 
 func TestOutboxStatusWriteCallsDispatchOnlyForItsObservedStatus(t *testing.T) {
 	t.Parallel()
@@ -2653,7 +2657,7 @@ func TestTerminalReplayAppliesPersistedReadyFactOnce(t *testing.T) {
 	if err := restarted.replayTerminal(context.Background(), []supervise.Claim{persisted}, bootTimeout); err != nil {
 		t.Fatalf("repeat replay persisted ready claim: %v", err)
 	}
-	if got := handler.facts(); len(got) != 1 || got[0] != (intake.ClaimReady{Issue: persisted.Issue, Role: persisted.Role, Launch: persisted.Generation}) {
+	if got := handler.facts(); len(got) != 1 || got[0] != (intake.ClaimReady{Issue: persisted.Issue, Role: persisted.Role, Claim: persisted.Token, Launch: persisted.Generation}) {
 		t.Fatalf("ready facts = %#v, want exactly one replayed ClaimReady", got)
 	}
 }
@@ -2686,8 +2690,9 @@ func TestTheControllersTerminalStatesNeverReachTheWorkflow(t *testing.T) {
 }
 
 // The answer supervise asks for before it sends a queued task: is the issue still in the phase
-// and run the task was queued for. The role is not what is compared — one role runs several
-// phases — and a task of no phase never reaches this answer at all, which is supervise's own rule.
+// and run the task was queued for. Away from the phase step the role is not what is compared — one
+// role runs several phases — and a task of no phase never reaches this answer at all, which is
+// supervise's own rule. The step is TestPhaseHoldsAnswersFromTheRoleOfTheRunningStep's.
 func TestPhaseHoldsAnswersFromTheIssuesCurrentPhase(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -2720,7 +2725,8 @@ func TestPhaseHoldsAnswersFromTheIssuesCurrentPhase(t *testing.T) {
 		{name: "an issue the workflow never recorded", issue: "LEGION-999", queuedFor: phase.Implementing, generation: 1, want: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := holds(context.Background(), tc.issue, tc.queuedFor, tc.generation)
+			got, err := holds(context.Background(), supervise.Claim{Issue: tc.issue, Role: claim.RoleImplementer},
+				supervise.Delivery{Phase: tc.queuedFor, Generation: tc.generation})
 			if err != nil {
 				t.Fatalf("phaseHolds: %v", err)
 			}
@@ -2734,7 +2740,8 @@ func TestPhaseHoldsAnswersFromTheIssuesCurrentPhase(t *testing.T) {
 		Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: "LEGION", Title: "phase holds",
 		Phase: phase.Testing, Generation: 2, Status: "testing", Rank: "00000",
 	})
-	implementing, err := holds(context.Background(), "LEGION-208", phase.Implementing, 2)
+	implementing, err := holds(context.Background(), supervise.Claim{Issue: "LEGION-208", Role: claim.RoleImplementer},
+		supervise.Delivery{Phase: phase.Implementing, Generation: 2})
 	if err != nil {
 		t.Fatalf("phaseHolds after the phase moved: %v", err)
 	}
@@ -3137,6 +3144,9 @@ type outboxClaimStore struct {
 	// refused is the error every claim write answers while it is set, which is how a case drives
 	// a decision the store would not take (the stall backstop's own relaunch).
 	refused error
+	// onPut runs after each claim write while it is set, outside the store's lock, with the claim
+	// written: a case's hook into the moment a machine stores its claim (afterPut).
+	onPut func(supervise.Claim)
 }
 
 // refuse sets, or clears, the error this store answers every claim write with.
@@ -3146,16 +3156,28 @@ func (s *outboxClaimStore) refuse(err error) {
 	s.refused = err
 }
 
-func (s *outboxClaimStore) PutClaim(_ context.Context, c supervise.Claim) error {
+// afterPut sets, or clears, the hook every later claim write runs (onPut).
+func (s *outboxClaimStore) afterPut(hook func(supervise.Claim)) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.onPut = hook
+}
+
+func (s *outboxClaimStore) PutClaim(_ context.Context, c supervise.Claim) error {
+	s.mu.Lock()
 	if s.refused != nil {
+		defer s.mu.Unlock()
 		return s.refused
 	}
 	if s.claims == nil {
 		s.claims = map[claim.Token]supervise.Claim{}
 	}
 	s.claims[c.Token] = c
+	hook := s.onPut
+	s.mu.Unlock()
+	if hook != nil {
+		hook(c)
+	}
 	return nil
 }
 
@@ -3240,12 +3262,16 @@ func TestAClosedTreeSetBackToTodoRelaunchesItsArchitect(t *testing.T) {
 	// takes its closed shape only afterwards.
 	putOutboxIssue(t, pool, records, root)
 	sup, runtime := newOutboxSupervisor(t, "legion", t.TempDir())
+	// The claims are stored as the daemon stores them, where the linger's close reads every stored
+	// claim of the tree (record.Store.IssueClaims) and the tree's cleanup waits for each to retire.
+	st := outboxTreeStore(t, pool, root.Key)
+	sup.deps.Store, sup.store = st, st
 	provisioned, removed := 0, 0
 	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
 	admission := admit.New(records, engine, 2, "legion", quietLogger())
 	runner := &outbox{
 		dispatchProject: "LEGION",
-		pool:            pool, records: records, supervisor: sup, trees: outboxTreeStore(t, pool, root.Key), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
+		pool:            pool, records: records, supervisor: sup, trees: st, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
 		githubAPI: newBranchGitHub(t, nil, branchExists).url,
 		dispatch:  &outboxDispatch{issue: dispatch.Issue{Key: root.Key, Status: "todo"}}, handlers: []intake.Handler{engine, admission},
 		now: func() time.Time { return time.Now().Add(time.Hour) }, log: quietLogger(),

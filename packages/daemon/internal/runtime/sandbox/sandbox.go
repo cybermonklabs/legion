@@ -1,6 +1,7 @@
 // Package sandbox runs each issue in one Agent Sandbox (agents.x-k8s.io/v1beta1 Sandbox,
 // kubernetes-sigs/agent-sandbox v1.0.3). Its pod's one container, `roles`, runs one launcher that
-// serves all six workflow roles, each role's generation in namespaces of its own (`legion launcher
+// serves every role of the issue (Legion's six workflow roles, then each role the deployment
+// defines), each role's generation in namespaces of its own (`legion launcher
 // role-init`), and the roles share the issue's workspace and network. The project controller
 // (`controller: daemon`) runs in a Sandbox of its own whose pod has the controller's launcher
 // alone. The two are the runtime's two kinds of pod (podKind): one supervision path runs both, and
@@ -92,7 +93,14 @@ type Runtime struct {
 	natsURLs                       []string
 	tools                          Tools
 	pod                            Pod
-	roleConfigFiles                map[claim.Role][]string
+	// issueRoles are the runtime's issue roles: Legion's six (claim.Roles), then each role the
+	// deployment defines, sorted by name (issueRolesOf over Options.RoleApps.Deployed). roleApps
+	// is Options.RoleApps, whose Deployed holds the App each role of the deployment acts as. Both
+	// are set once in configureProber and only read after, and no package variable holds either:
+	// two runtimes of one process keep their own.
+	issueRoles      []claim.Role
+	roleApps        appauth.RoleApps
+	roleConfigFiles map[claim.Role][]string
 	// experimentVariants are every arm of every experiment the project declares
 	// (Options.ExperimentVariants), and variantFiles their overlay files as one list, in that
 	// same order: the union every reader that holds a pod or the deployment and no tree takes,
@@ -115,17 +123,30 @@ type Runtime struct {
 	launchBound             time.Duration
 	terminationGrace        time.Duration
 	probeInterval           time.Duration
-	adoptTimeout            time.Duration
+	slowCommandTimeout      time.Duration
 	tokens                  ProvisionTokens
-	gitHubCredential        runtime.GitHubCredential
-	controllerCredential    runtime.ControllerCredential
-	gitHubDirs              func(repo ghrepo.Repository, roles []appauth.AppRole) []string
-	store                   Store
-	conns                   runtime.Conns
-	launchers               *launchers
-	launcherAuth            launcherCredentials
-	now                     func() time.Time
-	log                     *slog.Logger
+	gitHubCredential        *appauth.Credential
+	actsAs                  runtime.ActsAs
+	// launchedApp is, for each slot of each pod (by its Sandbox's name), the App of the last
+	// start this runtime made in it (writeLaunchCredential), which says whether a start's slot gh
+	// files may not hold its credential yet. A runtime that restarted holds it empty. launching
+	// counts, for each such slot, the launches into it in flight, from just before a launch into a
+	// pod it keeps writes the slot's credential to the end of its start (markSlotLaunch), and
+	// updating is the refresher's write of the slot on its way to the API server, if one is
+	// (refreshUpdate): no refresh writes a slot a launch is in flight in, so the slot holds the
+	// token the start names until the start ends. All three are guarded by launchedMu.
+	launchedApp          map[slotKey]string
+	launching            map[slotKey]int
+	updating             map[slotKey]chan struct{}
+	launchedMu           sync.Mutex
+	controllerCredential runtime.ControllerCredential
+	gitHubDirs           func(repo ghrepo.Repository, roles []appauth.AppRole) []string
+	store                Store
+	conns                runtime.Conns
+	launchers            *launchers
+	launcherAuth         launcherCredentials
+	now                  func() time.Time
+	log                  *slog.Logger
 	// controllerWatchedWorkflows is Options.ControllerWatchedWorkflows as the controller's address
 	// record holds it (watchedWorkflowsValue), computed once; no variable carries it.
 	controllerWatchedWorkflows string
@@ -396,8 +417,8 @@ func configureProber(opts Options) (*Runtime, error) {
 	// built by hand from reaching a launch at all).
 	case !opts.SessionStore.InDatabase():
 		return refuse("no session store that keeps sessions in a database (runtime.kubernetes.session_store): an issue pod's disk is deleted with the pod, so no session can live on it")
-	case opts.BootTimeout <= 0 || opts.TerminationGrace <= 0 || opts.ProbeInterval <= 0 || opts.AdoptTimeout <= 0:
-		return refuse("the boot timeout, termination grace, probe interval, and adoption timeout must be positive")
+	case opts.BootTimeout <= 0 || opts.TerminationGrace <= 0 || opts.ProbeInterval <= 0 || opts.SlowCommandTimeout <= 0:
+		return refuse("the boot timeout, termination grace, probe interval, and slow command timeout must be positive")
 	case opts.RegistrationIntervals <= 0:
 		return refuse("the registration deadline intervals %d is not positive", opts.RegistrationIntervals)
 	case opts.BusyBackoff <= 0:
@@ -463,7 +484,8 @@ func configureProber(opts Options) (*Runtime, error) {
 			return refuse("agent secrets: the exchange audience is the Workload Identity pool's, %q, which the metadata endpoint's token holds; the cluster projects one volume per audience", workloadPool)
 		}
 	}
-	if err := CheckPod(opts.Pod, opts.ProviderKeys, opts.Tools, opts.LaunchSecrets, opts.ProvidersSecrets, opts.SessionStore,
+	issueRoles := issueRolesOf(opts.RoleApps.Deployed)
+	if err := CheckPod(opts.Pod, append(slices.Clone(issueRoles), claim.RoleController), opts.ProviderKeys, opts.Tools, opts.LaunchSecrets, opts.ProvidersSecrets, opts.SessionStore,
 		exchangeOf(opts.AgentSecrets, opts.Dispatch.Broker)); err != nil {
 		return refuse("%v", err)
 	}
@@ -473,8 +495,8 @@ func configureProber(opts Options) (*Runtime, error) {
 		}
 	}
 	for role, files := range opts.RoleConfigFiles {
-		if !slices.Contains(roleConfigRoles, role) {
-			return refuse("Oh My Pi overlays for %q, which is not a Legion role", role)
+		if role != claim.RoleController && !slices.Contains(issueRoles, role) {
+			return refuse("Oh My Pi overlays for %q, which is no role of an issue pod or the controller", role)
 		}
 		for _, file := range files {
 			if !filepath.IsAbs(file) || strings.Contains(file, ":") {
@@ -494,22 +516,24 @@ func configureProber(opts Options) (*Runtime, error) {
 		volumeSize: opts.IssueVolume, scheduling: opts.Scheduling, sandboxConfig: opts.Sandbox, resources: opts.Resources,
 		streamURL: opts.StreamURL, daemonURL: opts.DaemonURL, envoyURL: opts.EnvoyURL, dispatchURL: opts.DispatchURL,
 		dispatch: opts.Dispatch, natsURLs: opts.NATSURLs, tools: opts.Tools, agentSecrets: opts.AgentSecrets,
-		pod: opts.Pod, roleConfigFiles: opts.RoleConfigFiles, experimentVariants: opts.ExperimentVariants,
+		pod: opts.Pod, issueRoles: issueRoles, roleApps: opts.RoleApps,
+		roleConfigFiles: opts.RoleConfigFiles, experimentVariants: opts.ExperimentVariants,
 		variantFiles: runtime.VariantOverlays(opts.ExperimentVariants),
 		providerKeys: opts.ProviderKeys, providersSecrets: slices.Sorted(slices.Values(opts.ProvidersSecrets)), natsUser: opts.NATSUser,
 		sessionStore: opts.SessionStore, controllerSlackChannels: slices.Clone(opts.ControllerSlackChannels), controllerWatchedWorkflows: watchedWorkflowsValue(opts.ControllerWatchedWorkflows),
 		bootTimeout: opts.BootTimeout, keptVolumeBound: keptVolumeAttachWait, clock: clock.Real(), helloBindBound: apiTimeout, registrationIntervals: opts.RegistrationIntervals,
 		busyBackoff: opts.BusyBackoff, provisionBound: provisionBound, terminationGrace: opts.TerminationGrace, gitHubRefresh: cmp.Or(opts.GitHubRefreshInterval, gitHubRefreshInterval),
-		launchBound:   launchBound(opts.BootTimeout, longestStart, provisionBound, opts.TerminationGrace),
-		probeInterval: opts.ProbeInterval, adoptTimeout: opts.AdoptTimeout, agent: opts.Agent, setup: slices.Clone(opts.Setup),
+		launchBound:   launchBound(opts.BootTimeout, longestStart, provisionBound, opts.TerminationGrace, len(issueRoles)),
+		probeInterval: opts.ProbeInterval, slowCommandTimeout: opts.SlowCommandTimeout, agent: opts.Agent, setup: slices.Clone(opts.Setup),
 		testPostgres: opts.TestPostgres, leakCheck: opts.LeakCheckSetting, contracts: opts.Contracts, roundPodEnds: opts.RoundPodEnds,
 		launchTakes: opts.LaunchTakes, launchTook: opts.LaunchTook,
 		memoryGuard: opts.MemoryGuard, controllerMemoryGuard: opts.ControllerMemoryGuard, volumeTrim: opts.VolumeTrim,
-		tokens: opts.Tokens, gitHubCredential: opts.GitHubCredential, controllerCredential: opts.ControllerCredential,
+		tokens: opts.Tokens, gitHubCredential: opts.GitHubCredential, actsAs: opts.ActsAs, controllerCredential: opts.ControllerCredential,
 		gitHubDirs: opts.GitHubDirs,
 		store:      opts.Store, conns: opts.Conns, now: opts.Now, log: opts.Log,
 		changed: make(chan struct{}), watch: map[claim.Token]runtime.Locator{}, podTurns: map[string]chan struct{}{}, stranded: map[string]string{},
 		taken: map[string]sandboxTaken{}, sessions: map[claim.Token]launchedSession{}, dispatchTokenClaims: map[claim.Token]string{},
+		launchedApp: map[slotKey]string{}, launching: map[slotKey]int{}, updating: map[slotKey]chan struct{}{},
 		cacheConfig: opts.RepositoryCache, cacheRepositories: opts.CacheRepositories,
 		cacheDial: (&net.Dialer{}).DialContext, occupiedCaches: map[string]bool{}, cacheBearers: map[string]string{},
 	}
@@ -535,9 +559,23 @@ func configureProber(opts Options) (*Runtime, error) {
 	return r, nil
 }
 
-// roleConfigRoles are the roles Options.RoleConfigFiles may name, in the workflow's order: every
-// issue role, then the controller.
-var roleConfigRoles = append(slices.Clone(claim.Roles), claim.RoleController)
+// issueRolesOf is the one rule of the order of an issue pod's roles: Legion's six in the workflow's
+// order (claim.Roles), then each role deployed defines, sorted by name, so every reader of the
+// list and every pod built from it sees the same order whatever order the map gives.
+func issueRolesOf(deployed appauth.DeploymentApps) []claim.Role {
+	return append(slices.Clone(claim.Roles), slices.Sorted(maps.Keys(deployed))...)
+}
+
+// IssueRoles is issueRolesOf exported, the one rule of the order of an issue pod's roles, for the
+// daemon's own reads of the deployment that build no runtime (`legion config check` and the boot's
+// check of the operator's pod, checkOperatorConfig), so they refuse what configure refuses.
+func IssueRoles(deployed appauth.DeploymentApps) []claim.Role { return issueRolesOf(deployed) }
+
+// roleConfigRoles are the roles Options.RoleConfigFiles may name, in the order the image probe is
+// told them: every issue role (issueRoles), then the controller.
+func (r *Runtime) roleConfigRoles() []claim.Role {
+	return append(slices.Clone(r.issueRoles), claim.RoleController)
+}
 
 // checkRequirements is why requirements, what's (an issue pod's, the controller's pod's, or the
 // repository cache's), is not a reservation, or nil when it is one: cpu and memory each limited and
@@ -994,6 +1032,14 @@ func podContainer(role claim.Role) string {
 	return runtime.IssuePodContainer
 }
 
+// launcherOf is the role of the pod's launcher that serves slot, the slot a claim's process runs in
+// (claim.Token.Slot): a pod runs one launcher of each of its slots, which are the roles
+// of its kind (podKind.roles) and, for an issue pod, each agent name of its plan that no role has,
+// such as `implementer-2` (issueSlots), and the launcher of a slot serves the slot of that name,
+// with that slot's Secret, volumes and address record. A slot the pod has no launcher of is one the
+// pod was built without (runtime.PodLacks).
+func launcherOf(slot claim.Agent) claim.Role { return claim.Role(slot) }
+
 // checkLocator refuses a locator this runtime did not mint.
 func (r *Runtime) checkLocator(loc runtime.Locator) error {
 	if err := loc.Validate(); err != nil {
@@ -1169,7 +1215,7 @@ func (r *Runtime) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id 
 	if err != nil {
 		return fmt.Errorf("adopt %s's working copy: %w", loc.Claim, err)
 	}
-	if err := conn.AdoptWorkingCopy(ctx, id, r.adoptTimeout); err != nil {
+	if err := conn.AdoptWorkingCopy(ctx, id, r.slowCommandTimeout); err != nil {
 		return fmt.Errorf("adopt %s's working copy for %s <%s>: %w", loc.Claim, id.Name, id.Email, err)
 	}
 	return nil
@@ -1177,50 +1223,47 @@ func (r *Runtime) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id 
 
 var _ runtime.WorkspaceWorkReader = (*Runtime)(nil)
 
-// WorkspaceWork has role's shim read whether the issue workspace every role of the issue shares
-// holds work that no branch or tag on origin holds, over that claim's connection. The role named
-// must be one whose process runs in the issue's own running pod (runningRoleConn), since its shim
-// reads the workspace it already works in, so a claim with no locator, one whose pod is not the
-// recorded one, and one with no connection are each a refusal rather than an answer of no work.
-func (r *Runtime) WorkspaceWork(ctx context.Context, issue string, role claim.Role) (runtime.WorkspaceWork, error) {
-	conn, token, err := r.runningRoleConn(ctx, issue, role)
+// WorkspaceWork has the shim of the claim token names read whether the issue workspace every claim
+// of the issue shares holds work that no branch or tag on origin holds, over that claim's
+// connection, within Options.SlowCommandTimeout. The claim must be one whose process runs in the
+// issue's own running pod (runningClaimConn). A claim with no locator, one whose pod is not the
+// recorded one, and one with no connection are each a refusal rather than an answer of no work. The
+// claim is named by its token rather than derived from a role, since two claims of one issue can
+// hold one role (record.WorkerClaim), so the release names the claim on its row
+// (record.IssueWorkspaceCheck.Claim).
+func (r *Runtime) WorkspaceWork(ctx context.Context, issue string, token claim.Token) (runtime.WorkspaceWork, error) {
+	conn, err := r.runningClaimConn(ctx, issue, token)
 	if err != nil {
 		return runtime.WorkspaceWork{}, err
 	}
-	work, err := conn.WorkspaceWork(ctx, issue, runtime.WorkspaceWorkTimeout)
+	work, err := conn.WorkspaceWork(ctx, issue, r.slowCommandTimeout)
 	if err != nil {
 		return runtime.WorkspaceWork{}, fmt.Errorf("read %s's workspace over %s: %w", issue, token, err)
 	}
 	return work, nil
 }
 
-// runningRoleConn finds role's process for the workspace read its shim answers in the issue's
-// workspace (WorkspaceWork), and makes the one rule for such a request (runningProcessConn) of it.
-// It answers the connection to that role's shim and the role's claim, read from the store. A claim
-// with no locator is a refusal, and so is each refusal of the rule. Every refusal opens with
-// "read <issue>'s workspace: ", and a claim with no locator holds "no role process to read it".
-func (r *Runtime) runningRoleConn(ctx context.Context, issue string, role claim.Role) (runtime.Conn, claim.Token, error) {
-	token, err := claim.NewToken(r.project, issue, role)
-	if err != nil {
-		return nil, "", fmt.Errorf("read %s's workspace: %w", issue, err)
-	}
+// runningClaimConn finds the process of the named claim for its workspace read (WorkspaceWork),
+// applying runningProcessConn's rule. A missing locator or a refusal of that rule is an error,
+// never an answer that the workspace holds no work.
+func (r *Runtime) runningClaimConn(ctx context.Context, issue string, token claim.Token) (runtime.Conn, error) {
 	claims, err := r.store.Claims(ctx)
 	if err != nil {
-		return nil, "", fmt.Errorf("read %s's workspace: %w", issue, err)
+		return nil, fmt.Errorf("read %s's workspace: %w", issue, err)
 	}
 	index := slices.IndexFunc(claims, func(c supervise.Claim) bool { return c.Token == token })
 	if index < 0 || claims[index].Locator == nil {
-		return nil, "", fmt.Errorf("read %s's workspace: %s holds no role process to read it", issue, token)
+		return nil, fmt.Errorf("read %s's workspace: %s holds no role process to read it", issue, token)
 	}
 	conn, err := r.runningProcessConn(*claims[index].Locator)
 	if err != nil {
-		return nil, "", fmt.Errorf("read %s's workspace: %w", issue, err)
+		return nil, fmt.Errorf("read %s's workspace: %w", issue, err)
 	}
-	return conn, token, nil
+	return conn, nil
 }
 
 // runningProcessConn is the one rule for a request a role's shim answers in the issue's workspace
-// (AdoptWorkingCopy, and WorkspaceWork through runningRoleConn): the process
+// (AdoptWorkingCopy, and WorkspaceWork through runningClaimConn): the process
 // loc records must run in the issue's own running pod, since the shim of loc's claim works in that
 // workspace. It answers the connection to that claim's shim. A locator this runtime did not mint,
 // a pod that is not the recorded one or not running, and a claim with no connection are each a
@@ -1287,7 +1330,7 @@ func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, g
 	// controllers are the Sandboxes of the known controller claims, which the sweep keeps.
 	controllers := map[string]bool{}
 	for _, k := range known {
-		if role, ok := k.Claim.Role(); ok && role == claim.RoleController {
+		if k.Claim.IsController() {
 			controllers[SandboxName(k.Claim)] = true
 		}
 		if err := k.Validate(); err != nil {
@@ -1490,11 +1533,11 @@ func (r *Runtime) deleteFenced(ctx context.Context, s *sandbox, msg string, attr
 	err := r.sandboxClient().Delete(ctx, name, metav1.DeleteOptions{PropagationPolicy: &policy, Preconditions: &fence})
 	switch {
 	case err == nil:
-		r.forgetLauncherCredentials(name)
+		r.launcherAuth.forgetSandbox(name)
 		r.noteTaken(name, sandboxTaken{uid: uid})
 		r.log.Info(msg, append([]any{"sandbox", name, "uid", uid}, attrs...)...)
 	case apierrors.IsNotFound(err):
-		r.forgetLauncherCredentials(name)
+		r.launcherAuth.forgetSandbox(name)
 		r.noteTaken(name, sandboxTaken{uid: uid})
 	case apierrors.IsConflict(err):
 		r.log.Info("sandbox runtime: kept a sandbox written since its delete was decided; the orphan sweep decides it again",

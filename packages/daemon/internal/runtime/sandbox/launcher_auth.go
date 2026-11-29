@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -126,14 +127,15 @@ var (
 	errTurnHeld        = fmt.Errorf("its pod's launch turn is held: %w", errDeclined)
 )
 
-// LauncherResolver rejects unknown pods from informer state before consulting credentials: a
-// launcher's role must be one of the roles of the kind its pod's labels name (podKindOf), a
-// workflow role of an issue pod or the controller of the project controller's, and its claim is the
-// one that kind derives (podKind.claimToken). Tokens minted here are cached as hashes; after a
-// restart a known role's Secret is read once however often its launcher says hello
-// (launcherCredential), so a restart's reconnecting launchers cost one read each and
-// unauthenticated hellos cannot turn into an unbounded stream of Kubernetes requests. A hello waits
-// for that read up to apiTimeout.
+// LauncherResolver rejects unknown pods from informer state before consulting credentials. An
+// issue pod's launcher must name a configured role or a slot of the pod's template (templateRoles:
+// the slots its stored template binds, an agent's of its plan among them). A role removed from
+// the deployment can still authenticate to let a pending stop reach its child. The project
+// controller pod accepts only the controller. The pod kind derives the claim (podKind.claimToken):
+// the agent the slot is named for. Tokens minted here are cached as hashes. After a restart, a
+// known slot's Secret is read once however often its launcher says hello (launcherCredential), so
+// unauthenticated hellos cannot turn into an unbounded stream of Kubernetes requests. A hello
+// waits for that read up to apiTimeout.
 //
 // A launcher holding its role's current token from the Sandbox's current pod, which no Secret
 // binds, is of a pod no launch made: the Agent Sandbox controller recreated it after an eviction or
@@ -153,7 +155,11 @@ func (r *Runtime) LauncherResolver() stream.LauncherResolver {
 			return nil, shimwire.LauncherHelloAck{}, "launcher pod is not the current controller-owned pod"
 		}
 		kind, err := podKindOf(view.sandbox.Labels)
-		if err != nil || !slices.Contains(kind.roles(), role) {
+		if err != nil {
+			return nil, shimwire.LauncherHelloAck{}, "launcher role is not one of its pod's roles"
+		}
+		if _, issue := kind.(issuePod); !slices.Contains(kind.roles(r), role) &&
+			(!issue || !slices.Contains(templateRoles(view.sandbox), role)) {
 			return nil, shimwire.LauncherHelloAck{}, "launcher role is not one of its pod's roles"
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), apiTimeout)
@@ -190,7 +196,7 @@ func (r *Runtime) LauncherResolver() stream.LauncherResolver {
 		if err != nil {
 			return nil, shimwire.LauncherHelloAck{}, "launcher credential does not name this pod's role"
 		}
-		token, err := kind.claimToken(project, credential.issue, role)
+		token, err := kind.claimToken(project, credential.issue, claim.Agent(role))
 		if err != nil || SandboxName(token) != hello.Sandbox {
 			return nil, shimwire.LauncherHelloAck{}, "launcher credential does not name this pod's role"
 		}
@@ -351,9 +357,9 @@ func (r *Runtime) bindAtHello(ctx context.Context, s *sandbox, pod *corev1.Pod, 
 // token (errTokenNotCurrent): the credential the runtime held may be one a launch left behind when
 // it rewrote the Secret's token and then failed to bind its pod (writeLauncherSecrets,
 // bindLauncherSecrets). The read is held in its place, so that token's next hello is refused from
-// memory. The binding then writes the Secret of each role of the pod that no held credential binds
-// to it yet, and holds what it wrote (bindLauncherSecrets), so the next hello is accepted without a
-// request.
+// memory. The binding then writes the Secret of each role the pod was built with (templateRoles)
+// that no held credential binds to it yet, and holds what it wrote (bindLauncherSecrets), so the
+// next hello is accepted without a request.
 //
 // Its requests share one deadline, helloBindBound after it took the turn: apiTimeout, the longest
 // a hello waits for a binding (LauncherResolver). A binding still running past it would keep the
@@ -382,8 +388,7 @@ func (r *Runtime) bindCurrentPod(name string, sandboxUID, podUID types.UID, role
 	if v.sandbox == nil || v.sandbox.UID != sandboxUID || v.pod == nil || v.pod.UID != podUID || !bindable(v.sandbox, v.pod) {
 		return errNotBindable
 	}
-	kind, err := podKindOf(v.sandbox.Labels)
-	if err != nil {
+	if _, err := podKindOf(v.sandbox.Labels); err != nil {
 		return failed(fmt.Errorf("sandbox %s's pod: %w", name, err))
 	}
 	secret, err := r.kube.CoreV1().Secrets(r.namespace).Get(ctx, roleSecretName(name, role), metav1.GetOptions{})
@@ -398,8 +403,11 @@ func (r *Runtime) bindCurrentPod(name string, sandboxUID, podUID types.UID, role
 	if subtle.ConstantTimeCompare(current.hash[:], hash[:]) != 1 {
 		return errTokenNotCurrent
 	}
+	// The roles the pod was built with (templateRoles), the roles launcherBound holds a pod to: a
+	// pod recreated from a template built before a role of the deployment has no Secret of that
+	// role, and a binding that asked for one would fail at every hello of the pod.
 	var unbound []claim.Role
-	for _, each := range kind.roles() {
+	for _, each := range templateRoles(v.sandbox) {
 		if credential, held := r.launcherAuth.lookup(roleSecretName(name, each), sandboxUID); !held || credential.podUID != string(podUID) {
 			unbound = append(unbound, each)
 		}
@@ -456,26 +464,29 @@ func (c *launcherCredentials) store(name string, uid types.UID, credential launc
 	return credential
 }
 
-// forget drops whatever is held of name, for every Sandbox. A read that lands afterwards for a
-// Sandbox since deleted writes only that Sandbox's entry, which nothing looks up again, until the
-// name's next bind or forget drops it.
-func (c *launcherCredentials) forget(name string) {
+// forgetSandbox drops whatever is held of each slot Secret of the Sandbox named sandbox, for every
+// Sandbox, once that Sandbox is deleted or its Secrets are: each name of roleSecretName's form for
+// it, `<sandbox>-<slot>-boot`, whatever the slot (isSlotName), a role's, the deployment's among
+// them, or the name of an agent of the issue's plan. No other Sandbox's slot Secret has a name of
+// that form, since a slot's name begins with a letter and no other Sandbox's name is sandbox, a
+// dash and a letter: an issue's part ends in its number or in a hash at the name's full length. A
+// read that lands afterwards for a Sandbox since deleted writes only that Sandbox's entry, which
+// nothing looks up again, until the name's next bind or forget drops it.
+func (c *launcherCredentials) forgetSandbox(sandbox string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	delete(c.secrets, name)
+	prefix := sandbox + "-"
+	for name := range c.secrets {
+		rest, ours := strings.CutPrefix(name, prefix)
+		slot, secret := strings.CutSuffix(rest, "-boot")
+		if ours && secret && isSlotName(claim.Role(slot)) {
+			delete(c.secrets, name)
+		}
+	}
 }
 
 // cacheLauncherCredential holds secret's credential, read under its pod's launch turn or written as
 // bound to its pod, for the Sandbox s (launcherCredentials.bind).
 func (r *Runtime) cacheLauncherCredential(s *sandbox, secret *corev1.Secret) {
 	r.launcherAuth.bind(secret.Name, s.UID, credentialFromSecret(secret))
-}
-
-// forgetLauncherCredentials drops what is held of every launcher role's Secret of the Sandbox named
-// name, once that Sandbox is deleted: whichever roles its pod ran, no other Sandbox's Secret has a
-// name of its.
-func (r *Runtime) forgetLauncherCredentials(name string) {
-	for _, role := range launcherRoles {
-		r.launcherAuth.forget(roleSecretName(name, role))
-	}
 }

@@ -21,6 +21,7 @@ import {
   isGithubDefaultBranchWorkflowSubject,
   LEGION_ROLES,
   type LegionRole,
+  type LegionStepRole,
   LISTENER_CALL_ATTEMPTS,
   roleToken,
   slackMentionTopic,
@@ -61,6 +62,7 @@ import type {
   RegisteredTool,
   SessionContext,
   ZodNumberProperty,
+  ZodStringProperty,
 } from "@legion/pi-shared/pi-types";
 import { ACTIVITY_REPORT_BOUND_MS } from "@legion/pi-shared/session-activity";
 import { DEFAULT_STALL_LIMITS } from "@legion/pi-shared/stall-limits";
@@ -610,13 +612,14 @@ async function createPi(
   };
   const title: HostTitle = { set: [] };
   const activeTools = ["read", "task", "wait"];
-  const property = (): ZodNumberProperty => ({
+  const property = (): ZodNumberProperty & ZodStringProperty => ({
     optional: property,
     nullable: property,
     describe: property,
     int: property,
     min: property,
     max: property,
+    regex: property,
   });
   const optional = property;
   process.env.ENVOY_NATS_URL = "nats://nats-under-test:4222";
@@ -632,6 +635,7 @@ async function createPi(
       boolean: optional,
       array: () => optional(),
       enum: () => optional(),
+      union: () => optional(),
       unknown: () => optional(),
       discriminatedUnion: () => ({}),
     },
@@ -905,7 +909,7 @@ interface ClaimPane {
     readonly claimToken: string;
     readonly tree: IssueKey;
     readonly issue: IssueKey;
-    readonly role: LegionRole;
+    readonly role: LegionStepRole;
     readonly generation: number;
     readonly secret: string;
     readonly promptAgents: readonly string[];
@@ -955,7 +959,7 @@ interface ClaimPane {
  * carries when it starts. `bindEnvoy: false` loads legion.ts alone (`createPi`'s option). Nothing
  * runs until `start()`; `bootPane` is the started pane. */
 async function claimPane(options: {
-  readonly role: LegionRole;
+  readonly role: LegionStepRole;
   readonly tree?: IssueKey;
   readonly issue?: IssueKey;
   readonly sessionId?: string;
@@ -1266,6 +1270,19 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       tree: "REPO-42",
       issue: "REPO-43",
     });
+    // A role of the deployment (the deployment roles' contract entry), `checker`, works a step as a
+    // phase worker does.
+    const checker = classifySession({
+      LEGION_ROLE: "checker",
+      LEGION_TREE: "REPO-42",
+      LEGION_ISSUE: "REPO-43",
+    });
+    expect(checker).toEqual({
+      kind: "phase-worker",
+      role: "checker",
+      tree: "REPO-42",
+      issue: "REPO-43",
+    });
     expect(classifySession({})).toEqual({ kind: "not-legion" });
   });
   test("classifies the controller by LEGION_CONTROLLER alone, ignoring a redundant LEGION_ROLE=controller", () => {
@@ -1273,9 +1290,11 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       kind: "controller",
     });
   });
+  // A name outside the role grammar, `^[a-z][a-z0-9-]{0,31}$`, is no role: `explorer` would be a
+  // role of the deployment, a phase worker.
   test("rejects an unrecognized LEGION_ROLE value", () => {
-    expect(() => classifySession({ LEGION_ROLE: "explorer", LEGION_TREE: "REPO-42" })).toThrow(
-      'LEGION_ROLE "explorer" is not a Legion role'
+    expect(() => classifySession({ LEGION_ROLE: "Explorer", LEGION_TREE: "REPO-42" })).toThrow(
+      'LEGION_ROLE "Explorer" is not a Legion role'
     );
   });
   test("rejects a session launched with both controller and tree markers", () => {
@@ -2046,6 +2065,8 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     const bootStalling = async (options: {
       readonly role?: LegionRole;
       readonly issue?: IssueKey;
+      /** The phase the daemon's record of REPO-43 stands in: retro, unless given. */
+      readonly phase?: string;
       readonly branch?: readonly unknown[];
       /** The daemon's answer to `POST /legion/v1/handoff/complete`: success unless given. */
       readonly complete?: () => Response;
@@ -2080,7 +2101,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
           "REPO-43": {
             key: "REPO-43",
             generation: 2,
-            phase: "retro",
+            phase: options.phase ?? "retro",
             status: "in_progress",
             repo: "acme/widgets",
             defaultBranch: "main",
@@ -2739,6 +2760,26 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         activity: { phase: { nextReminderAt: null } },
       });
     });
+
+    // The owner of an acceptance is the architect of the issue whose acceptance it is. Its session
+    // arms the phase reminder after a WAITING answer, as a phase worker's does, so its report holds
+    // the time of its next reminder, which the daemon reads before it tells the owner its
+    // acceptance again. An architect at another place reports no such time. The control is a build
+    // that reports no time for any architect: the row at accepting fails.
+    for (const [phase, wake] of [
+      ["accepting", expect.any(String)],
+      ["retro", null],
+    ] as const) {
+      test(`an architect whose own issue stands in ${phase} reports ${wake === null ? "no time" : "the time of its next reminder"} after a WAITING answer`, async () => {
+        const architect = await bootStalling({ role: "architect", phase });
+
+        expect(await architect.settles("WAITING: the children of REPO-43 merge")).toBeUndefined();
+        expect(steered(architect)).toEqual([]);
+        expect(activityReports(architect).at(-1)).toMatchObject({
+          activity: { phase: { nextReminderAt: wake } },
+        });
+      });
+    }
 
     // INFRA-2746 R7: `session_stop` awaits the owed read and then the activity report, and Oh My
     // Pi ends a handler at 30 s. Each wait has its bound, so a daemon that answers neither route
@@ -3864,7 +3905,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
      */
     const capabilitySession = async (
       options: {
-        readonly role?: LegionRole;
+        readonly role?: LegionStepRole;
         readonly sessionId?: string;
         readonly idle?: () => boolean;
         readonly host?: Partial<CapabilityHost>;
@@ -4034,6 +4075,25 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         await session.reported(1);
         expect(measurements(session.calls), `the ${role} measures at tick ${due}`).toBe(1);
       }
+    });
+
+    // A role of the deployment (the deployment roles' contract entry) comes due after the six, at
+    // the twelfth tick, so a pod's roles still start their attempts on ticks of their own.
+    test("a role of the deployment comes due after the six, at the twelfth tick", async () => {
+      const due = CAPABILITY_FIRST_DUE_TICK + LEGION_ROLES.length;
+      expect(due).toBe(12);
+      const session = await capabilitySession({
+        role: "checker",
+        sessionId: "ses_capability_checker",
+      });
+
+      await ticks(session.pane, due - 1);
+      await drain();
+      expect(measurements(session.calls), `the checker measures before tick ${due}`).toBe(0);
+
+      await ticks(session.pane, 1);
+      await session.reported(1);
+      expect(measurements(session.calls), `the checker measures at tick ${due}`).toBe(1);
     });
 
     // Both budgets are timers of this process (`withinBudget` in `src/capability-report.ts`), so
@@ -9092,12 +9152,11 @@ describe("the stall watch the plugin's entry arms", () => {
     expect(restart[0]).toMatchObject({ content: expect.stringContaining(stuckCall.toolCallId) });
     expect(pane.exits).toEqual([STALL_EXIT_CODE]);
     expect(
-      JSON.parse(
-        await readFile(stallExitsFile(pane.stateDir, classifySession(process.env)), "utf8")
-      )
-      // The file is named and stamped for this claim alone, so one worker's exits never spend
-      // another's budget in a state directory several panes share.
-    ).toMatchObject({ exits: 1, who: "repo-43-implementer" });
+      JSON.parse(await readFile(stallExitsFile(pane.stateDir, pane.claimToken), "utf8"))
+      // The file is named and stamped for this claim's token alone, so one claim's exits never
+      // spend another's budget in a state directory several panes share, two claims of one role
+      // among them.
+    ).toMatchObject({ exits: 1, who: pane.claimToken });
   });
 
   test("a root architect's session sweeps on the same interval", async () => {

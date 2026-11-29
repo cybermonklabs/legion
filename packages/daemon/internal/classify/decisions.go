@@ -1271,8 +1271,14 @@ func withoutDeletions(pushes []record.ClassifiedPush) []record.ClassifiedPush {
 // one it held before the merge. A closed one merges nothing until a reopen, and a reopen asks for
 // a read of the head again (the opened handler, then Apply's askMergeState). Projection's
 // mergeWaitView makes no state test of its own and relies on this one.
+//
+// It does not hold at a review step the owner does (`reviewer:owner`, record.Issue.OwnersPlace):
+// that step ends by the owner's own report, and no review on GitHub settles it (workflow's
+// reviewRound answers no round there), so a qualifying review on GitHub, which still writes its
+// decision on the reviewer's row, leaves no round waiting on GitHub's answer: the engine reads no
+// merge state for it and the state build shows no mergeWait.
 func RoundWaitsOnMergeState(issue record.Issue, reviewer record.PhaseRow, pr *record.PullRequest) bool {
-	if issue.Phase != phase.Reviewing || pr == nil || reviewer.Decision == nil {
+	if issue.Phase != phase.Reviewing || issue.OwnersPlace() || pr == nil || reviewer.Decision == nil {
 		return false
 	}
 	// The moment passed is the record's own read time, not a clock: only whether the round ends is
@@ -1502,70 +1508,75 @@ const (
 	MergeStateFactBasePush
 )
 
-// MergeForwardStands says whether a merge forward is asked, and stands, where issue stands, on
-// line, the phases its task walks (the workflow's Walk.Line: one for each step, then retro and
-// merging; phase.Order for an issue with no plan rows): implementing, where the work already is,
-// or any phase after implementing on that line (dispatch://INFRA-4374 R1). On the default steps
-// that is testing, reviewing, accepting, retro and merging. Where the task places a planner step
-// after the implementer, its planning is one too, since it works on a branch whose pull request is
-// open. The issue keeps that phase while the role asked (record.MergeForwardAsker) merges. An
-// issue that stands anywhere else - admitted, awaiting_person, a planning before the implementer,
-// or out of the workflow - has no pull request work to merge forward and is asked for none. A hold
-// counts as standing in the phase it is held from (record.StandsAt). Where the merge comes next
-// before merging - retro, or accepting where no step of the task follows the acceptance
-// (MergeComesNext) - nothing is asked (ConflictNeedsMerge): the merger merges the base forward once
-// the issue reaches merging (cybermonklabs/legion#4979), and an ask made before stands there until
-// it lands.
-func MergeForwardStands(issue record.Issue, line []phase.Phase) bool {
-	at := record.StandsAt(issue)
-	implementing, here := -1, -1
-	for i, p := range line {
-		switch p {
-		case phase.Implementing:
-			implementing = i
-		case at:
-			here = i
-		}
-	}
-	return at == phase.Implementing && implementing >= 0 || implementing >= 0 && here > implementing
+// MergeForwardStands says whether a merge forward is asked, and stands, at place, where a task
+// stands whose first step of the type implementation is at implementation (the workflow's
+// Walk.implementationStart: the implementer's step on the default steps and for an issue with no
+// plan rows, or a step of that type under another role's name; no place for a task with none):
+// that place, where the work already is, or any place after it on the task's line
+// (dispatch://INFRA-4374 R1), and, once the task's run has reached that step (reached: the
+// workflow's implementationReached), any place of its line at all, so a move back to a step before
+// it keeps the merge forward standing there. On the default steps that is implementing, testing,
+// reviewing, accepting, retro and merging. Where the task places a planner step after the
+// implementer, its planning is one too, since it works on a branch whose pull request is open. The
+// issue keeps that phase while the role asked (record.MergeForwardAsker) merges.
+//
+// It reads the place and never the phase, because every step of a role the deployment or the
+// issue's plan defines runs as step: `checker implementer linter` reads step at place 1 and at
+// place 3, and only the place says that the checker's comes before the implementer's and the
+// linter's after it. The caller hands it the place the task stands at while its issue stands where
+// it does (the workflow's Walk.placeIn of record.StandsAt, so a hold counts as standing at the
+// place it is held from), which is no place for an issue that stands anywhere else - admitted,
+// awaiting_person, or out of the workflow - and such an issue, and one at a step before the
+// implementer whose run has not reached the implementer yet, has no pull request work to merge
+// forward and is asked for none; the first move into the implementation step is what reaches it
+// (the workflow's mergeForwardOnEntry). Where the merge comes next before merging - retro, or
+// accepting where no step of the task follows the acceptance (MergeComesNext) - nothing is asked
+// (ConflictNeedsMerge): the merger merges the base forward once the issue reaches merging
+// (cybermonklabs/legion#4979), and an ask made before stands there until it lands.
+func MergeForwardStands(implementation, place record.TaskPlace, reached bool) bool {
+	return implementation.Started() && place.Started() && (reached || place.Rank() >= implementation.Rank())
 }
 
 // MergeStateReadOwed is the gate of the read of GitHub's merge state for an issue's open pull
 // request (workflow's mergeStateOwed, which both a fact of one pull request reads by, to queue the
 // ladder behind daemon's readMergeState, and a base push reads by for each pull request on the
 // base, to queue that base's batch of reads, daemon's queueBaseMergeStates): whether a fact of
-// kind fact asks for it, for an issue whose task walks line. Each of two reasons asks, and one is
-// enough:
+// kind fact asks for it, for an issue whose task's first step of the type implementation is at
+// implementation, which its run has reached where reached, and which stands at place
+// (MergeForwardStands says which places stand). Each of two reasons asks, and one is enough:
 //
-//   - The fact moves the head, and a merge forward stands where the issue stands
-//     (MergeForwardStands, dispatch://INFRA-4374 R0): implementing, or a phase after it on the
-//     task's line. GitHub runs no checks on a head that conflicts with its base, so without a read
-//     a conflicting push stands with no CI and nobody is told; the read that finds the head
-//     CONFLICTING is the first of the two reads that confirm a conflict (R2).
-//   - The fact is a push to the base, and the issue stands in a phase after implementing on the
-//     task's line. GitHub sends no event of the pull request while it computes whether the head
+//   - The fact moves the head, and a merge forward stands where the task stands
+//     (MergeForwardStands, dispatch://INFRA-4374 R0): the implementer's place, or a place after it
+//     on the task's line, and, once the task's run has reached the implementer's step (reached),
+//     any place of its line. GitHub runs no checks on a head that conflicts with its base, so
+//     without a read a conflicting push stands with no CI and nobody is told; the read that finds
+//     the head CONFLICTING is the first of the two reads that confirm a conflict (R2).
+//   - The fact is a push to the base, and a merge forward stands where the task stands at a place
+//     other than the implementer's on its line. GitHub sends no event of the pull request while
+//     it computes whether the head
 //     still merges into the moved base. In merging the merge is next (record.ConflictMergeNext),
 //     so a conflict there is acted on at once (R0). Where the merge comes next before merging
 //     (MergeComesNext: retro, or accepting where no step of the task follows the acceptance) it
 //     is recorded for the move into merging (cybermonklabs/legion#4979). Elsewhere, without a
 //     read, the record would keep the state the read before the push left: a record read
 //     `blocked` while GitHub answered DIRTY, because no read followed the base push (INFRA-4315,
-//     dispatch://INFRA-4374/spec#b-r4). A base push reads nothing for an issue in implementing or
-//     before it: there the head the implementer pushes next is read, by the reason above.
+//     dispatch://INFRA-4374/spec#b-r4). A base push reads nothing for a task at the implementer's
+//     place or, before its run reached it, a place before it: there the head the implementer pushes
+//     next is read, by the reason above.
 //
-// Every other fact asks nothing here, and so does a head move or a base push of an issue outside
-// those phases. The third reason a read is owed is not the gate's: the issue's review round
-// waiting on GitHub's answer about the head, whatever the fact - an approval that stands on a head
-// GitHub has answered nothing for, or a state that does not end its round (RoundWaitsOnMergeState),
-// or a head whose first conflicting read waits for its second (workflow's reviewRound,
+// Every other fact asks nothing here, and so does a head move or a base push of a task at no such
+// place. The third reason a read is owed is not the gate's: the issue's review round waiting on
+// GitHub's answer about the head, whatever the fact - an approval that stands on a head GitHub has
+// answered nothing for, or a state that does not end its round (RoundWaitsOnMergeState), or a head
+// whose first conflicting read waits for its second (workflow's reviewRound,
 // round.waitsOnMergeState). Only the engine works out the round, so workflow's mergeStateOwed adds
 // that reason, and works the round out only for a fact the gate owes no read for.
-func MergeStateReadOwed(issue record.Issue, line []phase.Phase, fact MergeStateFact) bool {
+func MergeStateReadOwed(implementation, place record.TaskPlace, reached bool, fact MergeStateFact) bool {
 	switch fact {
 	case MergeStateFactHeadMove:
-		return MergeForwardStands(issue, line)
+		return MergeForwardStands(implementation, place, reached)
 	case MergeStateFactBasePush:
-		return phase.MovesBackOn(line, record.StandsAt(issue), phase.Implementing)
+		return MergeForwardStands(implementation, place, reached) && place != implementation
 	}
 	return false
 }

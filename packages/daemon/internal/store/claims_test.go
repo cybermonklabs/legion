@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -543,6 +544,29 @@ func TestAClaimsAgentResumeGenerationRoundTrips(t *testing.T) {
 		t.Fatalf("put claim again: %v", err)
 	}
 	sameClaim(t, onlyClaim(t, store), want)
+}
+
+// The agent whose session a claim holds (SessionAgent) is a column of its own: a daemon restarted
+// between a step's start and the next reads it back, and with it whether the next step's agent
+// takes that session or starts in one of its own. A claim records none until a start for a step's
+// agent reaches it, and a later start for another agent replaces it.
+func TestAClaimsSessionAgentRoundTrips(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := migratedStore(t)
+	want := tmuxClaim("legion-LEGION-209-implementer")
+	if err := store.PutClaim(ctx, want); err != nil {
+		t.Fatalf("put claim: %v", err)
+	}
+	sameClaim(t, onlyClaim(t, store), want)
+
+	for _, agent := range []plan.AgentID{"step:1:a", "key:b"} {
+		want.SessionAgent = agent
+		if err := store.PutClaim(ctx, want); err != nil {
+			t.Fatalf("put claim of agent %s: %v", agent, err)
+		}
+		sameClaim(t, onlyClaim(t, store), want)
+	}
 }
 
 // The turn a claim last started and the one it last ended are nullable columns of their own: a
@@ -1190,9 +1214,9 @@ func TestAClaimsEnrollmentRoundTrips(t *testing.T) {
 	s := migratedStore(t)
 	ctx := context.Background()
 	c := supervise.Claim{
-		Token: "legion-LEGION-209-implementer", Project: "legion", Tree: "LEGION-208", Issue: "LEGION-209",
+		Token: "legion-legion-legion-209-implementer", Project: "legion", Tree: "LEGION-208", Issue: "LEGION-209",
 		Role: claim.RoleImplementer, Generation: 3, State: supervise.StateRegistered,
-		Locator: &runtime.Locator{Runtime: runtime.RuntimeSandbox, Claim: "legion-LEGION-209-implementer", Incarnation: "pod-uid-3/3",
+		Locator: &runtime.Locator{Runtime: runtime.RuntimeSandbox, Claim: "legion-legion-legion-209-implementer", Incarnation: "pod-uid-3/3",
 			Sandbox: &runtime.SandboxLocator{Namespace: "legion", Name: "legion-legion-209", PodUID: "pod-uid-3", Container: "roles", Generation: 3}},
 		Enrollment: &supervise.Enrollment{ID: "enr-1", Incarnation: "pod-uid-3/3"},
 	}

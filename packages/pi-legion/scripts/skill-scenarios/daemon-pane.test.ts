@@ -5,10 +5,18 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { skipWithout } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { scriptAssignments } from "../../../../scripts/e2e/lib/script-functions";
-import { composeRolePrompt, DAEMON_MODULE, RIG_GH_TOKEN, workerPane } from "./daemon-pane";
+import {
+  composeRolePrompt,
+  composeStepPrompt,
+  DAEMON_MODULE,
+  daemonPaneOverlay,
+  goInDaemonModule,
+  RIG_GH_TOKEN,
+  workerPane,
+} from "./daemon-pane";
 
-// Every row below asks the daemon's own functions for a pane environment or a role's prompt, which
-// `go run` compiles and runs, so a host with no go runs none of them.
+// Every row below but the last asks the daemon's own functions for a pane environment or a role's
+// prompt, which `go run` compiles and runs, so a host with no go runs none of them.
 const skip = skipWithout("go");
 
 // The run directory: the daemon's pane environment makes the pane's home and the claim's gh
@@ -299,3 +307,104 @@ test.skipIf(skip)(
   },
   DAEMON_PANE_GUARD_MS
 );
+
+// A step of a role the deployment defines is told the headless part every phase worker is told,
+// then the role's own prompt file, then the part every phase worker ends with, and its addressing
+// after a blank line, as the daemon composes such a launch.
+test.skipIf(skip)(
+  "composes the prompt of a step of a role of the deployment: the headless part, the role's own prompt and the part every worker ends with, then its addressing",
+  () => {
+    const promptFile = path.join(rig, "checker.md");
+    writeFileSync(promptFile, "You check doc comments.\n");
+    const parts = `${promptPart("roles/mechanics/headless.md")}\nYou check doc comments.\n${promptPart("go/worker-common.md")}`;
+
+    const checker = composeStepPrompt(DAEMON_MODULE, promptFile);
+    expect(checker.startsWith(`${parts}\n\nLegion addressing: your role topic is `)).toBe(true);
+    expect(checker).toMatch(/^Legion addressing: your role topic is `[^`]*-checker`;[^\n]*\.$/m);
+
+    const critic = composeStepPrompt(DAEMON_MODULE, promptFile, "critic");
+    expect(critic.startsWith(`${parts}\n\nLegion addressing: your role topic is `)).toBe(true);
+    expect(critic).toMatch(/^Legion addressing: your role topic is `[^`]*-critic`;[^\n]*\.$/m);
+  },
+  600_000
+);
+
+// Every architect owns a plan, whose steps name the roles of the deployment, so its addressing
+// goes on with them: the rig's checker and critic, each with its type, in the file's order. Its
+// production check line comes after them (the row below). The row holds the rig's roles, not the
+// sentences that carry them, which rig_prompt_test.go holds to the daemon's own byte for byte.
+test.skipIf(skip)(
+  "tells an architect the roles of the rig's deployment after its addressing",
+  () => {
+    const child = composeRolePrompt(DAEMON_MODULE, "architect", false);
+    expect(child).toMatch(
+      /\n\nLegion addressing: [^\n]* checker \(testing\), critic \(review\)\. [^\n]*Production check: [^\n]+\.$/
+    );
+  },
+  600_000
+);
+
+// Every architect's addressing ends with the project's production check line, after the roles of
+// the deployment and the models and, for a root's architect, after the design gate steps, as a
+// launch's does (workerSpawnSpec). The rig's deployment leaves `production_check` unset, so the
+// line names the tester.
+test.skipIf(skip)(
+  "ends an architect's addressing with the production check line of a deployment that leaves it unset",
+  () => {
+    const root = composeRolePrompt(DAEMON_MODULE, "architect", true);
+    expect(root).toMatch(
+      /\n\nLegion addressing: [^\n]* critic \(review\)\. [^\n]*Design gate steps: [^\n]+\. Production check: tester\.$/
+    );
+    const child = composeRolePrompt(DAEMON_MODULE, "architect", false);
+    expect(child).toMatch(
+      /\n\nLegion addressing: [^\n]* critic \(review\)\. [^\n]*Production check: tester\.$/
+    );
+  },
+  600_000
+);
+
+// daemon-pane.go restates one of the daemon's methods, the parts of a step of a role of the
+// deployment, and names the production check of its deployment, and daemon-pane_test.go holds each
+// to the daemon's own in this checkout's module. `go test` exits 0 on a run that holds no test, so
+// the row asks for the test's own PASS line.
+test.skipIf(skip)(
+  "holds the rig's restatements of the daemon to the daemon's own functions in this checkout",
+  () => {
+    const output = goInDaemonModule(
+      DAEMON_MODULE,
+      {
+        "main.go": path.join(import.meta.dir, "daemon-pane.go"),
+        "main_test.go": path.join(import.meta.dir, "daemon-pane_test.go"),
+      },
+      "test",
+      ["-run", "^TestTheRigsRestatementsAreTheDaemons$", "-count=1", "-v"]
+    );
+    expect(output).toMatch(/^--- PASS: TestTheRigsRestatementsAreTheDaemons \(/m);
+  },
+  600_000
+);
+
+// daemon-pane-architect.go calls daemon.ArchitectAddressing, which a checkout of the daemon module
+// older than that function does not declare, and a build with a call it cannot resolve fails in
+// every mode. So the rig builds that file in only where the checkout's daemon declares the function
+// in a file of the package itself, not where it is named in a comment or declared by a test; in an
+// older checkout the program builds as before and refuses an architect's prompt alone. Each file
+// is keyed by its name under cmd/daemon-pane (goInDaemonModule).
+test("builds the architect's part in only where the checkout's daemon declares ArchitectAddressing", () => {
+  const older = path.join(rig, "older", "packages", "daemon");
+  mkdirSync(path.join(older, "internal", "daemon"), { recursive: true });
+  writeFileSync(
+    path.join(older, "internal", "daemon", "specs.go"),
+    "package daemon\n\n// ArchitectAddressing comes later; func ArchitectAddressing(\nfunc AddressingFragment() {}\n"
+  );
+  writeFileSync(
+    path.join(older, "internal", "daemon", "specs_test.go"),
+    "package daemon\n\nfunc ArchitectAddressing() {}\n"
+  );
+  const program = path.join(import.meta.dir, "daemon-pane.go");
+  expect(daemonPaneOverlay(older)).toEqual({ "main.go": program });
+  expect(daemonPaneOverlay(DAEMON_MODULE)).toEqual({
+    "main.go": program,
+    "architect.go": path.join(import.meta.dir, "daemon-pane-architect.go"),
+  });
+});

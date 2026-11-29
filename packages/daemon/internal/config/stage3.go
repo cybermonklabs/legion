@@ -125,7 +125,7 @@ type Project struct {
 	// asks RunsByDefault, which resolves the unset field.
 	DefaultSteps []plan.Step
 	// place is the project's place among `projects` in the file's order, `[n]`, where its key holds
-	// a token's run in any case (tokenShapedInAnyCase), since the project key's grammar takes
+	// a token's run in any case (tokenShaped), since the project key's grammar takes
 	// capitals and a key such as DEADBEEF fits it; "" where a refusal names the project by its key.
 	// readProjects sets it, and every refusal names the project through projectField.
 	place string
@@ -193,9 +193,10 @@ type GitHubApp struct {
 	Installations     map[string]string
 }
 
-// GitHubApps holds the two App identities Legion needs: the implement App acts for the implementer
-// and the merger, the review App for every other role, so a review never comes from the account
-// that wrote the change.
+// GitHubApps holds the two App identities Legion needs: the implement App acts for the implementer,
+// the merger, each role of the deployment whose github_app is implement and each role of an
+// issue's plan of the type implementation, the review App for every other role, so Legion's
+// reviewer never reviews as the account that wrote the change.
 type GitHubApps struct {
 	Implement GitHubApp
 	Review    GitHubApp
@@ -228,7 +229,7 @@ func CheckProjectKey(project string) error {
 
 // readProjects is `projects`, and the warnings its projects raise (Config.Warnings), in file
 // order: a key a project still sets that the daemon no longer reads is warned about, never
-// refused. A project whose key holds a token's run in any case (tokenShapedInAnyCase) is named by
+// refused. A project whose key holds a token's run in any case (tokenShaped) is named by
 // its place among the projects (`projects[1]`, Project.place) in every refusal and warning of it,
 // and so is a channel two projects name that holds one, by the two entries' places.
 func readProjects(value *yaml.Node, key string) (map[string]Project, []string, error) {
@@ -254,7 +255,7 @@ func readProjects(value *yaml.Node, key string) (map[string]Project, []string, e
 			return nil, nil, fmt.Errorf(`%s key %q must match %s`, key, name, claim.ProjectKeyPattern)
 		}
 		place := ""
-		if tokenShapedInAnyCase(name) {
+		if tokenShaped(name) {
 			place = fmt.Sprintf("[%d]", index/2)
 		}
 		if earlier, exists := projects[name]; exists {
@@ -273,7 +274,7 @@ func readProjects(value *yaml.Node, key string) (map[string]Project, []string, e
 		for entry, channel := range project.SlackChannels {
 			owner, taken := channelOwner[channel]
 			switch {
-			case taken && tokenShapedInAnyCase(channel):
+			case taken && tokenShaped(channel):
 				return nil, nil, fmt.Errorf("%s.slack_channels entry %d names the channel %s.slack_channels entry %d names: a channel's mentions reach one project's controller",
 					field, entry+1, owner.field, owner.index+1)
 			case taken:
@@ -388,19 +389,18 @@ func readProject(value *yaml.Node, key string) (Project, []string, error) {
 }
 
 // readDefaultSteps is a project's `default_steps`: a list of steps, each entry one step in the
-// plan's grammar, a role or role:key. An entry is split at white space as plan.ParseSteps splits a
-// plan's steps (strings.Fields), so white space around a step is no part of it (`"implementer "`
-// is the step implementer). The entry is read here and never handed to plan.ParseSteps, whose own
-// refusal quotes the word: a token pasted where a step goes is no word of the grammar. A step
-// whose role and key fit the role grammar (roleWordShape) fits the plan's word for each (plan's
-// nameWord), so the entry is the one step it names. The loader then holds the list to the checks
-// a plan of the one task `default` with those steps passes against Legion's own roles
-// (plan.Refusals), so the steps a task with none runs are steps this release carries out. A list
-// that is no list of non-empty strings, or that names no step, is refused naming the key
-// (readStrings, then the empty list); an entry of white space alone, one of more than one step, or
-// one whose role or key is no word of the role grammar, is refused by its place alone, with the
-// grammar (roleEntryAt); and a list plan.Refusals refuses is refused naming the key, then every
-// reason plan.Refusals gives, joined.
+// plan's grammar (plan.ParseSteps), a role or role:key. An entry is split at white space as
+// plan.ParseSteps splits a plan's steps (strings.Fields), so white space around a step is no part
+// of it (`"implementer "` is the step implementer). A list that is no list of non-empty strings, or
+// that names no step, is refused naming the key (readStrings, then the empty list); an entry of
+// white space alone, one of more than one step, or one whose role or key is no word of the role
+// grammar (roleWordShape), is refused by its place alone (roleEntryAt): a token pasted where a step
+// goes is no word of the grammar, and plan.ParseSteps' own refusal quotes the word, so the entry
+// is never handed to it.
+// A step whose role and key fit the grammar fits the plan's word for each (plan's nameWord), so
+// the entry is the one step it names. It judges nothing else of the steps: the roles and types
+// they may name are the deployment's (`roles`, `role_types`), read in any order beside this key,
+// so checkDeploymentRoleKeys judges them once the whole file is read.
 func readDefaultSteps(value *yaml.Node, key string) ([]plan.Step, error) {
 	words, err := readStrings(value, key)
 	if err != nil {
@@ -421,15 +421,6 @@ func readDefaultSteps(value *yaml.Node, key string) ([]plan.Step, error) {
 		}
 		steps = append(steps, plan.Step{Role: role, Key: stepKey})
 	}
-	task := plan.Plan{Tasks: []plan.Task{{ID: plan.DefaultTask, Steps: steps}}}
-	refusals := plan.Refusals(task, plan.Deployment{Roles: plan.BuiltinRoles()})
-	if len(refusals) > 0 {
-		reasons := make([]string, len(refusals))
-		for i, refusal := range refusals {
-			reasons[i] = refusal.Reason
-		}
-		return nil, fmt.Errorf("%s: %s", key, strings.Join(reasons, " "))
-	}
 	return steps, nil
 }
 
@@ -446,7 +437,7 @@ func readSlackChannels(value *yaml.Node, key string) ([]string, error) {
 			return nil, fmt.Errorf("%s is not a Slack channel id (C or G, then capital letters and digits, such as C0123ABCD)", entryNamed(key, index, channel))
 		}
 		if earlier := slices.Index(channels[:index], channel); earlier >= 0 {
-			if tokenShapedInAnyCase(channel) {
+			if tokenShaped(channel) {
 				return nil, fmt.Errorf("%s entry %d names the channel entry %d names: a channel is named once", key, index+1, earlier+1)
 			}
 			return nil, fmt.Errorf("%s names %q twice", key, channel)
@@ -761,27 +752,14 @@ func keyCommandWords(command string) []redact.Word {
 	return words
 }
 
-// keyCommandHexRun and keyCommandAlphanumericRun are the two runs tokenShaped reads (keyHexRun,
-// keyAlphanumericRun), matched in any case: a command and the program it runs take capitals.
-var (
-	keyCommandHexRun          = regexp.MustCompile(`(?i)` + keyHexRun.String())
-	keyCommandAlphanumericRun = regexp.MustCompile(`(?i)` + keyAlphanumericRun.String())
-)
-
-// keyCommandRunsScrubbed is text with every token's run tokenShapedInAnyCase finds replaced by
-// keyCommandRunShown, wherever it stands: a run of 10 or more letters and digits that holds a digit,
-// and a run of 8 or more hex digits, each in any case. The text is read whole, never split into
-// words first, so a run inside a longer word (`app/<run>`, `--name=<run>`) is found as one written
-// alone is; a run the program printed of its own, the key's value or a part of it among them, is
-// found as one the command wrote is.
+// keyCommandRunsScrubbed is text with every token's run tokenShaped finds replaced by
+// keyCommandRunShown, wherever it stands and in any case (redact.TokenRunsShown): a run of 8 or
+// more hex digits, and a run of 10 or more letters and digits that holds a digit or is 16 long. The
+// text is read whole, never split into words first, so a run inside a longer word (`app/<run>`,
+// `--name=<run>`) is found as one written alone is; a run the program printed of its own, the
+// key's value or a part of it among them, is found as one the command wrote is.
 func keyCommandRunsScrubbed(text string) string {
-	text = keyCommandAlphanumericRun.ReplaceAllStringFunc(text, func(run string) string {
-		if strings.ContainsAny(run, "0123456789") {
-			return keyCommandRunShown
-		}
-		return run
-	})
-	return keyCommandHexRun.ReplaceAllString(text, keyCommandRunShown)
+	return redact.TokenRunsShown(text, keyCommandRunShown)
 }
 
 // keyCommandShown is text, private_key_command's stderr or a line of it, as the daemon prints it:
@@ -1061,7 +1039,7 @@ func resolveStage3(file fileConfig, configDir string, cfg *Config) error {
 		case len(cfg.NatsURLs) == 0:
 			return errors.New("nats_urls is required when dispatch_url is configured: the workflow's intake reads Envoy's notification stream")
 		case !ok:
-			if tokenShapedInAnyCase(cfg.Project) {
+			if tokenShaped(cfg.Project) {
 				return errors.New("projects must configure the project the key project names, the daemon's own")
 			}
 			return fmt.Errorf("projects must configure %s, the daemon's own project", cfg.Project)

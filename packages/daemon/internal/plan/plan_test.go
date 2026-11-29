@@ -1,11 +1,13 @@
 package plan
 
 import (
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
@@ -56,28 +58,78 @@ func TestParseSteps(t *testing.T) {
 	}
 }
 
+// Each step has one agent. The steps of one key are one agent, in any task; a step with no key is
+// an agent of that step alone, the same at each return to it; and the key owner is the owner of
+// the task. The fault: a keyed step given a fresh agent, so implementer:a and tester:a run in two
+// sessions.
+func TestStepsOfOneKeyHaveOneAgent(t *testing.T) {
+	steps, err := ParseSteps("implementer:a tester:a reviewer acceptance:owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make([]Agent, len(steps))
+	for i, s := range steps {
+		got[i] = AgentOf("t", i+1, s)
+	}
+	if got[0] != got[1] {
+		t.Errorf("implementer:a and tester:a: agents %+v and %+v, want one", got[0], got[1])
+	}
+	if other := AgentOf("u", 2, Step{Role: "reviewer", Key: "a"}); other != got[0] {
+		t.Errorf("reviewer:a of task u: agent %+v, want %+v, the agent of the key a in task t", other, got[0])
+	}
+	if got[2] == got[0] || got[2] != (Agent{Task: "t", Place: 3}) {
+		t.Errorf("reviewer: agent %+v, want a fresh agent of step 3", got[2])
+	}
+	if again := AgentOf("t", 3, steps[2]); again != got[2] {
+		t.Errorf("reviewer again: agent %+v, want %+v, the agent it had", again, got[2])
+	}
+	if !got[3].Owner() || got[0].Owner() || got[2].Owner() {
+		t.Errorf("owner: %v, %v and %v, want only acceptance:owner", got[3].Owner(), got[0].Owner(), got[2].Owner())
+	}
+}
+
+// A stored step names its agent by one rule, which the record and the store both read: the name
+// stored with the step, and none where it holds none. A step of the key owner names none whatever
+// it holds: its agent is the tree's architect, whose token names the tree, not the issue.
+func TestAStoredStepNamesItsAgent(t *testing.T) {
+	for _, tc := range []struct {
+		key    string
+		stored claim.Agent
+		want   claim.Agent
+	}{
+		{"", "", ""},
+		{"owner", "", ""},
+		{"owner", "acceptance", ""},
+		{"a", "implementer", "implementer"},
+		{"", "implementer-2", "implementer-2"},
+	} {
+		if got := StoredAgentName(tc.key, tc.stored); got != tc.want {
+			t.Errorf("StoredAgentName(%q, %q) = %q, want %q", tc.key, tc.stored, got, tc.want)
+		}
+	}
+}
+
 // The default steps walk today's line: the five steps' phases in order, then Legion's own retro
 // and merge.
 func TestLineOfTheDefaultStepsIsTodaysOrder(t *testing.T) {
-	if got := Line(defaultSteps(t), Deployment{Roles: BuiltinRoles()}); !reflect.DeepEqual(got, phase.Order) {
+	if got := Line(defaultSteps(t)); !reflect.DeepEqual(got, phase.Order) {
 		t.Fatalf("Line(default steps) = %v, want %v", got, phase.Order)
 	}
 	steps, _ := ParseSteps("implementer reviewer")
 	want := []phase.Phase{phase.Implementing, phase.Reviewing, phase.Retro, phase.Merging}
-	if got := Line(steps, Deployment{Roles: BuiltinRoles()}); !reflect.DeepEqual(got, want) {
+	if got := Line(steps); !reflect.DeepEqual(got, want) {
 		t.Fatalf("Line(implementer reviewer) = %v, want %v", got, want)
 	}
 }
 
-// Each role of a step in this release is one of Legion's five, with the type and the phase of
-// today's line that it runs as.
+// Each of Legion's own roles of a step is one of five, with the type of work it does, on Oh My Pi.
 func TestBuiltinRolesAreLegionsFiveStepRoles(t *testing.T) {
 	want := map[string]RoleDef{
-		"planner":     {Name: "planner", Type: TypePlanning, Phase: phase.Planning},
-		"implementer": {Name: "implementer", Type: TypeImplementation, Phase: phase.Implementing},
-		"tester":      {Name: "tester", Type: TypeTesting, Phase: phase.Testing},
-		"reviewer":    {Name: "reviewer", Type: TypeReview, Phase: phase.Reviewing},
-		"acceptance":  {Name: "acceptance", Type: TypeReview, Phase: phase.Accepting},
+		"planner":     {Name: "planner", Type: TypePlanning, Backend: "omp"},
+		"implementer": {Name: "implementer", Type: TypeImplementation, Backend: "omp"},
+		"tester":      {Name: "tester", Type: TypeTesting, Backend: "omp"},
+		"reviewer":    {Name: "reviewer", Type: TypeReview, Backend: "omp"},
+		"acceptance":  {Name: "acceptance", Type: TypeReview, Backend: "omp"},
 	}
 	roles := BuiltinRoles()
 	if !reflect.DeepEqual(roles, want) {
@@ -86,6 +138,26 @@ func TestBuiltinRolesAreLegionsFiveStepRoles(t *testing.T) {
 	delete(roles, "planner")
 	if _, ok := BuiltinRoles()["planner"]; !ok {
 		t.Fatal("a caller that changed one answer of BuiltinRoles changed the next")
+	}
+}
+
+// How a step runs is decided by its role alone: each of Legion's five roles of a step runs as its
+// own phase, and every other role, a role of the deployment or of the plan, runs as the phase step.
+// No type is read, so a role of the deployment whose type is review still runs as step.
+func TestHowAStepRunsIsItsRolesAndNeverItsType(t *testing.T) {
+	for role, want := range map[string]phase.Phase{
+		"planner": phase.Planning, "implementer": phase.Implementing, "tester": phase.Testing,
+		"reviewer": phase.Reviewing, "acceptance": phase.Accepting,
+		"checker": phase.Step, "linter": phase.Step, "owner": phase.Step,
+	} {
+		if got := RunsAs(role); got != want {
+			t.Errorf("RunsAs(%q) = %q, want %q", role, got, want)
+		}
+	}
+	steps, _ := ParseSteps("implementer checker linter")
+	want := []phase.Phase{phase.Implementing, phase.Step, phase.Step, phase.Retro, phase.Merging}
+	if got := Line(steps); !reflect.DeepEqual(got, want) {
+		t.Fatalf("Line(implementer checker linter) = %v, want %v", got, want)
 	}
 }
 
@@ -111,7 +183,7 @@ func TestATaskWithNoStepsRunsTheDefaultSteps(t *testing.T) {
 		if len(p.Tasks) != 1 || p.Tasks[0].NamesSteps() || p.Tasks[0].Steps != nil {
 			t.Fatalf("FromBlocks(%v) = %+v, want one task with no steps", attributes, p.Tasks)
 		}
-		if r := Supported(p); len(r) != 0 {
+		if r := Supported(p, Deployment{Roles: BuiltinRoles()}); len(r) != 0 {
 			t.Fatalf("Supported(%v) = %+v, want none", attributes, r)
 		}
 		if r := Validate(p, Deployment{Roles: BuiltinRoles()}); len(r) != 0 {
@@ -127,9 +199,9 @@ func TestATaskWithNoStepsRunsTheDefaultSteps(t *testing.T) {
 // attribute says: each `needs` word as the id of the task it names, and a word that names no task
 // of the plan kept whole in Unresolved. A block whose parent is a task with a sub-owner is a part
 // of that task, by its id, and each block's `parent` is kept whole as who its parent is
-// (ParentRef), a requirement of another document among them. Each
-// `plan_role` block is a role the plan defines, named by its id. Every other block is the
-// document's prose and no part of the plan.
+// (ParentRef), a requirement of another document among them. Each `plan_role` block is a role the
+// plan defines, read whole: its name (the block's id), its type, its model and its prompt (the
+// block's text). Every other block is the document's prose and no part of the plan.
 func TestFromBlocksReadsTaskAndRoleBlocks(t *testing.T) {
 	p, err := FromBlocks("plan-md", planDocument, 3, []Block{
 		{ID: "intro", Type: "paragraph", Text: "Why the issue is split so."},
@@ -143,12 +215,14 @@ func TestFromBlocksReadsTaskAndRoleBlocks(t *testing.T) {
 		{ID: "f1", Type: "plan_task", Attributes: map[string]string{
 			"parent": "dispatch://ACME-1/artifact/plan-md#b-f", "steps": "implementer reviewer", "merges": "true",
 		}, Text: "What task F1 does."},
-		{ID: "prober", Type: RoleBlockType, Attributes: map[string]string{"type": "testing"}, Text: "You probe."},
+		{ID: "prober", Type: RoleBlockType, Attributes: map[string]string{"type": "testing", "model": "listed-model"}, Text: "# Prober\n\nYou probe."},
 	})
 	if err != nil {
 		t.Fatalf("FromBlocks: %v", err)
 	}
-	want := Plan{ArtifactID: "plan-md", Version: 3, RoleBlocks: []string{"prober"}, Tasks: []Task{
+	want := Plan{ArtifactID: "plan-md", Version: 3, Roles: []PlanRole{
+		{Name: "prober", Type: "testing", Model: "listed-model", Prompt: "# Prober\n\nYou probe."},
+	}, Tasks: []Task{
 		{ID: "d", Needs: []string{"f1"}, Unresolved: []string{"dispatch://ACME-1/artifact/plan-md#b-c@v2"}, ParentRef: "dispatch://ACME-1/spec#b-r1",
 			Steps: []Step{{Role: "implementer", Key: "cd"}, {Role: "reviewer", Key: "r"}}, Text: "What task D does."},
 		{ID: "f", Owner: "architect", Text: "What this part must reach."},
@@ -190,19 +264,84 @@ func TestFromBlocksReadsTaskAndRoleBlocks(t *testing.T) {
 	}
 }
 
-// CanMoveBack holds every pair of two different workflow phases but the 14 no line of a task
-// Supported takes makes as a move back, written out here rather than read from the checks: each
-// step phase to retro or to merging, and retro to merging, since the retro and the merge end every
-// line, and implementing to testing, reviewing or accepting, since the steps that read the
-// implementer's pull request come after it. Among the 28: a move back of another order than
-// today's (testing-reviewing, on implementer reviewer tester), a planner's move back to the
-// implementer (planning-implementing, on implementer planner), and the merge's move back to the
-// retro.
+// The roles a step can name are Legion's, then the plan's own, then the rest of the deployment's,
+// each role of the plan a role of Oh My Pi with its type and its model. A role of the plan is read
+// before a role of the deployment of its name, as a launch reads it for the plan's issue, and
+// Legion's own roles before both (Validate refuses a plan that takes either name). The answer is
+// a fresh map, so the deployment's roles stay as they were.
+func TestRolesOfIsLegionsRolesThenThePlansThenTheDeployments(t *testing.T) {
+	d := Deployment{Roles: BuiltinRoles()}
+	d.Roles["checker"] = RoleDef{Name: "checker", Type: TypeImplementation, Model: "deployment-model", Backend: "claude"}
+	deployed := maps.Clone(d.Roles)
+	p := oneTask("a", "implementer prober checker")
+	p.Roles = []PlanRole{{Name: "prober", Type: TypeTesting, Model: "m"}, {Name: "reviewer", Type: TypeTesting}, {Name: "checker", Type: TypeTesting, Model: "plan-model"}}
+	roles := RolesOf(p, d)
+	if want := (RoleDef{Name: "prober", Type: "testing", Model: "m", Backend: "omp"}); roles["prober"] != want {
+		t.Errorf("RolesOf[prober] = %+v, want %+v", roles["prober"], want)
+	}
+	if want := (RoleDef{Name: "checker", Type: "testing", Model: "plan-model", Backend: "omp"}); roles["checker"] != want {
+		t.Errorf("RolesOf[checker] = %+v, want the plan's %+v, read before the deployment's", roles["checker"], want)
+	}
+	if got := roles["reviewer"].Type; got != TypeReview {
+		t.Errorf("RolesOf[reviewer].Type = %q, want %q: Legion's reviewer wins over the plan's", got, TypeReview)
+	}
+	if len(roles) != 7 {
+		t.Errorf("RolesOf has %d roles (%+v), want 7: Legion's five, prober and checker", len(roles), roles)
+	}
+	if !reflect.DeepEqual(d.Roles, deployed) {
+		t.Errorf("RolesOf changed the deployment's roles: %+v", d.Roles)
+	}
+}
+
+// A plan's role overrides the deployment's settings of its name exactly where SourceOf gives the
+// name to the plan with the deployment holding it too: a name the plan defines that is none of
+// Legion's. A name the plan does not define, and a name of Legion's whatever the plan says, keep
+// the deployment's settings.
+func TestAPlansRoleOverridesTheDeploymentForANameOfItsOwnAlone(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		planned bool
+		want    bool
+	}{
+		{"prober", true, true},
+		{"prober", false, false},
+		{"implementer", true, false},
+		{"controller", true, false},
+		{"acceptance", true, false},
+		{"tester", false, false},
+	} {
+		if got := Overrides(tc.name, tc.planned); got != tc.want {
+			t.Errorf("Overrides(%s, %t) = %t, want %t", tc.name, tc.planned, got, tc.want)
+		}
+		var planned *PlanRole
+		if tc.planned {
+			planned = &PlanRole{Name: tc.name, Type: TypeTesting}
+		}
+		d := Deployment{Roles: map[string]RoleDef{tc.name: {Name: tc.name, Type: TypeTesting}}}
+		if _, source := RoleOf(tc.name, planned, d); (source == SourcePlan) != tc.want {
+			t.Errorf("RoleOf(%s) with the plan defining it %t and the deployment holding it answers %v, which disagrees with Overrides' %t",
+				tc.name, tc.planned, source, tc.want)
+		}
+	}
+}
+
+// CanMoveBack holds every pair MovePairs holds but the 13 no line of a task Supported takes makes
+// as a move back, written out here rather than read from the checks: each step phase, step among
+// them, to retro or to merging, and retro to merging, since the retro and the merge end every
+// line, in that order. Among the 49: a move back of another order than today's
+// (testing-reviewing, on implementer reviewer tester), a planner's move back to the implementer
+// (planning-implementing, on implementer planner), a move back from the implementer's second step
+// (implementing-reviewing, on implementer reviewer implementer and on implementer:a reviewer
+// implementer:a) and from that step to its first (implementing-implementing, on the same steps),
+// the merge's move back to the retro, and the moves of a step of a role the deployment defines,
+// which may stand before the implementer or after it: step-implementing (implementer checker),
+// implementing-step (checker implementer) and step-step (implementer checker linter).
 func TestCanMoveBackHoldsTheMovesBackOfEveryLineSupportedTakes(t *testing.T) {
 	never := []string{
 		"planning-retro", "implementing-retro", "testing-retro", "reviewing-retro", "accepting-retro",
 		"planning-merging", "implementing-merging", "testing-merging", "reviewing-merging", "accepting-merging",
-		"retro-merging", "implementing-testing", "implementing-reviewing", "implementing-accepting",
+		"retro-merging",
+		"step-retro", "step-merging",
 	}
 	for _, pair := range phase.MovePairs() {
 		from, to, _ := phase.ParsePair(pair)
@@ -211,9 +350,97 @@ func TestCanMoveBackHoldsTheMovesBackOfEveryLineSupportedTakes(t *testing.T) {
 			t.Errorf("CanMoveBack(%s, %s) = %t, want %t", from, to, can, fires)
 		}
 	}
-	for _, move := range [][2]phase.Phase{{phase.Testing, phase.Reviewing}, {phase.Planning, phase.Implementing}, {phase.Merging, phase.Retro}} {
+	for _, move := range [][2]phase.Phase{{phase.Testing, phase.Reviewing}, {phase.Planning, phase.Implementing}, {phase.Merging, phase.Retro},
+		{phase.Implementing, phase.Reviewing}, {phase.Implementing, phase.Implementing},
+		{phase.Step, phase.Implementing}, {phase.Implementing, phase.Step}, {phase.Step, phase.Step}} {
 		if !CanMoveBack(move[0], move[1]) {
 			t.Errorf("CanMoveBack(%s, %s) = false, want a move back", move[0], move[1])
 		}
+	}
+}
+
+// eachTakenTask reads every task of at most MostEnumeratedSteps steps and none longer: the task
+// that names the implementer and the reviewer in turn up to the bound, each step the one agent of
+// key a, implementer:a reviewer:a implementer:a, is read, and so is the same task with no key,
+// implementer reviewer implementer, each step an agent of its own; the same tasks one step longer
+// are not, though the checks take them and a bound one step higher reads them. The fault is a
+// bound that reads no task at it, or one past it.
+func TestEachTakenTaskReadsTasksOfAtMostMostEnumeratedSteps(t *testing.T) {
+	d := Deployment{Roles: BuiltinRoles()}
+	read := func(most int) (tasks map[string]bool, longest int) {
+		tasks = map[string]bool{}
+		eachTakenTask(most, func(steps []Step) {
+			tasks[strings.Join(Words(steps), " ")] = true
+			longest = max(longest, len(steps))
+		})
+		return tasks, longest
+	}
+	tasks, longest := read(MostEnumeratedSteps)
+	higher, _ := read(MostEnumeratedSteps + 1)
+	for _, key := range []string{"a", ""} {
+		inTurn := func(n int) []Step {
+			steps := make([]Step, n)
+			for i := range steps {
+				steps[i] = Step{Role: []string{"implementer", "reviewer"}[i%2], Key: key}
+			}
+			return steps
+		}
+		atBound, pastBound := inTurn(MostEnumeratedSteps), inTurn(MostEnumeratedSteps+1)
+		for _, steps := range [][]Step{atBound, pastBound} {
+			p := Plan{Tasks: []Task{{ID: DefaultTask, Steps: steps}}}
+			if refused := Refusals(p, d); len(refused) != 0 {
+				t.Fatalf("the task %q is refused %+v, want it taken: the case's premise", Words(steps), refused)
+			}
+		}
+		at, past := strings.Join(Words(atBound), " "), strings.Join(Words(pastBound), " ")
+		if !tasks[at] {
+			t.Errorf("eachTakenTask(%d) leaves out %q, a task at the bound", MostEnumeratedSteps, at)
+		}
+		if tasks[past] || longest > MostEnumeratedSteps {
+			t.Errorf("eachTakenTask(%d) reads a task of %d steps (%q read: %t), want none past the bound", MostEnumeratedSteps, longest, past, tasks[past])
+		}
+		if !higher[past] {
+			t.Errorf("eachTakenTask(%d) leaves out %q, so the bound is not what keeps it out", MostEnumeratedSteps+1, past)
+		}
+	}
+}
+
+// eachTakenTask's two roles of a deployment run on the harness Legion's roles run on, as every role
+// of a deployment that sets no worker_backends does (config.Config.Deployment), so a key across one
+// of them and one of Legion's roles names one agent on one harness, and its task is read:
+// `implementer:a deployment-a:a` and `implementer:a deployment-b:a`.
+//
+// The fault it guards: the deployment's roles name no harness, and the checks refuse both tasks as
+// one agent on two harnesses, so no move back of such a task is read.
+func TestEachTakenTaskReadsAKeyAcrossALegionRoleAndARoleOfTheDeployment(t *testing.T) {
+	read := map[string]bool{}
+	eachTakenTask(2, func(steps []Step) { read[strings.Join(Words(steps), " ")] = true })
+	for _, task := range []string{"implementer:a deployment-a:a", "implementer:a deployment-b:a"} {
+		if !read[task] {
+			t.Errorf("eachTakenTask(2) leaves out %q, a key across a role of Legion's and one of the deployment", task)
+		}
+	}
+}
+
+// CanMoveBack loses no pair to its bound: the pairs are finite, and the tasks of one step more
+// than MostEnumeratedSteps make none that the tasks of at most MostEnumeratedSteps do not
+// (MostEnumeratedSteps says why), and CanMoveBack's set is the pairs of those. The fault is a
+// bound one step too low: the tasks of at most two steps make 21 of the 49 pairs,
+// implementing-reviewing and testing-reviewing not among them, and the test then fails naming the
+// 28 they lose.
+func TestMovesBackPairsLoseNoPairPastMostEnumeratedSteps(t *testing.T) {
+	at, past := movesBackOf(MostEnumeratedSteps), movesBackOf(MostEnumeratedSteps+1)
+	if !reflect.DeepEqual(at, past) {
+		var lost []string
+		for _, pair := range phase.MovePairs() {
+			if past[pair] && !at[pair] {
+				lost = append(lost, pair)
+			}
+		}
+		t.Fatalf("the tasks of at most %d steps make %d pairs, and those of at most %d make %d: the bound loses %q",
+			MostEnumeratedSteps, len(at), MostEnumeratedSteps+1, len(past), lost)
+	}
+	if got := movesBack(); !reflect.DeepEqual(got, at) {
+		t.Fatalf("CanMoveBack's set = %v, want the pairs of the tasks of at most %d steps, %v", got, MostEnumeratedSteps, at)
 	}
 }

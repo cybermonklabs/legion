@@ -3,13 +3,15 @@
 // The live proof's driver for the completion route's entry fence on a completion behind its phase
 // entry: a completion of an entry the issue has moved past is taken when the commit it names is the
 // head the daemon's record holds, because a verdict is a fact about a head and the phase was
-// entered again at that same head (api/handoff.go's behindEntryClause), and is refused when it
-// names any other commit or none, or when the move that entered the phase again moved the issue
-// back. Such a move sends the work back at the head that is already there, so the two heads read
-// alike and the heads alone would take a verdict over an entry that exists to have the work done
-// again. The record says which move it was (record.PhaseRow.EntryMovedBack, written by the
-// transition that raises the entry), and the fence reads it. A behind completion from a role that
-// no longer works the phase the issue stands in is neither taken nor refused that way: the fence
+// entered again at that same head (intake.BehindEntryClause), and is refused when it
+// names any other commit or none, when the move that entered the phase again moved the issue
+// back, or when the entry it serves is of another step of its role (record.OtherStepsEntry), which
+// no completion here is, since the tester stands at one step. A move back sends the work back at
+// the head that is already there, so the two heads read alike and the heads alone would take a
+// verdict over an entry that exists to have the work done again. The record says which move it
+// was (record.PhaseRow.EntryMovedBack, written by the transition that raises the entry), and the
+// fence reads it. A behind completion from a role that no longer works the phase the issue stands
+// in is neither taken nor refused that way: the fence
 // answers it HANDOFF_NOT_CURRENT_PHASE, in the engine's words (intake.NotCurrentPhase), rather
 // than tell the worker a task is owed to it that the daemon drops unsent, since the issue has left
 // the phase that task was queued for.
@@ -283,7 +285,7 @@ func (r *behindEntryFenceLive) behindWithNoHead() {
 // Step 5. A behind completion at the head the record holds is taken. The same completion from the
 // same turn names the head the record holds. Nothing moved the issue back into testing, so the work
 // the standing entry's task asks for is the work this turn did: the daemon takes the completion
-// (behindEntryClause) and the pass moves the issue to reviewing. Steps 3 and 4 are this same
+// (intake.BehindEntryClause) and the pass moves the issue to reviewing. Steps 3 and 4 are this same
 // completion with another commit; step 6 sends it again once it is taken; step 8 is this same
 // completion at this same head with one thing changed, the move that raised the entry.
 func (r *behindEntryFenceLive) behindAtTheHead() {
@@ -388,8 +390,8 @@ func (r *behindEntryFenceLive) refused(commit string, says ...string) {
 	if status != http.StatusConflict || failure.Code != "HANDOFF_STALE_ENTRY" {
 		t.Fatalf("the behind completion at commit %q = %d %s %s, want 409 HANDOFF_STALE_ENTRY", commit, status, failure.Code, failure.Error)
 	}
-	behind := fmt.Sprintf("handed the tester phase testing again: this completion is of entry %d, which is %d behind the entry %d the phase is on",
-		r.served, r.entry-r.served, r.entry)
+	behind := fmt.Sprintf("handed the tester phase testing again: this completion is of entry %d, not the phase's current entry %d",
+		r.served, r.entry)
 	for _, want := range append([]string{behind, "nothing was recorded"}, says...) {
 		if !strings.Contains(failure.Error, want) {
 			t.Fatalf("the refusal = %q, want it to say %q", failure.Error, want)

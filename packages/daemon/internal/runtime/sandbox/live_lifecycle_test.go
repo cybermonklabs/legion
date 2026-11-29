@@ -770,7 +770,7 @@ func (r *liveRig) checkStalePluginInstall() error {
 
 	// The worker is suspended, so the tarballs go where it will read them through the container
 	// every role shares: its state home is on the issue's volume.
-	dir := roleStateHome(worker.role) + "/stage4a-plugin-tarballs"
+	dir := roleStateHome(claim.Agent(worker.role)) + "/stage4a-plugin-tarballs"
 	if _, err := r.execPod(worker, "mkdir", "-p", dir); err != nil {
 		return err
 	}
@@ -816,7 +816,7 @@ func (r *liveRig) checkStalePluginInstall() error {
 	note("runtime", "Resume(prev %s, Plugins) returned %s in the unchanged issue pod uid %s (created %s), Sandbox Running",
 		short(old.Incarnation), short(loc.Incarnation), after.UID, after.CreationTimestamp)
 
-	genDir := pluginGenDir(roleStateHome(worker.role), installedGen)
+	genDir := pluginGenDir(roleStateHome(claim.Agent(worker.role)), installedGen)
 	envoyRoot, legionRoot := pluginRoots(genDir)
 	legionVersion, legionContract, err := r.pluginPackageInfo(worker, legionRoot+"/package.json")
 	if err != nil {
@@ -884,7 +884,7 @@ func (r *liveRig) checkStalePluginInstall() error {
 	}
 	note("operator", "pod %s is still uid %s after the negative control", name, final.UID)
 
-	oldGenDir := pluginGenDir(roleStateHome(worker.role), installedGen)
+	oldGenDir := pluginGenDir(roleStateHome(claim.Agent(worker.role)), installedGen)
 	if _, err := r.execPod(worker, "sh", "-c", `test ! -e "$1"`, "sh", oldGenDir); err != nil {
 		return fmt.Errorf("%s still exists after the negative control's own install ran rm -rf .../g* first: %w", oldGenDir, err)
 	}
@@ -1770,8 +1770,8 @@ func (r *liveRig) checkCleanupReapsTheIssue() error {
 
 // issue-suspend-resume: the whole of INFRA-80 on an issue of its own. Its role runs, its session is
 // in the table, and the issue is then closed the way the daemon's durable close effect closes one:
-// SuspendIssue suspends the Sandbox, waits its pod out and deletes the Sandbox with the six role
-// Secrets it owned. Nothing of the issue is left — the Sandbox is gone, and the pod's own disk went
+// SuspendIssue suspends the Sandbox, waits its pod out and deletes the Sandbox with the Secrets it
+// owned. Nothing of the issue is left — the Sandbox is gone, and the pod's own disk went
 // with the pod — so the resume that follows is a launch from nothing: a new Sandbox, a new pod, and
 // that pod's own disk, under the same name, since Kubernetes derives it from the pod's, with a new
 // uid and the new pod as its owner. The agent carries on all the same, resumed from the session the

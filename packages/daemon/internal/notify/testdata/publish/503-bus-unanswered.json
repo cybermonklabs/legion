@@ -1,0 +1,38 @@
+{
+  "answer": "503-bus-unanswered",
+  "listener": "1917c68c619e8ead89046ff83011df4e392d5810",
+  "base": "0744e763f40678ea1fa443833bc749711daae77b",
+  "command": "capture.sh 1917c68c619e8ead89046ff83011df4e392d5810",
+  "run": "job/infra-4382-p2-capture-fkm66 in namespace builds of cluster theorem-us-central1",
+  "request": {
+    "method": "POST",
+    "path": "/v1/messages/publish",
+    "headers": {
+      "Authorization": "Bearer <redacted>",
+      "Content-Type": "application/json",
+      "Host": "127.0.0.1:19020"
+    },
+    "body": {
+      "message": "owner-step on INFRA-9001",
+      "payload": "{\"kind\":\"owner-step\",\"role\":\"architect\",\"phase\":\"accepting\",\"reason\":\"Accept INFRA-9001: read the pull request's checks against the issue's verification, then sign off or ask for changes.\",\"ownerStep\":{\"task\":\"default\",\"kind\":\"step\",\"place\":5,\"starts\":1}}",
+      "dedupe_key": "legion-outbox:116",
+      "handoff": false,
+      "topic": "notifications.role.legion-infra-infra-9001-architect",
+      "keep": false
+    },
+    "body_sha256": "e3b851bc7f4e4d61b1077a3dcdb06b2f192ba848454f21897b4f1f9eb70e7658"
+  },
+  "response": {
+    "status": 503,
+    "headers": {
+      "Content-Length": "157",
+      "Content-Type": "application/json",
+      "Retry-After": "1"
+    },
+    "body": "{\"error\":\"envoy: the message bus did not answer: read role legion-infra-infra-9001-architect's claim: bus: NATS is reconnecting: context deadline exceeded\"}\n"
+  },
+  "published": {
+    "holder": "",
+    "error": "publish notice to notifications.role.legion-infra-infra-9001-architect: listener returned 503 Service Unavailable: {\"error\":\"envoy: the message bus did not answer: read role legion-infra-infra-9001-architect's claim: bus: NATS is reconnecting: context deadline exceeded\"}"
+  }
+}

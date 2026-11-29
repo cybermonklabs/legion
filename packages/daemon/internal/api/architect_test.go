@@ -41,6 +41,7 @@ func TestArchitectFactRoutesRejectMissingGrantID(t *testing.T) {
 		"/legion/v1/phase/backward",
 		"/legion/v1/phase/retry",
 		"/legion/v1/signoff",
+		"/legion/v1/steps/complete",
 		"/legion/v1/children/rerun",
 	} {
 		t.Run(route, func(t *testing.T) {
@@ -160,6 +161,11 @@ func (r *statusRecorder) ListIssues(context.Context, string, []string) ([]dispat
 			ClaimedBy: issue.Claim.Holder(), ClaimUnread: issue.ClaimUnread})
 	}
 	return summaries, nil
+}
+
+// ParkedLabelled answers no issue: no route of the API prepares a person's approval.
+func (r *statusRecorder) ParkedLabelled(context.Context, string) ([]dispatch.IssueSummary, error) {
+	return nil, nil
 }
 
 func (r *statusRecorder) GetIssue(_ context.Context, key string) (dispatch.Issue, error) {
@@ -991,7 +997,7 @@ func setIssue(t *testing.T, h *harness, key string, change func(*record.Issue)) 
 	}
 }
 
-// The design gate is the only human checkpoint before planning, so it opens only on the tree
+// The design gate is the only human checkpoint before the tree's first step, so it opens only on the tree
 // root's own document. A document another issue carries is refused naming both, as the shipped
 // daemon refuses it (routes/issues.ts seedGateFromDispatch), and so is a gate on a child, whose
 // gate would advance the whole tree; neither reaches the workflow.

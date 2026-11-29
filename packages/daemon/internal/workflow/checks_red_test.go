@@ -13,21 +13,23 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // A CI settlement moves no issue, in any phase (dispatch://INFRA-714/spec R1): a failed check is
 // information the worker holding the phase decides on - re-run, wait, or fix - and not the
-// daemon's to read the semantics of. What the settlement says is told instead, as one message per
-// role to the roles that decide: the worker holding the issue's phase, the implementer, whose code
-// the checks ran on, and the architect that owns the issue, here the root's, since the issue is the
-// tree's root. In merging the implementer is not told: the merge and what breaks it are the
-// merger's, which asks the implementer when it needs it (cybermonklabs/legion#4979). Each message
-// names every check the settlement reports and the conclusion it reports for it, in name order. A
-// role named twice - the implementer holding the phase, the architect holding admitted or
-// accepting - is told once, and a phase no worker holds names none. Nothing else happens: no phase
-// moves, no architect hears checks-red, no worker is started, and no return is counted.
+// daemon's to read the semantics of. What the settlement says is told instead, as one message to
+// the claim of each worker of the roles that decide: the worker holding the issue's phase, the
+// implementer, whose code the checks ran on, and the architect that owns the issue, here the
+// root's, since the issue is the tree's root. In merging the implementer is not told: the merge
+// and what breaks it are the merger's, which asks the implementer when it needs it
+// (cybermonklabs/legion#4979). Each message names every check the settlement reports and the
+// conclusion it reports for it, in name order. A claim named twice - the implementer holding the
+// phase, the architect holding admitted or accepting, or one keyed agent working two of the roles
+// - is told once (addressRoles), and a phase no worker holds names none. Nothing else happens: no
+// phase moves, no architect hears checks-red, no worker is started, and no return is counted.
 func TestASettlementMovesNothingAndTellsTheThreeRoles(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -67,6 +69,46 @@ func TestASettlementMovesNothingAndTellsTheThreeRoles(t *testing.T) {
 			if pass := implementerPass(t, pool); pass != 0 {
 				t.Fatalf("pass = %d, want none counted: nothing went back", pass)
 			}
+			want := make([]record.RoleMessage, 0, len(tc.roles))
+			for _, role := range tc.roles {
+				want = append(want, record.RoleMessage{Role: roleToken(t, role), Body: toldBody("CI settled at head: \"build\" succeeded, \"unit\" failed")})
+			}
+			assertRoleMessages(t, pool, "LEGION-208", want)
+		})
+	}
+}
+
+// The settlement's message goes to the agent of the task's step that does its implementation work
+// where the task stands (implementationAgent), whatever its role is called, as a merge forward's
+// ask does. In `coder tester`, coder a role of the plan of the type implementation, a settlement in
+// testing tells the architect, the tester and the coder, on the claim the coder's step starts; the
+// role implementer, which no step names and no agent works, is told nothing. The control is the
+// same settlement on the default steps of a run with no plan rows, which tells the implementer.
+func TestASettlementTellsTheAgentOfTheTasksImplementationStep(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		steps []string
+		roles []claim.Role
+	}{
+		{name: "coder tester", steps: []string{"coder", "tester"}, roles: []claim.Role{claim.RoleArchitect, claim.RoleTester, "coder"}},
+		{name: "control: the default steps", roles: []claim.Role{claim.RoleArchitect, claim.RoleTester, claim.RoleImplementer}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root",
+				Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U"})
+			seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
+				Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head"})
+			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: "tester-claim"})
+			if len(tc.steps) > 0 {
+				seedStepsPlanDefining(t, pool, "LEGION-208", 1, map[string]plan.Type{"coder": plan.TypeImplementation}, tc.steps...)
+				seedRecord(t, pool, func(tx pgx.Tx) error {
+					return record.NewStore().MoveTask(t.Context(), tx, "LEGION-208", 1, "a", record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning)
+				})
+			}
+			applyRefusingNothing(t, pool, mergingEngine(), settledAt("head", 1, "unit"))
+
 			want := make([]record.RoleMessage, 0, len(tc.roles))
 			for _, role := range tc.roles {
 				want = append(want, record.RoleMessage{Role: roleToken(t, role), Body: toldBody("CI settled at head: \"build\" succeeded, \"unit\" failed")})
@@ -468,7 +510,9 @@ func toldBody(settled string) string {
 	return "Pull request #42: " + settled + ". Nothing moved on it: decide whether to re-run the checks, wait for them, or fix the code."
 }
 
-// roleToken is the Envoy role token of LEGION-208's role, the address a role message carries.
+// roleToken is the Envoy role token of LEGION-208's role's own claim, the address a role message
+// carries here: an issue with no plan rows, whose every step's worker is its role's own claim
+// (addressRoles, record.WorkerClaim).
 func roleToken(t *testing.T, role claim.Role) string {
 	t.Helper()
 	token, err := claim.NewToken("legion", "LEGION-208", role)
@@ -518,32 +562,6 @@ func checksRedNotice(t *testing.T, pool *pgxpool.Pool) (reason string, stays pha
 	return reason, phase.Phase(named)
 }
 
-// phaseStartKeys is every key a phase worker's start payload carries
-// (record.SuperviseRequest): the operation, the issue's tree, the role, its task, the issue
-// generation, the phase the start serves and the phase entry that task is of. The list is
-// asserted whole rather than key by key, so a start that grows a field nobody meant it to carry —
-// a role to wait for before it acts, say — fails here.
-const phaseStartKeys = "entry,generation,needsSlot,op,phase,role,task,tree"
-
-// implementerStart is the task of the implementer's start the outbox holds, the one row a phase
-// worker's start is (workflow.StartOrOwe); the task tells it from a start admission writes for a
-// role it brings back beside a worker, which carries none. That row carries phaseStartKeys and
-// nothing else; needsSlot is among them, because the delivery of a worker's task is the one part
-// of a transition that waits, for the issue's admission slot.
-func implementerStart(t *testing.T, pool *pgxpool.Pool) string {
-	t.Helper()
-	var task, keys string
-	if err := pool.QueryRow(context.Background(), `select payload->>'task',
-		(select string_agg(key, ',' order by key) from jsonb_object_keys(payload) as key)
-		from outbox where kind = 'supervise' and payload->>'op' = 'start' and coalesce(payload->>'task', '') <> '' and payload->>'role' = 'implementer'`).Scan(&task, &keys); err != nil {
-		t.Fatalf("read the implementer's start: %v", err)
-	}
-	if keys != phaseStartKeys {
-		t.Fatalf("the implementer's start carries %s, want %s", keys, phaseStartKeys)
-	}
-	return task
-}
-
 // applyRefusingNothing applies each fact as its own event, and fails the test on a refusal.
 func applyRefusingNothing(t *testing.T, pool *pgxpool.Pool, engine *Engine, facts ...intake.Fact) {
 	t.Helper()
@@ -576,8 +594,8 @@ func implementerPass(t *testing.T, pool *pgxpool.Pool) int {
 	return pass
 }
 
-// implementerRounds is the implementer's count of the review rounds a review ended by requesting
-// changes, which review_round_cap bounds.
+// implementerRounds is the implementer's count of the review rounds, which review_round_cap
+// bounds (recordRound).
 func implementerRounds(t *testing.T, pool *pgxpool.Pool) int {
 	t.Helper()
 	var rounds int

@@ -382,14 +382,16 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, issues []re
 // working states are never read; and a tree another claim keeps at work is at work whatever its
 // worker in ready is, so that worker is not judged either.
 //
-// What it costs: at most one batched read of the runs of those claims' issues' phase workers
-// (phaseWorkers, record.Store.RoleRuns, the read the tick's silent list makes for the same
-// rule), made only where some claim is left to judge, and walks of the pass's own records and
-// of the claims quietTrees already read. It makes no read per tree or per issue, and the caller
-// builds it at most once per pass, at the first of its two readers the pass reaches. The run is
-// read inside the pass's own transaction, as the claims were. It reads no phase row
-// (workflow.PhaseWorkerOwedTurn), which the tick's list adds to leave out a worker owed no turn:
-// such a worker is stopped all the more, and R6 names SilentPhaseWorker alone.
+// What it costs: at most two batched reads, made only where some claim is left to judge: the
+// phases rows of those claims' issues, which name the claim of the worker on each phase's step
+// (phaseWorkers, workerEntries, record.WorkerClaimOf), and the runs of those workers
+// (record.Store.RoleRuns), the reads the tick's silent list makes for the same rule; and walks of
+// the pass's own records and of the claims quietTrees already read. It makes no read per tree or
+// per issue, and the caller builds it at most once per pass, at the first of its two readers the
+// pass reaches. Both are read inside the pass's own transaction, as the claims were. It reads no
+// phase row for the owed turn (workflow.PhaseWorkerOwedTurn), which the tick's list adds to leave
+// out a worker owed no turn: such a worker is stopped all the more, and R6 names
+// SilentPhaseWorker alone.
 func (a *Admission) workingTrees(ctx context.Context, tx pgx.Tx, issues []record.Issue, facts record.LineFacts,
 	claims []record.TreeClaim, now time.Time,
 ) (map[string]struct{}, error) {
@@ -865,13 +867,13 @@ func (a *Admission) everyIssueWaitsByDesign(members []record.Issue, holds lineHo
 // stalledTreeReason is what a stalled-tree notice tells the project's controller: the root, how
 // long the tree has been quiet, and, for each member of the tree (record.TreeMember), the phase
 // its record carries — `held` for a held issue — the role whose turn that issue's standing is
-// (workflow.RoleFor over record.StandsAt, which is the phase a held issue was held from) or
-// that the phase has no role, and the state of its pull request. It ends by telling the
-// controller to read the tree and decide. An issue standing at admitted is told as a phase no
-// role works, as it was before workflow.RoleFor named the architect there: that answer is for
-// the readers that start, resume or report the architect, and this notice keeps the words it
-// had (dispatch://INFRA-2614 R2). Accepting was the architect's before as well, so an issue
-// standing there names the architect, as it did.
+// (record.Issue.RoleAt over record.StandsAt, which is the phase a held issue was held from, and
+// which at step is the role of the running step) or that the phase has no role, and the state of
+// its pull request. It ends by telling the controller to read the tree and decide. An issue
+// standing at admitted is told as a phase no role works, as it was before workflow.RoleFor named
+// the architect there: that answer is for the readers that start, resume or report the architect,
+// and this notice keeps the words it had (dispatch://INFRA-2614 R2). Accepting was the
+// architect's before as well, so an issue standing there names the architect, as it did.
 //
 // The membership is the measure's own and is read from the one predicate, so the notice names
 // exactly the issues whose stillness was measured: a root, whatever its own status says, and
@@ -891,10 +893,10 @@ func stalledTreeReason(root string, measure record.TreeQuiet, members []record.I
 		root, measure.Quiet.Hours())
 	for _, member := range members {
 		fmt.Fprintf(&reason, "\n%s is in %s. ", member.Key, member.Phase)
-		// The architect works admitted (workflow.RoleFor), and this notice says what it said
+		// The architect works admitted (Issue.RoleAt), and this notice says what it said
 		// before that: no role works an issue standing there (dispatch://INFRA-2614 R2).
 		standsAt := record.StandsAt(member)
-		if role := workflow.RoleFor(standsAt); role != "" && standsAt != phase.Admitted {
+		if role := member.RoleAt(standsAt); role != "" && standsAt != phase.Admitted {
 			fmt.Fprintf(&reason, "The %s has the turn. ", role)
 		} else {
 			reason.WriteString("No role works this phase. ")

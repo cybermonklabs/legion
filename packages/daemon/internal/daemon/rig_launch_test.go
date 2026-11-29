@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
@@ -270,7 +271,7 @@ func rigLaunch(t *testing.T, req rigLaunchRequest) rigLaunchAnswer {
 		repository: func(context.Context, string) (launchRepository, error) {
 			return launchRepository{Repo: repo, DefaultBranch: req.DefaultBranch}, nil
 		},
-		appOwners: func(claim.Role) []string { return []string{owner} },
+		appOwners: func(appauth.AppRole, claim.Role) []string { return []string{owner} },
 	}
 	c := supervise.Claim{Token: token, Project: project, Tree: req.Claim.Tree, Issue: req.Claim.Issue, Role: role, Generation: 1}
 	spec, err := s.SpawnSpec(ctx, c)

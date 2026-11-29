@@ -22,7 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// The places of today's fixed phases where a step runs (workflow's placeOnWalk), which a start
+// The places in the default steps where a step runs (workflow's placeOnWalk), which a start
 // records its agent under.
 var (
 	implementingPlace = record.StepPlace{Task: "default", Kind: "step", Place: 2}
@@ -55,7 +55,7 @@ func newAwaitRig(t *testing.T) *awaitRig {
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
 		Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: record.NewStore(),
-		Handlers: []intake.Handler{r.facts}, Dispatch: r.statuses, PluginRelaunchable: true, RoleFor: phase.RoleFor,
+		Handlers: []intake.Handler{r.facts}, Dispatch: r.statuses, PluginRelaunchable: true,
 		Releaser: h.runtime, Trees: h.store, Tokens: handoffTokens{}, GitHubAPI: newHandoffGitHub(t).url,
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		AwaitStream: func(_ context.Context, token claim.Token) {
@@ -184,6 +184,19 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 			r.runs(t, "LEGION-208", acceptingPlace, architect.token)
 			return []agentRequest{{architect.token, func() *httptest.ResponseRecorder {
 				return r.h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208"}, nil)
+			}}}
+		}},
+		"POST /legion/v1/steps/complete": {waits: func(t *testing.T, r *awaitRig) []agentRequest {
+			// The owner's report of its own tester step ends the step whose run it is the agent of,
+			// naming the task and the run the fixture started.
+			seedIssueAt(t, r.h, "LEGION-208", phase.Testing)
+			seedOwnerPlan(t, r.h, "LEGION-208", "tester:owner", stepAt(1))
+			owner := newLiveClaim(t, r.h, "LEGION-208", claim.RoleArchitect)
+			r.runs(t, "LEGION-208", record.StepPlace{Task: "a", Kind: "step", Place: 1}, owner.token)
+			written := owner.writeHandoff("test", 1)
+			return []agentRequest{{owner.token, func() *httptest.ResponseRecorder {
+				return completeStep(r.h, map[string]any{"grantId": owner.grant(t), "issue": "LEGION-208", "step": 1, "task": "a", "run": 1,
+					"summary": "tests pass", "verdict": "pass", "handoffId": written, "handoffVersion": 1})
 			}}}
 		}},
 		"POST /legion/v1/children/park": {none: "a removed route's refusal; " + noFact},

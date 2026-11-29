@@ -1,0 +1,37 @@
+{
+  "answer": "421-host",
+  "listener": "1917c68c619e8ead89046ff83011df4e392d5810",
+  "base": "0744e763f40678ea1fa443833bc749711daae77b",
+  "command": "capture.sh 1917c68c619e8ead89046ff83011df4e392d5810",
+  "run": "job/infra-4382-p2-capture-fkm66 in namespace builds of cluster theorem-us-central1",
+  "request": {
+    "method": "POST",
+    "path": "/v1/messages/publish",
+    "headers": {
+      "Authorization": "Bearer <redacted>",
+      "Content-Type": "application/json",
+      "Host": "10.116.12.7:19023"
+    },
+    "body": {
+      "message": "owner-step on INFRA-9001",
+      "payload": "{\"kind\":\"owner-step\",\"role\":\"architect\",\"phase\":\"accepting\",\"reason\":\"Accept INFRA-9001: read the pull request's checks against the issue's verification, then sign off or ask for changes.\",\"ownerStep\":{\"task\":\"default\",\"kind\":\"step\",\"place\":5,\"starts\":1}}",
+      "dedupe_key": "legion-outbox:104",
+      "handoff": false,
+      "topic": "notifications.role.legion-infra-infra-9001-architect",
+      "keep": false
+    },
+    "body_sha256": "16820585c38f082130365f8dcfd8c4b7bb27e8c27274014697a05514ddb1669f"
+  },
+  "response": {
+    "status": 421,
+    "headers": {
+      "Content-Length": "164",
+      "Content-Type": "application/json"
+    },
+    "body": "{\"error\":\"request Host \\\"10.116.12.7:19023\\\" is not a host this listener serves; an unauthenticated listener serves loopback and the names in ENVOY_ALLOWED_HOSTS\"}\n"
+  },
+  "published": {
+    "holder": "",
+    "error": "publish notice to notifications.role.legion-infra-infra-9001-architect: listener returned 421 Misdirected Request: {\"error\":\"request Host \\\"10.116.12.7:19023\\\" is not a host this listener serves; an unauthenticated listener serves loopback and the names in ENVOY_ALLOWED_HOSTS\"}"
+  }
+}

@@ -30,7 +30,7 @@ It comes only with `reason: "escalated"`: check `phase: held` and `holdReason: e
 
 ## `worker-died` (architect)
 
-The root's architect ran out of launches or prompts; it comes only while the root's `phase` is not `done`. When the root reads `done` by the time you read it, the tree is parked: take nothing. Otherwise look for the cause: `issues.<KEY>.architect.failure`, an open `capabilities` row naming its session, its last message on the root. With none, or a cause that is gone, restart the tree: `set_status` the root to `backlog`, then `todo`, in the same turn. When the cause stays, ask whether to park it (`skill://legion-controller/references/park-asks.md`).
+The root's architect ran out of launches or prompts; it comes only while the root's `phase` is not `done`. When the root reads `done` by the time you read it, the tree is parked: take nothing. Otherwise look for the cause: `issues.<KEY>.architect.failure`, an open `capabilities` row naming its session, its last message on the root. With none, or a cause that is gone, restart the tree: `set_status` the root to `backlog`, then `todo`, in the same turn. When the cause stays, ask whether to park it (`skill://legion-controller/references/park-asks.md`). At a step it owns, the daemon starts it again: move the root to `backlog` if it fails each time.
 
 ## `worker-stalled` (architect)
 
@@ -39,6 +39,14 @@ It comes only when the stall's replacement failed the architect's claim and the 
 ## `session-store-fault`
 
 The daemon could not ask the session store for a role's start. Open one finding ask for the operator that names the issue, the role and `reason`, however many notices the fault sends. Send no role a message, park nothing and write no status.
+
+## `pod-wait-held`
+
+`role` waits for a pod older than its role or its agent's slot (as `implementer-2`), and no update round or release comes.
+`dispatch ask` the operator to resume or stop a claim they suspended, and resume or stop yours.
+If the idle release is off and no role runs in the pod, ask the operator, quoting `reason`.
+Never propose deleting the pod.
+It comes once per wait.
 
 ## `provider-errors`
 

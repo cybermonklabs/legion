@@ -321,7 +321,7 @@ func replacedThroughAProcessBesideAWaitingClaim(t *testing.T, work runtime.Works
 // line as found, which is "found work" or "found no work".
 func wantReadThroughTheTester(t *testing.T, rig *podUpdateRig, line map[string]any, found string) {
 	t.Helper()
-	if reads := rig.rt.CallsOf("WorkspaceWork"); len(reads) != 1 || reads[0].Issue != podUpdateIssue || reads[0].Role != claim.RoleTester {
+	if reads := rig.rt.CallsOf("WorkspaceWork"); len(reads) != 1 || reads[0].Issue != podUpdateIssue || reads[0].Token != rig.tokens[claim.RoleTester] {
 		t.Errorf("the workspace was read %+v, want one read of %s through the tester", reads, podUpdateIssue)
 	}
 	if line["workspaceRead"] != found || line["workspaceReadBy"] != string(claim.RoleTester) {
@@ -681,7 +681,7 @@ func TestTheRoundReadsThePodAClaimsLaunchWaitsOn(t *testing.T) {
 		rt := fake.NewRuntime()
 		rt.ScriptPodDrift(waiting.Token, runtime.DriftReason{Kind: runtime.DriftExchangeIdentity, Text: strings.TrimPrefix(podUpdateExchangeDrift, runtime.BreakingDrift)})
 		s := &supervision{runtime: rt, log: quietLogger()}
-		drift := s.groupDrift(context.Background(), podUpdateIssue, []supervise.Claim{waiting})
+		drift := s.groupDrift(context.Background(), podUpdateIssue, []supervise.Claim{waiting}, nil)
 		if drift.reading != podRead || drift.reasons.String() != podUpdateExchangeDrift {
 			t.Fatalf("groupDrift = %q, reading %d; want %q, podRead", drift.reasons, drift.reading, podUpdateExchangeDrift)
 		}
@@ -690,7 +690,7 @@ func TestTheRoundReadsThePodAClaimsLaunchWaitsOn(t *testing.T) {
 			t.Fatalf("PodDrift was asked %+v, want the waiting claim's awaited pod %+v once", asked, waiting.AwaitsPod)
 		}
 		rt.ScriptPodGone(waiting.Token, true)
-		if drift := s.groupDrift(context.Background(), podUpdateIssue, []supervise.Claim{waiting}); drift.reading != podGone {
+		if drift := s.groupDrift(context.Background(), podUpdateIssue, []supervise.Claim{waiting}, nil); drift.reading != podGone {
 			t.Fatalf("groupDrift of an awaited pod that is gone reads %d, want podGone", drift.reading)
 		}
 	})

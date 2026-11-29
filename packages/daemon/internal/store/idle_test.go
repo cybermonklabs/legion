@@ -177,8 +177,8 @@ func TestTheIdleViewReadsTheEntryServedAndTheRecordOfEachClaimsRole(t *testing.T
 	st := migratedStore(t)
 	ctx := context.Background()
 	openRunningTree(t, st)
-	st.ReadIdleRecordsWith(func(ctx context.Context, tx pgx.Tx, issue string, at phase.Phase, claims []pods.IdleClaim) error {
-		return record.FillIdleClaims(ctx, record.NewStore(), tx, issue, at, claims)
+	st.ReadIdleRecordsWith(func(ctx context.Context, tx pgx.Tx, issue string, at phase.Phase, stepRole claim.Role, claims []pods.IdleClaim) error {
+		return record.FillIdleClaims(ctx, record.NewStore(), tx, issue, at, stepRole, claims)
 	})
 	if _, err := st.Pool().Exec(ctx, `update issues set phase = 'testing' where key = $1`, rootIssue); err != nil {
 		t.Fatalf("move %s into testing: %v", rootIssue, err)
@@ -720,17 +720,17 @@ func TestACancelRacingAParkLeavesNoResumeAboveTheClose(t *testing.T) {
 }
 
 // A paused cancel whose ReleaseCancelPause carries a backstop and lacks a rule of who gets it, the
-// workflow's open phase's worker (OpenPhaseRole) or whether that worker gets one (GetsBackstop), is
-// refused with an error that names each rule it lacks, before it reads or writes anything
-// (checkBackstopRules): the release stays marked, and no stop, pod hold, backstop, decline or start
-// is recorded. Where the cancel skipped the backstop in silence instead, it armed none for a worker
-// that gets one (dispatch://INFRA-2746 R1). A workspace check's decline is a cancel
-// (DeclineIssueRelease), and it is refused the same way. The control is the same cancel, and the
-// same decline, with both rules: each records the implementer stopped by the pause, holds the pod
-// and arms the implementer's backstop.
+// claim the workflow arms a backstop for (BackstopTarget) or whether a worker's claim gets one
+// (GetsBackstop), is refused with an error that names each rule it lacks, before it reads or
+// writes anything (checkBackstopRules): the release stays marked, and no stop, pod hold, backstop,
+// decline or start is recorded. Where the cancel skipped the backstop in silence instead, it armed
+// none for a worker that gets one (dispatch://INFRA-2746 R1). A workspace check's decline is a
+// cancel (DeclineIssueRelease), and it is refused the same way. The control is the same cancel,
+// and the same decline, with both rules: each records the implementer stopped by the pause, holds
+// the pod and arms the implementer's backstop.
 func TestACancelWhileThePauseHoldsABackstopAndNoBackstopRuleIsRefused(t *testing.T) {
 	t.Parallel()
-	const openPhaseRole, getsBackstopRule = "ReleaseCancelPause.OpenPhaseRole", "ReleaseCancelPause.GetsBackstop"
+	const backstopTargetRule, getsBackstopRule = "ReleaseCancelPause.BackstopTarget", "ReleaseCancelPause.GetsBackstop"
 	at := pausedAt.Add(time.Minute)
 	for _, act := range []struct {
 		name     string
@@ -759,19 +759,19 @@ func TestACancelWhileThePauseHoldsABackstopAndNoBackstopRuleIsRefused(t *testing
 				paused  ReleaseCancelPause
 				missing []string
 			}{
-				{name: "no GetsBackstop", paused: ReleaseCancelPause{At: at, Backstop: time.Hour, OpenPhaseRole: implementingWorker},
+				{name: "no GetsBackstop", paused: ReleaseCancelPause{At: at, Backstop: time.Hour, BackstopTarget: implementingWorker},
 					missing: []string{getsBackstopRule}},
-				{name: "no OpenPhaseRole", paused: ReleaseCancelPause{At: at, Backstop: time.Hour, GetsBackstop: getsBackstop},
-					missing: []string{openPhaseRole}},
+				{name: "no BackstopTarget", paused: ReleaseCancelPause{At: at, Backstop: time.Hour, GetsBackstop: getsBackstop},
+					missing: []string{backstopTargetRule}},
 				{name: "neither rule", paused: ReleaseCancelPause{At: at, Backstop: time.Hour},
-					missing: []string{openPhaseRole, getsBackstopRule}},
+					missing: []string{backstopTargetRule, getsBackstopRule}},
 			} {
 				_, err := act.run(st, refused.paused)
 				if err == nil {
 					t.Fatalf("%s with a backstop and %s while paused went through, want it refused naming the rule it lacks",
 						act.name, refused.name)
 				}
-				for _, rule := range []string{openPhaseRole, getsBackstopRule} {
+				for _, rule := range []string{backstopTargetRule, getsBackstopRule} {
 					if named, want := strings.Contains(err.Error(), rule), slices.Contains(refused.missing, rule); named != want {
 						t.Fatalf("%s with a backstop and %s = %v; names %s %t, want %t", act.name, refused.name, err, rule, named, want)
 					}
@@ -799,7 +799,7 @@ func TestACancelWhileThePauseHoldsABackstopAndNoBackstopRuleIsRefused(t *testing
 
 			// The control: the same act with both rules records the implementer stopped by the
 			// pause, holds the pod and arms the implementer's backstop an hour after the cancel.
-			cancelled, err := act.run(st, ReleaseCancelPause{At: at, Backstop: time.Hour, OpenPhaseRole: implementingWorker,
+			cancelled, err := act.run(st, ReleaseCancelPause{At: at, Backstop: time.Hour, BackstopTarget: implementingWorker,
 				GetsBackstop: getsBackstop})
 			if err != nil || cancelled.Pause != pause.ID || cancelled.Declined != act.declines ||
 				!slices.Equal(cancelled.Stopped, []claim.Role{claim.RoleImplementer}) {
@@ -982,6 +982,196 @@ func TestAKeptRoleMessageHoldsThePodOnlyWhileItsRoleHasAClaimThisPodAnswers(t *t
 	}
 }
 
+// A kept row names the claim it is for by its token (record.HookPrompt.Claim,
+// record.PhaseEnded.Claim), and two claims of one issue can hold one role: the agent of a key
+// works a step of another role beside that role's own claim. So the claim the row names and the
+// claim of the row's role are different claims, and only the one the row names decides whether the
+// pod is held (heldMessageForNoClaimThisPodAnswers). This is the case the token match exists for,
+// and the role fallback is what it replaced. The two cases below are each other's control: a
+// predicate that read the role alone would hold the pod in the second and release it in the first,
+// which is the pair of faults the token match stops. A predicate that read the token alone would
+// still pass both, and the row with no claim in
+// TestAKeptRoleMessageHoldsThePodOnlyWhileItsRoleHasAClaimThisPodAnswers is what holds the
+// fallback.
+func TestAKeptRowNamingAClaimIsDecidedByThatClaimAndNotByItsRole(t *testing.T) {
+	t.Parallel()
+	for _, message := range keptRoleMessageRows {
+		for _, tc := range []struct {
+			name   string
+			named  supervise.ClaimState
+			byRole supervise.ClaimState
+			holds  bool
+		}{
+			{name: "the claim it names runs and the role's own claim is retired", named: supervise.StateIdle,
+				byRole: supervise.StateRetired, holds: true},
+			{name: "the claim it names is retired and the role's own claim runs", named: supervise.StateRetired,
+				byRole: supervise.StateIdle},
+		} {
+			t.Run(message.kind+" where "+tc.name, func(t *testing.T) {
+				st := migratedStore(t)
+				ctx := context.Background()
+				openRunningTree(t, st)
+				// Both claims below hold message.role, which is the case the token match exists for:
+				// two claims of one issue holding one role (record.WorkerClaim). The role fallback
+				// would match either of them, so only the claim the row names by its token decides.
+				// named is the key's agent, whose name carries the -2 its second claim takes.
+				named := claim.Token("legion-legion-legion-208-" + string(message.role) + "-2")
+				for _, c := range []supervise.Claim{
+					{Token: claim.Token("legion-legion-legion-208-architect"), Project: "legion", Tree: rootIssue, Issue: rootIssue,
+						Role: claim.RoleArchitect, TreeEpoch: 1, Generation: 1, ServingGeneration: 1, State: supervise.StateIdle},
+					{Token: named, Project: "legion", Tree: rootIssue, Issue: rootIssue, Role: message.role,
+						TreeEpoch: 1, Generation: 1, ServingGeneration: 1, State: tc.named},
+					{Token: claim.Token("legion-legion-legion-208-" + string(message.role)), Project: "legion", Tree: rootIssue,
+						Issue: rootIssue, Role: message.role, TreeEpoch: 1, Generation: 1, ServingGeneration: 1, State: tc.byRole},
+				} {
+					if err := st.PutClaim(ctx, c); err != nil {
+						t.Fatal(err)
+					}
+				}
+				queueWaitingKeptRow(t, st, namedClaimOf(t, message.payload, named))
+
+				if view := idleViewOf(t, st, rootIssue); view.Waiting != tc.holds {
+					t.Fatalf("the view reads a row waiting for a role of the pod = %t, with %s where %s, want %t",
+						view.Waiting, message.kind, tc.name, tc.holds)
+				}
+				_, boundary, _ := releaseThroughTheStore(t, st, rootIssue)
+				decision, err := st.IssueReleaseStop(ctx, "legion", rootIssue, boundary)
+				if err != nil {
+					t.Fatalf("IssueReleaseStop: %v", err)
+				}
+				want := ReleaseActs
+				if tc.holds {
+					want = ReleaseCancel
+				}
+				if decision.Act != want {
+					t.Fatalf("the boundary = %s for %s, with %s where %s, want %s", decision.Act, decision.Cause, message.kind, tc.name, want)
+				}
+			})
+		}
+	}
+}
+
+// A hook prompt or a phase-ended message that names no claim reaches the claim record.WorkerClaim
+// gives its role, as its executor sends it: the claim of the role's phases row while that row runs
+// a step of the plan, else the role's own claim, whose token is the role's own (claim.NewToken),
+// whatever role that claim is on now. Two claims can hold one role - a keyed agent on a step of
+// that role beside the role's own claim from an earlier version of the plan - and a claim takes
+// the role of each step its agent runs. So the row holds the pod, and cancels a release at its
+// boundary, only while the claim it reaches is one this pod answers
+// (heldMessageForNoClaimThisPodAnswers), whichever other claim holds its role. A phases row a new
+// generation cleared (its step_task empty, its claim kept) gives no claim, as WorkerClaim reads it.
+//
+// The cases are each other's control. A predicate that matched any claim on the row's role, as the
+// predicate before this one did, holds the pod where the claim the row reaches failed while another
+// claim of its role is idle (the first, the second and the last case), and holds nothing where the
+// role's own claim is idle on another role's step (the third). The last four turn on the phases row
+// of the role's step: a predicate that read the role's own token alone fails them. The last two
+// give the role two rows, one for each step it stands at, as a role at two steps of a task keeps
+// (20261128180707_phase_step_key): the row now, with the highest entry, names the claim the row
+// reaches (record.PhaseRowOf), and a subquery that read every row of the role fails both, with more
+// than one row where one is the most it takes.
+func TestAKeptRowNamingNoClaimIsDecidedByTheWorkerClaimOfItsRole(t *testing.T) {
+	t.Parallel()
+	for _, message := range keptRoleMessageRows {
+		own := claim.Token("legion-legion-legion-208-" + string(message.role))
+		keyed := claim.Token("legion-legion-legion-208-" + string(message.role) + "-2")
+		for _, tc := range []struct {
+			name     string
+			ownRole  claim.Role
+			ownState supervise.ClaimState
+			keyed    supervise.ClaimState
+			// stepTask is the step_task of the role's phases row naming the keyed agent; "" with
+			// phased set is a row a new generation cleared, and no row stands without phased.
+			phased   bool
+			stepTask string
+			// earlier puts a row of the role's earlier step, at place 1 and entry 1, naming the
+			// role's own claim beside the keyed agent's row, which then stands at place 3 and entry 3.
+			earlier bool
+			holds   bool
+		}{
+			{name: "the role's own claim failed and a keyed agent's claim on the role is idle",
+				ownRole: message.role, ownState: supervise.StateFailed, keyed: supervise.StateIdle},
+			{name: "the same, with the phases row a new generation cleared naming the keyed agent",
+				ownRole: message.role, ownState: supervise.StateFailed, keyed: supervise.StateIdle, phased: true},
+			{name: "the role's own claim is idle on a reviewer's step and the keyed agent's claim on the role failed",
+				ownRole: claim.RoleReviewer, ownState: supervise.StateIdle, keyed: supervise.StateFailed, holds: true},
+			{name: "the role's step is the keyed agent's, whose claim is idle, and the role's own claim failed",
+				ownRole: message.role, ownState: supervise.StateFailed, keyed: supervise.StateIdle, phased: true, stepTask: "a", holds: true},
+			{name: "the role's step is the keyed agent's, whose claim failed, and the role's own claim is idle",
+				ownRole: message.role, ownState: supervise.StateIdle, keyed: supervise.StateFailed, phased: true, stepTask: "a"},
+			{name: "the role stands at two steps, the step now is the keyed agent's, whose claim is idle, and the earlier step's own claim failed",
+				ownRole: message.role, ownState: supervise.StateFailed, keyed: supervise.StateIdle, phased: true, stepTask: "a", earlier: true, holds: true},
+			{name: "the role stands at two steps, the step now is the keyed agent's, whose claim failed, and the earlier step's own claim is idle",
+				ownRole: message.role, ownState: supervise.StateIdle, keyed: supervise.StateFailed, phased: true, stepTask: "a", earlier: true},
+		} {
+			t.Run(message.kind+": "+tc.name, func(t *testing.T) {
+				st := migratedStore(t)
+				ctx := context.Background()
+				openRunningTree(t, st)
+				for _, c := range []supervise.Claim{
+					{Token: claim.Token("legion-legion-legion-208-architect"), Role: claim.RoleArchitect, State: supervise.StateIdle},
+					{Token: own, Role: tc.ownRole, State: tc.ownState},
+					{Token: keyed, Role: message.role, State: tc.keyed},
+				} {
+					c.Project, c.Tree, c.Issue, c.TreeEpoch, c.Generation, c.ServingGeneration = "legion", rootIssue, rootIssue, 1, 1, 1
+					if err := st.PutClaim(ctx, c); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if tc.phased {
+					place, entry := 0, 0
+					if tc.earlier {
+						place, entry = 3, 3
+						if _, err := st.Pool().Exec(ctx, `insert into phases (issue, role, claim, handoff_commit, rounds, verdict, step_task, step_place, entry)
+							values ($1, $2, $3, '', 0, '', $4, 1, 1)`, rootIssue, string(message.role), string(own), tc.stepTask); err != nil {
+							t.Fatal(err)
+						}
+					}
+					if _, err := st.Pool().Exec(ctx, `insert into phases (issue, role, claim, handoff_commit, rounds, verdict, step_task, step_place, entry)
+						values ($1, $2, $3, '', 0, '', $4, $5, $6)`, rootIssue, string(message.role), string(keyed), tc.stepTask, place, entry); err != nil {
+						t.Fatal(err)
+					}
+				}
+				queueWaitingKeptRow(t, st, message.payload)
+
+				if view := idleViewOf(t, st, rootIssue); view.Waiting != tc.holds {
+					t.Fatalf("the view reads a row waiting for a role of the pod = %t, with %s to a %s where %s, want %t", view.Waiting, message.kind, message.role, tc.name, tc.holds)
+				}
+				_, boundary, _ := releaseThroughTheStore(t, st, rootIssue)
+				decision, err := st.IssueReleaseStop(ctx, "legion", rootIssue, boundary)
+				if err != nil {
+					t.Fatalf("IssueReleaseStop: %v", err)
+				}
+				want := ReleaseActs
+				if tc.holds {
+					want = ReleaseCancel
+				}
+				if decision.Act != want {
+					t.Fatalf("the boundary = %s for %s, with %s to a %s where %s queued before the mark, want %s", decision.Act, decision.Cause, message.kind, message.role, tc.name, want)
+				}
+			})
+		}
+	}
+}
+
+// namedClaimOf is payload with the claim it is for named by its token. A payload of a kind this
+// test does not know stops the test rather than passing with no claim named, which would read the
+// role and prove nothing.
+func namedClaimOf(t *testing.T, payload record.OutboxPayload, token claim.Token) record.OutboxPayload {
+	t.Helper()
+	switch p := payload.(type) {
+	case record.HookPrompt:
+		p.Claim = token
+		return p
+	case record.PhaseEnded:
+		p.Claim = token
+		return p
+	default:
+		t.Fatalf("namedClaimOf has no case for %T, so the row would name no claim and the test would read the role", payload)
+		return nil
+	}
+}
+
 // The idle rule's two exemptions meet on one role: a tester owed a start of its phase that waits for
 // its issue's admission slot (slotWaitingStart), and a phase-ended message to that tester waiting
 // for a session to hold its role (heldMessageForNoClaimThisPodAnswers). Each term decides its own
@@ -1130,13 +1320,14 @@ func TestAStartWaitingForItsSlotHoldsNoPodUntilTheSlotComes(t *testing.T) {
 }
 
 // The store's rule for a start that waits for its admission slot (slotWaitingStart, read by the
-// idle view and by WaitsForItsSlot) repeats record's outboxInOrder, which holds such a start back
+// idle view and by SlotWaitingStarts) repeats record's outboxInOrder, which holds such a start back
 // until the slot comes. The two must agree about one row encoded as the workflow writes it, or the
 // idle rule holds the pod of an issue waiting in the line again, or releases a pod under a start
 // that is due. For a start marked to wait: without a slot the outbox lists no due start, the idle
-// view reads nothing waiting, and the issue waits for its slot; with a slot the start is due, the
-// view reads it as waiting, and the issue no longer waits. An ordinary start, whose payload carries
-// no `needsSlot`, is due, holds the pod and makes no wait, whether a slot stands or not.
+// view reads nothing waiting, and SlotWaitingStarts answers the start with the role, phase and run
+// it was queued for; with a slot the start is due, the view reads it as waiting, and
+// SlotWaitingStarts answers none. An ordinary start, whose payload carries no `needsSlot`, is due,
+// holds the pod and is answered by neither read, whether a slot stands or not.
 func TestTheIdleRuleAndTheOutboxAgreeOnAStartWaitingForItsSlot(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1169,23 +1360,28 @@ func TestTheIdleRuleAndTheOutboxAgreeOnAStartWaitingForItsSlot(t *testing.T) {
 			}
 			check := func(slot bool) {
 				t.Helper()
-				var due, waits bool
+				var due bool
+				var starts []WaitingStart
 				if err := Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {
 					rows, err := record.NewStore().DueRows(ctx, tx, "LEGION", rootIssue, []record.OutboxKind{record.OutboxKindSupervise}, time.Now().Add(time.Minute))
 					if err != nil {
 						return err
 					}
 					due = slices.ContainsFunc(rows, func(r record.OutboxRow) bool { return r.ID == id })
-					waits, err = records.WaitsForItsSlot(ctx, tx, rootIssue)
+					starts, err = records.SlotWaitingStarts(ctx, tx, rootIssue)
 					return err
 				}); err != nil {
 					t.Fatalf("read the outbox: %v", err)
 				}
 				held := tc.needsSlot && !slot
+				var wantStarts []WaitingStart
+				if held {
+					wantStarts = []WaitingStart{{Role: claim.RoleImplementer, Phase: phase.Implementing, Generation: 1}}
+				}
 				view := idleViewOf(t, st, rootIssue)
-				if due == held || waits != held || view.Waiting == held {
-					t.Fatalf("with a slot %t: due %t, waits for its slot %t, the idle view waiting %t; want due %t, waits %t, waiting %t",
-						slot, due, waits, view.Waiting, !held, held, !held)
+				if due == held || !slices.Equal(starts, wantStarts) || view.Waiting == held {
+					t.Fatalf("with a slot %t: due %t, the starts that wait for their slot %+v, the idle view waiting %t; want due %t, starts %+v, waiting %t",
+						slot, due, starts, view.Waiting, !held, wantStarts, !held)
 				}
 			}
 
@@ -1195,6 +1391,67 @@ func TestTheIdleRuleAndTheOutboxAgreeOnAStartWaitingForItsSlot(t *testing.T) {
 			}
 			check(true)
 		})
+	}
+}
+
+// SlotWaitingStarts judges no start: with the task of `checker linter` at the linter's step, it
+// answers the slot-waiting start of the checker's step, which the task has left, beside the
+// linter's, each with the role, phase and run it was queued for, oldest first. Which of them
+// silences a backstop is the workflow's to judge, by record.Issue.HoldsQueued (its podBackstopDue,
+// which TestABackstopWakesNoWorkerOfAnIssueThatWaitsForItsSlot holds at step). The issue's record
+// reading the linter as its step's role is the test's premise: a read that judged the starts by
+// the step would answer the linter's alone.
+func TestTheStartsThatWaitForTheirSlotAreAnsweredWhateverStepTheTaskStandsAt(t *testing.T) {
+	t.Parallel()
+	const checker, linter = claim.Role("checker"), claim.Role("linter")
+	st := migratedStore(t)
+	ctx := context.Background()
+	records := record.NewStore()
+	inTx(t, st, func(tx pgx.Tx) error {
+		if err := records.PutIssue(ctx, tx, record.Issue{Key: rootIssue, Tree: rootIssue, Project: "LEGION", Title: rootIssue, Phase: phase.Step,
+			Generation: 1, Status: "in_progress", Rank: "A", LastDispatchSeq: 1,
+			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}); err != nil {
+			return err
+		}
+		v := record.PlanVersion{Issue: rootIssue, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+			GivenBy: claim.Token("legion-legion-legion-208-architect"), GivenAt: time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC)}
+		task := record.PlanTask{Issue: rootIssue, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: record.TaskWaiting}
+		steps := []record.PlanStep{
+			{Issue: rootIssue, Generation: 1, Task: "a", Position: 1, Role: string(checker), Type: "testing"},
+			{Issue: rootIssue, Generation: 1, Task: "a", Position: 2, Role: string(linter), Type: "review"},
+		}
+		if err := records.PutPlan(ctx, tx, v, []record.PlanTask{task}, steps); err != nil {
+			return err
+		}
+		return records.MoveTask(ctx, tx, rootIssue, 1, "a", record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning)
+	})
+	slotRecords := podRecords(t, st)
+	var issue *record.Issue
+	var starts []WaitingStart
+	inTx(t, st, func(tx pgx.Tx) error {
+		for _, role := range []claim.Role{checker, linter} {
+			row, err := record.NewOutboxRow(rootIssue, record.SuperviseRequest{Op: "start", Tree: rootIssue, Role: role,
+				Generation: 1, Phase: phase.Step, Task: "Continue.", NeedsSlot: true}, time.Now())
+			if err != nil {
+				return err
+			}
+			if err := records.Enqueue(ctx, tx, row); err != nil {
+				return err
+			}
+		}
+		var err error
+		if issue, err = records.Issue(ctx, tx, rootIssue); err != nil {
+			return err
+		}
+		starts, err = slotRecords.SlotWaitingStarts(ctx, tx, rootIssue)
+		return err
+	})
+	if issue == nil || issue.Phase != phase.Step || issue.Generation != 1 || issue.StepRole != linter {
+		t.Fatalf("UNKNOWN: %s reads %+v, want it at step at generation 1 with the linter's step running: the test's premise", rootIssue, issue)
+	}
+	want := []WaitingStart{{Role: checker, Phase: phase.Step, Generation: 1}, {Role: linter, Phase: phase.Step, Generation: 1}}
+	if !slices.Equal(starts, want) {
+		t.Fatalf("with the linter's step running, the starts that wait for their slot = %+v, want %+v", starts, want)
 	}
 }
 

@@ -3,6 +3,7 @@ package config
 import (
 	"bytes"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -2350,11 +2351,6 @@ func TestLoadRefuses(t *testing.T) {
 			want: `hooks[0].roles names "reviewr", which is not a Legion role (architect, planner, implementer, tester, reviewer, merger)`,
 		},
 		{
-			name: "a hook naming the architect",
-			body: aHook("{name: stuck, on: work_back, every: 1, roles: [architect], prompt: Words.}"),
-			want: "hooks[0].roles names the architect, which no hook writes to: the daemon's own wake to an architect is a notice",
-		},
-		{
 			name: "a hook whose moves are a word other than any",
 			body: aHook("{name: stuck, on: work_back, every: 1, moves: every, roles: [tester], prompt: Words.}"),
 			want: "hooks[0].moves must be an array of the moves back it selects, or the word any",
@@ -2371,8 +2367,8 @@ func TestLoadRefuses(t *testing.T) {
 		},
 		{
 			name: "a hook naming a move the daemon does not count",
-			body: aHook("{name: stuck, on: work_back, every: 1, moves: [reviewing-implementing, testing-testing], roles: [tester], prompt: Words.}"),
-			want: `hooks[0].moves entry 2 is no move the daemon counts: a move is written "<from>-<to>", two different workflow phases`,
+			body: aHook("{name: stuck, on: work_back, every: 1, moves: [reviewing-implementing, retro-retro], roles: [tester], prompt: Words.}"),
+			want: `hooks[0].moves entry 2 is no move the daemon counts: a move is written "<from>-<to>", two workflow phases, which differ but in step-step and in a phase a step runs as moved back to itself, which a role at two steps of one task makes`,
 		},
 		{
 			name: "a hook with both prompt and prompt_file",
@@ -2413,6 +2409,21 @@ func TestLoadRefuses(t *testing.T) {
 				t.Errorf("Load error = %q, want %q", err.Error(), tc.want)
 			}
 		})
+	}
+}
+
+// A hook may not name the architect among its roles, beside a role it may name. The refusal is a
+// hookRoleRefusal: the key that names the role, the first hook's `roles`, and the role it names,
+// the architect, read as values rather than as the words of its sentence.
+func TestLoadRefusesAHookNamingTheArchitect(t *testing.T) {
+	t.Parallel()
+	_, err := Load(writeConfigFile(t, aHook("{name: stuck, on: work_back, every: 1, roles: [tester, architect], prompt: Words.}")), noEnv)
+	var refused *hookRoleRefusal
+	if !errors.As(err, &refused) {
+		t.Fatalf("Load error = %v, want a hookRoleRefusal", err)
+	}
+	if refused.field != "hooks[0].roles" || refused.role != claim.RoleArchitect {
+		t.Errorf("Load refused field %q and role %q, want hooks[0].roles and %s", refused.field, refused.role, claim.RoleArchitect)
 	}
 }
 
@@ -2622,7 +2633,7 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 		},
 		{
 			key: "pod_update_retask_hours", line: "pod_update_retask_hours: 1", class: warned,
-			want: "setting pod_update_retask_hours changes nothing: no update round asks a worker again, since the round publishes its ask once to each role's topic rather than queueing it as a task, and the round ends at its bound whatever the roles answer; remove pod_update_retask_hours from legion.yaml, where pod_update_grace_minutes is the round's one bound (dispatch://INFRA-2981 R7)",
+			want: "setting pod_update_retask_hours changes nothing: no update round asks a worker again, since the round publishes its ask once to the topic of each claim it asks rather than queueing it as a task, and the round ends at its bound whatever the claims answer; remove pod_update_retask_hours from legion.yaml, where pod_update_grace_minutes is the round's one bound (dispatch://INFRA-2981 R7)",
 		},
 		{
 			key: "pod_update_notice_hours", line: "pod_update_notice_hours: 4", class: warned,
@@ -2860,10 +2871,11 @@ func TestLoadReadsCapabilityDecisions(t *testing.T) {
 }
 
 // An unknown key whose name has no key's shape (keyShape: the configuration's grammar, with no run
-// of 8 hex digits and no run of 10 letters and digits that holds a digit) is named by its line
-// alone, wherever it stands, so a credential pasted where a key goes prints nowhere: at the root,
-// under a described mapping, under a project, under capabilities.decided, in a controller
-// configuration, as a project's key, and as an entry of the lists keyed by a role, a pod or an
+// of 8 hex digits, no run of 10 letters and digits that holds a digit and no run of 16 letters and
+// digits) is named by its line alone, wherever it stands, so a credential pasted where a key goes
+// prints nowhere: at the root, under a described mapping, under a project, under
+// capabilities.decided, in a controller configuration, as a project's key, and as an entry of the
+// lists keyed by a role, a pod or an
 // experiment. The keys are made-up tokens in four shapes: one holding "-", longer than the 32
 // characters an experiment's name takes, one holding upper-case letters, a lower-case hex token of
 // 40 digits, and a lower-case base36 token of 34 characters with no run of hex digits; the last

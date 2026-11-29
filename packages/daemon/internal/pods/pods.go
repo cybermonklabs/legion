@@ -73,6 +73,9 @@ func RetroWakeHoldsSQL(root, now string) string {
 // conflict update, so a machine's in-memory claim shows their zero values until the claim is
 // read again.
 type IdleClaim struct {
+	// Token is the claim's token, which names its agent: a release suspends each live claim by it,
+	// since two claims of one issue can hold one role (record.WorkerClaim).
+	Token          claim.Token
 	Role           claim.Role
 	State          supervise.ClaimState
 	PluginContract int
@@ -190,6 +193,13 @@ func (c IdleClaim) SuspensionHolds() bool {
 	return c.State == supervise.StateSuspended && c.SuspendedBy.Holds()
 }
 
+// IdlePhase is one role's phases row as the idle view reads it: the claim the row names and the
+// task of the plan's step the row runs, "" for none (record.PhaseRow.Claim and StepTask).
+type IdlePhase struct {
+	Claim    claim.Token
+	StepTask string
+}
+
 // IdleRoot is the tree root of the issue the idle rule is deciding, read with it.
 type IdleRoot struct {
 	Phase       phase.Phase
@@ -203,34 +213,85 @@ type IdleRoot struct {
 	Answered       bool
 }
 
+// StartWaitsForPodPrefix begins the last error of a start row that waits for the issue's live pod:
+// the pod lacks the slot of the start's claim or the role of its step, built before the deployment
+// defined or the issue's plan named that name, such as the slot `implementer-2` of a second agent
+// of one role (the outbox's roleWaitsForItsPod); the start gives its claim another role in a slot
+// whose launcher was built before the credential wait (its reroleWaitsForCredential); or the pod
+// refused the launch of the start's claim. It is the one text the outbox writes and the idle view,
+// the release's boundary and the served state read.
+const StartWaitsForPodPrefix = "the start waits for its issue's pod: "
+
+// WaitingStart is one start row that waits for its issue's pod (StartWaitsForPodPrefix, for one of
+// the causes it names): the role of the start's step, and the claim the row names, "" for a row
+// that names none, whose claim is the one record.QueuedClaim gives it. Two claims of one issue can
+// hold one role (record.WorkerClaim), so the role alone does not say which agent a start brings up,
+// and the claim the start acts on is another type (record.WaitingClaim). It is a type of this
+// package, which record imports, so the idle view and the record's own read of these rows
+// (record.Store.StartsWaitingForPod) share it.
+type WaitingStart struct {
+	Role  claim.Role
+	Claim claim.Token
+}
+
 // IdleView is one issue's pod as the idle rule reads it, in one read per issue: every claim of
 // the pod, whether any queued outbox row is addressed to one of its roles, the issue's own place
 // in the workflow and its tree root's. Found is false for an issue the record does not hold under
 // the daemon's own project, which is no pod of the workflow's to release: a record another
 // project's daemon keeps of the issue on a shared database is not this daemon's
-// (store.readIdleView).
+// (store.readIdleView). StepRole is the role of the step the issue's task stands at, read from
+// its plan rows as the issue's own record reads it (record.Issue.StepRole), and "" where they
+// hold none: at step, the role of the issue's running step, which no phase names, and whose worker
+// works it unless the step is the owner's. PlaceRole is the role of the claim that works that
+// place, read the same way (record.Issue.PlaceRole): the architect at a step or a retro the owner
+// does.
 //
 // It is a record type rather than a store type because the rule that reads it is the workflow's
 // (workflow.IdleRelease) and the store is what fills it, so neither of the two imports the other
 // for it.
 type IdleView struct {
-	Issue       string
+	Issue string
+	// Project is the project token the view was read under (claim.ProjectToken), which the claims
+	// of the pod are spelled with.
+	Project     string
 	Tree        string
 	Found       bool
 	Phase       phase.Phase
+	StepRole    claim.Role
+	PlaceRole   claim.Role
 	Status      string
 	Generation  uint64
 	LingerUntil *time.Time
 	Root        IdleRoot
 	Claims      []IdleClaim
+	// Phases is each role's phases row now of the issue (record.PhaseRowOf, the row with the
+	// highest entry: a role that stands at two steps has a row for each), keyed by the row's role:
+	// the claim the row names and the task of the plan's step it runs. The worker of the open phase
+	// is read from it as every reader of a role's worker reads it, through record.WorkerClaim
+	// (workflow's idlePhaseOpen): two claims of one issue can hold one role, and only one of them
+	// works the role's phase. This package sits below record, so the view carries the row's fields
+	// rather than the rule.
+	Phases map[claim.Role]IdlePhase
 	// Waiting is whether a task, notice, message or start of the issue waits for delivery to a
 	// role of its pod. A start queued for news of the approved design alone is not counted, and
 	// neither is a worker start that waits for an admission slot its issue does not hold: each
 	// wakes the claim a release suspends when it runs. Nor is a hook prompt or a phase-ended
-	// message to a role with no claim this pod answers: such a role comes back only by a start or
-	// a resume, the operator's or the controller's, which brings a pod of its own (store's
-	// idleWaitingRow). The rule reads only whether there is one, so the store reads only that.
+	// message with no claim this pod answers: such a claim comes back only by a start or a resume,
+	// the operator's or the controller's, which brings a pod of its own (store's idleWaitingRow). A
+	// start that waits for the pod (StartWaitsForPodPrefix: the pod lacks the slot of its claim or
+	// the role of its step, its claim's slot runs a launcher from before the credential wait, or the
+	// pod refused its launch) is no such delivery either: the pod cannot run it, so it is counted in
+	// StartsWaitingForPod instead. The rule reads only whether there is one, so the store reads only
+	// that.
 	Waiting bool
+	// StartsWaitingForPod are the start rows, one for each row and in the order the rows were
+	// queued, that wait for the issue's pod (an outbox start row whose last error begins with
+	// StartWaitsForPodPrefix, for one of the causes Waiting names): only the pod's update round or its
+	// release lets them start. record.StartClaims gives each the claim it starts, once
+	// (record.WaitingClaim).
+	StartsWaitingForPod []WaitingStart
+	// HeldFor is the reason of the pod's running hold streak (store's pod_holds), "" for none.
+	HeldFor string
 	// RoleStopQueued is whether a supervise row that stops a role of the issue still waits in
 	// the outbox: a close's suspend, issue_close or tree_close, or an idle release's role stop.
 	// IssueSuspendQueued is whether the issue's issue_suspend row does, the act of a close that

@@ -25,6 +25,7 @@ import (
 	"k8s.io/client-go/rest"
 	k8stesting "k8s.io/client-go/testing"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
@@ -39,7 +40,7 @@ import (
 )
 
 // steps names each write as the relaunch sequence reads: "create sandbox", "suspend", "run",
-// "create secret", "update secret", "delete secret", and "record addresses", the role's address
+// "create secret", "update secret", "delete secret", and "record addresses", the slot's address
 // record written before its generation starts (recordAddresses).
 func steps(t *testing.T, writes []action, sandboxName string) []string {
 	t.Helper()
@@ -71,10 +72,10 @@ func expectSteps(t *testing.T, got []string, want ...string) {
 	}
 }
 
-// A first launch creates the issue Sandbox Suspended, writes the init-only and every role-private
-// Secret — each role's holding its launcher token and the two gh files of its own App's token,
-// hosts.yml parsing back to that token — then sets it Running. The returned locator addresses only
-// the requested role process in the shared pod.
+// A first launch creates the issue Sandbox Suspended, writes the init-only and every slot's private
+// Secret — the launching claim's slot, here the tester's own, holding its launcher token and the
+// two gh files of the App of the role it launches as, hosts.yml parsing back to that token — then
+// sets it Running. The returned locator addresses only the requested process in the shared pod.
 func TestSpawnCreatesTheIssueSandboxAndRoleLocator(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -1508,13 +1509,13 @@ func TestAFailedStepOfAnIssuePodsProvisioningReleasesThePodsTurn(t *testing.T) {
 		},
 		"a role's github credential mint": {
 			fail: func(t *testing.T, failed *atomic.Bool) (rigOption, func(g *rig) runtime.SpawnSpec) {
-				credential := func(ctx context.Context, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+				credential := func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
 					if failed.CompareAndSwap(false, true) {
 						return ghconfig.Bundle{}, errors.New("no installation token: GitHub is down")
 					}
-					return staticCredential(ctx, role, repo)
+					return staticCredential(ctx, issue, role, repo)
 				}
-				return withOptions(func(o *Options) { o.GitHubCredential = credential }), func(*rig) runtime.SpawnSpec { return rootSpec(t) }
+				return withOptions(func(o *Options) { o.GitHubCredential = appauth.CredentialOf(credential) }), func(*rig) runtime.SpawnSpec { return rootSpec(t) }
 			},
 			want: "write its launcher secrets: write the github credential for " + string(claim.Roles[0]) + ": no installation token",
 		},

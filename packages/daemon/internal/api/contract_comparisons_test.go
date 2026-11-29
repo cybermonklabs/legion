@@ -70,11 +70,14 @@ var contractComparisonRows = []contractComparisonRow{
 	{row: "The owner's plan", declares: []declarationSite{
 		{"internal/api/plan.go", "OwnerPlanContract"},
 	}},
-	// The running-step entry's row of shapeAnswer takes `running` off register_plan's answer for a
+	// The release records' strip of the claims' tokens below the stranded token's entry is the
+	// same answer's own row of shapeAnswer as the pause's strip of a resume's `pause`. The
+	// running-step entry's row of shapeAnswer takes `running` off register_plan's answer for a
 	// caller below the entry, as the two refusals' rows take their bodies' newer parts off.
 	{row: "The pause and plan refusals", compares: []comparisonSite{
 		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < pauseContract"),
 		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < OwnerPlanContract"),
+		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < entryNumber(strandedTokenContract)"),
 		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < entryNumber(runningStepContract)"),
 	}},
 	// The replaces entry's two rows of shapeAnswer (contract_20261125170509_replaces.go), which take
@@ -130,6 +133,7 @@ var contractComparisonRows = []contractComparisonRow{
 	}},
 	{row: "A plan rating is required", compares: []comparisonSite{
 		comparedIn("internal/api/handoff.go", "server.answerCompletion", "c.PluginContract >= PlanRatingContract"),
+		comparedIn("internal/api/complete_step.go", "server.completeStep", "c.PluginContract >= PlanRatingContract"),
 	}},
 	// The daemon that knows no contract of its own marks no edge (Deps.PluginContract 0), which
 	// is the roll edge's own first term.
@@ -168,12 +172,12 @@ var contractComparisonRows = []contractComparisonRow{
 	// The 409 STALE_PLUGIN_CONTRACT is written where StaleRefusesCalls says the claim is stale
 	// (internal/api's staleClaim), and compares nothing of its own.
 	{row: "Stale claims", compares: []comparisonSite{
-		comparedIn("internal/supervise/plugin.go", "StaleRefusesCalls", "c.PluginContract != daemonContract"),
+		comparedIn("internal/supervise/plugin.go", "StaleRefusesCalls", "c.PluginContract == daemonContract"),
 		comparedIn("internal/supervise/plugin.go", "Machine.refreshPlugin", "m.claim.PluginContract == m.deps.PluginContract"),
 		comparedIn("internal/supervise/plugin.go", "Machine.refreshOverturned", "m.claim.PluginContract == m.deps.PluginContract"),
 		comparedIn("internal/supervise/plugin.go", "Machine.staleRegistration", "got == m.deps.PluginContract"),
 		comparedIn("internal/supervise/plugin.go", "Machine.staleRegistration", "m.claim.PluginRelaunchFor == m.deps.PluginContract"),
-		comparedIn("internal/daemon/daemon.go", "staleForTheLane", "c.PluginContract == api.DaemonAPIVersion()"),
+		comparedIn("internal/daemon/stale_plugin.go", "staleForTheLane", "c.PluginContract == api.DaemonAPIVersion()"),
 		comparedIn("internal/daemon/specs.go", "specs.stalePluginInstall", "c.PluginContract == api.DaemonAPIVersion()"),
 	}},
 	{row: "A current registration", compares: []comparisonSite{
@@ -187,6 +191,13 @@ var contractComparisonRows = []contractComparisonRow{
 		comparedIn("internal/api/controller.go", "server.controllerSecret", "req.PluginContract != 0"),
 		comparedIn("internal/api/controller.go", "server.registerController", "req.PluginContract != DaemonAPIVersion()"),
 		comparedIn("internal/api/controller.go", "server.refuseIfStaleController", "stored.PluginContract == DaemonAPIVersion()"),
+	}},
+	// A claim of a role the deployment defines that registers from a plugin below
+	// deploymentRolesContract's entry is refused, since the answer's role is read with an
+	// enumeration of Legion's six there (TestEachRoleRowIsTheSixBelowTheEntryAndOpenFromIt).
+	{row: "A deployment role's registration", compares: []comparisonSite{
+		comparedIn("internal/api/claims.go", "server.register",
+			"req.PluginContract < entryNumber(deploymentRolesContract)"),
 	}},
 }
 

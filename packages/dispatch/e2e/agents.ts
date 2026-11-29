@@ -230,8 +230,10 @@ export async function pollAgentListEvery(context: BrowserContext, pollMs: number
 }
 
 /** One Legion agent registry entry as the daemon writes it to the listener
- *  (`packages/envoy/internal/legionagents` `Entry`); `role_token` is
- *  `roleToken(legion_project, issue, role)` from `@legion/contracts`. */
+ *  (`packages/envoy/internal/legionagents` `Entry`); `role_token` is the claim token of the
+ *  session's agent, `legion-<legion_project>-<issue>-<agent>`, and `role` the role of the step that
+ *  agent runs, which need not be its token's last part: a token names its agent, not the role of
+ *  its step. */
 export interface FakeLegionAgent {
   session_id: string;
   legion_project: string;
@@ -244,10 +246,11 @@ export interface FakeLegionAgent {
   recorded_at?: string;
 }
 
-/** One registry entry as the daemon writes it: `omp` harness, the role's own token under the
- *  Legion project, and the title the daemon stamps. A spec that seeds the registry builds its
- *  rows here so the `role_token` a read is checked against is always the one the daemon would
- *  have written for that project, issue and role. */
+/** One registry entry as the daemon writes it for the agent named for its role: `omp` harness,
+ *  the role's own token under the Legion project (`roleToken`, the claim token of that agent),
+ *  and the title the daemon stamps. A spec that seeds the registry builds its rows here so the
+ *  `role_token` a read is checked against is always the one the daemon would have written for
+ *  that project, issue and agent. */
 export function legionAgentEntry({
   issue,
   legionProject,

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 
 	corev1 "k8s.io/api/core/v1"
@@ -19,20 +20,25 @@ import (
 )
 
 // podKind is which of the runtime's two pods a Sandbox runs: an issue pod (issuePod), which runs
-// every workflow role of one issue on a disk its own pod owns, or its Sandbox owns where the pod
-// keeps its volume (keptVolume), and provisions the issue's workspace, or the project controller's
-// pod (controllerPod, `controller: daemon`), which runs the controller alone on the volume its
-// Sandbox owns and provisions nothing. prepare decides a
+// every role of the runtime's issue pods (Legion's six, then each role the deployment defines) on
+// a disk its own pod owns, or its Sandbox owns where the pod keeps its volume (keptVolume), and
+// provisions the issue's workspace, or the project controller's pod (controllerPod, `controller:
+// daemon`), which runs the controller alone on the volume its Sandbox owns and provisions
+// nothing. prepare decides a
 // launch's kind once, from its claim, and a stored Sandbox's kind is the one its labels name
 // (podKindOf). Building a pod asks the launch's kind for every facet the two build differently;
 // supervision — relaunch's check of the running pod, the launchers, Probe, Suspend and the
 // address records — asks a kind only its roles.
 type podKind interface {
-	// roles are the pod's launcher roles, each with a launcher token and role Secret of its own.
-	roles() []claim.Role
-	// claimToken is the claim of a launcher of role, one of roles, on a pod of this kind of project,
-	// issue being the issue key its Secrets carry (secretAnnotations).
-	claimToken(project, issue string, role claim.Role) (claim.Token, error)
+	// roles are the roles of the pod's kind under r, each with a launcher token and role Secret of
+	// its own: the runtime's issue roles for an issue pod (Runtime.issueRoles), the controller for
+	// the controller's pod. An issue pod's slots are these and its plan's agent names beside them
+	// (issueSlots).
+	roles(r *Runtime) []claim.Role
+	// claimToken is the claim of the launcher of slot, one of the pod's slots (a launcher serves the
+	// slot of its name), on a pod of this kind of project, issue being the issue key its Secrets
+	// carry (secretAnnotations).
+	claimToken(project, issue string, slot claim.Agent) (claim.Token, error)
 	// prepare resolves what the kind decides of a launch, its working directory above all,
 	// refusing a spec it cannot honour.
 	prepare(l *launch) error
@@ -144,15 +150,17 @@ func storedOwnsKeptVolume(u *unstructured.Unstructured) bool {
 	return false
 }
 
-// issuePod is an issue's pod: every workflow role of the issue, working in the issue's workspace
-// on the issue's disk (disk), in one container whose PID 1 is one `legion launcher` holding a
-// connection of each role's own (launcherContainer). The disk is the pod's own generic ephemeral
-// volume, created with the pod and deleted with it, or, where the pod keeps its volume
-// (keptVolume), a claim that the issue's Sandbox owns, which outlives the pod. Its one init
+// issuePod is an issue's pod: a slot for every role of the runtime's issue roles (Legion's six,
+// then each role the deployment defines, Runtime.issueRoles) and for each agent name of the issue's
+// plan that none of them has (issueSlots), each slot running the one agent named for it, working in
+// the issue's workspace on the issue's disk (disk), in one container whose PID 1 is one `legion
+// launcher` holding a connection of each slot's own (launcherContainer). The disk is the pod's own
+// generic ephemeral volume, created with the pod and deleted with it, or, where the pod keeps its
+// volume (keptVolume), a claim that the issue's Sandbox owns, which outlives the pod. Its one init
 // container provisions that workspace directly from the repository cache and GitHub.
 type issuePod struct{}
 
-func (issuePod) roles() []claim.Role { return claim.Roles }
+func (issuePod) roles(r *Runtime) []claim.Role { return r.issueRoles }
 
 func (issuePod) container() string { return runtime.IssuePodContainer }
 
@@ -164,8 +172,86 @@ func (issuePod) resources(r *Runtime) corev1.ResourceRequirements { return r.res
 // cache's while its bucket is on (cachePodAccount).
 func (issuePod) serviceAccount(r *Runtime) string { return r.pod.ServiceAccount }
 
-func (issuePod) claimToken(project, issue string, role claim.Role) (claim.Token, error) {
-	return claim.NewToken(project, issue, role)
+// claimToken is the claim of the agent slot is named for: an issue pod's slot runs the one agent
+// whose name it carries, a role's or a plan's (issueSlots).
+func (issuePod) claimToken(project, issue string, slot claim.Agent) (claim.Token, error) {
+	return claim.AgentToken(project, issue, slot)
+}
+
+// issueSlots adds to the slots of the pod l launches into (l.roles, the kind's roles) where that
+// pod is an issue's: each agent name of its plan in force that no role has, whose first step's
+// role names an App on the issue (agentSlots over Store.PlanAgents), then the slot of l's own
+// claim where they lack it (a claim whose agent the plan in force no longer names, started
+// again), so no launch waits for a launcher its own pod lacks. A slot is never shared: each agent
+// runs in the slot of its own name, so no start ends another agent's process. l.agentRoles holds
+// the role of each plan agent's first step, the App its slot holds until a claim of it runs there
+// (gitHubBundles). The controller's pod keeps its one slot, and reads no plan.
+//
+// A plan that cannot be read fails nothing, as the stored claims' failed read fails nothing in
+// gitHubBundles: the pod gets the slots of the kind's roles and of l's own claim, and the launch
+// is not charged to the claim's launch budget for an outage of the store. That holds of a read of
+// the plan's agents and of a read of the role of an agent's first step that the plan defines
+// (agentSlots). Such a pod lacks any other agent's slot that the plan names, and its update round
+// adds that slot once the plan reads again (slotsDrift); a start of that agent waits for the
+// round (runtime.PodLacks).
+func (r *Runtime) issueSlots(ctx context.Context, l *launch) {
+	if _, issue := l.kind.(issuePod); !issue {
+		return
+	}
+	agents, err := r.store.PlanAgents(ctx, r.project, l.spec.Issue)
+	var slots []claim.Role
+	if err == nil {
+		slots, err = r.agentSlots(ctx, l.spec.Issue, l.roles, agents)
+	}
+	if err != nil {
+		r.log.Warn("sandbox runtime: a launch cannot read the agents of its issue's plan; its pod gets the slots of its roles and of its own claim, and its update round adds any other agent's slot once the plan reads again",
+			"claim", l.spec.Claim, "err", err)
+	}
+	// The kind's roles are the runtime's own slice (issuePod.roles), so the pod's slots are a copy.
+	l.roles = slices.Clone(l.roles)
+	l.agentRoles = map[claim.Role]claim.Role{}
+	for _, slot := range slots {
+		l.roles = append(l.roles, slot)
+		l.agentRoles[slot] = agents[claim.Agent(slot)]
+	}
+	if own, ok := l.spec.Claim.Slot(); ok && !slices.Contains(l.roles, launcherOf(own)) {
+		l.roles = append(l.roles, launcherOf(own))
+	}
+}
+
+// agentSlots are the slots an issue pod has beyond its runtime's roles, roles, for a plan in force
+// of issue that names agents (Store.PlanAgents): each agent's name that no role has, in the order
+// of names, where the role of the agent's first step names an App on issue (namesApp). A plan
+// whose agents are all roles has none, so its pod is the pod of an issue with no plan. A role
+// that plan defines names the App of its type there, so an agent named for it (`coder`) gets its
+// slot. A read of that plan that fails is the error, and no slot is judged on it.
+//
+// An agent whose first step's role names no App — a role that neither Legion, the deployment nor
+// the issue's plan defines, such as the agent `checker` of a plan made while the deployment
+// defined the checker, which the deployment no longer does — gets no slot: no App is there to
+// write into it before a claim of the agent runs (gitHubBundles), and a build that asked for one
+// would fail the whole launch, whichever claim it was for. A task that names such a role is
+// stopped, and a launch of that role is refused before any child starts, on each of the four
+// paths gitHubBundles names; a claim of the agent launched in a role that names an App gets its
+// own slot all the same (issueSlots). The pod's build (issueSlots) and the update sweep
+// (slotsDrift) both take their slots from here, so a pod built without such a slot does not drift
+// for it, and once its role names an App again the sweep reads the slot as one the pod lacks.
+func (r *Runtime) agentSlots(ctx context.Context, issue string, roles []claim.Role, agents map[claim.Agent]claim.Role) ([]claim.Role, error) {
+	var slots []claim.Role
+	for _, agent := range slices.Sorted(maps.Keys(agents)) {
+		slot := claim.Role(agent)
+		if slices.Contains(roles, slot) {
+			continue
+		}
+		names, err := r.namesApp(ctx, issue, agents[agent])
+		if err != nil {
+			return nil, fmt.Errorf("the role %s of the agent %s: %w", agents[agent], agent, err)
+		}
+		if names {
+			slots = append(slots, slot)
+		}
+	}
+	return slots, nil
 }
 
 // prepare refuses a spec with no repository, which the workspace is provisioned from, and resolves
@@ -479,8 +565,9 @@ func (issuePod) agentEnv(l launch) []corev1.EnvVar {
 // GITHUB_TOKEN and GH_HOST are set to the empty string, which gh ignores, so no value the image or
 // an operator's rc file could leave in the environment outranks the files: a non-empty GH_TOKEN
 // would. No other tool path or helper is told: the agent's git and jj are the image's on PATH, and
-// the helper is the clone's own configuration. Every launcher role, the controller's included,
-// reads its own App's gh bundle at GHConfigDir, so this is appended once for every kind.
+// the helper is the clone's own configuration. Every launcher slot, the controller's included,
+// reads at GHConfigDir the gh bundle its Secret holds — the App of the role its process was
+// launched as (slotAppRole) — so this is appended once for every kind.
 func ghAgentEnv(l launch) []corev1.EnvVar {
 	return []corev1.EnvVar{
 		{Name: "GH_CONFIG_DIR", Value: ghconfig.Dir(GHConfigDir, l.gitHubDefault)},
@@ -536,7 +623,7 @@ func (issuePod) provision(ctx context.Context, r *Runtime, l *launch, s *sandbox
 // controllerPod is the project controller's pod (`controller: daemon`): the controller's launcher
 // alone, working in the root of a volume of its own, which its Sandbox owns, so the working root a
 // pod leaves is the one its successor finds. It belongs to no tree and holds the review App's
-// GitHub credential like any verdict-only role (appauth.AppRoleFor). Its pod runs no init
+// GitHub credential like every role whose App is the review App (appauth.AppRoleFor). Its pod runs no init
 // container: it provisions no workspace, and the sessions directory that was the last thing such a
 // container made on its volume is gone, its sessions now rows in the session database
 // (initContainers). It runs in the project's sandbox (SandboxConfig.Controller, prepare): in a
@@ -545,7 +632,7 @@ func (issuePod) provision(ctx context.Context, r *Runtime, l *launch, s *sandbox
 // runtime.kubernetes.storage_class in either (diskSpec).
 type controllerPod struct{}
 
-func (controllerPod) roles() []claim.Role { return []claim.Role{claim.RoleController} }
+func (controllerPod) roles(*Runtime) []claim.Role { return []claim.Role{claim.RoleController} }
 
 func (controllerPod) container() string { return runtime.ControllerPodContainer }
 
@@ -559,7 +646,7 @@ func (controllerPod) serviceAccount(r *Runtime) string {
 	return cmp.Or(r.pod.ControllerServiceAccount, r.pod.ServiceAccount)
 }
 
-func (controllerPod) claimToken(project, _ string, _ claim.Role) (claim.Token, error) {
+func (controllerPod) claimToken(project, _ string, _ claim.Agent) (claim.Token, error) {
 	return claim.ControllerToken(project), nil
 }
 

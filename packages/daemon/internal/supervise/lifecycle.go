@@ -3,9 +3,14 @@ package supervise
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
+	"sync"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
@@ -19,24 +24,88 @@ import (
 // whose process a retirement already stopped (relaunchRefused); the start that met it retries once
 // the cleanup confirmed and a fresh admission opened the next epoch.
 
+// StartWork is the work a workflow start brings its claim back for: the phase and the run its
+// outbox row was queued for (record.SuperviseRequest's Phase and Generation), which the spawn, the
+// rule's resume and the retry it asks for carry (RequestSpawn, RequestRuleResume, RequestRetry).
+// The start's runner judges it on its own read of the issue, which the workflow's move of the
+// issue does not wait on: a move that commits after that read and before the claim is brought back
+// would leave a process started for work the issue has left, which nothing then stops, since no
+// move stops a worker. So the machine judges it again under its own lock, with the one answer a
+// queued task is judged by (Deps.PhaseHolds), where it brings the claim back (startHolds) and, for
+// a launch the wake pacing parks, at that launch's turn (launchAfter). The zero StartWork — an
+// operator's request, the boot's, a start of no phase — is judged by nothing. A start that brings a
+// role back and hands it nothing (BringsBack, record.SuperviseRequest.BringsBack) is judged by its
+// phase and run alone, never by the role of the step, since at the phase step the role it brings
+// back ran another step of the task (record.BroughtBackHolds).
+//
+// Agent is the agent of the step the start is a run of (record.SuperviseRequest.Agent,
+// plan.Agent.ID), "" for a start of no step's agent. The admission that brings the claim back
+// leaves the claim's session behind first where it is another agent's, and records Agent as the
+// agent of the session it begins or takes (Claim.SessionAgent, revive).
+type StartWork struct {
+	Phase      phase.Phase
+	Generation uint64
+	BringsBack bool
+	Agent      plan.AgentID
+}
+
+// ErrStartLeft is a start the machine judged no longer the work of its claim's issue
+// (startHolds): the issue has left the phase, the step or the run the start was queued for. The
+// claim is left exactly as it was, with no process started, and the start's runner finishes its
+// row without acting, as its own read would have had it come later (internal/daemon's outbox).
+var ErrStartLeft = errors.New("the issue has left the phase or the step this start was queued for")
+
+// startHolds is ErrStartLeft where start's work is not the work of the claim's issue now, nil where
+// it is or names none, and the read's error where the record could not be read. It runs under the
+// machine's lock, before anything of the claim changes.
+func (m *Machine) startHolds(ctx context.Context, start StartWork) error {
+	holds, err := m.phaseHolds(ctx, Delivery{Phase: start.Phase, Generation: start.Generation, BringsBack: start.BringsBack})
+	if err != nil {
+		return err
+	}
+	if !holds {
+		return fmt.Errorf("start of %s for phase %s of run %d: %w", m.claim.Token, start.Phase, start.Generation, ErrStartLeft)
+	}
+	return nil
+}
+
 // revive binds an explicitly spawned, resumed or retried claim to the open tree epoch before
 // launching. In-lifetime recovery only rechecks the bound epoch (checkLaunch), so an old launch
-// cannot cross a cleanup confirmation into a later admission. exempt is whether the request that
-// asked for it is one the wake pacing never makes wait (exemptWake); every caller reads it from
-// its own event, so a request that carries no such field is paced. place is the place the
-// request's caller already took for this launch in the pacing (RequestSpawn.Place), nil for every
-// request that took none (launchAfter).
+// cannot cross a cleanup confirmation into a later admission. request names the decision that
+// brings the claim back, for a refusal and the line. exempt is whether the request that asked
+// for it is one the wake pacing never makes wait (exemptWake); every caller reads it from its own
+// event, so a request that carries no such field is paced. place is the place the request's
+// caller already took for this launch in the pacing (RequestSpawn.Place), nil for every request
+// that took none (launchAfter). start is the work a workflow start brings the claim back for,
+// which its caller has judged already (startHolds) and the launch judges again where a park it
+// waits in ends (startLeftWhileParked).
 //
 // admitted, where a caller gives one, runs once the admission has bound the claim and before
 // anything else of the start: it is where a caller puts what it may change only for a claim
 // that is being run again, since an admission the lifecycle refuses leaves the claim exactly as
-// it was (retry, whose failure record and budgets go there).
+// it was (retry, whose failure record, budgets and new session go there).
+//
+// The admission is also where the claim's session passes to start's agent, and it is decided here
+// alone, for every decision that brings the claim back: a session that is another agent's
+// (SessionOfAnotherAgent) is left behind, so the launch spawns start's agent in a session of its
+// own, and start's agent is recorded as the agent of the session the launch begins or takes
+// (Claim.SessionAgent). A session the claim does not hold is left only once its role no longer
+// leads to the process under it (mayForget), which is judged before the admission; until then the
+// decision is refused and the claim left as it was. A refused admission leaves the session and the
+// record of its agent as they were, as it leaves the rest of the claim, so the agent that session
+// is of still resumes it at its own next start.
 //
 // The claims it starts — spawned, resumed, retried, a suspended claim given a task — record no
 // process, so its launch lets none go and records nothing of one (noEnd). Each was raised by a
 // request, which the pod's start gate puts first among the starts waiting in the claim's pod
 // (launchAfter's requested, podQueue.next).
-func (m *Machine) revive(ctx context.Context, exempt bool, place *wakepace.Place, admitted func()) error {
+func (m *Machine) revive(ctx context.Context, request string, exempt bool, place *wakepace.Place, start StartWork, admitted func()) error {
+	another := m.claim.SessionOfAnotherAgent(start.Agent)
+	if another {
+		if err := m.mayForget(ctx, request); err != nil {
+			return err
+		}
+	}
 	// The admission writes the claim row alone, so a take-back the claim must carry goes first
 	// (carryPending, writeCarried).
 	if err := m.writeCarried(ctx); err != nil {
@@ -47,10 +116,71 @@ func (m *Machine) revive(ctx context.Context, exempt bool, place *wakepace.Place
 		return err
 	}
 	m.claim.TreeEpoch = bound.TreeEpoch
+	if another {
+		held := m.claim.SessionAgent
+		m.log.Info("supervise: the step this start is for is another agent's than the one whose session the claim holds, so it starts in a new session",
+			"request", request, "agent", start.Agent, "sessionAgent", held, "session", m.claim.Session)
+		// The session it drops is recorded as the earlier agent's (AbandonedSession.Agent), so the
+		// new agent's first task tells it as another agent's (abandonedTask), as it tells one that
+		// agent lost before this start, where the claim holds no session to drop.
+		m.forgetSession(fmt.Sprintf("the step it was started for is another agent's (%s) than the one whose session it held (%s)",
+			start.Agent, held))
+		// The cause of a forget the machine keeps is the earlier agent's too, where its fresh
+		// session never registered (Machine.lostCause): the new agent's launch is built with none.
+		m.lostCause = ""
+	}
+	if start.Agent != "" {
+		m.claim.SessionAgent = start.Agent
+	}
 	if admitted != nil {
 		admitted()
 	}
-	return m.launchAfter(ctx, false, exempt, true, place, noEnd)
+	return m.launchAfter(ctx, false, exempt, true, place, noEnd, start)
+}
+
+// SessionOfAnotherAgent is whether the claim's session is the session of another agent than agent,
+// the agent of the step a start is a run of (StartWork.Agent): both are recorded and they differ.
+// A start that names no agent, and a claim that records none, take the session the claim holds.
+func (c Claim) SessionOfAnotherAgent(agent plan.AgentID) bool {
+	return otherAgent(c.SessionAgent, agent)
+}
+
+// otherAgent is whether held, an agent a claim recorded, and agent are two agents: both are
+// recorded, since "" names none (plan.AgentID), and they differ.
+func otherAgent(held, agent plan.AgentID) bool {
+	return agent != "" && held != "" && held != agent
+}
+
+// TakeSessionFor records agent, the agent of the step a start is a run of (StartWork.Agent), as
+// the agent of the session of a claim that runs a process and records no agent (SessionAgent ""):
+// a claim a release before the record started, or one an operator's spawn started for no step.
+// The start's task goes to that process, so the session is that agent's from here, and a later
+// start of another agent finds it so (SessionOfAnotherAgent) and starts its own agent in a new
+// session. Without it every agent whose start reached the running claim would share its session.
+// A claim that runs nothing is left alone: the decision that brings it back records the agent
+// once the claim is admitted (revive), and a refused admission leaves the record as it was. So is
+// a claim that records an agent, and a start that names none. Its one caller is the outbox's start,
+// under the machine's lock taken here, after the start's own record (StartedBy).
+//
+// The start read its step or its look from the record before this lock, so it asks with its
+// standing (Standing), judged here under the lock before anything is recorded where no earlier act
+// of the start has passed it: a step its issue has left since, by a move or a later entry, or a
+// look that has ended since, is ErrStepLeft, and the claim records no agent. Recorded for a stale
+// start, the agent would hold the session though its task is never delivered, and the next start,
+// of the agent whose session it is, would find another agent's and start a new session.
+func (m *Machine) TakeSessionFor(ctx context.Context, agent plan.AgentID) error {
+	m.mu.Lock()
+	defer m.unlock()
+	if agent == "" || m.claim.SessionAgent != "" || m.claim.RunsNothing() {
+		return nil
+	}
+	if err := judgeStanding(ctx, m.claim.Token, true); err != nil {
+		return fmt.Errorf("record the agent %s of the session of claim %s: %w", agent, m.claim.Token, err)
+	}
+	m.log.Info("supervise: a running claim that recorded no agent of its session takes the agent of the start that reached it",
+		"agent", agent, "session", m.claim.Session, "state", m.claim.State)
+	m.claim.SessionAgent = agent
+	return m.persist(ctx)
 }
 
 // checkLaunch is the lifecycle recheck every launch makes first: a claim whose tree cleanup is
@@ -231,7 +361,11 @@ type waitingRelaunch struct {
 //   - relaunchRefused records the kind its own callers hand it: launchAfter and
 //     relaunchAfterFailure read it off the machine's intent, which the retry relaunchRefused arms
 //     restores, and runWake passes its wake's kind, read where that wake was made off the intent
-//     the wake's retry restores (reserveWake, heldTryWake, retryHolding).
+//     the wake's retry restores (reserveWake, heldTryWake, retryHolding). startLeftWhileParked,
+//     whose read of the start or of the task the claim holds failed, passes on the kind its own
+//     caller hands it: launchAfter's, read off the machine's intent (pluginIntent.waitsUnder), and
+//     runWake's and podStartDue's, their wake's kind, read where that wake was made as above
+//     (podStartDue's wake is always heldTryWake's, whose retry, launchFromTop, restores the intent).
 //   - relaunchAtProbe reads it off the intent of the try's launch, the one its retry restores
 //     (launchFromTop).
 //   - startWaitsForStore and startWaitsForPodRound pass WakeLaunch whatever launch they retry,
@@ -288,5 +422,109 @@ func (m *Machine) Retree(ctx context.Context, tree string) error {
 	}
 	m.log.Info("supervise: the claim's issue moved to another tree", "from", m.claim.Tree, "to", tree)
 	m.claim.Tree, m.claim.TreeEpoch = tree, 0
+	return m.persist(ctx)
+}
+
+// ErrRunsAProcess is Rerole's refusal of a claim that still runs a process: that process was
+// started with the claim's role's prompt and App, so the role it holds is the one it runs.
+var ErrRunsAProcess = errors.New("the claim still runs a process")
+
+// ErrStepLeft is a machine's refusal of a request whose reading of the record no longer holds
+// under the machine's lock (Standing): the claim it read as the worker on a role's step works it no
+// more, or the step a start is for is one its issue has left, or the look of the issue's production
+// check a start is for has ended. Nothing of the claim changed.
+var ErrStepLeft = errors.New("the record no longer asks this claim for the step the request was made for")
+
+// standingKey is the context key Standing puts a request's standing under.
+type standingKey struct{}
+
+// standing is a request's reading of the record (Standing), and whether an act of the request has
+// passed it under a machine's lock.
+type standing struct {
+	stands func(context.Context) (bool, error)
+	mu     sync.Mutex
+	passed bool
+}
+
+// Standing is ctx carrying stands, the reading of the record a request on a claim was made on: the
+// claim a route read as the worker on a role's step (api's workerToken), the step or the production
+// check's look a start is for (the daemon's outbox). The request reads the record before any lock
+// its acts take, so each act a machine decides for it under its lock — Handle, and so Compact, and
+// Rerole — judges that reading again there, before anything acts, and refuses with ErrStepLeft
+// where it no longer holds.
+//
+// A request is the record's from the first act that passes: stands is asked until it first answers
+// true under a machine's lock, and every later act of the same request reads nothing again. Its
+// acts are several decisions under several takings of the lock, so a move that commits after the
+// first finds the request under way, as it would had the whole request run before it, and no
+// request is left half done by a move after it began. A request whose first act is refused did
+// nothing at all. The judgment a suspension makes before it cancels a start in flight (Handle) is
+// a filter, and passes nothing: the one that counts is under the lock.
+func Standing(ctx context.Context, stands func(context.Context) (bool, error)) context.Context {
+	return context.WithValue(ctx, standingKey{}, &standing{stands: stands})
+}
+
+// judgeStanding judges the standing ctx carries for an act on the claim token (Standing), and
+// answers nil for a ctx that carries none. pass is whether this judgment is one under a machine's
+// lock, which commits the request once it holds.
+func judgeStanding(ctx context.Context, token claim.Token, pass bool) error {
+	s, ok := ctx.Value(standingKey{}).(*standing)
+	if !ok {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.passed {
+		return nil
+	}
+	holds, err := s.stands(ctx)
+	if err != nil {
+		return fmt.Errorf("supervise: read again what the request on %s was made on: %w", token, err)
+	}
+	if !holds {
+		return fmt.Errorf("supervise: claim %s: %w", token, ErrStepLeft)
+	}
+	s.passed = pass
+	return nil
+}
+
+// Rerole gives a claim the role of its agent's next work, which a step of another role than the
+// claim holds asks for (the daemon's outbox, the start of a phase entry), and so does a look of the
+// issue's production check whose role the claim does not hold (the start of the look): one key is
+// one claim across roles, and its next generation registers, is prompted and acts as the App of
+// the role it holds then. Only a claim that runs nothing takes a new role, so a process keeps the
+// role it was started with; one that still runs is ErrRunsAProcess, and the start suspends it
+// first, keeping its session, and waits for its turn to end. The claim keeps its session, so its
+// next generation resumes it, and that session can hold a GitHub token of the earlier role that the
+// agent printed: the claim records the change (RoleChange), unless one it has not told yet stands,
+// and the first prompt its agent takes says such a token is no longer its to use (roleChangedTask).
+//
+// The start read the step or the look from the record before this lock, so it asks with its
+// standing (Standing), and the first act of the start to pass that standing under a machine's lock
+// commits the start. Where Rerole is that first act, a step its issue has left since, by a move
+// back or a later entry, or a look that has ended since, is ErrStepLeft, and the claim keeps the
+// role it holds. Where a suspension the start asked for landed at once, that suspension committed
+// the start and Rerole judges nothing: a move that committed in between leaves the claim with the
+// step's role all the same, StartWork then refuses to bring it back for the step the issue left
+// (startHolds, through Deps.PhaseHolds), and the next start of the claim's agent gives the claim
+// the role of its own step.
+func (m *Machine) Rerole(ctx context.Context, role claim.Role) error {
+	m.mu.Lock()
+	defer m.unlock()
+	if m.claim.Role == role {
+		return nil
+	}
+	if !m.claim.RunsNothing() {
+		return fmt.Errorf("give claim %s the role %s for its agent's next work: it is %s as %s: %w",
+			m.claim.Token, role, m.claim.State, m.claim.Role, ErrRunsAProcess)
+	}
+	if err := judgeStanding(ctx, m.claim.Token, true); err != nil {
+		return fmt.Errorf("give claim %s the role %s for its agent's next work: %w", m.claim.Token, role, err)
+	}
+	m.log.Info("supervise: the claim takes the role of its agent's next work", "claim", m.claim.Token, "from", m.claim.Role, "to", role)
+	if !m.claim.RoleChange.Tells() {
+		m.claim.RoleChange = RoleChange{From: m.claim.Role}
+	}
+	m.claim.Role = role
 	return m.persist(ctx)
 }

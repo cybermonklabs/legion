@@ -235,9 +235,12 @@ issue_claim_states() {
 claim_pending_phase() {
   claims_list | jq -r --arg issue "$1" --arg role "$2" '[.claims[] | select(.issue == $issue and .role == $role)] | last | .pending.phase // empty'
 }
-# claim_states_are ISSUE ROLE STATES OTHERS: ISSUE has its six claims, the architect's and the five
-# phase roles', ROLE's in one of the states STATES names (space-separated) and every other in one of
-# OTHERS: how a close leaves an issue, whose production check keeps the role the project's
+# claim_states_are ISSUE ROLE STATES OTHERS: ISSUE has its six claims, one for each of the agents
+# of an issue whose plan keys no step, names each role at most once and whose deployment defines
+# no role, the architect's and the five phase roles', each named for its role, and no claim of a
+# numbered agent such as implementer-2: ROLE's in one of the states STATES names
+# (space-separated) and every other in one of OTHERS. That is how a close, which reaches each
+# stored claim of the issue, leaves it, whose production check keeps the role the project's
 # `production_check` names apart from the rest (live at a look, suspended between looks, retired
 # once the check closed). An empty ROLE spares none and holds all six to OTHERS, which is how the
 # close of an issue of a project whose `production_check` is off leaves them.
@@ -592,20 +595,10 @@ reviewer_commented() {
 # reviewer_completed ISSUE: the daemon recorded the reviewer's completion of the issue's open round,
 # which names the reviewer's Dispatch handoff record (the reviewer pushes nothing).
 reviewer_completed() { daemon_state | jq -e --arg issue "$1" '(.issues[$issue].workers.reviewer.handoffRecord.id // "") != ""' >/dev/null; }
-# assert_review_round_handoff ISSUE ROUND checks the reviewer's handoff record of a changes-requested
-# round. The review ends the round whether or not the reviewer has completed
-# (workflow.Engine.reviewRound), so the issue can stand in implementing before the daemon records
-# the completion that names the record. The move into reviewing clears the reviewer's record of the
-# round before, so a record in the state is this round's. It waits for that completion
-# (reviewer_completed), then checks the record (assert_handoff_record).
-assert_review_round_handoff() {
-  until_true 600 "the daemon to record the reviewer's completion of $1's round $2, naming its handoff record" reviewer_completed "$1"
-  assert_handoff_record "$1" reviewer reviewing "$2"
-}
 # approve_as_reviewer asks the reviewer for the round's last review and waits for it to approve the
 # head on its own: the reviewer approves the code head and pushes nothing above it, its handoff
-# being a record on the Dispatch issue. Retro commits nothing, so the merge carries no retro
-# learning onto the smoke main, and clean_smoke_main removes any an earlier merge left there.
+# being a record on the Dispatch issue. Retro commits nothing either, so the merge carries no retro
+# learning onto the smoke main; clean_smoke_main removes what merges from before that change left.
 approve_as_reviewer() {
   local issue=$1 app
   app=$(role_app reviewer) || return 1
@@ -658,7 +651,7 @@ release_smoke_main() {
   note "released $repo main ($smoke_main_lock)"
 }
 # smoke_main_leftovers prints each path on the smoke repository's main under docs/solutions/, the
-# retro learnings a proof pull request merged before retro stopped committing left there, or under
+# retro learnings merged proof pull requests carried there before retro stopped committing, or under
 # .legion/, which only a merge from before handoffs moved to Dispatch can have left.
 smoke_main_leftovers() {
   gh api "repos/$repo/git/trees/main?recursive=1" \
@@ -925,7 +918,7 @@ clean_smoke_main() {
     gh api -X DELETE "repos/$repo/contents/$path" -f message="proof fixture: remove $path" -f sha="$sha" -f branch="$branch" >/dev/null
   done <<<"$paths"
   url=$(gh -R "$repo" pr create --base main --head "$branch" --title "proof fixture: remove the handoffs and learnings Stage 3 runs merged ($project)" \
-    --body "The Stage 3 proof run $project removes what merged proof pull requests left on main: docs/solutions/ retro learnings, which proof merges from before retro stopped committing left, and any .legion/ handoffs a merge from before retro removed them left. This is a proof fixture change by the proof's human-merge identity; it changes no product.")
+    --body "The Stage 3 proof run $project removes what merged proof pull requests left on main: docs/solutions/ retro learnings, which proof merges carried before retro stopped committing, and any .legion/ handoffs a merge from before handoffs moved to Dispatch left. This is a proof fixture change by the proof's human-merge identity; it changes no product.")
   smoke_cleanup_url=$url
   pr=${url##*/}
   timeout_hook=report_smoke_pr_merge_state
@@ -1033,18 +1026,19 @@ close_unpassed_run_pull_requests() {
 
 # ---- the handoffs the daemon accepted -------------------------------------------------------------
 
-# The record keeps each role's phase row: what the role's `handoff_complete` reported at the
-# completion the daemon accepted — for a file-backed phase (planning, implementing, testing,
-# reviewing) the Dispatch handoff record the role wrote with `dispatch handoff-write` under its own
-# session, its id and version, which the daemon read back from Dispatch and held to the claim's
-# session, and the head that record's body names, which the `legion` tool holds to be the commit
-# the workspace stands on, pushed to `legion/<issue>@origin`, for the implementer's implementing
-# round and which a planner's, a tester's or a reviewer's record naming none leaves out; for retro
-# and the merger the commit the workspace stands on — emptied when the role's next phase starts,
-# and, on the implementer's row, the review round (its returns to implementing). The issue moves
+# The record keeps a phases row for each step a role runs, and one for the implementer's retro:
+# what the role's `handoff_complete` reported at the completion the daemon accepted — for a
+# file-backed phase (planning, implementing, testing, reviewing) the Dispatch handoff record the
+# role wrote with `dispatch handoff-write` under its own session, its id and version, which the
+# daemon read back from Dispatch and held to the claim's session, and the head that record's body
+# names, which the `legion` tool holds to be the commit the workspace stands on, pushed to
+# `legion/<issue>@origin`, for the implementer's implementing round and which a planner's, a
+# tester's or a reviewer's record naming none leaves out; for retro and the merger the commit the
+# workspace stands on — emptied when that row's step runs again, and, on the implementer's one row
+# of an issue with no plan rows, the review round (its returns to implementing). The issue moves
 # out of every phase but merging on that phase's completion, and out of merging on the daemon's
 # read of the merged pull request, so a checker reads the row right after the transition it
-# follows, before the role's next phase can empty it. A production check's look is no phase: its
+# follows, before the step's next run can empty it. A production check's look is no phase: its
 # report moves no phase and writes no handoff (a verdict and a summary, no commit, no record), so
 # it is read from the daemon's state's `check`, below, never from this record.
 
@@ -1059,9 +1053,21 @@ role_handoff() {
   db_value "select p.handoff_commit from phases p join issues i on i.key = p.issue
     where p.issue = '$issue' and p.role = '$role' and p.handoff_commit <> ''${phases:+ and i.phase in ($phases)}"
 }
-# review_round ISSUE prints the implementer's review round: 0 before its first return.
+# review_round ISSUE prints the issue's review round (its returns to implementing): 0 before its
+# first return. The daemon keeps it where it keeps every count of returns (record.ReturnCounts): on
+# the task the plan runs, for an issue with plan rows at its generation, and on the implementer's
+# one phases row for one with none; the implementer has a row for each step it runs and one for the
+# retro, so no read of all its rows names one round.
 review_round() {
-  db_value "select coalesce((select rounds from phases where issue = '$1' and role = 'implementer'), 0)"
+  local planned
+  planned=$(db_value "select exists (select 1 from issue_plans p join issues i on i.key = p.issue and i.generation = p.generation
+    where p.issue = '$1')")
+  if [ "$planned" = t ]; then
+    db_value "select coalesce((select t.rounds from plan_tasks t join issues i on i.key = t.issue and i.generation = t.generation
+      where t.issue = '$1' and t.state = 'running'), 0)"
+  else
+    db_value "select coalesce((select rounds from phases where issue = '$1' and role = 'implementer' and step_task = ''), 0)"
+  fi
 }
 # handoff_word ROLE prints the word of the Dispatch handoff record ROLE's file-backed phase ends
 # with (the daemon's phase.HandoffFile): plan, implement, test or review.
@@ -1079,6 +1085,21 @@ handoff_word() {
 # (.workers[ROLE].handoffRecord), and nothing before that completion.
 role_handoff_record() {
   daemon_state | jq -r --arg issue "$1" --arg role "$2" '.issues[$issue].workers[$role].handoffRecord // empty | "\(.id) \(.version)"'
+}
+# role_handoff_recorded ISSUE ROLE [BEFORE]: ROLE's completion of its current file-backed phase has
+# named a Dispatch handoff record (role_handoff_record prints one) other than BEFORE, the
+# `<id> <version>` role_handoff_record printed before the round's review was asked for. A review
+# round ends on the reviewer's decision, whether or not the reviewer has completed (the daemon's
+# roundRejected and roundApproved, workflow/review.go), so a check of the reviewer's record first
+# waits for it with this, bounded (until_true), rather than reading it at the move the decision
+# made. The transition that starts a role on a phase empties the record the role named for its
+# previous phase (workflow's clearHandoff, engine.go), so from the move into reviewing until the
+# round's completion the state shows no reviewer record, and a BEFORE read in reviewing is empty;
+# a BEFORE read before that move is the earlier round's record, which the wait does not take.
+role_handoff_recorded() {
+  local now
+  now=$(role_handoff_record "$1" "$2")
+  [ -n "$now" ] && [ "$now" != "${3:-}" ]
 }
 # assert_handoff_record ISSUE ROLE PHASE ROUND: ROLE's completion of that phase round named a
 # Dispatch handoff record, and Dispatch holds that record (GET /api/v1/handoffs/<id>) as ISSUE's
@@ -1238,8 +1259,15 @@ assert_review_of_head() {
   note "the reviewer's round $2 $3 review names $head, the pull request's head, with nothing pushed above it"
 }
 # retro_reported ISSUE: the daemon applied the implementer's retro completion, the one way out of
-# retro.
-retro_reported() { [ -n "$(role_handoff "$1" implementer merging done)" ]; }
+# retro. Every issue's retro has a row of its own beside the implementer's steps' (place 0 of its
+# task; the one row of no step for an issue with no plan rows), so the commit is read from that row
+# alone, never from an implementing step's row that still holds its own.
+retro_reported() {
+  [ -n "$(db_value "select p.handoff_commit from phases p join issues i on i.key = p.issue
+    where p.issue = '$1' and p.role = 'implementer' and p.step_place = 0 and p.handoff_commit <> ''
+    and i.phase in ('merging', 'done')
+    and (p.step_task = '' or p.step_task in (select t.task from plan_tasks t where t.issue = i.key and t.generation = i.generation))")" ]
+}
 # assert_round_handoff ISSUE ROUND: the issue reached testing on the implementer's own completion
 # of that implementing round (its pushed tip reported beside its record), never on a push alone.
 assert_round_handoff() {
@@ -1388,7 +1416,7 @@ worker_notices() {
   while IFS=$'\t' read -r f role; do
     jq -R -r --arg file "${f##*/}" --arg role "$role" '
       fromjson? | select(.customType == "envoy-message") | (.content | tostring)
-      | capture("summary: (?<summary>(phase-finished|worker-died|worker-stalled|worker-silent|worker-background-stalled|held|pr-blocked|pr-merged|pr-closed-unmerged|pull-request-missing|message-refused|design-approved|design-changes-requested|carried-gate-opened|child-closed|child-status|children-first|child-release-stalled|child-not-recorded|catch-up|checks-red|review-stuck|status-reasserted|session-lost|session-forgotten|session-store-fault|task-stopped|plan-not-taken|retro-held) on [^\\n]*)")
+      | capture("summary: (?<summary>(phase-finished|worker-died|worker-stalled|worker-silent|worker-background-stalled|held|pr-blocked|pr-merged|pr-closed-unmerged|pull-request-missing|message-refused|design-approved|design-changes-requested|carried-gate-opened|basis-ended|basis-changes-requested|resting-root|child-closed|child-status|children-first|awaiting-children|child-release-stalled|child-not-recorded|catch-up|checks-red|review-stuck|status-reasserted|volume-near-full|session-lost|session-forgotten|session-store-fault|merge-holds-changed|provider-errors|task-stopped|plan-not-taken|retro-held|workspace-kept|workspace-taken|hook-prompt-undelivered|owner-step) on [^\\n]*)")
       | "\($file) \($role) \(.summary)"' "$f"
   done < <(worker_sessions "$1")
 }
