@@ -61,16 +61,8 @@ func cmdMachineLogin(args []string, stdout, stderr io.Writer) int {
 	// (redact.OneLine): as it came, or Go-quoted where a control character in it would start a
 	// line of its own or rewrite this one.
 	fmt.Fprintf(stdout, "machine login code: %s\n", redact.OneLine(resp.Code))
-	if base := approveURL(); base != "" {
-		// The page prints as internal/redact's URL prints it - whole when it is a plain http(s)
-		// URL, redact.NotPrinted otherwise - beside the setting that names its origin, which is
-		// where a person who pasted a credential in place of Dispatch's address finds it.
-		fmt.Fprintf(stdout, "enter it at %s (AGENT_SECRETS_APPROVE_URL names its origin) — approve only if the code matches this terminal\n", redact.URL(base+"/credentials/machine"))
-	} else if resp.VerificationURI != "" {
-		// The broker's page, as the helper relayed it, prints as the page above does: whole
-		// when it is a plain http(s) URL, redact.NotPrinted otherwise, so a user, a password, a
-		// query or a control character in it does not print.
-		fmt.Fprintf(stdout, "enter it at %s — approve only if the code matches this terminal\n", redact.URL(resp.VerificationURI))
+	if page := approvePage(resp.VerificationURI); page != "" {
+		fmt.Fprintf(stdout, "enter it at %s — approve only if the code matches this terminal\n", page)
 	} else {
 		fmt.Fprintln(stdout, "enter it on the Dispatch credential page")
 	}

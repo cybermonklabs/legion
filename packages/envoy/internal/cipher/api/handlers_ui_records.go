@@ -326,6 +326,9 @@ func (s *server) decideSignInApprove(w http.ResponseWriter, r *http.Request, rec
 	if !readJSON(w, r, &body, "INVALID_DECISION") {
 		return
 	}
+	if !requireApprover(w, body.Approver) {
+		return
+	}
 	if body.Code == nil || *body.Code == "" {
 		writeError(w, http.StatusBadRequest, "CODE_REQUIRED", "code is required to decide a box-approve request")
 		return

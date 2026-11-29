@@ -59,12 +59,7 @@ func cmdLogin(args []string, stdout, stderr io.Writer) int {
 	defer stop()
 	ctx, cancel := context.WithTimeout(ctx, signInTimeout)
 	defer cancel()
-	var err error
-	if *approve {
-		err = signIn(ctx, stdout, stderr, true)
-	} else {
-		err = login(ctx, stdout, stderr)
-	}
+	err := signIn(ctx, stdout, stderr, *approve)
 	if err != nil {
 		fmt.Fprintf(stderr, "agent-secrets login: %v\n", err)
 		var decision *signInApproveError
@@ -176,8 +171,12 @@ func signIn(ctx context.Context, stdout, stderr io.Writer, approve bool) error {
 		if request == nil {
 			return errors.New("the broker opened no approve request. The sign-in holds person alone.")
 		}
+		page := approvePage(request.VerificationURI)
+		if page == "" {
+			page = "Dispatch's machine-login page (/credentials/machine)"
+		}
 		fmt.Fprintf(stderr, "Open %s. Enter code %s. Confirm only if the page shows the same box key (%s).\n",
-			signInApprovePage(request.VerificationURI), redact.OneLine(request.Code), shortKey(thumbprint))
+			page, redact.OneLine(request.Code), shortKey(thumbprint))
 
 		// Only the opening trade requests approve. The polls prove the same key and use the same
 		// session name, but ask only for the sign-in's current token.
@@ -202,16 +201,22 @@ func shortKey(thumbprint string) string {
 	return "key " + thumbprint
 }
 
-// signInApprovePage prefers the configured Dispatch origin, then the broker's verification URL.
-// Like the machine-login prompt, it prints only plain HTTP(S) URLs.
-func signInApprovePage(verificationURI string) string {
+// approvePage prefers the configured Dispatch origin, then the broker's verification URL.
+// It returns "" when neither is known.
+func approvePage(verificationURI string) string {
 	if base := approveURL(); base != "" {
+		// The page prints as internal/redact's URL prints it - whole when it is a plain http(s)
+		// URL, redact.NotPrinted otherwise - beside the setting that names its origin, which is
+		// where a person who pasted a credential in place of Dispatch's address finds it.
 		return redact.URL(base+"/credentials/machine") + " (AGENT_SECRETS_APPROVE_URL names its origin)"
 	}
 	if verificationURI != "" {
+		// The broker's page, as the helper relayed it for machine login, prints as the page
+		// above does: whole when it is a plain http(s) URL, redact.NotPrinted otherwise, so a
+		// user, a password, a query or a control character in it does not print.
 		return redact.URL(verificationURI)
 	}
-	return "Dispatch's machine-login page (/credentials/machine)"
+	return ""
 }
 
 // signInApproveError ends the approve wait without undoing the recorded person sign-in.
@@ -242,6 +247,7 @@ func (e *signInApproveError) Error() string {
 }
 
 // waitForSignInApprove trades again at each tick, never reading a cached token as a decision.
+// Transient errors leave the sign-in waiting until the next tick or the deadline.
 func waitForSignInApprove(ctx context.Context, client *cipherclient.Client, expiresAt time.Time) error {
 	ticker := time.NewTicker(approvePollInterval)
 	defer ticker.Stop()
@@ -261,7 +267,10 @@ func waitForSignInApprove(ctx context.Context, client *cipherclient.Client, expi
 			if ctx.Err() != nil {
 				return &signInApproveError{stopped: ctx.Err(), expiresAt: expiresAt}
 			}
-			return err
+			if cipherclient.IsFinalRefusal(err) {
+				return err
+			}
+			continue
 		}
 		for scope := range strings.FieldsSeq(token.Scope) {
 			if scope == oauthwire.ScopeApprove {

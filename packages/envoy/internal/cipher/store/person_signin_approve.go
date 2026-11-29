@@ -32,7 +32,6 @@ type ApproveRequest struct {
 	CreatedAt      time.Time
 	ExpiresAt      time.Time
 	DecidedAt      *time.Time
-	DecidedBy      *string
 	RevokedAt      *time.Time
 }
 
@@ -76,9 +75,9 @@ func openSignInApprove(ctx context.Context, tx pgx.Tx, in SignInTrade) (*Approve
 // sign-in row lock. A sign-in made without an approve request has no request to read.
 func signInApproveForTrade(ctx context.Context, tx pgx.Tx, person, thumbprint string) (*ApproveRequest, error) {
 	r := &ApproveRequest{Person: person, Thumbprint: thumbprint}
-	err := tx.QueryRow(ctx, `select r.id, `+approveRequestStateSQL+`, r.created_at, r.expires_at, r.decided_at, r.decided_by
+	err := tx.QueryRow(ctx, `select r.id, `+approveRequestStateSQL+`, r.created_at, r.expires_at, r.decided_at
 		from person_signin_approve_requests r where r.person = $1 and r.thumbprint = $2`, person, thumbprint).
-		Scan(&r.ID, &r.State, &r.CreatedAt, &r.ExpiresAt, &r.DecidedAt, &r.DecidedBy)
+		Scan(&r.ID, &r.State, &r.CreatedAt, &r.ExpiresAt, &r.DecidedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -93,10 +92,10 @@ func signInApproveForTrade(ctx context.Context, tx pgx.Tx, person, thumbprint st
 func (s *Store) LookupSignInApprove(ctx context.Context, code string) (*ApproveRequest, error) {
 	var r ApproveRequest
 	err := s.Pool.QueryRow(ctx, `select r.id, r.person, r.thumbprint, s.machine_account, s.revoked_at,
-		`+approveRequestStateSQL+`, r.created_at, r.expires_at, r.decided_at, r.decided_by
+		`+approveRequestStateSQL+`, r.created_at, r.expires_at, r.decided_at
 		from person_signin_approve_requests r join person_signins s using (person, thumbprint) where r.code = $1`, code).
 		Scan(&r.ID, &r.Person, &r.Thumbprint, &r.MachineAccount, &r.RevokedAt,
-			&r.State, &r.CreatedAt, &r.ExpiresAt, &r.DecidedAt, &r.DecidedBy)
+			&r.State, &r.CreatedAt, &r.ExpiresAt, &r.DecidedAt)
 	if err != nil {
 		return nil, err
 	}

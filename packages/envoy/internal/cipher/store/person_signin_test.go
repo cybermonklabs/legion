@@ -661,8 +661,12 @@ func TestTheDatabaseHoldsASignInsApproveToItsOwnDecision(t *testing.T) {
 			write: `update person_signins set approve = false` + boxOne, approve: true},
 		{name: "no decision", write: grant},
 		{name: "decision for another key",
-			fixture: []string{`insert into person_signin_approve_requests (id, person, thumbprint, code, expires_at)
-				values (repeat('b', 64), 'person@example.com', repeat('B', 43), 'JKLM-NPQR', now() + interval '1 hour')`},
+			fixture: []string{
+				`insert into person_signins (person, thumbprint, machine_account)
+					values ('person@example.com', repeat('B', 43), 'machine@example.com')`,
+				`insert into person_signin_approve_requests (id, person, thumbprint, code, expires_at)
+					values (repeat('b', 64), 'person@example.com', repeat('B', 43), 'JKLM-NPQR', now() + interval '1 hour')`,
+			},
 			setup: []string{decide + `'approved'` + boxTwo}, write: grant},
 		{name: "decision in a past transaction", fixture: []string{insertRequest, decide + `'approved'` + boxOne}, write: grant},
 		{name: "revoked sign-in", fixture: []string{insertRequest, revoke},
@@ -696,10 +700,6 @@ func TestTheDatabaseHoldsASignInsApproveToItsOwnDecision(t *testing.T) {
 				}
 			}
 			mustExec(t, st.Pool, insertSignIn)
-			if row.name == "decision for another key" {
-				mustExec(t, st.Pool, `insert into person_signins (person, thumbprint, machine_account)
-					values ('person@example.com', repeat('B', 43), 'machine@example.com')`)
-			}
 			for _, sql := range row.fixture {
 				mustExec(t, st.Pool, sql)
 			}
@@ -733,7 +733,7 @@ func TestTheDatabaseHoldsASignInsApproveToItsOwnDecision(t *testing.T) {
 						}
 						return
 					}
-					if !isCheckViolation(err) {
+					if !store.IsCheckViolation(err) {
 						t.Errorf("write returned %v; want SQLSTATE 23514", err)
 					}
 					if err := attempt.Rollback(ctx); err != nil {
@@ -839,7 +839,7 @@ func TestASignInOpensOneApproveRequestAtMost(t *testing.T) {
 	ctx := t.Context()
 	const code = "ABCD-EFGH"
 	first, err := signInApproveTrade(t, st, signInBoxOne, func() (string, error) { return code, nil })
-	if err != nil || first.Ended || first.Approve || !first.Opened || first.Request == nil {
+	if err != nil || first.Ended || first.Approve || first.Request == nil || first.Request.Code == "" {
 		t.Fatalf("first trade = %+v, %v; want a new approve request and approve false", first, err)
 	}
 	req := first.Request
@@ -851,7 +851,7 @@ func TestASignInOpensOneApproveRequestAtMost(t *testing.T) {
 		return "", nil
 	}
 	again, err := signInApproveTrade(t, st, signInBoxOne, noCode)
-	if err != nil || again.Approve || again.Opened || again.Request == nil ||
+	if err != nil || again.Approve || again.Request == nil ||
 		again.Request.ID != req.ID || again.Request.State != oauthwire.ApproveRequestPending || again.Request.Code != "" {
 		t.Fatalf("later trade = %+v (request %+v), %v; want the same pending request without its code", again, again.Request, err)
 	}
@@ -883,7 +883,8 @@ func TestASignInOpensOneApproveRequestAtMost(t *testing.T) {
 		t.Fatal(err)
 	}
 	confirmed, err := signInApproveTrade(t, st, signInBoxOne, nil)
-	if err != nil || !confirmed.Approve || confirmed.Opened || confirmed.Request == nil || confirmed.Request.State != oauthwire.ApproveRequestApproved {
+	if err != nil || !confirmed.Approve || confirmed.Request == nil ||
+		confirmed.Request.State != oauthwire.ApproveRequestApproved || confirmed.Request.Code != "" {
 		t.Fatalf("trade after approval = %+v (request %+v), %v; want approve and approved", confirmed, confirmed.Request, err)
 	}
 	signIns, err := st.PersonSignIns(ctx, signInPerson)

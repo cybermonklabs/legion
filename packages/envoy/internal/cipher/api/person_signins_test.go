@@ -371,6 +371,8 @@ func TestABoxApproveRequestIsLookedUpAndDecidedOnlyWithTheBrowserHeader(t *testi
 	}{
 		{name: "no code", action: "approve", req: opened, code: new(""), status: http.StatusBadRequest, errCode: "CODE_REQUIRED"},
 		{name: "wrong code before wrong person", action: "approve", req: opened, code: &refused.Code, person: new(signInGrace), status: http.StatusForbidden, errCode: "CODE_MISMATCH"},
+		{name: "empty approver", action: "approve", req: opened, person: new(""), scopes: []string{"approve"}, status: http.StatusBadRequest, errCode: "APPROVER_REQUIRED"},
+		{name: "group approver", action: "approve", req: opened, person: new("group:team@example.com"), scopes: []string{"approve"}, status: http.StatusBadRequest, errCode: "APPROVER_IS_GROUP"},
 		{name: "wrong person", action: "approve", req: opened, person: new(signInGrace), status: http.StatusForbidden, errCode: "NOT_APPROVER"},
 		{name: "no scopes", action: "approve", req: opened, status: http.StatusBadRequest, errCode: "SCOPES_REQUIRED"},
 		{name: "empty scopes", action: "approve", req: opened, scopes: []string{}, status: http.StatusBadRequest, errCode: "SCOPES_REQUIRED"},

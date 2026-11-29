@@ -6,7 +6,6 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -61,7 +60,6 @@ func (s *Service) DecideSignInApprove(ctx context.Context, id string, approve bo
 		})
 		return err
 	})
-	var guard *pgconn.PgError
 	switch {
 	case err == nil:
 		return state, nil
@@ -69,7 +67,7 @@ func (s *Service) DecideSignInApprove(ctx context.Context, id string, approve bo
 		return "", ErrNotFound
 	case errors.Is(err, store.ErrSignInApproveCodeMismatch):
 		return "", ErrCodeMismatch
-	case errors.Is(err, store.ErrSignInApproveAlreadyDecided), errors.As(err, &guard) && guard.Code == "23514":
+	case errors.Is(err, store.ErrSignInApproveAlreadyDecided), store.IsCheckViolation(err):
 		return "", ErrAlreadyDecided
 	case errors.Is(err, store.ErrSignInApproveExpired):
 		return "", ErrLoginExpired

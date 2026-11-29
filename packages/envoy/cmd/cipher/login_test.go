@@ -697,6 +697,9 @@ func TestLoginWithApproveFollowsTheStateTable(t *testing.T) {
 		exit                         int
 		stdout, stderr               string
 		page                         string
+		approveOrigin, brokerCode    string
+		noVerificationURI            bool
+		wantDecisionDeadline         bool
 		ordinary, older, googleFails bool
 		earlier                      bool
 	}{
@@ -705,12 +708,18 @@ func TestLoginWithApproveFollowsTheStateTable(t *testing.T) {
 				loginTokenAnswer(map[string]any{
 					"scope": "person disapprove", "approve_request": map[string]any{"state": "pending"},
 				}), approved,
-			}, page: configuredPage + "/credentials/machine",
+			},
+			page: configuredPage + "/credentials/machine", approveOrigin: configuredPage + "///", brokerCode: code + "\nsecond line",
 		},
 		{name: "without the flag", ordinary: true},
 		{name: "confirmed", polls: []loginTrade{approved}, stdout: sessions, page: answerPage},
+		{name: "confirmed after a broker outage", polls: []loginTrade{func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			writeLoginJSON(w, map[string]any{"error": "temporarily_unavailable"})
+		}, approved}, stdout: sessions, page: answerPage},
 		{name: "refused", polls: []loginTrade{state("refused")}, exit: 77, stderr: "refused", page: answerPage},
-		{name: "the wait runs out", polls: []loginTrade{hang}, exit: 75, stderr: "the approve wait timed out.", page: answerPage},
+		{name: "the wait runs out", polls: []loginTrade{hang}, exit: 75, stderr: "the approve wait timed out.", page: answerPage, wantDecisionDeadline: true},
 		{name: "expired", polls: []loginTrade{state("expired")}, exit: 75, stderr: "expired undecided", page: answerPage},
 		{name: "revoked while waiting", polls: []loginTrade{func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
@@ -722,10 +731,10 @@ func TestLoginWithApproveFollowsTheStateTable(t *testing.T) {
 				t.Errorf("interrupt login: %v", err)
 			}
 			hang(w, r)
-		}}, exit: 75, stderr: "the approve wait was interrupted.", page: answerPage},
+		}}, exit: 75, stderr: "the approve wait was interrupted.", page: answerPage, wantDecisionDeadline: true},
 		{name: "an older broker", older: true, exit: 1, stderr: "the broker opened no approve request. The sign-in holds person alone."},
 		{name: "the page from the answer", polls: []loginTrade{approved}, page: answerPage},
-		{name: "no page known", polls: []loginTrade{approved}, page: "Dispatch's machine-login page (/credentials/machine)"},
+		{name: "no page known", polls: []loginTrade{approved}, page: "Dispatch's machine-login page (/credentials/machine)", noVerificationURI: true},
 		{name: "an earlier sign-in on this machine", polls: []loginTrade{approved}, page: answerPage, earlier: true},
 		{name: "Google never approves", googleFails: true, exit: 1, stderr: "expired_token"},
 	} {
@@ -733,19 +742,19 @@ func TestLoginWithApproveFollowsTheStateTable(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
 			t.Setenv(cipherclient.SignInDirVar, filepath.Join(t.TempDir(), "signins"))
 			t.Setenv("AGENT_SECRETS_HELPER_SOCK", filepath.Join(t.TempDir(), "absent.sock"))
-			t.Setenv("AGENT_SECRETS_APPROVE_URL", "")
+			t.Setenv("AGENT_SECRETS_APPROVE_URL", row.approveOrigin)
 			t.Cleanup(func() { clientConfig = nil })
 			oldInterval, oldTimeout := approvePollInterval, signInTimeout
 			approvePollInterval, signInTimeout = time.Millisecond, 4*time.Second
 			t.Cleanup(func() { approvePollInterval, signInTimeout = oldInterval, oldTimeout })
 
-			verificationURI, brokerCode := answerPage, code
-			switch row.name {
-			case "opening":
-				t.Setenv("AGENT_SECRETS_APPROVE_URL", configuredPage+"///")
-				brokerCode += "\nsecond line"
-			case "no page known":
+			verificationURI := answerPage
+			if row.noVerificationURI {
 				verificationURI = ""
+			}
+			brokerCode := row.brokerCode
+			if brokerCode == "" {
+				brokerCode = code
 			}
 			var script []loginTrade
 			switch {
@@ -863,8 +872,11 @@ func TestLoginWithApproveFollowsTheStateTable(t *testing.T) {
 					t.Errorf("stderr = %q, want %q", text, want)
 				}
 			}
-			if row.name == "opening" && (strings.Contains(text, answerPage) || strings.Contains(text, brokerCode)) {
-				t.Errorf("stderr = %q, want only the configured approval page and the quoted code", text)
+			if row.approveOrigin != "" && strings.Contains(text, answerPage) {
+				t.Errorf("stderr = %q, want only the configured approval page", text)
+			}
+			if printedCode != brokerCode && strings.Contains(text, brokerCode) {
+				t.Errorf("stderr = %q, want only the quoted code", text)
 			}
 			if row.exit == 0 {
 				for _, want := range []string{"The sign-in holds approve.", row.stdout} {
@@ -880,7 +892,7 @@ func TestLoginWithApproveFollowsTheStateTable(t *testing.T) {
 					}
 				}
 			}
-			if (row.name == "the wait runs out" || row.name == "interrupted") && !strings.Contains(text, "until "+expiresAt) {
+			if row.wantDecisionDeadline && !strings.Contains(text, "until "+expiresAt) {
 				t.Errorf("stderr = %q, want the decision deadline %s", text, expiresAt)
 			}
 			if row.earlier {

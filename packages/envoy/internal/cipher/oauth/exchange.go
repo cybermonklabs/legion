@@ -691,12 +691,6 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		// The sign-in first, so a box key the person has revoked is refused before anything is
 		// minted for it, and then the credential that sign-in holds, in this same transaction.
 		signIn, err = p.personSignIn(txCtx, session, approve)
-		if errors.Is(err, ErrApproveNeedsNewSignIn) {
-			p.writeError(ctx, w, request, oauth2.ErrInvalidGrant.
-				WithHint("A sign-in made without --approve never asks for approve. Run `agent-secrets login --approve` to sign in with a new box key.").
-				WithWrap(err).WithDebugError(err))
-			return
-		}
 		if err != nil {
 			p.writeError(ctx, w, request, err)
 			return
@@ -1728,8 +1722,6 @@ const keyBindsReadTokenHint = "A live read token is bound to the key this proof 
 // (ExchangeConfig.PersonSignIns), in the exchange's own transaction, and refuses a trade whose
 // account no longer holds the person's address, whose box key that person has revoked, or whose
 // box key belongs to a sign-in made on another machine or by another account.
-// It returns the sign-in's approve state and leaves the refusal of a new request on an existing
-// sign-in to exchangeGrant.
 //
 // The sign-in is the person, the box key, the machine and the account: the person the decision
 // named, the RFC 7638 thumbprint of the key the request's DPoP proof presented — which is the key
@@ -1751,15 +1743,17 @@ const keyBindsReadTokenHint = "A live read token is bound to the key this proof 
 // (personDeclinesNothing): a token with none would escape the second half.
 //
 // Every refusal is invalid_grant rather than a server error: the subject token is sound and it is
-// the broker's own record that refuses. Three of them the person fixes by signing in again, with a
+// the broker's own record that refuses. Four of them the person fixes by signing in again, with a
 // key of its own, and they name the sign-in command. The machine's is a refusal and not an update
 // because the credential this sign-in holds is keyed by the person, the machine and the key
 // (exchange.PersonSubject): a row that followed its key to another machine would ask for a subject
 // no live credential has, and every trade of it from then on would collide on
 // launcher_credentials_live_key and be refused invalid_grant with nothing naming the cure. The
 // account's is a refusal because the account is what a revoke of a replaced account ends the
-// sign-in by. The fourth, an account that no longer holds the address, nothing on this box fixes:
-// Google gave the address to another account, and it says so.
+// sign-in by. A sign-in made without --approve that asks for approve is refused because only the
+// trade that makes a box key opens its one approve request. The fifth, an account that no longer
+// holds the address, nothing on this box fixes: Google gave the address to another account, and it
+// says so.
 func (p *Provider) personSignIn(ctx context.Context, session *oauthstore.ExchangeSession, askApprove bool) (SignInState, error) {
 	person, _ := session.Extra[ClaimPerson].(string)
 	machine, _ := session.Extra[ClaimMachine].(string)
@@ -1776,7 +1770,9 @@ func (p *Provider) personSignIn(ctx context.Context, session *oauthstore.Exchang
 	})
 	switch {
 	case errors.Is(err, ErrApproveNeedsNewSignIn):
-		return SignInState{}, err
+		return SignInState{}, oauth2.ErrInvalidGrant.
+			WithHint("A sign-in made without --approve never asks for approve. Run `agent-secrets login --approve` to sign in with a new box key.").
+			WithWrap(err).WithDebugError(err)
 	case errors.Is(err, ErrSignInSubjectReplaced):
 		return SignInState{}, oauth2.ErrInvalidGrant.WithHintf("The Google account this token was minted for no longer holds %s: another account holds that address now, and the broker takes no sign-in of the account it replaced.", person).WithWrap(err).WithDebugError(err)
 	case errors.Is(err, ErrSignInRevoked):

@@ -186,12 +186,6 @@ var guardRefusals = []guardRefusal{
 		table:     "person_replacement_generations", trigger: "person_replacement_generations_guarded"},
 }
 
-// isCheckViolation reports whether err is Postgres's SQLSTATE 23514.
-func isCheckViolation(err error) bool {
-	var pgError *pgconn.PgError
-	return errors.As(err, &pgError) && pgError.Code == "23514"
-}
-
 // sameGeneration reports whether a and b are one session generation, or both none.
 func sameGeneration(a, b *int64) bool {
 	return a == nil && b == nil || a != nil && b != nil && *a == *b
@@ -265,7 +259,7 @@ func TestTheReplacedSubjectRowsMoveOnlyAsTheRevokeMovesThem(t *testing.T) {
 	}
 	for _, row := range guardRefusals {
 		t.Run("refused/"+row.name, func(t *testing.T) {
-			if err := rolledBack(t, append(slices.Clone(row.setup), row.statement)...); !isCheckViolation(err) {
+			if err := rolledBack(t, append(slices.Clone(row.setup), row.statement)...); !store.IsCheckViolation(err) {
 				t.Errorf("%s answered %v, want it refused with SQLSTATE 23514", row.name, err)
 			}
 			if err := rolledBack(t, append(slices.Clone(row.setup), disable(row.table, row.trigger), row.statement)...); err != nil {
@@ -284,7 +278,7 @@ func TestTheReplacedSubjectRowsMoveOnlyAsTheRevokeMovesThem(t *testing.T) {
 		if err := run(t, marking, guardMarker("pg_current_xact_id()::text", guardReplaced, true)); err != nil {
 			t.Fatalf("the first transaction's marker: %v", err)
 		}
-		if err := rolledBack(t, deleteReplaced); !isCheckViolation(err) {
+		if err := rolledBack(t, deleteReplaced); !store.IsCheckViolation(err) {
 			t.Errorf("a second transaction's delete of the row the first, still open, names = %v, want it refused with SQLSTATE 23514", err)
 		}
 		if err := rolledBack(t, disable("", guardTrigger), deleteReplaced); err != nil {
@@ -337,7 +331,7 @@ func TestTheReplacedSubjectRowsMoveOnlyAsTheRevokeMovesThem(t *testing.T) {
 		raise exception 'the first transaction left no marker on the connection'; end if; end $$`
 	t.Run("refused/a delete under a marker a committed transaction left on the connection", func(t *testing.T) {
 		left := []string{guardMarker("pg_current_xact_id()::text", guardReplaced, false)}
-		if err := onOneConnection(t, left, leftOn, deleteReplaced); !isCheckViolation(err) {
+		if err := onOneConnection(t, left, leftOn, deleteReplaced); !store.IsCheckViolation(err) {
 			t.Errorf("the next transaction's delete, naming nothing itself = %v, want it refused with SQLSTATE 23514", err)
 		}
 		if err := onOneConnection(t, left, leftOn, disable("", guardTrigger), deleteReplaced); err != nil {
@@ -346,7 +340,7 @@ func TestTheReplacedSubjectRowsMoveOnlyAsTheRevokeMovesThem(t *testing.T) {
 	})
 	t.Run("refused/a delete under a marker naming the transaction before", func(t *testing.T) {
 		previous := guardMarker("'<previous>'", guardReplaced, true)
-		if err := onOneConnection(t, nil, previous, deleteReplaced); !isCheckViolation(err) {
+		if err := onOneConnection(t, nil, previous, deleteReplaced); !store.IsCheckViolation(err) {
 			t.Errorf("a delete under a marker carrying the previous transaction's id = %v, want it refused with SQLSTATE 23514", err)
 		}
 		if err := onOneConnection(t, nil, previous, disable("", guardTrigger), deleteReplaced); err != nil {

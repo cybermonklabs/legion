@@ -123,8 +123,12 @@ type AccountTokenError = ciphertoken.AccountTokenError
 // do sends a request relaying body (nil for a bodyless GET) and returns the broker's response
 // body verbatim, or *Error for a non-2xx response, an *AccountTokenError for a token it could not
 // read, which stops the call before it is built, or a plain wrapped error for a transport failure.
-// browser marks a lookup or decision made by Dispatch's human caller; only then is the header set.
-func (c *Client) do(ctx context.Context, method, path string, body json.RawMessage, browser bool) (json.RawMessage, error) {
+func (c *Client) do(ctx context.Context, method, path string, body json.RawMessage) (json.RawMessage, error) {
+	return c.send(ctx, method, path, body, false)
+}
+
+// send sets the browser header only for a lookup or decision made by Dispatch's human caller.
+func (c *Client) send(ctx context.Context, method, path string, body json.RawMessage, browser bool) (json.RawMessage, error) {
 	token, err := c.Account.Read()
 	if err != nil {
 		return nil, err
@@ -174,7 +178,7 @@ func (c *Client) do(ctx context.Context, method, path string, body json.RawMessa
 // none of which then carries a state.
 func (c *Client) Pending(ctx context.Context, approver string) (json.RawMessage, error) {
 	query := url.Values{"approver": {approver}, "state": {"pending", "expired"}}
-	return c.do(ctx, http.MethodGet, "/v1/pending?"+query.Encode(), nil, false)
+	return c.do(ctx, http.MethodGet, "/v1/pending?"+query.Encode(), nil)
 }
 
 // Decision is every approve, deny, dismiss and revoke body Dispatch sends: Approver is the
@@ -203,7 +207,7 @@ func (c *Client) Approve(ctx context.Context, recordID string, d Decision, brows
 	if err != nil {
 		return nil, err
 	}
-	return c.do(ctx, http.MethodPost, "/v1/credential-requests/"+url.PathEscape(recordID)+"/approve", body, browser)
+	return c.send(ctx, http.MethodPost, "/v1/credential-requests/"+url.PathEscape(recordID)+"/approve", body, browser)
 }
 
 // Deny relays a person's refusal of a machine login, which carries its typed code. The broker
@@ -213,19 +217,19 @@ func (c *Client) Deny(ctx context.Context, recordID string, d Decision, browser 
 	if err != nil {
 		return nil, err
 	}
-	return c.do(ctx, http.MethodPost, "/v1/credential-requests/"+url.PathEscape(recordID)+"/deny", body, browser)
+	return c.send(ctx, http.MethodPost, "/v1/credential-requests/"+url.PathEscape(recordID)+"/deny", body, browser)
 }
 
 // MachineLookup resolves a machine login or sign-in request by the code its body names.
 func (c *Client) MachineLookup(ctx context.Context, body json.RawMessage, browser bool) (json.RawMessage, error) {
-	return c.do(ctx, http.MethodPost, "/v1/machine-logins/lookup", body, browser)
+	return c.send(ctx, http.MethodPost, "/v1/machine-logins/lookup", body, browser)
 }
 
 // Grants lists the live grants of the named person's sessions, automatic or approved, and the
 // grants the person approved on anyone's session.
 func (c *Client) Grants(ctx context.Context, approver string) (json.RawMessage, error) {
 	query := url.Values{"approver": {approver}}
-	return c.do(ctx, http.MethodGet, "/v1/grants?"+query.Encode(), nil, false)
+	return c.do(ctx, http.MethodGet, "/v1/grants?"+query.Encode(), nil)
 }
 
 // RevokeByApprover relays an approver's or operator's revocation of a grant; the broker decides
@@ -235,7 +239,7 @@ func (c *Client) RevokeByApprover(ctx context.Context, grantID, approver string)
 	if err != nil {
 		return nil, err
 	}
-	return c.do(ctx, http.MethodPost, "/v1/grants/"+url.PathEscape(grantID)+"/revoke-by-approver", body, false)
+	return c.do(ctx, http.MethodPost, "/v1/grants/"+url.PathEscape(grantID)+"/revoke-by-approver", body)
 }
 
 // Dismiss relays a person's dismissal of an expired credential request, a secret request or a
@@ -247,7 +251,7 @@ func (c *Client) Dismiss(ctx context.Context, recordID, approver string) (json.R
 	if err != nil {
 		return nil, err
 	}
-	return c.do(ctx, http.MethodPost, "/v1/credential-requests/"+url.PathEscape(recordID)+"/dismiss", body, false)
+	return c.do(ctx, http.MethodPost, "/v1/credential-requests/"+url.PathEscape(recordID)+"/dismiss", body)
 }
 
 // MachineLogins lists the machine logins the named person may revoke that can still reach a
@@ -256,7 +260,7 @@ func (c *Client) Dismiss(ctx context.Context, recordID, approver string) (json.R
 // or expired with a session still running.
 func (c *Client) MachineLogins(ctx context.Context, approver string) (json.RawMessage, error) {
 	query := url.Values{"approver": {approver}}
-	return c.do(ctx, http.MethodGet, "/v1/launcher-credentials?"+query.Encode(), nil, false)
+	return c.do(ctx, http.MethodGet, "/v1/launcher-credentials?"+query.Encode(), nil)
 }
 
 // RevokeMachineLogin relays a person's revoke of a machine login; the broker allows anyone signed
@@ -268,7 +272,7 @@ func (c *Client) RevokeMachineLogin(ctx context.Context, credentialID, approver 
 	if err != nil {
 		return nil, err
 	}
-	return c.do(ctx, http.MethodPost, "/v1/launcher-credentials/"+url.PathEscape(credentialID)+"/revoke-by-approver", body, false)
+	return c.do(ctx, http.MethodPost, "/v1/launcher-credentials/"+url.PathEscape(credentialID)+"/revoke-by-approver", body)
 }
 
 // SignIns lists the sign-ins the named person made on their machines with `agent-secrets login`:
@@ -276,7 +280,7 @@ func (c *Client) RevokeMachineLogin(ctx context.Context, credentialID, approver 
 // own session resolved, so nobody asks for anyone else's.
 func (c *Client) SignIns(ctx context.Context, person string) (json.RawMessage, error) {
 	query := url.Values{"person": {person}}
-	return c.do(ctx, http.MethodGet, "/v1/person-signins?"+query.Encode(), nil, false)
+	return c.do(ctx, http.MethodGet, "/v1/person-signins?"+query.Encode(), nil)
 }
 
 // RevokeSignIn relays a person's revoke of one of their own sign-ins: that box key trades no
@@ -288,7 +292,7 @@ func (c *Client) RevokeSignIn(ctx context.Context, signInID, person string) (jso
 	if err != nil {
 		return nil, err
 	}
-	return c.do(ctx, http.MethodPost, "/v1/person-signins/"+url.PathEscape(signInID)+"/revoke", body, false)
+	return c.do(ctx, http.MethodPost, "/v1/person-signins/"+url.PathEscape(signInID)+"/revoke", body)
 }
 
 // signInRevoke is the body the broker's sign-in revoke takes. It is not a Decision because a
@@ -422,7 +426,7 @@ func (d *brokerMetadata) keep(served Capabilities) {
 // answered but this cannot read is an error like any other, so the caller falls back the same way
 // for a broker that is unreachable and for one that is not the broker.
 func (c *Client) readMetadata(ctx context.Context) (Capabilities, error) {
-	body, err := c.do(ctx, http.MethodGet, metadataPath, nil, false)
+	body, err := c.do(ctx, http.MethodGet, metadataPath, nil)
 	if err != nil {
 		return Capabilities{}, err
 	}

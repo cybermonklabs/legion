@@ -266,12 +266,12 @@ func (e *RefusedError) PodSessionUnregistered() bool {
 	return e.Code == "invalid_grant" && strings.HasPrefix(e.Description, oauthwire.PodSessionNotRegistered+":")
 }
 
-// finalRefusal reports whether err ends the identity a client trades, which no retry cures: the
+// IsFinalRefusal reports whether err ends the identity a client trades, which no retry cures: the
 // broker refusing it for good (RefusedError.Permanent), or the issuer refusing to renew the
 // person's sign-in the client trades (ErrSignInEnded, from DeviceFlow.Refresh through
 // PersonIdentity). Token drops the token in hand on one, though it is still live, and Run stops on
 // one, as the TypeScript client's isFinalRefusal decides for both.
-func finalRefusal(err error) bool {
+func IsFinalRefusal(err error) bool {
 	var refused *RefusedError
 	return (errors.As(err, &refused) && refused.Permanent()) || errors.Is(err, ErrSignInEnded)
 }
@@ -440,7 +440,7 @@ func (c *Client) Key() *ecdsa.PrivateKey { return c.key }
 // not answer, or answered with a refusal a later trade may cure (an outage, a 408 or a 429; a DPoP
 // refusal; a pod session it holds no registration for yet; a person Dispatch holds), while the
 // held token is still live answers that token, since a client that already holds an identity need
-// not stop for a broker that is merely down or busy; a refusal no retry can cure (finalRefusal: the
+// not stop for a broker that is merely down or busy; a refusal no retry can cure (IsFinalRefusal: the
 // broker's RefusedError.Permanent, or a sign-in the issuer has ended, ErrSignInEnded), and a
 // failure with nothing live left, answer the error and drop the token in hand, so no caller writes
 // with no identity. Token trades once; a caller that waits for a registration to land runs Run,
@@ -498,7 +498,7 @@ func (c *Client) Drop(token *Token) {
 // (Token.renewsAt). It is the shape a caller with something to keep fresh takes — a credential to
 // install, a token file to rewrite — and nothing of that caller restarts across a renewal.
 //
-// It stops with a plain error on a refusal no retry can cure (finalRefusal) — the broker refusing
+// It stops with a plain error on a refusal no retry can cure (IsFinalRefusal) — the broker refusing
 // the identity for good (RefusedError.Permanent), or the issuer ending the person's sign-in it
 // trades (ErrSignInEnded) — dropping the token in hand as Token does, so a Token on this client
 // after Run returns asks again rather than answering it; and it stops when onToken fails. A
@@ -548,7 +548,7 @@ func (c *Client) Run(ctx context.Context, onToken func(context.Context, *Token) 
 		var refused *RefusedError
 		isRefusal := errors.As(err, &refused)
 		switch {
-		case finalRefusal(err):
+		case IsFinalRefusal(err):
 			return err
 		case isRefusal && refused.PodSessionUnregistered():
 			now := c.now()
@@ -708,7 +708,7 @@ func (c *Client) logAt(ctx context.Context, level slog.Level, message string, ar
 }
 
 // tradeHeld is trade, leaving in c.held what the trade leaves in hand: the new token when one
-// lands, and nothing on a refusal no retry can cure (finalRefusal), since the token in hand is
+// lands, and nothing on a refusal no retry can cure (IsFinalRefusal), since the token in hand is
 // then the ended identity's; every other failure leaves the token in hand as it was. Token and
 // Run both trade through it, so the two keep one rule. The caller holds c.mu.
 func (c *Client) tradeHeld(ctx context.Context) (*Token, error) {
@@ -716,7 +716,7 @@ func (c *Client) tradeHeld(ctx context.Context) (*Token, error) {
 	switch {
 	case err == nil:
 		c.held.Store(token)
-	case finalRefusal(err):
+	case IsFinalRefusal(err):
 		c.held.Store(nil)
 	}
 	return token, err
@@ -989,10 +989,11 @@ func (c *Client) read(shown string, answer tokenAnswer) (*Token, error) {
 		parsed := &ApproveRequest{State: request.State, Code: request.Code, VerificationURI: request.VerificationURI}
 		if request.ExpiresAt != nil {
 			var value string
-			if err := json.Unmarshal(request.ExpiresAt, &value); err != nil {
-				return nil, fmt.Errorf("the broker at %s answered a %s.expires_at that is no RFC 3339 time", shown, oauthwire.ExtraApproveRequest)
+			var expires time.Time
+			err := json.Unmarshal(request.ExpiresAt, &value)
+			if err == nil {
+				expires, err = time.Parse(time.RFC3339, value)
 			}
-			expires, err := time.Parse(time.RFC3339, value)
 			if err != nil {
 				return nil, fmt.Errorf("the broker at %s answered a %s.expires_at that is no RFC 3339 time", shown, oauthwire.ExtraApproveRequest)
 			}

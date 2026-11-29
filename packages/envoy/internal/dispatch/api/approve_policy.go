@@ -252,11 +252,11 @@ func (s *server) gateCredentialCreationStates(route apiRoute, next http.HandlerF
 				s.writeHandlerError(w, r, fmt.Errorf("%s %s: the credential creation gate holds no decoded body", route.Method, route.Pattern))
 				return
 			}
-			for name, value := range decoded.members {
-				if strings.EqualFold(name, "state") && slices.Contains(route.CreatesCredentialStates, memberValue(value)) {
-					writeCredentialNeedsBrowser(w, r)
-					return
-				}
+			if slices.ContainsFunc(route.CreatesCredentialStates, func(state string) bool {
+				return authorityRule{Where: authorityWhere{In: partBody, Name: "state"}, Value: state}.holdsFor(decoded)
+			}) {
+				writeCredentialNeedsBrowser(w, r)
+				return
 			}
 		}
 		next(w, r)

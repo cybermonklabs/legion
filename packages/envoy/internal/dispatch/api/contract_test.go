@@ -1202,7 +1202,7 @@ func (rig *contractRig) openBoxApprove(t *testing.T, machineAccount string) (sto
 	if err := tx.Commit(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if !state.Opened || state.Request == nil || state.Approve {
+	if state.Request == nil || state.Request.Code == "" || state.Approve {
 		t.Fatalf("recording a new flagged sign-in gave %+v, want a pending approve request", state)
 	}
 	return *state.Request, thumbprint

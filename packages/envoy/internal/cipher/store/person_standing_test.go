@@ -50,7 +50,7 @@ func TestPersonStandingKeepsTheLaterAnswerOfACanonicalLogin(t *testing.T) {
 	}
 	read(false, t3, "a not-held answer as of t3")
 	for _, spelled := range []string{"Ada@example.com", " ada@example.com", "ada@example.com ", ""} {
-		if err := st.KeepPersonAnswer(ctx, spelled, "full", answerHeld, t3, nil); !isCheckViolation(err) {
+		if err := st.KeepPersonAnswer(ctx, spelled, "full", answerHeld, t3, nil); !store.IsCheckViolation(err) {
 			t.Errorf("KeepPersonAnswer(%q) = %v, want the tables' checks to refuse a login not spelled canonically", spelled, err)
 		}
 	}
@@ -143,7 +143,7 @@ func TestMemberKindKeepsTheLaterAnswer(t *testing.T) {
 		}
 	}
 	for _, spelled := range []string{"Ada@example.com", " ada@example.com", "ada@example.com ", ""} {
-		if err := st.KeepPersonAnswer(ctx, spelled, "full", nil, t5, nil); !isCheckViolation(err) {
+		if err := st.KeepPersonAnswer(ctx, spelled, "full", nil, t5, nil); !store.IsCheckViolation(err) {
 			t.Errorf("KeepPersonAnswer(%q) of its kind alone = %v, want the table's check to refuse a login not spelled canonically", spelled, err)
 		}
 	}

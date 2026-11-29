@@ -2,11 +2,9 @@ package store_test
 
 import (
 	"context"
-	"errors"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgconn"
-
+	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 )
 
@@ -80,8 +78,7 @@ func TestTheDatabaseRefusesAnyChangeOfARecordedAccount(t *testing.T) {
 		return err
 	}
 	for _, change := range changes {
-		var pgError *pgconn.PgError
-		if err := attempt(change.statement); !errors.As(err, &pgError) || pgError.Code != "23514" {
+		if err := attempt(change.statement); !store.IsCheckViolation(err) {
 			t.Errorf("%s answered %v, want it refused with SQLSTATE 23514: a recorded account never changes", change.name, err)
 		}
 	}

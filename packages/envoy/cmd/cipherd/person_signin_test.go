@@ -10,7 +10,6 @@
 package main
 
 import (
-	"encoding/json"
 	"net/http"
 	"net/url"
 	"os"
@@ -275,38 +274,8 @@ func TestTheBinaryGivesASignInApproveOnlyThroughDispatchsBrowserFlag(t *testing.
 		t.Fatalf("lookup without the browser flag = %d code=%v, want 403 BROWSER_SIGN_IN_REQUIRED", status, body["code"])
 	}
 
-	// These calls carry a header that the ordinary relay and exchange helpers do not send.
-	post := func(client *http.Client, path, contentType, body string, headers http.Header) (int, map[string]any) {
-		t.Helper()
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, live.base+path, strings.NewReader(body))
-		if err != nil {
-			t.Fatal(err)
-		}
-		req.Header = headers.Clone()
-		req.Header.Set("Content-Type", contentType)
-		resp, err := client.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer resp.Body.Close()
-		var answer map[string]any
-		if err := json.NewDecoder(resp.Body).Decode(&answer); err != nil {
-			t.Fatalf("POST %s answered %d with invalid JSON: %v", path, resp.StatusCode, err)
-		}
-		return resp.StatusCode, answer
-	}
-	browserPost := func(path string, body map[string]any) (int, map[string]any) {
-		t.Helper()
-		raw, err := json.Marshal(body)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return post(live.plain, path, "application/json", string(raw), http.Header{
-			"Authorization":            {"Bearer " + apiToken},
-			wire.HeaderApproverBrowser: {"true"},
-		})
-	}
-	status, looked := browserPost(lookup, lookupInput)
+	browser := http.Header{wire.HeaderApproverBrowser: {"true"}}
+	status, looked := live.postJSON(t, lookup, lookupInput, apiToken, browser)
 	id, _ := looked["record_id"].(string)
 	if status != http.StatusOK || id == "" || looked["kind"] != "person_signin_approve" ||
 		looked["machine_account"] != pinnedFleetAccount || looked["thumbprint"] != jkt {
@@ -323,7 +292,7 @@ func TestTheBinaryGivesASignInApproveOnlyThroughDispatchsBrowserFlag(t *testing.
 	if status != http.StatusOK || scope != "" || pending["state"] != oauthwire.ApproveRequestPending || pending["code"] != nil {
 		t.Fatalf("trade before browser confirmation = %d scope=%q request state=%v, want 200 with no scope and a pending request without a code", status, scope, pending["state"])
 	}
-	status, approved := browserPost(approve, approveInput)
+	status, approved := live.postJSON(t, approve, approveInput, apiToken, browser)
 	if credential, present := approved["credential_id"]; status != http.StatusOK || approved["state"] != "approved" || !present || credential != nil {
 		t.Fatalf("approve with the browser flag = %d %v, want approved and null credential_id", status, approved)
 	}
@@ -344,7 +313,7 @@ func TestTheBinaryGivesASignInApproveOnlyThroughDispatchsBrowserFlag(t *testing.
 	}
 	form := trade()
 	form.Set("scope", oauthwire.ScopeRead)
-	status, body = post(live.dpop, tokenPath, formContentType, form.Encode(), http.Header{oauthwire.HeaderDPoPHolder: {holderProof}})
+	status, body = live.post(t, live.dpop, tokenPath, form, "", http.Header{oauthwire.HeaderDPoPHolder: {holderProof}})
 	if status != http.StatusOK || body["access_token"] == nil || body["scope"] != "read person" {
 		t.Fatalf("read trade = %d scope=%v error=%v %v, want an access token holding read person", status, body["scope"], body["error"], body["error_description"])
 	}

@@ -1685,9 +1685,11 @@ func (m *Machine) RelayedRecordKind(ctx context.Context, recordID string) (strin
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return kind, err
 	}
-	err = m.Store.Pool.QueryRow(ctx, `select $2::text from person_signin_approve_requests where id=$1`,
-		recordID, wire.KindPersonSignInApprove).Scan(&kind)
-	return kind, err
+	var found bool
+	if err := m.Store.Pool.QueryRow(ctx, `select true from person_signin_approve_requests where id=$1`, recordID).Scan(&found); err != nil {
+		return "", err
+	}
+	return wire.KindPersonSignInApprove, nil
 }
 
 // JudgeHolds reports whether the model judge holds the request of a credential-request record now:

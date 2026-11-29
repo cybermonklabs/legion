@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
 // A person's sign-ins are rows of 0025's person_signins, one per box key: the person, the RFC
@@ -104,7 +105,6 @@ type SignInState struct {
 	Ended   bool // The trade replaced a sign-in that recorded no account.
 	Approve bool
 	Request *ApproveRequest
-	Opened  bool // This trade opened the request and receives its code.
 }
 
 // RecordPersonSignIn records, in tx, that in.Person signed in on the machine in.MachineAccount
@@ -193,7 +193,9 @@ func RecordPersonSignIn(ctx context.Context, tx pgx.Tx, in SignInTrade) (SignInS
 		switch {
 		case inserted && in.AskApprove:
 			state.Request, err = openSignInApprove(ctx, tx, in)
-			state.Opened = err == nil
+		case !inserted && state.Approve:
+			// The database guard allows approve only when this sign-in's request is approved.
+			state.Request = &ApproveRequest{Person: in.Person, Thumbprint: in.Thumbprint, State: oauthwire.ApproveRequestApproved}
 		case !inserted:
 			state.Request, err = signInApproveForTrade(ctx, tx, in.Person, in.Thumbprint)
 			if err == nil && state.Request == nil && in.AskApprove {

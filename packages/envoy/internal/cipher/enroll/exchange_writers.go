@@ -91,7 +91,7 @@ func PersonSignIns(endUnrecorded bool) oauth.PersonSignIns {
 		answer := oauth.SignInState{Approve: state.Approve}
 		if state.Request != nil {
 			answer.Request = &oauth.ApproveRequest{State: state.Request.State}
-			if state.Opened {
+			if state.Request.Code != "" {
 				answer.Request.Code = state.Request.Code
 				answer.Request.ExpiresAt = state.Request.ExpiresAt
 			}
