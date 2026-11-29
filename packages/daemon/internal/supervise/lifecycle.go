@@ -533,6 +533,9 @@ func judgeStanding(ctx context.Context, token claim.Token, pass bool) error {
 func (m *Machine) Rerole(ctx context.Context, role claim.Role) error {
 	m.mu.Lock()
 	defer m.unlock()
+	if err := m.rereadWait(); err != nil {
+		return err
+	}
 	if m.claim.Role == role {
 		return nil
 	}

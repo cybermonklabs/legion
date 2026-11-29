@@ -215,8 +215,8 @@ type IdleRoot struct {
 }
 
 // StartWaitsForPodPrefix begins the last error of a start row that waits because the issue's live
-// pod lacks the slot of the start's claim or the role of its step, built before the deployment
-// defined that name (the outbox's roleWaitsForItsPod): the one text the outbox writes and the idle
+// pod was built without the slot of the start's claim, or before the deployment defined the role
+// of its step (the outbox's roleWaitsForItsPod): the one text the outbox writes and the idle
 // view, the release's boundary and the served state read.
 const StartWaitsForPodPrefix = "the start waits for its issue's pod: "
 
