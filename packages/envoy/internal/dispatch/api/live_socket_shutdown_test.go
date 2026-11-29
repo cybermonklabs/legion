@@ -59,7 +59,7 @@ func TestSocketsOpeningAsDispatchShutsDownCloseWithServiceRestart(t *testing.T) 
 	var workers sync.WaitGroup
 	t.Cleanup(func() {
 		cancelPages()
-		workers.Wait()
+		testwait.Returns(t, "every page's dialing goroutine to return once the pages were cancelled", workers.Wait)
 	})
 	dialed := make(chan struct{}, pages)
 	runs := make(chan pageRun, pages)

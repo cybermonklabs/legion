@@ -55,7 +55,8 @@ func serveLiveSockets(t *testing.T, deps Deps) *httptest.Server {
 	deps.LiveSocketClock = clocktest.Held()
 	deps.LiveSocketPingClock = clocktest.Held()
 	mux := http.NewServeMux()
-	t.Cleanup(Register(mux, t.Context(), deps).Wait)
+	background := Register(mux, t.Context(), deps).Wait
+	t.Cleanup(func() { testwait.Returns(t, "the server's background work to return once the test ended", background) })
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
 	return server
@@ -347,7 +348,8 @@ func newDocumentSocketRig(t *testing.T, heartbeat time.Duration, fake *clocktest
 		t.Fatalf("new API dependencies: %v", err)
 	}
 	mux := http.NewServeMux()
-	t.Cleanup(Register(mux, t.Context(), deps).Wait)
+	background := Register(mux, t.Context(), deps).Wait
+	t.Cleanup(func() { testwait.Returns(t, "the server's background work to return once the test ended", background) })
 	rig.sockets = &servedSockets{finished: make(map[string]chan struct{})}
 	rig.server = httptest.NewServer(rig.sockets.serve(mux.ServeHTTP))
 	t.Cleanup(rig.server.Close)

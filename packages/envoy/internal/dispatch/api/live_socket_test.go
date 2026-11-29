@@ -190,7 +190,7 @@ func dialLive(t *testing.T, dialer *gws.Dialer, url string, header http.Header) 
 		mu.Unlock()
 		// The cancel ends the connect, and the close the context's end makes ends the handshake's
 		// read, so the goroutine returns once it has closed any connection it was answered.
-		<-worked
+		testwait.Receive(t, "the dial's goroutine to return once its context ended", worked)
 	})
 	got := testwait.Receive(t, "the server's answer to the upgrade of "+url, answered)
 	return got.conn, got.response, got.err
