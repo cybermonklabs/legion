@@ -733,11 +733,15 @@ func TestTheDeliverySweepSettlesWhatItCannotSend(t *testing.T) {
 	// The listener client's call window runs on a held clock, which nothing moves, so a loaded
 	// machine cannot cut off a send to the stand-in, which answers each at once.
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clocktest.Held()})
+	// A batch of three proves what a hundred would: one more unsendable attempt than a batch holds
+	// makes the settle read again after a full read, and the document-gone attempts it leaves
+	// still fill a read. A hundred of each kind cost the row seconds of rows and receipts.
+	served.sweepBatch = 3
 	rig := sweepRig{t: t, database: database}
 	closed := createTestIssue(t, handler, "STUCK", "Closed under its deliveries")
 	open := createTestIssue(t, handler, "OPEN", "Still open")
 	document := createProjectDocument(t, handler, "OPEN", "Project runbook", "# Runbook\n\nStep one.\n").ID
-	unsendable := deliverySweepBatch + 1
+	unsendable := served.sweepBatchSize() + 1
 
 	goneMentions := rig.strandMentions(open, unsendable, "10 minutes", false)
 	documentMentions := rig.strandDocumentMentions(document, unsendable, "9 minutes")
@@ -833,9 +837,9 @@ func TestTheDeliverySweepSettlesWhatItCannotSend(t *testing.T) {
 	for _, attempt := range undeliverable {
 		causes[attempt.cause]++
 	}
-	if !full || !maps.Equal(causes, map[string]int{undeliverableDocumentGone: deliverySweepBatch}) {
+	if !full || !maps.Equal(causes, map[string]int{undeliverableDocumentGone: served.sweepBatchSize()}) {
 		t.Fatalf("the pass reads %v with a full batch=%v, want %d attempts, each %q",
-			causes, full, deliverySweepBatch, undeliverableDocumentGone)
+			causes, full, served.sweepBatchSize(), undeliverableDocumentGone)
 	}
 }
 
