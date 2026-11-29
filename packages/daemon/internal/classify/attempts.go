@@ -19,7 +19,7 @@ const (
 
 // CompareAttemptSets orders only names reported by the incoming observation. Stored-only names are
 // deliberately ignored because an incomplete observation may omit a check that remains fenced.
-func CompareAttemptSets(stored, incoming []record.AttemptRun) AttemptSetOrder {
+func goCompareAttemptSets(stored, incoming []record.AttemptRun) AttemptSetOrder {
 	known := make(map[string]int64, len(stored))
 	for _, run := range stored {
 		known[run.Name] = run.ID

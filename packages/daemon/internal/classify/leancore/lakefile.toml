@@ -1,0 +1,13 @@
+name = "leancore"
+defaultTargets = ["Classify", "ClassifyProofs"]
+
+# The implementation the leanclassify Go build links: `lake build` makes the static archive
+# .lake/build/lib/libleancore_Classify.a (the `static` facet). It imports Lean's core library alone.
+[[lean_lib]]
+name = "Classify"
+defaultFacets = ["static"]
+
+# The theorems about that implementation. Built and checked by `lake build`; no part of the archive.
+[[lean_lib]]
+name = "ClassifyProofs"
+roots = ["Classify.Proofs", "Classify.Redelivery"]

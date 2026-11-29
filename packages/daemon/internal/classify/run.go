@@ -34,7 +34,7 @@ const maxRunSteps = 32
 // either form. GitHub's verdict on merging the head, which the run replays too, is no part of the
 // answer: its caller asks only whether a CI settlement now says something else, and the record is
 // written whole either way.
-func JudgementChanged(before, after record.PullRequest) bool {
+func goJudgementChanged(before, after record.PullRequest) bool {
 	b, a := judgementOf(before), judgementOf(after)
 	return b.HeadSHA != a.HeadSHA || b.CheckedHead != a.CheckedHead ||
 		!sameItems(b.Failing, a.Failing) || !sameItems(b.Cancelled, a.Cancelled) || !same(b.CheckRuns, a.CheckRuns) ||
@@ -151,9 +151,9 @@ func withStep(pr record.PullRequest, s record.RunStep) record.PullRequest {
 // (AdvancePullRequestHead), its check fence emptied, and the head's next settlement weighed
 // against the fence the pull request remembers for it (SettlementFor). While a head run is open
 // the reopen is a step of it.
-func Reopen(pr record.PullRequest, head string) record.PullRequest {
+func goReopen(pr record.PullRequest, head string) record.PullRequest {
 	if head != pr.HeadSHA {
-		pr = AdvancePullRequestHead(pr, Arrival{}, head)
+		pr = goAdvancePullRequestHead(pr, Arrival{}, head)
 	}
 	return withStep(pr, record.RunStep{Reopened: true})
 }
@@ -165,7 +165,7 @@ func Reopen(pr record.PullRequest, head string) record.PullRequest {
 // The pull request then changed either way, and the judgement changed when the replay with it
 // differs. A redelivery is no new step (redundantSettlement), so the listener's redeliveries do
 // not use up the run's bound (maxRunSteps).
-func ApplyCheckSettlement(pr record.PullRequest, candidate SettlementCandidate) (record.PullRequest, bool) {
+func goApplyCheckSettlement(pr record.PullRequest, candidate SettlementCandidate) (record.PullRequest, bool) {
 	if pr.Run == nil {
 		return settle(pr, candidate)
 	}
@@ -176,7 +176,7 @@ func ApplyCheckSettlement(pr record.PullRequest, candidate SettlementCandidate) 
 		return pr, false
 	}
 	replayed := runStep(pr, record.RunStep{Settlement: &step})
-	return replayed, JudgementChanged(pr, replayed)
+	return replayed, goJudgementChanged(pr, replayed)
 }
 
 // redundantSettlement is whether settlement, appended to steps, would replay as nothing in every
@@ -224,15 +224,15 @@ func sameSettlement(a, b record.Settlement) bool {
 // say, and what it says is no newer than that fence, so the fence is what stands, as it stands
 // when nothing reset it. A stale one changes nothing, as it changes nothing of a fence that stands.
 func settle(pr record.PullRequest, candidate SettlementCandidate) (record.PullRequest, bool) {
-	stood, stands := SettlementFor(pr, candidate)
+	stood, stands := goSettlementFor(pr, candidate)
 	if !stands {
 		return pr, false
 	}
-	if applied, ok := ApplySettlement(stood, candidate); ok {
+	if applied, ok := goApplySettlement(stood, candidate); ok {
 		applied.SettledHeads = rememberSettled(applied.SettledHeads, applied)
 		return applied, true
 	}
-	if stood.CheckedHead != pr.CheckedHead && ClassifySettlement(stood, candidate) != SettlementStale {
+	if stood.CheckedHead != pr.CheckedHead && goClassifySettlement(stood, candidate) != SettlementStale {
 		return stood, true
 	}
 	return pr, false

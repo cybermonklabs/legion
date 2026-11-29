@@ -27,7 +27,7 @@ type Arrival struct {
 // and a head that arrives while one is open joins it: each push, and each move a late synchronize
 // names (NameMove), replays the run (replayRun), so the moves made and the CI settlement that
 // stands are those every push and synchronize arriving first would have given.
-func AdvancePullRequestHead(pr record.PullRequest, arrival Arrival, headSHA string) record.PullRequest {
+func goAdvancePullRequestHead(pr record.PullRequest, arrival Arrival, headSHA string) record.PullRequest {
 	if pr.Run == nil {
 		if read := arrivalPushes(pr, arrival, headSHA, nil); (read.chained(pr.HeadSHA, headSHA) && !read.waits) || pr.HeadSHA == "" {
 			pr, _, _ = advance(pr, arrival, headSHA, nil)
@@ -46,7 +46,7 @@ func AdvancePullRequestHead(pr record.PullRequest, arrival Arrival, headSHA stri
 // one push), or the branch back at the head after moves whose synchronizes were skipped - a loop in
 // a skipped gap (the loop floor, unspentPushes), which the release before reads as no move and so
 // does this one. It still names its move (NameMove).
-func MovesBy(pr record.PullRequest, head string) bool {
+func goMovesBy(pr record.PullRequest, head string) bool {
 	return head != "" && head != pr.HeadSHA
 }
 
@@ -58,7 +58,7 @@ func MovesBy(pr record.PullRequest, head string) bool {
 // push. It moves no head and opens no run, and changes nothing - pr is returned as it was - with no
 // run open, when no arrival of the run waits for it, when it was named already, or when it names no
 // sender.
-func NameMove(pr record.PullRequest, named record.Named) record.PullRequest {
+func goNameMove(pr record.PullRequest, named record.Named) record.PullRequest {
 	if pr.Run == nil || named.Before == "" || named.SHA == "" || named.Sender == "" || named.Before == named.SHA ||
 		!inAGap(*pr.Run, named) || namedAlready(pr.Run.Names, named) {
 		return pr
@@ -94,7 +94,7 @@ func inAGap(run record.HeadRun, named record.Named) bool {
 		if s.Head == "" {
 			continue
 		}
-		if s.Before != "" && s.Sender != "" && !LateLifecycle(s.SyncedAt, named.At) && inWindow(named, prev, since) {
+		if s.Before != "" && s.Sender != "" && !goLateLifecycle(s.SyncedAt, named.At) && inWindow(named, prev, since) {
 			return true
 		}
 		since, prev = s.SyncedAt, s.Head
@@ -654,7 +654,7 @@ func chainOf(pushes []record.ClassifiedPush, from, to string) []record.Classifie
 // ApplySettlement), and cleared with it (a new generation, migration 0028). Whether every check
 // GitHub reported on that head has concluded is a further question, which ChecksConcludedOnHead
 // answers.
-func Settled(pr record.PullRequest) bool {
+func goSettled(pr record.PullRequest) bool {
 	return pr.CheckedHead != "" && pr.CheckedHead == pr.HeadSHA
 }
 
@@ -679,8 +679,8 @@ func Settled(pr record.PullRequest) bool {
 //
 // A run stored before the fence carried the head it ran on names no head, so it is no run on the
 // current head and such a record waits for the head's next settlement (record.AttemptRun).
-func ChecksConcludedOnHead(pr record.PullRequest) bool {
-	return len(HeadRuns(pr)) > 0
+func goChecksConcludedOnHead(pr record.PullRequest) bool {
+	return len(goHeadRuns(pr)) > 0
 }
 
 // HeadRuns is the runs of the pull request's fence that are the current head's own: runs GitHub
@@ -700,7 +700,7 @@ func ChecksConcludedOnHead(pr record.PullRequest) bool {
 // the issue's view carries (projection's mergeWaitView, api.MergeWaitView.CheckRuns), and the
 // notice of a head GitHub will not merge names each of its runs with its conclusion (workflow's
 // headChecks).
-func HeadRuns(pr record.PullRequest) []record.AttemptRun {
+func goHeadRuns(pr record.PullRequest) []record.AttemptRun {
 	var runs []record.AttemptRun
 	for _, run := range pr.CheckRuns {
 		if run.Head != "" && run.Head == pr.HeadSHA {
@@ -728,7 +728,7 @@ func HeadRuns(pr record.PullRequest) []record.AttemptRun {
 // intake gave up on, however late, is then stale as it is against a fence that stands, and the
 // newest one delivered again is the duplicate it is there (settle says what each does to a fence
 // that was reset).
-func SettlementFor(pr record.PullRequest, candidate SettlementCandidate) (record.PullRequest, bool) {
+func goSettlementFor(pr record.PullRequest, candidate SettlementCandidate) (record.PullRequest, bool) {
 	head := candidate.Head
 	if head != pr.HeadSHA {
 		return pr, false
@@ -921,8 +921,8 @@ func unspentPushes(pushes []record.ClassifiedPush, moves []record.Move, arrival 
 // before every head would have given. With no run open no head waits for a push of its move - or
 // the run that held one was cut to its bound (maxRunSteps) - and a push changes no judgement until
 // a head arrives.
-func ApplyPush(pr record.PullRequest, push record.ClassifiedPush) record.PullRequest {
-	pr, _ = ApplyPushDropping(pr, push)
+func goApplyPush(pr record.PullRequest, push record.ClassifiedPush) record.PullRequest {
+	pr, _ = goApplyPushDropping(pr, push)
 	return pr
 }
 
@@ -936,7 +936,7 @@ type Dropped struct {
 }
 
 // ApplyPushDropping is ApplyPush, and what it let go (Dropped).
-func ApplyPushDropping(pr record.PullRequest, push record.ClassifiedPush) (record.PullRequest, Dropped) {
+func goApplyPushDropping(pr record.PullRequest, push record.ClassifiedPush) (record.PullRequest, Dropped) {
 	var dropped Dropped
 	pr.Moves, dropped.Repeat = pushedMoves(pr.Moves, push)
 	// push is recorded after every earlier push: pushes of the same two heads are each kept, in
@@ -1093,8 +1093,8 @@ func boundedPushes(pushes []record.ClassifiedPush, head string) ([]record.Classi
 // and cancelled names, the generation and the snapshot stay as the newer settlements left them,
 // so the newer settlement delivered again is the duplicate it was before (ClassifySettlement says
 // why).
-func ApplySettlement(pr record.PullRequest, candidate SettlementCandidate) (record.PullRequest, bool) {
-	classified := ClassifySettlement(pr, candidate)
+func goApplySettlement(pr record.PullRequest, candidate SettlementCandidate) (record.PullRequest, bool) {
+	classified := goClassifySettlement(pr, candidate)
 	if classified == SettlementStatusesOnly && candidate.Head == pr.CheckedHead {
 		pr.Statuses = mergedStatuses(pr, candidate, SettlementStatusesOnly)
 		return pr, true
@@ -1103,7 +1103,7 @@ func ApplySettlement(pr record.PullRequest, candidate SettlementCandidate) (reco
 		return pr, false
 	}
 	fence := mergeAttemptSets(pr.CheckRuns, stampedRuns(candidate))
-	outcome := concludedBy(fence, EffectiveOutcome(pr, candidate))
+	outcome := concludedBy(fence, goEffectiveOutcome(pr, candidate))
 	pr.CheckRuns = fence
 	if candidate.Head == pr.CheckedHead {
 		pr.Generation = candidate.Generation
@@ -1120,7 +1120,7 @@ func ApplySettlement(pr record.PullRequest, candidate SettlementCandidate) (reco
 // redelivery, which must change nothing. Both are the pull request's updated_at. An equal clock is
 // not late, since GitHub's clock is to the second and two real events can share one; a missing
 // clock on either side fences nothing.
-func LateLifecycle(observed, applied time.Time) bool {
+func goLateLifecycle(observed, applied time.Time) bool {
 	return !observed.IsZero() && !applied.IsZero() && observed.Before(applied)
 }
 
@@ -1136,7 +1136,7 @@ func RepeatedClose(pr record.PullRequest, observed time.Time) bool {
 // LatestClock is the clock a pull request keeps after applying an observation at observed: the
 // later of the two. An observation with no clock is applied but never lowers the stored one, which
 // would let an older observation redelivered after it pass LateLifecycle.
-func LatestClock(applied, observed time.Time) time.Time {
+func goLatestClock(applied, observed time.Time) time.Time {
 	if observed.After(applied) {
 		return observed
 	}
@@ -1181,8 +1181,8 @@ func onPathFrom(pushes []record.ClassifiedPush, head string) map[[2]string]bool 
 // is an approval of the head itself, since any push may change code. Nothing stands while a push is
 // on its way from the head (CodeOnItsWay): the push event can come first, and the approval is then
 // of a head already on its way out.
-func ApprovalStands(pr record.PullRequest, reviewed string) bool {
-	return reviewed != "" && reviewed == pr.HeadSHA && !CodeOnItsWay(pr)
+func goApprovalStands(pr record.PullRequest, reviewed string) bool {
+	return reviewed != "" && reviewed == pr.HeadSHA && !goCodeOnItsWay(pr)
 }
 
 // ApprovalSetAside is the one spelling of the state an approval of reviewed is in when it neither
@@ -1213,7 +1213,7 @@ func ApprovalSetAside(pr record.PullRequest, reviewed string) bool {
 // record that still holds a push from its head is one whose merge did not name that head: a merge
 // the release before recorded, or a merge that names no head. That push can be the code GitHub
 // merged, so it stays on its way, and an approval of the head it left does not stand.
-func CodeOnItsWay(pr record.PullRequest) bool {
+func goCodeOnItsWay(pr record.PullRequest) bool {
 	return len(pathFrom(withoutDeletions(pr.Pushes), pr.HeadSHA, true)) > 0
 }
 

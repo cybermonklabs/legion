@@ -107,12 +107,12 @@ type CiOutcome struct {
 // The order of the statuses is read only where the attempt set and the generation leave the
 // answer open, so a settlement either of them already makes newer builds no map of the kept
 // statuses.
-func ClassifySettlement(pr record.PullRequest, in SettlementCandidate) SettlementClassification {
+func goClassifySettlement(pr record.PullRequest, in SettlementCandidate) SettlementClassification {
 	if pr.CheckRuns == nil {
 		return SettlementNewer
 	}
 
-	order := CompareAttemptSets(pr.CheckRuns, in.CheckRuns)
+	order := goCompareAttemptSets(pr.CheckRuns, in.CheckRuns)
 	if order == AttemptSetNewer || order == AttemptSetMixed || (order == AttemptSetEqual && in.Generation > pr.Generation) {
 		return SettlementNewer
 	}
@@ -164,7 +164,7 @@ func statusNews(pr record.PullRequest, in SettlementCandidate) bool {
 // GitHub started nothing - and no run means no conclusion to read, so what the lists say is all
 // there is for such a name. Keeping it apart also keeps it the one place that rule lives, which
 // the recorded contract fixtures replay by name (contracts/fixtures/classification).
-func EffectiveOutcome(pr record.PullRequest, in SettlementCandidate) CiOutcome {
+func goEffectiveOutcome(pr record.PullRequest, in SettlementCandidate) CiOutcome {
 	reported := make(map[string]struct{}, len(in.CheckRuns)+len(in.Failing)+len(in.Cancelled))
 	for _, run := range in.CheckRuns {
 		reported[run.Name] = struct{}{}
