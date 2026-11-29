@@ -1792,6 +1792,41 @@ test("picking a delivery mode from the slash list sets Send as and writes no tex
   expect(screen.queryByRole("listbox", { name: "Slash commands" })).not.toBeInTheDocument();
 });
 
+// The highlight is the reader's until they move it. The page renders again at every frame of the
+// stream, and a list the popover is handed anew puts its highlight back on its first row, so a
+// reader arrowing down while the session wrote was sent back to Send. The session sent no
+// commands, so both lists the popover is handed - the modes and the commands - are the view's own.
+test("a frame of the stream leaves the / list's highlight on the row the reader moved to", async () => {
+  const user = userEvent.setup();
+  const view = renderLiveView({
+    agentState: {},
+    messages: [],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    replay: [],
+  });
+  const input = await modeSettled("steer");
+
+  await type(user, input, "/");
+  await waitFor(() => expect(commandOptions()).toEqual(MODE_OPTIONS));
+  const list = screen.getByRole("listbox", { name: "Slash commands" });
+  await user.keyboard("{ArrowDown}");
+  await waitFor(() =>
+    expect(within(list).getByRole("option", { selected: true }).textContent).toBe(
+      "Asidedelivery mode"
+    )
+  );
+  view.frame(assistantFrame(1, Date.parse("2026-09-27T21:16:16Z"), "Still reading the diff."));
+  await within(screen.getByTestId("agent-thread")).findByText("Still reading the diff.");
+  expect(within(list).getByRole("option", { selected: true }).textContent).toBe(
+    "Asidedelivery mode"
+  );
+
+  // Enter picks the row the reader moved to.
+  await user.keyboard("{Enter}");
+  const mode = screen.getByRole("combobox", { name: "Delivery mode" }) as HTMLSelectElement;
+  await waitFor(() => expect(mode.value).toBe("aside"));
+});
+
 /** The models a session lists, in its own order: two providers interleaved, and a custom
  *  provider's id holding an `@` and a trailing `:<level>`, which a pick must send unchanged. */
 const MODELS = ["anthropic/model-a", "openai/model-c", "anthropic/model-b", "custom/model@v2:high"];
@@ -2667,10 +2702,14 @@ test("the live view's send waits for a pasted picture still uploading, by Send a
     name: "Uploading file…",
   })) as HTMLButtonElement;
   expect(heldNotDisabled(send, "Send")).toBe(true);
-  await user.click(send);
-  await user.click(input);
-  await user.keyboard("{Enter}");
-  await Bun.sleep(50);
+  await onFakeClock(async () => {
+    // The presses are the fake clock's user, so user-event's own waits move the held clock.
+    const user = userOnFakeClock();
+    await user.click(send);
+    await user.click(input);
+    await user.keyboard("{Enter}");
+    await jump(50);
+  });
   expect(createAgentMessage).not.toHaveBeenCalled();
   // The key the send owns is refused, not given to the box: nothing is typed into the draft.
   expect(composerInput().value).toBe("Look");

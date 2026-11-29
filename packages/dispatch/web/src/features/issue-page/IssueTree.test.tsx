@@ -1753,12 +1753,7 @@ test("Escape leaves the caret for the placement it was taken from, not the node'
 /** An Escape that ends an input-method composition, as the browser sends it to `target`. */
 function composingEscape(target: Element): void {
   target.dispatchEvent(
-    new KeyboardEvent("keydown", {
-      bubbles: true,
-      cancelable: true,
-      isComposing: true,
-      key: "Escape",
-    })
+    new KeyboardEvent("keydown", { ...COMPOSING, bubbles: true, cancelable: true, key: "Escape" })
   );
 }
 
@@ -1815,7 +1810,7 @@ test("an Escape that ends an input-method composition in a row's editor, sent un
   const row = editable.closest<HTMLElement>("[data-node-row]");
   if (row === null) throw new Error("the statement's row does not hold the editor");
   await act(async () => {
-    pressIn(editable, "Escape", { isComposing: false, keyCode: 229 });
+    pressIn(editable, "Escape", KEY_CODE_229);
   });
   await nextFrame();
   expect(view.edited.at(-1), "an Escape that ended a composition ended the editing").toBe(
@@ -4433,8 +4428,8 @@ test("Shift+Tab from the row's editor goes to the row past a control another blo
 // focus stays in the row's editor, and the row keeps its editing. A plain Tab after it leaves the
 // editor's box for the first tab stop after it, and ends the editing.
 test.each([
-  ["isComposing", { isComposing: true }],
-  ["keyCode 229", { isComposing: false, keyCode: 229 }],
+  ["isComposing", COMPOSING],
+  ["keyCode 229", KEY_CODE_229],
 ] as const)(
   "a Tab pressed in an input-method composition in the row's editor, marked by %s, leaves the editing and the focus as they were, and a plain Tab ends the editing",
   async (_mark, modifiers) => {

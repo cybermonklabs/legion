@@ -1,6 +1,6 @@
 import { DELIVERY_CAPABILITIES, type MessageDeliveryMode } from "@legion/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useCallback, useRef, useState } from "react";
+import { type ReactNode, useCallback, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { agentMessageRequest, apiErrorMessage } from "../../api/client";
@@ -305,8 +305,13 @@ export function AgentConversationPage({
   // assistant turn's own model (LEGION-548), nothing guessed for a client that never sends one.
   const settings = sessionSettingsView(conversation, responding, replays);
   // Only a current list says what the session takes: while it is refilling or unreachable every
-  // mode is offered, as unknown, rather than narrowed to what an empty or earlier list says.
-  const modes = deliveryModes(current ? (agent?.capabilities ?? []) : DELIVERY_CAPABILITIES);
+  // mode is offered, as unknown, rather than narrowed to what an empty or earlier list says. One
+  // list until either changes: the page renders at every frame of the stream, and the `/` list
+  // would put its highlight back on its first row for a new one (`AgentThread`'s `NO_COMMANDS`).
+  const modes = useMemo(
+    () => deliveryModes(current ? (agent?.capabilities ?? []) : DELIVERY_CAPABILITIES),
+    [agent?.capabilities, current]
+  );
   // The human's pick holds only while the session still offers it: the session list loads after
   // the page, and a pick the session does not advertise would be refused.
   const [picked, setPicked] = useState<MessageDeliveryMode | null>(null);

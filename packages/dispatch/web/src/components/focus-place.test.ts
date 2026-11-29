@@ -16,6 +16,7 @@ import { createPortal } from "react-dom";
 import { disarm } from "../__tests__/armed-press";
 import { realClock, tick } from "../__tests__/fake-clock";
 import { frameAndTasks, nextFrame } from "../__tests__/frames";
+import { COMPOSING, KEY_CODE_229 } from "../__tests__/input-method-keys";
 import { NETWORK_ERROR_MESSAGE, REQUEST_DEADLINE_MS } from "../api/client";
 import { useReadBound } from "../api/read-bound";
 import { KeymapProvider } from "../features/shell/KeymapProvider";
@@ -1889,8 +1890,8 @@ test("an armed press whose commit takes away its container in a dialog, with the
  *  - `isComposing` false - with keyCode 229 (`inputMethodKey`). */
 const ENTERS = {
   "a plain Enter": { key: "Enter" },
-  "an input method's Enter at keyCode 229": { isComposing: false, key: "Enter", keyCode: 229 },
-  "an input method's Enter marked composing": { isComposing: true, key: "Enter" },
+  "an input method's Enter at keyCode 229": { ...KEY_CODE_229, key: "Enter" },
+  "an input method's Enter marked composing": { ...COMPOSING, key: "Enter" },
 } as const;
 
 // (dv) Armed, and an input method's Enter - marked composing, or at keyCode 229 - comes in a text

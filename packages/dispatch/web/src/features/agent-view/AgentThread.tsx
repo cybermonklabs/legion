@@ -12,11 +12,7 @@ import {
   useAui,
   useAuiState,
 } from "@assistant-ui/react";
-import {
-  type AgentStreamCommand,
-  DELIVERY_CAPABILITIES,
-  type MessageDeliveryMode,
-} from "@legion/contracts";
+import type { AgentStreamCommand, MessageDeliveryMode } from "@legion/contracts";
 import { type ReactNode, type RefObject, useEffect, useId, useMemo, useRef, useState } from "react";
 
 import { ChevronIcon } from "../../components/DisclosureToggle";
@@ -47,7 +43,7 @@ import {
   textSecondaryOnCanvas,
 } from "../../theme/classes";
 import { appendToDraft, DraftUploadStatus, useDraftUpload } from "../artifacts/ArtifactUpload";
-import { MODE_LABELS } from "../conversation/delivery";
+import { deliveryMode, MODE_LABELS } from "../conversation/delivery";
 import { PendingSendTurn } from "../conversation/PendingSendTurn";
 import type { SessionSends } from "../conversation/useSessionSends";
 import { AgentName } from "../refs/AgentName";
@@ -281,8 +277,14 @@ function AssistantMessage(): ReactNode {
  *  hundreds, and the person narrows them by typing. */
 const SHOWN_COMMANDS = 50;
 
+/** The commands `SlashCommands` is given for a session that sent none: the same empty list on
+ *  every render, so its adapter and matcher are made once. A new list would have the popover
+ *  search again and put its highlight back on the first row at every frame the view renders. */
+const NO_COMMANDS: readonly AgentStreamCommand[] = [];
+
 /** Where the `/name` token that starts at `offset` ends: at the first space after the slash,
- *  else at the end of the message. The span a mode pick drops. */
+ *  else at the end of the message. The span a command pick replaces (`slashAtCaret`) and a mode
+ *  pick drops. */
 function commandNameEnd(text: string, offset: number, trigger: string): number {
   const nameEnd = text.slice(offset + trigger.length).search(/\s/u);
   return nameEnd === -1 ? text.length : offset + trigger.length + nameEnd;
@@ -323,7 +325,7 @@ function slashListRows(
  * command matches - would open an empty "Slash commands" listbox: noise that says nothing and
  * may take the Enter meant for Send.
  */
-function theSlashListMatcher(
+function slashAtCaret(
   commands: readonly AgentStreamCommand[],
   modes: readonly MessageDeliveryMode[],
   triggerOffset: RefObject<number>
@@ -334,13 +336,8 @@ function theSlashListMatcher(
     if (!text.startsWith(trigger, offset)) return null;
     const query = text.slice(offset + trigger.length, cursor);
     if (slashListRows(commands, modes, query).length === 0) return null;
-    const tokenEnd = text.slice(cursor).search(/\s/u);
     triggerOffset.current = offset;
-    return {
-      endOffset: tokenEnd === -1 ? text.length : cursor + tokenEnd,
-      offset,
-      query,
-    };
+    return { endOffset: commandNameEnd(text, offset, trigger), offset, query };
   };
 }
 
@@ -369,7 +366,8 @@ const MODE_ITEM = "mode:";
 
 /** The mode a row stands for, or undefined for one of the session's commands. */
 function itemMode(item: Unstable_TriggerItem): MessageDeliveryMode | undefined {
-  return DELIVERY_CAPABILITIES.find((mode) => mode === item.metadata?.mode);
+  const mode = item.metadata?.mode;
+  return typeof mode === "string" ? deliveryMode(mode) : undefined;
 }
 
 /**
@@ -436,6 +434,12 @@ function CommandItem({ index, item }: { index: number; item: Unstable_TriggerIte
   useEffect(() => {
     if (highlighted) row.current?.scrollIntoView({ block: "nearest" });
   }, [highlighted]);
+  const note =
+    itemMode(item) !== undefined
+      ? "delivery mode"
+      : item.metadata?.terminalOnly === true
+        ? "terminal only"
+        : undefined;
   return (
     // Below `xl` every button is `inline-flex` with centred items (styles.css's touch rule), so
     // the two lines stack explicitly and each stretches to the row's width.
@@ -451,11 +455,9 @@ function CommandItem({ index, item }: { index: number; item: Unstable_TriggerIte
     >
       <span className="flex items-baseline gap-2 self-stretch">
         <span className={`font-medium ${textPrimaryOnSurface}`}>{item.label}</span>
-        {itemMode(item) !== undefined ? (
-          <span className={`text-xs ${textOptionDescription}`}>delivery mode</span>
-        ) : item.metadata?.terminalOnly === true ? (
-          <span className={`text-xs ${textOptionDescription}`}>terminal only</span>
-        ) : null}
+        {note === undefined ? null : (
+          <span className={`text-xs ${textOptionDescription}`}>{note}</span>
+        )}
       </span>
       {item.description === undefined ? null : (
         // Whole, on as many lines as it takes (INFRA-812, R5): a row of this list is read to
@@ -530,10 +532,7 @@ function SlashCommands({
     }),
     [commands, modes]
   );
-  const matcher = useMemo(
-    () => theSlashListMatcher(commands, modes, triggerOffset),
-    [commands, modes]
-  );
+  const matcher = useMemo(() => slashAtCaret(commands, modes, triggerOffset), [commands, modes]);
   return (
     <ComposerPrimitive.Unstable_TriggerPopover
       adapter={adapter}
@@ -667,7 +666,7 @@ export function AgentThread({
   // go without it and the picture's line would join whatever is typed next. Send says the upload
   // is what holds it and the form refuses the send under it, so neither way out of this box
   // sends a message the picture would miss - the rule every upload host keeps
-  // (`MentionComposer`, `AskAnswerArea`).
+  // (`MentionComposer`, `AskBody`).
   const uploading = upload.pending > 0;
   // The keys the reference doors serve that assistant-ui does not (`ReferenceTriggers`), handed
   // to them before the composer reads the key.
@@ -795,7 +794,7 @@ export function AgentThread({
           }}
           ref={composerRef}
         >
-          <SlashCommands commands={commands ?? []} modes={modes} onPickMode={onPickMode} />
+          <SlashCommands commands={commands ?? NO_COMMANDS} modes={modes} onPickMode={onPickMode} />
           {/* The three reference doors, beside the `/` above: one input, four triggers. */}
           <ReferenceTriggers keys={referenceKeys} />
           <div className="flex items-end gap-2">

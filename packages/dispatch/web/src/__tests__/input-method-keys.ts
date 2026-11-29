@@ -1,5 +1,11 @@
-// biome-ignore lint/style/noRestrictedImports: user-event cannot mark a key as an input method's (`isComposing`, keyCode 229); every row that sends such a key takes its form from here, and every one but the outline's, which dispatches its keys into the row's editor itself (`IssueTree.test.tsx`'s `pressIn`), sends it here
+// biome-ignore lint/style/noRestrictedImports: user-event cannot mark a key as an input method's (`isComposing`, keyCode 229), so the helpers below fire it
 import { fireEvent } from "@testing-library/react";
+
+// Every row that sends an input method's key takes its form from here (`COMPOSING`,
+// `KEY_CODE_229`). Most send it through `pressInputMethodKey` or `pressAsInputMethod`; the rows
+// that dispatch into an editor or fire a table of their own spread the constants
+// (`IssueTree.test.tsx`'s `pressIn` and `composingEscape`, `focus-place.test.ts`'s `ENTERS`,
+// `SelectionBar.test.tsx`).
 
 /** A key pressed in a composition, as Chromium and Firefox send it: marked `isComposing`. */
 export const COMPOSING = { isComposing: true } as const;

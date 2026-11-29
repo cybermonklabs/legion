@@ -5,13 +5,14 @@ import {
   useExternalStoreRuntime,
 } from "@assistant-ui/react";
 import type { AgentStreamCommand } from "@legion/contracts";
-// biome-ignore lint/style/noRestrictedImports: the keys of an IME composition, and Safari's key code 229, which user-event has no form for
+// biome-ignore lint/style/noRestrictedImports: the plain Enter goes the way the input method's Enters went (`pressInputMethodKey`), so only the composition mark differs
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { graphNode } from "../../__tests__/graph-fixture";
+import { COMPOSING, KEY_CODE_229, pressInputMethodKey } from "../../__tests__/input-method-keys";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { plannerAgent, searchResponse } from "../../__tests__/search-fixture";
 import { api } from "../../api/client";
@@ -349,8 +350,7 @@ test("ArrowRight in the middle of a composition opens no parts", async () => {
       "I told the relay to retry"
     )
   );
-  // user-event has no form for this: it cannot mark a key as an IME composition.
-  fireEvent.keyDown(input, { isComposing: true, key: "ArrowRight" });
+  pressInputMethodKey(input, "ArrowRight", COMPOSING);
   await afterTheKey();
   expect(drawnRows().filter((row) => row.startsWith("Message blocks:"))).toEqual([]);
   expect(pane?.getReferences).not.toHaveBeenCalled();
@@ -370,9 +370,8 @@ test("an input method's Enter, marked composing or Safari's at keyCode 229, take
       "Messages: I told the relay to retry",
     ])
   );
-  // user-event has no form for these: it cannot mark a key as an IME composition.
-  fireEvent.keyDown(input, { isComposing: true, key: "Enter" });
-  fireEvent.keyDown(input, { isComposing: false, key: "Enter", keyCode: 229 });
+  pressInputMethodKey(input, "Enter", COMPOSING);
+  pressInputMethodKey(input, "Enter", KEY_CODE_229);
   await afterTheKey();
   expect(input.value).toBe("#relay");
   expect(pane?.sent).toEqual([]);
