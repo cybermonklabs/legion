@@ -440,10 +440,11 @@ grant_before=$(printf 'Authorization: Bearer %s' "$(cat "$work/operator-token")"
   curl -fsS -X POST -H @- -H 'Content-Type: application/json' \
     --data '{}' "http://127.0.0.1:$daemon_port/legion/v1/grants" | jq -r .grantId)
 # The grant's positive control: before the second start it redeems, reaching the status route's
-# missing Dispatch, so the route takes issue X-1 past the grant check.
+# missing Dispatch, so the route takes the rig's own issue past the grant check and past the
+# refusal of an issue of another Dispatch project (ISSUE_OF_ANOTHER_PROJECT).
 redeem_status() {
   curl -sS -o "$evidence/checks/$1" -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
-    --data "$(jq -cn --arg g "$grant_before" '{grantId: $g, issue: "X-1", status: "backlog"}')" "http://127.0.0.1:$daemon_port/legion/v1/issues/status"
+    --data "$(jq -cn --arg g "$grant_before" --arg i "$project-1" '{grantId: $g, issue: $i, status: "backlog"}')" "http://127.0.0.1:$daemon_port/legion/v1/issues/status"
 }
 code=$(redeem_status grant-before-second-start.json) || fail "the status route could not be reached: $code"
 if [ "$code" != 500 ] || ! grep -qF DISPATCH_UNAVAILABLE "$evidence/checks/grant-before-second-start.json"; then

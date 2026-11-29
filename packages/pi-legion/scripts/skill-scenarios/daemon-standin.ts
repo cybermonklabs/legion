@@ -37,8 +37,9 @@
  * <answer>` with that version as C2's plan request, in the stand-in's own environment, so the
  * entry finds the binaries its RIG_TEXTS_BIN names. It answers the entry's answer, its status and
  * its body. Before it reads a block it refuses what the label's route refuses before it reads one
- * (`api/plan.go`, planOwner and documentOfIssue): 403 `ISSUE_OUTSIDE_TREE` for an issue outside the
- * claim's tree (the claim's issue, and each issue of `--issues` in its tree), and 404
+ * (`api/plan.go`, planOwner and documentOfIssue): 403 `ISSUE_NOT_OWNED` for an issue that is
+ * neither the claim's issue nor under it on its Dispatch chain (the claim's issue, and each issue
+ * of `--issues` under it), and 404
  * `ARTIFACT_NOT_ON_ISSUE` for a document Dispatch does not hold, holds on no issue, or holds on
  * another issue than the request's. Neither runs the entry. An entry that exits non-zero is
  * answered 500, naming its exit and the last line of its stderr; so is an entry that leaves no
@@ -735,15 +736,16 @@ async function handle(route: string, body: unknown): Promise<Answer> {
         LegionPlanRegisterRequest.safeParse(body)
       );
       if ("refusal" in parsed) return { response: parsed.refusal };
-      // The route's order: the grant, the issue's tree (planOwner), then the document's issue.
+      // The route's order: the grant, the issue's place on its Dispatch chain (planOwner), then
+      // the document's issue.
       const refused =
         resolveGrant(parsed.data.grantId) ??
         (TREE_ISSUES.has(parsed.data.issue)
           ? undefined
           : failure(
               403,
-              "ISSUE_OUTSIDE_TREE",
-              `${parsed.data.issue} is outside the architect tree ${TREE}`
+              "ISSUE_NOT_OWNED",
+              `register_plan of ${parsed.data.issue} is refused: on its Dispatch chain ${parsed.data.issue} is neither the issue of the architect of ${TREE} nor under it in Legion's work`
             ));
       return { response: refused ?? (await planCheck(parsed.data)), logged: parsed.data };
     }

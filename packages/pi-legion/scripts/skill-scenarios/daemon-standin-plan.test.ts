@@ -429,17 +429,17 @@ test("register_plan refuses another issue's document 404 ARTIFACT_NOT_ON_ISSUE, 
           code: "ARTIFACT_NOT_ON_ISSUE",
           error: `${artifactId} is not a document of LWEVAL-8`,
         });
-        // An issue of another tree, and one the world does not hold.
+        // An issue under another architect's issue, and one the world does not hold.
         for (const issue of ["LWEVAL-30", "LWEVAL-40"]) {
           const outside = await registerPlan(issue);
           expect(outside.status).toBe(403);
           expect(LegionErrorResponse.parse(await outside.json())).toMatchObject({
-            code: "ISSUE_OUTSIDE_TREE",
-            error: `${issue} is outside the architect tree LWEVAL-7`,
+            code: "ISSUE_NOT_OWNED",
+            error: `register_plan of ${issue} is refused: on its Dispatch chain ${issue} is neither the issue of the architect of LWEVAL-7 nor under it in Legion's work`,
           });
         }
         expect(existsSync(path.join(entryDir, "request-seen.json"))).toBe(false);
-        // The document's own issue, in the claim's tree, reaches the label's check.
+        // The document's own issue, under the claim's issue, reaches the label's check.
         expect((await registerPlan("LWEVAL-9")).status).toBe(200);
         expect(existsSync(path.join(entryDir, "request-seen.json"))).toBe(true);
         expect(planStatuses(standin)).toEqual([404, 403, 403, 200]);
