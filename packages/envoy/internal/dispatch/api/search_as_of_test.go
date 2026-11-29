@@ -41,19 +41,15 @@ func fillTextVersions(t *testing.T, database *store.Store) {
 // fillTextVersionsPast waits until the keyword table's fill has stored a reach at or past cut, so
 // a search at cut reads the stored reach alone (TextVersionsAt): it is neither refused nor made to
 // compute the reach again. A reach stays a second behind the database's clock, and behind every
-// transaction still open, so it first waits until that clock is a second past cut
-// (awaitDatabasePast), reading only the clock. Each read of the wait after it runs the fill, whose
-// every batch stores the reach it computes where that is later than the one stored.
+// transaction still open (store.ComputeTextVersionsReach), so it first waits until that clock is a
+// second past cut (awaitDatabasePast), reading only the clock.
 func fillTextVersionsPast(t *testing.T, database *store.Store, cut asof.Cut) {
 	t.Helper()
-	// A reach the fill stores stands at least a second behind the database's clock
-	// (store.ComputeTextVersionsReach), so no batch can store one at or past the cut before that
-	// clock is a second past it. This wait polls only the clock; the wait after it runs the fill
-	// and decides.
 	awaitDatabasePast(t, database, cut.Time().Add(time.Second))
-	// Each read runs the fill, whose batch stores the reach it computes even when it reads no event
-	// (textversions' fill), and then reads the stored reach as TextVersionsAt does: the cursor row's,
-	// of rules no earlier than TextVersionsRules, null while none is stored.
+	// The fill's batch stores the reach it computes, where that is later than the one stored, even
+	// when it reads no event (textversions' fill); the query reads the stored reach as
+	// TextVersionsAt does: the cursor row's, of rules no earlier than TextVersionsRules, null while
+	// none is stored.
 	testwait.Until(t, "the keyword table's fill to store a reach at or past the cut "+cut.String()+" (the reach it stored)", func() (string, bool) {
 		fillTextVersions(t, database)
 		var stored *time.Time
