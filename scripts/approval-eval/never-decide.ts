@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import type { CaseRow } from "./build-corpus";
 import { artifactsOf } from "./corpus-io";
 import { askClaude, type ClaudeAsk, type ModelAnswer, servedModelFault } from "./models";
+import { OWNER_PROXY_SKILL_PATH } from "./owner-paths";
 
 /**
  * What the agent never decides, whatever its confidence.
@@ -69,7 +70,7 @@ export const DEFAULT_NEVER_DECIDE_MODEL = "anthropic/claude-opus-5-5";
  * repository holds it. A record carries this path, so it says which file was applied without
  * carrying the path of the machine that ran it.
  */
-export const NEVER_DECIDE_DEFINITION_PATH = "skills/owner-proxy/references/never-decide.md";
+export const NEVER_DECIDE_DEFINITION_PATH = `${OWNER_PROXY_SKILL_PATH}/references/never-decide.md`;
 
 /** That same file in this checkout, which is where the prose is read from. */
 const DEFINITION_FILE = fileURLToPath(

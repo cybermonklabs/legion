@@ -148,7 +148,7 @@ export const BUILD_CHAIN_NAMES: Readonly<Record<keyof BuildChain, string>> = {
 };
 
 /**
- * The one comparison every stage of the claim run holds a record to the chain it runs in with:
+ * The comparison of a record's build-chain fields with the expected chain:
  * the first field `names` lists in which `found` (a record read back, whatever its shape) is not
  * `wanted`, worded as the tail of a refusal, and null where every such field is the same. A field
  * `found` does not hold is read as of no record.
@@ -629,8 +629,8 @@ export async function readSlices(path: string): Promise<DrawnSlices | null> {
   return slicesOf(text, path);
 }
 
-/** The slices of a `slices.json` whose text the caller read itself, as `readSlices` reads them. */
-export function slicesOf(text: string, path: string): DrawnSlices {
+/** Parse the draw's slices after its file has been read. */
+function slicesOf(text: string, path: string): DrawnSlices {
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);

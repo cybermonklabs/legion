@@ -67,6 +67,10 @@ bun scripts/approval-eval/c8.ts \
 
 The runner supplements cached documents with the actual owner's dated words on the issue.
 `--person <owner login>` overrides the corpus owner's identity for this read-only replay.
+Requests that explicitly name source files, pull requests or commits state that no historical code snapshot is included.
+They are `UNKNOWN` with reason `historical code not in corpus`, counted separately by kind and excluded from judgements and scores.
+Such a run is incomplete (exit 2), not a passing result over a silently reduced sample.
+The runner never substitutes today's code.
 
 `--slices <directory>` overrides the corpus's `slices` directory.
 `--concurrency <n>` defaults to four.

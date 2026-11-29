@@ -6,6 +6,7 @@ import { type AgentRequest, askAgent } from "./agent-process";
 import { CannotRunError, outDirectory, recordOf } from "./corpus-io";
 import { scrubSecrets, servedModelFault } from "./models";
 import { proxyVerdict, SIGNATURE } from "./owner-eval";
+import { OWNER_PROXY_SKILL_PATH } from "./owner-paths";
 import { shellReads } from "./owner-shell";
 
 export type OwnerArm = "skill" | "none" | "previous";
@@ -202,7 +203,7 @@ export async function prepareOwnerRun(options: RuntimeOptions): Promise<OwnerRun
   const thinking = options.thinking ?? "high";
   if (!["minimal", "low", "medium", "high", "xhigh", "max"].includes(thinking))
     throw new Error("Unknown thinking level");
-  const source = join(ROOT, "skills/owner-proxy");
+  const source = join(ROOT, OWNER_PROXY_SKILL_PATH);
   const current = await skillBytes(source);
   const previous = join(out, "previous-05c3a040", "approval-review");
   for (const name of ["SKILL.md", "references/never-decide.md"]) {

@@ -5,6 +5,7 @@ import { basename, isAbsolute, join, resolve } from "node:path";
 import type { CaseSeed } from "./build-corpus";
 import { RESERVE_ENDED, RESERVE_READS, type ReserveRead } from "./claim";
 import type { CommentReply, DispatchEvent } from "./dispatch-read";
+import { OWNER_PROXY_SKILL_PATH } from "./owner-paths";
 
 /**
  * The reserve of INFRA-2897's next final test: the cases no command of this directory reads
@@ -213,7 +214,7 @@ export function readReferenceOf(value: string | undefined): string | null | unde
 export const REPOSITORY_ROOT = join(import.meta.dir, "..", "..");
 
 /** The directories, under the repository root, whose files are the bundle a run digest covers. */
-export const BUNDLE_DIRECTORIES = ["scripts/approval-eval", "skills/owner-proxy"] as const;
+export const BUNDLE_DIRECTORIES = ["scripts/approval-eval", OWNER_PROXY_SKILL_PATH] as const;
 
 /** What under those directories is outside the bundle: the registration itself, and the tests. */
 const OUTSIDE_BUNDLE = ["scripts/approval-eval/claim.ts", "scripts/approval-eval/__tests__"];

@@ -20,7 +20,6 @@ import {
   readSlices,
   rootFactsOf,
   rootReadingOf,
-  slicesOf,
   slicesPath,
 } from "../draw-io";
 
@@ -493,17 +492,18 @@ describe("readSlices", () => {
     });
   });
 
-  test("reads the text a caller read itself as the file is read", async () => {
-    const text = JSON.stringify({ report: ["case-b"] });
-    expect(slicesOf(text, "/draw/slices.json")).toEqual({
+  test("reads omitted slices as empty and rejects a non-object through the public reader", async () => {
+    const directory = await scratch();
+    const path = join(directory, "slices.json");
+    await writeFile(path, JSON.stringify({ report: ["case-b"] }));
+    expect(await readSlices(path)).toEqual({
       fit: [],
       report: ["case-b"],
       anchor: [],
       reserve: [],
     });
-    expect(() => slicesOf("[]", "/draw/slices.json")).toThrow(
-      "/draw/slices.json is not a draw's slices"
-    );
+    await writeFile(path, "[]");
+    await expect(readSlices(path)).rejects.toThrow(`${path} is not a draw's slices`);
   });
 });
 
@@ -593,7 +593,7 @@ describe("the facts a reader takes out of a draw", () => {
 });
 
 /**
- * The one comparison every stage of a claim run holds a record's chain to: the first field the
+ * The comparison of a record's build-chain fields with the expected chain: the first field the
  * names list in which the record read back is not this run's, worded as the tail of a refusal,
  * and nothing where every such field is the same.
  */

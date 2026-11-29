@@ -27,6 +27,7 @@ import {
   type Shape,
   shapeOf,
 } from "./fresh-agent";
+import { OWNER_PROXY_SKILL_PATH } from "./owner-paths";
 import { DEFAULT_CONFIDENCE, type Interval, regularizedIncompleteBeta } from "./stats";
 
 /**
@@ -147,12 +148,12 @@ const NAMED_CASES = 10;
 /** How many characters of a sha256 a line carries, which is enough to tell two builds apart. */
 const DIGEST_SHOWN = 16;
 
-/** Where a run's own copy of the skill sits, which `fresh-agent.ts` writes under `--out`. */
-const SKILL_IN_RUN = join("skills", "owner-proxy", "SKILL.md");
+/** Where a historical run kept its staged skill. */
+const SKILL_IN_RUN = join(OWNER_PROXY_SKILL_PATH, "SKILL.md");
 
 /** Where this checkout's own copy of the command and of the skill sits. */
 const COMMAND_PATH = join(import.meta.dir, "fresh-agent.ts");
-const SKILL_PATH = join(import.meta.dir, "..", "..", "skills", "owner-proxy", "SKILL.md");
+const SKILL_PATH = join(import.meta.dir, "..", "..", OWNER_PROXY_SKILL_PATH, "SKILL.md");
 
 /** How far the bisection that answers a t quantile may look, which no t of this size reaches. */
 const T_CEILING = 1_000;
