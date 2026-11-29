@@ -35,9 +35,13 @@ import (
 // called while the constructor runs waits on a clocktest.Fake of the helper's own and reports its
 // deadline to the helper, which moves its fake there. ConnectLettingRetries runs connect on a
 // goroutine of its own, never waits for a retry, returns as soon as connect does, and fails t
-// through testwait.Context if connect never returns. Everything but a Sleep called while the
-// constructor runs stays on the row's own clock: Now, timers, deadline contexts, and any Sleep
-// made once connect has returned.
+// through testwait.Context if connect never returns. That goroutine marks the constructor done
+// (constructorDone) only after connect has returned, so a Sleep called in between, on a goroutine
+// connect left running, still waits on the helper's fake, which the helper moves until it has
+// connect's answer; one whose deadline the helper has not taken before ConnectLettingRetries
+// returns waits its whole span on the row's own clock instead (stopped). Everything else stays on
+// the row's own clock: Now, timers, deadline contexts, and any Sleep called once the constructor
+// is marked done.
 func ConnectLettingRetries(t testing.TB, connect func([]string, ...ConnectOption) (*Client, error), urls []string, options ...ConnectOption) (*Client, error) {
 	t.Helper()
 	parsed := parseConnectOptions(options)
@@ -79,18 +83,21 @@ func ConnectLettingRetries(t testing.TB, connect func([]string, ...ConnectOption
 		case <-ctx.Done():
 			name := runtime.FuncForPC(reflect.ValueOf(connect).Pointer()).Name()
 			t.Fatalf("%s did not return before the test's shared wait gave up: %v", name, ctx.Err())
-			return nil, ctx.Err()
 		}
 	}
 }
 
 // retrySleepClock is the row's clock in every method except that Sleep called while the
 // constructor runs waits on retries (a clocktest.Fake of ConnectLettingRetries's own) and tells
-// ConnectLettingRetries its deadline on armed. Once the constructor has returned
-// (constructorDone), Sleep is the row's clock's Sleep again. The wait between a connect's tries
-// runs on the dial clock (WithDialClock), the real clock unless the options set one, and never on
-// this clock, so a retry of the constructor reaches this Sleep only should one be armed on the
-// row's own clock (WithClock).
+// ConnectLettingRetries its deadline on armed. The goroutine that ran connect marks the constructor
+// done (constructorDone) only after connect has returned, so a Sleep called in between, on a
+// goroutine connect left running, still waits on retries, which ConnectLettingRetries moves until
+// it has connect's answer; one whose deadline ConnectLettingRetries has not taken before it returns
+// waits its whole span on the row's clock instead (stopped). A Sleep called once the constructor is
+// marked done is the row's clock's Sleep. The wait between a connect's tries runs on the dial clock
+// (WithDialClock), the real clock unless the options set one, and never on this clock, so a retry
+// of the constructor reaches this Sleep only should one be armed on the row's own clock
+// (WithClock).
 type retrySleepClock struct {
 	clock.Clock
 	mu              sync.Mutex
@@ -172,8 +179,7 @@ func retryingServerClient(t *testing.T, uri string, options ...ConnectOption) *C
 // and a Probe's flush are each ended by nothing but the answer the row waits for; they make each
 // first send of such a window through firstSend, or on a goroutine of its own whose answer they
 // Receive, so a pin that never comes fails the row naming it. It connects through
-// ConnectLettingRetries, so no retry of its constructor waits on the fake of a row that also
-// passes WithClock, whichever clock holds that retry.
+// ConnectLettingRetries.
 func heldHandshakeClient(t *testing.T, options ...ConnectOption) (*Client, *testnats.HandshakeHold) {
 	t.Helper()
 	hold := testnats.StartHandshakeHold(t, testnats.URL(t))
@@ -261,19 +267,17 @@ func waitsForConnLock(traces []string, id uint64) (state string, waits bool) {
 // client has heard of its reconnect, a new window sends twice, so the answers are the hold's and not
 // a client that cannot connect. The held attempt ends only when the row ends it
 // (HoldReconnectUntilEnded gives the client a connect timeout of the test's own), so no timer of
-// nats.go's ends a call the row waits for. Each client redials shortReconnectWait apart
-// (WithReconnectWait), so the hold takes its reconnect as soon as nats.go makes it, and no verdict
-// reads how long that took. The two cases run at once, each on a client and a hold of its own. The
-// first case waits, once the attempt is held, for the life the window pinned to end (lifeEnded)
-// before it makes the sends and the Probe: connLife's drain ends that life on a goroutine of its
-// own as it takes nats.go's report of the drop, and nothing orders that before the hold takes the
-// attempt, so a send checked before the drain ran would still find the life current and answer
-// nil, and the Probe would flush into the held lock. The negative control is the pin as it was
-// (ensureConnWithContext, Stats and current() under pinning): its answers do not come while the
-// attempt is held, so the wait for them gives up, and its first sends do not both reach their wait
-// for a connection while the handshake is held. A life that does not end at nats.go's report fails
-// the first case at the wait for that end, which gives up: the client's life check cannot end it
-// either, since its reads wait for the lock the held attempt holds.
+// nats.go's ends a call the row waits for. The two cases run at once, each on a client and a hold
+// of its own. The first case waits, once the attempt is held, for the life the window pinned to end
+// (lifeEnded) before it makes the sends and the Probe: connLife's drain ends that life on a
+// goroutine of its own as it takes nats.go's report of the drop, and nothing orders that before the
+// hold takes the attempt, so a send checked before the drain ran would still find the life current
+// and answer nil, and the Probe would flush into the held lock. The negative control is the pin as
+// it was (ensureConnWithContext, Stats and current() under pinning): its answers do not come while
+// the attempt is held, so the wait for them gives up, and its first sends do not both reach their
+// wait for a connection while the handshake is held. A life that does not end at nats.go's report
+// fails the first case at the wait for that end, which gives up: the client's life check cannot end
+// it either, since its reads wait for the lock the held attempt holds.
 func TestAWindowsPinIsNotHeldAcrossAHeldHandshake(t *testing.T) {
 	t.Parallel()
 	pinsAgain := func(t *testing.T, client *Client, hold *testnats.HandshakeHold) {
@@ -384,11 +388,8 @@ func heardReconnects(client *Client) <-chan struct{} {
 // life ends when connLife's drain takes nats.go's report of the drop, on a goroutine of its own that
 // waits for neither the client's lock nor its callbacks, so the row waits for that end
 // (waitForLifeEnded) once nats.go has reconnected and before the old window's first check, while
-// the client still has heard of nothing. The client redials shortReconnectWait apart
-// (WithReconnectWait), so nats.go reconnects as soon as the hold is restored, and no verdict reads
-// how long that took; its own clock (WithClock) is a fake the row never moves, which holds off the
-// life check's period (lifeCheckEvery) and every other client timer, and none of the waits between
-// a connect's tries (those run on the client's dial clock, WithDialClock, the real clock here), so
+// the client still has heard of nothing. The client's own clock (WithClock) is a fake the row never
+// moves, which holds off the life check's period (lifeCheckEvery) and every other client timer, so
 // nothing but nats.go's report ends the old life.
 //
 // The controls: nats.go reads the connection connected, with the reconnect counted, before the
@@ -486,8 +487,7 @@ func TestAWindowPinnedBeforeTheClientHearsOfAReconnectKeepsIt(t *testing.T) {
 // answer ErrUnavailable, which costs the outbox the publisher hold for a connection that never
 // dropped. Their goroutines then wait in that read's bound and never for nats.go's lock, and they
 // answer while the write still holds it, which fails the row: the row lets the lock go only once
-// both wait for it, so a loaded machine, which once held such a read past a fixed span of the
-// row's (#5217), only makes that answer come later.
+// both wait for it, so a loaded machine only makes that answer come later.
 func TestAWindowDoesNotTakeAHeldWriteForALostConnection(t *testing.T) {
 	t.Parallel()
 	client, hold := heldHandshakeClient(t, WithWindowClock(clocktest.Held()), WithPublishAcknowledgementClock(clocktest.Held()))

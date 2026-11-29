@@ -5,7 +5,7 @@ import "testing"
 // WithRequestFlushSettled sets the mark a client's Requests start once a flush they settled
 // returned before their timeout fired (window.request, requestFlushSettled). The row reads the
 // mark the constructor left on the client: a client built without the option, or with nil, holds
-// none, as a zero-value client does, so a Request settles its flush and starts nothing, as at main;
+// none, as a zero-value client does, so a Request settles its flush and starts nothing;
 // one built with a mark holds that mark, read here by calling it. What the mark does in a Request,
 // and that it never fires, delays or replaces the Request's timeout, which stays on the
 // acknowledgement clock, TestAnUnansweredRequestSaysWhetherItsPublishWasConfirmed reads.

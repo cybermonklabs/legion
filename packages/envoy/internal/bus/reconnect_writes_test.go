@@ -25,14 +25,12 @@ import (
 // bucket or the stream once the server is back.
 //
 // The KV write waits for nothing, which the row reads by the order of events: the client's clock
-// (WithClock) is a fake the row never moves, which holds every client timer (no retry of the
-// constructor waits on it, whichever clock holds that retry, since the client connects through
-// bus.ConnectLettingRetries), the clock that every wait of the bus's own for a connection rechecks
-// on (reconnectRecheck) and that every deadline the bus arms from RequestTimeout runs on, and the
-// server stays down until the last subtest. So a KV write that waited for the connection, or for a
-// bound of the bus's, would not return at all, and the wait for it (testwait.Returns) would give
-// up, naming it; one that returns has waited for neither. The publish's deadline, 500 ms, is its
-// caller's, the bound under test.
+// (WithClock) is a fake the row never moves, which holds every client timer, the clock that every
+// wait of the bus's own for a connection rechecks on (reconnectRecheck) and that every deadline the
+// bus arms from RequestTimeout runs on, and the server stays down until the last subtest. So a KV
+// write that waited for the connection, or for a bound of the bus's, would not return at all, and
+// the wait for it (testwait.Returns) would give up, naming it; one that returns has waited for
+// neither. The publish's deadline, 500 ms, is its caller's, the bound under test.
 //
 // No bound of the bus's ends a call the row needs answered. The client's acknowledgement clock
 // (WithPublishAcknowledgementClock), on which a stored publish arms its bound (publishBound, 5 s),
@@ -51,14 +49,13 @@ import (
 // either write had it reached the server.
 //
 // Those two writes sent again are also the proof that the failed ones never reached the server, the
-// effect of a later action. They are sent once the client has reconnected (it redials
-// shortReconnectWait apart, WithReconnectWait, and no verdict reads how long that took) and its
-// reconnect hooks have run for that reconnect (HookedConnectionEvents), so the bus's own work on
-// the reconnect is behind them; and they are sent on the client's connection, on which nats.go
-// sends a write it held for the reconnect ahead of anything sent after it. So a failed write held
-// anywhere and sent on the reconnect reached the server before them: the KV write sent again would
-// not be the bucket's first revision, and the stream would hold a message on the publish's topic
-// besides the one sent again.
+// effect of a later action. They are sent once the client has reconnected and its reconnect hooks
+// have run for that reconnect (HookedConnectionEvents), so the bus's own work on the reconnect is
+// behind them; and they are sent on the client's connection, on which nats.go sends a write it held
+// for the reconnect ahead of anything sent after it. So a failed write held anywhere and sent on
+// the reconnect reached the server before them: the KV write sent again would not be the bucket's
+// first revision, and the stream would hold a message on the publish's topic besides the one sent
+// again.
 //
 // A KV write whose caller holds a deadline waits for the connection within it (bus.Bounded); the
 // listener's TestAWriteThroughANATSReconnectWaitsOrFailsByName drives that through its routes.

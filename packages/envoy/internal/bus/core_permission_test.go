@@ -23,12 +23,11 @@ const (
 	deniedRole  = "notifications.role.denied"
 )
 
-// grantedClient connects a bus client, with options (through bus.ConnectLettingRetries, so no
-// retry of its constructor waits on the fake of a row passing WithClock, whichever clock holds
-// that retry), as a user NATS lets publish only to the granted role topic and to inboxes, and
-// returns it with a plain connection of the same user that the tests subscribe through. Both read
-// the user's seed from a lookup of the test's own (testnats.SeedOnly), never from the process's
-// environment, so a test that calls it can run in parallel.
+// grantedClient connects a bus client, with options (through bus.ConnectLettingRetries), as a user
+// NATS lets publish only to the granted role topic and to inboxes, and returns it with a plain
+// connection of the same user that the tests subscribe through. Both read the user's seed from a
+// lookup of the test's own (testnats.SeedOnly), never from the process's environment, so a test
+// that calls it can run in parallel.
 func grantedClient(t *testing.T, options ...bus.ConnectOption) (*bus.Client, *natsgo.Conn) {
 	t.Helper()
 	seed, public := testnats.User(t)
@@ -65,10 +64,9 @@ func roleEnvelope(topic string) contracts.Envelope {
 //
 // Each publish is answered by the server alone: Publish arms its bound (publishBound, 5 s) on the
 // client's clock (WithClock), here a fake the row never moves (clocktest.Held), which holds every
-// client timer and none of the waits between a connect's tries (those run on the client's dial
-// clock, WithDialClock, the real clock here), so the bound never ends either publish however long
-// the server takes. The row waits for each publish to return through the shared wait
-// (testwait.Returns), which names a publish that does not, and reads no duration.
+// client timer, so the bound never ends either publish however long the server takes. The row waits
+// for each publish to return through the shared wait (testwait.Returns), which names a publish that
+// does not, and reads no duration.
 func TestPublishReportsACorePublishNATSDenies(t *testing.T) {
 	t.Parallel()
 	client, subscriber := grantedClient(t, bus.WithClock(clocktest.Held()))
@@ -112,12 +110,10 @@ func jetStreamGrantedClient(t *testing.T, allow ...string) *bus.Client {
 }
 
 // jetStreamClientAllowing connects a stream-owning bus client, with options (through
-// bus.ConnectLettingRetries, so no retry of its constructor waits on the fake of a row passing
-// WithClock, whichever clock holds that retry), as a user NATS lets publish only to the subjects
-// allow names, beside the JetStream API and the inboxes the client needs to create its stream and
-// to be answered on it: jetStreamGrantedClient's grant, with options of the row's own. The client
-// reads the user's seed from a lookup of the test's own (testnats.SeedOnly), so a test that calls
-// it can run in parallel.
+// bus.ConnectLettingRetries), as a user NATS lets publish only to the subjects allow names, beside
+// the JetStream API and the inboxes the client needs to create its stream and to be answered on it:
+// jetStreamGrantedClient's grant, with options of the row's own. The client reads the user's seed
+// from a lookup of the test's own (testnats.SeedOnly), so a test that calls it can run in parallel.
 func jetStreamClientAllowing(t *testing.T, allow []string, options ...bus.ConnectOption) *bus.Client {
 	t.Helper()
 	seed, public := testnats.User(t)
@@ -168,23 +164,21 @@ func publishRefusalsOf(client *bus.Client, subject string) <-chan error {
 // stored publish under it arms the same bound again on its acknowledgement clock
 // (WithPublishAcknowledgementClock), whose deadline is later by the time between the two, so the
 // first ends the wait. The row hands both options one clocktest.Fake (which holds every client
-// timer, while no retry of the constructor waits on it, whichever clock holds that retry, since
-// deniedJetStreamClient connects through bus.ConnectLettingRetries), so neither bound runs on the
-// wall clock, and waits until the server's refusal of the publish has reached the client and the
-// client's handler has recorded it (publishRefusalsOf), then until both bounds are armed on the
-// fake, and moves the fake to them, which ends the wait. Each of those two waits reads the
-// publish's answer too (failIfReturned), so a publish that returned before them fails the row at
-// once and prints that answer, where a wait for the fact alone would run on until testwait gives
-// up near the test binary's deadline. Each wait is the shared one's, and the row reads no duration.
+// timer), so neither bound runs on the wall clock, and waits until the server's refusal of the
+// publish has reached the client and the client's handler has recorded it (publishRefusalsOf), then
+// until both bounds are armed on the fake, and moves the fake to them, which ends the wait. Each of
+// those two waits reads the publish's answer too (failIfReturned), so a publish that returned
+// before them fails the row at once and prints that answer, where a wait for the fact alone would
+// run on until testwait gives up near the test binary's deadline. Each wait is the shared one's,
+// and the row reads no duration.
 //
 // The granted publish is answered by the stream alone: its client hands both options a fake the
-// row never moves (clocktest.Held), which holds every client timer and none of the waits between a
-// connect's tries (those run on the client's dial clock, WithDialClock, the real clock here), so
-// neither arm of its bound ends it however long the stream takes, and the row waits for it to
-// return through the shared wait (testwait.Returns), which names a publish that does not. The
-// row's read of the retained copy (GetLastMsg) goes through the client's JetStream context, which
-// keeps the bus's request wait (10 s), since each of the client's requests must be answered and a
-// shorter wait would end a request the row needs answered.
+// row never moves (clocktest.Held), which holds every client timer, so neither arm of its bound
+// ends it however long the stream takes, and the row waits for it to return through the shared wait
+// (testwait.Returns), which names a publish that does not. The row's read of the retained copy
+// (GetLastMsg) goes through the client's JetStream context, which keeps the bus's request wait
+// (10 s), since each of the client's requests must be answered and a shorter wait would end a
+// request the row needs answered.
 func TestPublishReportsAJetStreamPublishNATSDenies(t *testing.T) {
 	t.Parallel()
 	const topic = "notifications.dispatch.issue.ACME-1.message.created"
@@ -326,9 +320,8 @@ func TestARequestCoreNATSDeniesAnswersTheDenialAtOnce(t *testing.T) {
 // subscription valid and only records the refusal, so the listener's role lane, reconnected onto
 // a server restarted without its grant on notifications.role.>, would deliver nothing while its
 // /healthz answered healthy and subscribed. CoreSubOK is what that check reads
-// (cmd/listener/main.go, "role lane subscription inactive"). The client redials shortReconnectWait
-// apart (WithReconnectWait), so it reconnects to each restarted server as soon as nats.go dials it,
-// and the row waits for each reconnect's effect, reading no duration.
+// (cmd/listener/main.go, "role lane subscription inactive"). The row waits for each reconnect's
+// effect.
 func TestCoreSubOKIsFalseWhileTheServerRefusesTheResentSubscription(t *testing.T) {
 	t.Parallel()
 	const (
@@ -404,9 +397,7 @@ func TestCoreSubOKIsFalseWhileTheServerRefusesTheResentSubscription(t *testing.T
 // "<subject>" (sid "<sid>")`), naming no queue group: CoreSubOK reads it as refused while the
 // connection stays up, though nats.go keeps the subscription valid and leaves the refusal of a
 // queue subscription unrecorded. A restart onto a configuration that grants it again, to which the
-// client re-sends the subscription, makes it OK again. The client redials shortReconnectWait apart
-// (WithReconnectWait), so it reconnects to the restarted server as soon as nats.go dials it, and
-// the row waits for that reconnect's effect, reading no duration.
+// client re-sends the subscription, makes it OK again. The row waits for that reconnect's effect.
 func TestCoreSubOKIsFalseOnceAReloadRevokesTheSubscription(t *testing.T) {
 	t.Parallel()
 	const (
@@ -553,14 +544,12 @@ func TestResendRefusedCoreWaitsForTheMessagesTheRevokedSubscriptionHolds(t *test
 	}
 }
 
-// revokedCoreClient connects a client, with options (through bus.ConnectLettingRetries, so no
-// retry of its constructor waits on the fake of a row passing WithClock, whichever clock holds
-// that retry), as a user the server first grants subject, subscribes it in queue, and then has the
-// server reload without the grant, which revokes the subscription. It returns the client, the
-// server, its granting configuration and a count of the subscriptions to subject the server
-// received after a point in its log. The client reads the user's seed from a lookup of the test's
-// own (testnats.SeedOnly), never from the process's environment, so a test that calls it can run
-// in parallel.
+// revokedCoreClient connects a client, with options (through bus.ConnectLettingRetries), as a user
+// the server first grants subject, subscribes it in queue, and then has the server reload without
+// the grant, which revokes the subscription. It returns the client, the server, its granting
+// configuration and a count of the subscriptions to subject the server received after a point in
+// its log. The client reads the user's seed from a lookup of the test's own (testnats.SeedOnly),
+// never from the process's environment, so a test that calls it can run in parallel.
 func revokedCoreClient(t *testing.T, subject, queue string, options ...bus.ConnectOption) (*bus.Client, *testnats.Server, string, func(from int) int) {
 	t.Helper()
 	seed, public := testnats.User(t)
@@ -618,12 +607,10 @@ func TestCoreSubOKStaysFalseThroughAResendTheServerRefuses(t *testing.T) {
 // unsubscribed the one the new server had just accepted. Here a disconnect hook holds nats.go's
 // callback goroutine, so the reconnect callback waits while the client is connected to the
 // restarted server, which grants the subscription: ResendRefusedCore sends nothing, and the server
-// receives nats.go's SUB alone and no UNSUB. The client redials shortReconnectWait apart
-// (WithReconnectWait), so it reconnects to the restarted server as soon as nats.go dials it; the
-// row waits for nats.go to read the connection connected with a reconnect counted, and reads no
-// duration. nats.go counts a reconnect for each dial the relay of the stopped server accepts and
-// closes, so the count may pass one; only the dial that reached the restarted server sent the
-// subscription again.
+// receives nats.go's SUB alone and no UNSUB. The row waits for nats.go to read the connection
+// connected with a reconnect counted. nats.go counts a reconnect for each dial the relay of the
+// stopped server accepts and closes, so the count may pass one; only the dial that reached the
+// restarted server sent the subscription again.
 func TestResendRefusedCoreSendsNothingForTheRefusalOfTheSessionBeforeAReconnect(t *testing.T) {
 	t.Parallel()
 	const subject = "notifications.>"

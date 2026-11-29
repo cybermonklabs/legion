@@ -16,19 +16,17 @@ import (
 // passes once for each connection event rather than polling the connection's status. The wait reads
 // the status again at each connection event (ConnectionChanged) and at least every
 // reconnectRecheck, a timer of the client's clock (WithClock): here a fake the row never moves,
-// which holds every client timer, while no retry of the constructor waits on it, whichever clock
-// holds that retry (ownRetryingClient runs Connect through ConnectLettingRetries), so the recheck
-// never fires and only an event can wake the wait. The publish's own bound (publishBound) is on
-// that fake too, so it cannot end the publish however long the reconnect takes.
+// which holds every client timer, so the recheck never fires and only an event can wake the wait.
+// The publish's own bound (publishBound) is on that fake too, so it cannot end the publish however
+// long the reconnect takes.
 //
 // The row stops its server and waits for the client's disconnect hook, so the disconnect's own
 // event is behind it (cutUntilDisconnected), then publishes on a goroutine of its own. Once the
 // publish's wait has armed its recheck on the fake, so it waits (the row's wait for that arm reads
 // the publish's end too, so a publish that returned first fails the row at once and prints its
-// answer: awaitArmedWhileRunning), and while it has not returned, the row starts the server again;
-// the client redials shortReconnectWait apart (WithReconnectWait), and no verdict reads how long
-// that took. Once nats.go reads the connection as connected, the publish returns nil with the fake
-// still where it began: the reconnect's event woke it, not its recheck.
+// answer: awaitArmedWhileRunning), and while it has not returned, the row starts the server again.
+// Once nats.go reads the connection as connected, the publish returns nil with the fake still where
+// it began: the reconnect's event woke it, not its recheck.
 // Its wait loop passed once (reconnectWaits): no connection event comes between the disconnect and
 // the reconnect, and the reconnect's event finds the connection connected, so a second pass would
 // be one no event made.
@@ -71,17 +69,15 @@ func TestAPublishWaitingForAReconnectWakesOnTheReconnect(t *testing.T) {
 // can wait behind a slow callback queued before it, here the disconnect's, held until the test
 // ends. A publish waiting for the reconnect still returns once the connection is connected: its
 // wait reads the connection's own status again every reconnectRecheck, with the event still queued.
-// The recheck is a timer of the client's clock (WithClock), a fake the row moves itself (which
-// holds every client timer, while no retry of the constructor waits on it, whichever clock holds
-// that retry, since ownRetryingClient connects through ConnectLettingRetries).
+// The recheck is a timer of the client's clock (WithClock), a fake the row moves itself, which
+// holds every client timer.
 //
 // The row holds the disconnect's callback, so neither the disconnect's event nor the reconnect's
 // reaches the client, stops its server and publishes on a goroutine of its own. Once the publish's
 // wait has armed its recheck on the fake (the row's wait for that arm reads the publish's end too,
 // so a publish that returned first fails the row at once and prints its answer:
-// awaitArmedWhileRunning), the row starts the server again (the client redials shortReconnectWait
-// apart, WithReconnectWait, and no verdict reads how long that took) and waits until nats.go reads
-// the connection as connected. The publish is still waiting while the fake stands just before the
+// awaitArmedWhileRunning), the row starts the server again and waits until nats.go reads the
+// connection as connected. The publish is still waiting while the fake stands just before the
 // recheck's end, and returns nil once the fake reaches it (endsOnlyAt). The publish's own bound
 // (publishBound) is on the fake as well, past the recheck, so nothing else can end it.
 //

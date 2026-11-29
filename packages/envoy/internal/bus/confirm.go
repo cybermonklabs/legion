@@ -117,9 +117,9 @@ func (c *Client) publishConfirmed(ctx context.Context, conn *nats.Conn, msg *nat
 // that ctx ended gives (ensureConnWithContext). A read after the flush that has not answered is
 // answered as confirmPublished answers a reconnect.
 //
-// A ctx that has ended - cancelled, or its window spent - is refused before publish is called,
+// A ctx that has ended, cancelled or with its window spent, is refused before publish is called,
 // never after: a core publish is on its way to the subject the moment publish returns, so
-// answering failure behind it tells the caller a message failed that its subscribers receive - and
+// answering failure behind it tells the caller a message failed that its subscribers receive, and
 // a core subject has no duplicate window, so the caller's retry delivers it twice. The deadline ctx
 // reports is also read off the wall clock (windowSpent), since it can pass before ctx's timer marks
 // ctx done; a ctx with no deadline has the zero one, already spent, though every caller bounds its

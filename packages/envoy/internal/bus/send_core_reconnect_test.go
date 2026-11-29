@@ -30,9 +30,7 @@ import (
 // the subscription for the reconnect and put the flush's PING in its reconnect buffer; the relay
 // thaws once that PING is buffered, the reconnect finishes, the server accepts the subscription,
 // and the PING's PONG ends the flush. sendCore must answer with an error, not a verdict made across
-// the two sessions. The client redials shortReconnectWait apart (WithReconnectWait), so it
-// reconnects as soon as the relay thaws and nats.go dials it, and the row waits for that reconnect,
-// reading no duration.
+// the two sessions.
 //
 // The two tests after this one place a change of session inside a send that began on a connected
 // connection, with the hooks around sendCore's flush.
@@ -147,8 +145,7 @@ func TestSendCoreGivesNoVerdictForASendAReconnectOvertook(t *testing.T) {
 // client to reconnect and for the server to hold the subscription nats.go sent again, and has two
 // messages published to it. The handler holds the first, and the second waits behind it. sendCore
 // must end with errSendSuperseded and leave both messages to the handler: an unsubscribe would drop
-// the second. The client redials shortReconnectWait apart (WithReconnectWait), so the hook waits
-// for the reconnect only as long as nats.go takes, and no verdict reads how long that took.
+// the second.
 func TestSendCoreGivesNoVerdictAndDrainsASendItsConnectionReconnectedUnder(t *testing.T) {
 	t.Parallel()
 	const (
@@ -242,9 +239,7 @@ func TestSendCoreGivesNoVerdictAndDrainsASendItsConnectionReconnectedUnder(t *te
 // As in the test above, a restart inside the send leaves the attempt with two messages, the
 // handler holding the first, and sendCore drains it. While the handler still holds it, the server
 // restarts again. Once the client has reconnected, the server must hold no subscription in the
-// attempt's queue group. The client redials shortReconnectWait apart (WithReconnectWait), so each
-// restart's reconnect is waited for only as long as nats.go takes, and no verdict reads how long
-// that took.
+// attempt's queue group.
 func TestAReleasedAttemptIsNotSentAgainByAReconnectDuringItsDrain(t *testing.T) {
 	t.Parallel()
 	const (
@@ -355,9 +350,7 @@ func drainWatchState(starter uint64) string {
 //
 // The controls, each of which fails the row as proving nothing: the reconnect's callback had not
 // begun when sendCore returned, the restarted server delivered both messages, and the watch was
-// running once sendCore had returned. The client redials shortReconnectWait apart
-// (WithReconnectWait), so the hook waits for the reconnect only as long as nats.go takes, and no
-// verdict reads how long that took.
+// running once sendCore had returned.
 func TestALateReconnectCallbackDoesNotCutAReleasedAttemptsDrain(t *testing.T) {
 	t.Parallel()
 	const (

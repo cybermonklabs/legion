@@ -18,9 +18,9 @@ import (
 )
 
 // A publish whose context has already ended sends nothing and says so: never a message on the wire
-// behind an answer of failure. The core transport put it there before - its publish kept the
+// behind an answer of failure. The core transport put it there before: its publish kept the
 // caller's spent deadline, ensureConnWithContext returned at once on a healthy connection, and
-// publishConfirmed published before it found the window gone - so a role lane's holder received a
+// publishConfirmed published before it found the window gone. So a role lane's holder received a
 // message its sender was told failed, and the sender's retry (the HTTP client retries every 5xx)
 // delivered it again over a subject with no duplicate window. The route that reaches it is
 // publishHandler, whose reads before the publish can spend the route's deadline before it begins.
@@ -47,14 +47,12 @@ import (
 // No bound of the bus's ends a publish here. Each client runs its own timers (WithClock), on which
 // a core publish arms its bound (publishBound, 5 s), and its acknowledgement clock
 // (WithPublishAcknowledgementClock), on which a stored publish arms that bound, on a fake the case
-// never moves (clocktest.Held), which holds every client timer, while no retry of a constructor
-// waits on it, whichever clock holds that retry (each client connects through
-// ConnectLettingRetries). So a refused publish ends at its own context, which has ended, and the
-// row waits for it through the shared wait (testwait.Returns), which names one that does not
-// return; the control ends at the shared wait's end (testwait.Context) or at its answer. The
-// stream's reads (StreamInfo, GetLastMsg) keep the request wait of the client's JetStream context
-// (10 s, nats.go's MaxWait), since each must be answered and a shorter wait would end a request
-// the row needs answered.
+// never moves (clocktest.Held), which holds every client timer. So a refused publish ends at its
+// own context, which has ended, and the row waits for it through the shared wait
+// (testwait.Returns), which names one that does not return; the control ends at the shared wait's
+// end (testwait.Context) or at its answer. The stream's reads (StreamInfo, GetLastMsg) keep the
+// request wait of the client's JetStream context (10 s, nats.go's MaxWait), since each must be
+// answered and a shorter wait would end a request the row needs answered.
 func TestAPublishWithAnEndedContextSendsNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -182,17 +180,15 @@ func eventOf(t *testing.T, data []byte) string {
 // confirms.
 //
 // A window that ends after the publish was made is not one that ended before it. The row's client
-// runs on a clocktest.Fake (WithClock), connected through ConnectLettingRetries, so no retry of
-// its constructor waits on the row's fake, whichever clock holds that retry, while every client
-// timer stays on it. The window is armed on the client's clock as PublishCoreContext arms its
-// bound (windowOn): a deadline context of that clock, shown a deadline, which ends when the fake
-// fires its timer at the window's end, passed to publishConfirmedWithin with the window that says
-// it is on the client's clock, as PublishCoreContext passes it. The publish stand-in moves the fake
-// to the window's end before it publishes, which fires that timer: so the window is open at
-// publishConfirmedWithin's two checks and ends during the publish, exactly there, however slow the
-// machine. The flush that follows finds the window's context ended (confirmFlushed) and answers the
-// spent window's text, and not ErrWindowEndedBeforePublish, which would tell the listener the
-// forward never left this process.
+// runs on a clocktest.Fake (WithClock), connected through ConnectLettingRetries. The window is
+// armed on the client's clock as PublishCoreContext arms its bound (windowOn): a deadline context
+// of that clock, shown a deadline, which ends when the fake fires its timer at the window's end,
+// passed to publishConfirmedWithin with the window that says it is on the client's clock, as
+// PublishCoreContext passes it. The publish stand-in moves the fake to the window's end before it
+// publishes, which fires that timer: so the window is open at publishConfirmedWithin's two checks
+// and ends during the publish, exactly there, however slow the machine. The flush that follows
+// finds the window's context ended (confirmFlushed) and answers the spent window's text, and not
+// ErrWindowEndedBeforePublish, which would tell the listener the forward never left this process.
 func TestAPublishConfirmedWithASpentDeadlinePublishesNothing(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())
@@ -266,11 +262,10 @@ func TestAPublishConfirmedWithASpentDeadlinePublishesNothing(t *testing.T) {
 // at the window's end, and publishConfirmedWithin reads it only through that end, the error of the
 // window's context, before the publish (windowSpent) and before its flush (confirmFlushed), and
 // never that clock's present. The row's client is given a clocktest.Fake through
-// sharedRetryingClient (so no retry of its constructor waits on the row's fake, whichever clock
-// holds that retry, while every client timer stays on it), and each window is armed on the
-// client's clock as PublishCoreContext arms its bound (windowOn), an hour on: a context the fake
-// ends as a move reaches the window's end (the move fires the timer before it returns), shown a
-// deadline, a moment of the wall clock nowhere near, which is all the wall clock reads of it. Then:
+// sharedRetryingClient, and each window is armed on the client's clock as PublishCoreContext arms
+// its bound (windowOn), an hour on: a context the fake ends as a move reaches the window's end (the
+// move fires the timer before it returns), shown a deadline, a moment of the wall clock nowhere
+// near, which is all the wall clock reads of it. Then:
 //   - with the fake where it began, the window is open: publishConfirmedWithin publishes, and the
 //     server confirms the publish;
 //   - the check reads the window open while the fake stands just before its end, and spent once
@@ -345,9 +340,7 @@ func TestAPublishsWindowCheckRunsOnItsClientsClock(t *testing.T) {
 // publish under a ctx bounded at 300 ms (atBound), the caller's bound under test. The publish
 // answers that text, with ErrReconnecting, context.DeadlineExceeded and ErrWindowEndedBeforePublish,
 // once its bound has passed and not before (its ctx has ended when it returns), within the
-// handshake attempt held when it began (answerByName). Its publish is never called. The client
-// redials shortReconnectWait apart (WithReconnectWait), so the hold takes its reconnect as soon as
-// nats.go makes it, and no verdict reads how long that took.
+// handshake attempt held when it began (answerByName). Its publish is never called.
 //
 // The controls: a publish with a live ctx before the hold and once the connection is back is
 // confirmed, each under a ctx that ends only at the shared wait's give-up (testnats.Context). The

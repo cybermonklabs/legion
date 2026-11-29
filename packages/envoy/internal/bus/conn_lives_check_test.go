@@ -16,10 +16,8 @@ import (
 
 // shortReconnectWait is the reconnect wait (WithReconnectWait) of each client of this package's
 // tests whose row waits for nats.go to reconnect it: after a cut, a held handshake, a stopped or a
-// restarted server, in this file, connection_changed_test.go, publish_ended_context_test.go,
-// bounded_handshake_test.go, bounded_handshake_inbox_test.go, window_pin_handshake_test.go and
-// send_core_reconnect_test.go. Every row that sets it waits for the reconnect it needs, and no
-// verdict reads how long a reconnect took: the shortened wait only brings the reconnect sooner.
+// restarted server. Every row that sets it waits for the reconnect it needs, and no verdict reads
+// how long a reconnect took: the shortened wait only brings the reconnect sooner.
 const shortReconnectWait = 10 * time.Millisecond
 
 // A connection life ends as soon as its status listener receives a drop report. nats.go drops a
@@ -28,8 +26,7 @@ const shortReconnectWait = 10 * time.Millisecond
 // report was missed; removing the listener stands in for that missed report.
 //
 // The row drives the watch itself (its client's clock, a fake the row never moves, holds off every
-// client timer, the watch's period among them, and none of the waits between a connect's tries,
-// which run on its client's dial clock, WithDialClock, the real clock here) and decides by events:
+// client timer, the watch's period among them) and decides by events:
 //   - one missed report: a listener removed before one drop leaves the old life current until one
 //     check ends it; the windows it carried are refused and a fresh window pins;
 //   - a drop between the life and connected reads: the old life closes before the pin can record it,
@@ -52,12 +49,11 @@ const shortReconnectWait = 10 * time.Millisecond
 // through Until and Receive (the second row's hooks through waitInHook), and the first send of a
 // window not yet pinned through firstSend, since that send's wait for a connection is on the held
 // window clock, which only a pin ends. Each gives up only when NATS does not change state or a pin
-// never comes, and names what it waited for. The first and the third clients redial
-// shortReconnectWait apart (WithReconnectWait), so a row waits for each reconnect it stages as long
-// as nats.go takes and no longer, and no verdict reads how long one took; the second's client waits
-// heldReconnectWait, which the row never waits out, and the row forces the one attempt it stages
-// (Conn.ForceReconnect). The three rows run at once, each on a client and a hold of its own, and
-// nothing they change is shared: the watch's period is on each client's own clock.
+// never comes, and names what it waited for. The first and the third clients wait
+// shortReconnectWait (WithReconnectWait); the second's client waits heldReconnectWait, which the
+// row never waits out, and the row forces the one attempt it stages (Conn.ForceReconnect). The
+// three rows run at once, each on a client and a hold of its own, and nothing they change is
+// shared: the watch's period is on each client's own clock.
 func TestAConnectionsOwnCheckKeepsALifeAfterACleanReconnect(t *testing.T) {
 	t.Parallel()
 	t.Run("one missed report", func(t *testing.T) {
@@ -203,10 +199,8 @@ func TestAConnectionsOwnCheckKeepsALifeAfterACleanReconnect(t *testing.T) {
 // answered ErrUnavailable although its connection never dropped after its pin.
 //
 // The client's clock, a fake the row never moves, holds off every client timer, the watch's own
-// period among them, and none of the waits between a connect's tries (those run on the client's
-// dial clock, WithDialClock, the real clock here), so only the row's check runs; its client
-// redials shortReconnectWait apart (WithReconnectWait), and the row waits for the reconnect it
-// stages through testwait (waitForReconnect), reading no duration.
+// period among them, so only the row's check runs, and the row waits for the reconnect it stages
+// through testwait (waitForReconnect).
 func TestAConnectionsCheckKeepsALifePinnedAfterItsRead(t *testing.T) {
 	t.Parallel()
 	client, hold := heldHandshakeClient(t, WithWindowClock(clocktest.Held()), WithClock(clocktest.Held()), WithReconnectWait(shortReconnectWait))

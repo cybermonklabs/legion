@@ -39,9 +39,7 @@ import (
 // lock. Only then does it let the two requests go on and call the forward's Wait. Each answers
 // within the attempt held then (HandshakeHold.AnswersWithinAttempt): the probe and the consumer
 // request with the responder's answer, the forward nil. Every inbox is gone once the hold is
-// released. The client redials shortReconnectWait apart (WithReconnectWait), so the hold takes its
-// reconnect as soon as nats.go makes it, and no verdict reads how long that took; each flush ends
-// at the server's PONG, within the shared wait (testnats.Context).
+// released. Each flush ends at the server's PONG, within the shared wait (testnats.Context).
 //
 // The controls: the three inboxes are subscribed before the hold; once the three have answered,
 // AnswersWithinAttempt reads that the lock is still held and that no later attempt has reached the
@@ -54,10 +52,9 @@ import (
 // The forward's window, a minute from its send, is armed on the client's clock (WithClock), a fake
 // the row never moves (clocktest.Held), so it never ends the send or Wait: only the stream's
 // acknowledgement does, however long the stream takes. The same fake holds off every client timer,
-// the client's life check (lifeCheckEvery) among them, and none of the waits between a connect's
-// tries (those run on the client's dial clock, WithDialClock, the real clock here), so nothing but
-// nats.go's report ends the life the row waits on. The row waits for the send to return through
-// the shared wait (testwait.Returns), which names a send that does not.
+// the client's life check (lifeCheckEvery) among them, so nothing but nats.go's report ends the
+// life the row waits on. The row waits for the send to return through the shared wait
+// (testwait.Returns), which names a send that does not.
 func TestAClientsRequestAnsweredOnceItsLinkChangedEndsItsInboxOffItsGoroutine(t *testing.T) {
 	t.Parallel()
 	client, hold := heldHandshakeClient(t, WithClock(clocktest.Held()), WithReconnectWait(shortReconnectWait))

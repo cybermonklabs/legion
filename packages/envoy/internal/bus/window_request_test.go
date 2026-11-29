@@ -23,8 +23,7 @@ import (
 
 // requestClient starts a NATS server of the test's own and connects a client that owns the
 // notification stream, which captures every agent subject, under options of the test's own,
-// through bus.ConnectLettingRetries, so no retry of its constructor waits on the fake of a row
-// passing WithClock, whichever clock holds that retry.
+// through bus.ConnectLettingRetries.
 func requestClient(t *testing.T, options ...bus.ConnectOption) (*testnats.Server, string, *bus.Client) {
 	t.Helper()
 	server, url := testnats.Start(t)
@@ -524,11 +523,9 @@ func TestManyRequestsInFlightOnOneWindowEachTakeTheirOwnAnswer(t *testing.T) {
 // the old life as current would flush a reconnecting connection, whose flush timeout is on the
 // window fake the row no longer moves, and never return. The client's own clock (WithClock) is a
 // fake the row never moves, which holds off every client timer, its life check (lifeCheckEvery)
-// among them, and none of the waits between a connect's tries (those run on the client's dial
-// clock, WithDialClock, the real clock here): the stopped server's relay still takes each redial,
-// which nats.go counts as a reconnect before the handshake fails, so the check would end the life
-// too. So a window whose life does not end at nats.go's report fails the row at that wait's
-// give-up.
+// among them: the stopped server's relay still takes each redial, which nats.go counts as a
+// reconnect before the handshake fails, so the check would end the life too. So a window whose life
+// does not end at nats.go's report fails the row at that wait's give-up.
 func TestProbeAnswersWhetherTheWindowsConnectionStillAnswers(t *testing.T) {
 	t.Parallel()
 	const silentTimeout = 200 * time.Millisecond
@@ -662,19 +659,16 @@ func startedBy(root uint64) []string {
 // reconnects and never closes (MaxReconnect -1), so the wait dials none of its own; and a write
 // nats.go held for the reconnect is caught by the marker below. Each wait for a connection re-reads
 // the connection on the client's own clock (reconnectRecheck, WithClock), a second fake the row
-// never moves (which holds every client timer, while no retry of the constructor waits on it,
-// whichever clock holds that retry, since requestClient connects through
-// bus.ConnectLettingRetries), so a wait in progress shows there as a recheck armed
-// one bus.ReconnectRecheck past the fake's moment, gone once the wait ends; the row reads the first
-// send's own wait there as it blocks, the control that this state shows a wait. Once the client has
-// reconnected (it redials shortReconnectWait apart, WithReconnectWait, and no verdict reads how
-// long that took), the window pinned to the live connection sends the marker, a message of its own
-// on the same subject, on the client's connection, on which nats.go writes what it held for the
-// reconnect ahead of anything sent after it. Once the stream has acknowledged the marker, the
-// server itself
-// (StoredOn) holds the marker alone on that subject: a send held for the reconnect would be stored
-// ahead of it. The marker's wait for its acknowledgement runs on an acknowledgement clock the row
-// never moves (WithPublishAcknowledgementClock), so only the stream's acknowledgement answers it.
+// never moves (which holds every client timer), so a wait in progress shows there as a recheck
+// armed one bus.ReconnectRecheck past the fake's moment, gone once the wait ends; the row reads the
+// first send's own wait there as it blocks, the control that this state shows a wait. Once the
+// client has reconnected, the window pinned to the live connection sends the marker, a message of
+// its own on the same subject, on the client's connection, on which nats.go writes what it held for
+// the reconnect ahead of anything sent after it. Once the stream has acknowledged the marker, the
+// server itself (StoredOn) holds the marker alone on that subject: a send held for the reconnect
+// would be stored ahead of it. The marker's wait for its acknowledgement runs on an acknowledgement
+// clock the row never moves (WithPublishAcknowledgementClock), so only the stream's acknowledgement
+// answers it.
 func TestAWindowSendsNothingPastItsDeadline(t *testing.T) {
 	t.Parallel()
 	windows := clocktest.New(time.Now())

@@ -31,9 +31,7 @@ import (
 // server does not answer, and a check that read the caller's wall deadline on the client's clock,
 // or the window's end by that clock's present, would refuse a live publish. Each subtest runs at
 // once with the others, on a client of its own whose clock is a clocktest.Fake, built through
-// ConnectLettingRetries (so no retry of its constructor waits on the subtest's fake, whichever
-// clock holds that retry, while every client timer stays on it), so a window there ends where the
-// subtest moves the fake and nowhere else, and no verdict reads how long anything took:
+// ConnectLettingRetries, so a window there ends where the subtest moves the fake and nowhere else:
 //   - a forward's flush ends at its window on the client's clock: on a server of the subtest's own
 //     whose traffic it freezes (testnats.Server.Freeze), so the client's connection stays up and
 //     the flush's PING goes unanswered, StartRequestStoredTo arms the forward's window on the fake
@@ -69,8 +67,7 @@ import (
 //     again, subscribes, and lets the wait go. The publish reads its bound open through the bound's
 //     context, which nothing has ended, publishes, the server confirms the publish, and the
 //     subscriber receives it. A read of the bound by the held clock's present would find it spent
-//     half an hour before, and refuse the publish as ErrWindowEndedBeforePublish. The client redials
-//     shortReconnectWait apart (WithReconnectWait), and no verdict reads how long that took.
+//     half an hour before, and refuse the publish as ErrWindowEndedBeforePublish.
 //
 // Each frozen server thaws in its subtest's cleanup, before the client closes. Each wait is the
 // shared one's (testwait), with no span of the subtest's own.
