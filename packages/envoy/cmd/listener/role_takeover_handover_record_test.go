@@ -210,6 +210,7 @@ func TestAHandedOverMessageKeepsOneIdentityAcrossHops(t *testing.T) {
 			got = published{item: item, msgID: msgID}
 			return bus.StoredAck{Sequence: seq + 100}, nil
 		}}
+		holdDeliveryBounds(&cfg)
 		if err := handOverDirectFrame(t.Context(), cfg, previous, successor, frame, seq); err != nil {
 			t.Fatalf("hand %s's frame %d over to %s: %v", previous, seq, successor, err)
 		}

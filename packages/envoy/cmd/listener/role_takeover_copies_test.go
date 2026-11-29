@@ -93,9 +93,13 @@ func (c *copiesClock) unpin() {
 // stand-ins of the sessions it serves as main relays them - with two clocks a row can move: the
 // session registry's (sessionClock), which judges a record live, unresponsive or gone on the
 // compiled windows, and the listener's (listenerClock), which the relays copy when they start, so
-// it is set before they do (startSessionRelays). The session bucket keeps a record past the gone
-// horizon, as a deployment does, so a holder past the live window reads unresponsive and keeps
-// its claim.
+// it is set before they do (startSessionRelays). The bounds of the listener's configuration - the
+// write window of a takeover or handover record, the read bound of a claim and of a session's
+// record - hold on a third clock, which nothing moves unless a row moves it (bounds,
+// holdRigDeliveryBounds), while the configuration's pauses run on the real clock; it too is set
+// before the relays start. The routes' own bounds hold the same way (holdRouteBounds). The
+// session bucket keeps a record past the gone horizon, as a deployment does, so a holder past the
+// live window reads unresponsive and keeps its claim.
 type copiesRig struct {
 	*relayRig
 	// ctx is the context of the sweeps a row runs (sweepPass): the test binary's deadline less the
@@ -103,6 +107,10 @@ type copiesRig struct {
 	ctx           context.Context
 	sessionClock  *stateClock
 	listenerClock *copiesClock
+	// bounds is the clock the listener's configuration holds its own bounds on
+	// (listenerDeliveryHandlerConfig.clock), which a row moves past a bound its verdict needs
+	// ended.
+	bounds *heldBounds
 }
 
 func newCopiesRig(t *testing.T) *copiesRig {
@@ -129,6 +137,9 @@ func newCopiesRig(t *testing.T) *copiesRig {
 	consumers.deps.known = openKnownSessionsOn(t, client.Conn, time.Now)
 	consumers.deps.delivery.known = consumers.deps.known
 	consumers.harness.config.known = consumers.deps.known
+	// The configuration's own bounds hold on a clock nothing moves, in the routes' copy and the
+	// harness's, set once every other seam is and before the relays take their copy.
+	bounds := holdRigDeliveryBounds(t, consumers)
 	relays, err := startSessionRelays(consumers.deps.consumers, *consumers.deps.delivery)
 	if err != nil {
 		t.Fatalf("start the session relays: %v", err)
@@ -142,6 +153,7 @@ func newCopiesRig(t *testing.T) *copiesRig {
 		ctx:           testwait.Context(t),
 		sessionClock:  sessionClock,
 		listenerClock: listenerClock,
+		bounds:        bounds,
 	}
 }
 

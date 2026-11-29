@@ -33,11 +33,16 @@ import (
 const crashTakeoverLane = "notifications.envoy.takeover."
 
 // crashRig is one listener - its /v1 routes, its session relays, its role lane and the kept lane's
-// sweep - over a stream of its own (testnats.URL hands each row an account of its own). Its clock
-// (cfg.now) is a stateClock the row moves, set before the relays, the role forwarder and the role
-// lane took their copies of the configuration, and its forwards (cfg.forwardRole) pass a hold a
-// row can set (holdForward). The session registry keeps the real clock, so a session the row
-// registered stays live whatever the row does to the listener's clock.
+// sweep - over a stream of its own (testnats.URL hands each row an account of its own). It has
+// three clocks, each set before the relays, the role forwarder and the role lane took their copies
+// of the configuration. The listener's (cfg.now) is a stateClock the row moves: a kept copy's age
+// and a takeover record's life are measured by it. The configuration's own bounds (cfg.clock) hold
+// on a clock nothing moves unless the row moves it (bounds, holdDeliveryBounds), so no pass, sweep,
+// handover or relay's copy of the row ends on a bound a loaded machine outlasted, while its pauses
+// run on the real clock. The routes' bounds (deps.clock) hold the same way, or run on the clock
+// the row gave (crashRouteClock). Its forwards (cfg.forwardRole) pass a hold a row can set
+// (holdForward). The session registry keeps the real clock, so a session the row registered stays
+// live whatever the row does to the listener's clock.
 //
 // Its routes answer under two machine ids. mux is the listener's own: a session that registers
 // through it is relayed here, to its stand-in. away is the routes of a machine whose listener is
@@ -51,9 +56,12 @@ type crashRig struct {
 	// binary's deadline less the shared wait's margin (testwait.Context), ended with the row. A
 	// helper a row calls that takes t and no context (waitForKeptRoleMessage, awaitAcked) makes
 	// its calls under a testwait.Context of its own, which ends at the same moment.
-	ctx       context.Context
-	url       string
-	clock     *stateClock
+	ctx   context.Context
+	url   string
+	clock *stateClock
+	// bounds is the clock the listener's configuration holds its own bounds on (cfg.clock), which
+	// a row moves past a bound its verdict needs ended.
+	bounds    *heldBounds
 	harness   listenerDeliveryHarness
 	deps      *listenerDeps
 	mux       *http.ServeMux
@@ -86,7 +94,10 @@ func crashKeptScanMax(n int) crashRigOption {
 // crashRouteClock puts the listener's /v1 routes on c (listenerDeps.clock): the budget a claim
 // gives its store work (sendRequestBudget) and the reads under it, which a row then ends by
 // moving c. A rig given none holds its routes' bounds on a clock nothing moves
-// (holdRouteBounds), so no row is answered by a budget a loaded machine outlasted.
+// (holdRouteBounds), so no row is answered by a budget a loaded machine outlasted. Either way the
+// bounds of the work a claim hands the listener's configuration - its takeover record's write,
+// its passes and its handover - hold on the rig's own clock (crashRig.bounds), which c does not
+// move.
 func crashRouteClock(c clock.Clock) crashRigOption {
 	return func(s *crashRigSettings) { s.routeClock = c }
 }
@@ -120,6 +131,8 @@ func newCrashRigOn(t *testing.T, url string, options ...crashRigOption) *crashRi
 		}
 		return forward(subject, item, msgID, timeout)
 	}
+	// Set before the forwarder, the relays and the role lane below copy the configuration.
+	rig.bounds = holdDeliveryBounds(cfg)
 	*cfg = wireTestRoleForwarder(t, *cfg)
 	delivery, err := connectSessionDelivery([]string{url},
 		inactiveThresholdFor(rig.harness.sessions, defaultSessionReapInterval, defaultSessionConsumerSweepInterval),
@@ -149,7 +162,9 @@ func newCrashRigOn(t *testing.T, url string, options ...crashRigOption) *crashRi
 		holdRouteBounds(rig.deps)
 	} else {
 		// The row moves its own route clock past the claim's budget; a registration's consumer
-		// calls, which no such row times, still hold their bound on a clock nothing moves.
+		// calls (sessionDelivery.clock), which no such row times, still hold their bound on a
+		// clock nothing moves. That is the session delivery's clock: the configuration's own
+		// bounds are held above (rig.bounds), whichever clock the routes are on.
 		delivery.clock = clocktest.Held()
 	}
 	rig.mux = http.NewServeMux()
@@ -176,15 +191,17 @@ func newCrashRigOn(t *testing.T, url string, options ...crashRigOption) *crashRi
 func (rig *crashRig) cfg() listenerDeliveryHandlerConfig { return rig.harness.config }
 
 // anotherListener is a second listener of the deployment over the same stream - another task, or
-// this one started again - with a connection, caches and guards of its own, on the row's clock. It
-// shares the rig's takeover seams, since a row's fault is a point every listener of the deployment
-// passes.
+// this one started again - with a connection, caches and guards of its own, on the row's clock,
+// and its own bounds held on a clock of its own that nothing moves (holdDeliveryBounds), as a
+// second process has its own. It shares the rig's takeover seams, since a row's fault is a point
+// every listener of the deployment passes.
 func (rig *crashRig) anotherListener() listenerDeliveryHandlerConfig {
 	rig.t.Helper()
 	cfg := newListenerDeliveryHarnessOn(rig.t, setupPublishTestClient(rig.t)).config
 	cfg.now = rig.clock.Now
 	cfg.takeoverFaults = rig.harness.config.takeoverFaults
 	cfg.keptScanMax = rig.harness.config.keptScanMax
+	holdDeliveryBounds(&cfg)
 	return wireTestRoleForwarder(rig.t, cfg)
 }
 

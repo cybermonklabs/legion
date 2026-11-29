@@ -31,19 +31,24 @@ const recipientSender = "ses_sender"
 
 // recipientRig is the publish route over one NATS server, with the known-session store the counts
 // read on a clock of its own (knownSessionRig), as main wires the route with every store open, and
-// the routes' bounds held on a clock nothing moves (holdRouteBounds).
+// the routes' bounds and the bounds of the delivery configuration each held on a clock nothing
+// moves (holdRouteBounds, holdRigDeliveryBounds).
 type recipientRig struct {
 	*knownSessionRig
 }
 
 func newRecipientRig(t *testing.T) *recipientRig {
 	t.Helper()
-	return recipientRigOver(newKnownSessionRig(t))
+	return recipientRigOver(t, newKnownSessionRig(t))
 }
 
-// recipientRigOver is the recipient rig over rig, its routes' bounds held (holdRouteBounds).
-func recipientRigOver(rig *knownSessionRig) *recipientRig {
+// recipientRigOver is the recipient rig over rig, its routes' bounds held (holdRouteBounds) and
+// the bounds of its delivery configuration with them (holdRigDeliveryBounds), before its first
+// request.
+func recipientRigOver(t *testing.T, rig *knownSessionRig) *recipientRig {
+	t.Helper()
 	holdRouteBounds(rig.deps)
+	holdRigDeliveryBounds(t, rig.sessionConsumerRig)
 	return &recipientRig{knownSessionRig: rig}
 }
 
@@ -405,7 +410,7 @@ func TestAPublishCountsOnlyFromCopiesThatCanBeServed(t *testing.T) {
 // publish path's, however long the publishes take.
 func TestAHundredPublishesSendNoJetStreamAPIRequest(t *testing.T) {
 	t.Parallel()
-	rig := recipientRigOver(newQuietKnownSessionRig(t))
+	rig := recipientRigOver(t, newQuietKnownSessionRig(t))
 	const topic = "notifications.team.recipient-count-api-free"
 	rig.register(t, recipientSender, []string{topic})
 	// One session the known-session records alone name, stopped so that it is counted and not

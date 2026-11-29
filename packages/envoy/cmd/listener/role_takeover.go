@@ -975,8 +975,8 @@ func isWithdrawnFrame(item contracts.Envelope, msgID, role string) bool {
 // fails too, the error is returned: the forward may still be copied by a later pass or not at all.
 // That 503 is accepted deliberately. Its sender's retry gives the role's holder a second copy
 // under a new event id if a later pass does copy the forward, and that duplicate is preferred to
-// a loss nothing reports. Each publish has roleForwardTimeout of its own, as the send's window may
-// have ended while the forward was stored.
+// a loss nothing reports. Each publish has roleForwardTimeout of its own, on the listener's clock
+// (cfg.clk()), as the send's window may have ended while the forward was stored.
 //
 // Nothing is deleted. The forward stays on its holder's subject, and the mark stays on the kept
 // lane, where the walk ends it with a line of its own (judgeKeptRoleCopy), so a later reader sees
@@ -1004,7 +1004,7 @@ func withdrawLateForward(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 	}
 	var failed error
 	for attempt := range 2 {
-		publishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), roleForwardTimeout)
+		publishCtx, cancel := clock.WithShownTimeout(cfg.clk(), context.WithoutCancel(ctx), roleForwardTimeout)
 		ack, err := publishPastInProcess(publishCtx, cfg.clk(), func() (bus.StoredAck, error) {
 			if faults.withdrawPublish != nil {
 				if err := faults.withdrawPublish(role); err != nil {
@@ -1145,14 +1145,15 @@ func relayClaimHolder(ctx context.Context, cfg listenerDeliveryHandlerConfig, ro
 }
 
 // relayCopyFrame is the session relay's copy of a frame (keepTakenRoleFrame) within
-// roleKeepPublishWindow, or the error the relayCopy seam forces.
+// roleKeepPublishWindow on the listener's clock (cfg.clk()), or the error the relayCopy seam
+// forces.
 func relayCopyFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, seq uint64) error {
 	if refuse := cfg.takeoverFaults.faults().relayCopy; refuse != nil {
 		if err := refuse(role, seq); err != nil {
 			return err
 		}
 	}
-	copyCtx, cancel := context.WithTimeout(ctx, roleKeepPublishWindow)
+	copyCtx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, roleKeepPublishWindow)
 	defer cancel()
 	return keepTakenRoleFrame(copyCtx, cfg, role, item, seq)
 }

@@ -39,7 +39,10 @@ var errDelivererRefused = errors.New("the row refused this call")
 // holder past the live window still has a record. The publish route's confirmation record is set,
 // so a role publish goes through the route as a client's does. The rig is built as the role window
 // rig is (role_window_unchanged_test.go, newWindowRig), less the role lane, which no row here
-// publishes on.
+// publishes on. The routes' bounds and the bounds of the listener's configuration each hold on a
+// clock nothing moves (holdRouteBounds, holdRigDeliveryBounds), so a relay's claim read, its
+// copy, a takeover pass and a handover are answered by the bus and never by a bound a loaded
+// machine outlasted.
 //
 // The session relay's two seams (relayClaimRead, relayCopy) count every call and answer nil unless
 // a row refuses them, so a row reads how many claim reads the relay made; beforeCopy stops every
@@ -66,8 +69,11 @@ func newDelivererRig(t *testing.T) *delivererRig {
 	t.Cleanup(client.Close)
 	clock := &stateClock{}
 	consumers := newSessionConsumerRigOn(t, client, url, session.WithSessionTTL(2*session.GoneHorizon), session.WithSessionClock(clock.Now))
-	// The routes' bounds hold on a clock nothing moves (holdRouteBounds), set before any request.
+	// The routes' bounds hold on a clock nothing moves (holdRouteBounds), set before any request,
+	// and so do the bounds of the listener's configuration (holdRigDeliveryBounds), set before the
+	// relays take their copy of it.
 	holdRouteBounds(consumers.deps)
+	holdRigDeliveryBounds(t, consumers)
 	relays, err := startSessionRelays(consumers.deps.consumers, consumers.harness.config)
 	if err != nil {
 		t.Fatalf("start the session relays: %v", err)
@@ -756,13 +762,15 @@ func newRelayBench(b *testing.B) *relayBench {
 	b.Cleanup(attemptCache.Stop)
 	met := metrics.New()
 	logger := logging.NewWithWriter("relay-bench", io.Discard)
-	// The configuration newListenerDeliveryHarnessOn builds, which takes a *testing.T.
+	// The configuration newListenerDeliveryHarnessOn builds, which takes a *testing.T, with its own
+	// bounds held on a clock nothing moves (newHeldBounds), as every rig of these files holds them.
 	cfg := wireRoleForwarder(listenerDeliveryHandlerConfig{
 		client:              client,
 		forwardRole:         startRoleForward(client),
 		registry:            registry,
 		sessions:            sessions,
 		machineID:           "test-machine",
+		clock:               newHeldBounds(),
 		dedupeCache:         dedupeCache,
 		attemptCache:        attemptCache,
 		logger:              logger,

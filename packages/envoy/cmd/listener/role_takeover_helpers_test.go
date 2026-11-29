@@ -2,7 +2,7 @@ package main
 
 // The test helpers the takeover copy's rows share: a role claim and a role's release through the
 // listener's own routes, what the stream holds on a subject, each message with its envelope, and
-// the clock a rig's routes hold their bounds on.
+// the clocks a rig's routes and its delivery configuration hold their bounds on.
 
 import (
 	"bytes"
@@ -22,6 +22,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
@@ -645,4 +646,95 @@ func holdRouteBounds(d *listenerDeps) *listenerDeps {
 		d.consumers.clock = held
 	}
 	return d
+}
+
+// heldBounds is the clock a rig gives a listener's delivery configuration
+// (listenerDeliveryHandlerConfig.clock, holdDeliveryBounds). It is two clocks in one.
+//
+// Its deadline contexts (WithTimeout, WithTimeoutCause, WithDeadline) and its Now are those of
+// one clocktest.Held fake, which it embeds. Nothing moves that fake unless a row moves it, so no
+// bound the configuration's work arms on it ends by itself: the write window of a takeover or a
+// handover record (takeoverRecordWindow), the read bound of a role's claim and of a session's
+// record (roleHolderReadTimeout), a pass's read of a known-session record (handoverReadBound),
+// the relay's copy of a frame to the kept lane (roleKeepPublishWindow, relayCopyFrame), the
+// withdrawal of a late forward (roleForwardTimeout) and the agent delivery's session read
+// (deliverySessionReadTimeout). A takeover pass, a sweep, a handover, a keep and a relay's copy
+// are answered by the bus and the code under test, however long a loaded machine takes over
+// them, and never by a bound that machine outlasted. That is INFRA-3149 R4: each product timer a
+// test depends on reads the test's clock. The kept lane's own windows (roleKeepPublishWindow at
+// a keep, roleKeepHolderWindow, roleKeepDrainWindow, roleKeepHandoverWindow in role_keep.go) stay
+// on the machine's clock: no rig of these files holds them.
+// Held reads the wall clock, as the real clock does, so every moment the code stamps or judges
+// from Now is the machine's until a row moves the fake.
+//
+// Its pauses (Sleep) and its timers (After, NewTimer, AfterFunc) are clock.Real's. A pause of
+// the configuration's work delays a row and never decides it: a publish's wait while the stream
+// holds an earlier send of it in process (inProcessPause), a handover's backoff after a walk
+// that failed (roleKeepDrainBackoff), and its wait while another walk has the lane
+// (bus.KeptRoleClaimWindow). On the fake such a pause would end only when a row moved it, so a
+// row that reaches one only on a loaded machine would wait until the test binary's deadline.
+//
+// A row whose verdict needs one of the bounds to end waits until the code has armed it
+// (AwaitArmed, AwaitArmedAt) and moves the fake past it (Advance, Set), as a row moves its route
+// clock. A row that asserts a pause puts a clocktest.Fake of its own in the configuration.
+type heldBounds struct {
+	*clocktest.Fake
+	pauses clock.Clock
+}
+
+var _ clock.Clock = (*heldBounds)(nil)
+
+// newHeldBounds is a heldBounds whose fake nothing has moved.
+func newHeldBounds() *heldBounds {
+	return &heldBounds{Fake: clocktest.Held(), pauses: clock.Real()}
+}
+
+func (c *heldBounds) Sleep(ctx context.Context, d time.Duration) error { return c.pauses.Sleep(ctx, d) }
+
+func (c *heldBounds) After(d time.Duration) <-chan time.Time { return c.pauses.After(d) }
+
+func (c *heldBounds) NewTimer(d time.Duration) clock.Timer { return c.pauses.NewTimer(d) }
+
+func (c *heldBounds) AfterFunc(d time.Duration, f func()) clock.Timer {
+	return c.pauses.AfterFunc(d, f)
+}
+
+// holdDeliveryBounds puts cfg's own bounds on a heldBounds of its own (newHeldBounds) and
+// returns it, for a row that must end one of them. A configuration is copied by value - by the
+// role forwarder (wireRoleForwarder), the session relays (startSessionRelays), a delivery handler
+// (coreNATSDeliveryHandler) and every sweep, pass and handover handed one - so it is called
+// before each of those copies is taken, or the copy is built again after it
+// (holdHarnessDeliveryBounds).
+func holdDeliveryBounds(cfg *listenerDeliveryHandlerConfig) *heldBounds {
+	held := newHeldBounds()
+	cfg.clock = held
+	return held
+}
+
+// holdHarnessDeliveryBounds is holdDeliveryBounds for the configuration of a delivery harness
+// (newListenerDeliveryHarnessOn), which copied it three times before it returned: into its role
+// forwarder and into its two handlers. Each is built again here from the configuration that
+// carries the clock, the forwarder first (wireTestRoleForwarder), so the handlers and every later
+// copy of harness.config hand their forwards to it. It is called before the harness runs any
+// work, and before a rig takes its own copies of harness.config.
+func holdHarnessDeliveryBounds(t *testing.T, harness *listenerDeliveryHarness) *heldBounds {
+	t.Helper()
+	held := holdDeliveryBounds(&harness.config)
+	harness.config = wireTestRoleForwarder(t, harness.config)
+	harness.handler = durableTestHandler(t, harness.config)
+	harness.coreHandler = coreNATSDeliveryHandler(harness.config)
+	return held
+}
+
+// holdRigDeliveryBounds is holdHarnessDeliveryBounds for a session-consumer rig
+// (newSessionConsumerRigOn), which keeps its configuration twice: the harness's (harness.config),
+// which a row copies for a sweep, a pass or the session relays, and the one its routes read at
+// each request (deps.delivery). Both get the one clock and the forwarder wired with it. It is
+// called before the rig's first request and before its relays start.
+func holdRigDeliveryBounds(t *testing.T, rig *sessionConsumerRig) *heldBounds {
+	t.Helper()
+	held := holdHarnessDeliveryBounds(t, &rig.harness)
+	rig.deps.delivery.clock = held
+	rig.deps.delivery.roleForwards = rig.harness.config.roleForwards
+	return held
 }

@@ -73,6 +73,7 @@ func newGrantGuardRig(t *testing.T) *grantGuardRig {
 		t.Fatalf("wait for the session registry's cache: %v", err)
 	}
 	deps := holdRouteBounds(withRoleClaimDrain(t, &listenerDeps{client: client, registry: registry, sessions: sessions, consumers: setupSessionConsumers(t, client)}))
+	holdDeliveryBounds(deps.delivery)
 	logs := &cmdtest.LockedBuffer{}
 	logger := logging.NewWithWriter("test", logs)
 	rig := &grantGuardRig{
@@ -374,8 +375,9 @@ func TestTheGrantGuardRefusesWhileThisListenersRenewalsFailOrItsCopyIsStale(t *t
 		rig.seed(t, holder, role)
 		ageRoleClaim(t, rig.deps, role, 2*rig.liveWindow())
 		restarted := unreadRegistry(t, rig.client, rig.clock)
-		set := roleSetHandler(holdRouteBounds(withRoleClaimDrain(t, &listenerDeps{client: rig.client, registry: restarted, sessions: rig.deps.sessions})),
-			"test-machine", logging.NewWithWriter("test", rig.logs))
+		restartedDeps := holdRouteBounds(withRoleClaimDrain(t, &listenerDeps{client: rig.client, registry: restarted, sessions: rig.deps.sessions}))
+		holdDeliveryBounds(restartedDeps.delivery)
+		set := roleSetHandler(restartedDeps, "test-machine", logging.NewWithWriter("test", rig.logs))
 		if err := restarted.RoleClaimRepair().Err(); err == nil || err.Error() != "no whole read of the role claims has completed" {
 			t.Fatalf("the restarted listener's repair error is %v, want that no whole read has completed", err)
 		}

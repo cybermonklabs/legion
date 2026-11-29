@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -69,9 +70,9 @@ func sessionSuccessorsHandler(d *listenerDeps) http.HandlerFunc {
 			writeJSONError(w, http.StatusBadRequest, "session_id is required", "session_id")
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), sendRequestBudget)
+		ctx, cancel := d.clk().WithTimeout(r.Context(), sendRequestBudget)
 		defer cancel()
-		principal, successors, err := handoverSuccessors(ctx, d.client, d.known, sessionID)
+		principal, successors, err := handoverSuccessors(ctx, d.clk(), d.client, d.known, sessionID)
 		if err != nil {
 			writeBusUnavailable(w, fmt.Errorf("read the sessions that replaced session %s: %w", sessionID, err))
 			return
@@ -104,8 +105,8 @@ func sessionSuccessorsHandler(d *listenerDeps) http.HandlerFunc {
 // answer (principalUnavailable: its bucket is not open, or it has no store). A read that did not
 // answer - one the request's budget ended before the whole chain was read among them - is the
 // error, never a list that names part of the chain.
-func handoverSuccessors(ctx context.Context, client *bus.Client, known *session.KnownSessions, sessionID string) (string, []string, error) {
-	principal, state, err := recordedPrincipal(ctx, known, sessionID)
+func handoverSuccessors(ctx context.Context, clk clock.Timeouts, client *bus.Client, known *session.KnownSessions, sessionID string) (string, []string, error) {
+	principal, state, err := recordedPrincipal(ctx, clk, known, sessionID)
 	if err != nil || state != principalRecorded {
 		return "", []string{}, err
 	}
@@ -123,7 +124,7 @@ func handoverSuccessors(ctx context.Context, client *bus.Client, known *session.
 					continue
 				}
 				named[successor] = true
-				other, state, err := recordedPrincipal(ctx, known, successor)
+				other, state, err := recordedPrincipal(ctx, clk, known, successor)
 				if err != nil {
 					return "", nil, err
 				}

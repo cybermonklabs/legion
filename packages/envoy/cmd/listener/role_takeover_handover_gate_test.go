@@ -479,16 +479,18 @@ func TestTheHandoverGateRefusesWhatNoRegistrationAttests(t *testing.T) {
 			t.Fatalf("write %s's record as an earlier build does: %v", sessionID, err)
 		}
 	}
+	// Each read of a known-session record is bounded (handoverReadBound) on the clock the caller
+	// passes; these calls pass one nothing moves, so each read is answered by the store.
 	refused := func(t *testing.T, known *session.KnownSessions, replaced, claimant, reason string) {
 		t.Helper()
-		why, err := handoverRefusal(t.Context(), request, known, replaced, claimant)
+		why, err := handoverRefusal(t.Context(), clocktest.Held(), request, known, replaced, claimant)
 		if err != nil || why == "" || !strings.Contains(why, reason) {
 			t.Errorf("handoverRefusal(%s replaced by %s) = %q, %v; want a refusal saying %q", replaced, claimant, why, err, reason)
 		}
 	}
 	unjudged := func(t *testing.T, known *session.KnownSessions, replaced, claimant string) {
 		t.Helper()
-		why, err := handoverRefusal(t.Context(), request, known, replaced, claimant)
+		why, err := handoverRefusal(t.Context(), clocktest.Held(), request, known, replaced, claimant)
 		if why != "" || !errors.Is(err, errHandoverUnjudged) {
 			t.Errorf("handoverRefusal(%s replaced by %s) = %q, %v; want %v, for the claim to be made again", replaced, claimant, why, err, errHandoverUnjudged)
 		}
@@ -528,7 +530,7 @@ func TestTheHandoverGateRefusesWhatNoRegistrationAttests(t *testing.T) {
 	})
 	t.Run("control: both sessions registered on no credential, and the claim presents none", func(t *testing.T) {
 		register(t, "ses_gate_unit_replaced_f", "ses_gate_unit_claimant_f")
-		if why, err := handoverRefusal(t.Context(), request, known, "ses_gate_unit_replaced_f", "ses_gate_unit_claimant_f"); why != "" || err != nil {
+		if why, err := handoverRefusal(t.Context(), clocktest.Held(), request, known, "ses_gate_unit_replaced_f", "ses_gate_unit_claimant_f"); why != "" || err != nil {
 			t.Errorf("handoverRefusal = %q, %v; want the handover to stand", why, err)
 		}
 	})
@@ -558,20 +560,20 @@ func TestAHandoverPassReadsAStoreThatCannotAnswerAsAnError(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			principal, stands, err := handoverStands(t.Context(), row.known, previous, successor)
+			principal, stands, err := handoverStands(t.Context(), clocktest.Held(), row.known, previous, successor)
 			if !errors.Is(err, session.ErrKnownSessionsUnavailable) || stands || principal != "" {
 				t.Errorf("handoverStands = %q, %t, %v; want no principal, not standing, and %v", principal, stands, err, session.ErrKnownSessionsUnavailable)
 			}
 		})
 	}
 	t.Run("control: both sessions registered as one principal through an open store", func(t *testing.T) {
-		principal, stands, err := handoverStands(t.Context(), known, previous, successor)
+		principal, stands, err := handoverStands(t.Context(), clocktest.Held(), known, previous, successor)
 		if err != nil || !stands || principal != "service:example-fleet" {
 			t.Errorf("handoverStands = %q, %t, %v; want service:example-fleet, standing, no error", principal, stands, err)
 		}
 	})
 	t.Run("control: the successor registered as another principal through an open store", func(t *testing.T) {
-		if _, stands, err := handoverStands(t.Context(), known, previous, stranger); err != nil || stands {
+		if _, stands, err := handoverStands(t.Context(), clocktest.Held(), known, previous, stranger); err != nil || stands {
 			t.Errorf("handoverStands = %t, %v; want not standing, no error", stands, err)
 		}
 	})

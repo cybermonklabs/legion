@@ -29,7 +29,9 @@ var unreadableRoleClaims = []struct {
 
 // openUnreadableRoleClaim stores record raw in the role bucket as role's claim, past every writer
 // that would refuse it, and returns the listener state that resolves it, wired for the publish
-// route as main wires it (withPublishRoute).
+// route as main wires it (withPublishRoute), with the routes' bounds and the bounds of its
+// delivery configuration each held on a clock nothing moves (holdRouteBounds,
+// holdDeliveryBounds).
 func openUnreadableRoleClaim(t *testing.T, role, record string) (*listenerDeps, *store.Registry) {
 	t.Helper()
 	client := setupPublishTestClient(t)
@@ -37,7 +39,9 @@ func openUnreadableRoleClaim(t *testing.T, role, record string) (*listenerDeps, 
 	if _, err := registryRoleKV(t, registry).Put(role, []byte(record)); err != nil {
 		t.Fatalf("store the claim record %q: %v", record, err)
 	}
-	return holdRouteBounds(withPublishRoute(t, &listenerDeps{client: client, registry: registry, sessions: sessions})), registry
+	state := holdRouteBounds(withPublishRoute(t, &listenerDeps{client: client, registry: registry, sessions: sessions}))
+	holdDeliveryBounds(state.delivery)
+	return state, registry
 }
 
 // assertUnreadableRoleClaimAnswer holds the answer both role routes give a claim record no read can
@@ -143,6 +147,7 @@ func TestASoftClaimOfAnUnreadableClaimRecordIsAServerErrorAndNotClaimedAgain(t *
 				t.Fatalf("register %s: %v", claimant, err)
 			}
 			deps := withRoleClaimDrain(t, state)
+			holdDeliveryBounds(deps.delivery)
 			recorder := httptest.NewRecorder()
 			roleSetHandler(deps, "test-machine", logging.New("test")).ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/roles/set",
 				strings.NewReader(`{"session_id":"`+claimant+`","role":"`+role+`","soft":true}`)))

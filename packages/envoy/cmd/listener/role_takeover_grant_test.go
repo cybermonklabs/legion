@@ -68,8 +68,9 @@ func answeredBy(holds func(context.Context) bool) *consumerGrantAnswer {
 }
 
 // dispatchListener is a listener of the rig's deployment that connects as the grant hub's dispatch
-// user, on the row's clock and with the rig's takeover seams. Its takeover grant's answer is a
-// session delivery of its own, on that user, as main.go wires it.
+// user, on the row's clock and with the rig's takeover seams, its own bounds held on a clock of
+// its own that nothing moves (holdDeliveryBounds). Its takeover grant's answer is a session
+// delivery of its own, on that user, as main.go wires it.
 func (rig *crashRig) dispatchListener(dispatchURL string) listenerDeliveryHandlerConfig {
 	rig.t.Helper()
 	client, err := bus.ConnectOwningStream([]string{dispatchURL}, bus.WithReplicas(1))
@@ -86,6 +87,7 @@ func (rig *crashRig) dispatchListener(dispatchURL string) listenerDeliveryHandle
 	}
 	rig.t.Cleanup(delivery.close)
 	cfg.consumerGrant = answeredBy(delivery.holdsConsumerGrant)
+	holdDeliveryBounds(&cfg)
 	return wireTestRoleForwarder(rig.t, cfg)
 }
 

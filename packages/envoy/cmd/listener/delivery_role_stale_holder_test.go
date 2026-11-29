@@ -45,7 +45,10 @@ func storeSessionHeartbeat(t *testing.T, client *bus.Client, sessionID string, h
 // staleHolderRig is the rig the tests of role delivery's liveness test share: a delivery harness
 // whose role is claimed by holder, whose session entry last heartbeated since before the session
 // registry's clock, with the holder's own subscription and the role topic's exception lane already
-// subscribed.
+// subscribed. The bounds of the harness's configuration hold on a clock nothing moves
+// (holdHarnessDeliveryBounds), so the delivery's reads of the claim and of the holder's record,
+// and the handover a keep starts, are answered by the bus and never by a bound a loaded machine
+// outlasted.
 //
 // A forward the lane reports delivered is one the stream acknowledged storing on the holder's
 // agent subject (startRoleForward), which is a forward's whole answer; the rig's own core
@@ -64,6 +67,7 @@ func newStaleHolderRig(t *testing.T, role, holder string, since time.Duration) s
 	// record is since old whenever the delivery reads it.
 	sessionClock := clocktest.New(time.Now())
 	harness := newListenerDeliveryHarnessOn(t, setupPublishTestClient(t), session.WithSessionClock(sessionClock.Now))
+	holdHarnessDeliveryBounds(t, &harness)
 	storeSessionHeartbeat(t, harness.client, holder, sessionClock.Now().Add(-since))
 	if _, err := harness.registry.SetRole(holder, "test-machine", role, false); err != nil {
 		t.Fatalf("claim the role: %v", err)
@@ -253,6 +257,9 @@ func TestAPublishWithKeepFalseToAnUnclaimedRoleIsRefusedAndKeepsNothing(t *testi
 	t.Parallel()
 	const role = "reviewer"
 	harness := newListenerDeliveryHarness(t)
+	// The bounds of the configuration the publish route keeps and drains on hold on a clock
+	// nothing moves, set before the route's deps copy it (publishDeps).
+	holdHarnessDeliveryBounds(t, &harness)
 
 	refusal, _ := publishThrough(harness.publishDeps(t),
 		`{"topic":"`+contracts.RoleTopicPrefix+role+`","source":"agent","message":"the sender redelivers this itself","keep":false}`)

@@ -26,16 +26,24 @@ const (
 )
 
 // newLostLaneRig is newRelayRig with the known-session store the publish route counts its
-// recipients from, as main wires the route with every store open, and its routes' bounds held on a
-// clock nothing moves (holdRouteBounds). It returns once the registry's caches are ready
-// (store.Registry.WaitForCacheReady), the gate the listener's own start runs, with the test
-// binary's deadline as that wait's only bound (testwait.Context).
+// recipients from, as main wires the route with every store open, its routes' bounds held on a
+// clock nothing moves (holdRouteBounds) and the bounds of its delivery configuration held the same
+// way (holdRigDeliveryBounds), so a claim's takeover record, its pass and its handover, and a
+// relay's copy, are answered by the bus and never by a bound a loaded machine outlasted. It
+// returns once the registry's caches are ready (store.Registry.WaitForCacheReady), the gate the
+// listener's own start runs, with the test binary's deadline as that wait's only bound
+// (testwait.Context).
 func newLostLaneRig(t *testing.T) *relayRig {
 	t.Helper()
 	rig := newRelayRig(t)
 	rig.deps.known = openKnownSessionsOn(t, rig.harness.client.Conn, time.Now)
 	rig.deps.confirmed = newConfirmedRecord(t)
 	holdRouteBounds(rig.deps)
+	// newRelayRig started the relays over a copy of the configuration before this clock was set.
+	// A relay reads its copy only as it judges a frame of a session it relays
+	// (sessionRelays.takeOverFrame), and none is relayed before the rig's first registration, so
+	// the clock is set on that copy here.
+	rig.relays.cfg.clock = holdRigDeliveryBounds(t, rig.sessionConsumerRig)
 	if err := rig.harness.registry.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("wait for the registry's caches: %v", err)
 	}

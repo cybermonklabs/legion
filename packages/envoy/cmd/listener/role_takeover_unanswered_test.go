@@ -39,8 +39,12 @@ func TestATakeoverRecordWriteTheBusDidNotAnswerIsAnsweredAsTheBusUnanswered(t *t
 	t.Cleanup(client.Close)
 	rig := newSessionConsumerRigOn(t, client, url)
 	// The routes' bounds hold on a clock nothing moves (holdRouteBounds): what answers the claim
-	// is the record's write window, on the listener's clock below.
+	// is the record's write window, on the listener's clock below. Until the row sets that clock,
+	// the bounds of the listener's configuration hold on a clock nothing moves too
+	// (holdRigDeliveryBounds), so the control's takeover, its pass and its handover are answered
+	// by the bus.
 	holdRouteBounds(rig.deps)
+	holdRigDeliveryBounds(t, rig)
 	const role, previous, claimant = "unanswered-record", "ses_unanswered_previous", "ses_unanswered_claimant"
 	rig.subscribe(t, consumerRegistration(previous, "epoch-1"))
 	rig.subscribe(t, consumerRegistration(claimant, "epoch-1"))
@@ -55,7 +59,8 @@ func TestATakeoverRecordWriteTheBusDidNotAnswerIsAnsweredAsTheBusUnanswered(t *t
 
 	relay.stall(bus.TakeoverSubjectPrefix)
 	// The claim route reads the listener's configuration when the request comes (deps.delivery),
-	// so the clock is set on it now, after the control's handovers took their copies of it.
+	// so the row's own clock is set on it now, in place of the held one, after the control's
+	// handovers took their copies of it.
 	recordClock := clocktest.New(time.Now())
 	rig.deps.delivery.clock = recordClock
 	answered := make(chan *httptest.ResponseRecorder, 1)
