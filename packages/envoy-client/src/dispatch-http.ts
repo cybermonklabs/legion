@@ -353,16 +353,18 @@ export class DispatchCredentialEchoError extends DispatchServiceError {
  * no answer of Dispatch's, a page, a 3xx, a refusal before the key claim, an answer naming another
  * key or none, a credential failure, a transport failure after the request went out, a silence
  * cut, the deadline or the caller's stop — ends here. A write of `#send`'s (a PUT, a DELETE or
- * `sendRoute`'s write), which goes once with no key, ends here too where `#send` says it may have
- * taken effect. Dispatch's own 5xx is the reason itself, since Dispatch sends one when a write
- * fails, which can be after the write committed. This is deliberately no `DispatchServiceError`,
- * which a caller reads as a refusal Dispatch decided. `last` (also the `cause`) is what ended it,
- * so a caller still reads a 5xx's code and status there. `key` is the `Idempotency-Key` every
- * attempt of the write carried, each attempt that may have landed as one identity: a resend under
- * it, as that identity, is answered from what Dispatch stored, never written twice; a write of
- * `#send`'s carries none. The message of a keyed write always says Dispatch finishes an attempt it
- * received, and that a resend is a new command's, under a new key, so the write is to be read
- * back first; one of `#send`'s says to check whether it took effect before retrying it.
+ * `sendRoute`'s write), which carries no key and is sent again only after an answer that says
+ * nothing of it ran (`waitsOut`'s 429s, a dead token, an old build's answer of no route), ends
+ * here too where `#send` says it may have taken effect. Dispatch's own 5xx is the reason itself,
+ * since Dispatch sends one when a write fails, which can be after the write committed. This is
+ * deliberately no `DispatchServiceError`, which a caller reads as a refusal Dispatch decided.
+ * `last` (also the `cause`) is what ended it, so a caller still reads a 5xx's code and status
+ * there. `key` is the `Idempotency-Key` every attempt of the write carried, each attempt that may
+ * have landed as one identity: a resend under it, as that identity, is answered from what
+ * Dispatch stored, never written twice; a write of `#send`'s carries none. The message of a keyed
+ * write always says Dispatch finishes an attempt it received, and that a resend is a new
+ * command's, under a new key, so the write is to be read back first; one of `#send`'s says to
+ * check whether it took effect before retrying it.
  */
 export class DispatchWriteUnsettledError extends Error {
   override readonly name = "DispatchWriteUnsettledError";
@@ -1147,6 +1149,87 @@ function refusalIn(json: ParsedJson): DispatchRefusal | undefined {
 }
 
 /**
+ * How many times `#send` sends a request again after an answer Dispatch asks it to wait out
+ * (`waitsOut`), on top of the first send. Two keeps an agent's call within a few seconds of
+ * `Retry-After` while a short burst of load passes, without turning a server that stays overloaded
+ * into three times the requests. A keyed write keeps the pacing of its own asking under its key
+ * (`DispatchWriteRetry`).
+ */
+const RETRIES = 2;
+
+/** The wait when an answer to wait out asks for none: no `Retry-After`, one `retryAfterMs` cannot
+ *  read, or one that works out to no wait (`0`, or a date already past). Dispatch's own is `1`. */
+const DEFAULT_RETRY_AFTER_SECONDS = 1;
+
+/**
+ * The most a wait-out waits past `Retry-After`, a random share of it per wait, so the agents one
+ * overload refused together do not all come back in the same instant.
+ */
+const RETRY_JITTER_MS = 250;
+
+/**
+ * The `DispatchServiceError` of Dispatch's own refusal `refusal` (`refusalIn`), read from
+ * `response`: its code (`HTTP_<status>` where it names none), the answer's status, `message` (the
+ * refusal's `error` unless told), the members `refusalIn` read beside them, whether the answer
+ * carried `TEXT_REFUSAL_HEADER` (`DispatchServiceError.textRefusal`), and the wait its
+ * `Retry-After` names (`retryAfterMs`, null where it names none).
+ */
+function refusalError(
+  response: Response,
+  refusal: DispatchRefusal,
+  message = refusal.error
+): DispatchServiceError {
+  return new DispatchServiceError(
+    refusal.code ?? `HTTP_${response.status}`,
+    response.status,
+    message,
+    { ...refusal, textRefusal: response.headers.has(TEXT_REFUSAL_HEADER) },
+    retryAfterMs(response.headers) || null
+  );
+}
+
+/**
+ * Whether Dispatch's refusal `code`, answered with `status` to `method`, is one `#send` waits out
+ * (`Retry-After`) and sends again. A `429 OVERLOADED` (admission) or `429 EDIT_QUEUE_FULL` (the
+ * document writer queue) was sent before the request ran, so any method may send it again. A
+ * `503 DATABASE_BUSY` (a bound of the server's own ended a call before the database answered it)
+ * or `503 REQUEST_TIMEOUT` (the read deadline) can still come after an earlier statement of a
+ * write committed, so only a GET, the one read `#send` sends, is sent again after it; a PUT, a
+ * DELETE or `sendRoute`'s write, none of which carries a key, reads it as a write that may have
+ * taken effect (`#send`). A `500 COMMIT_OUTCOME_UNKNOWN` is never waited out: the write may have
+ * landed. Every other answer is the caller's at once. A POST or a PATCH reaches `#send` only as
+ * `sendRoute`'s write, which carries no key, so it is sent again after a 429 alone. Every other
+ * write goes through `#sendWrite`, which asks it again under its key as its table says
+ * (write-outcome.ts, where a 429 is `try-later` and a 5xx `may-have-run`), so Dispatch runs it
+ * once.
+ */
+function waitsOut(method: string, status: number, code: string | undefined): boolean {
+  if (status === 429) return code === "OVERLOADED" || code === "EDIT_QUEUE_FULL";
+  return (
+    status === 503 && method === "GET" && (code === "DATABASE_BUSY" || code === "REQUEST_TIMEOUT")
+  );
+}
+
+/**
+ * Dispatch's refusal in `response` (`refusalIn`) where `waitsOut` says `method` waits it out, else
+ * undefined. Its JSON is read from a clone, as `tokenNotLive` reads it, so the body stays whole for
+ * whoever reads an answer that comes back; a body that does not read is no refusal to wait out.
+ */
+async function refusalToWaitOut(
+  method: string,
+  response: Response
+): Promise<DispatchRefusal | undefined> {
+  const { status } = response;
+  if ((status !== 429 && status !== 503) || !isJson(response)) return undefined;
+  const text = await response
+    .clone()
+    .text()
+    .catch(() => "");
+  const refusal = refusalIn(parsedJson(response, text));
+  return refusal !== undefined && waitsOut(method, status, refusal.code) ? refusal : undefined;
+}
+
+/**
  * One attempt of a write as the loop reads it (`#write`): the table's event, and what its ending,
  * its resend and the loop's own state are read from. A wait the deadline or the caller's stop
  * ended is one too, with only its event and its stop.
@@ -1467,7 +1550,7 @@ function gatewayClears(status: number): boolean {
   return outage(status) || (status >= 200 && status < 300);
 }
 
-/** The methods of a read, and of a write sent once with no key (`PUT`, `DELETE`). */
+/** The methods of a read, and of a write sent with no key (`PUT`, `DELETE`). */
 type ReadMethod = "GET" | "PUT" | "DELETE";
 
 /** The methods of a write under a key (`WriteCall`), whose 2xx is read into its row. */
@@ -1732,13 +1815,14 @@ export interface DispatchClientOptions {
 
 /**
  * JSON HTTP client for Dispatch's native-tool API. Reads, PUTs, DELETEs and `sendRoute`'s write
- * go through `#send` with no key, each sent once, and again only after an old build's answer of
- * no route (`#noRoute`, which `#route` does not use) or as below; every other POST or PATCH goes
- * through `#sendWrite`, under one `Idempotency-Key`, on `writeRetry`'s pacing, and a person's
- * review through Cipher's proxy is such a write too, presenting the approve placeholder in the
- * credential's place on every attempt (`reviewArtifact`, `#throughProxy`). A request
- * whose broker token Dispatch says is no longer live is sent once more with a token traded
- * afresh.
+ * go through `#send` with no key, and one is sent again only after an answer Dispatch asks the
+ * client to wait out (`waitsOut`), once its `Retry-After` passes (three sends in one `#send` at
+ * most, and no wait past the client's deadline); after an old build's answer of no route
+ * (`#noRoute`, which `#route` does not use); or as below. Every other POST or PATCH goes through
+ * `#sendWrite`, under one `Idempotency-Key`, on `writeRetry`'s pacing, and a person's review
+ * through Cipher's proxy is such a write too, presenting the approve placeholder in the
+ * credential's place on every attempt (`reviewArtifact`, `#throughProxy`). A request whose broker
+ * token Dispatch says is no longer live is sent once more with a token traded afresh.
  *
  * `credential` is what every request presents: a bearer (`bearerCredential`, src/bearer.ts), or
  * what the secrets broker trades this machine's identity for, or the identity of a person signed
@@ -2263,13 +2347,18 @@ export class DispatchClient {
    *  came, an attachment's whatever its type (`RouteAnswer`, `#route`), and refuses a 2xx whose
    *  body holds a credential the request presented (`DispatchCredentialEchoError`).
    *
-   *  It sends the GET through one `#send` (once, and once more only after Dispatch answers that
-   *  the token presented is not live) and throws a refusal as `#payloadOf` throws it, an answer
-   *  of no route (`404 NOT_FOUND`, "no route for …") included: unlike every other request this
-   *  client makes, it skips `#noRoute`, so it neither sends that request again nor turns the
-   *  answer into `DispatchNoRouteError`. The caller wrote this path, and a caller-written path
-   *  Dispatch has no route for is far more often a wrong path than half of a release in progress,
-   *  so Dispatch's own refusal, which names the route, is printed as it came.
+   *  It sends the GET through one `#send`, which sends it again after Dispatch's
+   *  `429 OVERLOADED`, `429 EDIT_QUEUE_FULL`, `503 DATABASE_BUSY` or `503 REQUEST_TIMEOUT` once
+   *  its `Retry-After` passes (three sends at most, and no wait past the client's deadline), and
+   *  once more after Dispatch answers that the token presented is not live. Where it stops
+   *  sending after one of those four answers (the third, or one whose wait would pass the
+   *  deadline) it throws that refusal, with advice naming the attempts and the wait; it throws any
+   *  other refusal as `#payloadOf` throws it, an answer of no route (`404 NOT_FOUND`, "no route
+   *  for …") included: unlike every other request this client makes, it skips `#noRoute`, so it
+   *  neither sends that request again nor turns the answer into `DispatchNoRouteError`. The
+   *  caller wrote this path, and a caller-written path Dispatch has no route for is far more often
+   *  a wrong path than half of a release in progress, so Dispatch's own refusal, which names the
+   *  route, is printed as it came.
    *
    *  An answer at a cut, under a token that carries one or with `as_of` in `path`, names the cut
    *  in `Dispatch-As-Of` and each field it left out in `Dispatch-As-Of-Absent`. The body alone
@@ -2287,10 +2376,14 @@ export class DispatchClient {
    *  and answers as `readRoute` does: Dispatch's JSON, any other 2xx's body as it came, the
    *  refusal of a 2xx whose body holds a credential it presented, or Dispatch's refusal thrown,
    *  but for a write that may have taken effect, which `#send` throws as a
-   *  `DispatchWriteUnsettledError` (its comment says which). It is no write of `#write`'s: it
-   *  goes once, and once more only after Dispatch answers that the token it presented is not
-   *  live (Dispatch authenticated nothing, so nothing ran), with no redirect followed and no
-   *  `Idempotency-Key`, so a caller that repeats it decides that itself. */
+   *  `DispatchWriteUnsettledError` (its comment says which). It is no keyed write
+   *  (`#sendWrite`): it goes with no redirect followed and no `Idempotency-Key`, and is sent
+   *  again only where Dispatch says it ran nothing: after a `429 OVERLOADED` or
+   *  `429 EDIT_QUEUE_FULL`, which Dispatch answers before the request runs, once its
+   *  `Retry-After` passes (three sends at most, and no wait past the client's deadline), and once
+   *  more after Dispatch answers that the token it presented is not live (Dispatch authenticated
+   *  nothing, so nothing ran). A caller that repeats it after any other answer decides that
+   *  itself. */
   async sendRoute(method: DispatchApiMethod, path: string, body?: string): Promise<RouteAnswer> {
     return this.#route(method, path, body);
   }
@@ -3425,7 +3518,7 @@ export class DispatchClient {
       throw error;
     }
   }
-  /** A read, or a write sent once with no key (`PUT`, `DELETE`): its payload. It takes no row and
+  /** A read, or a write sent with no key (`PUT`, `DELETE`): its payload. It takes no row and
    *  no key: a keyed write goes through `#writeAnswer`. `signal` aborts it beside the client's own
    *  signal (`#send`). `read` is a read's cut, which a read of a route that answers `as_of` sends
    *  (`#read`): `as_of` goes where it names a cut, and the answer is read as the answer at that
@@ -3702,18 +3795,32 @@ export class DispatchClient {
 
   /**
    * A read, a PUT, a DELETE or `sendRoute`'s write: it presents the credential and sends the
-   * request once (`#sendOnce`), and once more where Dispatch answers that the token presented is
-   * not live (`tokenNotLive`, its `401 BROKER_TOKEN_NOT_ACTIVE`) and the credential can be told so
+   * request (`#sendOnce`), and sends it again while Dispatch's answer is one it asks the client to
+   * wait out (`waitsOut`: a `429 OVERLOADED` or `429 EDIT_QUEUE_FULL` to any method, a
+   * `503 DATABASE_BUSY` or `503 REQUEST_TIMEOUT` to a GET). Each wait is the answer's
+   * `Retry-After` (`retryAfterMs`, delay-seconds or an HTTP date), `DEFAULT_RETRY_AFTER_SECONDS`
+   * where the header is missing, unreadable or asks for no wait at all (`0`, or a date already
+   * past), plus up to `RETRY_JITTER_MS`. Because of these answers the request goes at most
+   * `RETRIES` + 1 times, three, and no wait is taken that ends past the client's deadline
+   * (`#deadlineAt`). The wait is taken on `writeRetry`'s timer (`pause`), which a test replaces,
+   * and `signal` aborts it beside the client's own signal, as it aborts each send. Giving up
+   * throws the last such refusal (`refusalError`, its `Retry-After` in `retryAfterMs`), with advice
+   * naming the attempts and the wait; every other answer goes on as below.
+   *
+   * It also sends the request once more where Dispatch answers that the token presented is not
+   * live (`tokenNotLive`, its `401 BROKER_TOKEN_NOT_ACTIVE`) and the credential can be told so
    * (`RequestCredential.stale`): the broker ended that token before it lapsed, as a person's
    * revoke of their sign-in does. The credential is told which presentation was dead, drops that
    * token alone, and presents the token it holds now, trading at the broker where it holds none;
    * the request goes again. Dispatch authenticates a request before any handler
    * runs (`brokerTokenActor`, packages/envoy/internal/dispatch/api/broker_token.go), so that 401
-   * says it did nothing. A second such answer is returned as any other refusal is. A trade the
-   * broker refuses throws out of the second presentation, so the call fails in the broker's own
-   * words, which name `agent-secrets login` after a revoke. It returns the answer and the headers
-   * of each presentation (`SentRequest`). Every other write (POST or PATCH) goes through
-   * `#write` instead.
+   * says it did nothing. The credential is told once per `#send`, whichever of its sends drew that
+   * answer, and a second such answer is returned as any other refusal is; the wait-out's three
+   * sends do not count that resend. A trade the broker refuses throws out of the next
+   * presentation, so the call fails in the broker's own words, which name `agent-secrets login`
+   * after a revoke. It returns the answer and the headers of the presentation that drew it, with
+   * the dead one where it told the credential (`SentRequest`). Every other write (POST or PATCH)
+   * goes through `#sendWrite` instead.
    *
    * A PUT, a DELETE or `sendRoute`'s write (any method but GET, a POST or a PATCH among them) is
    * a write all the same, with no key to ask again under, so the following endings, after which
@@ -3723,12 +3830,13 @@ export class DispatchClient {
    * (`tokenNotChecked`), which did nothing; no answer once the request went out (`#sendOnce`),
    * where its transport failed after it went out or the call's deadline ended it in flight; and an
    * answer whose body broke off after its status came, or whose body the deadline ended, since
-   * `#sendOnce` reads a write's body whole and the request reached whatever answered. Endings
+   * `#sendOnce` reads a write's body whole and the request reached whatever answered. A send
+   * Dispatch refused before it ran (a waited-out 429, a dead token) counts as no attempt. Endings
    * with no definitive answer are thrown as they are: the caller's own stop in flight, before the
    * answer or during its body, and a transport failure that reached no server (`reachedNothing`,
    * or a CONNECT the airlock proxy refused, `AirlockTunnelRefusedError`). A gateway's 5xx or 408
    * stays its `DispatchGatewayError`, whose advice already says the write may or may not have
-   * reached Dispatch. A GET is never unsettled: each of its endings is thrown as it came.
+   * reached Dispatch. A GET is never unsettled: each of its other endings is thrown as it came.
    */
   async #send(
     method: string,
@@ -3737,15 +3845,52 @@ export class DispatchClient {
     accept = "application/json",
     signal?: AbortSignal
   ): Promise<SentRequest> {
-    const sent = await this.#sendOnce(method, url, body, accept, signal);
-    let current: SentRequest = sent;
-    if (this.#credential.stale !== undefined && (await tokenNotLive(sent.answer))) {
-      // The presentation the dead token went out in, so the credential drops that token alone.
-      this.#credential.stale(undefined, sent.presented);
-      current = {
-        ...(await this.#sendOnce(method, url, body, accept, signal)),
-        stalePresentation: sent.presented,
-      };
+    let stalePresentation: Readonly<Record<string, string>> | undefined;
+    let current: SentRequest;
+    for (let attempt = 1; ; attempt++) {
+      let sent = await this.#sendOnce(method, url, body, accept, signal);
+      if (
+        stalePresentation === undefined &&
+        this.#credential.stale !== undefined &&
+        (await tokenNotLive(sent.answer))
+      ) {
+        // The presentation the dead token went out in, so the credential drops that token alone.
+        stalePresentation = sent.presented;
+        this.#credential.stale(undefined, sent.presented);
+        sent = await this.#sendOnce(method, url, body, accept, signal);
+      }
+      const { answer } = sent;
+      const refusal = await refusalToWaitOut(method, answer);
+      if (refusal === undefined) {
+        current = stalePresentation === undefined ? sent : { ...sent, stalePresentation };
+        break;
+      }
+      const waitMs = retryAfterMs(answer.headers) || DEFAULT_RETRY_AFTER_SECONDS * 1_000;
+      const seconds = Math.round(waitMs / 1_000);
+      const wait = waitMs + Math.random() * RETRY_JITTER_MS;
+      const refused =
+        `${refusal.error}; Dispatch refused ${attempt === 1 ? "1 attempt" : `${attempt} attempts`} ` +
+        `with ${answer.status} ${refusal.code}`;
+      if (attempt > RETRIES) {
+        throw refusalError(
+          answer,
+          refusal,
+          `${refused}, waiting out its Retry-After between them, so wait ${seconds} s ` +
+            "(Retry-After) and try again"
+        );
+      }
+      if (performance.now() + wait >= this.#deadlineAt) {
+        throw refusalError(
+          answer,
+          refusal,
+          `${refused}, and waiting the ${seconds} s it asks for (Retry-After) would pass the ` +
+            `client's deadline, so wait ${seconds} s and try again`
+        );
+      }
+      await (this.writeRetry.pause ?? pauseFor)(
+        wait,
+        signal === undefined ? this.#signal : AbortSignal.any([this.#signal, signal])
+      );
     }
     if (method === "GET" || !mayHaveReachedServer(current.answer.status)) return current;
     const refusal: unknown = await this.#response(method, url, current.answer).catch(
@@ -4439,16 +4584,7 @@ export class DispatchClient {
             requestForText(this.#baseUrl, url, DISPATCH_URL_SETTING)
           );
         }
-        throw new DispatchServiceError(
-          refusal.code ?? `HTTP_${response.status}`,
-          response.status,
-          refusal.error,
-          {
-            ...refusal,
-            textRefusal: response.headers.has(TEXT_REFUSAL_HEADER),
-          },
-          retryAfterMs(response.headers) || null
-        );
+        throw refusalError(response, refusal);
       }
       throw this.#gatewayError(method, url, response, text, "Dispatch's error JSON", writes);
     }
