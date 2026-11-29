@@ -195,8 +195,7 @@ func (r *roundTripRecorder) roomLockRuns(room string) [][]roundTrip {
 // one the call that made it runs on, whose backend a lock wait watches
 // (storetest.WaitForQueuedBehind). pgx reports a trip as it starts, before the server answers, so
 // the connection is named while the call still waits on its lock. The caller resets the recorder
-// first, so the trip found is the call's own. The wait is the shared one (testwait.Until), and
-// its failure names the trips the recorder held (tripLabels).
+// first, so the trip found is the call's own.
 func (r *roundTripRecorder) connOf(t *testing.T, room, statement string, batch bool) *pgx.Conn {
 	t.Helper()
 	var conn *pgx.Conn
@@ -413,8 +412,7 @@ func TestALiveWriteAndAKeystrokeQueueOnTheRoomsLockAndNeitherIsLost(t *testing.T
 	}
 
 	// The keystroke's batch lingers for the room's next keystrokes before it goes
-	// (roomAppendLinger), so it reaches the lock a linger after the room applied it; roomWait
-	// covers that, as it covers the rest of the room's own work.
+	// (roomAppendLinger), so it reaches the lock a linger after the room applied it.
 	editAsConnectedPeer(t, service, artifactID, 1, storedOrderBob, replaceRun("Second.", "Second, bob."))
 	storetest.WaitForLockWaiters(t, holder, 1)
 	written := make(chan error, 1)

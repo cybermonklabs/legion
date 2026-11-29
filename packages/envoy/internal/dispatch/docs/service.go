@@ -251,8 +251,8 @@ type Service struct {
 	// deferBlockIndexBound is the number of blocks above which a document write leaves its block
 	// index to the block-index reconciliation (IndexDocumentReferences); zero, as New leaves it,
 	// is deferBlockIndexBlocks. Only a test sets it: one that proves the deferral with a document
-	// a few blocks long instead of one past 2,000 blocks, which each tick that indexes it renders
-	// and writes whole.
+	// a few blocks long instead of one past deferBlockIndexBlocks, which each tick that indexes it
+	// renders and writes whole.
 	deferBlockIndexBound int
 	// eventHorizon is the event log's safe horizon the block-index tick reads, which
 	// blockIndexHorizon builds under horizonOnce on the first tick that asks for it.
@@ -828,9 +828,9 @@ var errRoomReplaced = errors.New("document room was replaced")
 // own, so a slot matches exactly one. It returns the slot with the update when the transaction
 // changed the document, and otherwise neither, having released the slot: a slot left queued holds
 // the worker at the room's next update. A repair computed against the document as it stands finds
-// nothing to write when another writer has made it unnecessary since the caller read the document
-// (LEGION-479), and a transaction that changes nothing commits no update (ygo calls no update
-// observer for it), so its slot is cancelled, as a mutation that ran no transaction's is. One that
+// nothing to write when another writer has made it unnecessary since the caller read the document,
+// and a transaction that changes nothing commits no update (ygo calls no update observer for it),
+// so its slot is cancelled, as a mutation that ran no transaction's is. One that
 // fails after its transaction ran returns the slot and the update with its error: what it wrote is
 // in the room, so its caller discards the slot and fails the room.
 //
@@ -1165,9 +1165,9 @@ func New(deps Deps) *Service {
 	srv.CompactEvery = 200
 	// The rooms decode under the service's own cap (Service.maxPendingItems; see maxUpdateItems),
 	// which ygo reads as each room loads. It is also the most a room's peers can park in it, about
-	// ten times ygo's default; bounding what one peer's update can do to a room is LEGION-487.
-	// ygo's check of each update the service broadcasts (Server.BroadcastUpdate) takes no pending
-	// queue: the room has already applied the update (reearth/ygo#268, in the pinned fork).
+	// ten times ygo's default. ygo's check of each update the service broadcasts
+	// (Server.BroadcastUpdate) takes no pending queue: the room has already applied the update
+	// (reearth/ygo#268, in the pinned fork).
 	srv.MaxPendingItems = service.maxPendingItems
 	srv.PeerWriteQueueBytes = peerWriteQueueBytes
 	// ygo's deadlines on each write to a socket and on the close frame a cancelled socket is sent:
@@ -3554,7 +3554,7 @@ func (s *Service) invalidateForEviction(room string) *roomState {
 // is loaded or joined), the room that replaces the closed one loads onto it, and an edit made in
 // that room is credited and recorded on it. Dropping the record outright lost all of that: the
 // person's keystrokes were credited to nobody, the document forgot its issue was closed, and the
-// settlement the new load armed was left to a timer that found its record gone (INFRA-352).
+// settlement the new load armed was left to a timer that found its record gone.
 //
 // ctx bounds retries while a caller is inside the room, but cannot interrupt a ygo close once
 // started (roomServer.closeRoom).

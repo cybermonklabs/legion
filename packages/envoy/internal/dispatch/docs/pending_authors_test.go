@@ -182,8 +182,7 @@ func waitForLandedAppends(t *testing.T, service *Service, artifactID string) {
 
 // awaitAppendLandedOrQueued returns once the room's latest update has either landed or is waiting
 // for the document's advisory lock (withRoomLock's pg_advisory_lock), whichever the code under test
-// makes it do. It waits through the shared wait, whose failure prints what it last read: the
-// update not yet handed to the store, or its append neither landed nor waiting on the lock.
+// makes it do.
 func awaitAppendLandedOrQueued(t *testing.T, service *Service, artifactID string) {
 	t.Helper()
 	ctx := context.Background()
@@ -333,7 +332,7 @@ func TestTwoProcessesListEveryEditorOnExactlyOneVersion(t *testing.T) {
 }
 
 // twoProcessRegressionSeeds are seeds TestTwoProcessesListEveryEditorOnExactlyOneVersion drew that
-// failed on every replay, kept so each run plays them again (INFRA-218). In both, one process's
+// failed on every replay, kept so each run plays them again. In both, one process's
 // room stood behind the durable head after the other process wrote the document, and that room's
 // settlement was refused there three times in a row: the third refusal failed the room, and the
 // process's next named version, made before the failure's eviction had run, was refused with it.
@@ -459,7 +458,7 @@ func TestAnAuthorANoVersionSettlementDidNotListSurvivesARestart(t *testing.T) {
 }
 
 // A room whose settlement wrote no version is released once it idles out, like any other: the
-// state holds nothing the durable record does not (LEGION-513). The room idles out through ygo's
+// state holds nothing the durable record does not. The room idles out through ygo's
 // idle sweep, which reads the wall clock inside ygo (provider/websocket/idle_sweep.go) and has no
 // pass a test can run: newRoomReleaseService's rooms idle out a second after their last use, and
 // for that timeout the sweep ticks every second, so it evicts the room at its first tick past that
@@ -675,10 +674,10 @@ func TestAnUploadOnOneProcessClearsTheAuthorItReadFromTheStore(t *testing.T) {
 // transaction of its own (appendCreditedTo, AppendUpdatesWithCredit), which stores the updates it
 // is handed as given, so roomAppendBatchUpdates, the cap on the run a room's own queued updates
 // land in (batchRunLocked), is not on their path. Each append notes the document to the compaction
-// queue, which folds its rows once compactMinRows (16) of them are older than compactTail (2 min):
-// no row here grows that old, and the runs are longer than that count all the same. The run folded
-// before the break and the run held one by one after it are each one longer than compactMinRows:
-// the fewest appends that make both runs longer than it.
+// queue, which folds its rows once compactMinRows of them are older than compactTail: no row here
+// grows that old, and the runs are longer than that count all the same. The run folded before the
+// break and the run held one by one after it are each one longer than compactMinRows: the fewest
+// appends that make both runs longer than it.
 func TestARoomsHeldUpdatesStayBoundedAcrossManyAppendsAndAnUpload(t *testing.T) {
 	t.Parallel()
 	// appends/2 is the run folded before the uncredited append and appends-appends/2-1 the run held
@@ -699,8 +698,8 @@ func TestARoomsHeldUpdatesStayBoundedAcrossManyAppendsAndAnUpload(t *testing.T) 
 	}
 	hold := &instance.hold
 	// The appends below reach the store directly, which touches no room, so the room is kept
-	// resident past ygo's idle timeout (a minute) by reading it after every append, and must stay
-	// the instance the hold is of.
+	// resident past ygo's idle timeout by reading it after every append, and must stay the
+	// instance the hold is of.
 	keepResident := func() {
 		t.Helper()
 		if err := taskA.warmLiveDocument(context.Background(), artifactID); err != nil {

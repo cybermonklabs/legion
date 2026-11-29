@@ -636,11 +636,11 @@ func (s *Service) markStaleExcerpts(ctx context.Context) bool {
 // needs to run with no wake: now while a full batch leaves documents it can still record, else the
 // earliest due time of a document it deferred, else never. A pass whose own read failed asks again
 // after schedule.retryBase. Where Deps.Clock is nil, as in production, the due time is the earliest
-// retry's own moment, as Postgres stamped it (refs.NextExcerptRetry), as on main. Where a test set a
-// clock, the retry was stamped and is judged on that clock's reading (excerptMoment), so the due
-// time is the wait to it from that reading (refs.NextExcerptRetryAt), added to this process's wall
-// clock, the one the loop arms its timer on (duty.RunWoken) until duty takes a clock (INFRA-6392):
-// a fake however far from the wall clock moves the timer by no more than the wait.
+// retry's own moment, as Postgres stamped it (refs.NextExcerptRetry). Where a test set a clock, the
+// retry was stamped and is judged on that clock's reading (excerptMoment), so the due time is the
+// wait to it from that reading (refs.NextExcerptRetryAt), added to this process's wall clock, the
+// one the loop arms its timer on (duty.RunWoken) until duty takes a clock: a fake however far from
+// the wall clock moves the timer by no more than the wait.
 func (s *Service) reconcileExcerptPass(ctx context.Context, schedule excerptSchedule) time.Time {
 	documents, full, err := s.reconcileReferenceExcerpts(ctx, schedule.retryBase)
 	if documents > 0 {

@@ -699,12 +699,6 @@ var projectedTables = []string{"document_blocks", "block_refs", "comments", "gra
 // space and the table it writes.
 var tableWrites = []string{"insert into", "update", "delete from"}
 
-// projectedWrite matches one statement of a Go source file that writes a projected table or the
-// store. projectedWrites finds its matches in a file without running it, and runs it on a file
-// whose letters a lowercase copy cannot fold as it does.
-var projectedWrite = regexp.MustCompile(`(?is)\b(` + strings.Join(tableWrites, "|") + `)\s+(` +
-	strings.Join(projectedTables, "|") + `)\b`)
-
 // storeWriters are graphstoretest.WriteFunctions, the one list of every function a write of the
 // store from outside graphstore goes through, which graphstore's TestEveryStoreWriteCallSiteIsListed
 // and api's scan of the projected tables' writers read too, so a writer the store gains is
@@ -788,32 +782,13 @@ func withoutLineComments(text string) string {
 	return kept.String()
 }
 
-// projectedWrites is every match of projectedWrite in text, in the order they start, found with
-// strings.Index instead of by running the expression over the file. In an ASCII-lowercased copy
-// of text, each occurrence of a projected table's name that no word byte follows, after a run of
-// white space, after one of tableWrites that no word byte precedes, is one match, from that
-// statement word's first byte to the name's last.
-//
-// That is the expression's own reading. Its \s is a byte of "\t\n\f\r ", and its \b stands
-// between a word byte, one of [0-9A-Za-z_], and a byte that is not one or either end of the
-// text; no byte of a rune beyond ASCII is white space or a word byte to it. Its (?i) folds each
-// letter it names into the letter's other case, and two of them into a rune beyond ASCII as
-// well: s into U+017F (ſ) and k into U+212A (the Kelvin sign). A text holding neither rune
-// matches it exactly where the lowercase copy holds the lowercase words, and a text holding one
-// is read by the expression itself.
-//
-// Each occurrence of a name ends at most one match, and sets where it starts: a statement word
-// ends in a letter, so the white space between it and the name is the whole run of white space
-// before the name, and only one of tableWrites can end where that run starts, since they end in
-// different words (into, update, from). No two names occur at one offset, since none is the
-// start of another. And no match starts inside another: inside one, a byte after a byte that is
-// not a word byte is white space or starts the statement's second word (into, from) or the
-// table's name, and none of tableWrites starts there. The matches therefore never overlap, and
-// the expression's leftmost matches, each found past the one before, are all of them.
+// projectedWrites returns the offsets of every statement in text that writes a projected table or
+// the store, in the order they start. On an ASCII-lowercased copy of text, a match is a statement
+// word of tableWrites with no word byte before it, a run of ASCII white space, and a name in
+// projectedTables with no word byte after it. Matches never overlap: each tableWrites entry ends
+// in a distinct word, no table name is a prefix of another, and nothing inside a match begins a
+// tableWrites entry.
 func projectedWrites(text string) [][]int {
-	if strings.Contains(text, "\u017f") || strings.Contains(text, "\u212a") {
-		return projectedWrite.FindAllStringIndex(text, -1)
-	}
 	lower := asciiLower(text)
 	var writes [][]int
 	for _, table := range projectedTables {
@@ -855,11 +830,8 @@ func projectedWrites(text string) [][]int {
 // calls what it picked, so a scan for calls alone would read it as no writer, where graphstore's
 // TestEveryStoreWriteCallSiteIsListed reads the same use as one.
 //
-// A use is `\bgraphstore\.(<storeWriters>)\b`: each "graphstore." that no word byte precedes,
-// with the first name of storeWriters, in their order, that follows it and ends at a byte that is
-// not a word byte or at the text's end. That is the name the expression's alternation picks:
-// graphstore.WriteArms is a use of WriteArms, past Write, which a word byte follows there. Past
-// its dot a use is a name's letters, so no use starts inside another.
+// A use is "graphstore." with no word byte before it, followed by the first name of storeWriters
+// in their order that ends at a non-word byte or at the text's end.
 func storeWriterCall(text string) [][]int {
 	const store = "graphstore."
 	var calls [][]int

@@ -157,8 +157,7 @@ func sendToken(t *testing.T, connection *gws.Conn, artifactID, token string) {
 }
 
 // readUntil reads the room's messages until it sends one of kind (Hocuspocus's message type), and
-// returns the rest of that message. Its reads wait until the shared wait gives up
-// (testwait.GiveUpAt), and the deadline is cleared once it returns.
+// returns the rest of that message.
 func readUntil(t *testing.T, connection *gws.Conn, kind uint64) *encoding.Decoder {
 	t.Helper()
 	_ = connection.SetReadDeadline(readGiveUp(t))

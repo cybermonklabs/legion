@@ -99,8 +99,7 @@ func requireScopeAndText(t *testing.T, peer *docstest.Peer, login, scope, text s
 	return peer
 }
 
-// requireEnds fails unless peer's socket is closed by its room. It waits for that close through
-// the shared wait (testwait.Receive), and the failure names what.
+// requireEnds fails unless peer's socket is closed by its room.
 func requireEnds(t *testing.T, peer *docstest.Peer, what string) {
 	t.Helper()
 	testwait.Receive(t, "the room to close the browser's socket ("+what+")", peer.Ended)
@@ -455,7 +454,7 @@ func newHeldAppendsService(t *testing.T, database *store.Store) (*Service, *http
 
 // One batch carries the keystrokes a room queued (roomBatchThrough), and an issue can close in
 // the middle of such a run. The gate cuts the run at the first update the room took later than
-// closeMargin after the close (observedBeforeClose, gateAppend): the prefix the room took in
+// the close margin after the close (observedBeforeClose, gateAppend): the prefix the room took in
 // time is stored, exactly as those updates would have been stored one transaction each, and the
 // rest stays queued and is refused ErrIssueClosed on its own call, which closes the room for its
 // issue. Refusing the whole batch would lose the edits made while the issue was open; storing it
@@ -478,8 +477,9 @@ func TestABatchStraddlingTheIssuesCloseStoresWhatTheRoomTookInTime(t *testing.T)
 	queued, release := queueAKeystrokeEachSideOfTheClose(t, database, service, alice, artifactID, "before")
 	// The first keystroke's call, released, runs its batch at once and through the second
 	// keystroke: without that this would be two appends of one update each, not one run the close
-	// cuts. The read asks as that call first asks, lingering (roomBatchThrough), and the stamp
-	// dated back puts the linger two hours in the past, so the answer is the run and not a wait.
+	// cuts. The read asks as that call first asks, lingering (roomBatchThrough), and dating the
+	// stamp back by heldAppendsCloseMargin puts the linger in the past, so the answer is the run
+	// and not a wait.
 	if through, wake, _ := service.roomBatchThrough(artifactID, queued[0], true); wake != nil || through != queued[1].seq {
 		t.Fatalf("the batch of the first keystroke runs through position %d (still lingering: %t), not at once through the second keystroke's %d: the two are not one run", through, wake != nil, queued[1].seq)
 	}
@@ -809,8 +809,7 @@ func roomResident(service *Service, artifactID string) bool {
 // closed issue as on an open one, and its warm-up can load the document into a new room before
 // the poll reads the old one gone. That room stays resident until the departing browser's socket
 // ends and retires it, or until it idles out (roomIdleTimeout) when something took it up
-// (retireSettlementRoom), which says nothing about the close. The wait is the shared one
-// (testwait.Until).
+// (retireSettlementRoom), which says nothing about the close.
 func waitForRoomGone(t *testing.T, service *Service, artifactID, issueKey string, room *crdt.Doc) {
 	t.Helper()
 	if room == nil {
@@ -1074,8 +1073,8 @@ func parkSocketAfterItsIssueRead(t *testing.T, service *Service, artifactID stri
 }
 
 // awaitSocketParked waits for the socket a test parked after its read of the issue to be parked
-// there (parkSocketAfterItsIssueRead), through the shared wait (testwait.Receive): until it is,
-// the read the work the test stages next must stand over has not been made.
+// there (parkSocketAfterItsIssueRead): until it is, the read the work the test stages next must
+// stand over has not been made.
 func awaitSocketParked(t *testing.T, parked <-chan struct{}) {
 	t.Helper()
 	testwait.Receive(t, "the socket's admission to park after its read of the issue", parked)
@@ -1107,8 +1106,8 @@ func connectBrowserAsync(serverURL, artifactID, login string) chan dialedBrowser
 }
 
 // awaitConnectedBrowser takes login's browser from the goroutine connectBrowserAsync dialled it
-// on, through the shared wait (testwait.Receive), fails the test unless it connected, and closes
-// it with the test, as docstest.Dial closes the browsers it connects.
+// on, fails the test unless it connected, and closes it with the test, as docstest.Dial closes
+// the browsers it connects.
 func awaitConnectedBrowser(t *testing.T, dialed <-chan dialedBrowser, login string) *docstest.Peer {
 	t.Helper()
 	connected := testwait.Receive(t, login+"'s browser to connect", dialed)
@@ -1286,10 +1285,10 @@ func parkRefusedAppendClose(t *testing.T, service *Service) (parked chan struct{
 }
 
 // awaitRefusedAppendCloseParked waits for the close one of the parking hooks installed for it
-// to be parked in that hook (parkRefusedAppendClose, parkCloseAfterRoomClosed), through the
-// shared wait (testwait.Receive): until it is, the close has not reached the window the test
-// stages its work in, where the room it names is still the room the test is about to take away
-// from it, or the row it has still to write is still unwritten by any other room.
+// to be parked in that hook (parkRefusedAppendClose, parkCloseAfterRoomClosed): until it is, the
+// close has not reached the window the test stages its work in, where the room it names is still
+// the room the test is about to take away from it, or the row it has still to write is still
+// unwritten by any other room.
 func awaitRefusedAppendCloseParked(t *testing.T, parked <-chan struct{}) {
 	t.Helper()
 	testwait.Receive(t, "the close the gate's refusal started to park", parked)
@@ -1298,8 +1297,7 @@ func awaitRefusedAppendCloseParked(t *testing.T, parked <-chan struct{}) {
 // waitForRefusedAppendClose waits for the close the append gate's refusal started to have run.
 // The service registers that goroutine with evictWG, the group its Shutdown joins
 // (refuseClosedIssueAppend), so the group draining is the close having returned - the one it
-// left alone as much as the one it closed. The group's Wait runs through the shared wait
-// (testwait.Returns), so a close that never returns fails the test by name.
+// left alone as much as the one it closed.
 func waitForRefusedAppendClose(t *testing.T, service *Service) {
 	t.Helper()
 	testwait.Returns(t, "the close the gate's refusal started to finish (the service's evictWG to drain)", service.evictWG.Wait)
@@ -1307,8 +1305,7 @@ func waitForRefusedAppendClose(t *testing.T, service *Service) {
 
 // requireRoomAnswers drains the answers peer already holds, asks its room for the whole document
 // and fails unless the room answers: the socket is open and a room is there to answer on it. The
-// room answers a connection's messages in order, so the answer waited for is this request's. The
-// wait is the shared one (testwait.Until), and a socket that closes ends it at once, failed.
+// room answers a connection's messages in order, so the answer waited for is this request's.
 func requireRoomAnswers(t *testing.T, peer *docstest.Peer, what string) {
 	t.Helper()
 	for drained := false; !drained; {
@@ -1705,7 +1702,7 @@ func TestACloseForARefusedAppendLeavesThePendingSettlementRowTheRoomThatLoadedIn
 // That is the record the one-process run of this reaches through a second close: a room loads
 // after the reopen, its settlement empties the record as well as the row, and the close that
 // follows snapshots no source, writes nothing, and leaves the record reading closed at the
-// sequence the first close read it at (setRoomIssueOpen, INFRA-1470).
+// sequence the first close read it at (setRoomIssueOpen).
 //
 // The close is then let go and waited for (evictWG, waitForRefusedAppendClose). The document must
 // owe no settlement at all: a row put back here owes one for an edit task B's version has already
@@ -2312,9 +2309,8 @@ func parkCloseBetweenItsSnapshotReads(t *testing.T, service *Service, artifactID
 }
 
 // awaitCloseParked waits for the close a test parked between the two readings of its snapshot to
-// be parked there (parkCloseBetweenItsSnapshotReads), through the shared wait (testwait.Receive):
-// until it is, the close has taken neither reading, and work the test stages now would be in both
-// rather than between them.
+// be parked there (parkCloseBetweenItsSnapshotReads): until it is, the close has taken neither
+// reading, and work the test stages now would be in both rather than between them.
 func awaitCloseParked(t *testing.T, parked <-chan struct{}) {
 	t.Helper()
 	testwait.Receive(t, "the close to park between the two readings of its snapshot", parked)
@@ -2330,8 +2326,7 @@ func letGoOnCleanup(t *testing.T, release chan struct{}) (letGo func()) {
 }
 
 // awaitStoredPast waits for artifactID's stored head to pass head, the head read before the
-// change what names. The wait is the shared one (testwait.Until), and its failure names the head
-// it last read.
+// change what names.
 func awaitStoredPast(t *testing.T, database *store.Store, artifactID string, head int64, what string) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("%s to be stored (the stored head, past %d)", what, head), func() (int64, bool) {
@@ -2484,8 +2479,7 @@ func closeIssueBehindAParkedClose(t *testing.T, service *Service, issueKey, arti
 }
 
 // awaitNotifiedClose waits for the close a test handed the issue-open lane to have returned, which
-// it does once the parked close has let the room's close gate go (closeIssueBehindAParkedClose),
-// through the shared wait (testwait.Receive).
+// it does once the parked close has let the room's close gate go (closeIssueBehindAParkedClose).
 func awaitNotifiedClose(t *testing.T, handled <-chan struct{}) {
 	t.Helper()
 	testwait.Receive(t, "the close handed to the issue-open lane to return", handled)

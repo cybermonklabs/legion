@@ -383,9 +383,9 @@ func warmRooms(t *testing.T, service *Service, ids []string) {
 	})
 }
 
-// shutDownAtTheEnd shuts service down in t's cleanup, through the shared wait (docstest.Shutdown
-// on testwait.Context), and fails t with the error Shutdown answers. It runs where t's cleanups,
-// last in first out, put it: a cleanup registered after it runs before it.
+// shutDownAtTheEnd shuts service down in t's cleanup and fails t with the error Shutdown
+// answers. It runs where t's cleanups, last in first out, put it: a cleanup registered after it
+// runs before it.
 func shutDownAtTheEnd(t *testing.T, service *Service) {
 	t.Helper()
 	testcleanup.Add(t, func() {
