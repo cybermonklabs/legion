@@ -115,6 +115,17 @@ type SlotRule struct {
 	// issue the priority Dispatch resolves for it, which the replay's copy of Dispatch shows, and
 	// under a rule whose field is off each issue's own alone.
 	StartsNow bool
+	// RetroAfterClose says whether the close of an issue whose newest run started and had no retro
+	// opens that retro after the close, and whether a close keeps a retro under way for its agent,
+	// as the daemon does since cybermonklabs/legion#5630 (workflow's retroAtClose): the close spares
+	// the retro's agent, queues its start with no phase and its bound (RetroBound) 24 hours on, and
+	// the linger's end leaves that issue's claims and workspace to the retro's end. It is on in
+	// MainRule and every rule built on it, before-p0 among them, and off in the recorded rules, whose
+	// releases came before #5630 and closed every claim of an issue at its close and at its tree's
+	// linger, so a replay of such a window closes them where its record did. Under a rule whose field
+	// is on, a replay opens such a retro only for a run it saw start, and the retro moves no slot and
+	// no phase, so it changes nothing R4 measures.
+	RetroAfterClose bool
 	// IdleReturn is how long a slot holder that waits on its children or on a person may go with
 	// no turn of any of its roles before it gives its slot back (LineFacts.IdleReturns, admit's
 	// releaseIdleSlots). Such a holder carries the mark of a release for a wait
@@ -215,10 +226,11 @@ const (
 // force (StartsNow, R10, which cybermonklabs/legion#5488 brought), and every other start takes a
 // slot of the cap; a conflicting head keeps its phase while the base is merged forward,
 // and past the review waits for merging, where the merger merges it (cybermonklabs/legion#4979);
-// and no slot goes back because its holder is idle. Its commit is the commit the rule was first
-// written as a value at; the rule is the daemon's at the tool's commit, which each replay run
-// records, so since cybermonklabs/legion#4592 it moves a started parent with an open child into
-// awaiting_children.
+// the close of an issue whose newest run started and had no retro opens that retro after the
+// close (RetroAfterClose, which cybermonklabs/legion#5630 brought); and no slot goes back because
+// its holder is idle. Its commit is the commit the rule was first written as a value at; the rule
+// is the daemon's at the tool's commit, which each replay run records, so since
+// cybermonklabs/legion#4592 it moves a started parent with an open child into awaiting_children.
 var MainRule = SlotRule{
 	Name:   "main",
 	Commit: "0d3786da536722f2eb26a793ab1b9827b6e90f47",
@@ -235,6 +247,7 @@ var MainRule = SlotRule{
 	Conflict:                 ConflictMergeForward,
 	ReleaseAtReady:           false,
 	StartsNow:                true,
+	RetroAfterClose:          true,
 	IdleReturn:               0,
 }
 
@@ -407,10 +420,12 @@ func (r SlotRule) ChildrenFirstCandidates(issues []Issue, gates map[string]TreeG
 // its open children and holds an acceptance for them since cybermonklabs/legion#4592
 // (WaitStopsPhase, OpenChildHoldsAcceptance), and starts a P0 issue
 // outside the cap since cybermonklabs/legion#5488 (StartsNow), which the comparison ran as the
-// candidates p0-at-once and, with idle-return-1h's idle return, p0-idle before that change merged;
-// each candidate, built from the daemon's own, keeps all three changes, and the recorded
-// rules, whose releases came before them, keep none. `legion replay rules` prints them. Each
-// answer is built afresh, so a caller that changes a rule it was handed changes no other caller's.
+// candidates p0-at-once and, with idle-return-1h's idle return, p0-idle before that change merged,
+// and opens the retro after the close of an issue whose run had none since
+// cybermonklabs/legion#5630 (RetroAfterClose); each candidate, built from the daemon's own, keeps
+// all four changes, and the recorded rules, whose releases came before them, keep none.
+// `legion replay rules` prints them. Each answer is built afresh, so a caller that changes a rule
+// it was handed changes no other caller's.
 func SlotRules() []SlotRule {
 	return []SlotRule{mainRuleWith(MainRule.Name, func(*SlotRule) {}), windowOneRule(), windowTwoRule(), windowThreeRule(),
 		keepPastReviewRule(), blockersFirstRule(), returnedByRankRule(), coverRule(),
@@ -456,8 +471,9 @@ func everyWorkflowPhase() []phase.Phase {
 // carries (workflow.TableFor), where main keeps the phase and merges the base forward (#4464). Its
 // line stands by no priority (PriorityFirst), as every release before #5365's, no open child
 // stops a started parent's phase (WaitStopsPhase) or holds an acceptance
-// (OpenChildHoldsAcceptance), as in every release before #4592's, and no P0 issue starts outside
-// the cap (StartsNow), as in every release before #5488's.
+// (OpenChildHoldsAcceptance), as in every release before #4592's, no P0 issue starts outside
+// the cap (StartsNow), as in every release before #5488's, and no close opens a retro after it
+// (RetroAfterClose), as in every release before #5630's.
 func windowOneRule() SlotRule {
 	return mainRuleWith("legion-v20.42.5", func(rule *SlotRule) {
 		rule.Commit = conflictMovesBackCommit
@@ -466,6 +482,7 @@ func windowOneRule() SlotRule {
 		rule.WaitStopsPhase = false
 		rule.OpenChildHoldsAcceptance = false
 		rule.StartsNow = false
+		rule.RetroAfterClose = false
 	})
 }
 
@@ -475,8 +492,8 @@ func windowOneRule() SlotRule {
 // LineFacts.Ready); no wait on another issue gives the slot back; red checks, that release's one
 // path of a conflicting head, move the issue back to implementing by workflow's TriggerChecksRed;
 // the line stands by no priority (PriorityFirst), no open child stops a started parent's phase
-// (WaitStopsPhase) or holds an acceptance (OpenChildHoldsAcceptance), and no P0 issue starts
-// outside the cap (StartsNow).
+// (WaitStopsPhase) or holds an acceptance (OpenChildHoldsAcceptance), no P0 issue starts
+// outside the cap (StartsNow), and no close opens a retro after it (RetroAfterClose).
 func windowTwoRule() SlotRule {
 	return mainRuleWith("legion-v19.57.3", func(rule *SlotRule) {
 		rule.Commit = awaitingMergeCommit
@@ -488,6 +505,7 @@ func windowTwoRule() SlotRule {
 		rule.WaitStopsPhase = false
 		rule.OpenChildHoldsAcceptance = false
 		rule.StartsNow = false
+		rule.RetroAfterClose = false
 	})
 }
 
@@ -497,8 +515,8 @@ func windowTwoRule() SlotRule {
 // retro and merging included, and the implementer is asked at once to merge the base forward,
 // where main leaves a conflict in accepting or retro to wait for merging and asks the merger there.
 // Its line stands by no priority (PriorityFirst), no open child stops a started parent's phase
-// (WaitStopsPhase) or holds an acceptance (OpenChildHoldsAcceptance), and no P0 issue starts
-// outside the cap (StartsNow).
+// (WaitStopsPhase) or holds an acceptance (OpenChildHoldsAcceptance), no P0 issue starts
+// outside the cap (StartsNow), and no close opens a retro after it (RetroAfterClose).
 func windowThreeRule() SlotRule {
 	return mainRuleWith("legion-v22.14.1", func(rule *SlotRule) {
 		rule.Commit = implementerMergesForwardCommit
@@ -507,6 +525,7 @@ func windowThreeRule() SlotRule {
 		rule.WaitStopsPhase = false
 		rule.OpenChildHoldsAcceptance = false
 		rule.StartsNow = false
+		rule.RetroAfterClose = false
 	})
 }
 

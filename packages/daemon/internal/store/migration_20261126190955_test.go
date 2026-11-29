@@ -13,12 +13,12 @@ const queueTimelineReadVersion = 20261126190955
 // A queue timeline read is the row that reads one pull request's merge-queue timeline for the
 // queue signal (record.QueueTimelineRead). The outbox refuses a kind its constraint does not name,
 // so the row could not be queued before this migration: the negative control is that refusal,
-// read before the migration, on a database that already carries the merge holds' list
-// (20261126110259), which this version stands above. After it the row is queued, and so is every
-// kind the constraint already named, thirty-four in all, merge_holds_changed, pending_basis_seed
-// and reparent_seed among them, since the migration rewrites the list whole and a kind left out
-// would stop its own effect. A kind that is none is still refused, and so is a kind of the merge
-// the daemon no longer submits.
+// read before the migration, on a database that already carries the run retros' list
+// (20261126164240), which this version stands above. After it the row is queued, and so is every
+// kind the constraint already named, thirty-eight in all, retro_bound, the three state kinds,
+// merge_holds_changed, pending_basis_seed and reparent_seed among them, since the migration
+// rewrites the list whole and a kind left out would stop its own effect. A kind that is none is
+// still refused, and so is a kind of the merge the daemon no longer submits.
 func TestTheOutboxTakesTheQueueTimelineReadWith20261126190955(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -44,10 +44,11 @@ func TestTheOutboxTakesTheQueueTimelineReadWith20261126190955(t *testing.T) {
 		"gated_steps_publish", "claim_release", "hook_prompt", "design_gates_publish", "update_ask",
 		"merge_queue_read", "merge_queue_removal", "role_holders_publish", "step_record", "plan_record",
 		"conflict_confirm", "merge_forward", "design_changes", "pending_basis_seed", "reparent_seed",
-		"merge_holds_changed", "queue_timeline_read",
+		"merge_holds_changed", "state_change", "state_admission", "state_boot", "retro_bound",
+		"queue_timeline_read",
 	}
-	if len(kinds) != 34 {
-		t.Fatalf("the list names %d kinds, want the 34 the migration writes", len(kinds))
+	if len(kinds) != 38 {
+		t.Fatalf("the list names %d kinds, want the 38 the migration writes", len(kinds))
 	}
 	for _, kind := range kinds {
 		if err := queue(kind); err != nil {

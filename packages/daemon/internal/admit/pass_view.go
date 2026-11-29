@@ -64,19 +64,25 @@ func (a *Admission) UsePassObserver(observe func(PassView)) {
 	a.observer = observe
 }
 
-// View is the project as a pass would read it now, read and judged as the pass reads it (reread,
-// blockers.JudgeLine) and writing nothing: the view an observer is handed of a pass, for a moment
-// no pass ran at, such as the start state a replay writes before its first fact.
+// View is the project as a pass would read it now, read and judged as the pass reads it (readPass,
+// judgeLine) and writing nothing: the view an observer is handed of a pass, for a moment no pass
+// ran at, such as the start state a replay writes before its first fact. Its read and its
+// judgement are kept as the last View (Admission.viewed), which the next read of a pass in the
+// same transaction takes for its own where no row a judgement reads was written since (readPass):
+// a replay takes a View in each fact's transaction right before the fact's pass, which then reads
+// the project once for both.
 func (a *Admission) View(ctx context.Context, tx pgx.Tx) (PassView, error) {
-	issues, slots, facts, err := a.reread(ctx, tx)
+	read, err := a.readPass(ctx, tx)
 	if err != nil {
 		return PassView{}, err
 	}
-	rows, facts, line, dropped, err := blockers.JudgeLine(ctx, tx, a.store, a.project, issues, record.OwnSlots(issues, slots), facts, nil, a.now())
+	rows, facts, line, dropped, err := a.judgeLine(ctx, tx, read, read.slots, a.now())
 	if err != nil {
 		return PassView{}, fmt.Errorf("judge the line of %s: %w", a.project, err)
 	}
-	return a.passView(issues, slots, facts, rows, line, dropped, &passMoves{}, nil, ""), nil
+	read.viewed = nil
+	a.viewed = &passJudgement{passRead: read, judged: true, rows: rows, judgedFacts: facts, line: line, dropped: dropped}
+	return a.passView(read.issues, read.slots, facts, rows, line, dropped, &passMoves{}, nil, ""), nil
 }
 
 // observePass hands the pass's view to the observer once the fact it ran in commits: the reads the

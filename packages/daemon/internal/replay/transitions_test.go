@@ -245,7 +245,7 @@ var nonDispatchFacts = []string{
 	"PullRequestMergeability", "PullRequestMerged", "PullRequestClosed", "PullRequestDequeued", "Push", "BasePush",
 	"PullRequestMissing", "MergeQueueReadDone", "ConflictConfirmDone", "GateAboveDispatch", "DispatchArtifact",
 	"CheckLookEnded", "CheckWakeDue", "CheckBound", "ListenerWake", "PodBackstopDue", "MemoryGuardKill", "VolumeNearFull",
-	"ControllerMemoryGuardKill", "PullRequestReviewRequests", "PullRequestMergeStateUnread",
+	"ControllerMemoryGuardKill", "PullRequestReviewRequests", "PullRequestMergeStateUnread", "RetroReport", "RetroBoundEnded",
 	"PullRequestEnqueued", "QueueTimeline", "QueueBootStatus", "ApprovalsBootRead", "ModelRequests", "SignalDeadline", "TurnEdge",
 	"SignalSettingChanged",
 }

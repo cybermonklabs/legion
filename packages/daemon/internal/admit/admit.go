@@ -131,6 +131,12 @@ type Admission struct {
 	// unclassifiedLogged is written.
 	last *passJudgement
 
+	// viewed is the read and the judgement of the last View (View), which the next read of a pass
+	// takes for its own where it is taken in the same transaction and no row a judgement reads was
+	// written since (readPass); each read of a pass takes it once, whatever it answers. Only a
+	// replay takes Views, so in the daemon it is always nil.
+	viewed *passJudgement
+
 	// workerSilence is how long a phase worker's last recorded step may be in the past before
 	// the tick notice names its issue silent (config.Config.WorkerSilence,
 	// `worker_silence_minutes`), the one bound the sweep, the silence handler, this list and
@@ -1382,7 +1388,7 @@ func (a *Admission) Reconcile(ctx context.Context, tx pgx.Tx, summaries []intake
 	if err != nil {
 		return nil, fmt.Errorf("list admission issues: %w", err)
 	}
-	facts, err := a.lineFacts(ctx, tx, issues)
+	facts, err := a.lineFacts(ctx, tx, a.store, issues)
 	if err != nil {
 		return nil, err
 	}
@@ -1972,6 +1978,15 @@ func (a *Admission) recordObservation(ctx context.Context, tx pgx.Tx, stored rec
 // run keeps its mark with the run: that run is its new tree's from here on, and the tree it roots
 // has run when it is taken back. Nothing here writes the mark: a run is earned by running, never by
 // arriving.
+//
+// A re-admission is a todo, and it ends the issue's open retro after its close as stopped, with no
+// rating (workflow's EndOpenRetro), as a child's re-entry does; a carried orphan's run goes on in
+// the tree it roots, so the record of that run's start and its retro goes with it to the new
+// generation (record.Store.CarryRunRetro). The end comes once the re-admitted record is written,
+// since it stops what the tree the retro ran in kept for its retros as that tree's own state says:
+// a root's own todo then finds its tree back in the workflow (no linger, the root at admitted and
+// todo) and stops nothing of it, while a child's leaves the tree it moved out of to stop and close
+// as a report's end would.
 func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue, o observed, carry bool) error {
 	if stored.Generation == ^uint64(0) {
 		return fmt.Errorf("re-admit %s: generation overflows", stored.Key)
@@ -2037,6 +2052,9 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 	stored.LastDispatchSeq = o.Seq
 	if err := a.engine.WriteIssue(ctx, tx, stored); err != nil {
 		return fmt.Errorf("record re-admission %s: %w", stored.Key, err)
+	}
+	if err := a.engine.EndOpenRetro(ctx, tx, stored); err != nil {
+		return fmt.Errorf("end the open retro of re-admitted %s: %w", stored.Key, err)
 	}
 	// The re-admission is a new generation of the tree: this write changes the generation, the
 	// phase, the status and, below, the facts of every issue under the root, which is news of
@@ -2109,6 +2127,11 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 		// where it stood; an orphan that ran before plans has none, and the carry writes nothing.
 		if err := a.store.CarryPlan(ctx, tx, stored.Key, oldGeneration, stored.Generation, true); err != nil {
 			return fmt.Errorf("carry the plan to re-admitted orphan %s: %w", stored.Key, err)
+		}
+		// The record of the carried run's start and its retro goes with it, so the orphan's close
+		// reads that run as started, and as having had its retro where it had one.
+		if err := a.store.CarryRunRetro(ctx, tx, stored.Key, oldGeneration, stored.Generation, stored.Tree); err != nil {
+			return fmt.Errorf("carry the run record to re-admitted orphan %s: %w", stored.Key, err)
 		}
 		// The carried run keeps the phase it ran in, past admitted (record.Issue.CarriesRun), so it
 		// never leaves admitted, where a run's plan is written otherwise: its new generation's plan
@@ -2896,7 +2919,7 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	// (judged), over the read it was made from and that read's count of the rows written: where a
 	// release above wrote after the read, the count the pass's end takes differs, and the end
 	// judges again (finalJudgement).
-	rows, facts, line, dropped, err := blockers.JudgeLine(ctx, tx, a.store, a.project, issues, record.OwnSlots(issues, slots), facts, nil, a.now())
+	rows, facts, line, dropped, err := a.judgeLine(ctx, tx, read, slots, a.now())
 	if err != nil {
 		return 0, released, err
 	}
@@ -3407,21 +3430,22 @@ func (a *Admission) reread(ctx context.Context, tx pgx.Tx) ([]record.Issue, []re
 	if err != nil {
 		return nil, nil, record.LineFacts{}, fmt.Errorf("list admission slots: %w", err)
 	}
-	facts, err := a.lineFacts(ctx, tx, issues)
+	facts, err := a.lineFacts(ctx, tx, a.store, issues)
 	return issues, slots, facts, err
 }
 
-// lineFacts is the facts of this admission's pass for issues (record.ReadLineFacts), read under
-// the pass's own slot rule, its engine's (record.ReadLineFactsUnder, workflow.Engine.SlotRule):
-// every read of the facts the pass judges comes through here, so the release, the line, the
-// waits, the held words, the grant and the repair all answer under the one rule the engine runs,
-// and none of them reads the daemon's own in its place. Where the admission was given tables of a
-// rule the daemon does not run (UseRuleTables), what that rule records there is read in beside
-// them: the merger's ready marks, the covers that stand, the first slots and the arrivals
-// (RuleTables.ReadRuleFacts).
-func (a *Admission) lineFacts(ctx context.Context, tx pgx.Tx, issues []record.Issue) (record.LineFacts, error) {
+// lineFacts is the facts of this admission's pass for issues (record.ReadLineFacts), read through
+// records, the admission's own store but where a read of the pass has already asked for the
+// starts the project owes (viewRead), under the pass's own slot rule, its engine's
+// (record.ReadLineFactsUnder, workflow.Engine.SlotRule): every read of the facts the pass judges
+// comes through here, so the release, the line, the waits, the held words, the grant and the
+// repair all answer under the one rule the engine runs, and none of them reads the daemon's own in
+// its place. Where the admission was given tables of a rule the daemon does not run
+// (UseRuleTables), what that rule records there is read in beside them: the merger's ready marks,
+// the covers that stand, the first slots and the arrivals (RuleTables.ReadRuleFacts).
+func (a *Admission) lineFacts(ctx context.Context, tx pgx.Tx, records record.Store, issues []record.Issue) (record.LineFacts, error) {
 	rule := a.engine.SlotRule()
-	facts, err := record.ReadLineFactsUnder(ctx, tx, a.store, a.project, issues, a.engine.GatedSteps(), rule)
+	facts, err := record.ReadLineFactsUnder(ctx, tx, records, a.project, issues, a.engine.GatedSteps(), rule)
 	if err != nil || a.tables == nil {
 		return facts, err
 	}
@@ -3854,7 +3878,7 @@ func (a *Admission) release(ctx context.Context, tx pgx.Tx, position intake.Disp
 		if err != nil {
 			return nil, fmt.Errorf("list admission issues: %w", err)
 		}
-		facts, err := a.lineFacts(ctx, tx, issues)
+		facts, err := a.lineFacts(ctx, tx, a.store, issues)
 		if err != nil {
 			return nil, err
 		}

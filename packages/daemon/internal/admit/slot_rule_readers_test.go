@@ -1241,8 +1241,48 @@ func slotRuleReaders() []slotRuleReader {
 			why: "an answered root stands in the returned part at its answer; under a rule with an idle return, one that gave its slot " +
 				"back while it waited keeps the place of that release, ahead of every slot given back after it",
 		},
+		slotRuleReader{
+			// A root in implementing whose run is recorded as started and had no retro, which a
+			// person closes in Dispatch.
+			reader:  "workflow's retroAtClose in a person's close: a run that started and had no retro gets it after the close",
+			changes: []string{"RetroAfterClose"},
+			rule:    ruleWith("main with no retro after a close", func(rule *record.SlotRule) { rule.RetroAfterClose = false }),
+			outcome: func(t *testing.T, rule record.SlotRule) string {
+				t.Helper()
+				pool := migratedPool(t)
+				const closed = "ACME-247"
+				acmeRoot(t, pool, closed, phase.Implementing, "in_progress", "a", nil, nil)
+				inTx(t, pool, func(tx pgx.Tx) {
+					if err := record.NewStore().MarkRunStarted(context.Background(), tx, closed, 1, closed, fixedNow.Add(-time.Hour)); err != nil {
+						t.Fatalf("record the start of the run of %s: %v", closed, err)
+					}
+				})
+				applyThrough(t, pool, ruledAdmission(t, 1, rule, silent()), "dispatch", "close-"+closed, intake.DispatchIssue{Key: closed,
+					ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "done", Title: closed, Rank: "a", HandedOver: true})
+				return retroAfterCloseWord(t, pool, closed)
+			},
+			main:    "the close of ACME-247 opens 1 retro after it, with 1 retro_bound row",
+			changed: "the close of ACME-247 opens no retro after it",
+			why: "under main the close of a run that started and had no retro opens that retro after the close, as the daemon does " +
+				"since cybermonklabs/legion#5630; under a rule of a release before it, as each recorded rule is, the close opens none",
+		},
 	)
 	return append(rows, signalRuleReaders()...)
+}
+
+// retroAfterCloseWord says how many retros after its close key's runs hold (run_retros' opened_at)
+// and how many retro_bound rows key's outbox holds, or that its close opened none.
+func retroAfterCloseWord(t *testing.T, pool *pgxpool.Pool, key string) string {
+	t.Helper()
+	var opened, bounds int
+	if err := pool.QueryRow(context.Background(), `select (select count(*) from run_retros where issue = $1 and opened_at is not null),
+		(select count(*) from outbox where issue = $1 and kind = $2)`, key, string(record.OutboxKindRetroBound)).Scan(&opened, &bounds); err != nil {
+		t.Fatalf("read the retro after the close of %s: %v", key, err)
+	}
+	if opened == 0 && bounds == 0 {
+		return "the close of " + key + " opens no retro after it"
+	}
+	return fmt.Sprintf("the close of %s opens %d retro after it, with %d retro_bound row", key, opened, bounds)
 }
 
 // conflictOutcome is the outcome of the two rows of the conflict path in testing: a root in testing
