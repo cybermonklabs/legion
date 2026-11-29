@@ -548,6 +548,48 @@ func TestATokenWhereAWordANameOrAPathGoesIsNeverPrinted(t *testing.T) {
 	}
 }
 
+// An access key id pasted where a provider_keys variable goes is named by the entry's place in
+// every refusal of the loader, one whose base32 part holds no digit included: such an id holds no
+// run of 8 hex digits and no run of 10 letters and digits that holds a digit, only a run of 20
+// letters, and providerVarName takes it, since a variable holds capitals. The id is made up, and
+// joined so that no scanner of this file reads one in it.
+func TestADigitFreeAccessKeyIdWhereAProviderVariableGoesIsNeverPrinted(t *testing.T) {
+	const pasted = "AKIA" + "QWERTYUIOPASDFGH"
+	for name, reader := range map[string]struct {
+		body, place string
+		kubernetes  bool
+	}{
+		"an AGENT_SECRETS_ provider variable": {body: minimalFile + "provider_keys: {AGENT_SECRETS_" + pasted + ": A_KEY}\n",
+			place: "provider_keys names the variable of entry 1: an AGENT_SECRETS_* variable"},
+		"a provider variable twice": {body: minimalFile + "provider_keys: {" + pasted + ": A_KEY, " + pasted + ": B_KEY}\n",
+			place: "provider_keys entry 2 names the variable entry 1 names"},
+		"a provider variable whose value is no string": {body: minimalFile + "provider_keys: {" + pasted + ": [a]}\n",
+			place: "provider_keys value for the variable of entry 1 (the key that holds it) must be a string"},
+		"a provider variable whose file is not absolute": {body: minimalFile + "provider_keys: {" + pasted + ": 'file:relative'}\n",
+			place: "provider_keys value for the variable of entry 1 names a file by a path that is not absolute"},
+		"a provider variable whose key is no name": {body: minimalFile + "provider_keys: {" + pasted + ": 'a b'}\n",
+			place: "provider_keys value for the variable of entry 1 (the key that holds it) must be "},
+		"a provider variable's file under kubernetes": {body: kubernetesFile + "provider_keys: {" + pasted + ": 'file:/etc/key'}\n",
+			place: "provider_keys entry 1 names a file, which only runtime tmux reads", kubernetes: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			load := Load
+			if reader.kubernetes {
+				load = LoadForValidation
+			}
+			_, err := load(writeConfigFile(t, reader.body), noEnv)
+			if err == nil {
+				t.Fatalf("the load took the file, want it refused")
+			}
+			if !strings.Contains(err.Error(), reader.place) {
+				t.Fatalf("the refusal %q does not name %q", err, reader.place)
+			}
+			holdsNoPiece(t, err, pasted)
+			holdsNoPiece(t, err, strings.ToLower(pasted))
+		})
+	}
+}
+
 // A token pasted where a file boot reads goes, `instructions` (the daemon's and the controller's),
 // a hook's `prompt_file`, or the `instructions` of a project's memory block or of a variant, loads,
 // since the loader reads none of those files, and the read is refused naming the key, never the
