@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -547,14 +548,17 @@ func TestALaterVersionChangesTheTextOfARunningTaskAlone(t *testing.T) {
 
 // Check c-text-parent, its table test. A start task the daemon sends ends with the owner's part
 // and, on its last line, the sentences the daemon adds after the text. Each row composes a start
-// task with the daemon's own code, with "Text one" in the block of its task: an implementer's of
-// an issue with no Dispatch child; a parent's testing start (withBaseMergeRun); a parent's resume
-// in testing (ResumeTask); a parent's held start of implementing back from awaiting_children
-// with a child that merged during the wait (returnTask); and a reviewer's start with its round's
-// sentences (namingTheReviewRound). The rewrite at the send (WithTaskText) gives each the text
-// "Text two" in place of "Text one" and changes nothing else, so each sentence after the text
-// stays, in its order. On main's read at 7ee66be15a9b, which takes only a reviewer's round after
-// the closing fence, rows 2 to 4 hold no owner's part, and their tasks are sent with "Text one".
+// task with the daemon's own code, with "Text one" in the block of its task: (1) an implementer's
+// of an issue with no Dispatch child; (2) a parent's testing start (withBaseMergeRun); (3) a
+// parent's resume in testing (ResumeTask); (4) a parent's held start of implementing back from
+// awaiting_children with a child that merged during the wait (returnTask); (5) a reviewer's start
+// with its round's sentences (namingTheReviewRound); and (6) a parent's held start of testing back
+// from awaiting_children after its own pull request merged during the wait (returnTask, then
+// withBaseMergeRun), whose last line holds both sentences. The rewrite at the send (WithTaskText)
+// gives each the text "Text two" in place of "Text one" and changes nothing else, so each sentence
+// after the text stays, in its order. On main's read at 7ee66be15a9b, which takes only a
+// reviewer's round after the closing fence, rows 2, 3, 4 and 6 hold no owner's part, and their
+// tasks are sent with "Text one".
 func TestAHeldStartTakesTheNewTaskTextAndKeepsTheDaemonsLastLine(t *testing.T) {
 	t.Parallel()
 	const oldText, newText = "\nText one\n", "\nText two\n"
@@ -596,6 +600,36 @@ func TestAHeldStartTakesTheNewTaskTextAndKeepsTheDaemonsLastLine(t *testing.T) {
 			},
 		},
 		{name: "reviewer with a round", role: claim.RoleReviewer, wantAfter: reviewround.Sentences("", 1)},
+		{
+			name: "parent back into testing after its pull request merged", role: claim.RoleTester, parent: true,
+			wantAfter: " These Dispatch children of " + cwParent + " merged during the wait: " + cwChild + " (pull request #43). " + baseMergeRun,
+			compose: func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, _ string) string {
+				stepChild(t, pool, cwChild, phase.Done, nil)
+				seedChildPR(t, pool, record.PullRequestMerged)
+				var work string
+				onStored(t, pool, engine, key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+					row, err := engine.phaseRow(ctx, tx, issue.Key, claim.RoleTester)
+					if err != nil {
+						return err
+					}
+					// The hold reads the stored start before decorations (entryWork), not
+					// the task sent to the tester with its base-merge sentence.
+					start, ok := row.GivenFor(issue.Generation)
+					if !ok {
+						return fmt.Errorf("%s has no composed testing task for entry %d", issue.Key, row.Entry)
+					}
+					held := record.ChildrenWait{Start: phase.Testing, Task: start, Children: []string{cwChild}}
+					pr := &record.PullRequest{State: record.PullRequestMerged}
+					returned, err := engine.returnTask(ctx, tx, held, issue, Standing{}, pr, false)
+					if err != nil {
+						return err
+					}
+					work, err = engine.withBaseMergeRun(ctx, tx, issue, returned)
+					return err
+				})
+				return work
+			},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
