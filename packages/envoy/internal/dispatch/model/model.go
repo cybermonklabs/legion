@@ -3227,12 +3227,23 @@ func CommentMentionIdempotencyKey(commentID, target, mentionMode string) string 
 // message_deliveries row): a sender's claim older than this was left by a sender that never came
 // back, since a send is bounded by the listener client's own window and the short transaction that
 // records its outcome. The API's claim transactions and mention sender and the outbox's mention
-// rule read it through the delivery predicates below, so they agree on it.
+// rule read it through the delivery predicates below, so they agree on it: each predicate reads it
+// as DeliveryClaimLapseInterval, which is this lease in every deployment, since none sets the
+// database setting that interval reads first. Go-side reads of the lease - the mention sender's
+// claim refresh period, the outbox's unnamedForwardBound - read this constant itself.
 const DeliveryClaimLapse = time.Minute
 
-// DeliveryClaimLapseInterval is DeliveryClaimLapse as a Postgres interval literal in whole
-// seconds, for SQL that compares a delivery's claimed_at or created_at against now().
-var DeliveryClaimLapseInterval = fmt.Sprintf("interval '%d seconds'", int64(DeliveryClaimLapse/time.Second))
+// DeliveryClaimLapseInterval is the claim lease as a Postgres interval, for SQL that compares a
+// delivery's claimed_at or created_at against now(): the setting dispatch.delivery_claim_lapse
+// where the session carries one, else DeliveryClaimLapse in whole seconds. No deployment sets
+// dispatch.delivery_claim_lapse, so production judges every claim on DeliveryClaimLapse. A test
+// sets it for the connections of a database it owns, as the window its rows are judged in: a claim
+// the product wrote in the past stays live through that window, and an attempt aged past it is
+// owed, so no row stages a claim ahead of the database's clock. It is one parenthesized
+// expression, so it stands wherever the interval literal it replaced stood.
+var DeliveryClaimLapseInterval = fmt.Sprintf(
+	"(coalesce(nullif(current_setting('dispatch.delivery_claim_lapse', true), '')::interval, interval '%d seconds'))",
+	int64(DeliveryClaimLapse/time.Second))
 
 // The four states a delivery attempt row and its receipt carry (migration 20261114081434),
 // which CommentDelivery.State and MessageDelivery.State document. `pending` is the row a claim

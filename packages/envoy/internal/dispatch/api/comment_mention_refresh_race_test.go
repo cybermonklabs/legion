@@ -24,19 +24,21 @@ import (
 // A refresh whose statement has committed but whose result is not yet recorded loses to a keyed
 // repeat that claims the same queued attempt anew in that gap: the sender must end up holding the
 // repeat's claim, the one the row carries, so its next refresh writes the row again and the
-// attempt does not lapse into the delivery sweep's hands. The repeat's claim is staged stagedAhead
-// past the database's now(): distinct from every claim a refresh stamps with its now(), and live
-// at the next refresh however long the row takes, since a refresh writes only a live claim. That
-// next refresh is read as a claim a statement wrote at or after a moment of the database's clock
-// read before it (databaseNow), so the verdict rides on no clock moving. The server's clock and
-// the sender's claim refresh are held (clocktest.Held, withMentionClaimRefreshOn): no window of
-// the listener client's ends the stalled send before the row releases it, and the only refreshes
-// that run are the two the row makes.
+// attempt does not lapse into the delivery sweep's hands. The repeat's claim is the database's
+// now() when it writes it, and past the claim the refresh just wrote, so it is not that claim; it
+// is in the past at the next refresh, on a claim lease that outlasts the row (lapsedStore,
+// claimLapsePastTheRun), so that refresh finds it live however long the row takes, since a refresh
+// writes only a live claim, and a refresh that judged a claim lapsed as soon as it was written
+// leaves it as it is. That next refresh is read as a claim a statement wrote at or after a moment
+// of the database's clock read before it (databaseNow), so the verdict rides on no clock moving.
+// The server's clock and the sender's claim refresh are held (clocktest.Held,
+// withMentionClaimRefreshOn): no window of the listener client's ends the stalled send before the
+// row releases it, and the only refreshes that run are the two the row makes.
 func TestARefreshThatLosesToAKeyedRepeatKeepsTheRepeatsClaim(t *testing.T) {
 	t.Parallel()
 	listener, state := newMentionListener(t)
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-		envoyURL: listener.URL, clock: clocktest.Held(),
+		store: lapsedStore(t, claimLapsePastTheRun(t)), envoyURL: listener.URL, clock: clocktest.Held(),
 	})
 	withMentionClaimRefreshOn(t, served, clocktest.Held())
 	issue := createInteractionIssue(t, handler, "TEST", "A refresh racing a repeat", "before")
@@ -62,13 +64,13 @@ func TestARefreshThatLosesToAKeyedRepeatKeepsTheRepeatsClaim(t *testing.T) {
 	sender.refresh = func(ctx context.Context, claims []mentionClaim) ([]mentionClaim, error) {
 		refreshed, err := realRefresh(ctx, claims)
 		// What queueLocked records for a keyed repeat that claimed the attempt anew: a newer
-		// claim on the row and the same claim in the sender's map, here staged stagedAhead past
-		// the database's now(), so it is not the claim the refresh just wrote.
+		// claim on the row and the same claim in the sender's map. It is the database's now(),
+		// past the claim the refresh just wrote on the row, so it is not that claim.
 		var newer time.Time
 		if err := database.Pool.QueryRow(context.Background(), `
-			update comment_deliveries set claimed_at = now() + make_interval(secs => $4)
+			update comment_deliveries set claimed_at = greatest(now(), claimed_at + interval '1 microsecond')
 			where comment_id = $1 and target = $2 and attempt = $3 and state = 'pending' returning claimed_at
-		`, repeated.comment, repeated.target, repeated.attempt, stagedAhead.Seconds()).Scan(&newer); err != nil {
+		`, repeated.comment, repeated.target, repeated.attempt).Scan(&newer); err != nil {
 			t.Errorf("write the newer claim: %v", err)
 		}
 		sender.mu.Lock()
@@ -113,10 +115,11 @@ func TestARefreshThatLosesToAKeyedRepeatKeepsTheRepeatsClaim(t *testing.T) {
 // lapses with the send still parked, the lane's own send is then refused as another sender's,
 // and the issue's next mention reaches the session first (TestTheMentionSenderClaimModel finds
 // all three). The send, the refresh and the rule are the server's own, on the database; only
-// their order is the test's. The control row runs the refresh while the send is parked. Before
-// the last refresh the parked claim is staged stagedAhead past the database's now(), row and
-// record together (stageClaimAndRecordAhead), so that refresh finds it live however long the row
-// took since the claim was written, and it is read as a claim a statement wrote at or after a
+// their order is the test's. The control row runs the refresh while the send is parked. Each
+// refresh judges a claim a statement of the row wrote, in the past by then, on a claim lease that
+// outlasts the row (lapsedStore, claimLapsePastTheRun), so it finds that claim live however long
+// the row took since it was written, and a refresh that judged a claim lapsed as soon as it was
+// written writes nothing. The last refresh is read as a claim a statement wrote at or after a
 // moment of the database's clock read before it.
 func TestARefreshDuringAParkedSendsTryLeavesTheSenderHoldingTheRowsClaim(t *testing.T) {
 	t.Parallel()
@@ -132,7 +135,8 @@ func TestARefreshDuringAParkedSendsTryLeavesTheSenderHoldingTheRowsClaim(t *test
 			// The server's clock is held (clocktest.Held): the listener answers every call of the
 			// row at once, and the sender's park timers are the row's own (sender.after).
 			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-				envoyURL: listener.URL, clock: clocktest.Held(), outboxPublishes: true,
+				store: lapsedStore(t, claimLapsePastTheRun(t)), envoyURL: listener.URL, clock: clocktest.Held(),
+				outboxPublishes: true,
 			})
 			joinRegisteredMentions(t, served)
 			var gated atomic.Bool
@@ -203,13 +207,11 @@ func TestARefreshDuringAParkedSendsTryLeavesTheSenderHoldingTheRowsClaim(t *test
 				t.Fatalf("the sender records the parked send's claim as %v (held %t) while its row carries %v: the refresh writes only a row that carries the claim the sender records, so this one is never written again and lapses with the send still parked",
 					recorded, holds, row)
 			}
-			// The claim is staged ahead, row and record together, so the next refresh finds it live
-			// however long the row took since it was written.
-			stageClaimAndRecordAhead(t, database, sender, key)
-			staged := attemptClaimedAt(t, database, comment, "session:s1")
+			// The next refresh judges the claim the row carries, written in the past, on the row's
+			// own lease, so it finds it live however long the row took since it was written.
 			since := databaseNow(t, database.Pool)
 			sender.refreshHeldClaims(context.Background())
-			if again := attemptClaimedAt(t, database, comment, "session:s1"); again.Equal(staged) || again.Before(since) {
+			if again := attemptClaimedAt(t, database, comment, "session:s1"); again.Equal(row) || again.Before(since) {
 				t.Fatalf("the parked send's claim is %v after the next refresh, want it written again, at or after %v", again, since)
 			}
 		})
@@ -226,8 +228,7 @@ func recordedClaim(sender *mentionSender, key mentionKey) (time.Time, bool) {
 
 // ageClaimAndRecord moves the claim key's row carries and the claim sender records for it back by
 // by together, as that much time passing with no statement on the row leaves them: a record that
-// agreed with its row still agrees, and one behind its row is still behind it. A negative by moves
-// both that far ahead instead (stageClaimAndRecordAhead).
+// agreed with its row still agrees, and one behind its row is still behind it.
 func ageClaimAndRecord(t *testing.T, database *store.Store, sender *mentionSender, key mentionKey, by time.Duration) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -241,15 +242,6 @@ func ageClaimAndRecord(t *testing.T, database *store.Store, sender *mentionSende
 	state.claimed = state.claimed.Add(-by)
 	sender.held[key] = state
 	sender.mu.Unlock()
-}
-
-// stageClaimAndRecordAhead moves the claim key's row carries and the claim sender records for it
-// stagedAhead ahead together (ageClaimAndRecord): a claim the database reads live however long a
-// row runs. A record that agreed with its row still agrees, and one behind its row is still
-// behind it.
-func stageClaimAndRecordAhead(t *testing.T, database *store.Store, sender *mentionSender, key mentionKey) {
-	t.Helper()
-	ageClaimAndRecord(t, database, sender, key, -stagedAhead)
 }
 
 // publishIssueEvents marks every event of the issue published, as the outbox does once it has
@@ -311,9 +303,10 @@ func lockCaller() string {
 // sender recording the claim the row carries: its refreshes go on writing the row through a
 // lease, the delivery sweep finds the attempt held, and s1 takes the parked comment before the
 // one posted after it. The send, the refreshes and the rule are the server's own, on the
-// database. The control row runs the refresh after the park alone. The lease's refreshes are each
-// judged on a claim staged stagedAhead past the database's now(), so no step of it rides on how
-// fast the row runs.
+// database. The control row runs the refresh after the park alone. The lease's refreshes and the
+// sweep each judge a claim a statement wrote, in the past by then, on a claim lease that outlasts
+// the row (lapsedStore, claimLapsePastTheRun), so no step of it rides on how fast the row runs, and
+// a refresh or a sweep that judged a claim lapsed as soon as it was written fails the row.
 //
 // The last row lands the refresh in the window's last step: the try has answered and serve has
 // gone on to park, which waits at the sender's lock (parkGate) while the refresh runs, a refresh
@@ -340,7 +333,8 @@ func TestAParkedSendKeepsTheRefreshsClaimWhenARefreshLandsBetweenItsTryAndItsPar
 			// The server's clock is held (clocktest.Held): the listener answers every call of the
 			// row at once, and the sender's park timers are the row's own (sender.after).
 			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-				envoyURL: listener.URL, clock: clocktest.Held(), outboxPublishes: true,
+				store: lapsedStore(t, claimLapsePastTheRun(t)), envoyURL: listener.URL, clock: clocktest.Held(),
+				outboxPublishes: true,
 			})
 			joinRegisteredMentions(t, served)
 			var lose, refreshed atomic.Bool
@@ -411,27 +405,24 @@ func TestAParkedSendKeepsTheRefreshsClaimWhenARefreshLandsBetweenItsTryAndItsPar
 			// A lease passes, the sender's refresh running every third of it as keepClaims runs
 			// it, and the attempt is old enough to be owed: each refresh writes the row again, and
 			// the sweep must find the attempt held. No third of a lease is aged in against the
-			// database's clock: before each refresh, and before the sweep, the claim is staged
-			// stagedAhead past the database's now(), row and record together
-			// (stageClaimAndRecordAhead), so it is live when it is judged however long the row
-			// takes, and each refresh is read as one that wrote the row at or after a moment of the
-			// database's clock read before it. A record left behind its row stays behind it when
-			// staged, so that refresh writes nothing, and the step finds the row still carrying the
-			// claim staged.
+			// database's clock: each refresh judges the claim the statement before it wrote, in the
+			// past, on the row's own lease (lapsedStore), so it is live when it is judged however
+			// long the row takes, and each refresh is read as one that wrote the row at or after a
+			// moment of the database's clock read before it. A record left behind its row makes
+			// that refresh write nothing, and the step finds the row still carrying the claim it
+			// carried before.
 			ageAttempts(t, database, a1)
 			for step := range 3 {
-				stageClaimAndRecordAhead(t, database, sender, key)
-				staged := attemptClaimedAt(t, database, a1, "session:s1")
+				before := attemptClaimedAt(t, database, a1, "session:s1")
 				since := databaseNow(t, database.Pool)
 				sender.refreshHeldClaims(ctx)
 				recorded, unsure := recordedClaim(sender, key)
 				row := attemptClaimedAt(t, database, a1, "session:s1")
-				if row.Equal(staged) || row.Before(since) || unsure || !recorded.Equal(row) {
+				if row.Equal(before) || row.Before(since) || unsure || !recorded.Equal(row) {
 					t.Fatalf("refresh %d of the lease left A-1's row at %v and the sender recording %v (unsure %t), want the row written again at or after %v and the record at it: a claim no refresh writes lapses with the send still parked",
 						step+1, row, recorded, unsure, since)
 				}
 			}
-			stageClaimAndRecordAhead(t, database, sender, key)
 			owed, err := served.owedDeliveries(ctx)
 			if err != nil {
 				t.Fatalf("read the owed deliveries: %v", err)

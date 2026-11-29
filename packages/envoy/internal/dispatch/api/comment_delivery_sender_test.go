@@ -12,12 +12,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -916,28 +919,65 @@ func TestAListenerThatAnswersNoLookupDelaysARoutedCommentByOneTimeoutAtMost(t *t
 	settledCommentDeliveries(t, database, created.ID)
 }
 
-// stagedAhead is how far past the database's now() a mention sender row stages a moment the
-// product judges against that clock - a claim, an attempt's opening: a span no run reaches, so a
-// claim staged that far ahead is distinct from every claim a statement stamps with its now() and
-// is live however long the row takes, and an attempt opened that far ahead is owed to no sweep
-// pass. It is staged state for the database's clock, not a wait.
-const stagedAhead = 24 * time.Hour
+// deliveryClaimLapseSetting is the setting model.DeliveryClaimLapseInterval reads the claim lease
+// from, before it falls back to model.DeliveryClaimLapse.
+const deliveryClaimLapseSetting = "dispatch.delivery_claim_lapse"
 
-// openAttemptAhead opens the attempts of commentID stagedAhead past the database's now(), so no
-// delivery sweep pass reads them owed. A row opens a send in flight's attempt ahead rather than
-// staging its claim: that send is held by the claim its own try took, which its settle must still
+// lapsedStore is a store on a database of the row's own (storetest.Open) whose every connection
+// judges a delivery claim on lapse, in whole seconds, rather than on model.DeliveryClaimLapse: its
+// pool (storetest.Reopened, closed after the row ends) opens each connection with
+// dispatch.delivery_claim_lapse as a startup parameter, which model.DeliveryClaimLapseInterval
+// reads. The separate pools store.Pool opens - the listener, lease and outbox pools among them -
+// copy that pool's configuration, so their connections carry it too. The row hands the store to its
+// server (testServerOptions.store), so the server, its mention sender, its delivery sweep and the
+// row's own reads all judge claims on the window the row sets. The lease is read back on the pool,
+// as the setting and through the predicates' own interval, before anything runs on the store.
+//
+// The setting is a startup parameter of a pool of the row's own rather than `alter database ...
+// set` on the clone: the pod's test role may not write a placeholder setting on a database, even
+// one it owns (`ERROR:  permission denied to set parameter "dispatch.delivery_claim_lapse"`). Nor
+// is it a session SET on a pooled connection, which a connection the pool opens later would not
 // carry.
-func openAttemptAhead(t *testing.T, database *store.Store, commentID string) {
+func lapsedStore(t *testing.T, lapse time.Duration) *store.Store {
 	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(), `
-		update comment_deliveries set created_at = now() + make_interval(secs => $2) where comment_id = $1
-	`, commentID, stagedAhead.Seconds()); err != nil {
-		t.Fatalf("open the attempt of the send in flight ahead of the database's clock: %v", err)
+	seconds := int64((lapse + time.Second - 1) / time.Second)
+	want := fmt.Sprintf("%d seconds", seconds)
+	lapsed := storetest.Reopened(t, storetest.Open(t), func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams[deliveryClaimLapseSetting] = want
+	})
+	var setting string
+	var judged float64
+	if err := lapsed.Pool.QueryRow(context.Background(), `
+		select coalesce(current_setting('`+deliveryClaimLapseSetting+`', true), ''),
+		       extract(epoch from `+model.DeliveryClaimLapseInterval+`)::float8
+	`).Scan(&setting, &judged); err != nil {
+		t.Fatalf("read the claim lease back on the row's own pool: %v", err)
 	}
+	if setting != want || judged != float64(seconds) {
+		t.Fatalf("the row's own pool reads %s = %q and judges claims on a lease of %v s, want %q and %d s",
+			deliveryClaimLapseSetting, setting, judged, want, seconds)
+	}
+	return lapsed
+}
+
+// claimLapsePastTheRun is the claim lease a row sets on its own database (lapsedStore) so that no
+// claim written in the row lapses before the row ends: the time left until every wait of the row
+// gives up (testwait.GiveUpAt), or pastAnyRun under -timeout 0, which sets no such moment. It is the
+// window the row's claims are judged in: a claim the product wrote in the past is live through it,
+// an attempt aged past it is owed (ageAttempts), and a defect that judged a claim lapsed as soon as
+// it was written shows in the row.
+func claimLapsePastTheRun(t *testing.T) time.Duration {
+	t.Helper()
+	end, bounded := testwait.GiveUpAt(t)
+	if !bounded {
+		return pastAnyRun
+	}
+	return time.Until(end)
 }
 
 // ageAttempts moves the creation of the comments' attempts a claim lease and a second into the
-// past: the delivery sweep takes an attempt only once it has waited that long.
+// past - the lease the database judges claims on, the row's own on a lapsedStore: the delivery
+// sweep takes an attempt only once it has waited that long.
 func ageAttempts(t *testing.T, database *store.Store, commentIDs ...string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -951,13 +991,17 @@ func ageAttempts(t *testing.T, database *store.Store, commentIDs ...string) {
 // A process that stops with mention sends still queued leaves their attempts pending with no
 // claim. The next process's delivery sweep sends such an attempt once it has waited a claim
 // lease, and leaves alone one whose claim is live, which another process's sender holds. That
-// claim is staged stagedAhead past the database's now(), so the sweep reads it live however long
-// the row takes to reach it.
+// claim is the database's now() when the row writes it, so it is in the past when the sweep judges
+// it, on a claim lease that outlasts the row (lapsedStore, claimLapsePastTheRun): the sweep reads it
+// live however long the row takes, and a sweep that read a claim lapsed as soon as it was written
+// would send it.
 func TestTheSweepSendsAMentionAStoppedProcessLeftAndLeavesALiveClaimAlone(t *testing.T) {
 	t.Parallel()
 	listener, state := newMentionListener(t)
 	stopping, stop := context.WithCancel(t.Context())
-	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, lifetime: stopping})
+	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{
+		store: lapsedStore(t, claimLapsePastTheRun(t)), envoyURL: listener.URL, lifetime: stopping,
+	})
 	issue := createInteractionIssue(t, handler, "TEST", "Recovered mentions", "before")
 
 	// The process is stopping: the comments commit, and no send of theirs starts.
@@ -972,8 +1016,8 @@ func TestTheSweepSendsAMentionAStoppedProcessLeftAndLeavesALiveClaimAlone(t *tes
 		t.Fatal("a comment accepted while the process stopped had its attempt taken")
 	}
 	if _, err := database.Pool.Exec(context.Background(), `
-		update comment_deliveries set claimed_at = now() + make_interval(secs => $2) where comment_id = $1
-	`, held.ID, stagedAhead.Seconds()); err != nil {
+		update comment_deliveries set claimed_at = now() where comment_id = $1
+	`, held.ID); err != nil {
 		t.Fatalf("claim the held attempt as another live sender: %v", err)
 	}
 	ageAttempts(t, database, stranded.ID, held.ID)
@@ -1046,19 +1090,23 @@ func TestARollingUpdatesSuccessorSendsTheMentionTheOldProcessAcceptedWhileDraini
 
 // A busy sender holds the claim of every send waiting on its lanes, so a sweep pass running
 // meanwhile leaves each of them to it and each reaches its recipient once, in the order its
-// comment was accepted. The waiting attempts are aged a claim lease, so only their claims keep
-// them from the sweep: the sweep's read of what is owed leaves them out, and its pass takes none.
-// Those claims are the sender's own, staged stagedAhead past the database's now()
-// (stageQueuedClaimsAhead), and its refresh loop runs on a fake no one moves
-// (withMentionClaimRefreshOn), so they are live however long the row takes. The send in flight's
-// attempt is opened ahead of the database's clock instead (openAttemptAhead): no pass reads it
-// owed. The server's clock is held (clocktest.Held), so no window of the listener client's ends
-// the held send before the row releases it; a sweep pass that took one of the lane's sends would
-// wait on the held listener, which the shared wait ends by name.
+// comment was accepted. Every attempt of the lane, the send in flight's among them, is aged a claim
+// lease, so only their claims keep them from the sweep: the sweep's read of what is owed leaves
+// them out, and its pass takes none. Those claims are the ones the product wrote - the send in
+// flight's try's, and the queued sends' as their comments committed - and its refresh loop runs on
+// a fake no one moves (withMentionClaimRefreshOn), so nothing writes them again: each is in the past
+// when the sweep judges it, on a claim lease that outlasts the row (lapsedStore,
+// claimLapsePastTheRun), so it is live however long the row takes, and a sweep that read a claim
+// lapsed as soon as it was written would take it. The server's clock is held (clocktest.Held), so
+// no window of the listener client's ends the held send before the row releases it; a sweep pass
+// that took one of the lane's sends would wait on the held listener, which the shared wait ends by
+// name.
 func TestTheSweepLeavesABusySendersUnstartedSendsToIt(t *testing.T) {
 	t.Parallel()
 	listener, state := newMentionListener(t)
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clocktest.Held()})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
+		store: lapsedStore(t, claimLapsePastTheRun(t)), envoyURL: listener.URL, clock: clocktest.Held(),
+	})
 	withMentionClaimRefreshOn(t, served, clocktest.Held())
 	issue := createInteractionIssue(t, handler, "TEST", "A busy sender", "before")
 	release := state.hold("s1")
@@ -1077,15 +1125,14 @@ func TestTheSweepLeavesABusySendersUnstartedSendsToIt(t *testing.T) {
 			t.Fatalf("the attempt of %s behind the held send is not held by the sender", comment)
 		}
 	}
-	ageAttempts(t, database, queued...)
-	openAttemptAhead(t, database, sending)
-	stageQueuedClaimsAhead(t, database, served.mentions)
+	comments := append([]string{sending}, queued...)
+	ageAttempts(t, database, comments...)
 	owed, err := served.owedDeliveries(context.Background())
 	if err != nil {
 		t.Fatalf("read the owed deliveries: %v", err)
 	}
 	for _, delivery := range owed {
-		if slices.Contains(queued, delivery.commentID) {
+		if slices.Contains(comments, delivery.commentID) {
 			t.Fatalf("the delivery sweep reads the attempt of %s owed while the busy sender holds it under a live claim (row %v)",
 				delivery.commentID, attemptClaimedAt(t, database, delivery.commentID, "session:s1"))
 		}
@@ -1098,7 +1145,7 @@ func TestTheSweepLeavesABusySendersUnstartedSendsToIt(t *testing.T) {
 	}
 
 	release()
-	for _, comment := range append([]string{sending}, queued...) {
+	for _, comment := range comments {
 		if settled := settledCommentDeliveries(t, database, comment); !allSent(settled) {
 			t.Fatalf("comment %s attempts = %#v, want it sent", comment, settled)
 		}
@@ -1319,10 +1366,9 @@ func queuedAndInFlight(sender *mentionSender) (queued, inflight int) {
 
 // ageQueuedClaims moves every claim the sender holds on a send that has not started back by by,
 // on the attempt row and in the sender's own record together: what a lane held that long leaves
-// behind when nothing writes those claims again. A negative by moves them that far ahead instead
-// (stageQueuedClaimsAhead). A send in flight is left as it is, its try having claimed its row for
-// itself. It holds the sender's lock throughout, so no refresh records anything until every row
-// and its record agree again.
+// behind when nothing writes those claims again. A send in flight is left as it is, its try having
+// claimed its row for itself. It holds the sender's lock throughout, so no refresh records
+// anything until every row and its record agree again.
 func ageQueuedClaims(t *testing.T, database *store.Store, sender *mentionSender, by time.Duration) {
 	t.Helper()
 	sender.mu.Lock()
@@ -1354,14 +1400,6 @@ func ageQueuedClaims(t *testing.T, database *store.Store, sender *mentionSender,
 	}
 }
 
-// stageQueuedClaimsAhead moves every claim the sender holds on a send that has not started
-// stagedAhead ahead, on the attempt row and in the sender's own record together
-// (ageQueuedClaims): claims the database reads live however long a row runs.
-func stageQueuedClaimsAhead(t *testing.T, database *store.Store, sender *mentionSender) {
-	t.Helper()
-	ageQueuedClaims(t, database, sender, -stagedAhead)
-}
-
 // awaitRefreshedClaims waits until every comment's attempt for target is under a claim a statement
 // wrote at or after since, a moment read off the database's clock (databaseNow) before the
 // refresh the caller waits for: the sender's refresh loop has written the claims it holds again
@@ -1380,9 +1418,8 @@ func awaitRefreshedClaims(t *testing.T, database *store.Store, commentIDs []stri
 
 // refreshedClaims is how many of the comments' attempts for target are pending under a claim a
 // statement wrote at or after since and no later than this read (clock_timestamp()): written since
-// then. A claim staged ahead of the database's clock (stageQueuedClaimsAhead) is past this read,
-// so it does not count. A statement stamps the claims it writes with its transaction's now(), so
-// no time that passes after the write moves one out.
+// then. A statement stamps the claims it writes with its transaction's now(), so no time that
+// passes after the write moves one out.
 func refreshedClaims(t *testing.T, database *store.Store, commentIDs []string, target string, since time.Time) int {
 	t.Helper()
 	var refreshed int
@@ -1414,20 +1451,20 @@ func postMentionOfS1(t *testing.T, handler http.Handler, issueKey, body string) 
 // written again before that move, and each is after it, by a statement the row reads as written at
 // or after a moment of the database's clock read before the move (awaitRefreshedClaims).
 //
-// Every claim the refresh and the sweep judge is staged stagedAhead past the database's now()
-// (stageQueuedClaimsAhead), before the refresh and again before the sweep, so each is live when
-// it is judged however long the row takes: a claim the refresh writes is live for one lease after
-// its write and no longer. That a lapsed claim is not written again is
-// TestALostRefreshNeverRevivesALapsedClaim's, and that a sweep takes the queued sends of a lane
-// whose claims lapsed is the row below's. The send in flight's attempt is opened ahead of the
-// database's clock instead (openAttemptAhead): no pass reads it owed. The server's clock is held
+// Every claim the refresh and the sweep judge is one the product wrote: the queued sends' as their
+// comments committed, the ones the refresh writes again, and the send in flight's, which its try
+// took. Each is in the past when it is judged, on a claim lease that outlasts the row
+// (lapsedStore, claimLapsePastTheRun), so it is live however long the row takes, and a refresh or a
+// sweep that judged a claim lapsed as soon as it was written fails the row. That a lapsed claim is
+// not written again is TestALostRefreshNeverRevivesALapsedClaim's, and that a sweep takes the
+// queued sends of a lane whose claims lapsed is the row below's. The server's clock is held
 // (clocktest.Held), so no window of the listener client's ends the stalled send before the row
 // releases it.
 func TestAHeldLaneKeepsItsQueuedCommentsInOrderThroughASweep(t *testing.T) {
 	t.Parallel()
 	listener, state := newMentionListener(t)
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-		envoyURL: listener.URL, clock: clocktest.Held(),
+		store: lapsedStore(t, claimLapsePastTheRun(t)), envoyURL: listener.URL, clock: clocktest.Held(),
 	})
 	refreshes := fakeMentionClock()
 	began := refreshes.Now()
@@ -1448,26 +1485,23 @@ func TestAHeldLaneKeepsItsQueuedCommentsInOrderThroughASweep(t *testing.T) {
 			t.Fatalf("the attempt of %s waiting on the held lane is not held by the sender", comment)
 		}
 	}
-	// The lane has now been held longer than a claim lease: every queued attempt was opened that
-	// long ago. The send in flight's attempt is opened ahead of the database's clock instead, and
-	// the queued claims are staged ahead of it, so only the claims the refresh writes decide the
-	// sweep.
+	// The lane has now been held longer than a claim lease: every attempt was opened that long
+	// ago, the send in flight's among them. The claims on the queued sends were written as their
+	// comments committed, before since, so only the claims the refresh writes at or after since
+	// decide the sweep.
 	comments := append([]string{sending}, queued...)
-	ageAttempts(t, database, queued...)
-	openAttemptAhead(t, database, sending)
-	stageQueuedClaimsAhead(t, database, served.mentions)
+	ageAttempts(t, database, comments...)
 	since := databaseNow(t, database.Pool)
 	refresh := refreshes.AwaitArmed(t, "the sender's first claim refresh", 1)
 	if want := began.Add(mentionClaimRefresh); len(refresh) != 1 || !refresh[0].Equal(want) {
 		t.Fatalf("the sender's refresh loop armed %v, want its first refresh alone, at %v", refresh, want)
 	}
 	if refreshed := refreshedClaims(t, database, queued, "session:s1", since); refreshed != 0 {
-		t.Fatalf("%d of the %d staged claims were written again before the refresh loop's clock reached its refresh",
+		t.Fatalf("%d of the %d queued claims were written again before the refresh loop's clock reached its refresh",
 			refreshed, len(queued))
 	}
 	refreshes.Set(refresh[0])
 	awaitRefreshedClaims(t, database, queued, "session:s1", since)
-	stageQueuedClaimsAhead(t, database, served.mentions)
 	if err := served.resumeOwedDeliveries(context.Background()); err != nil {
 		t.Fatalf("resume the owed deliveries: %v", err)
 	}
