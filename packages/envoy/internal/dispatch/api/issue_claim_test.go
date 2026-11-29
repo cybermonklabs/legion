@@ -928,7 +928,8 @@ func TestContendedClaimAnswerNamesNoLiveness(t *testing.T) {
 
 	server := directServer(deps)
 	recorder := httptest.NewRecorder()
-	server.answerContendedClaim(recorder, httptest.NewRequest(http.MethodPost, "/api/v1/issues/"+key+"/claim", nil), key)
+	server.answerContendedClaim(recorder, httptest.NewRequestWithContext(testViewer(t, context.Background(), personViewer(t, deps.System, "alice")),
+		http.MethodPost, "/api/v1/issues/"+key+"/claim", nil), key)
 
 	if recorder.Code != http.StatusConflict {
 		t.Fatalf("status = %d, want 409: %s", recorder.Code, recorder.Body.String())

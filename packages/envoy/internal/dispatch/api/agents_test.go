@@ -26,8 +26,10 @@ func agentsHandler(t *testing.T, envoyURL string) http.Handler {
 
 func agentsHandlerWithStore(t *testing.T, envoyURL string, database *store.Store) http.Handler {
 	t.Helper()
+	stores := testDeps(t, database)
 	deps := Deps{
-		Store:       database,
+		Store:       stores.Store,
+		System:      stores.System,
 		Identity:    headerIdentity(database),
 		AgentTokens: sharedAgentTokens(t, "agent-token"),
 		Envoy:       envoy.New(envoyURL),
@@ -494,7 +496,8 @@ func TestAnAgentsListWhoseRequestEndsWhileItWaitsOnTheFetchAnswers503(t *testing
 	t.Parallel()
 	database := storetest.Open(t)
 	mux := http.NewServeMux()
-	_, calls, release := heldRosterMux(t, mux, Deps{Store: database, Identity: headerIdentity(database)})
+	stores := testDeps(t, database)
+	_, calls, release := heldRosterMux(t, mux, Deps{Store: stores.Store, System: stores.System, Identity: headerIdentity(database)})
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -537,7 +540,8 @@ func TestAnAgentsListDuringAShutdownDrainListsAHealthyListenersSessions(t *testi
 	// The process's lifetime has already ended: the server is draining after a shutdown.
 	lifetime, shutdown := context.WithCancel(context.Background())
 	shutdown()
-	register(mux, lifetime, Deps{Store: database, Identity: headerIdentity(database), Envoy: envoy.New(listenerURL)})
+	stores := testDeps(t, database)
+	register(mux, lifetime, Deps{Store: stores.Store, System: stores.System, Identity: headerIdentity(database), Envoy: envoy.New(listenerURL)})
 
 	for read := 1; read <= 2; read++ {
 		if got := agentIDs(t, mux); !reflect.DeepEqual(got, []string{"ses-live"}) {

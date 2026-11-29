@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -34,6 +35,17 @@ type subjectProjectFixture struct {
 		Repo    string `json:"repo"`
 		OK      bool   `json:"ok"`
 	} `json:"subjectProject"`
+	PrivateSubject []struct {
+		Project string `json:"project"`
+		Subject string `json:"subject"`
+		Private string `json:"private"`
+	} `json:"privateSubject"`
+	SplitPrivate []struct {
+		Name    string `json:"name"`
+		Project string `json:"project"`
+		Subject string `json:"subject"`
+		OK      bool   `json:"ok"`
+	} `json:"splitPrivate"`
 	CanonicalTopic []struct {
 		Topic     string `json:"topic"`
 		Canonical string `json:"canonical"`
@@ -89,6 +101,8 @@ func readSubjectProjectFixture(t *testing.T) subjectProjectFixture {
 		"issueProject":   {len(fixture.IssueProject), 8},
 		"roleProject":    {len(fixture.RoleProject), 10},
 		"subjectProject": {len(fixture.SubjectProject), 38},
+		"privateSubject": {len(fixture.PrivateSubject), 17},
+		"splitPrivate":   {len(fixture.SplitPrivate), 17},
 		"canonicalTopic": {len(fixture.CanonicalTopic), 23},
 		"legacyTwin":     {len(fixture.LegacyTwin), 20},
 		"canonicalRole":  {len(fixture.CanonicalRole), 8},
@@ -151,6 +165,64 @@ func TestEachFamilysNameIsReadForItsProject(t *testing.T) {
 		if project != row.Project || repo != row.Repo || ok != row.OK {
 			t.Errorf("SubjectProject(%q) = %q, %q, %v; want %q, %q, %v", row.Subject, project, repo, ok, row.Project, row.Repo, row.OK)
 		}
+	}
+}
+
+// A name in the private form, private.<P>.<S>, is a message of the private project P, a project
+// key as Dispatch writes it, and S, the whole notification subject the message has while P is
+// public. PrivateSubject builds it for a subject of each family, SplitPrivate reads it back to the
+// pair it was built from, and SubjectProject reads it as P's, whatever S alone reads as, with the
+// repository S names. A name with no such prefix, a project that is no project key (one in lower
+// case, a wildcard), and a rest that is no notification subject are no private name.
+func TestAPrivateNameReadsItsProjectAndItsSubject(t *testing.T) {
+	t.Parallel()
+	fixture := readSubjectProjectFixture(t)
+	for _, row := range fixture.PrivateSubject {
+		if got := PrivateSubject(row.Project, row.Subject); got != row.Private {
+			t.Errorf("PrivateSubject(%q, %q) = %q, want %q", row.Project, row.Subject, got, row.Private)
+		}
+		if project, subject, ok := SplitPrivate(row.Private); project != row.Project || subject != row.Subject || !ok {
+			t.Errorf("SplitPrivate(%q) = %q, %q, %v; want %q, %q, true", row.Private, project, subject, ok, row.Project, row.Subject)
+		}
+	}
+	// One row for each family the reader has a row for, so each family's private form is built.
+	for _, family := range fixture.Families {
+		built := false
+		for _, row := range fixture.PrivateSubject {
+			built = built || strings.HasPrefix(row.Subject, strings.TrimSuffix(family, ">"))
+		}
+		if !built {
+			t.Errorf("no privateSubject row builds the private form of a name of %s", family)
+		}
+	}
+	for _, row := range fixture.SplitPrivate {
+		project, subject, ok := SplitPrivate(row.Name)
+		if project != row.Project || subject != row.Subject || ok != row.OK {
+			t.Errorf("SplitPrivate(%q) = %q, %q, %v; want %q, %q, %v", row.Name, project, subject, ok, row.Project, row.Subject, row.OK)
+		}
+	}
+	// The subjectProject rows of private names: each reads as the project its private form names,
+	// with the repository its subject names, which only a GitHub name has.
+	private := 0
+	for _, row := range fixture.SubjectProject {
+		owner, wrapped, isPrivate := SplitPrivate(row.Subject)
+		if !isPrivate {
+			continue
+		}
+		private++
+		if row.Project != owner || !row.OK {
+			t.Errorf("the shared cases read the private name %q as %q, %v; want its project %q, true", row.Subject, row.Project, row.OK, owner)
+		}
+		project, repo, ok := SubjectProject(row.Subject)
+		if project != row.Project || repo != row.Repo || ok != row.OK {
+			t.Errorf("SubjectProject(%q) = %q, %q, %v; want %q, %q, %v", row.Subject, project, repo, ok, row.Project, row.Repo, row.OK)
+		}
+		if _, want, _ := SubjectProject(wrapped); repo != want {
+			t.Errorf("SubjectProject(%q) reads the repository %q, want %q, its subject's", row.Subject, repo, want)
+		}
+	}
+	if private < 9 {
+		t.Errorf("the shared cases' subjectProject section holds %d private names, want at least 9", private)
 	}
 }
 

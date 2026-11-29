@@ -204,7 +204,10 @@ func outcomeOf(answer func() error, err error) <-chan error {
 
 // send writes item to the window's connection on subject, under msgID as its Nats-Msg-Id when
 // that is not empty, and returns what waits for the stream's answer. The envelope is encoded as
-// it is, so a copy stored away from its own topic keeps that topic (PublishStoredAsync).
+// it is, so a copy stored away from its own topic keeps that topic (PublishStoredAsync). A subject
+// the stream does not capture is refused (ErrNotCaptured); a name in a private project's form,
+// private.<P>.<S>, is captured where S is (StreamCaptures), so a private role lane is refused as
+// the public one is, since it travels over core NATS.
 func (w *window) send(subject string, item contracts.Envelope, msgID string) (func() error, error) {
 	if err := w.expired(); err != nil {
 		return nil, err

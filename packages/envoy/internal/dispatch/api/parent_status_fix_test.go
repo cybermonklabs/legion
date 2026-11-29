@@ -193,7 +193,7 @@ func (rig fixRig) fix(t *testing.T) {
 // fixThrough is fix with the lease pool leases.
 func (rig fixRig) fixThrough(t *testing.T, leases duty.Leases) {
 	t.Helper()
-	rule, err := RunParentStatusFixAtBoot(t.Context(), rig.deps, leases, true)
+	rule, err := RunParentStatusFixAtBoot(loopContext(t.Context()), rig.deps, leases, true)
 	if err != nil || !rule.On() {
 		t.Fatalf("the fix with the setting on answered the rule on=%t and %v, want the rule on and no error", rule.On(), err)
 	}
@@ -454,10 +454,11 @@ func TestTheFixRunsBeforeAnyOtherWriteAndOnlyWithItsSetting(t *testing.T) {
 		before := databaseFingerprint(t, rig.database)
 		counter := &storetest.StatementCounter{}
 		deps := rig.deps
-		deps.Store = storetest.TracedStore(t, rig.database, counter)
-		leases := storetest.Leases(t, deps.Store.Pool)
+		traced := storetest.TracedStore(t, rig.database, counter)
+		deps.Store, deps.System = testDeps(t, traced).Store, traced
+		leases := storetest.Leases(t, traced.Pool)
 		sent := counter.Count()
-		rule, err := RunParentStatusFixAtBoot(t.Context(), deps, leases, false)
+		rule, err := RunParentStatusFixAtBoot(loopContext(t.Context()), deps, leases, false)
 		if err != nil || rule.On() {
 			t.Fatalf("the fix with the setting off answered the rule on=%t and %v, want the rule off and no error", rule.On(), err)
 		}
@@ -469,7 +470,7 @@ func TestTheFixRunsBeforeAnyOtherWriteAndOnlyWithItsSetting(t *testing.T) {
 	})
 
 	t.Run("on", func(t *testing.T) {
-		rule, err := RunParentStatusFixAtBoot(t.Context(), rig.deps, storetest.Leases(t, rig.database.Pool), true)
+		rule, err := RunParentStatusFixAtBoot(loopContext(t.Context()), rig.deps, storetest.Leases(t, rig.database.Pool), true)
 		if err != nil || !rule.On() {
 			t.Fatalf("the fix with the setting on answered the rule on=%t and %v, want the rule on and no error", rule.On(), err)
 		}
@@ -536,7 +537,8 @@ func TestTheFixRunsOnceUnderItsLeaseBesideASecondProcess(t *testing.T) {
 	t.Parallel()
 	rig := newFixRig(t)
 	second := rig.deps
-	second.Store = storetest.SecondProcess(t, rig.database)
+	second.System = storetest.SecondProcess(t, rig.database)
+	second.Store = testDeps(t, second.System).Store
 
 	type boot struct {
 		name     string
@@ -549,13 +551,13 @@ func TestTheFixRunsOnceUnderItsLeaseBesideASecondProcess(t *testing.T) {
 	start := make(chan struct{})
 	var booted sync.WaitGroup
 	for _, process := range boots {
-		pool := storetest.Leases(t, process.deps.Store.Pool)
+		pool := storetest.Leases(t, process.deps.System.Pool)
 		booted.Go(func() {
 			<-start
-			rule, err := RunParentStatusFixAtBoot(t.Context(), process.deps, pool, true)
+			rule, err := RunParentStatusFixAtBoot(loopContext(t.Context()), process.deps, pool, true)
 			process.on, process.err = rule.On(), err
 			// What the process reads the moment it answers: the record is there.
-			process.recorded, process.err = readRecorded(process.deps.Store, process.err)
+			process.recorded, process.err = readRecorded(process.deps.System, process.err)
 		})
 	}
 	close(start)

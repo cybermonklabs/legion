@@ -42,7 +42,7 @@ func TestTheTimelineAnswersWhatEveryJobOfItsRunsAnswers(t *testing.T) {
 	handler, database, deps := newTestServer(t, testServerOptions{})
 	pool := database.Pool
 	fixture := deliverytest.Seed(t, pool, deliveryseed.Spec{})
-	ctx := t.Context()
+	ctx := testViewer(t, t.Context(), personViewer(t, deps.System, "alice"))
 	repo := fixture.DeployRepo
 	productionJob := fixture.Settings.ProductionJobNames[0]
 	base := fixture.To.Add(-72 * time.Hour)

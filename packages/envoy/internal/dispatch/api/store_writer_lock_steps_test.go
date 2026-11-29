@@ -81,8 +81,10 @@ const storeStepWait = 20 * time.Second
 // with no lock an event's project is taken with (projectKeyShare).
 func TestEveryApiStoreWriterTakesTheStoreLockOrder(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
 	rig := newStoreWriterRig(t)
+	// alice's viewer, under which the delivery steps the rig calls directly run, as her request's
+	// detached sends run them.
+	ctx := asPerson(t, rig.direct, "alice")
 	for _, writer := range []storeWriter{
 		rig.commentCreate("createCommentFor on an issue", "/api/v1/issues/"+rig.issue+"/comments",
 			ownerLockStep(store.IssueOwner(rig.issue))),
@@ -1066,7 +1068,9 @@ func newStoreWriterRig(t *testing.T) *storeWriterRig {
 		project: "LOCK", issue: issue.Key, spec: issue.PrimaryArtifactID, document: document.ID,
 	}
 
-	rig.callStore = storetest.SingleConnection(t, database)
+	// The routes' request store over one connection: storetest.Request opens it no larger than
+	// the pool beside it, so every statement of a write runs on that one backend.
+	rig.callStore = testDeps(t, storetest.SingleConnection(t, database)).Store
 	callDeps := deps
 	callDeps.Store = rig.callStore
 	call := http.NewServeMux()
@@ -1099,14 +1103,9 @@ func (r *storeWriterRig) fresh(prefix string) string {
 
 // callBackend is the backend of callStore's one connection, which the next write under test runs
 // on. It is read before each run, so a connection the pool replaced in between is never watched.
-func (r *storeWriterRig) callBackend(t *testing.T, ctx context.Context) uint32 {
+func (r *storeWriterRig) callBackend(t *testing.T, _ context.Context) uint32 {
 	t.Helper()
-	conn, err := r.callStore.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("acquire the write's connection: %v", err)
-	}
-	defer conn.Release()
-	return conn.Conn().PgConn().PID()
+	return requestBackend(t, r.callStore)
 }
 
 // beginHolder opens a transaction to hold a step in, and the call that lets it go. The release

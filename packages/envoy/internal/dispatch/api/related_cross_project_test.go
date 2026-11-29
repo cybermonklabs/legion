@@ -138,9 +138,11 @@ func seedAnsweredQuestion(
 	return id
 }
 
-// crossProjectCheck runs one check whose write is a question, as an ask create runs it.
-func crossProjectCheck(srv *server, project string) *model.Suggestions {
-	return srv.relatedCheck(context.Background(), relatedInput{
+// crossProjectCheck runs one check whose write is a question, as an ask create runs it, under
+// alice's viewer, as the create's request runs it.
+func crossProjectCheck(t *testing.T, srv *server, project string) *model.Suggestions {
+	t.Helper()
+	return srv.relatedCheck(asPerson(t, srv, "alice"), relatedInput{
 		project: project, text: crossProjectQuestion, title: crossProjectQuestion, question: true,
 	})
 }
@@ -469,7 +471,7 @@ func TestCrossProjectRelatedSkipsAsksThatDoNotQualify(t *testing.T) {
 		t.Fatalf("the blank-text answer holds %q, want only whitespace", text)
 	}
 
-	suggestions := crossProjectCheck(meaningVerdictServer(t, deps), "XQUAL")
+	suggestions := crossProjectCheck(t, meaningVerdictServer(t, deps), "XQUAL")
 	if suggestions.Search != relatedMeaningAndKeywords || !slices.Contains(relatedOwnerKeys(suggestions.Related), target) {
 		t.Fatalf("suggestions = %+v, want searched by meaning and keywords, listing %s", suggestions, target)
 	}
@@ -514,7 +516,7 @@ func TestCrossProjectRelatedOffersAnAskMatchedThroughTwoPartsOnce(t *testing.T) 
 		t.Fatalf("the ask %s holds %d embedded ask_part window(s), want at least two: "+
 			"one window would let the case pass without exercising the fold", offered, windows)
 	}
-	suggestions := crossProjectCheck(meaningVerdictServer(t, deps), "XTWO")
+	suggestions := crossProjectCheck(t, meaningVerdictServer(t, deps), "XTWO")
 	if suggestions.Search != relatedMeaningAndKeywords || !slices.Contains(relatedOwnerKeys(suggestions.Related), target) {
 		t.Fatalf("suggestions = %+v, want searched by meaning and keywords, listing %s", suggestions, target)
 	}
@@ -545,7 +547,7 @@ func TestCrossProjectRelatedOffersTwoQualifyingAsksOfOneIssue(t *testing.T) {
 	refreshTermStats(t, database, "XPAIR")
 	processAllPending(t, database, embedder)
 
-	suggestions := crossProjectCheck(meaningVerdictServer(t, deps), "XPAIR")
+	suggestions := crossProjectCheck(t, meaningVerdictServer(t, deps), "XPAIR")
 	if suggestions.Search != relatedMeaningAndKeywords || !slices.Contains(relatedOwnerKeys(suggestions.Related), target) {
 		t.Fatalf("suggestions = %+v, want searched by meaning and keywords, listing %s", suggestions, target)
 	}
@@ -590,7 +592,7 @@ func TestCrossProjectRelatedOffersAtMostTwoAndTheNearest(t *testing.T) {
 	refreshTermStats(t, database, "XBEST")
 	processAllPending(t, database, embedder)
 
-	suggestions := crossProjectCheck(meaningVerdictServer(t, deps), "XBEST")
+	suggestions := crossProjectCheck(t, meaningVerdictServer(t, deps), "XBEST")
 	if suggestions.Search != relatedMeaningAndKeywords || !slices.Contains(relatedOwnerKeys(suggestions.Related), target) {
 		t.Fatalf("suggestions = %+v, want searched by meaning and keywords, listing %s", suggestions, target)
 	}
@@ -622,7 +624,7 @@ func TestCrossProjectRelatedMakesNoSecondEmbeddingCall(t *testing.T) {
 	processAllPending(t, database, embedder)
 
 	before := embedderCalls(embedder.fakeEmbedder)
-	suggestions := crossProjectCheck(meaningVerdictServer(t, deps), "XONCE")
+	suggestions := crossProjectCheck(t, meaningVerdictServer(t, deps), "XONCE")
 	calls := embedderCalls(embedder.fakeEmbedder) - before
 	if ids := crossProjectItemIDs(suggestions.OtherProjects); !slices.Equal(ids, []string{offered}) {
 		t.Fatalf("offered %v, want %s: a check that offered nothing would say nothing about the call count", ids, offered)
@@ -654,7 +656,7 @@ func TestCrossProjectRelatedWithoutAnEmbeddingOffersNothing(t *testing.T) {
 	processAllPending(t, database, embedder)
 	// Proof the corpus is reachable while the embedder answers, so the silent run below is the
 	// embedder's doing and not an empty corpus.
-	if ids := crossProjectItemIDs(crossProjectCheck(meaningVerdictServer(t, deps), "XQUIET").OtherProjects); !slices.Equal(ids, []string{offered}) {
+	if ids := crossProjectItemIDs(crossProjectCheck(t, meaningVerdictServer(t, deps), "XQUIET").OtherProjects); !slices.Equal(ids, []string{offered}) {
 		t.Fatalf("offered %v while the embedder answered, want %s", ids, offered)
 	}
 
@@ -665,7 +667,7 @@ func TestCrossProjectRelatedWithoutAnEmbeddingOffersNothing(t *testing.T) {
 	fallback := directServer(deps)
 	fallback.suggestionTimeout = meaningVerdictBound(t)
 	started := time.Now()
-	suggestions := crossProjectCheck(fallback, "XQUIET")
+	suggestions := crossProjectCheck(t, fallback, "XQUIET")
 	elapsed := time.Since(started)
 	if suggestions.Search != relatedKeywordsOnly ||
 		suggestions.SearchNote != "meaning search did not answer within 3s" {
@@ -951,7 +953,7 @@ func TestCrossProjectRelatedFiltersNonQualifyingAsksRatherThanPagingPastThem(t *
 	refreshTermStats(t, database, "XDEPTH")
 	processAllPending(t, database, embedder)
 
-	suggestions := crossProjectCheck(meaningVerdictServer(t, deps), "XDEPTH")
+	suggestions := crossProjectCheck(t, meaningVerdictServer(t, deps), "XDEPTH")
 	if suggestions.Search != relatedMeaningAndKeywords || !slices.Contains(relatedOwnerKeys(suggestions.Related), target) {
 		t.Fatalf("suggestions = %+v, want searched by meaning and keywords, listing %s", suggestions, target)
 	}

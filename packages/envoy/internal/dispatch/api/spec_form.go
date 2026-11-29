@@ -697,7 +697,7 @@ func (j *specFormJudge) baseContext(ctx context.Context) (specform.Context, erro
 		if err != nil {
 			return specform.Context{}, fmt.Errorf("read the project keys: %w", err)
 		}
-		people, err := specFormStrings(ctx, j.q, `select email from people`)
+		people, err := specFormStrings(ctx, j.q, `select email from people where signed_in_at is not null`)
 		if err != nil {
 			return specform.Context{}, fmt.Errorf("read the people: %w", err)
 		}

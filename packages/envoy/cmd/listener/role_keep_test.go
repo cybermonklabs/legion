@@ -353,7 +353,7 @@ func TestAKeepPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing.T) {
 		if err != nil {
 			t.Fatalf("a keep whose first two publishes were refused as in process: %v; want it kept by the third", err)
 		}
-		msgID := bus.KeptMsgID(item.DedupeKey, role)
+		msgID := bus.KeptMsgID(item.DedupeKey, bus.KeptRoleSubject(role))
 		if !slices.Equal(ids, []string{msgID, msgID, msgID}) {
 			t.Fatalf("the keep published under %v, want %s three times: the in-process refusal is retried under the id it refused", ids, msgID)
 		}

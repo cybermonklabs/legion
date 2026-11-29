@@ -164,11 +164,11 @@ type Credential struct {
 	// token as, which a successor's reply is held to (api's callerPrincipal and
 	// actsForSuccessorPrincipal). Empty for every other credential.
 	Principal string
-	// Projects is the credential's list, sorted: a broker token's ciphertoken.Caller.Projects, and
-	// nil for every other credential until a later slice sets a personal token's
-	// agent_tokens.projects. Empty is a credential that names none. What a list decides is
-	// access.CredentialCovers': for a full member's credential, and one that names no person, only
-	// which private projects it reaches; for a restricted member's, every project it reaches.
+	// Projects is the credential's list: a broker token's ciphertoken.Caller.Projects, sorted; a
+	// personal token's agent_tokens.projects, as its row holds it (api's personalTokenActor, which
+	// reads a read-only token's row as an empty list); and nil for every other credential. Empty
+	// is a credential that names none. What a list decides is access.CredentialCovers': only which
+	// private projects it reaches, for every credential, a limited member's as a full member's.
 	Projects []string
 	// ResultsOnly is a broker-issued token that writes only the results of its project's spec
 	// checks (ciphertoken.ScopeResults): one the secrets broker minted from a result entry for one
@@ -275,9 +275,8 @@ func (a Actor) Reader() Actor {
 	return a
 }
 
-// MemberKind is how a person belongs to the deployment: a full member signed in under the
-// sign-in domain, and a restricted member signed in because a project's access list names them.
-// MemberNone is a login no `people` row holds.
+// MemberKind is how a person belongs to the deployment, whether or not they have signed in.
+// MemberNone is a login no people row holds.
 type MemberKind string
 
 const (
@@ -285,6 +284,19 @@ const (
 	MemberFull       MemberKind = "full"
 	MemberRestricted MemberKind = "restricted"
 )
+
+// Member is one email and its membership as the admin API answers it.
+type Member struct {
+	Email      string `json:"email"`
+	MemberKind string `json:"member_kind" enum:"full,limited"`
+	SignedIn   bool   `json:"signed_in"`
+}
+
+// MemberPage is one page of members. Next is the last email in a page that has another page.
+type MemberPage struct {
+	Members []Member `json:"members"`
+	Next    string   `json:"next,omitempty"`
+}
 
 // Viewer is what one caller may see, resolved once a request (access.Resolve). Sees is every
 // project it sees, sorted. Open is a viewer that is not a restricted member: it reads every row
@@ -296,6 +308,9 @@ const (
 // private or its person is a restricted member, as before projects could be private - and nil
 // otherwise: which projects it would see were its person to see them, which tells a read whether
 // the credential read a project before a change took it away. A later slice's whoami answers it.
+// Credential is the request's own caller, as the going rule of row security compares a going
+// request's author with it (CallerCredential): the API's viewer middleware sets it, and every other
+// writer of a viewer leaves it nil.
 type Viewer struct {
 	Person, Session string
 	Restricted      bool
@@ -304,6 +319,25 @@ type Viewer struct {
 	Sees            []string
 	AnyPrivate      bool
 	Lists           []string
+	Credential      *CallerCredential
+}
+
+// CallerCredential is a request's caller as the going rule of row security compares a going
+// request's author with it: the four fields of Actor that SameCredential compares, under their JSON
+// names, Owner and Service left out where they are unset, as a recorded actor leaves them. The
+// request pool sends it as the setting dispatch.viewer_credential, which only the SQL function
+// dispatch_viewer_credential reads, so a question about every project is read back by the
+// credential that asked it and by no other (api's goingRunIsTheCallers, in SQL).
+type CallerCredential struct {
+	Kind    string  `json:"kind"`
+	ID      string  `json:"id"`
+	Owner   *string `json:"owner,omitempty"`
+	Service *string `json:"service,omitempty"`
+}
+
+// CallerCredentialOf is actor's CallerCredential: its kind, id, owner and workload.
+func CallerCredentialOf(actor Actor) *CallerCredential {
+	return &CallerCredential{Kind: actor.Kind, ID: actor.ID, Owner: actor.Owner, Service: actor.Service}
 }
 
 // ServerViewer is the server's own read of content that belongs to one owner, which each of its
@@ -396,13 +430,28 @@ type ActorOrigin struct {
 // AgentToken is the safely displayable metadata for a human-owned agent token. Scopes is the
 // OAuth scopes the token holds, the set its bearer may act within.
 type AgentToken struct {
+	ID       string   `json:"id"`
+	Name     string   `json:"name"`
+	Prefix   string   `json:"prefix"`
+	Scopes   []string `json:"scopes"`
+	Projects []string `json:"projects" nullable:"false"`
+	// ProjectsHidden tells the token owner's browser that the answer omits projects it cannot see.
+	ProjectsHidden bool       `json:"projects_hidden,omitempty"`
+	CreatedAt      time.Time  `json:"created_at"`
+	LastUsedAt     *time.Time `json:"last_used_at"`
+	RevokedAt      *time.Time `json:"revoked_at"`
+}
+
+// ProjectAgentToken is the metadata a project owner can read about a live personal token.
+type ProjectAgentToken struct {
 	ID         string     `json:"id"`
 	Name       string     `json:"name"`
 	Prefix     string     `json:"prefix"`
+	Person     string     `json:"person"`
 	Scopes     []string   `json:"scopes"`
+	Projects   []string   `json:"projects" nullable:"false"`
 	CreatedAt  time.Time  `json:"created_at"`
 	LastUsedAt *time.Time `json:"last_used_at"`
-	RevokedAt  *time.Time `json:"revoked_at"`
 }
 
 // Anchor identifies a document mark at a particular named version.
@@ -556,6 +605,9 @@ type ProjectAccess struct {
 	// stores and bus gate come with its full switch. Absent for every other project, so a
 	// deployment that names no such project answers what it always answered.
 	PrivateBeforeFullSwitch bool `json:"private_before_full_switch,omitempty"`
+	// ClosingSince is the database time when the owner started the switch to private.
+	// It is absent when the project is not closing.
+	ClosingSince *time.Time `json:"closing_since,omitempty"`
 }
 
 // AccessGroup is a named list of full members that an access list can name: its one owner, the
@@ -602,6 +654,9 @@ type AccessAnswer struct {
 	// access.Answer leaves it absent; the later slice that records a person's Google account sets
 	// it, and Visible is then false whenever it is false.
 	Holder *bool `json:"holder,omitempty"`
+	// ClosedToDeveloperBoxes is true while the project is closing or private.
+	// The secrets broker uses it to refuse trades for developer-box tokens that list the project.
+	ClosedToDeveloperBoxes bool `json:"closed_to_developer_boxes"`
 }
 
 // PrivateProjectChannels is one private project's Slack channels as the secrets broker is to read
@@ -2668,6 +2723,16 @@ type AskFollower struct {
 // ask.follower_removed: which session joined or left which ask, and who did it.
 type AskFollowerEventPayload struct {
 	AskID     string `json:"ask_id"`
+	SessionID string `json:"session_id"`
+	By        Actor  `json:"by"`
+}
+
+// ThreadFollowerEventPayload is the payload of thread.follower_added and thread.follower_removed:
+// which session joined or left which comment thread, named by its root comment, and who did it.
+// The types are not comment.* ones: every reader of a comment.* event reads a comment's own
+// fields from it (its id and body), and this names a thread and a session.
+type ThreadFollowerEventPayload struct {
+	CommentID string `json:"comment_id"`
 	SessionID string `json:"session_id"`
 	By        Actor  `json:"by"`
 }

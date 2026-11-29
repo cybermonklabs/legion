@@ -2008,7 +2008,7 @@ func TestSpecWriteLetsTheBootFixWrite(t *testing.T) {
 		return rig.sendAs(t, specWriterPerson, http.MethodPatch, "/api/v1/issues/"+rig.r.key, map[string]any{"status": "done"})
 	})
 
-	rule, err := RunParentStatusFixAtBoot(t.Context(), rig.served.deps, storetest.Leases(t, rig.database.Pool), true)
+	rule, err := RunParentStatusFixAtBoot(loopContext(t.Context()), rig.served.deps, storetest.Leases(t, rig.database.Pool), true)
 	if err != nil || !rule.On() {
 		t.Fatalf("the boot's fix answered the rule on=%t and %v, want the rule on and no error", rule.On(), err)
 	}

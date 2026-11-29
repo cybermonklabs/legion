@@ -63,11 +63,15 @@ const shellHandlers: RequestHandler[] = [
   // read - answers this route itself.
   http.get("/api/v1/whoami", () =>
     Response.json({
+      admin: false,
       kind: "user",
       login: "alice",
+      member_kind: "full",
       scopes: ["person", "approve", "p0"],
     } satisfies WhoamiUser)
   ),
+  // The full member above can see Settings → Groups. Tests about groups supply their own list.
+  http.get("/api/v1/access-groups", () => Response.json({ groups: [] })),
   http.get("/api/v1/agents", () => Response.json([])),
   // The sidebar reads the project list wherever it is drawn - on a wide viewport with the sidebar
   // shown, or in the compact navigation drawer while it is open - with no `enabled` guard

@@ -269,7 +269,8 @@ func (s *server) deleteArchitectureSource(w http.ResponseWriter, r *http.Request
 // model or upstream failure is a 200 whose row carries last_error: the HTTP call itself succeeded
 // and the source's previous projection is still up. Only a credential- or configuration-shaped
 // failure — no App key, no installation, no Contents: read, no such branch — is a 409 the caller
-// must act on.
+// must act on. A project the caller does not see answers as a project with no such source
+// (projectSeen), before the importer, which runs as the owner, reads it.
 func (s *server) syncArchitectureSource(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -281,6 +282,15 @@ func (s *server) syncArchitectureSource(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	repo := owner + "/" + name
+	seen, err := s.projectSeen(r.Context(), key)
+	if err != nil {
+		s.writeHandlerError(w, err)
+		return
+	}
+	if !seen {
+		writeSourceNotFound(w, key, repo)
+		return
+	}
 	source, err := s.deps.Architecture.Sync(r.Context(), key, repo)
 	switch {
 	case err == nil:
@@ -344,11 +354,19 @@ func (s *server) syncSingularArchitectureSource(w http.ResponseWriter, r *http.R
 
 // syncProjectSources imports every source of the request's project and answers the rows in id
 // order, at least one. When there is nothing to answer it writes the error itself and reports
-// false: 404 SOURCE_NOT_FOUND for a project with no source, and the handler error for a failure
-// that could not be recorded on its row.
+// false: 404 SOURCE_NOT_FOUND for a project with no source, or one the caller does not see
+// (projectSeen), and the handler error for a failure that could not be recorded on its row.
 func (s *server) syncProjectSources(w http.ResponseWriter, r *http.Request) ([]model.ArchitectureSource, bool) {
 	key := r.PathValue("key")
-	results, err := s.deps.Architecture.SyncProject(r.Context(), key)
+	seen, err := s.projectSeen(r.Context(), key)
+	if err != nil {
+		s.writeHandlerError(w, err)
+		return nil, false
+	}
+	var results []architecture.SyncResult
+	if seen {
+		results, err = s.deps.Architecture.SyncProject(r.Context(), key)
+	}
 	if errors.Is(err, architecture.ErrNoSource) || (err == nil && len(results) == 0) {
 		writeError(w, "SOURCE_NOT_FOUND", http.StatusNotFound, "no architecture source configured for "+key)
 		return nil, false
@@ -366,6 +384,17 @@ func (s *server) syncProjectSources(w http.ResponseWriter, r *http.Request) ([]m
 		sources = append(sources, result.Source)
 	}
 	return sources, true
+}
+
+// projectSeen reads, under the request's viewer, whether a project the caller sees has the key. The
+// importer runs as the owner (plan D1), so a sync route asks this first and answers a project the
+// caller does not see as the importer answers a key no project has.
+func (s *server) projectSeen(ctx context.Context, key string) (bool, error) {
+	var seen bool
+	if err := s.deps.Store.Pool.QueryRow(ctx, `select exists (select 1 from projects where key = $1)`, key).Scan(&seen); err != nil {
+		return false, err
+	}
+	return seen, nil
 }
 
 func writeSourceNotFound(w http.ResponseWriter, key, repo string) {

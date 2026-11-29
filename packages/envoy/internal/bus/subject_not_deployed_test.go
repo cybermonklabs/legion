@@ -215,7 +215,7 @@ func TestNothingIsSentForATopicThisBuildStoresWhileTheDeployedStreamLacksIt(t *t
 	}
 	storedOnce(handoffTopic)
 	kept := envelope(contracts.RoleTopicPrefix+"reviewer", "kept-restored")
-	if _, err := client.PublishStoredAck(context.Background(), keptLane, kept, KeptMsgID(kept.DedupeKey, "reviewer")); err != nil {
+	if _, err := client.PublishStoredAck(context.Background(), keptLane, kept, KeptMsgID(kept.DedupeKey, keptLane)); err != nil {
 		t.Fatalf("PublishStoredAck of %s after the restore: %v", keptLane, err)
 	}
 	storedOnce(keptLane)

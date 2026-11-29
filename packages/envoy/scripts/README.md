@@ -1309,9 +1309,8 @@ printed on lines that name it first, `(a1) the pins`, `(a2) the running clients`
   user sits in, the clients' own (`$G` on a hub with no private project). Every server
   `--hub-statefulset` names (its pods, `<name>-<ordinal>`, as each server names itself) and every
   `--hub-server` must answer every page, and no other server may. Each connection must end its
-  name with its build, or with its build and then `privacy-required`, which a listener in required
-  privacy mode keeps last: `legion@<commit>`, judged by GitHub's compare of `--new-form-commit`
-  with that commit, or `@sjawhar/<plugin>@<version>`, judged by its release tag
+  name with its build: `legion@<commit>`, judged by GitHub's compare of `--new-form-commit` with
+  that commit, or `@sjawhar/<plugin>@<version>`, judged by its release tag
   (`pi-envoy-v<version>`; `claude-envoy-v<version>` for claude-envoy and codex-envoy). A build
   behind or beside the commit makes it false; a connection that names no build, a server that does
   not answer, a census that moved between its pages (a count that changed, or a page that does not

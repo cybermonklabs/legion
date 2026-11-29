@@ -245,8 +245,12 @@ func TestEnsureStreamWithConfigPurgesLegacyRoleMessages(t *testing.T) {
 	wantPurgedSubjects := []string{
 		"notifications.role.>",
 		"notifications.envoy.exceptions.notifications.role.>",
+		"private.*.notifications.role.>",
+		"private.*.notifications.envoy.exceptions.notifications.role.>",
 		"notifications.role.>",
 		"notifications.envoy.exceptions.notifications.role.>",
+		"private.*.notifications.role.>",
+		"private.*.notifications.envoy.exceptions.notifications.role.>",
 	}
 	if !reflect.DeepEqual(js.purgedSubjects, wantPurgedSubjects) {
 		t.Fatalf("purged subjects = %v, want %v", js.purgedSubjects, wantPurgedSubjects)
@@ -271,8 +275,12 @@ func TestEnsureStreamWithConfigPurgesRoleMessagesPublishedDuringMigration(t *tes
 	wantPurges := []string{
 		"notifications.role.>",
 		"notifications.envoy.exceptions.notifications.role.>",
+		"private.*.notifications.role.>",
+		"private.*.notifications.envoy.exceptions.notifications.role.>",
 		"notifications.role.>",
 		"notifications.envoy.exceptions.notifications.role.>",
+		"private.*.notifications.role.>",
+		"private.*.notifications.envoy.exceptions.notifications.role.>",
 	}
 	if !reflect.DeepEqual(js.purgedSubjects, wantPurges) {
 		t.Fatalf("purged subjects = %v, want %v", js.purgedSubjects, wantPurges)
@@ -361,6 +369,9 @@ func TestConnectOwningStreamPurgesLegacyRoleMessagesBeforeDurableConsumerRestart
 	// is 0 whether or not the purge ran, since the message was delivered before it.
 }
 
+// The stream carries each notification subject and each lane of the listener's own in both forms,
+// the public one and the private one under any project (private.*.<subject>, D13), and no role
+// lane in either form: a role message travels over core NATS, in a private project's form too.
 func TestStreamConfigExcludesRoleLanes(t *testing.T) {
 	t.Parallel()
 	wantSubjects := []string{
@@ -377,6 +388,19 @@ func TestStreamConfigExcludesRoleLanes(t *testing.T) {
 		"notifications.envoy.kept.>",
 		"notifications.envoy.resume.>",
 		"notifications.envoy.takeover.>",
+		"private.*.notifications.agent.>",
+		"private.*.notifications.dispatch.>",
+		"private.*.notifications.github.>",
+		"private.*.notifications.slack.>",
+		"private.*.notifications.legion.>",
+		"private.*.notifications.ghostwispr.>",
+		"private.*.notifications.whatsapp.>",
+		"private.*.notifications.team.>",
+		"private.*.notifications.envoy.exceptions.notifications.agent.>",
+		"private.*.notifications.envoy.exceptions.notifications.team.>",
+		"private.*.notifications.envoy.kept.>",
+		"private.*.notifications.envoy.resume.>",
+		"private.*.notifications.envoy.takeover.>",
 	}
 	if !reflect.DeepEqual(streamCfg.Subjects, wantSubjects) {
 		t.Fatalf("stream subjects = %v, want %v", streamCfg.Subjects, wantSubjects)
@@ -385,6 +409,104 @@ func TestStreamConfigExcludesRoleLanes(t *testing.T) {
 		if subjectCapturesRoleLanes(streamSubject) {
 			t.Fatalf("stream subject %q captures a role lane", streamSubject)
 		}
+	}
+}
+
+// privateStreamFormPrefix is the one wildcard token a stream subject carries, the private form
+// of a notification subject under any project (private.*.<subject>), written out here rather than
+// read from the code under test.
+const privateStreamFormPrefix = "private.*."
+
+// The inventory of the families the stream stores (D13): for every subject the stream carries in
+// the public form it carries the private form too, which a private project's message of that
+// family is stored under, the listener's own lanes included; it carries the private form of no
+// role lane, which travels over core NATS in either form (roleLaneSubjects); and a consumer's
+// filter over the stream's subjects (consumerFilterSubjects) keeps the private form of no lane of
+// the listener's own, as it keeps none of their public forms. The consumer list
+// (StreamSubjects) is each consumer subject in both forms, so the listener's durable reads a
+// private project's messages as it reads the rest.
+func TestTheStreamCarriesThePrivateFormOfEachFamilyItStores(t *testing.T) {
+	t.Parallel()
+	var public []string
+	for _, subject := range streamCarriedSubjects {
+		if !strings.HasPrefix(subject, "private.") {
+			public = append(public, subject)
+		}
+	}
+	if len(public) < 13 {
+		t.Fatalf("the stream carries %d subjects in the public form, want at least 13: an inventory over a handful covers nothing", len(public))
+	}
+	for _, subject := range public {
+		if private := privateStreamFormPrefix + subject; !slices.Contains(streamCarriedSubjects, private) {
+			t.Errorf("the stream carries %q and not its private form %q, so a private project's message of that family is stored nowhere", subject, private)
+		}
+	}
+	for _, roleLane := range []string{contracts.RoleTopicPrefix + ">", ExceptionTopicPrefix + contracts.RoleTopicPrefix + ">"} {
+		private := privateStreamFormPrefix + roleLane
+		for _, subject := range streamCarriedSubjects {
+			if subjectsOverlap(subject, private) {
+				t.Errorf("the stream subject %q captures the private role lane %q, which travels over core NATS", subject, private)
+			}
+		}
+		if !RoleLane(contracts.PrivateSubject("PRIV", strings.TrimSuffix(roleLane, ">")+"reviewer")) {
+			t.Errorf("a private project's message on %s is no role lane, so it would not travel over core NATS", private)
+		}
+	}
+	filtered := consumerFilterSubjects(streamCarriedSubjects)
+	for _, lane := range listenerOwnStreamLanes {
+		if private := privateStreamFormPrefix + lane; slices.Contains(filtered, private) {
+			t.Errorf("a consumer's filter over the stream's subjects keeps %q, the private form of the listener's own lane %q", private, lane)
+		}
+	}
+	if want := slices.Concat(streamSubjects, prefixed(privateStreamFormPrefix, streamSubjects)); !slices.Equal(StreamSubjects(), want) {
+		t.Errorf("StreamSubjects() = %q, want each consumer subject in both forms: %q", StreamSubjects(), want)
+	}
+	if !slices.Equal(filtered, StreamSubjects()) {
+		t.Errorf("a consumer's filter over the stream's subjects = %q, want the consumer list %q", filtered, StreamSubjects())
+	}
+}
+
+// prefixed is each of subjects with prefix before it.
+func prefixed(prefix string, subjects []string) []string {
+	out := make([]string, len(subjects))
+	for i, subject := range subjects {
+		out[i] = prefix + subject
+	}
+	return out
+}
+
+// An exception's subject keeps the form of the message it reports on (ExceptionSubject, D8): a
+// private project's message's exception is private.<P>.notifications.envoy.exceptions.<S>. The
+// stream stores it exactly where it stores the public form's, and classifies it the same way: an
+// agent subject's and a team topic's exceptions are stored and private stream subjects, a role
+// lane's travels over core NATS as a role lane, and any other topic's is stored by no subject.
+func TestAnExceptionKeepsTheFormOfTheMessageItReportsOn(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		subject, want string
+		stored        bool
+	}{
+		{contracts.LegacyAgentSubject("ses_a"), "notifications.envoy.exceptions.notifications.agent.ses_a", true},
+		{contracts.PrivateSubject("PRIV", contracts.AgentSubject("PRIV", "ses_a")), "private.PRIV.notifications.envoy.exceptions.notifications.agent.PRIV.ses_a", true},
+		{"notifications.team.deploy-squad", "notifications.envoy.exceptions.notifications.team.deploy-squad", true},
+		{contracts.PrivateSubject("PRIV", "notifications.team.deploy-squad"), "private.PRIV.notifications.envoy.exceptions.notifications.team.deploy-squad", true},
+		{contracts.PrivateSubject("PRIV", contracts.RoleTopicPrefix+"reviewer"), "private.PRIV.notifications.envoy.exceptions.notifications.role.reviewer", false},
+		{contracts.PrivateSubject("PRIV", "notifications.github.acme.widgets.pr.1"), "private.PRIV.notifications.envoy.exceptions.notifications.github.acme.widgets.pr.1", false},
+	} {
+		got := ExceptionSubject(tc.subject)
+		if got != tc.want {
+			t.Errorf("ExceptionSubject(%q) = %q, want %q", tc.subject, got, tc.want)
+			continue
+		}
+		if StreamCaptures(got) != tc.stored {
+			t.Errorf("StreamCaptures(%q) = %t, want %t", got, !tc.stored, tc.stored)
+		}
+		if tc.stored && !OverlapsPrivateStreamSubject(got) {
+			t.Errorf("%q overlaps no private stream subject, so a session could register an interest in another session's failed delivery", got)
+		}
+	}
+	if role := ExceptionSubject(contracts.PrivateSubject("PRIV", contracts.RoleTopicPrefix+"reviewer")); !RoleLane(role) {
+		t.Errorf("%q is no role lane, so it would not travel over core NATS", role)
 	}
 }
 
@@ -490,6 +612,41 @@ var streamGenerations = map[int]struct {
 			"notifications.envoy.takeover.>",
 		},
 	},
+	// Generation 6 adds the private form of every subject generation 5 carries,
+	// private.*.<subject>, which a private project's message of that family is stored under
+	// (D13); a role lane stays off the stream in either form (roleLaneSubjects).
+	6: {
+		maxAge:     72 * time.Hour,
+		duplicates: 72 * time.Hour,
+		subjects: []string{
+			"notifications.agent.>",
+			"notifications.dispatch.>",
+			"notifications.github.>",
+			"notifications.slack.>",
+			"notifications.legion.>",
+			"notifications.ghostwispr.>",
+			"notifications.whatsapp.>",
+			"notifications.team.>",
+			"notifications.envoy.exceptions.notifications.agent.>",
+			"notifications.envoy.exceptions.notifications.team.>",
+			"notifications.envoy.kept.>",
+			"notifications.envoy.resume.>",
+			"notifications.envoy.takeover.>",
+			"private.*.notifications.agent.>",
+			"private.*.notifications.dispatch.>",
+			"private.*.notifications.github.>",
+			"private.*.notifications.slack.>",
+			"private.*.notifications.legion.>",
+			"private.*.notifications.ghostwispr.>",
+			"private.*.notifications.whatsapp.>",
+			"private.*.notifications.team.>",
+			"private.*.notifications.envoy.exceptions.notifications.agent.>",
+			"private.*.notifications.envoy.exceptions.notifications.team.>",
+			"private.*.notifications.envoy.kept.>",
+			"private.*.notifications.envoy.resume.>",
+			"private.*.notifications.envoy.takeover.>",
+		},
+	},
 }
 
 // The stream this build ensures has exactly the settings pinned for its generation: a change to
@@ -537,6 +694,14 @@ func TestEveryStreamSubjectIsClassifiedForInterestRegistration(t *testing.T) {
 		// (cmd/listener publishHandler): a group's lane carries no one session's private payload,
 		// as its sender names the team and not a session.
 		"notifications.team.>",
+	}
+	// A private project's message of a family is stored under the family's private form (D13)
+	// by the same publisher, writing the form of its message's project (D8), and carries what the
+	// public form carries: each private form is classified with its public twin, so the private
+	// forms of the subjects above are not private, and every other private form is in
+	// privateStreamSubjects.
+	for _, subject := range slices.Clone(notPrivate) {
+		notPrivate = append(notPrivate, privateStreamFormPrefix+subject)
 	}
 	for _, subject := range streamCfg.Subjects {
 		private, shared := slices.Contains(privateStreamSubjects, subject), slices.Contains(notPrivate, subject)
@@ -759,14 +924,18 @@ func captureLogs() *capturedLogs {
 	return logs
 }
 
-// Every subject that can capture a role lane leaves the stream, whichever role it names: the role
-// lanes travel over core NATS and a retained copy would be delivered twice.
+// Every subject that can capture a role lane leaves the stream, whichever role it names and in
+// either form, a private project's (private.<P>.<role lane>, D13) included: the role lanes travel
+// over core NATS and a retained copy would be delivered twice.
 func TestEnsureStreamWithConfigDropsEveryRoleLaneSubject(t *testing.T) {
 	t.Parallel()
 	for _, roleSubject := range []string{
 		"notifications.role.sre",
 		"notifications.role.*",
 		"notifications.envoy.exceptions.notifications.role.sre",
+		"private.ACME.notifications.role.sre",
+		"private.*.notifications.role.>",
+		"private.*.notifications.envoy.exceptions.notifications.role.>",
 	} {
 		t.Run(roleSubject, func(t *testing.T) {
 			deployed := *streamCfg

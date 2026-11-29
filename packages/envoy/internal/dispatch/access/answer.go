@@ -15,13 +15,13 @@ import (
 // Answer is the membership answer for one project and one person (K3), which the secrets broker is
 // to read with a token of its own, outside any transaction, through a route a later slice adds: the
 // person's member kind as the answer spells it, whether the rule lets that person see the project,
-// and the project's Slack channels with when that list last changed. It names no repositories. A
-// person no people row holds reads as the broker reads them, a full member, since the broker signs
-// in only people of its own sign-in domain; the answer still names their kind none. A question
-// naming no person reads as the rule reads a viewer with no person: it sees the project only when
-// the project is public, so visible says whether it is, as the broker reads it
-// (projectaccess.Client.States). An unknown project is ErrProjectNotFound; a project the person
-// cannot see still answers, with visible false.
+// the project's Slack channels and when the list changed, and whether it is closed to developer
+// boxes. The broker refuses developer-box tokens that list a closing or private project. The
+// answer names no repositories. The broker signs in only people of its own sign-in domain, so
+// the rule reads a person with no people row as a full member but answers their kind as none.
+// With no person, visible reports whether the project is public (projectaccess.Client.States).
+// An unknown project is ErrProjectNotFound. A project the person cannot see still answers,
+// with visible false.
 func Answer(ctx context.Context, q Querier, key, person string) (model.AccessAnswer, error) {
 	login := model.CanonicalLogin(person)
 	answer := model.AccessAnswer{Person: login}
@@ -32,11 +32,11 @@ func Answer(ctx context.Context, q Querier, key, person string) (model.AccessAns
 		select p.key, p.visibility, coalesce(p.owner, ''), coalesce(person.member_kind, 'none'),
 			case when $2 = '' then p.visibility = 'public'
 			else coalesce(`+store.PersonSeesProjectSQL("$2", "coalesce(person.member_kind, 'full')", "p")+`, false) end,
-			p.slack_channels, p.slack_channels_changed_at
+			p.slack_channels, p.slack_channels_changed_at, `+closedToDeveloperBoxesSQL("p")+`
 		from projects p, person
 		where p.key = $1
 	`, key, login).Scan(&answer.Project, &answer.Visibility, &answer.Owner, &answer.MemberKind, &answer.Visible,
-		&answer.SlackChannels, &answer.SlackChannelsChangedAt)
+		&answer.SlackChannels, &answer.SlackChannelsChangedAt, &answer.ClosedToDeveloperBoxes)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.AccessAnswer{}, fmt.Errorf("%w: %s", ErrProjectNotFound, key)
 	}

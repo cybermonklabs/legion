@@ -62,8 +62,10 @@ func newCredentialTestHandlerReading(t *testing.T, brokerURL, tokenFile string) 
 	})
 	t.Cleanup(func() { _ = documentService.Shutdown(t.Context()) })
 	seedPeople(t, database, "alice", "bob")
+	stores := testDeps(t, database)
 	depsInput := DepsInput{
-		Store:       database,
+		Store:       stores.Store,
+		System:      stores.System,
 		Identity:    headerIdentity(database),
 		AgentTokens: sharedAgentTokens(t, "agent-token"),
 		ServerURL:   "https://dispatch.example",

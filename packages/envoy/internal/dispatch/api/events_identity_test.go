@@ -199,8 +199,9 @@ func TestTheEventFeedClosesOnceItsPersonNoLongerResolves(t *testing.T) {
 	t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
 	person := &endableIdentity{}
 	lookups := newHeartbeatLookups(person, lookupHeartbeat)
+	stores := testDeps(t, database)
 	deps, err := NewDeps(DepsInput{
-		Store: database, Identity: lookups, AgentTokens: sharedAgentTokens(t, "agent-token"), Docs: documents, Events: broker,
+		Store: stores.Store, System: stores.System, Identity: lookups, AgentTokens: sharedAgentTokens(t, "agent-token"), Docs: documents, Events: broker,
 		StreamHeartbeat: lookupHeartbeat,
 		// Its horizon warns as every test server's does (newRegisteredTestServer).
 		HorizonStallAfter: horizontest.StallWarning, HorizonWarnEvery: horizontest.StallWarning,
@@ -241,8 +242,9 @@ func TestAgentStreamClosesOnceItsViewerNoLongerResolves(t *testing.T) {
 	lookups := newHeartbeatLookups(person, lookupHeartbeat)
 	source := agentstream.NewMemory()
 	source.SetResponder(plannerSessionID, true)
+	stores := testDeps(t, database)
 	deps, err := NewDeps(DepsInput{
-		Store: database, Identity: lookups, AgentTokens: sharedAgentTokens(t, "agent-token"), Docs: documents, Events: broker,
+		Store: stores.Store, System: stores.System, Identity: lookups, AgentTokens: sharedAgentTokens(t, "agent-token"), Docs: documents, Events: broker,
 		AgentStream: source, StreamHeartbeat: lookupHeartbeat,
 	})
 	if err != nil {
@@ -415,8 +417,9 @@ func newDocumentSocketRig(t *testing.T, heartbeat time.Duration) *documentSocket
 	rig.documents = docs.New(docs.Deps{Store: database, Events: broker, Identity: person, Settle: time.Hour})
 	t.Cleanup(func() { _ = rig.documents.Shutdown(context.Background()) })
 	rig.lookups = newHeartbeatLookups(person, heartbeat)
+	stores := testDeps(t, database)
 	deps, err := NewDeps(DepsInput{
-		Store: database, Identity: rig.lookups, AgentTokens: sharedAgentTokens(t, "agent-token"), Docs: rig.documents, Events: broker,
+		Store: stores.Store, System: stores.System, Identity: rig.lookups, AgentTokens: sharedAgentTokens(t, "agent-token"), Docs: rig.documents, Events: broker,
 		StreamHeartbeat: heartbeat,
 	})
 	if err != nil {

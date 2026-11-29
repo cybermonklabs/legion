@@ -148,7 +148,7 @@ func TestRelatedCheckRanksMoreChosenWordsAboveOneRepeated(t *testing.T) {
 			holder := createSearchIssue(t, handler, "COORD", "Zymurgy ledger quokka", "")
 			refreshTermStats(t, database, "COORD")
 
-			suggestions := meaningVerdictServer(t, deps).relatedCheck(context.Background(), relatedInput{project: "COORD", text: "Zymurgy ledger quokka marmot"})
+			suggestions := meaningVerdictServer(t, deps).relatedCheck(testViewer(t, context.Background(), personViewer(t, deps.System, "alice")), relatedInput{project: "COORD", text: "Zymurgy ledger quokka marmot"})
 			if suggestions.Search != stage.search {
 				t.Fatalf("suggestions = %+v, want searched by %s", suggestions, stage.search)
 			}
@@ -286,7 +286,7 @@ func TestRelatedCheckMeaningListsASameMeaningItemWithNoSharedWord(t *testing.T) 
 	key := createSearchIssue(t, handler, "MEAN", title, spec)
 	processAllPending(t, database, embedder)
 
-	suggestions := srv.withRelatedBound(meaningVerdictBound(t)).relatedCheck(context.Background(), relatedInput{project: "MEAN", text: text})
+	suggestions := srv.withRelatedBound(meaningVerdictBound(t)).relatedCheck(asPerson(t, srv, "alice"), relatedInput{project: "MEAN", text: text})
 	if suggestions.Outcome != "found" || suggestions.Search != "meaning_and_keywords" || suggestions.SearchNote != "" {
 		t.Fatalf("suggestions = %+v, want found by meaning and keywords", suggestions)
 	}
@@ -335,7 +335,7 @@ func TestRelatedCheckMeaningListsASameMeaningItemBehindAFullKeywordPage(t *testi
 	refreshTermStats(t, database, "CROWD")
 	processAllPending(t, database, embedder)
 
-	crowded := srv.relatedCheck(context.Background(), relatedInput{project: "CROWD", text: text, keywordsOnly: true})
+	crowded := srv.relatedCheck(asPerson(t, srv, "alice"), relatedInput{project: "CROWD", text: text, keywordsOnly: true})
 	if crowded.Outcome != "found" || crowded.Search != "keywords_only" || len(crowded.Related) != suggestionRelatedCount {
 		t.Fatalf("the keyword-only check = %+v, want %d items found by keywords only", crowded, suggestionRelatedCount)
 	}
@@ -346,7 +346,7 @@ func TestRelatedCheckMeaningListsASameMeaningItemBehindAFullKeywordPage(t *testi
 		}
 	}
 
-	suggestions := srv.withRelatedBound(meaningVerdictBound(t)).relatedCheck(context.Background(), relatedInput{project: "CROWD", text: text})
+	suggestions := srv.withRelatedBound(meaningVerdictBound(t)).relatedCheck(asPerson(t, srv, "alice"), relatedInput{project: "CROWD", text: text})
 	if suggestions.Outcome != "found" || suggestions.Search != "meaning_and_keywords" || suggestions.SearchNote != "" {
 		t.Fatalf("suggestions = %+v, want found by meaning and keywords", suggestions)
 	}
@@ -381,7 +381,7 @@ func TestRelatedCheckMeaningLeavesExcludedIssuesOutOfItsWindow(t *testing.T) {
 	processAllPending(t, database, embedder)
 
 	srv.withRelatedBound(meaningVerdictBound(t))
-	crowded := srv.relatedCheck(context.Background(), relatedInput{project: "MWIN", text: text})
+	crowded := srv.relatedCheck(asPerson(t, srv, "alice"), relatedInput{project: "MWIN", text: text})
 	if crowded.Outcome != relatedFound || crowded.Search != relatedMeaningAndKeywords ||
 		crowded.SearchNote != "" || len(crowded.Related) != suggestionRelatedCount {
 		t.Fatalf("the check with nothing excluded = %+v, want %d nearer issues found by meaning and keywords: an empty keyword fallback would prove nothing about the meaning window", crowded, suggestionRelatedCount)
@@ -389,7 +389,7 @@ func TestRelatedCheckMeaningLeavesExcludedIssuesOutOfItsWindow(t *testing.T) {
 	if owners := relatedOwnerKeys(crowded.Related); slices.Contains(owners, keeper) {
 		t.Fatalf("related owners with nothing excluded = %v, want %s behind the %d nearer issues", owners, keeper, len(excluded))
 	}
-	suggestions := srv.relatedCheck(context.Background(), relatedInput{project: "MWIN", text: text, excludeIssues: excluded})
+	suggestions := srv.relatedCheck(asPerson(t, srv, "alice"), relatedInput{project: "MWIN", text: text, excludeIssues: excluded})
 	if suggestions.Outcome != "found" || suggestions.Search != "meaning_and_keywords" {
 		t.Fatalf("suggestions = %+v, want found by meaning and keywords", suggestions)
 	}
@@ -406,7 +406,7 @@ func TestRelatedCheckMeaningEmbedderFailingSearchesByKeywordsOnly(t *testing.T) 
 	createSuggestionProject(t, handler, "MFAIL")
 	key := createSearchIssue(t, handler, "MFAIL", "Nightly backups overrun their window", "")
 
-	suggestions := srv.withRelatedBound(meaningVerdictBound(t)).relatedCheck(context.Background(), relatedInput{project: "MFAIL", text: "Nightly snapshots finish late"})
+	suggestions := srv.withRelatedBound(meaningVerdictBound(t)).relatedCheck(asPerson(t, srv, "alice"), relatedInput{project: "MFAIL", text: "Nightly snapshots finish late"})
 	if suggestions.Outcome != "found" || suggestions.Search != "keywords_only" ||
 		suggestions.SearchNote != "the text could not be embedded for meaning search" {
 		t.Fatalf("suggestions = %+v, want found by keywords only, the embedding having failed", suggestions)
@@ -438,8 +438,9 @@ func TestRelatedCheckMeaningEmbedderPastThreeSecondsSearchesByKeywordsOnly(t *te
 
 	started := time.Now()
 	var answeredAt time.Time
+	asked := asPerson(t, srv, "alice")
 	suggestions := answeredBeforeTheBinaryDeadline(t, "the check", func() *model.Suggestions {
-		answer, _ := srv.runRelatedCheck(context.Background(), relatedInput{project: "MSLOW", text: "Nightly snapshots finish late"}, started)
+		answer, _ := srv.runRelatedCheck(asked, relatedInput{project: "MSLOW", text: "Nightly snapshots finish late"}, started)
 		answeredAt = time.Now()
 		return answer
 	})
@@ -496,7 +497,7 @@ func TestRelatedCheckMeaningFindsAProjectsItemBeyondOtherProjectsNearerVectors(t
 	own := createSearchIssue(t, handler, "MINE", "Our own distant cousin", "")
 	processAllPending(t, database, embedder)
 
-	config := deps.Store.Pool.Config()
+	config := deps.System.Pool.Config()
 	config.ConnConfig.RuntimeParams["enable_seqscan"] = "off"
 	config.ConnConfig.RuntimeParams["enable_sort"] = "off"
 	config.ConnConfig.RuntimeParams["jit"] = "off"
@@ -507,9 +508,11 @@ func TestRelatedCheckMeaningFindsAProjectsItemBeyondOtherProjectsNearerVectors(t
 	indexStore := &store.Store{Pool: store.NewPool(opened)}
 	t.Cleanup(indexStore.Pool.Close)
 	indexDeps := deps
-	indexDeps.Store = indexStore
+	// The request store over the index-preferring pool, which copies its planner settings, with
+	// that pool as the system store beside it.
+	indexDeps.Store, indexDeps.System = testDeps(t, indexStore).Store, indexStore
 
-	suggestions := meaningVerdictServer(t, indexDeps).relatedCheck(context.Background(), relatedInput{project: "MINE", text: text})
+	suggestions := meaningVerdictServer(t, indexDeps).relatedCheck(testViewer(t, context.Background(), personViewer(t, indexDeps.System, "alice")), relatedInput{project: "MINE", text: text})
 	if suggestions.Search != "meaning_and_keywords" {
 		t.Fatalf("suggestions = %+v, want the meaning search to have answered", suggestions)
 	}
@@ -537,8 +540,9 @@ func TestRelatedCheckBoundsCompletesBehindAOneSecondLock(t *testing.T) {
 		t.Fatalf("lock search_term_stats: %v", err)
 	}
 	answered := make(chan *model.Suggestions, 1)
+	asked := asPerson(t, srv, "alice")
 	go func() {
-		answered <- srv.relatedCheck(context.Background(), relatedInput{project: "SLOW", text: "Zymurgy ledger totals drift"})
+		answered <- srv.relatedCheck(asked, relatedInput{project: "SLOW", text: "Zymurgy ledger totals drift"})
 	}()
 	time.Sleep(time.Second)
 	select {
@@ -578,7 +582,7 @@ func TestRelatedCheckBoundsPastTheAllowanceIsNotMadeAndRecorded(t *testing.T) {
 	if _, err := lockTx.Exec(context.Background(), "lock table search_term_stats in access exclusive mode"); err != nil {
 		t.Fatalf("lock search_term_stats: %v", err)
 	}
-	suggestions := srv.relatedCheck(context.Background(), relatedInput{
+	suggestions := srv.relatedCheck(asPerson(t, srv, "alice"), relatedInput{
 		project: "STUCK", text: "Zymurgy ledger totals drift",
 		source: suggestionSource{kind: "issue", issueKey: source, actor: model.Actor{Kind: "user", ID: "alice"}},
 		record: true,
@@ -630,7 +634,7 @@ func TestRelatedCheckBoundsARequestThatEndsFirstIsRecordedCancelled(t *testing.T
 	if _, err := lockTx.Exec(context.Background(), "lock table search_term_stats in access exclusive mode"); err != nil {
 		t.Fatalf("lock search_term_stats: %v", err)
 	}
-	request, endRequest := context.WithCancel(context.Background())
+	request, endRequest := context.WithCancel(asPerson(t, srv, "alice"))
 	defer endRequest()
 	answered := make(chan *model.Suggestions, 1)
 	go func() {
@@ -700,7 +704,7 @@ func TestRelatedCheckBoundsDecisionBlocksPastTheAllowanceAreRecordedTimeout(t *t
 		{ID: "window", Question: "Which zymurgy ledger drift closes the quarter?"},
 	}
 	artifact := model.Artifact{ID: issue.PrimaryArtifactID, IssueKey: &issue.Key, Project: "DBTO"}
-	checks := srv.decisionBlockChecks(context.Background(), artifact, blocks,
+	checks := srv.decisionBlockChecks(asPerson(t, srv, "alice"), artifact, blocks,
 		model.Actor{Kind: "user", ID: "alice"}, false)
 	if err := lockTx.Rollback(context.Background()); err != nil {
 		t.Fatalf("release the lock: %v", err)
@@ -760,7 +764,7 @@ func TestRelatedCheckRecordBlockedPastItsSecondIsWrittenOnceTheLockIsReleased(t 
 	if _, err := lockTx.Exec(context.Background(), "lock table asks in access exclusive mode"); err != nil {
 		t.Fatalf("lock asks: %v", err)
 	}
-	suggestions := srv.relatedCheck(context.Background(), relatedInput{
+	suggestions := srv.relatedCheck(asPerson(t, srv, "alice"), relatedInput{
 		project: "MIGR", text: "Zymurgy ledger totals drift",
 		source: suggestionSource{kind: "issue", issueKey: source, actor: model.Actor{Kind: "user", ID: "alice"}},
 		record: true,
@@ -842,7 +846,7 @@ func TestRelatedCheckRecordRetryStartedWhileShutdownWaitsIsWaitedFor(t *testing.
 		srv.waitBackground()
 	}()
 
-	srv.relatedCheck(context.Background(), relatedInput{
+	srv.relatedCheck(asPerson(t, srv, "alice"), relatedInput{
 		project: "SHUT", text: "Zymurgy ledger totals drift",
 		source: suggestionSource{kind: "issue", issueKey: source, actor: model.Actor{Kind: "user", ID: "alice"}},
 		record: true,
@@ -878,7 +882,7 @@ func TestRelatedCheckBoundsBlankTextIsNotMade(t *testing.T) {
 	createSearchIssue(t, handler, "BLANK", "Is it to be or not to be", "")
 	srv := directServer(deps)
 	for _, text := range []string{"   \n\t", "Is it to be or not to be?"} {
-		suggestions := srv.relatedCheck(context.Background(), relatedInput{project: "BLANK", text: text})
+		suggestions := srv.relatedCheck(asPerson(t, srv, "alice"), relatedInput{project: "BLANK", text: text})
 		if suggestions.Outcome != "not_made" || suggestions.Missing != "the text holds no word to search for" ||
 			suggestions.Related == nil || len(suggestions.Related) != 0 || suggestions.SearchQuery != "" {
 			t.Fatalf("check of %q = %+v, want not made for a blank text", text, suggestions)
@@ -1000,7 +1004,7 @@ func relatedAsk(t *testing.T, suggestions testSuggestions, askID string) testSug
 // checkThroughJSON runs the check directly and reads its result back as a client does.
 func checkThroughJSON(t *testing.T, srv *server, input relatedInput) testSuggestions {
 	t.Helper()
-	encoded, err := json.Marshal(srv.relatedCheck(context.Background(), input))
+	encoded, err := json.Marshal(srv.relatedCheck(asPerson(t, srv, "alice"), input))
 	if err != nil {
 		t.Fatalf("encode the check's result: %v", err)
 	}
@@ -1047,7 +1051,7 @@ func TestRelatedCheckShowsAnAnswerWithNoOptionChosen(t *testing.T) {
 	fixture := newAskStateFixture(t, "NOOPT")
 	fixture.answer(t, "no-option", "alice", map[string]any{"selected": []string{}, "text": "Neither; use enamel."})
 
-	encoded, err := json.Marshal(fixture.srv.relatedCheck(context.Background(), relatedInput{
+	encoded, err := json.Marshal(fixture.srv.relatedCheck(asPerson(t, fixture.srv, "alice"), relatedInput{
 		project: "NOOPT", text: "Which lacquer for the dirigible gondolas?",
 	}))
 	if err != nil {
@@ -1150,7 +1154,7 @@ func TestRelatedCheckCarriesNoAskStateWhenTheAnswersCannotBeRead(t *testing.T) {
 	}
 
 	t.Run("answers read", func(t *testing.T) {
-		suggestions, wire := fill(context.Background())
+		suggestions, wire := fill(asPerson(t, fixture.srv, "alice"))
 		if _, ok := wire[fixture.asks["closed"]]["ask"]; !ok {
 			t.Fatalf("related = %v, want the retracted ask's state", wire)
 		}
@@ -1201,7 +1205,7 @@ func TestRelatedCheckListsOneItemPerOwner(t *testing.T) {
 	createSuggestionProject(t, handler, "OWNER")
 	key := createSearchIssue(t, handler, "OWNER", "Zymurgy ledger drifts", "The zymurgy ledger drifts every quarter.")
 
-	suggestions := directServer(deps).relatedCheck(context.Background(), relatedInput{project: "OWNER", text: "zymurgy ledger drift"})
+	suggestions := directServer(deps).relatedCheck(testViewer(t, context.Background(), personViewer(t, deps.System, "alice")), relatedInput{project: "OWNER", text: "zymurgy ledger drift"})
 	if keys := relatedOwnerKeys(suggestions.Related); !slices.Equal(keys, []string{key}) {
 		t.Fatalf("related = %+v, want %s once, though its title and its spec both match", suggestions.Related, key)
 	}
@@ -1313,7 +1317,7 @@ func TestRelatedCheckListsTheIssueItselfAndNotItsOwnDocument(t *testing.T) {
 	key := createSearchIssue(t, handler, "OWNROW", title, spec)
 	refreshTermStats(t, database, "OWNROW")
 
-	suggestions := srv.relatedCheck(context.Background(),
+	suggestions := srv.relatedCheck(asPerson(t, srv, "alice"),
 		relatedInput{project: "OWNROW", text: text, keywordsOnly: true})
 	if suggestions.Outcome != "found" {
 		t.Fatalf("suggestions = %+v, want the issue found by its own words", suggestions)
@@ -1367,7 +1371,7 @@ func TestRelatedCheckKeepsAnOpenAskOverTheIssueThatOwnsIt(t *testing.T) {
 	askID := openRelatedAsk(t, handler, key, question)
 	refreshTermStats(t, database, "ASKROW")
 
-	suggestions := srv.relatedCheck(context.Background(),
+	suggestions := srv.relatedCheck(asPerson(t, srv, "alice"),
 		relatedInput{project: "ASKROW", text: text, keywordsOnly: true})
 	if suggestions.Outcome != "found" {
 		t.Fatalf("suggestions = %+v, want the issue's rows found by their own words", suggestions)
@@ -1444,11 +1448,11 @@ func TestRelatedCheckKeepsAnOpenAskWhoseDocumentRowArrivesFirst(t *testing.T) {
 	askID := openRelatedAsk(t, handler, key, question)
 	refreshTermStats(t, database, "DOCROW")
 
-	picked, err := recallPick(context.Background(), srv, "DOCROW", text, "", "")
+	picked, err := recallPick(asPerson(t, srv, "alice"), srv, "DOCROW", text, "", "")
 	if err != nil {
 		t.Fatalf("pick the check's terms: %v", err)
 	}
-	rows, err := recallNewSearch(context.Background(), srv, "DOCROW", picked)
+	rows, err := recallNewSearch(asPerson(t, srv, "alice"), srv, "DOCROW", picked)
 	if err != nil {
 		t.Fatalf("run the check's keyword statement: %v", err)
 	}
@@ -1463,7 +1467,7 @@ func TestRelatedCheckKeepsAnOpenAskWhoseDocumentRowArrivesFirst(t *testing.T) {
 			"this test exists for, so it no longer covers the case the ask-first fixture cannot see", key, arrived)
 	}
 
-	suggestions := srv.relatedCheck(context.Background(),
+	suggestions := srv.relatedCheck(asPerson(t, srv, "alice"),
 		relatedInput{project: "DOCROW", text: text, keywordsOnly: true})
 	if suggestions.Outcome != "found" {
 		t.Fatalf("suggestions = %+v, want the issue's rows found by their own words", suggestions)
@@ -1536,11 +1540,11 @@ func TestRelatedCheckKeepsTheBetterRankedOfAnIssuesTwoDocuments(t *testing.T) {
 	narrower := addRelatedDocument(t, handler, key, "narrower.md", narrowerDocument)
 	refreshTermStats(t, database, "TWODOC")
 
-	picked, err := recallPick(context.Background(), srv, "TWODOC", text, "", "")
+	picked, err := recallPick(asPerson(t, srv, "alice"), srv, "TWODOC", text, "", "")
 	if err != nil {
 		t.Fatalf("pick the check's terms: %v", err)
 	}
-	rows, err := recallNewSearch(context.Background(), srv, "TWODOC", picked)
+	rows, err := recallNewSearch(asPerson(t, srv, "alice"), srv, "TWODOC", picked)
 	if err != nil {
 		t.Fatalf("run the check's keyword statement: %v", err)
 	}
@@ -1557,7 +1561,7 @@ func TestRelatedCheckKeepsTheBetterRankedOfAnIssuesTwoDocuments(t *testing.T) {
 			key, arrived, want)
 	}
 
-	suggestions := srv.relatedCheck(context.Background(),
+	suggestions := srv.relatedCheck(asPerson(t, srv, "alice"),
 		relatedInput{project: "TWODOC", text: text, keywordsOnly: true})
 	if suggestions.Outcome != "found" {
 		t.Fatalf("suggestions = %+v, want the issue's documents found by their own words", suggestions)
@@ -1635,7 +1639,7 @@ func TestRelatedCheckKeepsOneRowPerOwnerInEveryArrivalOrder(t *testing.T) {
 				}
 			}
 			var suggestions model.Suggestions
-			srv.fillRelatedItems(context.Background(), relatedInput{project: "SWEEP"}, results, &suggestions)
+			srv.fillRelatedItems(asPerson(t, srv, "alice"), relatedInput{project: "SWEEP"}, results, &suggestions)
 			if len(suggestions.Related) != 1 || suggestions.Related[0].ID != results[test.want].ID {
 				t.Fatalf("rows %v kept %+v, want the %s row at %d (%s) alone: %s",
 					test.arrived, suggestions.Related, test.arrived[test.want], test.want, results[test.want].ID, test.why)

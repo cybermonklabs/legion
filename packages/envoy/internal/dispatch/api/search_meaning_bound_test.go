@@ -164,7 +164,7 @@ func TestKeywordScanAppliesTheBoundAndTheConnectionCheckToItsTransaction(t *test
 			"want defaults other than the scan's, or this test reads nothing", defaultTimeout, defaultCheck)
 	}
 
-	tx, err := directServer(deps).beginKeywordScan(ctx)
+	tx, err := directServer(deps).beginKeywordScan(testViewer(t, ctx, personViewer(t, database, "alice")))
 	if err != nil {
 		t.Fatalf("begin the keyword scan: %v", err)
 	}
@@ -464,7 +464,7 @@ func TestRelatedCheckReportsAMeaningStatementTheServerEndedAsATimeout(t *testing
 
 	// The check searched by meaning on this database, under the case's bound (meaningVerdictServer),
 	// before the bound on its statement was shortened.
-	healthy := meaningVerdictServer(t, srv.deps).relatedCheck(context.Background(), relatedInput{project: "MBOUND", text: text})
+	healthy := meaningVerdictServer(t, srv.deps).relatedCheck(asPerson(t, srv, "alice"), relatedInput{project: "MBOUND", text: text})
 	if healthy.Search != "meaning_and_keywords" || healthy.SearchNote != "" {
 		t.Fatalf("suggestions = %+v before the bound was shortened, want found by meaning and keywords", healthy)
 	}
@@ -473,8 +473,9 @@ func TestRelatedCheckReportsAMeaningStatementTheServerEndedAsATimeout(t *testing
 	srv.meaningBound, srv.suggestionTimeout = meaningBound, meaningBound
 	endSearchStatementsAt(t, time.Millisecond)
 	release := holdMeaningStatements(t, database)
+	asked := asPerson(t, srv, "alice")
 	suggestions := answeredBeforeTheBinaryDeadline(t, "the check", func() *model.Suggestions {
-		return srv.relatedCheck(context.Background(), relatedInput{project: "MBOUND", text: text})
+		return srv.relatedCheck(asked, relatedInput{project: "MBOUND", text: text})
 	})
 	release()
 	if suggestions.Outcome != "found" || suggestions.Search != "keywords_only" ||
@@ -699,17 +700,18 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 
 	// over is a search the route serves, on path with query, as alice. direct is a search of
 	// parameters through runSearch, the route's own entry point, which is how a set no request
-	// names is run.
+	// names is run, as alice too (under her viewer, as the route runs it).
 	over := func(path string, query url.Values) func(*testing.T) model.SearchResponse {
 		return func(t *testing.T) model.SearchResponse {
 			t.Helper()
 			return searchResponseOn(t, handler, path, query.Encode())
 		}
 	}
+	asAlice := testViewer(t, context.Background(), personViewer(t, database, "alice"))
 	direct := func(parameters searchParameters) func(*testing.T) model.SearchResponse {
 		return func(t *testing.T) model.SearchResponse {
 			t.Helper()
-			response, err := directServer(deps).runSearch(context.Background(), parameters)
+			response, err := directServer(deps).runSearch(asAlice, parameters)
 			if err != nil {
 				t.Fatalf("run the search %+v: %v", parameters, err)
 			}
@@ -826,7 +828,7 @@ func TestSearchScansAtACutApplyTheBoundAndTheConnectionCheck(t *testing.T) {
 		t.Fatalf("statement_timeout = %q and client_connection_check_interval = %q on the pool before any scan, "+
 			"want defaults other than the scan's, or this test reads nothing", defaultTimeout, defaultCheck)
 	}
-	atCut := asof.WithCut(context.Background(), databaseCut(t, database))
+	atCut := asof.WithCut(testViewer(t, context.Background(), personViewer(t, database, "alice")), databaseCut(t, database))
 	served := directServer(deps)
 	for _, scan := range []struct {
 		name    string
@@ -1013,11 +1015,12 @@ func TestEverySearchStatementAtACutRunsInsideItsBoundedTransaction(t *testing.T)
 			return searchResponseOn(t, handler, path, query.Encode())
 		}
 	}
+	asAlice := testViewer(t, context.Background(), personViewer(t, database, "alice"))
 	direct := func(parameters searchParameters) func(*testing.T) model.SearchResponse {
 		return func(t *testing.T) model.SearchResponse {
 			t.Helper()
 			parameters.versions = &versions
-			response, err := directServer(deps).runSearch(asof.WithCut(context.Background(), cut), parameters)
+			response, err := directServer(deps).runSearch(asof.WithCut(asAlice, cut), parameters)
 			if err != nil {
 				t.Fatalf("run the search %+v at the cut: %v", parameters, err)
 			}

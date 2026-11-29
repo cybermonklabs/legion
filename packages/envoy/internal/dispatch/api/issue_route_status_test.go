@@ -618,7 +618,8 @@ func TestARouteStatusFilterAnswersAFailedRosterReadAsTheDatabases(t *testing.T) 
 func secondRouteStatusServer(t *testing.T, served *server) (http.Handler, *server) {
 	t.Helper()
 	deps := served.deps
-	deps.Store = storetest.SecondProcess(t, served.deps.Store)
+	second := storetest.SecondProcess(t, served.deps.System)
+	deps.Store, deps.System = testDeps(t, second).Store, second
 	mux := http.NewServeMux()
 	other := register(mux, served.lifetime, deps)
 	t.Cleanup(func() { waitBackgroundOf(t, other) })

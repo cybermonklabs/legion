@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Operators can use `envoy-dispatch member-kind` to register a person as full or limited before
+  their first sign-in, or to change an existing member's kind. Administrators in `DISPATCH_ADMINS`
+  can do the same through the API and list members, including those who have not signed in yet.
+time: 2026-11-28T21:40:02Z
+custom:
+    Issue: INFRA-6170

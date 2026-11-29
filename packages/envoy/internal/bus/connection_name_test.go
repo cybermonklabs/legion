@@ -71,31 +71,6 @@ func TestTheConnectionNameTheServerSeesEndsWithTheBuild(t *testing.T) {
 	})
 }
 
-// TestARequiredModeListenersNameEndsWithTheSuffixAndNamesItsBuild: a client whose name ends with
-// PrivacyRequiredSuffix, as a listener in required privacy mode names its connections, keeps the
-// suffix last, since the auth service admits a listener on a hub with private projects only when
-// its name ends with it, and still names its build, in the word before the suffix, where
-// legacy-subjects-gate.sh reads it.
-func TestARequiredModeListenersNameEndsWithTheSuffixAndNamesItsBuild(t *testing.T) {
-	const build = "legion@0123456789abcdef0123456789abcdef01234567"
-	previous := connectionBuild
-	connectionBuild = func() string { return build }
-	t.Cleanup(func() { connectionBuild = previous })
-
-	srv, uri := testnats.Start(t)
-	client, err := Connect([]string{uri}, WithName("envoy-listener-test"+PrivacyRequiredSuffix))
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
-	t.Cleanup(client.Close)
-
-	want := "envoy-listener-test " + build + PrivacyRequiredSuffix
-	testwait.UntilPolling(t, 50*time.Millisecond, "the server to list the connection under its name, build and suffix", func() (string, bool) {
-		names := serverConnectionNames(t, srv)
-		return fmt.Sprintf("the server lists the connections %q, and none named %q", names, want), slices.Contains(names, want)
-	})
-}
-
 // TestAConnectionOfABuildThatHoldsNoCommitNamesNoBuild holds a binary with no build to name (a test
 // binary, a build from a changed checkout) to its name alone, never a made-up build.
 func TestAConnectionOfABuildThatHoldsNoCommitNamesNoBuild(t *testing.T) {

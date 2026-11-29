@@ -331,7 +331,7 @@ func (r *hourRig) keep(role string, item contracts.Envelope) laneCopy {
 	r.t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if err := r.client().PublishStoredAs(ctx, bus.KeptRoleSubject(role), item, bus.KeptMsgID(item.DedupeKey, role)); err != nil {
+	if err := r.client().PublishStoredAs(ctx, bus.KeptRoleSubject(role), item, bus.KeptMsgID(item.DedupeKey, bus.KeptRoleSubject(role))); err != nil {
 		r.t.Fatalf("write event %s to role %s's kept lane: %v", item.EventID, role, err)
 	}
 	stored, err := r.client().LastStoredMessage(ctx, bus.KeptRoleSubject(role))

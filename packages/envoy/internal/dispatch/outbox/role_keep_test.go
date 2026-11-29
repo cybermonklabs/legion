@@ -264,8 +264,8 @@ func TestARoleRouteToAnUnheldRoleIsKeptForTheRolesNextHolder(t *testing.T) {
 }
 
 // A keep whose acknowledgement was lost leaves the event pending, and the retry keeps it under the
-// same Nats-Msg-Id (bus.KeptMsgID, the dedupe key and the role), so the stream holds one copy of
-// it however often the outbox retries: the role's next holder is handed the message once.
+// same Nats-Msg-Id (bus.KeptMsgID, the dedupe key and the kept subject), so the stream holds one
+// copy of it however often the outbox retries: the role's next holder is handed the message once.
 func TestAKeptRoleRouteRetriedAfterALostAcknowledgementIsKeptOnce(t *testing.T) {
 	t.Parallel()
 	rig := newRoleRig(t)
@@ -408,7 +408,7 @@ func TestARoleTokenNoClaimCanNameIsSkippedWithNothingKept(t *testing.T) {
 
 // A keep is one JetStream publish of the envelope on the role's kept lane, under the id every
 // writer of that lane keeps this message under: the subject bus.KeptRoleSubject names and the id
-// bus.KeptMsgID makes of the dedupe key and the role, which is what the listener's own keep
+// bus.KeptMsgID makes of the dedupe key and that subject, which is what the listener's own keep
 // publishes (cmd/listener/role_keep.go, keepRoleMessage). The two writers' copies of one message
 // therefore carry one id, and the stream stores it once.
 func TestAKeptRoleRouteIsPublishedOnTheRolesKeptLaneUnderTheKeptMsgID(t *testing.T) {
@@ -425,9 +425,9 @@ func TestAKeptRoleRouteIsPublishedOnTheRolesKeptLaneUnderTheKeptMsgID(t *testing
 		t.Fatalf("the outbox made %d kept publishes, want one: %+v", len(kept), kept)
 	}
 	key := fmt.Sprintf("dispatch-%d", event.ID)
-	if kept[0].subject != bus.KeptRoleSubject(role) || kept[0].msgID != bus.KeptMsgID(key, role) {
+	if kept[0].subject != bus.KeptRoleSubject(role) || kept[0].msgID != bus.KeptMsgID(key, bus.KeptRoleSubject(role)) {
 		t.Fatalf("the keep went to %q under %q, want %q under %q",
-			kept[0].subject, kept[0].msgID, bus.KeptRoleSubject(role), bus.KeptMsgID(key, role))
+			kept[0].subject, kept[0].msgID, bus.KeptRoleSubject(role), bus.KeptMsgID(key, bus.KeptRoleSubject(role)))
 	}
 	if kept[0].item.Topic != contracts.RoleTopicPrefix+role || kept[0].item.DedupeKey != key {
 		t.Fatalf("the kept envelope is topic %q dedupe key %q, want the message as its sender sent it under %q",

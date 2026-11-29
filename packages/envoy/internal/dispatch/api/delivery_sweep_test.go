@@ -224,7 +224,7 @@ func TestTheDeliverySweepFinishesEveryDeliveringRouteOnce(t *testing.T) {
 				t.Fatalf("lapse the attempt's claim: %v", err)
 			}
 			for pass := range 2 {
-				if err := served.resumeOwedDeliveries(context.Background()); err != nil {
+				if err := served.resumeOwedDeliveries(loopContext(context.Background())); err != nil {
 					t.Fatalf("sweep pass %d: %v", pass+1, err)
 				}
 				if sent := listener.answered(key); sent != 1 {
@@ -374,7 +374,7 @@ func TestTheDeliverySweepLeavesWhatIsNotOwed(t *testing.T) {
 	}
 	old := message("5 days/5 days")
 	owed := message("5 minutes/5 minutes")
-	if err := served.resumeOwedDeliveries(context.Background()); err != nil {
+	if err := served.resumeOwedDeliveries(loopContext(context.Background())); err != nil {
 		t.Fatal(err)
 	}
 	if keys := keysOf(sends); !equalStrings(keys, []string{owed + ":steer"}) {
@@ -408,7 +408,7 @@ func TestTheMaintenanceLoopResumesOwedDeliveries(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		RunMaintenanceSweep(ctx, database.Pool, 50*time.Millisecond, sweepLeases(t, database), served.resumeOwedDeliveries)
+		RunMaintenanceSweep(loopContext(ctx), database.Pool, 50*time.Millisecond, sweepLeases(t, database), served.resumeOwedDeliveries)
 	}()
 	waitUntil(t, "the maintenance loop's send of the owed attempt", func() bool { return len(keysOf(sends)) > 0 })
 	stop()
@@ -645,7 +645,7 @@ func TestTheDeliverySweepSettlesWhatItCannotSend(t *testing.T) {
 		"attempts left pending":          unsendable,
 	}
 	for pass := range 2 {
-		if err := served.resumeOwedDeliveries(context.Background()); err != nil {
+		if err := served.resumeOwedDeliveries(loopContext(context.Background())); err != nil {
 			t.Fatalf("sweep pass %d: %v", pass+1, err)
 		}
 		if keys := keysOf(sends); !slices.Equal(keys, want) {
@@ -656,7 +656,7 @@ func TestTheDeliverySweepSettlesWhatItCannotSend(t *testing.T) {
 			t.Fatalf("after sweep pass %d: %v, want %v", pass+1, got, wantSettled)
 		}
 	}
-	undeliverable, full, err := served.undeliverableDeliveries(context.Background())
+	undeliverable, full, err := served.undeliverableDeliveries(loopContext(context.Background()))
 	if err != nil {
 		t.Fatalf("read what the pass cannot send: %v", err)
 	}
@@ -705,7 +705,7 @@ func TestTheDeliverySweepSendsTheAttemptItFoundOwed(t *testing.T) {
 			values ($1, 'session:s1', 2, 'btw', 's1', 'pending', now() - interval '5 minutes', now() - interval '5 minutes')
 		`, comment)
 		before := keysOf(sends)
-		if err := served.resumeOwedDeliveries(context.Background()); err != nil {
+		if err := served.resumeOwedDeliveries(loopContext(context.Background())); err != nil {
 			t.Fatal(err)
 		}
 		// Every attempt of one mention sends under its one key - the mention's target and the
@@ -745,7 +745,7 @@ func TestTheDeliverySweepSendsTheAttemptItFoundOwed(t *testing.T) {
 			values ($1, 1, 'steer', 's1', 'pending', now() - interval '10 minutes', now() - interval '10 minutes', '{"kind":"user","id":"alice"}'),
 			       ($1, 2, 'steer', 's2', 'pending', now() - interval '5 minutes', now() - interval '5 minutes', '{"kind":"user","id":"alice"}')
 		`, message)
-		if err := served.resumeOwedDeliveries(context.Background()); err != nil {
+		if err := served.resumeOwedDeliveries(loopContext(context.Background())); err != nil {
 			t.Fatal(err)
 		}
 		if targets := sends.targets(); !slices.Equal(targets, []string{"s2"}) {

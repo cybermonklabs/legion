@@ -114,19 +114,22 @@ func TestNoAccessErrorNamesAPerson(t *testing.T) {
 		{"ReadGroup", func(tx pgx.Tx) error { _, err := ReadGroup(ctx, tx, "crew"); return err }},
 		{"ListGroups", func(tx pgx.Tx) error { _, err := ListGroups(ctx, tx, "", model.MaxGroupsPerOwner); return err }},
 		{"LockForAccessWrite", func(tx pgx.Tx) error { _, err := LockForAccessWrite(ctx, tx, "PRIV", "crew", ""); return err }},
-		{"SetOwner", func(tx pgx.Tx) error { _, _, err := SetOwner(ctx, tx, broker, "PRIV", hiddenEmail, by); return err }},
+		{"SetOwner", func(tx pgx.Tx) error {
+			_, _, err := SetOwner(ctx, tx, noBucket(), broker, "PRIV", hiddenEmail, by)
+			return err
+		}},
 		{"SetVisibility", func(tx pgx.Tx) error {
-			_, _, err := SetVisibility(ctx, tx, broker, "PRIV", model.ProjectPublic, by)
+			_, _, err := SetVisibility(ctx, tx, noBucket(), broker, "PRIV", model.ProjectPublic, by)
 			return err
 		}},
 		{"SetSlackChannels", func(tx pgx.Tx) error {
-			_, _, err := SetSlackChannels(ctx, tx, broker, "PRIV", []string{"C0123456789"}, by, model.ServerViewer)
+			_, _, err := SetSlackChannels(ctx, tx, noBucket(), broker, "PRIV", []string{"C0123456789"}, by, model.ServerViewer)
 			return err
 		}},
 		// OTHER lists C0SHARED001, so this write is refused once it has read who lists the channel:
 		// the refusal itself is this step succeeding.
 		{"SetSlackChannels of a channel another private project lists", func(tx pgx.Tx) error {
-			_, _, err := SetSlackChannels(ctx, tx, broker, "PRIV", []string{"C0SHARED001"}, by, model.ServerViewer)
+			_, _, err := SetSlackChannels(ctx, tx, noBucket(), broker, "PRIV", []string{"C0SHARED001"}, by, model.ServerViewer)
 			if errors.Is(err, ErrSlackChannelShared) {
 				return nil
 			}
@@ -138,26 +141,26 @@ func TestNoAccessErrorNamesAPerson(t *testing.T) {
 		}},
 		{"PrivateProjects", func(tx pgx.Tx) error { _, err := PrivateProjects(ctx, tx); return err }},
 		{"AddPrincipal of the person", func(tx pgx.Tx) error {
-			_, _, err := AddPrincipal(ctx, tx, broker, "PRIV", PrincipalPerson, hiddenEmail, by)
+			_, _, err := AddPrincipal(ctx, tx, noBucket(), broker, "PRIV", PrincipalPerson, hiddenEmail, by)
 			return err
 		}},
 		{"RemovePrincipal of the person", func(tx pgx.Tx) error {
-			_, _, err := RemovePrincipal(ctx, tx, broker, "PRIV", PrincipalPerson, hiddenEmail, by)
+			_, _, err := RemovePrincipal(ctx, tx, noBucket(), broker, "PRIV", PrincipalPerson, hiddenEmail, by)
 			return err
 		}},
 		{"AddPrincipal of a group", func(tx pgx.Tx) error {
-			_, _, err := AddPrincipal(ctx, tx, broker, "PRIV", PrincipalGroup, "crew", by)
+			_, _, err := AddPrincipal(ctx, tx, noBucket(), broker, "PRIV", PrincipalGroup, "crew", by)
 			return err
 		}},
 		{"RemovePrincipal of a group", func(tx pgx.Tx) error {
-			_, _, err := RemovePrincipal(ctx, tx, broker, "OTHER", PrincipalGroup, "crew", by)
+			_, _, err := RemovePrincipal(ctx, tx, noBucket(), broker, "OTHER", PrincipalGroup, "crew", by)
 			return err
 		}},
 		{"PutGroup", func(tx pgx.Tx) error {
-			_, _, err := PutGroup(ctx, tx, broker, "hidden-crew", hiddenEmail, []string{hiddenEmail, dave}, by)
+			_, _, err := PutGroup(ctx, tx, noBucket(), broker, "hidden-crew", hiddenEmail, []string{hiddenEmail, dave}, by)
 			return err
 		}},
-		{"DeleteGroup", func(tx pgx.Tx) error { _, err := DeleteGroup(ctx, tx, broker, "crew", by); return err }},
+		{"DeleteGroup", func(tx pgx.Tx) error { _, err := DeleteGroup(ctx, tx, noBucket(), broker, "crew", by); return err }},
 		// The person's machine-login approval lock, the record of a revocation of their machine
 		// logins and an approval's hold of their lock, which a removal and an approve reach and
 		// whose errors the handler's error line writes.

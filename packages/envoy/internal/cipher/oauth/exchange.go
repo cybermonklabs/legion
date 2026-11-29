@@ -544,6 +544,10 @@ func keyFunc(keys KeySource) jwt.Keyfunc {
 // SessionDispatchScopes) on a provider that serves no Dispatch sign-in is refused
 // DispatchSignInOff right after trade, before the exchange decides anything: turning
 // BROKER_DISPATCH_SIGNIN off stops every sign-in's trade until it is turned on again.
+//
+// A developer-box token rests on Dispatch's answers that no project it lists is closed to
+// developer boxes (projectAccess). If the oldest answer is CacheTTL old or older before commit,
+// exchangeGrant refuses the trade and rolls back, so no token is stored on that answer.
 func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade func(context.Context, map[string]any) error) {
 	ctx := r.Context()
 	if err := p.reserveSessions(ctx); err != nil {
@@ -611,7 +615,8 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		p.writeError(ctx, w, request, err)
 		return
 	}
-	if err := p.projectAccess(ctx, subjectTokenType, session); err != nil {
+	projectsAsked, err := p.projectAccess(ctx, subjectTokenType, session)
+	if err != nil {
 		p.writeError(ctx, w, request, err)
 		return
 	}
@@ -712,6 +717,10 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 	taken, fixed, err := p.claimSession(txCtx, session)
 	if err != nil {
 		p.writeError(ctx, w, request, err)
+		return
+	}
+	if projectaccess.Stale(p.exchange.Projects, projectsAsked) {
+		p.writeError(ctx, w, request, developerBoxAnswerAged())
 		return
 	}
 	if err := p.store.Commit(txCtx); err != nil {
@@ -1329,9 +1338,20 @@ func (p *Provider) approverKind(ctx context.Context, approver string) (exchange.
 	return exchange.ApproverUnknown, unknownMemberKind(err)
 }
 
+// developerBoxClosed refuses the project Dispatch answered closed, not the rest of the trade.
+func developerBoxClosed(err *projectaccess.ClosedError) error {
+	return oauth2.ErrInvalidTarget.WithHintf("The token names the project %s, which is private or turning private, and a developer box gets no token of such a project: work on it in a session of the project's own namespace.", err.Project).WithWrap(err).WithDebugError(err)
+}
+
+// developerBoxAnswerAged refuses a trade whose oldest project answer aged out before commit.
+func developerBoxAnswerAged() error {
+	return oauth2.ErrTemporarilyUnavailable.WithHint("Dispatch's answer about the token's projects aged out before the token was stored; try again.")
+}
+
 // projectAccess holds the claims decide wrote onto session to what Dispatch says, before the
 // exchange opens its transaction (exchangeGrant). It reads the claims back off the session, so
-// what it checks is exactly what the token will carry.
+// what it checks is exactly what the token will carry. It returns when the oldest project
+// answer was asked for a developer-box token, and the zero time for every other token.
 //
 // A token a person's own credential made: every project it names must be one Dispatch says that
 // person sees (projectaccess.Visible). That is a token acting as its person, a sign-in's or a
@@ -1343,6 +1363,13 @@ func (p *Provider) approverKind(ctx context.Context, approver string) (exchange.
 // project mints as it always has; one that names a project is never minted unchecked: with no
 // check configured it is refused naming the setting, and while Dispatch cannot be asked it is
 // refused temporarily_unavailable, which a client asks again on.
+//
+// A developer-box token has base project scope person and names a person and at least one
+// project. Dispatch sets closed_to_developer_boxes while a project is closing or private.
+// For a project the person can see, the broker decides on that word alone: if set, the trade
+// is refused invalid_target naming the project (projectaccess.DeveloperBoxAsOf). Renewal is
+// another trade, so the same refusal applies. A restricted member's named machine login still
+// uses projectaccess.Visible.
 //
 // A token an operator's entry maps to its person, a named token or a result entry's results
 // token: its one project must be one Dispatch says the entry's person sees, and a pairing
@@ -1371,65 +1398,73 @@ func (p *Provider) approverKind(ctx context.Context, approver string) (exchange.
 // for read names what the same trade without it would, so it is held to exactly the same rules
 // and answered exactly the same way. A job entry's token is the exception that decide refuses
 // before it comes to any of this: the broker narrows no job's token.
-func (p *Provider) projectAccess(ctx context.Context, subjectTokenType string, session *oauthstore.ExchangeSession) error {
+func (p *Provider) projectAccess(ctx context.Context, subjectTokenType string, session *oauthstore.ExchangeSession) (time.Time, error) {
 	person, _ := session.Extra[ClaimPerson].(string)
 	word, _ := session.Extra[ClaimProjectScope].(string)
 	scope := oauthwire.BaseProjectScope(word)
 	name, _ := session.Extra[ClaimSession].(string)
 	if person == "" {
-		return nil
+		return time.Time{}, nil
 	}
 	stored, ok := session.Extra[ClaimProjects].(string)
 	if !ok {
-		return oauth2.ErrServerError.WithDebugf("the decided projects are a %T, not their string", session.Extra[ClaimProjects])
+		return time.Time{}, oauth2.ErrServerError.WithDebugf("the decided projects are a %T, not their string", session.Extra[ClaimProjects])
 	}
 	projects, err := oauthwire.ParseProjects(stored)
 	if err != nil {
-		return oauth2.ErrServerError.WithWrap(err).WithDebugf("the decided projects %q do not parse: %v", stored, err)
+		return time.Time{}, oauth2.ErrServerError.WithWrap(err).WithDebugf("the decided projects %q do not parse: %v", stored, err)
 	}
 	access := p.exchange.Projects
 	if (scope == oauthwire.ProjectScopeNamed && subjectTokenType != tokenTypeAccessToken) || scope == oauthwire.ProjectScopeResults {
 		if access == nil {
-			return nil
+			return time.Time{}, nil
 		}
 		err := projectaccess.ListAllowed(ctx, access, person, projects)
 		var unseen *projectaccess.NotVisibleError
 		switch {
 		case err == nil:
-			return nil
+			return time.Time{}, nil
 		case errors.As(err, &unseen):
-			return oauth2.ErrInvalidRequest.WithHintf("The subject token was refused: its entry names the project %s, which its person %s cannot see.", unseen.Project, person).WithWrap(err).WithDebugError(err)
+			return time.Time{}, oauth2.ErrInvalidRequest.WithHintf("The subject token was refused: its entry names the project %s, which its person %s cannot see.", unseen.Project, person).WithWrap(err).WithDebugError(err)
 		case errors.Is(err, projectaccess.ErrListRequired):
-			return oauth2.ErrInvalidRequest.WithHintf("The subject token was refused: its entry names no project, and its person %s is a restricted member, who sees only the projects that name them.", person).WithWrap(err).WithDebugError(err)
+			return time.Time{}, oauth2.ErrInvalidRequest.WithHintf("The subject token was refused: its entry names no project, and its person %s is a restricted member, who sees only the projects that name them.", person).WithWrap(err).WithDebugError(err)
 		case errors.Is(err, dispatchread.ErrBrokerRefused):
-			return refusedByDispatch(err)
+			return time.Time{}, refusedByDispatch(err)
 		case errors.Is(err, projectaccess.ErrUnknownMemberKind):
-			return unknownMemberKind(err)
+			return time.Time{}, unknownMemberKind(err)
 		case errors.Is(err, projectaccess.ErrUnchecked):
 			slog.WarnContext(ctx, "broker: the token exchange goes on to mint an entry's token naming no project unchecked, since Dispatch could not be asked what kind of member its person is",
 				"principal", session.Principal, "session", name, "person", person, "error", err)
-			return nil
+			return time.Time{}, nil
 		default:
-			return dispatchUnreachable(err)
+			return time.Time{}, dispatchUnreachable(err)
 		}
 	}
 	if len(projects) == 0 {
-		return nil
+		return time.Time{}, nil
 	}
 	if access == nil {
-		return oauth2.ErrInvalidRequest.WithHintf("The token names projects, and this broker checks no project against Dispatch: its operator sets BROKER_PROJECT_ACCESS_URL and BROKER_PROJECT_ACCESS_TOKEN_FILE to take a list of projects.")
+		return time.Time{}, oauth2.ErrInvalidRequest.WithHintf("The token names projects, and this broker checks no project against Dispatch: its operator sets BROKER_PROJECT_ACCESS_URL and BROKER_PROJECT_ACCESS_TOKEN_FILE to take a list of projects.")
 	}
-	err = projectaccess.Visible(ctx, access, person, projects)
+	var asked time.Time
+	if scope == oauthwire.ProjectScopePerson {
+		asked, err = projectaccess.DeveloperBoxAsOf(ctx, access, person, projects)
+	} else {
+		err = projectaccess.Visible(ctx, access, person, projects)
+	}
 	var unseen *projectaccess.NotVisibleError
+	var closed *projectaccess.ClosedError
 	switch {
 	case err == nil:
-		return nil
+		return asked, nil
 	case errors.As(err, &unseen):
-		return oauth2.ErrInvalidRequest.WithHintf("The token names a project its person cannot see: %s.", unseen.Project).WithWrap(err).WithDebugError(err)
+		return time.Time{}, oauth2.ErrInvalidRequest.WithHintf("The token names a project its person cannot see: %s.", unseen.Project).WithWrap(err).WithDebugError(err)
+	case errors.As(err, &closed):
+		return time.Time{}, developerBoxClosed(closed)
 	case errors.Is(err, dispatchread.ErrBrokerRefused):
-		return refusedByDispatch(err)
+		return time.Time{}, refusedByDispatch(err)
 	default:
-		return dispatchUnreachable(err)
+		return time.Time{}, dispatchUnreachable(err)
 	}
 }
 

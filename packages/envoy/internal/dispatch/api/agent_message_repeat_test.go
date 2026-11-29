@@ -546,7 +546,7 @@ func TestASendThatLostItsKeyCommitsNothing(t *testing.T) {
 	if _, err := database.Pool.Exec(context.Background(), `update request_keys set attempt = 2`); err != nil {
 		t.Fatalf("take the key over: %v", err)
 	}
-	slow := context.WithValue(store.WithTransactionTracking(context.Background()), requestKeyClaimKey{},
+	slow := context.WithValue(store.WithTransactionTracking(testViewer(t, context.Background(), personViewer(t, database, "alice"))), requestKeyClaimKey{},
 		requestKeyClaim{login: "alice", key: "slow", attempt: 1})
 	target := "session:s1"
 	delivery := "btw"
@@ -576,7 +576,7 @@ func TestAFailureAfterTheSendCommittedIsAnsweredFromItsMessage(t *testing.T) {
 	listener, sends := newBroadcastListener(t, agentSessions)
 	handler, database, deps := newTestServer(t, testServerOptions{envoyURL: listener.URL})
 	id := commitKeyedMessage(t, database, "failed-after-commit", "Status?", "btw", 0, nil)
-	directServer(deps).releaseRequestKey(context.Background(), requestKeyClaim{login: "alice", key: "failed-after-commit", attempt: 1})
+	directServer(deps).releaseRequestKey(testViewer(t, context.Background(), personViewer(t, database, "alice")), requestKeyClaim{login: "alice", key: "failed-after-commit", attempt: 1})
 	if rows := countRequestKeys(t, database); rows != 1 {
 		t.Fatalf("the release left %d key rows, want the one keeping its recovery point", rows)
 	}
@@ -599,7 +599,7 @@ func TestAFailureAfterTheSendCommittedIsAnsweredFromItsMessage(t *testing.T) {
 		request: jsonRequest(t, http.MethodPost, "/api/v1/agents/s1/messages",
 			map[string]any{"body": "Status?", "delivery": "btw"}, map[string]string{"session_id": "s1"}),
 	})
-	directServer(deps).releaseRequestKey(context.Background(), requestKeyClaim{login: "alice", key: "failed-before-commit", attempt: 1})
+	directServer(deps).releaseRequestKey(testViewer(t, context.Background(), personViewer(t, database, "alice")), requestKeyClaim{login: "alice", key: "failed-before-commit", attempt: 1})
 	if rows := countRequestKeys(t, database); rows != 1 {
 		t.Fatalf("after releasing a key that committed nothing there are %d key rows, want only the first", rows)
 	}

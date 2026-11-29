@@ -258,8 +258,8 @@ func TestNearCopyRefusalReplay(t *testing.T) {
 		}
 	}
 
-	ctx := context.Background()
 	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{})
+	ctx := testViewer(t, context.Background(), personViewer(t, database, "alice"))
 	// The related-item check is not what is being measured, and it runs on every create: give it
 	// an allowance already spent, so each create answers that it was not made and the replay pays
 	// only for the gate.
@@ -444,7 +444,7 @@ func replayNearCopyGate(t *testing.T, srv *server, corpus nearCopyCorpus, key st
 	started := time.Now()
 	// From zero, not from the gate's own floor: the replay must see the whole distribution to
 	// report the rate at a bar below today's.
-	candidates, err := srv.readDuplicateCandidates(context.Background(), corpus.project,
+	candidates, err := srv.readDuplicateCandidates(testViewer(t, context.Background(), personViewer(t, srv.deps.System, "alice")), corpus.project,
 		corpus.firstTitle(key), corpus.firstSpec(key), issue.Ancestors, nearCopyGateBound, 0)
 	score := nearCopyScore{key: key, answered: err == nil, took: time.Since(started)}
 	if err != nil {

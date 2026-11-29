@@ -189,15 +189,30 @@ type StoredKeptRoleCursor struct {
 // reader must take the zero cursor as a lane to be read from its first copy rather than as a
 // lane with nothing to read.
 //
+// The cursor is read in both forms (InEitherForm): KeptRoleCursorSubject and its private form
+// under any project, which a walk of a private project's lane writes (D8 of
+// dispatch://INFRA-6179), and the newer of the two, by stream sequence, is the cursor. It reads
+// no project for role: the role's own form is the bucket's to say, which this package does not
+// read.
+//
 // Its errors are LastStoredMessage's, named with the role and wrapped, and a cursor body no read
 // can decode is one of them.
 func (c *Client) ReadKeptRoleCursor(ctx context.Context, role string) (StoredKeptRoleCursor, error) {
-	stored, err := c.LastStoredMessage(ctx, KeptRoleCursorSubject(role))
-	if errors.Is(err, nats.ErrMsgNotFound) {
-		return StoredKeptRoleCursor{}, nil
+	var stored StoredMessage
+	for _, subject := range InEitherForm(KeptRoleCursorSubject(role)) {
+		read, err := c.LastStoredMessage(ctx, subject)
+		if errors.Is(err, nats.ErrMsgNotFound) {
+			continue
+		}
+		if err != nil {
+			return StoredKeptRoleCursor{}, fmt.Errorf("read role %s's kept-lane cursor: %w", role, err)
+		}
+		if read.Sequence > stored.Sequence {
+			stored = read
+		}
 	}
-	if err != nil {
-		return StoredKeptRoleCursor{}, fmt.Errorf("read role %s's kept-lane cursor: %w", role, err)
+	if stored.Sequence == 0 {
+		return StoredKeptRoleCursor{}, nil
 	}
 	read := StoredKeptRoleCursor{Sequence: stored.Sequence, Written: stored.Time}
 	if err := json.Unmarshal(stored.Data, &read.Cursor); err != nil {
@@ -207,16 +222,19 @@ func (c *Client) ReadKeptRoleCursor(ctx context.Context, role string) (StoredKep
 }
 
 // KeptRoleLanes reports the role of every kept lane the notification stream still holds a copy on
-// (KeptRoleSubject), sorted, so each is read once and two passes over an unchanged stream read the
-// same list. It is the listener's backstop over the lanes nobody is draining: a role whose kept
-// copies were stranded by a listener that ended mid-drain is on it, and a role whose lane the
-// stream holds nothing on is not, whatever its drain cursor says.
+// (KeptRoleSubject), in either form, sorted and each once, so each is read once and two passes
+// over an unchanged stream read the same list. It is the listener's backstop over the lanes nobody
+// is draining: a role whose kept copies were stranded by a listener that ended mid-drain is on it,
+// and a role whose lane the stream holds nothing on is not, whatever its drain cursor says. A role
+// whose copies are kept in a private project's form (private.<P>.<kept subject>, D8 of
+// dispatch://INFRA-6179) is on it by its role, as one in the public form is.
 //
-// It is one STREAM.INFO of the stream with the kept role subjects as its filter, which answers
-// every such subject and how many messages it holds; the listener already holds that grant for the
-// stream it owns (infra/core/permissions.go), and nats.go pages the answer itself, so a sweep
-// costs one round trip whatever the deployment holds. A stream that holds no kept copy at all
-// answers an empty list: the state carries a subject only while a message is stored on it.
+// It is one STREAM.INFO of the stream for each form (InEitherForm), with the kept role subjects of
+// that form as its filter, which answers every such subject and how many messages it holds; the
+// listener already holds that grant for the stream it owns (infra/core/permissions.go), and
+// nats.go pages the answer itself, so a sweep costs two round trips whatever the deployment holds.
+// A stream that holds no kept copy at all answers an empty list: the state carries a subject only
+// while a message is stored on it.
 //
 // Its errors are the stream's own: nats.ErrStreamNotFound when the stream is gone,
 // nats.ErrNoResponders when no JetStream answers, and ctx's error when ctx ends first. A read
@@ -225,22 +243,22 @@ func (c *Client) KeptRoleLanes(ctx context.Context) ([]string, error) {
 	if err := c.ensureConnWithContext(ctx); err != nil {
 		return nil, err
 	}
-	info, err := c.JS().StreamInfo(Stream,
-		&nats.StreamInfoRequest{SubjectsFilter: KeptRoleSubject(">")},
-		nats.Context(ctx))
-	if err != nil {
-		return nil, fmt.Errorf("read %s's kept role lanes: %w", Stream, err)
-	}
-	roles := make([]string, 0, len(info.State.Subjects))
-	for subject, held := range info.State.Subjects {
-		role, ok := strings.CutPrefix(subject, KeptRoleSubjectPrefix)
-		if !ok || role == "" || held == 0 {
-			continue
+	var roles []string
+	for _, filter := range InEitherForm(KeptRoleSubject(">")) {
+		info, err := c.JS().StreamInfo(Stream, &nats.StreamInfoRequest{SubjectsFilter: filter}, nats.Context(ctx))
+		if err != nil {
+			return nil, fmt.Errorf("read %s's kept role lanes: %w", Stream, err)
 		}
-		roles = append(roles, role)
+		for subject, held := range info.State.Subjects {
+			role, ok := strings.CutPrefix(publicForm(subject), KeptRoleSubjectPrefix)
+			if !ok || role == "" || held == 0 {
+				continue
+			}
+			roles = append(roles, role)
+		}
 	}
 	slices.Sort(roles)
-	return roles, nil
+	return slices.Compact(roles), nil
 }
 
 // storedMessage makes one stored-message read of the notification stream and reads its answer, for

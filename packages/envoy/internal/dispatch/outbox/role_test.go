@@ -1193,7 +1193,7 @@ func TestAHeldCopyOfARoleRouteReachesTheRolesHolder(t *testing.T) {
 			t.Fatalf("the keep went to %q with topic %q, want %q with the role's own topic",
 				kept[0].subject, kept[0].item.Topic, bus.KeptRoleSubject(role))
 		}
-		if want := bus.KeptMsgID(kept[0].item.DedupeKey, role); kept[0].msgID != want {
+		if want := bus.KeptMsgID(kept[0].item.DedupeKey, bus.KeptRoleSubject(role)); kept[0].msgID != want {
 			t.Fatalf("the keep was made under %q, want %q, the id every writer of the lane keeps it under", kept[0].msgID, want)
 		}
 	})
@@ -1397,9 +1397,9 @@ func TestARoleCopyKeptForARoleNobodyHoldsCarriesTheFailedMentionsKey(t *testing.
 		t.Fatalf("the copy kept for %s's next holder is keyed %q, want the failed mention's own key %q, which the holder it names drops",
 			role, kept[0].item.DedupeKey, want)
 	}
-	if kept[0].msgID != bus.KeptMsgID(want, role) {
+	if kept[0].msgID != bus.KeptMsgID(want, bus.KeptRoleSubject(role)) {
 		t.Fatalf("the keep was made under %q, want %q, the id every writer of the lane keeps that copy under",
-			kept[0].msgID, bus.KeptMsgID(want, role))
+			kept[0].msgID, bus.KeptMsgID(want, bus.KeptRoleSubject(role)))
 	}
 }
 

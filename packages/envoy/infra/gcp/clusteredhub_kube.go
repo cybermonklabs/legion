@@ -46,10 +46,9 @@ const (
 	// a raise rolls them as well, which costs a restart and keeps one rule.
 	clusteredHubMaxFileStoreAnnotation = "envoy-infra.sjawhar.dev/max-file-store"
 	// clusteredHubAuthCalloutAnnotation, on the hub's pod template, holds the SHA-256 of auth.conf's
-	// callout lines, the auth_callout block, the ping lines and, beside privateProjects, the server
-	// tag (core.Authorization.CalloutLines), and is absent without authCallout. A change of any of
-	// them, a user added to or removed from auth_users or privateProjects set or removed among
-	// them, rolls the pods as a session-user change does; a change of a grant
+	// callout lines, the auth_callout block and the ping lines (core.Authorization.CalloutLines),
+	// and is absent without authCallout. A change of either, a user added to or removed from
+	// auth_users among them, rolls the pods as a session-user change does; a change of a grant
 	// alone leaves the lines as they were. CalloutLines' doc comment says why a change rolls the
 	// pods rather than reloads, and why the routes' ping pin (clusteredHubCluster) arrives with that
 	// roll; clusteredhub_callout_live_test.go measures the refused reload.
@@ -136,11 +135,14 @@ func newClusteredHubKubernetes(ctx *pulumi.Context, comp *ClusteredNatsHub, name
 	// and so renders and applies its ConfigMap and StatefulSet, only once the policy's own update
 	// has completed, and not at all when that update fails. Setting privateProjects closes the
 	// monitoring port, 8222, to every namespace (monitorBesidePrivateProjects refuses
-	// monitorNamespaces beside it) and adds the server tag to auth.conf, which a pod takes from the
-	// ConfigMap by its reloader or at its restart. So no server takes the tag before the policy
-	// that closes 8222 is applied. Without privateProjects nothing orders the two, as before (R9):
-	// the hub's docs (The auth service) turn privateProjects off only after every project is
-	// public, and give monitorNamespaces back only in a later apply.
+	// monitorNamespaces beside it) and adds no line to auth.conf or nats.conf. What it demands of
+	// the hub (core's validateCallout: the callout, no session user, no client user but the auth
+	// service's) changes auth.conf when the same apply brings it, and each pod takes that change at
+	// its restart, which the auth-callout and no-auth-user annotations roll. So no server restarts
+	// on a private hub's configuration before the policy that closes 8222 is applied, and none does
+	// while that policy fails to apply. Without privateProjects nothing orders the two, as before
+	// (R9): the hub's docs (The auth service) turn privateProjects off only after every project is
+	// public.
 	hubPods := clusteredHubSelector(s.name)
 	policy, err := networkPolicy(ctx, s.name, s.namespace, hubPods, clusteredHubIngress(s), child...)
 	if err != nil {

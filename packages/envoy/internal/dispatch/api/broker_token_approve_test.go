@@ -37,8 +37,8 @@ type approveTestToken struct {
 // approveTestTokens is every kind of token the broker mints for a session: one acting as its
 // person, refused for approve itself; one an operator's entry mapped to one project, one of a
 // machine nobody signed in on and a job's two, named and public, which hold no scope and are
-// refused for person, the row's first; and a read-only one, which the read-only gate answers
-// before any scope is read.
+// refused for person, the row's first. The unscoped read-only token is refused by the read-only
+// gate on writes and for the missing person scope on reads that require approve.
 func approveTestTokens(jkt string) []approveTestToken {
 	return []approveTestToken{
 		{"a person-scoped broker token", "a-person-scoped-token", personScopedTokenAnswer(jkt), codeScopeRequired, model.ScopeApprove},
@@ -109,19 +109,23 @@ func TestNoBrokerTokenGetsApprove(t *testing.T) {
 			body := json.RawMessage(routeProbeBody(route))
 			before := credentials.calls
 			for _, token := range tokens {
+				code, scope := token.code, token.scope
+				if code == contracts.DispatchReadOnlyToken && route.Read.Writes == readWritesNothing {
+					code, scope = codeScopeRequired, model.ScopePerson
+				}
 				response := rig.serve(caller.presenting(t, route.Method, path, token.token, body))
 				refusal := decodeBody[refusalAnswer](t, response)
-				if response.Code != http.StatusForbidden || refusal.Code != token.code {
+				if response.Code != http.StatusForbidden || refusal.Code != code {
 					t.Fatalf("%s %s under %s = %d %s, want 403 %s", route.Method, route.Pattern, token.name,
-						response.Code, response.Body.String(), token.code)
+						response.Code, response.Body.String(), code)
 				}
-				if token.scope == "" {
+				if scope == "" {
 					continue
 				}
-				if challenge := response.Header().Get("WWW-Authenticate"); !strings.Contains(refusal.Error, token.scope) ||
-					challenge != insufficientScopeChallenge(token.scope) {
+				if challenge := response.Header().Get("WWW-Authenticate"); !strings.Contains(refusal.Error, scope) ||
+					challenge != insufficientScopeChallenge(scope) {
 					t.Fatalf("%s %s under %s refused %q with challenge %q, want the %s scope named in both",
-						route.Method, route.Pattern, token.name, refusal.Error, challenge, token.scope)
+						route.Method, route.Pattern, token.name, refusal.Error, challenge, scope)
 				}
 			}
 			if reached := credentials.calls - before; reached != 0 {

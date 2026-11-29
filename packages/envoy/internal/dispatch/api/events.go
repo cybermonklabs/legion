@@ -337,7 +337,7 @@ func (s *server) readEvents(ctx context.Context, who model.Actor, owner owner, o
 	}
 	if len(options.ids) > 0 {
 		exclude, arguments := options.excludeTypesCondition(ownerValue, options.ids)
-		return s.readEventRows(ctx, who, eventSelect+`
+		return s.readEventRows(ctx, s.deps.Store.Pool, who, eventSelect+`
 			where `+predicate+` and e.id = any($2)`+exclude+`
 			order by e.seq asc
 		`, arguments...)
@@ -345,19 +345,19 @@ func (s *server) readEvents(ctx context.Context, who model.Actor, owner owner, o
 	if options.descending {
 		if options.hasBefore {
 			exclude, arguments := options.excludeTypesCondition(ownerValue, options.before, options.limit)
-			return s.readEventRows(ctx, who, eventSelect+`
+			return s.readEventRows(ctx, s.deps.Store.Pool, who, eventSelect+`
 				where `+predicate+` and e.seq < $2`+exclude+`
 				order by e.seq desc limit $3
 			`, arguments...)
 		}
 		exclude, arguments := options.excludeTypesCondition(ownerValue, options.limit)
-		return s.readEventRows(ctx, who, eventSelect+`
+		return s.readEventRows(ctx, s.deps.Store.Pool, who, eventSelect+`
 			where `+predicate+exclude+`
 			order by e.seq desc limit $2
 		`, arguments...)
 	}
 	exclude, arguments := options.excludeTypesCondition(ownerValue, options.after, options.limit)
-	return s.readEventRows(ctx, who, eventSelect+`
+	return s.readEventRows(ctx, s.deps.Store.Pool, who, eventSelect+`
 		where `+predicate+` and e.seq > $2`+exclude+`
 		order by e.seq asc limit $3
 	`, arguments...)
@@ -368,7 +368,7 @@ func (s *server) readEvents(ctx context.Context, who model.Actor, owner owner, o
 // cursor to a page's last row passes a through at or below the safe horizon (events.Horizon),
 // where every event is final: no lower id the page skipped can commit later.
 func (s *server) readEventsAfterID(ctx context.Context, who model.Actor, after, through int64, limit int) ([]model.Event, error) {
-	return s.readEventRows(ctx, who, eventSelect+`
+	return s.readEventRows(ctx, s.deps.Store.Pool, who, eventSelect+`
 		where e.id > $1 and e.id <= $2
 		order by e.id asc limit $3
 	`, after, through, limit)
@@ -382,9 +382,10 @@ func (s *server) readEventsAfterID(ctx context.Context, who model.Actor, after, 
 // ACCESS SHARE lock until it ends, so the reset lands wholly before or wholly after this read. A
 // page read after a reset is therefore empty, never a page of the new log above the old cursor,
 // which the reader would take for the events after the ones it read (events.EventLogWasReset
-// tells the two cases apart).
-func (s *server) readEventsAfterIDOnLog(ctx context.Context, who model.Actor, after int64, afterAt time.Time, through int64, limit int) ([]model.Event, error) {
-	return s.readEventRows(ctx, who, eventSelect+`
+// tells the two cases apart). It reads on pool, which is the system pool for its one reader, the
+// event stream relay's page of the whole log (eventStreamRelay.page).
+func (s *server) readEventsAfterIDOnLog(ctx context.Context, pool *store.Pool, who model.Actor, after int64, afterAt time.Time, through int64, limit int) ([]model.Event, error) {
+	return s.readEventRows(ctx, pool, who, eventSelect+`
 		where e.id > $1 and e.id <= $2
 		  and ($1 = 0 or exists (select 1 from events c where c.id = $1 and c.created_at = $4))
 		order by e.id asc limit $3
@@ -451,8 +452,11 @@ func (s *server) eventFeedHead(ctx context.Context) (int64, error) {
 	return 0, ErrEventHeadUnproven
 }
 
-func (s *server) readEventRows(ctx context.Context, who model.Actor, query string, arguments ...any) ([]model.Event, error) {
-	rows, err := s.deps.Store.Pool.Query(ctx, query, arguments...)
+// readEventRows reads the events query selects on pool, with each ask event's read-time fields
+// and each post's marks read on the same pool: the request store's for a request's read, the
+// system store's for the relay's page of the whole log.
+func (s *server) readEventRows(ctx context.Context, pool *store.Pool, who model.Actor, query string, arguments ...any) ([]model.Event, error) {
+	rows, err := pool.Query(ctx, query, arguments...)
 	if err != nil {
 		return nil, err
 	}
@@ -484,10 +488,10 @@ func (s *server) readEventRows(ctx context.Context, who model.Actor, query strin
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	if err := s.attachAskEventFields(ctx, who, events); err != nil {
+	if err := s.attachAskEventFields(ctx, pool, who, events); err != nil {
 		return nil, err
 	}
-	if err := s.attachPostMarks(ctx, events); err != nil {
+	if err := s.attachPostMarks(ctx, pool, events); err != nil {
 		return nil, err
 	}
 	return events, nil
@@ -583,7 +587,7 @@ type postKey struct {
 // suggestion, which are no event of the post: the accept's artifact.version, and an
 // artifact.renamed written before the delete, which carries every version, keep the name the
 // accept gave the version.
-func (s *server) attachPostMarks(ctx context.Context, events []model.Event) error {
+func (s *server) attachPostMarks(ctx context.Context, pool *store.Pool, events []model.Event) error {
 	// The ids the page names, by the kind of post each is an id of; that kind names the table
 	// readPostMarks reads it in.
 	ids := map[refs.ItemKind][]string{}
@@ -620,7 +624,7 @@ func (s *server) attachPostMarks(ctx context.Context, events []model.Event) erro
 		asked[key] = true
 		ids[kind] = append(ids[kind], header.ID)
 	}
-	marks, err := s.readPostMarks(ctx, ids)
+	marks, err := s.readPostMarks(ctx, pool, ids)
 	if err != nil {
 		return err
 	}
@@ -677,7 +681,7 @@ func (s *server) attachPostMarks(ctx context.Context, events []model.Event) erro
 // id is matched as text, through the comments_id_text and messages_id_text indexes, so a payload
 // id that is not a uuid cannot fail the read, as it would under a cast of the parameter. Each row
 // names the kind it came from, which the id alone does not say.
-func (s *server) readPostMarks(ctx context.Context, ids map[refs.ItemKind][]string) (map[postKey]postMarks, error) {
+func (s *server) readPostMarks(ctx context.Context, pool *store.Pool, ids map[refs.ItemKind][]string) (map[postKey]postMarks, error) {
 	marks := map[postKey]postMarks{}
 	// One select per kind that has an id to read, in a fixed order rather than a map's, each
 	// with the parameter its ids are passed as.
@@ -702,7 +706,7 @@ func (s *server) readPostMarks(ctx context.Context, ids map[refs.ItemKind][]stri
 	if len(selects) == 0 {
 		return marks, nil
 	}
-	rows, err := s.deps.Store.Pool.Query(ctx, strings.Join(selects, "\n\t\tunion all"), arguments...)
+	rows, err := pool.Query(ctx, strings.Join(selects, "\n\t\tunion all"), arguments...)
 	if err != nil {
 		return nil, fmt.Errorf("read the corrected posts of an event page: %w", err)
 	}
@@ -743,7 +747,7 @@ type decodedAskEventPayload struct {
 // is the ask's fact now, not the write's. Ask payloads are decoded because those fields are
 // added, and an ask.answered payload's selected lists are read as model.AskAnswer reads them
 // (normalizeAnsweredSelected); every other payload passes through as the database returned it.
-func (s *server) attachAskEventFields(ctx context.Context, who model.Actor, events []model.Event) error {
+func (s *server) attachAskEventFields(ctx context.Context, pool *store.Pool, who model.Actor, events []model.Event) error {
 	asks := []model.Ask{}
 	payloads := []decodedAskEventPayload{}
 	for index := range events {
@@ -778,7 +782,7 @@ func (s *server) attachAskEventFields(ctx context.Context, who model.Actor, even
 	for index := range asks {
 		askPointers[index] = &asks[index]
 	}
-	if err := loadAskDetails(ctx, s.deps.Store.Pool, who, askPointers); err != nil {
+	if err := loadAskDetails(ctx, pool, who, askPointers); err != nil {
 		return err
 	}
 	for index := range payloads {
@@ -789,7 +793,7 @@ func (s *server) attachAskEventFields(ctx context.Context, who model.Actor, even
 		}
 		attachAskEventPartIDs(payloads[index].payload, asks[index])
 	}
-	if err := s.attachAskDocumentArtifacts(ctx, payloads); err != nil {
+	if err := s.attachAskDocumentArtifacts(ctx, pool, payloads); err != nil {
 		return err
 	}
 	for _, payload := range payloads {
@@ -871,7 +875,7 @@ func normalizeAnsweredSelected(raw json.RawMessage, payload map[string]any) erro
 // payload that names one, the same live lookup ask_rows.go's scanAskRow does for a read: an
 // anchored ask's quoted document, or an approval request's document, both resolved by their
 // current slug and primary flag rather than a value frozen at write time.
-func (s *server) attachAskDocumentArtifacts(ctx context.Context, eventPayloads []decodedAskEventPayload) error {
+func (s *server) attachAskDocumentArtifacts(ctx context.Context, pool *store.Pool, eventPayloads []decodedAskEventPayload) error {
 	payloads := map[string][]decodedAskEventPayload{}
 	for _, eventPayload := range eventPayloads {
 		payload := eventPayload.payload
@@ -896,7 +900,7 @@ func (s *server) attachAskDocumentArtifacts(ctx context.Context, eventPayloads [
 	for askID := range payloads {
 		askIDs = append(askIDs, askID)
 	}
-	rows, err := s.deps.Store.Pool.Query(ctx, `
+	rows, err := pool.Query(ctx, `
 		select a.id::text, aa.project_key, aa.slug, aa.name, aa.is_primary,
 			pa.project_key, pa.slug, pa.name, pa.is_primary
 		from asks a

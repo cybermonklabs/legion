@@ -146,7 +146,7 @@ func TestABoundSendTakesAnUnpinnedAttemptAndPinsTheSessionItsTargetResolvedTo(t 
 		t.Fatalf("open the unpinned attempt 1: %v", err)
 	}
 
-	attempt, err := direct.deliverMessageResuming(context.Background(), message, "steer", alice, nil, 1)
+	attempt, err := direct.deliverMessageResuming(testViewer(t, context.Background(), personViewer(t, database, "alice")), message, "steer", alice, nil, 1)
 	if err != nil {
 		t.Fatalf("bound send of the unpinned attempt 1: %v", err)
 	}
@@ -190,7 +190,7 @@ func TestABoundSendOfADeletedMessageWithNoAttemptOpensNoneAndSendsNothing(t *tes
 		t.Fatalf("delete the message: status=%d body=%s", deleted.Code, deleted.Body.String())
 	}
 
-	_, err = direct.deliverMessageResuming(context.Background(), message, "steer", alice, nil, 1)
+	_, err = direct.deliverMessageResuming(testViewer(t, context.Background(), personViewer(t, database, "alice")), message, "steer", alice, nil, 1)
 	if !errors.Is(err, errAttemptNotPending) {
 		t.Fatalf("bound send of the deleted message's first attempt: err=%v, want errAttemptNotPending", err)
 	}
@@ -231,7 +231,7 @@ func TestACommentResumeSendsNothingBesideALiveSenderAndTakesTheAttemptOnceItLaps
 	// A sender claimed attempt 1 a moment ago and is still sending it.
 	strandStoredAttempt(t, database, "comment_deliveries", "comment_id", comment.ID, "'0 seconds'", "'5 minutes'")
 	listener.forget()
-	held, waits, err := direct.deliverResolvedCommentMention(context.Background(), comment, event, mention, comment.Author, attemptClaim{attempt: 1}, direct.newTakeoverRetry())
+	held, waits, err := direct.deliverResolvedCommentMention(testViewer(t, context.Background(), personViewer(t, database, "alice")), comment, event, mention, comment.Author, attemptClaim{attempt: 1}, direct.newTakeoverRetry())
 	if err != nil || waits != nil {
 		t.Fatalf("resume beside a live sender: %v (waits %+v)", err, waits)
 	}
@@ -247,7 +247,7 @@ func TestACommentResumeSendsNothingBesideALiveSenderAndTakesTheAttemptOnceItLaps
 
 	// That sender never came back.
 	strandStoredAttempt(t, database, "comment_deliveries", "comment_id", comment.ID, "'5 minutes'", "'5 minutes'")
-	resumed, waits, err := direct.deliverResolvedCommentMention(context.Background(), comment, event, mention, comment.Author, attemptClaim{attempt: 1}, direct.newTakeoverRetry())
+	resumed, waits, err := direct.deliverResolvedCommentMention(testViewer(t, context.Background(), personViewer(t, database, "alice")), comment, event, mention, comment.Author, attemptClaim{attempt: 1}, direct.newTakeoverRetry())
 	if err != nil || waits != nil {
 		t.Fatalf("resume the abandoned attempt: %v (waits %+v)", err, waits)
 	}
@@ -280,7 +280,7 @@ func TestTheDeliverySweepResumesAnAttemptWithTheUrgencyItRecorded(t *testing.T) 
 	strandStoredAttempt(t, database, "message_deliveries", "message_id", stranded.ID, "'2 minutes'", "'2 minutes'")
 	listener.forget()
 
-	if err := direct.resumeOwedDeliveries(context.Background()); err != nil {
+	if err := direct.resumeOwedDeliveries(loopContext(context.Background())); err != nil {
 		t.Fatalf("delivery sweep pass: %v", err)
 	}
 

@@ -14,6 +14,8 @@ import {
   inboxQuery,
   inboxThreadsKey,
   myRepliesKey,
+  projectAccessQuery,
+  projectAccessTokensQuery,
   projectArchitectureSourcesQuery,
   projectDefaultAssigneesQuery,
   projectsQuery,
@@ -1114,9 +1116,10 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     return priorityWriteTargets(event);
   }
   if (event.type === "project.access_changed") {
-    // An owner given, or another change of who may see the project: no read of the dashboard
-    // carries a project's owner, visibility or access list yet, so nothing is refreshed.
-    return [];
+    return [
+      { exact: true, queryKey: projectAccessQuery(event.payload.project).queryKey },
+      { exact: true, queryKey: projectAccessTokensQuery(event.payload.project).queryKey },
+    ];
   }
   if (event.type === "subscription.remove_requested") {
     return [];
@@ -1391,6 +1394,11 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     // A handoff write lands in the issue's handoff list; its log line is the `["events", key]`
     // target above, and the step it ended the steps target above.
     targets.push({ queryKey: ["handoffs", key] });
+    return targets;
+  }
+  if (event.type === "thread.follower_added" || event.type === "thread.follower_removed") {
+    // A session following or leaving a comment thread: a line in the issue's log and nothing
+    // more, since no read of the dashboard lists a thread's followers.
     return targets;
   }
   if (event.type === "subscription.removed") {

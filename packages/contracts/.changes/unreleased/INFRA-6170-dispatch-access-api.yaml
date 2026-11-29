@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  The Dispatch OpenAPI document describes project access, access groups, members, project owners'
+  token management, and the service-account access answers. Personal token shapes include project
+  lists, and the browser identity response includes `admin` and `member_kind`.
+time: 2026-11-28T21:40:05Z
+custom:
+    Issue: INFRA-6170

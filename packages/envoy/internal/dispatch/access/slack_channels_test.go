@@ -75,7 +75,7 @@ func TestSetSlackChannelsStoresASortedList(t *testing.T) {
 	var event model.Event
 	if err := inTx(t, database, func(tx pgx.Tx) error {
 		var err error
-		answer, event, err = SetSlackChannels(ctx, tx, broker, "PUB", []string{"GABCDEFGH1", "C012345678", "C012345678"}, by, nil)
+		answer, event, err = SetSlackChannels(ctx, tx, noBucket(), broker, "PUB", []string{"GABCDEFGH1", "C012345678", "C012345678"}, by, nil)
 		return err
 	}); err != nil {
 		t.Fatalf("SetSlackChannels: %v", err)
@@ -103,7 +103,7 @@ func TestSetSlackChannelsStoresASortedList(t *testing.T) {
 		{"seventeen ids", seventeen, "17"},
 	} {
 		err := inTx(t, database, func(tx pgx.Tx) error {
-			_, _, err := SetSlackChannels(ctx, tx, broker, "PUB", refused.channels, by, nil)
+			_, _, err := SetSlackChannels(ctx, tx, noBucket(), broker, "PUB", refused.channels, by, nil)
 			return err
 		})
 		if err == nil || !strings.Contains(err.Error(), refused.names) {
@@ -150,7 +150,7 @@ func TestTheChannelsTimeMovesOnlyWhenTheListChanges(t *testing.T) {
 				return err
 			}
 			var err error
-			if answer, event, err = SetSlackChannels(ctx, tx, broker, "PUB", channels, by, nil); err != nil {
+			if answer, event, err = SetSlackChannels(ctx, tx, noBucket(), broker, "PUB", channels, by, nil); err != nil {
 				return err
 			}
 			return tx.QueryRow(ctx, `select clock_timestamp()`).Scan(&after)
@@ -261,7 +261,7 @@ func TestASharedSlackChannelNamesItsProjectOnlyToACallerWhoSeesIt(t *testing.T) 
 		// The owner's write runs as the caller's person; the refusal is written for the caller.
 		by := model.Actor{Kind: "user", ID: viewer.Person}
 		err = inTx(t, database, func(tx pgx.Tx) error {
-			_, _, err := SetSlackChannels(ctx, tx, broker, "PRIV", []string{"C0SHARED001"}, by, &viewer)
+			_, _, err := SetSlackChannels(ctx, tx, noBucket(), broker, "PRIV", []string{"C0SHARED001"}, by, &viewer)
 			return err
 		})
 		if !errors.Is(err, ErrSlackChannelShared) || err.Error() != row.want {
@@ -272,13 +272,13 @@ func TestASharedSlackChannelNamesItsProjectOnlyToACallerWhoSeesIt(t *testing.T) 
 		}
 	}
 	if err := inTx(t, database, func(tx pgx.Tx) error {
-		_, _, err := SetSlackChannels(ctx, tx, broker, "PRIV", []string{"C0SHARED001"}, model.Actor{Kind: "user", ID: olga}, nil)
+		_, _, err := SetSlackChannels(ctx, tx, noBucket(), broker, "PRIV", []string{"C0SHARED001"}, model.Actor{Kind: "user", ID: olga}, nil)
 		return err
 	}); !errors.Is(err, ErrSlackChannelShared) || err.Error() != hidden {
 		t.Errorf("a write handed no viewer = %v, want ErrSlackChannelShared reading %q", err, hidden)
 	}
 	if err := inTx(t, database, func(tx pgx.Tx) error {
-		_, _, err := SetSlackChannels(ctx, tx, broker, "PUB", []string{"C0SHARED001"}, cookie(olga), nil)
+		_, _, err := SetSlackChannels(ctx, tx, noBucket(), broker, "PUB", []string{"C0SHARED001"}, cookie(olga), nil)
 		return err
 	}); err != nil {
 		t.Errorf("a write of public PUB's list naming OTHER's channel = %v, want it stored: a public project's list is never refused for sharing", err)

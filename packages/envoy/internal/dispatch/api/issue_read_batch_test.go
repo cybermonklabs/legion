@@ -144,7 +144,7 @@ func createIssueAsk(t *testing.T, handler http.Handler, key, question string) st
 func sequentialIssueRead(t *testing.T, deps Deps, key string) []byte {
 	t.Helper()
 	served := directServer(deps)
-	ctx := context.Background()
+	ctx := testViewer(t, context.Background(), personViewer(t, deps.System, "alice"))
 	pool := deps.Store.Pool
 	issue, progress, err := served.loadIssueWithProgress(ctx, pool, key)
 	if err != nil {
@@ -531,9 +531,11 @@ func TestMissingIssueReadKeepsTheConnectionsPreparedStatements(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
 	fixture := buildFullIssueRead(t, handler)
-	deps.Store = storetest.SingleConnection(t, database)
+	// The request store over one connection, as the server's own reads take it (storetest.Request
+	// opens it no larger than the pool beside it).
+	deps.Store = testDeps(t, storetest.SingleConnection(t, database)).Store
 	served := directServer(deps)
-	ctx := context.Background()
+	ctx := testViewer(t, context.Background(), personViewer(t, database, "alice"))
 
 	if _, err := served.readIssue(ctx, model.Actor{}, fixture.key, false); err != nil {
 		t.Fatalf("read the issue: %v", err)
@@ -565,7 +567,9 @@ func TestMissingIssueReadKeepsTheConnectionsPreparedStatements(t *testing.T) {
 // (Conn.deallocateInvalidatedCachedStatements).
 func preparedStatementNames(t *testing.T, database *store.Store) []string {
 	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), `select name from pg_prepared_statements order by name`)
+	// Under a viewer that sees no project, which a request store runs a statement under; the
+	// catalog view holds no row a policy decides.
+	rows, err := database.Pool.Query(store.WithViewer(context.Background(), model.Viewer{}), `select name from pg_prepared_statements order by name`)
 	if err != nil {
 		t.Fatalf("read the connection's prepared statements: %v", err)
 	}

@@ -147,7 +147,7 @@ func TestInitialMentionDeliveryDoesNotAppendAfterReplyConsumesPending(t *testing
 	}
 	sent = nil
 	attempt, held, err := direct.deliverResolvedCommentMention(
-		context.Background(),
+		testViewer(t, context.Background(), personViewer(t, database, "alice")),
 		comment,
 		event,
 		ResolvedMention{Target: "session:s1", Delivery: "steer", SessionID: new("s1"), attemptSessionID: "s1"},
@@ -219,7 +219,7 @@ func TestInitialMentionDeliveryReturnsFailedAttemptAfterErrorReplyConsumesPendin
 		t.Fatalf("load comment-created event: %v", err)
 	}
 	attempt, held, err := direct.deliverResolvedCommentMention(
-		context.Background(),
+		testViewer(t, context.Background(), personViewer(t, database, "alice")),
 		comment,
 		event,
 		ResolvedMention{Target: "session:s1", Delivery: "steer", SessionID: new("s1"), attemptSessionID: "s1"},
@@ -302,7 +302,7 @@ func TestASenderPastItsLeaseLeavesTheResumedAttemptsReceiptAlone(t *testing.T) {
 	// Attempt 1 as a sender that claimed it two minutes ago and has not come back left it:
 	// pending, and past the claim lease. lapsed is that sender's own claim, the token its
 	// settle transaction carries.
-	ctx := context.Background()
+	ctx := testViewer(t, context.Background(), personViewer(t, database, "alice"))
 	var lapsed time.Time
 	if err := database.Pool.QueryRow(ctx, `
 		update comment_deliveries

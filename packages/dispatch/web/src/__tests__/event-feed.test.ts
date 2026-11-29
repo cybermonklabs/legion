@@ -23,6 +23,8 @@ import {
   prioritiesQuery,
   priorityHistoryQuery,
   prioritySummaryQuery,
+  projectAccessQuery,
+  projectAccessTokensQuery,
   projectArchitectureSourcesQuery,
   projectDefaultAssigneesQuery,
   projectIssuesQuery,
@@ -183,6 +185,10 @@ const READS = {
   // One priority's page margin, its history, under the same prefix.
   priorityHistory: { key: priorityHistoryQuery("linkage-closure").queryKey },
   prioritySummary: { key: prioritySummaryQuery().queryKey },
+  projectAccess: { key: projectAccessQuery("PROJ").queryKey },
+  projectAccessTokens: { key: projectAccessTokensQuery("PROJ").queryKey },
+  otherProjectAccess: { key: projectAccessQuery("CORE").queryKey },
+  otherProjectAccessTokens: { key: projectAccessTokensQuery("CORE").queryKey },
   projectDefaultAssignees: { key: projectDefaultAssigneesQuery().queryKey },
   projectInbox: { key: ["inbox", "CORE"] },
   projectList: { key: projectIssuesQuery("CORE", []).queryKey },
@@ -1310,6 +1316,27 @@ const rules: Record<string, Rule> = {
       "documentPage",
     ],
   },
+  // A session following or leaving a comment thread moves no read the dashboard draws: no read
+  // lists a thread's followers, so it is a line in its issue's log.
+  "a thread follower change on an issue refreshes its detail, its log and its project list alone": {
+    event: event("thread.follower_removed", {
+      by: { id: "planner", kind: "session" },
+      comment_id: "comment-1",
+      session_id: "planner",
+    }),
+    refreshes: ["detail", "log", "projectList"],
+    spares: [
+      "comment",
+      "unrelatedDetail",
+      "projects",
+      "inbox",
+      "pinned",
+      "otherProjectList",
+      "steps",
+      "collaborators",
+      "referencesTab",
+    ],
+  },
   // The Inbox's thread rows, by the event that moves each of them.
   "an issue-less message.created naming the viewer refreshes the Inbox's Agent rows": {
     event: event(
@@ -1994,11 +2021,11 @@ test("a priority.updated of a deleted priority refetches no issue read that does
   ]);
 });
 
-// No read of the dashboard carries a project's owner, visibility or access list yet, so a change of
-// them refreshes nothing. The feed knows the type, so it is no unknown one, which would refresh
-// every query.
-test("a project.access_changed refreshes no read", () => {
-  expect(refreshedReads(eventsByType["project.access_changed"])).toEqual([]);
+test("a project.access_changed refreshes only that project's access and token reads", () => {
+  expect(refreshedReads(eventsByType["project.access_changed"])).toEqual([
+    "projectAccess",
+    "projectAccessTokens",
+  ]);
 });
 
 /** One event of every type the feed can carry, keyed by type so a new one fails to compile here
@@ -2132,6 +2159,14 @@ const eventsByType: Record<EventType, DispatchEvent> = {
   "subscription.removed": event("subscription.removed", { session_id: "s1" }),
   "suggestion.accepted": event("suggestion.accepted", { anchor: null, id: "comment-1" }),
   "suggestion.rejected": event("suggestion.rejected", { anchor: null, id: "comment-1" }),
+  "thread.follower_added": event("thread.follower_added", {
+    comment_id: "comment-1",
+    session_id: "s1",
+  }),
+  "thread.follower_removed": event("thread.follower_removed", {
+    comment_id: "comment-1",
+    session_id: "s1",
+  }),
   "user_agent_state.updated": event(
     "user_agent_state.updated",
     { login: "alice" },

@@ -25,7 +25,8 @@ const stateMaxWaiting = 16
 
 // crowdedKeyPrefix begins each project's crowded key (crowdedKey). Its first byte is not UTF-8, so
 // no project and no subject is a key that begins with it: messageKey decodes a project from JSON,
-// which gives UTF-8 alone, and every subject of the durable begins with "notifications.".
+// which gives UTF-8 alone, and every subject of the durables begins with "notifications." or
+// "private.".
 const crowdedKeyPrefix = "\xffcrowded:"
 
 // crowdedKey is the runner key of each message of project that arrives while stateMaxWaiting of its
@@ -35,12 +36,12 @@ func crowdedKey(project string) string {
 	return crowdedKeyPrefix + project
 }
 
-// waitingCounts is, for one subscription of the durable, how many messages of each project are
-// keyed to the project's runner and not yet finished (projects), and the project of each such
+// waitingCounts is, for one subscription of a lane's durable, how many messages of each project
+// are keyed to the project's runner and not yet finished (projects), and the project of each such
 // message (keyed). messageKey counts a message up as it keys it to its project's runner, and
 // deliver counts it down as it returns for it (finished). A message the stop of a subscription
-// hands back never reaches deliver, so a take-over starts new counts at 0 (takenOver), and a
-// message keyed under the counts before is counted down in none.
+// hands back never reaches deliver, so a take-over of the lane's durable starts new counts at 0
+// (takenOver), and a message keyed under the counts before is counted down in none.
 type waitingCounts struct {
 	projects map[string]int
 	keyed    map[*natsgo.Msg]string
@@ -51,19 +52,20 @@ func newWaitingCounts() waitingCounts {
 	return waitingCounts{projects: map[string]int{}, keyed: map[*natsgo.Msg]string{}}
 }
 
-// finished counts msg down among the messages that wait on its project's runner, where messageKey
-// counted it under the counts of the subscription the durable delivers on now (waiting). deliver
-// calls it as it returns for msg.
+// finished counts msg down among the messages that wait on its project's runner of the lane it
+// arrived on (Intake.laneOf), where messageKey counted it under the counts of the subscription
+// that lane's durable delivers on now (lane.waiting). deliver calls it as it returns for msg.
 func (in *Intake) finished(msg *natsgo.Msg) {
+	on := in.laneOf(msg)
 	in.mu.Lock()
 	defer in.mu.Unlock()
-	project, keyed := in.waiting.keyed[msg]
+	project, keyed := on.waiting.keyed[msg]
 	if !keyed {
 		return
 	}
-	delete(in.waiting.keyed, msg)
-	if in.waiting.projects[project]--; in.waiting.projects[project] <= 0 {
-		delete(in.waiting.projects, project)
+	delete(on.waiting.keyed, msg)
+	if on.waiting.projects[project]--; on.waiting.projects[project] <= 0 {
+		delete(on.waiting.projects, project)
 	}
 }
 

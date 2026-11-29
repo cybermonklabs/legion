@@ -132,7 +132,7 @@ func TestK3TradesByDispatchState(t *testing.T) {
 					session.Extra[ClaimProjects] = oauthwire.JoinProjects(trade.projects)
 				}
 				if err == nil {
-					err = p.projectAccess(ctx, trade.tokenType, session)
+					_, err = p.projectAccess(ctx, trade.tokenType, session)
 				}
 				got := minted
 				if err != nil {

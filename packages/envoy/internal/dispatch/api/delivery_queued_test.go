@@ -939,7 +939,7 @@ func (rig switchRuleRig) strand(t *testing.T, author, body, delivery string, con
 // sweep runs one pass of the delivery sweep.
 func (rig switchRuleRig) sweep(t *testing.T) {
 	t.Helper()
-	if err := rig.served.resumeOwedDeliveries(context.Background()); err != nil {
+	if err := rig.served.resumeOwedDeliveries(loopContext(context.Background())); err != nil {
 		t.Fatalf("sweep: %v", err)
 	}
 }

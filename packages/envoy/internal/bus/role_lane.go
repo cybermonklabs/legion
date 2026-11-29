@@ -37,6 +37,16 @@ const (
 // subscription in the queue group it asked for.
 var errRoleLaneRefused = errors.New("bus: NATS refused the role-lane subscription")
 
+// privateRoleLane is the private form of every role lane under any project,
+// private.*.notifications.role.>: where a role message of a private project travels over core
+// NATS (private.<P>.notifications.role.<role>, D13 of dispatch://INFRA-6179), which the role lane
+// subscribes beside the public lanes (ConnectRoleLane).
+var privateRoleLane = anyPrivateForm(contracts.RoleTopicPrefix + ">")
+
+// privateRoleLaneRefusedLine is the one line ConnectRoleLane logs when the server refuses the
+// private role lanes' subscription.
+const privateRoleLaneRefusedLine = "envoy role lane: the NATS user may not subscribe to the private role lanes; the public lanes serve alone and the subscription is asked for again with every refused one"
+
 // ConnectRoleLane opens the listener's role lane: a Client of its own, named "envoy-role-lane"
 // unless options name it, holding one core subscription to every role lane
 // (contracts.RoleTopicPrefix + ">") under the role lane's pending limits (RoleLanePendingMsgs,
@@ -58,29 +68,80 @@ var errRoleLaneRefused = errors.New("bus: NATS refused the role-lane subscriptio
 // (Client.ResendRefusedCore, coreQueues): the shared group, then the machine's, so a reload that
 // takes only the shared group's grant away leaves the lane in the machine's group, as a start
 // would.
+//
+// Beside it the lane subscribes the private role lanes (privateRoleLane), with the same handler,
+// in the same queue group and under the same limits (subscribePrivateRoleLane). A refusal of that
+// second subscription, which a static grant naming no private subject makes (such a hub holds no
+// private project), is logged once and leaves the public lanes serving: the client keeps the
+// refused subscription, which Client.ResendRefusedCore sends again as it sends a refused public
+// lane, and CoreSubOK reads the public lanes alone.
 func ConnectRoleLane(urls []string, machineID string, handler nats.MsgHandler, options ...ConnectOption) (*Client, string, error) {
 	queues := []string{RoleLaneQueue, ListenerQueue(machineID)}
 	// The options are read once here: openRoleLane reads them again for the client it builds, and
 	// the refusal below is logged before there is a client to read a logger from.
 	logger := parseConnectOptions(options).logger
-	client, err := openRoleLane(urls, RoleLaneQueue, handler, options)
-	if err == nil {
-		client.coreQueues = queues
-		return client, RoleLaneQueue, nil
+	queue := RoleLaneQueue
+	client, err := openRoleLane(urls, queue, handler, options)
+	if errors.Is(err, errRoleLaneRefused) {
+		queue = ListenerQueue(machineID)
+		logger.Warn("envoy role lane: the NATS user may not subscribe in the shared queue group; subscribing in the machine's",
+			slog.String("refused_queue", RoleLaneQueue),
+			slog.String("queue", queue),
+			slog.String("error", err.Error()))
+		client, err = openRoleLane(urls, queue, handler, options)
 	}
-	if !errors.Is(err, errRoleLaneRefused) {
-		return nil, "", err
-	}
-	queue := ListenerQueue(machineID)
-	logger.Warn("envoy role lane: the NATS user may not subscribe in the shared queue group; subscribing in the machine's",
-		slog.String("refused_queue", RoleLaneQueue),
-		slog.String("queue", queue),
-		slog.String("error", err.Error()))
-	if client, err = openRoleLane(urls, queue, handler, options); err != nil {
+	if err != nil {
 		return nil, "", err
 	}
 	client.coreQueues = queues
+	if err := client.subscribePrivateRoleLane(queue, handler, logger); err != nil {
+		client.Close()
+		return nil, "", err
+	}
 	return client, queue, nil
+}
+
+// subscribePrivateRoleLane subscribes the client, a role lane's, to the private role lanes
+// (privateRoleLane) in queue, the group its public lanes hold, with handler and under the role
+// lane's pending limits (ConnectRoleLane). A refusal of that very subscription is logged once, as
+// privateRoleLaneRefusedLine, and marks it refused at once, which the server's report of it marks
+// as well (onAsyncError), so Client.ResendRefusedCore sends it again; it is no error. Any other
+// error the connection recorded by the flush is returned, as openRoleLane returns one.
+func (c *Client) subscribePrivateRoleLane(queue string, handler nats.MsgHandler, logger *slog.Logger) error {
+	conn := c.Connection()
+	before := conn.LastError()
+	if _, err := c.subscribeCore(recoverableSubscription{
+		transport:    privateRoleLaneSubscription,
+		subject:      privateRoleLane,
+		queue:        queue,
+		handler:      handler,
+		pendingMsgs:  RoleLanePendingMsgs,
+		pendingBytes: RoleLanePendingBytes,
+	}); err != nil {
+		return fmt.Errorf("subscribe %s: %w", privateRoleLane, err)
+	}
+	if err := conn.Flush(); err != nil {
+		return fmt.Errorf("flush %s: %w", privateRoleLane, err)
+	}
+	after := conn.LastError()
+	if sameError(after, before) {
+		return nil
+	}
+	if refusal, ok := readSubscriptionRefusal(after); !ok || refusal.subject != privateRoleLane || refusal.queue != queue {
+		return after
+	}
+	c.mu.Lock()
+	if c.Conn == conn {
+		c.subscriptionsMu.Lock()
+		c.subscriptions[privateRoleLaneSubscription].refused = true
+		c.subscriptionsMu.Unlock()
+	}
+	c.mu.Unlock()
+	logger.Warn(privateRoleLaneRefusedLine,
+		slog.String("subject", privateRoleLane),
+		slog.String("queue", queue),
+		slog.String("error", after.Error()))
+	return nil
 }
 
 // openRoleLane connects a role-lane client and subscribes it in queue (ConnectRoleLane). A refusal
