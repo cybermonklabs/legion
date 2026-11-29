@@ -89,6 +89,8 @@ type leftSessionClaimsLive struct {
 // TestLeftSessionClaimsLive drives the proof's step against one booted daemon, one Dispatch and
 // one listener.
 func TestLeftSessionClaimsLive(t *testing.T) {
+	// Not parallel: a live proof of the whole daemon, whose steps hold wall-clock bounds (liveSettle's
+	// quiet watch and each wait's own) that the parallel tests' load could make it miss.
 	r := newLeftSessionClaimsLive(t)
 	r.step("a-fresh-session-releases-the-left-session", r.freshSessionReleasesTheLeftSession)
 }

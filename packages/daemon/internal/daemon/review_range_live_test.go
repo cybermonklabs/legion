@@ -97,6 +97,8 @@ type reviewRangeIssue struct {
 
 // TestReviewRangeLive drives the proof's four checks against one booted daemon and one Dispatch.
 func TestReviewRangeLive(t *testing.T) {
+	// Not parallel: a live proof of the whole daemon, whose steps hold wall-clock bounds (liveSettle's
+	// quiet watch and each wait's own) that the parallel tests' load could make it miss.
 	r := newReviewRangeLive(t)
 	r.step("round-1-names-no-commit", r.roundOneNamesNoCommit)
 	r.step("round-2-names-the-commit-of-round-1", r.roundTwoNamesTheCommitOfRoundOne)

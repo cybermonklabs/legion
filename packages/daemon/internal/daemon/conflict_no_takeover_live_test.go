@@ -139,6 +139,8 @@ type conflictNoTakeoverLive struct {
 // head told to the merger and not the implementer, GitHub's merge closing the issue with no move
 // into implementing at any point, and the merger's prompt as its launch carries it.
 func TestAConflictKeepsThePhaseAndTakesNoTurnOverLive(t *testing.T) {
+	// Not parallel: a live proof of the whole daemon, whose steps hold wall-clock bounds (liveSettle's
+	// quiet watch and each wait's own) that the parallel tests' load could make it miss.
 	r := newConflictNoTakeoverLive(t)
 	m := r.merger
 	r.step("step1-the-tester-works-the-assignment-its-phase-handed-it", r.testerWorksItsAssignment)
