@@ -17,6 +17,7 @@ import {
 import { blockId, openedThreadCard, setSheet } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { replyRowId } from "./inbox-threads";
+import { pressOnceTheShellListens } from "./keyboard";
 import { sessionIds } from "./session-ids";
 
 /**
@@ -424,8 +425,7 @@ export function answeredQuestionPreview(page: Page, askId: string): Locator {
  *  (`e2e/inbox-pane.ts`). The drawer opens over another page, so this navigates to one. */
 export async function openInboxReplies(page: Page): Promise<void> {
   await page.goto("/agents");
-  await page.locator("body").focus();
-  await page.keyboard.press("i");
+  await pressOnceTheShellListens(page, "i");
   await expect(page.getByRole("dialog", { name: "Inbox" })).toBeVisible();
 }
 

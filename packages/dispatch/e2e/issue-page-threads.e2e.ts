@@ -123,6 +123,7 @@ import {
   threadsView,
   waitingPages,
 } from "./issue-page-threads";
+import { isIssueLanding } from "./landing";
 import { refPicker } from "./ref-picker";
 import { expect, test } from "./test";
 import { type ApiRequest, expectLoadSettled, watchApiRequests } from "./traffic";
@@ -2108,7 +2109,11 @@ const SIX_READS = {
     url.searchParams.get("issue") === key &&
     url.searchParams.get("state") === "unread" &&
     !url.searchParams.has("limit"),
-  state: (url: URL) => url.pathname === "/api/v1/me/state",
+  // The reader's state, by whichever request carries it: a cold page reads it inside its issue's
+  // landing, whose one answer seeds it under the key the page reads it by
+  // (`web/src/api/queries.ts`, `seedIssuePage`), and asks `/me/state` not at all; a page given a
+  // landing without it reads it on its own route. Either request is one read of it.
+  state: (url: URL, key: string) => url.pathname === "/api/v1/me/state" || isIssueLanding(url, key),
 } as const;
 
 /** A request as one string of its method, path and sorted query, so two loads compare. */

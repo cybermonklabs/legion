@@ -48,6 +48,7 @@ import { inboxAt } from "./inbox-pane-scroll";
 import { replyRowId } from "./inbox-threads";
 import { specBlockRef } from "./issue-layout-seed-text";
 import { viewportAt } from "./issue-page";
+import { isIssueLanding, LANDING_PATH } from "./landing";
 import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 import { type ApiRequests, expectLoadSettled, watchApiRequests } from "./traffic";
@@ -1091,6 +1092,14 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   const allowed = (path: string) => {
     const sent = new URL(path, "http://ask-body.test");
     if (shell.has(sent.pathname)) return true;
+    // The landing read of the page the surface opens, which a cold load sends in place of main's
+    // `/auth/whoami` and of the shell's and that page's reads main sent on their own routes
+    // (`web/src/api/queries.ts`, `readLanding`): an issue's page for a surface on the issue page,
+    // the Inbox's for any other address (`landingReadOf`). A landing of another page is no read
+    // main stood in for.
+    if (sent.pathname === LANDING_PATH) {
+      return inbox || answers ? sent.search === "?page=inbox" : isIssueLanding(sent, data.key);
+    }
     if (sent.pathname === `${api}/me/replies`) {
       return (
         sent.searchParams.get("kind") === "reply,agent" ||

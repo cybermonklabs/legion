@@ -22,6 +22,7 @@ import {
   markSpan,
   selectEditorText,
 } from "./editor";
+import { issuePageWithout, rewriteLanding, shellWithout } from "./landing";
 import { navigateInApp } from "./sends";
 import { serveWithoutDisplayTrees } from "./strip-trees";
 import { expect, type Locator, type Page, test } from "./test";
@@ -423,7 +424,12 @@ test("a linked card the margin's later cards push down is scrolled back into vie
   try {
     const page = await context.newPage();
     // Hold the asks until the comment card has landed, then release them: this is the render
-    // order CI produces, made deterministic.
+    // order CI produces, made deterministic. A cold load reads the Inbox and the issue's asks
+    // inside its landing read, which seeds each under the key the margin reads it by
+    // (`seedShell` and `seedIssuePage`, `web/src/api/queries.ts`) and would draw the asks with
+    // the card; so that read answers both null, and the page reads them on the routes held here
+    // (`e2e/landing.ts`).
+    await rewriteLanding(page, (answer) => issuePageWithout(shellWithout(answer, "inbox"), "asks"));
     const asksHeld = Promise.withResolvers<void>();
     await page.route(/\/api\/v1\/(inbox|issues\/[^/]+\/asks)/, async (route) => {
       await asksHeld.promise;
@@ -549,7 +555,11 @@ test("a press in the document while a comment link is still landing does not end
     const page = await context.newPage();
     // Both halves of the landing are held, not raced. The document's transport keeps the editor
     // from syncing, so it reports no layout and the card stays unplaced; the asks keep the
-    // "Needs you" group that relays out the margin until after the press.
+    // "Needs you" group that relays out the margin until after the press. A cold load reads the
+    // Inbox and the issue's asks inside its landing read (`seedShell` and `seedIssuePage`,
+    // `web/src/api/queries.ts`), which would draw that group before the press; so that read
+    // answers both null, and the page reads them on the routes held here (`e2e/landing.ts`).
+    await rewriteLanding(page, (answer) => issuePageWithout(shellWithout(answer, "inbox"), "asks"));
     const transport = await documentTransport(page, { holding: true });
     const asksHeld = Promise.withResolvers<void>();
     await page.route(/\/api\/v1\/(inbox|issues\/[^/]+\/asks)/, async (route) => {

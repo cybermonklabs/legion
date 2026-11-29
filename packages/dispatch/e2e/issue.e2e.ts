@@ -576,9 +576,16 @@ test("pinning survives an immediate full navigation", async ({ browser }) => {
   const alice = await asUser(browser, "alice");
   const page = await alice.newPage();
   try {
-    const initialState = page.waitForResponse(
-      (response) => new URL(response.url()).pathname === "/api/v1/me/state" && response.ok()
-    );
+    // The page's first read of the reader's state, by whichever request carries it: a cold load
+    // reads it inside its issue's landing, which seeds it under the key the page reads it by
+    // (`web/src/api/queries.ts`, `seedIssuePage`), and a page given a landing without it reads
+    // it on its own route.
+    const initialState = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return (
+        (url.pathname === "/api/v1/me/state" || isIssueLanding(url, issue.key)) && response.ok()
+      );
+    });
     await page.goto(`/issues/${issue.key}/conversation`);
     await initialState;
     const getIntercepted = Promise.withResolvers<void>();

@@ -72,6 +72,7 @@ import {
 import { focusHolder } from "./focus";
 import { nextFrames, settledScrollTop } from "./frames";
 import { focusThePage } from "./issue-page-g";
+import { landingWithout } from "./landing";
 import { seedLegionDaemon } from "./legion-seed";
 import { sql } from "./psql";
 import { sessionIds } from "./session-ids";
@@ -4147,7 +4148,11 @@ test("the project List's Claimed by filter draws no count of the lapsed claims b
     token,
   });
   await setLiveSessions([]);
-  // The agent list is held until the row lets it through.
+  // The agent list is held until the row lets it through. The landing answers with none, so the
+  // page reads the list on its own route, which is the read held here (`landingWithout`,
+  // `e2e/landing.ts`): a landing that carried it would seed it, and the page would judge every
+  // claim at once and ask that route nothing on its first load.
+  await landingWithout(page, "agents");
   let holding = true;
   const held: Route[] = [];
   await page.route(
@@ -4777,6 +4782,9 @@ test("with the agent list refused, the project List's header filters draw each c
     token,
   });
   // The agent list answers 500 every time it is asked while `refusing`, and goes through after.
+  // Each load's landing answers with no agent list, so the page reads the list on its own route
+  // every time, which is the read refused or answered here (`landingWithout`, `e2e/landing.ts`).
+  await landingWithout(page, "agents");
   let refusing = true;
   let served = 0;
   await page.route(
@@ -5361,6 +5369,9 @@ test("with the agent list refused, the project List's header filters keep each c
   const more = await createIssue({ project: "CORE", title: "Ferry ramp" });
   await patchIssue(more.key, { assignee: "alice", labels: ["alpha"], priority: 1 });
   // The agent list answers 500 while `holding` is false, and is held, unanswered, while it is true.
+  // The landing answers with no agent list, so the page's first read of it is its own route's
+  // (`landingWithout`, `e2e/landing.ts`), which is refused here like every poll after it.
+  await landingWithout(page, "agents");
   let holding = false;
   const held: Route[] = [];
   await page.route(
@@ -5602,7 +5613,10 @@ test("with the agent list refilling from the start, the project List still says 
   // collection both run on it, so the row moves it rather than waiting the minutes out.
   await page.clock.install();
   // The agent list answers that it is refilling while `holding` is false, and is held, unanswered,
-  // while it is true.
+  // while it is true. The landing answers with no agent list, so the page's first read of it is
+  // its own route's (`landingWithout`, `e2e/landing.ts`), which answers that it is refilling from
+  // the start, as every poll after it does.
+  await landingWithout(page, "agents");
   let holding = false;
   const held: Route[] = [];
   const refilling = {

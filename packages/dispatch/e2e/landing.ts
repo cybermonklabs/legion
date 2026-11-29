@@ -9,7 +9,12 @@
  *  changes what the page asks for. */
 import type { Page } from "@playwright/test";
 
-import type { LandingResponse, LandingShell } from "../web/src/api/types";
+import type {
+  LandingIssueDocument,
+  LandingIssuePage,
+  LandingResponse,
+  LandingShell,
+} from "../web/src/api/types";
 
 /** The landing route's path. */
 export const LANDING_PATH = "/api/v1/landing";
@@ -54,17 +59,60 @@ export async function rewriteLanding(
 }
 
 /**
- * Answers this page's landing with each of its shell's `parts` null, so the page reads each of
- * those lists on its own route. A landing carries each list and seeds it under the key the page
- * reads it by (`web/src/api/queries.ts`, `seedShell`), and a page given it asks that route not at
- * all on its first load. Null is what a Dispatch that could not read the part answers, as one
- * with no Envoy listener answers for the agents, and the seed leaves a null part for its own route
- * on purpose, so this is the page's own fallback and no behaviour invented here.
+ * `answer` with each of its shell's `parts` null, so the page reads each of those lists on its own
+ * route. A landing carries each list and seeds it under the key the page reads it by
+ * (`web/src/api/queries.ts`, `seedShell`), and a page given it asks that route not at all on its
+ * first load. Null is what a Dispatch that could not read the part answers, as one with no Envoy
+ * listener answers for the agents, and the seed leaves a null part for its own route on purpose,
+ * so this is the page's own fallback and no behaviour invented here.
  */
+export function shellWithout(
+  answer: LandingResponse,
+  ...parts: (keyof LandingShell)[]
+): LandingResponse {
+  const shell: LandingShell = { ...answer.shell };
+  for (const part of parts) shell[part] = null;
+  return { ...answer, shell };
+}
+
+/** A member of an issue's page the landing carries, other than its document. */
+type IssuePageMember = Exclude<keyof LandingIssuePage, "document">;
+
+/** The prefix that names a member of the issue page's document rather than of the page. */
+const DOCUMENT_PART = "document.";
+
+/** A part of an issue's page as the landing names it: a member of the page, or a member of its
+ *  document (`document.blocks`). */
+export type IssuePagePart = IssuePageMember | `document.${keyof LandingIssueDocument}`;
+
+/** `answer` with each of its issue page's `parts` null, so the page reads each on its own route,
+ *  for the reason `shellWithout` gives (`web/src/api/queries.ts`, `seedIssuePage`). An answer
+ *  that carries no issue page - another page's landing - is left as it is, and so is the
+ *  document of an issue page that carries none. */
+export function issuePageWithout(
+  answer: LandingResponse,
+  ...parts: IssuePagePart[]
+): LandingResponse {
+  const landed = answer.page.issue;
+  if (landed === null) return answer;
+  const issue: LandingIssuePage = { ...landed };
+  const document = landed.document === null ? null : { ...landed.document };
+  for (const part of parts) {
+    if (!part.startsWith(DOCUMENT_PART)) issue[part as IssuePageMember] = null;
+    else if (document !== null) {
+      document[part.slice(DOCUMENT_PART.length) as keyof LandingIssueDocument] = null;
+    }
+  }
+  return { ...answer, page: { ...answer.page, issue: { ...issue, document } } };
+}
+
+/** Answers this page's landing with each of its shell's `parts` null (`shellWithout`). */
 export async function landingWithout(page: Page, ...parts: (keyof LandingShell)[]): Promise<void> {
-  await rewriteLanding(page, (answer) => {
-    const shell: LandingShell = { ...answer.shell };
-    for (const part of parts) shell[part] = null;
-    return { ...answer, shell };
-  });
+  await rewriteLanding(page, (answer) => shellWithout(answer, ...parts));
+}
+
+/** Answers this page's landing of an issue's page with each of that page's `parts` null
+ *  (`issuePageWithout`). */
+export async function issueLandingWithout(page: Page, ...parts: IssuePagePart[]): Promise<void> {
+  await rewriteLanding(page, (answer) => issuePageWithout(answer, ...parts));
 }

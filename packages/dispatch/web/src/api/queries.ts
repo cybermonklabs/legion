@@ -27,6 +27,7 @@ import {
   REFERENCE_TARGETS_MAX_QUERY_CHARS,
 } from "./client";
 import { liveSocketFor } from "./live-socket";
+import { setDispatchOrigins } from "./origins";
 import type { Query } from "./paths";
 import type {
   Artifact,
@@ -924,11 +925,18 @@ export async function readLanding(
   // between the head's read and a part's is already in that part. That is safe, because the feed
   // replays every event after the head, and the replay of such an event refreshes the keys it
   // moves, which reads again what the part already held.
+  //
+  // The origins are whoami's too, and are held as `api.whoAmI` holds them (`setDispatchOrigins`):
+  // a cold page reads no whoami, so a page that left them unheld would read a dashboard link at
+  // the canonical, a served or a former address as an ordinary link until whoami was next read.
+  const { origins } = answer.viewer;
   const viewer: AuthenticatedUser = {
     event_head: answer.viewer.event_head,
     kind: "user",
     login: answer.viewer.login,
+    ...(origins === undefined ? {} : { origins }),
   };
+  setDispatchOrigins(origins ?? []);
   seedShell(client, answer.shell);
   const { board, document, inbox, issue } = answer.page;
   if (issue !== null && read.key !== undefined) seedIssuePage(client, read.key, issue);

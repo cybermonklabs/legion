@@ -32,13 +32,20 @@ import (
 // parts are lists on both sides rather than the 503 a deployment with no listener gives. The
 // documents never settle during the test (settle), so the spec's versions, text and blocks are
 // the ones this test's own requests wrote and cannot change between the landing read and the
-// per-resource reads.
+// per-resource reads. The server serves an address beside its canonical one and served another
+// before, and names all three as the router names them (whoamiOrigins), so the viewer's origins
+// are a list on both sides rather than the key a server at one address leaves out.
 func TestLandingAnswersWhatThePerResourceRoutesAnswer(t *testing.T) {
 	t.Parallel()
 	listenerURL, _ := newFakeListener(t,
 		map[string][]string{"ses-1": {"notifications.dispatch.>"}},
 		[]map[string]any{{"session_id": "ses-1", "title": "planner", "machine_id": "box-1", "last_seen": 100}})
-	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour, envoyURL: listenerURL})
+	served, former := []string{"https://b.dispatch.example"}, []string{"https://old.dispatch.example"}
+	handler, database, _ := newTestServer(t, testServerOptions{
+		settle: time.Hour, envoyURL: listenerURL, servedOrigins: served, formerOrigins: former,
+		// The list the router builds of the three (routes: hostOrigins.origins), canonical first.
+		whoamiOrigins: slices.Concat([]string{testServerURL}, served, former),
+	})
 	createTestProject(t, handler, "LAND")
 	// A second project with a source of its own: the issue page's sources are the sources of the
 	// issue's own project, so a landing that read any other project's would answer this row here
@@ -83,6 +90,26 @@ func TestLandingAnswersWhatThePerResourceRoutesAnswer(t *testing.T) {
 	}
 	if head, err := strconv.ParseInt(viewer.EventHead, 10, 64); err != nil || head < 0 {
 		t.Errorf("the landing's event_head = %q, want the decimal id the event feed resumes from", viewer.EventHead)
+	}
+	// Its origins are the ones whoami names the same caller: a cold page reads its viewer here and
+	// no whoami, and reads a dashboard link at any of them as a reference only once it holds them.
+	// GET /api/v1/whoami names the list GET /auth/whoami names (Deps.WhoamiOrigins), which routes'
+	// TestTheAPIWhoamiMatchesAuthWhoamiThroughTheRouter holds equal through the router, where
+	// /auth/whoami is mounted. Both are read by key, so a viewer that leaves the key out fails
+	// here by what it answers.
+	type namedOrigins struct {
+		Origins []string `json:"origins"`
+	}
+	var viewerOrigins namedOrigins
+	if err := json.Unmarshal(landing.Viewer, &viewerOrigins); err != nil {
+		t.Fatalf("decode the landing's viewer %s: %v", landing.Viewer, err)
+	}
+	whoami := decodeBody[namedOrigins](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, "alice"))
+	if len(whoami.Origins) == 0 {
+		t.Fatalf("GET /api/v1/whoami names no origins on a server with a served and a former address")
+	}
+	if !slices.Equal(viewerOrigins.Origins, whoami.Origins) {
+		t.Errorf("the landing's viewer origins = %v, want %v, the origins whoami names alice", viewerOrigins.Origins, whoami.Origins)
 	}
 
 	page := landing.partOf(t, "issue")

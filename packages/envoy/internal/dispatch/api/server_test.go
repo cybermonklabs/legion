@@ -138,6 +138,10 @@ type testServerOptions struct {
 	// nil is the deployment at one address.
 	servedOrigins []string
 	formerOrigins []string
+	// whoamiOrigins is DepsInput.WhoamiOrigins: the list GET /auth/whoami names, which the router
+	// builds from the canonical origin and both lists above (routes: hostOrigins.origins) and a
+	// test names as the router would. Nil, as the router leaves it with neither list, names none.
+	whoamiOrigins []string
 	// store is the database the server runs on; nil opens one of its own (storetest.Open). A
 	// test that counts a read's round trips passes a traced store (storetest.Traced).
 	store *store.Store
@@ -439,6 +443,7 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 		ServerURL:        testServerURL,
 		ServedOrigins:    options.servedOrigins,
 		FormerOrigins:    options.formerOrigins,
+		WhoamiOrigins:    options.whoamiOrigins,
 		Docs:             documentService,
 		Events:           broker,
 		Renames:          options.renames,

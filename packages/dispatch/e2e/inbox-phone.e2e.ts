@@ -16,6 +16,7 @@ import {
 } from "./inbox-pane";
 import { replyRowId, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
 import { drawnIds } from "./inbox-view";
+import { landingWithout } from "./landing";
 import { keyboardFollowsFocus, PHONE_KEYBOARD } from "./phone-keyboard";
 import { type BrowserContext, expect, type Locator, type Page, type TestInfo, test } from "./test";
 import { assertPageFits } from "./unclipped";
@@ -402,6 +403,10 @@ test("on a phone the navigation is one tap away while the Inbox loads and after 
   const alice = await asUser(browser, "alice");
   try {
     const page = await phonePage(alice);
+    // The landing answers with no Inbox list, so the page reads that list on its own route, which
+    // is the read held and then refused here (`landingWithout`, `e2e/landing.ts`): a landing that
+    // carried it would seed it, and the Inbox would never be loading nor fail.
+    await landingWithout(page, "inbox");
     const failing = Promise.withResolvers<void>();
     await page.route(INBOX_READ, async (route) => {
       await failing.promise;

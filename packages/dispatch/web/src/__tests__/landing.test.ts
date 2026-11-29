@@ -24,6 +24,7 @@ import { NO_ROUTE_MESSAGE_PREFIX } from "@legion/contracts";
 import { QueryClient } from "@tanstack/react-query";
 
 import { ApiError, api } from "../api/client";
+import { dispatchOrigins } from "../api/origins";
 import {
   artifactBlocksQuery,
   artifactQueryOptions,
@@ -64,6 +65,7 @@ import type {
 import { credentialPendingQuery } from "../features/credentials/pending";
 import { comment, issue, specArtifact } from "../features/margin/margin-fixture";
 import { agentsQuery } from "../features/refs/agent-registry";
+import { referenceRouteFromHref } from "../features/refs/routes";
 
 /** The project document the document landing opens, and the artifact it names. */
 const projectDocument: Artifact = {
@@ -426,6 +428,53 @@ test("an inbox landing seeds the threads the Inbox lists", async () => {
     expect(reads.whatWentOut()).toEqual([]);
   } finally {
     getLanding.mockRestore();
+    reads.restore();
+    client.clear();
+  }
+});
+
+// A deployment that serves addresses beside its canonical one names them all in the landing's
+// viewer, as `GET /auth/whoami` names them, and a cold page reads no whoami: so the landing's list
+// is the one the page reads every dashboard URL against (`api/origins.ts`), and a link at the
+// canonical or a former address is a reference on a page served at another. A landing that names
+// none leaves the page's own origin alone, as a whoami answer that names none does.
+test("the origins the landing's viewer names are the ones the page reads a dashboard link against", async () => {
+  const canonical = "https://a.example.test";
+  const served = "https://b.example.test";
+  const former = "https://old.example.test";
+  const named = [canonical, served, former];
+  const answer = landing();
+  const getLanding = spyOn(api, "getLanding").mockResolvedValue({
+    ...answer,
+    viewer: { ...answer.viewer, origins: named },
+  });
+  const whoAmI = spyOn(api, "whoAmI");
+  const reads = readsBehindTheLanding();
+  const client = dashboardClient();
+  try {
+    const viewer = await client.fetchQuery({
+      ...whoAmIQuery(),
+      queryFn: ({ client: on }) => readLanding(on, "/"),
+    });
+
+    expect(viewer).toEqual({ event_head: "41", kind: "user", login: "alice", origins: named });
+    expect(dispatchOrigins()).toEqual([window.location.origin, ...named]);
+    for (const origin of [canonical, former]) {
+      expect(referenceRouteFromHref(`${origin}/issues/CORE-1`)).toEqual({
+        key: "CORE-1",
+        kind: "issue",
+      });
+    }
+    expect(whoAmI).not.toHaveBeenCalled();
+
+    getLanding.mockResolvedValue(answer);
+    await readLanding(client, "/");
+
+    expect(dispatchOrigins()).toEqual([window.location.origin]);
+    expect(referenceRouteFromHref(`${canonical}/issues/CORE-1`)).toBeUndefined();
+  } finally {
+    getLanding.mockRestore();
+    whoAmI.mockRestore();
     reads.restore();
     client.clear();
   }

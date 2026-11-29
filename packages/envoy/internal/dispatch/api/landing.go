@@ -111,7 +111,7 @@ type landingResponse struct {
 }
 
 // landingViewer is what GET /auth/whoami answers, at the same keys: the id at or below which
-// every event is final, the kind of caller, and their login.
+// every event is final, the kind of caller, their login, and the server's origins.
 type landingViewer struct {
 	// EventHead is the decimal id the page resumes its first events subscription from.
 	EventHead string `json:"event_head"`
@@ -119,6 +119,10 @@ type landingViewer struct {
 	Kind string `json:"kind"`
 	// Login is that person's canonical (lowercase) email.
 	Login string `json:"login"`
+	// Origins is the server's origins as GET /auth/whoami names them (Deps.WhoamiOrigins), absent
+	// where it names none: a cold page reads its viewer here and not from whoami, and reads a
+	// dashboard link at any of them as the reference its path names.
+	Origins []string `json:"origins,omitempty" description:"The origins this Dispatch answers at and reads dashboard links of, as GET /auth/whoami names them: the canonical origin (DISPATCH_SERVER_URL), then each served address (DISPATCH_SERVED_ORIGINS) and each former address (DISPATCH_FORMER_ORIGINS). Absent where the server is configured with neither list. A link at any of these origins names the item its path names."`
 }
 
 // landingShell is what every page of the dashboard reads whatever its route. Each field names
@@ -346,7 +350,7 @@ func (s *server) getLanding(w http.ResponseWriter, r *http.Request) {
 	ctx := s.startLandingRoster(r.Context())
 	services := s.startLandingServices(ctx, caller, read)
 	answer := landingResponse{
-		Viewer: landingViewer{EventHead: strconv.FormatInt(head, 10), Kind: "user", Login: caller.ID},
+		Viewer: landingViewer{EventHead: strconv.FormatInt(head, 10), Kind: "user", Login: caller.ID, Origins: s.deps.WhoamiOrigins},
 		Shell:  s.landingShell(ctx, caller, trees),
 	}
 	switch read.page {

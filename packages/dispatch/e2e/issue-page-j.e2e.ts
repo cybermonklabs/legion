@@ -124,6 +124,7 @@ import { withIssuePage } from "./issue-page-option";
 import { IPHONE_13 } from "./issue-page-p";
 import { TYPEFACE, typefaceAddress, typefaceStatuses } from "./issue-page-typeface";
 import { verificationCheck } from "./issue-page-v";
+import { issueLandingWithout } from "./landing";
 import { settledScrollTop } from "./mermaid-helpers";
 import { settledValue } from "./settled";
 import { expect, test } from "./test";
@@ -2004,7 +2005,11 @@ test("the Spec view opened at its address with its statements' reads refused put
       `/api/v1/issues/${seeded.key}/coverage`,
     ]);
     // Every read of the spec's blocks and of the coverage is refused, from the page's first load
-    // on.
+    // on. A cold load reads both inside its issue's landing, which seeds each under the key the
+    // view reads it by (`seedIssuePage`, `web/src/api/queries.ts`), so the landing here answers
+    // both null, as a Dispatch that could not read them answers, and the page reads them on the
+    // routes refused below (`issueLandingWithout`, `e2e/landing.ts`).
+    await issueLandingWithout(page, "coverage", "document.blocks");
     await page.route(
       (url) => refused.has(url.pathname),
       (route) =>
@@ -2102,7 +2107,12 @@ test("an address on the Spec view lands on a statement, on a comment it draws an
     await expectOnScreen(statement, "the last statement's fragment");
 
     // A comment of the issue, with the coverage read and the spec's blocks read held until the
-    // comment's row is drawn.
+    // comment's row is drawn. This load and every one after it is cold, and a cold load reads both
+    // inside its issue's landing (`seedIssuePage`, `web/src/api/queries.ts`), which would draw the
+    // statements with the comment's row and hold nothing; so from here the landing answers both
+    // null, and the page reads them on the routes held below (`issueLandingWithout`,
+    // `e2e/landing.ts`).
+    await issueLandingWithout(page, "coverage", "document.blocks");
     const comment = body.locator(`[data-node-row][data-node-id="${seeded.commentId}"]`);
     const heldPaths = new Set([
       `/api/v1/artifacts/${seeded.specArtifactId}/blocks`,
@@ -2204,6 +2214,11 @@ test("at 390 px the row a key left the reader on during the Spec view's load sta
       `/api/v1/issues/${seeded.key}/coverage`,
     ]);
     const heldRead = (url: URL): boolean => heldPaths.has(url.pathname);
+    // Each load is cold, and a cold load reads both inside its issue's landing
+    // (`seedIssuePage`, `web/src/api/queries.ts`), which would draw the statements with the
+    // comment's row and hold nothing; so the landing answers both null, and the page reads them
+    // on the routes held below (`issueLandingWithout`, `e2e/landing.ts`).
+    await issueLandingWithout(page, "coverage", "document.blocks");
     for (const key of ["End", "ArrowDown"] as const) {
       const keyHeld = Promise.withResolvers<void>();
       await page.route(heldRead, async (route) => {
@@ -2479,6 +2494,11 @@ test("a press on Decisions before the counts arrive opens Decisions, and no cont
       ["coverage", "decisions", "results"].map((read) => `/api/v1/issues/${seeded.key}/${read}`)
     );
     const countRead = (url: URL): boolean => countPaths.has(url.pathname);
+    // Both loads are cold, and a cold load reads the coverage and the decisions inside its issue's
+    // landing (`seedIssuePage`, `web/src/api/queries.ts`), not on the routes held below; so the
+    // landing answers both null, and the page reads all three counts' reads on their own routes
+    // (`issueLandingWithout`, `e2e/landing.ts`).
+    await issueLandingWithout(page, "coverage", "decisions");
     /** Holds every read the counts come from, from now until the call it hands back. */
     const holdCounts = async (): Promise<() => void> => {
       const held = Promise.withResolvers<void>();
