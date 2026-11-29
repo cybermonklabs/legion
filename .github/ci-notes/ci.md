@@ -3928,11 +3928,9 @@ is hold that failure until the group is the front of the queue: a failing ci-ok 
 behind the front makes the queue build on the failed entry, and decides nothing sooner (the
 "Hold a failing verdict until this group is the front of the queue" step says why).
 
-This job's `if:` is `always()` and nothing else. Every other job of this file is skipped on a
-draft pull request: `changes` carries `!github.event.pull_request.draft`, the jobs its
-outputs gate skip with it, and lint, priority-conflicts, typecheck, test, tooling-checks, daemon-go,
-plugin-pack, step-models-chain, private-names-port, sessions-script, text-checks and `pr-title`,
-whose `if:`s do not wait on `changes`, carry that term themselves.
+This job's `if:` is `always()` and nothing else. On a draft, `changes` and the jobs that use its
+outputs skip, as do the jobs with their own draft condition. The advisory `changelog-fragments`
+job runs independently of the verdict.
 Every job but `pr-title` and this one is skipped on a re-run attempt of a merge-group run by
 `github.run_attempt == '1'`
 (.github/ci-notes/ci.md#what-the-changes-job-selects-and-the-two-terms-every-job-carries says
@@ -3945,10 +3943,9 @@ concludes the failure: the two refusal steps, "Refuse a draft pull request" and 
 attempt above the first. `pr-title`, the other job named for a check that ruleset requires,
 holds no attempt term for the same reason and refuses such an attempt in a step of its own too.
 
-So on a draft this job is the whole run: every other job is skipped, there is nothing to
-judge, and the failure of its draft refusal is what keeps a draft from carrying a passing
-ci-ok. That failure names the remedy — marking the pull request ready for review starts a run
-that selects by the same diff and concludes a real verdict over it.
+On a draft, the required test jobs skip. The draft-refusal step fails so the draft does not
+carry a passing ci-ok. Marking the pull request ready for review starts a run that selects tests
+by the same diff and gives a verdict.
 
 `checks: write` and `actions: read`: the verdict step reads this run's check runs and their
 annotations, to tell a job a runner shutdown killed from one the change broke (ci-ok.sh's
