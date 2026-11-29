@@ -1,6 +1,10 @@
 package record
 
-import "time"
+import (
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+)
 
 // DeliveryNews is what one delivery carries of news of the approved design: the items it tells,
 // the gate's opening it carries to each audience it speaks to, and the start's own text the news
@@ -42,20 +46,29 @@ func (n DeliveryNews) Empty() bool {
 }
 
 // DeliveryNewsItem is one step whose approved version a delivery tells one audience of one issue:
-// its document (Artifact), the version that audience's told row held when the item was last
-// rendered (From, nil where the row did not know it), the approved version it tells (To), the run
-// of its issue at that render (Generation and TreeGeneration), and, for an item whose row knew no
-// version, the review history that could not say which, as the start attached it
-// (HistoryUnread). Its credit is the pair: it reaches a told row that took From or more (any row,
-// for a From of nil), and takes the step to To (the SQL function design_news_known), so a credit
-// counted from a version another credit gave reaches nothing once that credit is given back.
+// its document (Artifact), the agent whose record it raises (Agent), the version that agent's
+// record held when the item was last rendered (From, nil where the record did not know it), the
+// approved version it tells (To), the run of its issue at that render (Generation and
+// TreeGeneration), and, for an item whose record knew no version, the review history that could
+// not say which, as the start attached it (HistoryUnread). Its credit is the pair: it reaches a
+// record that took From or more (any record, for a From of nil), and takes the step to To (the SQL
+// function design_news_known), so a credit counted from a version another credit gave reaches
+// nothing once that credit is given back.
 type DeliveryNewsItem struct {
 	Issue    string         `json:"issue"`
 	Audience DesignAudience `json:"audience"`
-	Step     DesignStep     `json:"step"`
-	Artifact string         `json:"artifact"`
-	From     *int           `json:"from"`
-	To       int            `json:"to"`
+	// Agent is the agent whose holder record the item raises (DesignTold.Agent, the record ToldRow
+	// answers for the agent of a step of Issue): the agent the delivery's claim runs, or the agent of
+	// the accepting step of an issue its architect holds in accepting, and "" for the issue's own
+	// record, which an agent with no record of its own reads and raises. A confirmed credit raises
+	// that record and no other (the SQL function design_news_told_in). It is "" for the architect's
+	// item, and an item a delivery of the release before carried names the agent of that delivery's
+	// claim (store migration 20261129005419_design_news_agents).
+	Agent    claim.Agent `json:"agent,omitempty"`
+	Step     DesignStep  `json:"step"`
+	Artifact string      `json:"artifact"`
+	From     *int        `json:"from"`
+	To       int         `json:"to"`
 	// Generation is the generation of Issue, and TreeGeneration the generation of the root of the
 	// tree Issue stood in, when the item was rendered (Issue.Generation of each): the run the news
 	// was told to. A clear of a generation (Postgres.ClearGeneration, ClearTreeGeneration) deletes
@@ -102,22 +115,24 @@ func (i DeliveryNewsItem) Unread() *DesignHistoryUnread {
 		Reason: i.HistoryUnread.Reason, ReadAt: i.HistoryUnread.ReadAt}
 }
 
-// DeliveryOpening is one audience of one issue a delivery says the gate's state to: the opening its
-// told row owed when the send rendered it, named by the number the row held for it then (Seq,
-// DesignTold.Opening) and the run of its issue then (Generation and TreeGeneration, as an item's),
-// or, where the gate closed again after the delivery took that opening on, that the gate is closed
-// (Closed). The credit of a confirmed delivery that carried it says the opening told only where it
-// said opened, its issue still stands in that run, and the row still holds that number, and so
-// does the fold of that credit once its turn's result says it ran (the claim store's
-// settleDesignNews, through the SQL function design_news_opening_told, in which a missing number
-// matches no row). A close, a reopening and the opened role message each give the row its next
-// number (Postgres.SettleOpening, CloseOpenings, through design_news_opening_settled), so no credit
-// of an earlier opening tells a later one, and no give-back owes again an opening that something
-// else has told or ended since. A clear writes the next run's row from number 0 again, so the run
-// is what keeps an opening the last run carried from telling one of the next run's.
+// DeliveryOpening is one audience of one issue a delivery says the gate's state to: the opening the
+// record of its agent (Agent, as DeliveryNewsItem.Agent names it) owed when the send rendered it,
+// named by the number the record held for it then (Seq, DesignTold.Opening) and the run of its issue
+// then (Generation and TreeGeneration, as an item's), or, where the gate closed again after the
+// delivery took that opening on, that the gate is closed (Closed). The credit of a confirmed
+// delivery that carried it says the opening told only where it said opened, its issue still stands
+// in that run, and the record still holds that number, and so does the fold of that credit once its
+// turn's result says it ran (the claim store's settleDesignNews, through the SQL function
+// design_news_opening_told, in which a missing number matches no row). A close, a reopening and the
+// opened role message each give the record its next number (Postgres.SettleOpening, CloseOpenings,
+// through design_news_opening_settled), so no credit of an earlier opening tells a later one, and no
+// give-back owes again an opening that something else has told or ended since. A clear writes the
+// next run's records from number 0 again, so the run is what keeps an opening the last run carried
+// from telling one of the next run's.
 type DeliveryOpening struct {
 	Issue          string         `json:"issue"`
 	Audience       DesignAudience `json:"audience"`
+	Agent          claim.Agent    `json:"agent,omitempty"`
 	Seq            int            `json:"seq"`
 	Closed         bool           `json:"closed,omitempty"`
 	Generation     uint64         `json:"generation"`

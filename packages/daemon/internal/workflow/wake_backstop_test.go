@@ -54,7 +54,7 @@ func TestABackstopWakesNoWorkerOfAnIssueThatWaitsForItsSlot(t *testing.T) {
 				issue := standAtStep(t, rig.pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 					Tree: "LEGION-208", Project: "LEGION", Title: "root", Generation: wakeIssueGeneration, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}, false)
 				seedReleasedClaim(t, rig.pool, deploymentChecker, "session-checker")
-				woken = issue.StepRole
+				woken = issue.Running[0].Role
 			}
 			if _, err := rig.pool.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 				values ('supervise', 'LEGION-208', $1, 0, now(), '')`,

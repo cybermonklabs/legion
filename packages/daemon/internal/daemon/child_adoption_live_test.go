@@ -220,7 +220,7 @@ func (r *childAdoptionLive) seedTrees() {
 			return err
 		}
 		for _, audience := range []record.DesignAudience{record.AudienceHolder, record.AudienceArchitect} {
-			if err := r.records.BaselineTold(ctx, tx, r.tree, audience, r.tree, time.Now()); err != nil {
+			if err := r.records.BaselineTold(ctx, tx, r.tree, audience, record.ToldAgent{}, r.tree, time.Now()); err != nil {
 				return err
 			}
 		}

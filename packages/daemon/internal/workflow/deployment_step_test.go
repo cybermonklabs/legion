@@ -72,10 +72,14 @@ func stepReports(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, r
 	}
 }
 
-// stepRoleOf is key's running role as the store reads it.
+// stepRoleOf is the role of key's running step at step as the store reads it, "" where none runs
+// there.
 func stepRoleOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) claim.Role {
 	t.Helper()
-	return issueOf(t, pool, engine, key).StepRole
+	if at := issueOf(t, pool, engine, key).RunningAt(phase.Step); len(at) > 0 {
+		return at[0].Role
+	}
+	return ""
 }
 
 // A step of a role the deployment defines runs as step whatever its type (C2): checker of the
@@ -278,9 +282,11 @@ func TestAHeldStepOfTheDeploymentNamesItsRole(t *testing.T) {
 	})
 
 	t.Run("HeldNotice", func(t *testing.T) {
-		issue := record.Issue{Key: "LEGION-208", Phase: phase.Held, Hold: &record.Hold{From: phase.Step}, StepRole: "checker"}
-		if got := HeldNotice(issue); got.Role != "checker" || got.Phase != phase.Step {
-			t.Fatalf("HeldNotice of an issue held from step = %+v, want the checker's, of step", got)
+		checker := record.RunningStep{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}, Role: "checker", Phase: phase.Step,
+			Agent: "checker", Held: true}
+		issue := record.Issue{Key: "LEGION-208", Phase: phase.Held, Hold: &record.Hold{From: phase.Step}, Running: []record.RunningStep{checker}}
+		if got, err := HeldNotice(t.Context(), record.NewStore(), nil, issue); err != nil || got.Role != "checker" || got.Phase != phase.Step {
+			t.Fatalf("HeldNotice of an issue held from step = %+v (%v), want the checker's, of step", got, err)
 		}
 	})
 

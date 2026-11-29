@@ -301,7 +301,7 @@ func (e *Engine) childrenHoldingSamePhaseStart(ctx context.Context, tx pgx.Tx, i
 // children would hold because the role of that phase stands on an entry a move out of retro or
 // merging raised (acceptedEntry), and answers that role's phases row.
 func (e *Engine) samePhaseExempt(ctx context.Context, tx pgx.Tx, issue record.Issue) (record.PhaseRow, bool, error) {
-	entry, err := e.phaseRow(ctx, tx, issue.Key, issue.RoleAt(issue.Phase))
+	entry, err := e.phaseRow(ctx, tx, issue.Key, workerAt(issue, issue.Phase))
 	if err != nil {
 		return record.PhaseRow{}, false, err
 	}
@@ -472,7 +472,7 @@ func (e *Engine) StopForChildren(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err != nil || exempt {
 		return false, err
 	}
-	role := issue.RoleAt(issue.Phase)
+	role := workerAt(issue, issue.Phase)
 	w, err := e.walk(ctx, tx, issue)
 	if err != nil {
 		return false, err
@@ -556,7 +556,7 @@ func (e *Engine) holdPromotedStart(ctx context.Context, tx pgx.Tx, issue record.
 // (entryWork), as for a phase stopped in its middle, and never the start row's own.
 func undeliveredStart(issue record.Issue, owed []record.OwedStart) bool {
 	for _, start := range owed {
-		if start.Phase == issue.Phase && start.Generation == issue.Generation && start.Role == issue.RoleAt(issue.Phase) {
+		if start.Phase == issue.Phase && start.Generation == issue.Generation && start.Role == workerAt(issue, issue.Phase) {
 			return true
 		}
 	}

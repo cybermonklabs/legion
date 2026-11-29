@@ -1104,7 +1104,8 @@ func TestTheServingRunBackfillsForARelaunchingClaim(t *testing.T) {
 // one that changes a table a version of the list creates, as the givers of a plan version
 // (20261124033010) and the parent of a plan task (20261124022547) add a column to
 // 20261117034837's issue_plans and plan_tasks, the sub-owners' places (20261129053302) change its
-// plan_tasks, and 20261128145833 adds a column to its plan_steps, or reads one, as the observed
+// plan_tasks, 20261128145833 adds a column to its plan_steps, and the design news agents'
+// 20261129005419 adds two to 20261119203047's design_news_told, or reads one, as the observed
 // step role (20261127224354) fills issues.observed_step_role from plan_tasks and plan_steps:
 // applied as main's, before that table exists, each fails on the missing table; and one that
 // replaces an index a version of the list creates, as 20261128145834 replaces 20261105183200's
@@ -1135,7 +1136,7 @@ var thisRelease = map[int]bool{
 	20261117023932: true, 20261117034837: true, 20261117064152: true, 20261119003157: true,
 	20261119203047: true, 20261122154643: true, 20261123212127: true, 20261124022547: true,
 	20261124033010: true, 20261125171320: true, 20261126110259: true, 20261126163320: true, 20261126164240: true,
-	20261127224354: true, 20261128145833: true, 20261128145834: true, 20261129053302: true,
+	20261127224354: true, 20261128145833: true, 20261128145834: true, 20261129005419: true, 20261129053302: true,
 }
 
 const idleRelease = 20261101222956

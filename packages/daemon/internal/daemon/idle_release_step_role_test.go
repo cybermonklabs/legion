@@ -13,13 +13,13 @@ import (
 )
 
 // An idle release, and the close of a pod whose issue left the workflow, read the workspace through
-// the worker of the issue's open phase where that worker is live, and a decline tells that worker
-// (checkClaim, which idleReleaseRows and leftPodCloseRows both read). At step that worker is the
-// role of the running step (record.Issue.RoleAt), which the phase alone does not name:
-// phase.RoleFor answers none for step. So an issue at step whose checker runs it has its workspace
-// read through the checker, and the checker is the role told that the release waits for its push,
-// not the first live role. The control is an issue at implementing, whose implementer the phase
-// names.
+// the worker of one of the issue's steps that take work where that worker is live, and a decline
+// tells that worker (checkClaim, which idleReleaseRows and leftPodCloseRows both read). At step that
+// worker is the role of the running step (workflow.OpenStepsOf of the view's running steps,
+// pods.IdleView.Running), which the phase alone does not name: phase.RoleFor answers none for step.
+// So an issue at step whose checker runs it has its workspace read through the checker, and the
+// checker is the role told that the release waits for its push, not the first live role. The
+// control is an issue at implementing, whose implementer the phase names.
 func TestAnIdleReleaseAtAStepReadsThroughTheRoleOfTheStep(t *testing.T) {
 	t.Parallel()
 	const checker = claim.Role("checker")
@@ -38,7 +38,8 @@ func TestAnIdleReleaseAtAStepReadsThroughTheRoleOfTheStep(t *testing.T) {
 			live []claim.Role
 			want claim.Role
 		}{
-			{name: "a step of the checker", view: pods.IdleView{Phase: phase.Step, StepRole: checker},
+			{name: "a step of the checker", view: pods.IdleView{Phase: phase.Step, Planned: true,
+				Running: []pods.RunningRow{{Task: "a", Kind: "step", Position: 2, Role: string(checker), At: 2}}},
 				live: []claim.Role{claim.RoleArchitect, checker}, want: checker},
 			{name: "implementing (control)", view: pods.IdleView{Phase: phase.Implementing},
 				live: []claim.Role{claim.RoleArchitect, claim.RoleImplementer}, want: claim.RoleImplementer},

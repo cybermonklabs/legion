@@ -80,11 +80,12 @@ func (s *Postgres) StatePublished() bool { return s.state.Load() != nil }
 // judgedTables is every table an admission judgement reads (blockers.JudgeLine over
 // ReadLineFacts): the issue records, the slots, the tree lifecycles, the design gates, the outbox
 // rows of the starts owed (OwedStarts), the Dispatch mirror with its claims (DispatchIssuesOf,
-// DispatchChildren), and the plan rows each issue's record reads the role of its running step
-// from (issueColumns' last column, Issue.StepRole). TestAnAdmissionJudgementReadsOnlyTheJudgedTables
+// DispatchChildren), and the plan rows each issue's record reads its running steps from
+// (issueColumns' last column, pods.RunningColumn, Issue.Running): whether its run has a plan
+// (issue_plans), its tasks and their steps. TestAnAdmissionJudgementReadsOnlyTheJudgedTables
 // holds a judgement's reads to this list.
 var judgedTables = []string{"issues", "slots", "tree_lifecycles", "design_gates", "outbox", "dispatch_issues", "dispatch_claims",
-	"plan_tasks", "plan_steps"}
+	"issue_plans", "plan_tasks", "plan_steps"}
 
 // JudgedWrites is how many rows tx has inserted, updated or deleted so far in the tables an
 // admission judgement reads (judgedTables), as Postgres counts the current transaction's own
@@ -149,16 +150,49 @@ func (s *Postgres) Processed(ctx context.Context, tx pgx.Tx, source, eventID str
 // issue's claim (RecordClaimLeft), as the JSON it stores, null for none. The four issues.memory_*
 // columns are no part of it: what a unit was drawn is an assignment row of its own (AssignmentsOf,
 // AssignmentsFor), and nothing this release's daemon runs reads the columns but the back-fill of
-// 20261111045636_experiment_assignments. Its last column is no column of issues: it is the role
-// of the step the issue's task stands at, read from the plan rows of the issue's generation
-// (Issue.StepRole), "" where they hold none or the task stands at no step. A run holds one task
-// in this release, so the read finds one row at most.
-const issueColumns = `key, tree, project, title, parent, phase, generation, status, rank, handed_over, taken_back, linger_until, held_from, last_dispatch_seq, coalesce(hold_reason, ''), dispatch_status, repo, default_branch, github_repo, repo_before, repo_corrected_at, repo_change_pending, repo_change_reason, awaiting_ask, awaiting_gate_version, coalesce(awaiting_artifact, ''), awaiting_answered_at, coalesce(awaiting_answered_by, ''), coalesce(awaiting_answered_detail, ''), coalesce(awaiting_answered_document_at = awaiting_answered_at, false), coalesce(awaiting_answered_version, 0), coalesce(awaiting_answered_artifact, ''), coalesce(awaiting_answered_step, ''), awaiting_since_seq, awaiting_since, handout_seq, coalesce(declared_seq, 0), declared_at, nullif(ancestry, '{}'), handed_over_from, coalesce(told_parent, ''), moved_at, tree_stalled_told_at, released_for_wait_at, coalesce(view_of, ''), children_wait_start, children_wait_task, children_wait_reason, children_wait_since, nullif(children_wait_children, '{}'), children_waited_at, members_owed, priority, resolved_known, resolved_priority, priority_from, claim_left, ` +
-	`coalesce((select s.role from plan_tasks t join plan_steps s on s.issue = t.issue and s.generation = t.generation and s.task = t.task and s.position = t.position ` +
-	`where t.issue = issues.key and t.generation = issues.generation and t.running_kind = 'step'), '')`
+// 20261111045636_experiment_assignments. Its last column is no column of issues: it is the read of
+// the issue's running steps from the plan rows of its generation (pods.RunningColumn), one row for
+// each task whose step runs, which scanIssue reads as Issue.Running.
+var issueColumns = `key, tree, project, title, parent, phase, generation, status, rank, handed_over, taken_back, linger_until, held_from, last_dispatch_seq, coalesce(hold_reason, ''), dispatch_status, repo, default_branch, github_repo, repo_before, repo_corrected_at, repo_change_pending, repo_change_reason, awaiting_ask, awaiting_gate_version, coalesce(awaiting_artifact, ''), awaiting_answered_at, coalesce(awaiting_answered_by, ''), coalesce(awaiting_answered_detail, ''), coalesce(awaiting_answered_document_at = awaiting_answered_at, false), coalesce(awaiting_answered_version, 0), coalesce(awaiting_answered_artifact, ''), coalesce(awaiting_answered_step, ''), awaiting_since_seq, awaiting_since, handout_seq, coalesce(declared_seq, 0), declared_at, nullif(ancestry, '{}'), handed_over_from, coalesce(told_parent, ''), moved_at, tree_stalled_told_at, released_for_wait_at, coalesce(view_of, ''), children_wait_start, children_wait_task, children_wait_reason, children_wait_since, nullif(children_wait_children, '{}'), children_waited_at, members_owed, priority, resolved_known, resolved_priority, priority_from, claim_left, ` +
+	pods.RunningColumn("issues.key", "issues.generation")
+var (
+	issueByKeyQuery = "select " + issueColumns + " from issues where key = $1"
+	allIssuesQuery  = "select " + issueColumns + " from issues order by key"
+	liveIssuesQuery = "select " + issueColumns + ` from issues
+		where project = $1 and (phase <> 'done' or status = 'todo')
+		union all select ` + issueColumns + ` from issues
+		where project = $1 and phase = 'done' and status <> 'todo' and key in (select issue from slots)
+		order by key`
+	issuesOfQuery    = "select " + issueColumns + " from issues where project = $1 and key = any($2) order by key"
+	issuesByKeyQuery = "select " + issueColumns + " from issues where key = any($1) order by key"
+	ancestorsOfQuery = `with recursive chain as (
+			select key, parent from issues where project = $1 and key = any($2)
+			union
+			select above.key, above.parent from issues above
+				join chain on above.key = chain.parent and above.project = $1
+		)
+		select ` + issueColumns + ` from issues where project = $1 and key in (select key from chain) order by key`
+	queuedRootsUnderQuery = "select " + issueColumns + ` from issues
+		where status = 'todo' and handed_over and key = tree and $1 = any(ancestry)
+		order by key`
+	slottedIssuesQuery = `select ` + issueColumns + ` from issues
+		join (select index, issue from slots) slot (slot_index, slot_issue) on slot.slot_issue = issues.key
+		where issues.project = $1 order by slot.slot_index, slot.slot_issue`
+	unfilledIssuesQuery     = "select " + issueColumns + " from issues where project = $1 and (repo = '' or default_branch = '') order by key"
+	unnamedIssuesQuery      = "select " + issueColumns + " from issues where project = $1 and repo <> '' and github_repo = '' order by key"
+	handedOffWithoutPRQuery = "select " + issueColumns + ", implementer.handoff_commit from issues" +
+		" join (select issue, handoff_commit from phases where role = '" + string(claim.RoleImplementer) + "' and handoff_commit <> '')" +
+		" implementer (implementer_issue, handoff_commit) on implementer.implementer_issue = issues.key" +
+		" where project = $1 and github_repo <> '' and phase = '" + string(phase.Implementing) + "'" +
+		" and key not in (select issue from pull_requests where state = any($2))" +
+		" order by key"
+	runningStepsQuery = "select " + pods.RunningColumn("$1::text", "$2::bigint")
+	stoppedStepQuery  = "select " + pods.StoppedColumn("$1::text", "$2::bigint")
+	treeIssuesQuery   = "select " + issueColumns + " from issues where tree = $1 order by key"
+)
 
 func (s *Postgres) Issue(ctx context.Context, tx pgx.Tx, key string) (*Issue, error) {
-	issue, err := scanIssue(tx.QueryRow(ctx, "select "+issueColumns+" from issues where key = $1", key))
+	issue, err := scanIssue(tx.QueryRow(ctx, issueByKeyQuery, key))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -169,7 +203,7 @@ func (s *Postgres) Issue(ctx context.Context, tx pgx.Tx, key string) (*Issue, er
 }
 
 func (s *Postgres) Issues(ctx context.Context, tx pgx.Tx) ([]Issue, error) {
-	issues, err := queryIssues(ctx, tx, "select "+issueColumns+" from issues order by key")
+	issues, err := queryIssues(ctx, tx, allIssuesQuery)
 	if err != nil {
 		return nil, fmt.Errorf("list issues: %w", err)
 	}
@@ -183,11 +217,7 @@ func (s *Postgres) Issues(ctx context.Context, tx pgx.Tx) ([]Issue, error) {
 // which admission's cap bounds, and never with the done records a project keeps for good; the
 // last comes through the slots, which the cap bounds too.
 func (s *Postgres) LiveIssues(ctx context.Context, tx pgx.Tx, project string) ([]Issue, error) {
-	issues, err := queryIssues(ctx, tx, "select "+issueColumns+` from issues
-		where project = $1 and (phase <> 'done' or status = 'todo')
-		union all select `+issueColumns+` from issues
-		where project = $1 and phase = 'done' and status <> 'todo' and key in (select issue from slots)
-		order by key`, project)
+	issues, err := queryIssues(ctx, tx, liveIssuesQuery, project)
 	if err != nil {
 		return nil, fmt.Errorf("list the live issues of project %s: %w", project, err)
 	}
@@ -200,7 +230,7 @@ func (s *Postgres) IssuesOf(ctx context.Context, tx pgx.Tx, project string, keys
 	if len(keys) == 0 {
 		return []Issue{}, nil
 	}
-	issues, err := queryIssues(ctx, tx, "select "+issueColumns+" from issues where project = $1 and key = any($2) order by key", project, keys)
+	issues, err := queryIssues(ctx, tx, issuesOfQuery, project, keys)
 	if err != nil {
 		return nil, fmt.Errorf("read issues %v of project %s: %w", keys, project, err)
 	}
@@ -213,7 +243,7 @@ func (s *Postgres) IssuesByKey(ctx context.Context, tx pgx.Tx, keys []string) ([
 	if len(keys) == 0 {
 		return []Issue{}, nil
 	}
-	issues, err := queryIssues(ctx, tx, "select "+issueColumns+" from issues where key = any($1) order by key", keys)
+	issues, err := queryIssues(ctx, tx, issuesByKeyQuery, keys)
 	if err != nil {
 		return nil, fmt.Errorf("read issues %v: %w", keys, err)
 	}
@@ -233,13 +263,7 @@ func (s *Postgres) AncestorsOf(ctx context.Context, tx pgx.Tx, project string, k
 	if len(keys) == 0 {
 		return []Issue{}, nil
 	}
-	issues, err := queryIssues(ctx, tx, `with recursive chain as (
-			select key, parent from issues where project = $1 and key = any($2)
-			union
-			select above.key, above.parent from issues above
-				join chain on above.key = chain.parent and above.project = $1
-		)
-		select `+issueColumns+` from issues where project = $1 and key in (select key from chain) order by key`, project, keys)
+	issues, err := queryIssues(ctx, tx, ancestorsOfQuery, project, keys)
 	if err != nil {
 		return nil, fmt.Errorf("read the issues above %v of project %s: %w", keys, project, err)
 	}
@@ -247,9 +271,7 @@ func (s *Postgres) AncestorsOf(ctx context.Context, tx pgx.Tx, project string, k
 }
 
 func (s *Postgres) QueuedRootsUnder(ctx context.Context, tx pgx.Tx, key string) ([]Issue, error) {
-	issues, err := queryIssues(ctx, tx, "select "+issueColumns+` from issues
-		where status = 'todo' and handed_over and key = tree and $1 = any(ancestry)
-		order by key`, key)
+	issues, err := queryIssues(ctx, tx, queuedRootsUnderQuery, key)
 	if err != nil {
 		return nil, fmt.Errorf("list the queued roots whose chain holds %s: %w", key, err)
 	}
@@ -283,9 +305,7 @@ func queryIssues(ctx context.Context, tx pgx.Tx, query string, args ...any) ([]I
 // column scanIssue scans: the slots join is a derived table whose columns are renamed, so no
 // column of issueColumns is ambiguous.
 func (s *Postgres) SlottedIssues(ctx context.Context, tx pgx.Tx, project string) ([]Issue, error) {
-	rows, err := tx.Query(ctx, `select `+issueColumns+` from issues
-		join (select index, issue from slots) slot (slot_index, slot_issue) on slot.slot_issue = issues.key
-		where issues.project = $1 order by slot.slot_index, slot.slot_issue`, project)
+	rows, err := tx.Query(ctx, slottedIssuesQuery, project)
 	if err != nil {
 		return nil, fmt.Errorf("list the slotted issues of project %s: %w", project, err)
 	}
@@ -571,21 +591,16 @@ func (s *Postgres) MarkTreeStalledTold(ctx context.Context, tx pgx.Tx, root stri
 }
 
 func (s *Postgres) UnfilledIssues(ctx context.Context, tx pgx.Tx, project string) ([]Issue, error) {
-	return s.issuesWhere(ctx, tx, "project = $1 and (repo = '' or default_branch = '')", project, "with no repository")
+	return s.issuesQuery(ctx, tx, unfilledIssuesQuery, project, "with no repository")
 }
 
 func (s *Postgres) UnnamedIssues(ctx context.Context, tx pgx.Tx, project string) ([]Issue, error) {
-	return s.issuesWhere(ctx, tx, "project = $1 and repo <> '' and github_repo = ''", project, "with no GitHub spelling of their repository")
+	return s.issuesQuery(ctx, tx, unnamedIssuesQuery, project, "with no GitHub spelling of their repository")
 }
 
 func (s *Postgres) HandedOffWithoutOpenOrMergedPullRequest(ctx context.Context, tx pgx.Tx, project string) ([]HandedOff, error) {
 	const what = "in implementing with a recorded handoff and no open or merged pull request"
-	rows, err := tx.Query(ctx, "select "+issueColumns+", implementer.handoff_commit from issues"+
-		" join (select issue, handoff_commit from phases where role = '"+string(claim.RoleImplementer)+"' and handoff_commit <> '')"+
-		" implementer (implementer_issue, handoff_commit) on implementer.implementer_issue = issues.key"+
-		" where project = $1 and github_repo <> '' and phase = '"+string(phase.Implementing)+"'"+
-		" and key not in (select issue from pull_requests where state = any($2))"+
-		" order by key", project, implementationMoveSQLStates)
+	rows, err := tx.Query(ctx, handedOffWithoutPRQuery, project, implementationMoveSQLStates)
 	if err != nil {
 		return nil, fmt.Errorf("list the issues of %s %s: %w", project, what, err)
 	}
@@ -615,10 +630,9 @@ func (s scanThen) Scan(dest ...any) error {
 	return s.row.Scan(append(dest, s.after...)...)
 }
 
-// issuesWhere is every record of project the condition selects, by key; what names them in an
-// error.
-func (s *Postgres) issuesWhere(ctx context.Context, tx pgx.Tx, condition, project, what string) ([]Issue, error) {
-	rows, err := tx.Query(ctx, "select "+issueColumns+" from issues where "+condition+" order by key", project)
+// issuesQuery is every record of project query selects, by key; what names them in an error.
+func (s *Postgres) issuesQuery(ctx context.Context, tx pgx.Tx, query, project, what string) ([]Issue, error) {
+	rows, err := tx.Query(ctx, query, project)
 	if err != nil {
 		return nil, fmt.Errorf("list the issues of %s %s: %w", project, what, err)
 	}
@@ -767,7 +781,7 @@ func scanIssue(row scanner) (*Issue, error) {
 	var childrenWaitStart, childrenWaitTask, childrenWaitReason *string
 	var childrenWaitChildren []string
 	var priority, resolvedPriority *int
-	var claimLeft []byte
+	var claimLeft, running []byte
 	if err := row.Scan(&issue.Key, &issue.Tree, &issue.Project, &issue.Title, &issue.Parent, &phaseValue, &generation, &issue.Status,
 		&issue.Rank, &issue.HandedOver, &issue.TakenBack, &issue.LingerUntil, &heldFrom, &issue.LastDispatchSeq, &holdReason, &issue.DispatchStatus,
 		&issue.Repo, &issue.DefaultBranch, &issue.GitHubRepo, &repoBefore, &repoCorrectedAt, &repoChangePending, &repoChangeReason,
@@ -777,7 +791,7 @@ func scanIssue(row scanner) (*Issue, error) {
 		&issue.ToldParent, &issue.MovedAt, &treeStalledToldAt, &releasedForWaitAt,
 		&issue.ViewOf, &childrenWaitStart, &childrenWaitTask, &childrenWaitReason, &childrenWaitSince, &childrenWaitChildren,
 		&childrenWaitedAt, &issue.MembersOwed, &priority, &issue.Resolved.Known, &resolvedPriority, &issue.Resolved.From,
-		&claimLeft, &issue.StepRole); err != nil {
+		&claimLeft, &running); err != nil {
 		return nil, err
 	}
 	// The columns' checks hold both to Dispatch's 0 to 3 or null, each of which DispatchPriority
@@ -844,7 +858,65 @@ func scanIssue(row scanner) (*Issue, error) {
 		issue.ClaimLeft = &left
 	}
 	issue.Generation = uint64(generation)
+	rows, planned, err := pods.DecodeRunning(running)
+	if err != nil {
+		return nil, fmt.Errorf("issue %s: %w", issue.Key, err)
+	}
+	issue.Running = RunningOf(issue, planned, rows)
 	return &issue, nil
+}
+
+// RunningSteps is the running steps of issue as a fresh read of it would answer them
+// (Issue.Running), read in tx at issue.Key and issue.Generation from the plan rows alone and with
+// issue's own phase and hold (RunningOf): the read of an issue whose task the caller has just
+// moved (workflow's moveTask), before its write of the issue.
+func (s *Postgres) RunningSteps(ctx context.Context, tx pgx.Tx, issue Issue) ([]RunningStep, error) {
+	var running []byte
+	if err := tx.QueryRow(ctx, runningStepsQuery, issue.Key, int64(issue.Generation)).Scan(&running); err != nil {
+		return nil, fmt.Errorf("read the running steps of %s at generation %d: %w", issue.Key, issue.Generation, err)
+	}
+	rows, planned, err := pods.DecodeRunning(running)
+	if err != nil {
+		return nil, fmt.Errorf("read the running steps of %s at generation %d: %w", issue.Key, issue.Generation, err)
+	}
+	return RunningOf(issue, planned, rows), nil
+}
+
+// StoppedStep is the step that the stop of issue's task ended while a task-stopped hold holds the
+// issue (HoldTaskStopped), read in tx from the plan rows of its generation as a running step is
+// read (pods.StoppedColumn, stepOfRow): the step of its first stopped task, in task id order, whose
+// phase is the one the hold is from. A run with no plan rows walks the one task default on today's
+// line, as its running steps are read (RunningOf), so the step its stop ended is that task's step
+// at the phase the hold is from, with the role of that phase. A stopped task's step is no running
+// step (Issue.Running), and its role still answers for the step the stop ended: the role a stop
+// stopped and that starts again only with its task, and the role a late report, a failed claim and
+// an operator's retry of that step each meet the stop with. ok is false for any other issue, and
+// for a stop at no act.
+func (s *Postgres) StoppedStep(ctx context.Context, tx pgx.Tx, issue Issue) (step RunningStep, ok bool, err error) {
+	if !HeldFor(issue, HoldTaskStopped) {
+		return RunningStep{}, false, nil
+	}
+	var stopped []byte
+	if err := tx.QueryRow(ctx, stoppedStepQuery, issue.Key, int64(issue.Generation)).Scan(&stopped); err != nil {
+		return RunningStep{}, false, fmt.Errorf("read the stopped step of %s at generation %d: %w", issue.Key, issue.Generation, err)
+	}
+	rows, planned, err := pods.DecodeRunning(stopped)
+	if err != nil {
+		return RunningStep{}, false, fmt.Errorf("read the stopped step of %s at generation %d: %w", issue.Key, issue.Generation, err)
+	}
+	if !planned {
+		standing := RunningOf(Issue{Key: issue.Key, Phase: issue.Hold.From}, false, nil)
+		if len(standing) == 0 {
+			return RunningStep{}, false, nil
+		}
+		return standing[0], true, nil
+	}
+	for _, row := range rows {
+		if step := stepOfRow(row); step.Phase == issue.Hold.From {
+			return step, true, nil
+		}
+	}
+	return RunningStep{}, false, nil
 }
 
 // phaseColumns is the columns of a phases row as scanPhase reads them, in its order.
@@ -4615,7 +4687,7 @@ func (s *Postgres) ExpediteOutbox(ctx context.Context, tx pgx.Tx, row OutboxRow,
 }
 
 func (s *Postgres) TreeIssues(ctx context.Context, tx pgx.Tx, tree string) ([]Issue, error) {
-	rows, err := tx.Query(ctx, "select "+issueColumns+" from issues where tree = $1 order by key", tree)
+	rows, err := tx.Query(ctx, treeIssuesQuery, tree)
 	if err != nil {
 		return nil, fmt.Errorf("list the issues of %s: %w", tree, err)
 	}

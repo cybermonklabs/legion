@@ -432,8 +432,9 @@ func IdleRelease(view pods.IdleView, now time.Time, idle time.Duration, image ru
 	// not yet delivered owes its phase here too. No reminder comes to a claim that owes nothing,
 	// and the silence sweep does not nudge a role whose completion stands, so a past-due wake such
 	// a claim reported would hold the pod until the issue left its phase.
+	open := idleOpenSteps(view)
 	for _, c := range view.Claims {
-		if !c.Live() || !idlePhaseOpen(view, c) || !record.PhaseOwed(c.ServingGeneration, view.Generation,
+		if !c.Live() || !idlePhaseOpen(view, open, c) || !record.PhaseOwed(c.ServingGeneration, view.Generation,
 			c.ServingEntry, c.RowEntry, c.RowCompleted, c.MergeForwardHeld, c.MergedInMerging) {
 			continue
 		}
@@ -830,25 +831,32 @@ func idleStateReleasable(c pods.IdleClaim) bool {
 	return false
 }
 
-// idlePhaseOpen is whether the claim is the worker of the issue's open phase (OpenRoleAt, which at
-// step is the role of the running step the view reads with the issue, pods.IdleView.StepRole),
-// serving the current generation as the owed answer reads the run a claim serves
-// (pods.IdleClaim.ServingGeneration, supervise.Claim.ServingAt): the one shape of claim whose
-// phase reminder holds a pod. Two claims of one issue can hold that role — the agent of a key on
-// its step, beside the role's own claim of an earlier version of the plan — and only the claim the
-// record gives the role's step works the phase (record.WorkerClaim over the role's phases row,
-// pods.IdleView.Phases): the claim the row names while it runs a step, and the role's own token
-// otherwise. A reminder due on the other holds no pod. A retro after a close arms the reminder too
-// (api's owedBy owes "the retro after the close of <KEY>"), but its issue is done, so OpenRoleAt
-// names no role and its reminder holds no pod: its agent is released once its turn ends, for a
-// message to its role to wake it.
-func idlePhaseOpen(view pods.IdleView, c pods.IdleClaim) bool {
-	role := OpenRoleOf(record.Issue{Phase: view.Phase, StepRole: view.StepRole})
-	if role != c.Role || c.ServingGeneration != view.Generation {
+// idleOpenSteps is the steps of view's issue that take work (OpenStepsOf of the running steps the
+// view reads with the issue, pods.IdleView.Running, read as the issue's own record reads them,
+// record.IssueStanding).
+func idleOpenSteps(view pods.IdleView) []record.RunningStep {
+	return OpenStepsOf(record.IssueStanding(view.Issue, view.Phase, view.HeldFrom, view.Planned, view.Running))
+}
+
+// idlePhaseOpen is whether the claim is the worker of one of open (idleOpenSteps), serving the
+// current generation as the owed answer reads the run a claim serves (pods.IdleClaim.ServingGeneration,
+// supervise.Claim.ServingAt): the one shape of claim whose phase reminder holds a pod. Two claims of
+// one issue can hold a step's role — the agent of a key on its step, beside the role's own claim of
+// an earlier version of the plan — and only the claim the record gives the role's step works it
+// (record.WorkerClaim over the role's phases row, pods.IdleView.Phases): the claim the row names
+// while it runs a step, and the role's own token otherwise. A reminder due on the other holds no
+// pod. A retro after a close arms the reminder too (api's owedBy owes "the retro after the close of
+// <KEY>"), but its issue is done, so it has no step that takes work (OpenStepsOf) and its reminder
+// holds no pod: its agent is released once its turn ends, for a message to its role to wake it.
+func idlePhaseOpen(view pods.IdleView, open []record.RunningStep, c pods.IdleClaim) bool {
+	if c.ServingGeneration != view.Generation {
 		return false
 	}
-	row := view.Phases[role]
-	worker, err := record.WorkerClaim(view.Project, view.Issue, role,
-		[]record.PhaseRow{{Issue: view.Issue, Role: role, Claim: row.Claim, StepTask: row.StepTask}})
+	if _, ok := openStepIn(open, c.Role); !ok {
+		return false
+	}
+	row := view.Phases[c.Role]
+	worker, err := record.WorkerClaim(view.Project, view.Issue, c.Role,
+		[]record.PhaseRow{{Issue: view.Issue, Role: c.Role, Claim: row.Claim, StepTask: row.StepTask}})
 	return err == nil && worker == c.Token
 }

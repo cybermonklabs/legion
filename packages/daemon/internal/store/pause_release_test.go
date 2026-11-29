@@ -32,24 +32,28 @@ func servingReleasedClaim(t *testing.T, st *Store, role claim.Role) {
 	}
 }
 
-// implementingWorker is the open phase's worker as workflow.OpenWorker names it for the phases
+// implementingWorkers is the open steps' workers as workflow.OpenWorkers names them for the phases
 // these tests use, read from the issue in tx: the implementer's own claim while the issue
 // implements, and nobody otherwise.
-func implementingWorker(ctx context.Context, tx pgx.Tx, issue string) (claim.Token, error) {
+func implementingWorkers(ctx context.Context, tx pgx.Tx, issue string) ([]claim.Token, error) {
 	var stands string
 	if err := tx.QueryRow(ctx, `select phase from issues where key = $1`, issue).Scan(&stands); err != nil {
-		return "", err
+		return nil, err
 	}
 	if phase.Phase(stands) != phase.Implementing {
-		return "", nil
+		return nil, nil
 	}
-	return claim.NewToken("legion", issue, claim.RoleImplementer)
+	token, err := claim.NewToken("legion", issue, claim.RoleImplementer)
+	if err != nil {
+		return nil, err
+	}
+	return []claim.Token{token}, nil
 }
 
-// getsBackstop stands in for the daemon's rule of whether the open phase's worker gets a backstop
+// getsBackstop stands in for the daemon's rule of whether an open step's worker gets a backstop
 // (ReleaseCancelPause.GetsBackstop): every claim these tests stop gets one, as a claim of a role
 // with no phases row and no pull request owes its phase.
-func getsBackstop(context.Context, pgx.Tx, phase.Phase, claim.Role, uint64, supervise.Claim) (bool, error) {
+func getsBackstop(context.Context, pgx.Tx, supervise.Claim) (bool, error) {
 	return true, nil
 }
 
@@ -224,7 +228,7 @@ func TestACancelWhileThePausedProjectHoldsItRecordsTheStopsAndQueuesNoResume(t *
 			at := pausedAt.Add(time.Minute)
 
 			cancelled, err := st.CancelIssueRelease(ctx, "legion", rootIssue, resumeRow, record.OutOfWorkflow,
-				ReleaseCancelPause{At: at, Backstop: time.Hour, OpenWorker: implementingWorker, GetsBackstop: getsBackstop})
+				ReleaseCancelPause{At: at, Backstop: time.Hour, OpenWorkers: implementingWorkers, GetsBackstop: getsBackstop})
 			if err != nil {
 				t.Fatalf("cancel the release while paused: %v", err)
 			}
@@ -267,13 +271,13 @@ func TestACancelWhileThePausedProjectHoldsItRecordsTheStopsAndQueuesNoResume(t *
 	}
 }
 
-// A cancel made while the project is paused arms the backstop of the worker of the issue's open
-// phase that gets one, and at step that worker is the role of the running step, which the issue's
-// plan rows name and the phase alone does not. The released checker of an issue at step 2 of
-// `implementer checker` gets the backstop, and the released implementer none. The rule of who gets
-// one (ReleaseCancelPause.GetsBackstop) is asked of the checker alone, at step, and told the role of
-// the running step, which it needs to read whether a merge forward holds that role
-// (record.MergeForwardHolds through record.FillIdleClaims, internal/daemon's getsBackstop).
+// A cancel made while the project is paused arms the backstop of the worker of each of the issue's
+// open steps that gets one, and at step that worker is the role of the running step, which the
+// issue's plan rows name and the phase alone does not. The released checker of an issue at step 2
+// of `implementer checker` gets the backstop, and the released implementer none. The rule of who
+// gets one (ReleaseCancelPause.GetsBackstop) is asked of the checker alone, which reads where the
+// issue stands from the record itself (internal/daemon's getsBackstop, through
+// record.FillIdleClaims), whether a merge forward holds the running step's role among it.
 func TestACancelWhilePausedAtStepArmsTheBackstopOfTheRoleOfTheStep(t *testing.T) {
 	t.Parallel()
 	const checker = claim.Role("checker")
@@ -303,14 +307,15 @@ func TestACancelWhilePausedAtStepArmsTheBackstopOfTheRoleOfTheStep(t *testing.T)
 	pause, _ := pauseLegion(t, st, pausedAt)
 	at := pausedAt.Add(time.Minute)
 	var asked []string
-	gets := func(_ context.Context, _ pgx.Tx, standing phase.Phase, stepRole claim.Role, generation uint64, c supervise.Claim) (bool, error) {
-		asked = append(asked, fmt.Sprintf("%s at %s, step role %s, run %d", c.Role, standing, stepRole, generation))
+	gets := func(_ context.Context, _ pgx.Tx, c supervise.Claim) (bool, error) {
+		asked = append(asked, string(c.Role))
 		return true, nil
 	}
 
 	cancelled, err := st.CancelIssueRelease(ctx, "legion", rootIssue, resumeRow, record.OutOfWorkflow,
-		ReleaseCancelPause{At: at, Backstop: time.Hour, OpenWorker: func(ctx context.Context, tx pgx.Tx, issue string) (claim.Token, error) {
-			return record.ReadWorkerClaim(ctx, records, tx, "legion", issue, checker)
+		ReleaseCancelPause{At: at, Backstop: time.Hour, OpenWorkers: func(ctx context.Context, tx pgx.Tx, issue string) ([]claim.Token, error) {
+			worker, err := record.ReadWorkerClaim(ctx, records, tx, "legion", issue, checker)
+			return []claim.Token{worker}, err
 		}, GetsBackstop: gets})
 	if err != nil {
 		t.Fatalf("cancel the release while paused: %v", err)
@@ -330,8 +335,8 @@ func TestACancelWhilePausedAtStepArmsTheBackstopOfTheRoleOfTheStep(t *testing.T)
 	if want := []string{string(checker)}; !slices.Equal(armed, want) {
 		t.Fatalf("the cancel at step 2 armed the backstops of %v, want %v, the role of the running step", armed, want)
 	}
-	if want := []string{"checker at step, step role checker, run 1"}; !slices.Equal(asked, want) {
-		t.Fatalf("the cancel at step 2 asked whether %q get a backstop, want %q: the role of the running step alone, told that role", asked, want)
+	if want := []string{string(checker)}; !slices.Equal(asked, want) {
+		t.Fatalf("the cancel at step 2 asked whether %q get a backstop, want %q: the role of the running step alone", asked, want)
 	}
 }
 
@@ -367,7 +372,7 @@ func TestACancelWhileThePausedProjectRetellsTheStartOfTheWakeItKeeps(t *testing.
 	}
 
 	cancelled, err := st.CancelIssueRelease(ctx, "legion", rootIssue, resumeRow, record.OutOfWorkflow,
-		ReleaseCancelPause{At: pausedAt.Add(time.Minute), Backstop: time.Hour, OpenWorker: implementingWorker, GetsBackstop: getsBackstop,
+		ReleaseCancelPause{At: pausedAt.Add(time.Minute), Backstop: time.Hour, OpenWorkers: implementingWorkers, GetsBackstop: getsBackstop,
 			WakeTask: retell})
 	if err != nil || cancelled.Pause != pause.ID || len(cancelled.Resumed) != 0 {
 		t.Fatalf("cancel the release while paused = %+v, %v; want pause %d and no role resumed", cancelled, err, pause.ID)
@@ -442,7 +447,7 @@ func TestACancelWhileThePausedProjectHoldsAWakeTakenWhileTheProjectRan(t *testin
 	pause, _ := pauseLegion(t, st, pausedAt)
 
 	cancelled, err := st.CancelIssueRelease(ctx, "legion", rootIssue, resumeRow, record.OutOfWorkflow,
-		ReleaseCancelPause{At: pausedAt.Add(time.Minute), Backstop: time.Hour, OpenWorker: implementingWorker, GetsBackstop: getsBackstop})
+		ReleaseCancelPause{At: pausedAt.Add(time.Minute), Backstop: time.Hour, OpenWorkers: implementingWorkers, GetsBackstop: getsBackstop})
 	if err != nil || cancelled.Pause != pause.ID || len(cancelled.Resumed) != 0 {
 		t.Fatalf("cancel the release while paused = %+v, %v; want pause %d and no role resumed", cancelled, err, pause.ID)
 	}
@@ -494,7 +499,7 @@ func TestACancelOfAReleaseOfAnotherProjectsIssueReadsThisProjectsPause(t *testin
 	}
 
 	cancelled, err := st.CancelIssueRelease(ctx, "legion", otherIssue, resume, record.OutOfWorkflow,
-		ReleaseCancelPause{At: pausedAt.Add(time.Minute), Backstop: time.Hour, OpenWorker: implementingWorker, GetsBackstop: getsBackstop})
+		ReleaseCancelPause{At: pausedAt.Add(time.Minute), Backstop: time.Hour, OpenWorkers: implementingWorkers, GetsBackstop: getsBackstop})
 	if err != nil {
 		t.Fatalf("cancel the release of %s while LEGION is paused: %v", otherIssue, err)
 	}
@@ -524,7 +529,7 @@ func TestAReleaseCancelWithNoMomentIsRefused(t *testing.T) {
 	pauseLegion(t, st, pausedAt)
 
 	_, err := st.CancelIssueRelease(context.Background(), "legion", rootIssue, resumeRow, record.OutOfWorkflow,
-		ReleaseCancelPause{Backstop: time.Hour, OpenWorker: implementingWorker, GetsBackstop: getsBackstop})
+		ReleaseCancelPause{Backstop: time.Hour, OpenWorkers: implementingWorkers, GetsBackstop: getsBackstop})
 	if err == nil || !strings.Contains(err.Error(), "ReleaseCancelPause.At") {
 		t.Fatalf("a cancel with no moment = %v, want it refused naming ReleaseCancelPause.At", err)
 	}

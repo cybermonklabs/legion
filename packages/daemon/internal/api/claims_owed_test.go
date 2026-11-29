@@ -828,13 +828,27 @@ func TestClaimOwedIsNothingForARoleWhosePhaseAnotherRoleWorks(t *testing.T) {
 	}
 }
 
+// checkerStepRunning is the running step of the checker at step 2 of task a, as the store reads it
+// with an issue whose plan `implementer checker` stands there.
+var checkerStepRunning = []record.RunningStep{{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}, Role: "checker",
+	Phase: phase.Step, Agent: "checker"}}
+
+// issueReadAt is key's record standing in p at generation as the store reads it where its run has
+// no plan rows: with the one running step of the task default at p (record.RunningOf), the step of
+// p's own role, so that role works the issue there, as on a run with plan rows of one task.
+func issueReadAt(key string, p phase.Phase, generation uint64) *record.Issue {
+	issue := record.Issue{Key: key, Phase: p, Generation: generation}
+	issue.Running = record.RunningOf(issue, false, nil)
+	return &issue
+}
+
 // At step the role that works the issue is the role of its running step, which the issue names
-// (record.Issue.RoleAt), not the phase: the claim of that role, serving the issue's run, owes the
+// (record.Issue.RunningAt), not the phase: the claim of that role, serving the issue's run, owes the
 // step, and the claim of another role of the deployment, or of one of Legion's own, serving the
 // same run, owes nothing there. The fault is a rule that reads the phase alone (phase.RoleFor),
 // which names no role at step, so the running step's own claim would owe nothing.
 func TestClaimOwedAtAStepIsTheRunningStepsRoles(t *testing.T) {
-	position := completionPosition{issue: &record.Issue{Key: "LEGION-208", Phase: phase.Step, StepRole: "checker", Generation: 1}}
+	position := completionPosition{issue: &record.Issue{Key: "LEGION-208", Phase: phase.Step, Running: checkerStepRunning, Generation: 1}}
 	if got, want := owedBy(supervise.Claim{Role: "checker", ServingGeneration: 1}, position, ""), (OwedResponse{Owes: true, Work: "the step phase of LEGION-208"}); got != want {
 		t.Errorf("the checker at its running step owes %+v, want %+v", got, want)
 	}
@@ -854,7 +868,7 @@ func TestClaimOwedAtAStepIsNothingWhileAMergeForwardHoldsTheStepsRole(t *testing
 	const head = "c0de"
 	pr := &record.PullRequest{State: record.PullRequestOpen, Number: 42, HeadSHA: head,
 		MergeForward: &record.MergeForward{Head: head, Base: "main", Phase: phase.Step, Role: claim.RoleImplementer, Why: record.ConflictCheckNotGreen}}
-	position := completionPosition{issue: &record.Issue{Key: "LEGION-208", Phase: phase.Step, StepRole: "checker", Generation: 1},
+	position := completionPosition{issue: &record.Issue{Key: "LEGION-208", Phase: phase.Step, Running: checkerStepRunning, Generation: 1},
 		pullRequest: pr}
 	checker := supervise.Claim{Role: "checker", ServingGeneration: 1}
 	if got := owedBy(checker, position, ""); got.Owes || got.Work != "" {
@@ -870,7 +884,7 @@ func TestClaimOwedAtAStepIsNothingWhileAMergeForwardHoldsTheStepsRole(t *testing
 
 // POST /legion/v1/claims/owed at a step, through the server and the store: the route takes a
 // role the deployment defines as a phase worker (isPhaseWorker), and reads the role of the running
-// step from the issue's plan rows (record.Issue.StepRole). In `implementer checker` at step 2, the
+// step from the issue's plan rows (record.Issue.RunningAt). In `implementer checker` at step 2, the
 // checker's claim owes its step's work, and the claim of the critic, another role of the
 // deployment, owes nothing; each is named the architect that owns it, as every phase worker on a
 // recorded issue is. A gate that took Legion's six alone would answer both with nothing at all,
@@ -1086,7 +1100,7 @@ func TestClaimOwedIsThePhaseOnceTheCheckHasLeftTheLookItsTesterServed(t *testing
 		t.Fatalf("the tester's confirmed testing task serves look %d, want the look it served before, 2, kept in place", served.Look)
 	}
 	check := func(closedAt *time.Time) completionPosition {
-		return completionPosition{issue: &record.Issue{Key: "LEGION-208", Phase: phase.Testing, Generation: 2}, entry: 3,
+		return completionPosition{issue: issueReadAt("LEGION-208", phase.Testing, 2), entry: 3,
 			check: &record.ProductionCheck{Issue: "LEGION-208", OpenedAt: opened, ClosedAt: closedAt, Role: claim.RoleTester, Looks: 2, LookOpen: closedAt == nil}}
 	}
 	if got, want := owedBy(tester, check(&closed), ""), (OwedResponse{Owes: true, Work: "the testing phase of LEGION-208"}); got != want {
@@ -1154,7 +1168,7 @@ func TestClaimOwedIsAFailureWhereTheDaemonCannotReadTheIssueRecord(t *testing.T)
 // an issue in testing on run 1, which its tree root's architect owns, so the fixture the contracts
 // mirror is held to is the handler's own body.
 func TestClaimOwedResponseGolden(t *testing.T) {
-	position := completionPosition{issue: &record.Issue{Key: "LEGION-208", Phase: phase.Testing, Generation: 1}}
+	position := completionPosition{issue: issueReadAt("LEGION-208", phase.Testing, 1)}
 	golden(t, "owed.json", owedBy(supervise.Claim{Role: claim.RoleTester, ServingGeneration: 1}, position, "legion-legion-legion-208-architect"))
 }
 
