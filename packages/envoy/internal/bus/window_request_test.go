@@ -463,12 +463,13 @@ func TestARequestAFullStreamRefusesIsAnsweredByThatRefusalAtOnce(t *testing.T) {
 // row reads every answer through the shared wait, which fails the row naming an answer that never
 // comes. No Request's timeout is under test: each ends only after every wait of the row has given
 // up (beyondTheWaits), so a stream that acknowledges late makes the row slower and never fails it.
-// A publish keeps the window's own wait for its acknowledgement (publishAcknowledgementTimeout),
-// nats.go's timer, which no option of the client's reaches.
+// Each send's wait for its acknowledgement (publishAcknowledgementTimeout) runs on an
+// acknowledgement clock the row never moves (WithPublishAcknowledgementClock), so only the
+// stream's acknowledgement answers it.
 func TestManyRequestsInFlightOnOneWindowEachTakeTheirOwnAnswer(t *testing.T) {
 	t.Parallel()
 	const senders = 20
-	_, _, client := requestClient(t)
+	_, _, client := requestClient(t, bus.WithPublishAcknowledgementClock(clocktest.Held()))
 	subject := contracts.LegacyAgentSubject("ses_request_many")
 	window := client.WindowUntil(nil)
 	timeout := beyondTheWaits(t)
@@ -652,13 +653,14 @@ func startedBy(root uint64) []string {
 // on the client's connection, on which nats.go writes what it held for the reconnect ahead of
 // anything sent after it. Once the stream has acknowledged the marker, the server itself
 // (StoredOn) holds the marker alone on that subject: a send held for the reconnect would be stored
-// ahead of it.
+// ahead of it. The marker's wait for its acknowledgement runs on an acknowledgement clock the row
+// never moves (WithPublishAcknowledgementClock), so only the stream's acknowledgement answers it.
 func TestAWindowSendsNothingPastItsDeadline(t *testing.T) {
 	t.Parallel()
 	windows := clocktest.New(time.Now())
 	own := clocktest.New(time.Now())
 	recheck := own.Now().Add(bus.ReconnectRecheck)
-	server, _, client := requestClient(t, bus.WithWindowClock(windows), bus.WithClock(own), bus.WithReconnectWait(shortReconnectWait))
+	server, _, client := requestClient(t, bus.WithWindowClock(windows), bus.WithClock(own), bus.WithReconnectWait(shortReconnectWait), bus.WithPublishAcknowledgementClock(clocktest.Held()))
 	subject := contracts.LegacyAgentSubject("ses_window_deadline")
 	server.Stop(t)
 	testwait.Until(t, "the client to see the stopped server's connection lost", func() (bool, bool) {

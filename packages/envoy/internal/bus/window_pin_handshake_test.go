@@ -310,6 +310,9 @@ func TestAWindowPinnedBeforeTheClientHearsOfAReconnectKeepsIt(t *testing.T) {
 // nil once the link moves again, and the send is stored. The Probe is given the outbox's probe
 // budget (outbox's probeTimeout, 2 s), as the batch's probe of a connection whose sends failed is,
 // on the client's window clock, which the row never moves, so only the lock decides when it answers.
+// The send's wait for the stream's acknowledgement (publishAcknowledgementTimeout) runs on an
+// acknowledgement clock the row never moves too (WithPublishAcknowledgementClock), so only the
+// acknowledgement answers it.
 //
 // The row makes the send and the Probe, each on a goroutine whose id it notes, and lets the lock go
 // only once both goroutines wait for it (waitsForConnLock): there nothing but the lock's release
@@ -325,7 +328,7 @@ func TestAWindowPinnedBeforeTheClientHearsOfAReconnectKeepsIt(t *testing.T) {
 // row's (#5217), only makes that answer come later.
 func TestAWindowDoesNotTakeAHeldWriteForALostConnection(t *testing.T) {
 	t.Parallel()
-	client, hold := heldHandshakeClient(t, WithWindowClock(clocktest.Held()))
+	client, hold := heldHandshakeClient(t, WithWindowClock(clocktest.Held()), WithPublishAcknowledgementClock(clocktest.Held()))
 	w := client.WindowUntil(nil).(*window)
 	if err := firstSend(t, w, "control: the window's first send to pin the connection before the held write"); err != nil {
 		t.Fatalf("control: the window's first send could not pin the connection: %v", err)
