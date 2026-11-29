@@ -34,7 +34,8 @@
 # resolves the Oh My Pi pin for the scripts a role runs that name it (the runtime stage says which);
 # git at /usr/bin/git (>= 2.42, from the debian:trixie-slim runtime base — jj's
 # git backend requires it); gh; trixie's socat, which carries a connection over `kubectl exec` to a
-# loopback port inside the pod, trixie's unzip, which model-gateway/apply_test.sh of
+# loopback port inside the pod, trixie's xz-utils, bzip2 and pigz, which a repository's binary-scan
+# tests and farm-shipping script call, trixie's unzip, which model-gateway/apply_test.sh of
 # example-org/deployment calls, trixie's busybox, which that repository's broker tests run their
 # scripts under, trixie's tmux, which the skill-scenario rig's panes and the tmux runtime's tests
 # need, and WebKit's host libraries, the Debian 13 list Playwright names for its WebKit, so a role
@@ -983,6 +984,19 @@ FROM ghcr.io/cybermonklabs/legion/ci@sha256:f6b08b09a05725f9431502d3b5714f5c4576
 # unzip: model-gateway/apply_test.sh of example-org/deployment calls `unzip`, and no package
 # runner in the image reaches it. A role cannot install it in the pod either: its /usr/local/bin and
 # /opt are read-only, and apt-get cannot take dpkg's lock.
+# xz-utils, bzip2 and pigz: a repository the workers work reads a tar member through `bzip2 -dc`,
+# `xz --format=xz -dc` or `xz --format=lzma -dc` in its binary-scan tests, and in an issue pod 26 of
+# those tests fail and 76 pass, while its CI passes them all. Its farm-shipping script stops with
+# `no pigz` when `command -v pigz` finds nothing, and compresses and reads its tarball with pigz, so
+# its 12 submit-label tests stop there in a pod. No package runner in the image reaches any of the
+# three commands: pigz's PyPI package is a Python binding with no command, and npm has none. A role
+# cannot install them in the pod either: its /usr/local/bin and /opt are read-only, and apt-get
+# cannot take dpkg's lock. busybox, below, installs no applet links, so it puts no `xz` or `bzip2`
+# on PATH. xz-utils ships /usr/bin/xz and unxz; `lzma` and `unlzma` are not files of the package:
+# its postinst installs them through the alternatives system (`update-alternatives --install
+# /usr/bin/lzma lzma /usr/bin/xz 20 …`), which runs as root during this build, as nc's does. pigz
+# ships pigz and unpigz. trixie's versions, read 2026-11-29 on sources.debian.org: xz-utils
+# 5.8.1-1+deb13u2, bzip2 1.0.8-6 and pigz 2.8-1; the toolchain step prints each one's version.
 # busybox: example-org/deployment's broker/ tests run scripts under `busybox sh`, and without it
 # the suite fails with "busybox is not on PATH". trixie's package (busybox 1:1.37.0-6+b9, read
 # 2026-11-18; the toolchain step prints its version) installs /usr/bin/busybox alone, with no applet
@@ -1050,8 +1064,8 @@ RUN install -d -m 0755 /etc/apt/keyrings \
       'Package: postgresql* libpq5' 'Pin: origin apt.postgresql.org' 'Pin-Priority: 600' \
       > /etc/apt/preferences.d/pgdg \
     && apt-get update \
-    && apt-get install -y --no-install-recommends bind9-dnsutils busybox ca-certificates chromium curl gcc git \
-      gstreamer1.0-libav gstreamer1.0-plugins-bad gstreamer1.0-plugins-base gstreamer1.0-plugins-good jq \
+    && apt-get install -y --no-install-recommends bind9-dnsutils busybox bzip2 ca-certificates chromium curl gcc \
+      git gstreamer1.0-libav gstreamer1.0-plugins-bad gstreamer1.0-plugins-base gstreamer1.0-plugins-good jq \
       libatk-bridge2.0-0t64 libatk1.0-0t64 libatomic1 libavif16 libc6-dev libcairo2 libdbus-1-3 libdrm2 \
       libegl1 libenchant-2-2 libepoxy0 libevdev2 libevent-2.1-7t64 libfontconfig1 libfreetype6 libgbm1 \
       libgdk-pixbuf-2.0-0 libgles2 libglib2.0-0t64 libglx0 libgstreamer-gl1.0-0 \
@@ -1059,9 +1073,9 @@ RUN install -d -m 0755 /etc/apt/keyrings \
       libharfbuzz0b libhyphen0 libicu76 libjpeg62-turbo liblcms2-2 libmanette-0.2-0 libnotify4 libopengl0 \
       libopenjp2-7 libopus0 libpango-1.0-0 libpng16-16t64 libproxy1v5 libsecret-1-0 libsoup-3.0-0 \
       libwayland-client0 libwayland-egl1 libwayland-server0 libwebp7 libwebpdemux2 libwoff1 libx11-6 \
-      libxcomposite1 libxdamage1 libxkbcommon0 libxml2 libxslt1.1 netcat-openbsd openssh-client \
+      libxcomposite1 libxdamage1 libxkbcommon0 libxml2 libxslt1.1 netcat-openbsd openssh-client pigz \
       postgresql-18 postgresql-18-pgvector postgresql-client-18 python3 python3-yaml redis-tools socat sqlite3 \
-      tmux unzip util-linux wget \
+      tmux unzip util-linux wget xz-utils \
     && rm -rf /var/lib/apt/lists/* /var/lib/postgresql /etc/postgresql \
       /etc/ssl/private/ssl-cert-snakeoil.key /etc/ssl/certs/ssl-cert-snakeoil.pem \
     && find /etc/ssl/certs -xtype l -delete \
@@ -1536,7 +1550,12 @@ ENV AWS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt COREPACK_DEFAULT_TO_LATEST=
 # `DiG 9.20.30-1~deb13u1-Debian`, `dig -v 2>&1 >/dev/null` prints nothing), so the step takes it as
 # it comes. `unzip -v` prints its banner and exits 0, while yq is checked with `--version`, not
 # `-v`, which is mikefarah's verbose flag: it emits `level=DEBUG` lines and reads stdin rather than
-# printing a version.
+# printing a version. Read from trixie's sources: `xz --version` prints `xz (XZ Utils) 5.8.1` and
+# `liblzma 5.8.1` on stdout and exits 0; pigz 2.8's `--version` is `puts(VERSION); exit(0)`, so it
+# prints `pigz 2.8` on stdout and exits 0; and bzip2 1.0.8's `--version` is
+# `{ license(); exit(0); }`, where license() writes its version line and the license text to
+# stderr, so the step keeps stderr in a scratch file and prints its first line alone, as it does
+# busybox's --help below. A pipe would hide bzip2's exit status, since dash has no pipefail.
 # tmux answers -V. busybox takes no --version: its --help, whose first line names the version
 # (`BusyBox v1.37.0 (Debian 1:1.37.0-6+b9) multi-call binary.`, measured on trixie's package),
 # exits 0, so the step prints that line alone, as it does pnpx's. `gcloud --version`, `bq version`
@@ -1589,6 +1608,7 @@ RUN set -eu; \
     ssh-keygen -q -t ed25519 -N '' -f "$scratch/probe-key"; ssh-keygen -l -f "$scratch/probe-key.pub"; \
     flock --version; \
     psql --version; redis-cli --version; sqlite3 --version; nc -h; dig -v; unzip -v; \
+    xz --version; pigz --version; bzip2 --version 2> "$scratch/bzip2-version"; sed -n 1p "$scratch/bzip2-version"; \
     legion-testpg check; \
     probe_dsn='postgres://legion_test@127.0.0.1:5433/legion_test?sslmode=disable'; \
     LEGION_TESTPG_DIR="$scratch/testpg" LEGION_TEST_PG_DSN="$probe_dsn" legion-testpg ensure; \
