@@ -79,9 +79,18 @@ download_dir=$1
 out_dir=$2
 prefix=$3-blob-
 
+list_failed() {
+  echo "::error::dispatch-browser-latest-blobs.sh: could not list $1" >&2
+  exit 1
+}
+
 mkdir -p "$out_dir/blob-report" "$out_dir/rows"
 
-if [ ! -d "$download_dir" ] || [ -z "$(ls -A "$download_dir" 2>/dev/null)" ]; then
+entries=
+if [ -d "$download_dir" ]; then
+  entries=$(ls -A -- "$download_dir") || list_failed "$download_dir"
+fi
+if [ -z "$entries" ]; then
   echo "No leg's blob artifact was downloaded into $download_dir, so $out_dir/blob-report and" \
     "$out_dir/rows are empty."
   exit 0
@@ -97,6 +106,7 @@ if [ -e "$download_dir/blob-report" ] || [ -e "$download_dir/rows" ]; then
       *) strays+=("$name") ;;
     esac
   done < <(find "$download_dir" -mindepth 1 -maxdepth 1 -print0 | LC_ALL=C sort -z)
+  wait "$!" || list_failed "$download_dir"
   if [ "${#strays[@]}" -gt 0 ]; then
     for name in "${strays[@]}"; do
       echo "::error::$download_dir/$name is not part of a leg's blob report: $download_dir" \
@@ -117,6 +127,7 @@ if [ -e "$download_dir/blob-report" ] || [ -e "$download_dir/rows" ]; then
   while IFS= read -r -d '' file; do
     list="$list${list:+, }$file"
   done < <(cd "$out_dir" && find blob-report rows -type f -print0 | LC_ALL=C sort -z)
+  wait "$!" || list_failed "$out_dir"
   echo "$download_dir holds $held at its top, which is how actions/download-artifact extracts" \
     "an artifact when exactly one matched, rather than into a directory named for it. One" \
     "artifact is one leg at one attempt, so it is taken whole: ${list:-no file}."
@@ -155,6 +166,7 @@ while IFS= read -r -d '' path; do
     passed_over[$leg]="${passed_over[$leg]:-}${passed_over[$leg]:+, }$number"
   fi
 done < <(find "$download_dir" -mindepth 1 -maxdepth 1 -print0 | LC_ALL=C sort -z)
+wait "$!" || list_failed "$download_dir"
 
 if [ "${#unreadable[@]}" -gt 0 ]; then
   for name in "${unreadable[@]}"; do
