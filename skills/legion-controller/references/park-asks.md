@@ -17,7 +17,7 @@ With no `failure.at`, end the key `generation <n>` (`issues.<ISSUE>.generation`)
 1. Find your earlier ask for this key:
 
    ```text
-   notes=$(dispatch api --path '/api/v1/issues/<root>/comments') || { printf 'Dispatch read failed: %s\n' "$notes" >&2; exit 1; }
+   err=$(mktemp); notes=$(dispatch api --path '/api/v1/issues/<root>/comments' 2>"$err") || { printf 'Dispatch read failed: %s%s\n' "$(cat "$err")" "$notes" >&2; rm -f "$err"; exit 1; }; cat "$err" >&2; rm -f "$err"
    printf '%s' "$notes" | jq -cn 'input | if type == "array" then [.[] | select(.author.kind == "session" and (.body | startswith("Asked whether to park: "))) | {id, created_at, body}] else error("Dispatch did not answer the list") end'
    ```
 

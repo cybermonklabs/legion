@@ -39,7 +39,7 @@ Nothing wakes on or follows an ask while no controller runs, so at every start:
 3. List the answered asks still waiting on you, on the report issue, each issue `read_state` records, and each issue of one snapshot of `dispatch issues --project <PROJECT> --status triage --all` and of `dispatch issues --project <PROJECT> --status needs_review --all` (never paged):
 
    ```text
-   asks=$(dispatch api --path '/api/v1/issues/<ISSUE KEY>/asks?state=answered&thread=1') || { printf 'Dispatch read failed: %s\n' "$asks" >&2; exit 1; }
+   err=$(mktemp); asks=$(dispatch api --path '/api/v1/issues/<ISSUE KEY>/asks?state=answered&thread=1' 2>"$err") || { printf 'Dispatch read failed: %s%s\n' "$(cat "$err")" "$asks" >&2; rm -f "$err"; exit 1; }; cat "$err" >&2; rm -f "$err"
    printf '%s' "$asks" | jq -cn 'input | if type == "array" then [.[] | select(any(.options[]; .label == "Do not file" or .label == "Admit it" or .label == "Park it" or .label == "Leave it admitted" or .label == "Defer it" or .label == "Let it run")) | .answer.at as $t | select([.thread.replies[]? | select(.author.kind == "session" and .created_at > $t and (.body | test("^(Filed dispatch://|Handed dispatch://|Admitted dispatch://|Not filed:|Not admitted:|Parked dispatch://|Not parked dispatch://|Left admitted dispatch://|Deferred dispatch://|Not deferred dispatch://|Let run dispatch://)")))] | length == 0) | {id, question, answer}] else error("Dispatch did not answer the list") end'
    ```
 
@@ -47,7 +47,7 @@ Nothing wakes on or follows an ask while no controller runs, so at every start:
 4. List the clear defects nobody took yet:
 
    ```text
-   notes=$(dispatch api --path '/api/v1/issues/<REPORT KEY>/comments') || { printf 'Dispatch read failed: %s\n' "$notes" >&2; exit 1; }
+   err=$(mktemp); notes=$(dispatch api --path '/api/v1/issues/<REPORT KEY>/comments' 2>"$err") || { printf 'Dispatch read failed: %s%s\n' "$(cat "$err")" "$notes" >&2; rm -f "$err"; exit 1; }; cat "$err" >&2; rm -f "$err"
    printf '%s' "$notes" | jq -cn 'input | if type == "array" then (. as $all | [.[] | select(.reply_to == null and (.body | startswith("Clear defect from "))) | .id as $id | select([$all[] | select(.reply_to == $id and .author.kind == "session" and (.body | test("^(Handed dispatch://|Filed dispatch://|Not filed:|Asked dispatch://|Moved dispatch://)")))] | length == 0) | {id, body}]) else error("Dispatch did not answer the list") end'
    ```
 
