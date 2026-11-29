@@ -28,6 +28,8 @@ const COMPARISON_REASONS: Readonly<
   Record<NonNullable<CheckBlock["compared_nothing"]>, (repo: string | undefined) => string>
 > = {
   no_pull_request_or_branch: () => "the issue has no pull request and no branch to compare with",
+  no_pull_request_on_branches: () => "no pull request of the issue is on a branch the check names",
+  not_yet_due: () => "the check names no branch and a part of the issue is open, so it is not yet due",
   repository_unreadable: (repo = "the repository") => `Dispatch cannot read ${repo}`,
   read_failed: (repo) =>
     repo === undefined
@@ -175,6 +177,11 @@ function passStandsText(
       ? "Whether a pass stands is not known: this Dispatch server does not say"
       : `Whether a pass stands is ${leftOutAt(asOf)}`;
   }
+  if (check?.when === "before_merge" && pass.answer === "no") {
+    if (pass.reason === "not_yet_due") return "A pass stands: no, as the check is not yet due";
+    if (pass.reason === "no_pull_request_on_branches")
+      return "A pass stands: no, as no pull request of the issue is on its branches";
+  }
   const branch =
     check !== undefined &&
     (check.when === "after_merge" || check.when === "default_branch") &&
@@ -270,8 +277,9 @@ function resultLines(
   // A recorder phrase that names an issue is closed by a comma, so the commit after it reads apart
   // from the issue.
   const recorder = result.role === "" ? `${recorderPhrase(result)},` : recorderPhrase(result);
+  const session = result.role !== "" && result.session ? ` by session ${result.session}` : "";
   const lines = [
-    `  - ${result.verdict} by ${recorder} at ${result.commit_sha}. ${commitStandsText(result.commit_stands, asOf)}. ${checkWordsText(check, result, asOf)}. Recorded ${result.created_at}. Result ${result.id}.`,
+    `  - ${result.verdict} by ${recorder} at ${result.commit_sha}. ${commitStandsText(result.commit_stands, asOf)}. ${checkWordsText(check, result, asOf)}. Recorded ${result.created_at}${session}. Result ${result.id}.`,
   ];
   const retracted = result.retracted;
   if (retracted !== undefined) {
@@ -350,12 +358,15 @@ function derivedCase(check: CheckBlock, ci: CheckCI, result: CheckResult): strin
  *  other. The pull-request body line Dispatch wrote for the check follows, which the implementer
  *  copies, and then the run's reading: its conclusion, output and URL. */
 function ciCheckLines(check: CheckBlock, ci: CheckCI, brief: boolean): string[] {
-  const passStandsLine = `  ${passStandsText(check.pass_stands)}${headsWithoutPassText(check.pass_stands)}.`;
+  const head = checkHeading(check);
+  const headsWithoutPass = headsWithoutPassText(check.pass_stands);
+  const pass = passStandsText(check.pass_stands, headsWithoutPass === "" ? { check } : {});
+  const passStandsLine = `  ${pass}${headsWithoutPass}.`;
   const pullRequestLine = `  Pull request line: ${ci.line}`;
   const derived = check.results?.[0];
   if (derived === undefined) {
     return [
-      `- ${check.block_id} (${check.when}): no result: ${ci.detail} ${check.text}`,
+      `${head}: no result: ${ci.detail} ${check.text}`,
       passStandsLine,
       pullRequestLine,
     ];
@@ -364,7 +375,7 @@ function ciCheckLines(check: CheckBlock, ci: CheckCI, brief: boolean): string[] 
   const outcome = derivedCase(check, ci, derived);
   const runText = outcome === undefined ? `CI run ${ci.run}` : `CI run ${ci.run}, ${outcome}`;
   return [
-    `- ${check.block_id} (${check.when}): ${derived.verdict} at ${derived.commit_sha} by ${derived.role} (${runText}), ${stands.charAt(0).toLowerCase()}${stands.slice(1)}. ${check.text}`,
+    `${head}: ${derived.verdict} at ${derived.commit_sha} by ${derived.role} (${runText}), ${stands.charAt(0).toLowerCase()}${stands.slice(1)}. ${check.text}`,
     passStandsLine,
     pullRequestLine,
     ...readingLines(derived, brief, "  "),
@@ -385,6 +396,11 @@ function comparedText(check: CheckBlock, asOf: string | undefined): string {
   return `Compared with nothing: ${reasonText(reason)}`;
 }
 
+function checkHeading(check: CheckBlock): string {
+  const branches = (check.branches ?? []).join(" ");
+  return `- ${check.block_id} (${check.when}${branches === "" ? "" : `, branches ${branches}`})`;
+}
+
 /** One check: a head line naming what it compared with and whether a pass of it stands, the
  *  check's own words once, then every result recorded against it. A read at a cut (`asOf`)
  *  reads nothing from GitHub, so a check CI proves reads as any other, its derived result left
@@ -399,7 +415,7 @@ function checkLines(
   const compared = comparedText(check, asOf);
   const results = check.results ?? [];
   return [
-    `- ${check.block_id} (${check.when}). ${compared}. ${passStandsText(check.pass_stands, { asOf, check, repository })}.`,
+    `${checkHeading(check)}. ${compared}. ${passStandsText(check.pass_stands, { asOf, check, repository })}.`,
     ...(check.pass_stands?.deploy === undefined
       ? []
       : [

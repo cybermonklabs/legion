@@ -191,6 +191,7 @@ test("a type the model gives no state has no state words, and the ask, the check
   expect(Object.keys(NODE_STATE_WORDS.check).sort()).toEqual([
     "failed",
     "no-result",
+    "not-yet-due",
     "older",
     "passed",
     "retracted",
@@ -235,7 +236,7 @@ test("no two types share a glyph token, and no two states of one surface share o
   expect(new Set(askTokens).size).toBe(askTokens.length);
   expect(new Set(checkTokens).size).toBe(checkTokens.length);
   expect(new Set(decisionTokens).size).toBe(decisionTokens.length);
-  expect(checkTokens.length).toBe(7);
+  expect(checkTokens.length).toBe(8);
 
   const statementTokens = [...Object.values(GLYPH_TOKENS.statements), GLYPH_TOKENS.no_check];
   expect(new Set(statementTokens).size).toBe(statementTokens.length);
@@ -270,6 +271,7 @@ test("every glyph token has an accessible name", () => {
   // A state's shape is named by its type and then its state, the state in lower case.
   expect(GLYPH_NAMES["check-passed"]).toBe("Check: passed");
   expect(GLYPH_NAMES["check-no-result"]).toBe("Check: no result");
+  expect(GLYPH_NAMES["check-not-yet-due"]).toBe("Check: not yet due");
   expect(GLYPH_NAMES["check-older"]).toBe("Check: out of date");
   expect(GLYPH_NAMES["check-unmarked"]).toBe("Check: cannot tell");
   expect(GLYPH_NAMES["check-unreadable"]).toBe("Check: could not read");

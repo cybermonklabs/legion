@@ -11,6 +11,7 @@ import type {
   CheckResult,
   ResultCommitStands,
 } from "../../api/types";
+import { dangerText, textMutedOnSurfaceMuted } from "../../theme/classes";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { VerificationTab } from "./VerificationTab";
 
@@ -355,6 +356,47 @@ test("a check names what the server compared its results with", async () => {
   expect(compared[0]).toContain("Dispatch read it");
   // A check that compared with nothing says why instead of showing a blank.
   expect(compared[1]).toBe("This issue holds no pull request and no branch.");
+});
+
+test("a deferred check reads as not yet due, and a scoped check names its branches", async () => {
+  const { getIssueResults, view } = renderTab(verification, [
+    check("c-deferred", [], {
+      compared_nothing: "not_yet_due",
+      compared_with: [],
+      pass_stands: { answer: "no", reason: "not_yet_due" },
+    }),
+    check("c-missing-head", [], {
+      branches: ["legion/ACME-1-p1", "legion/ACME-1-p2"],
+      compared_nothing: "no_pull_request_on_branches",
+      compared_with: [],
+      pass_stands: { answer: "no", reason: "no_pull_request_on_branches" },
+    }),
+    check("c-no-result", [], { pass_stands: { answer: "no" } }),
+  ]);
+  restore = () => {
+    getIssueResults.mockRestore();
+    view.unmount();
+  };
+  await screen.findByTestId("verification-checks");
+  const [deferred, missingHead, noResult] = screen
+    .getAllByTestId("verification-check")
+    .map((card) => within(card));
+  const deferredPill = deferred.getByTestId("verification-check-pass-stands");
+  expect(deferredPill.textContent).toBe("Not yet due");
+  expect(deferredPill.className).toContain(textMutedOnSurfaceMuted);
+  expect(deferred.getByTestId("verification-check-compared-with").textContent).toBe(
+    "The check names no branch and part of the issue is open, so it is not yet due."
+  );
+  expect(deferred.queryByTestId("verification-check-branches")).toBeNull();
+  expect(missingHead.getByTestId("verification-check-branches").textContent).toBe(
+    "legion/ACME-1-p1, legion/ACME-1-p2"
+  );
+  expect(missingHead.getByTestId("verification-check-compared-with").textContent).toBe(
+    "No pull request of the issue is on a branch the check names."
+  );
+  const controlPill = noResult.getByTestId("verification-check-pass-stands");
+  expect(controlPill.textContent).toBe("No pass stands");
+  expect(controlPill.className).toContain(dangerText);
 });
 
 test("a check whose work has not merged says so", async () => {

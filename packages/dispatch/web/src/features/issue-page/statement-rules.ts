@@ -89,15 +89,15 @@ export function coverageStatements(
 }
 
 /**
- * How a check stands where no result of it stands at its basis, in the states
- * `NODE_STATE_WORDS.check` names: `checkStanding`'s answer for such a check, and for a check with
- * no result or no `pass_stands` at all, and read by nothing else, so no place of the page reads
- * a check other than `checkStanding` does. Whether it passed is the server's own answer over
+ * How a check stands, in the states `NODE_STATE_WORDS.check` names. A check that is not yet
+ * due has no result that can decide its state. For other checks, the latest result at the
+ * basis decides first. Where there is none, whether it passed is the server's answer over
  * every result of the check (`pass_stands`, main's e98fc56ef8): a pass recorded before a later
  * fail still stands, while a retracted pass, a pass recorded against an older wording of the
  * check and a pass at a commit the check no longer compares with stand for nothing. The other
  * states read what no pass standing is:
  *
+ * - **`not-yet-due`,** a check with no named branch is waiting for an open part to merge.
  * - **`no-result`,** no result recorded at all, which the results say by themselves.
  * - **`unreadable`,** a payload carrying no `pass_stands` at all, which is a server that does
  *   not send the field - an older build behind the same load balancer as the one this page
@@ -129,15 +129,20 @@ export function coverageStatements(
  * that basis, so one check reads one state wherever it is drawn, each told apart by a word and a
  * shape (R15, R21).
  */
-function checkState(check: CheckStateReads): CheckState {
+function checkState(
+  check: CheckStateReads,
+  atBasis: CheckResult | undefined,
+  newest: CheckResult | undefined
+): CheckState {
+  if (check.pass_stands?.reason === "not_yet_due") return "not-yet-due";
+  if (atBasis !== undefined) return atBasis.verdict === "pass" ? "passed" : "failed";
   if ((check.results ?? []).length === 0) return "no-result";
   if (check.pass_stands === undefined) return "unreadable";
   if (check.pass_stands.answer === "yes") return "passed";
   if (check.pass_stands.answer === "unknown") return "unmarked";
-  const standing = newestFirst(standingResults(check))[0];
-  if (standing === undefined) return "retracted";
-  if (standing.check_words_moved === true) return "older";
-  return standing.commit_stands?.answer === "other_commit" ? "older" : "failed";
+  if (newest === undefined) return "retracted";
+  if (newest.check_words_moved === true) return "older";
+  return newest.commit_stands?.answer === "other_commit" ? "older" : "failed";
 }
 
 /** What a check's state is read from: the server's answer over its results and the results
@@ -199,13 +204,9 @@ export function checkStanding(check: CheckStateReads): CheckStanding {
   // over the check's words now and at its basis (`standingCommit`). A check with no result has
   // none, and one with no `pass_stands` is read before it.
   const here = check.pass_stands === undefined ? undefined : standing.find(standsAtBasis);
-  if (here !== undefined) {
-    return { stands: here, state: here.verdict === "pass" ? "passed" : "failed" };
-  }
-  const state = checkState(check);
-  // No pass is at the basis in the read, so a check the server says passed stands on none of
-  // its results here.
-  const stands = state === "passed" ? undefined : standing[0];
+  const state = checkState(check, here, standing[0]);
+  if (state === "not-yet-due") return { state };
+  const stands = here ?? (state === "passed" ? undefined : standing[0]);
   return { state, ...(stands === undefined ? {} : { stands }) };
 }
 

@@ -9421,12 +9421,16 @@ describe("executeDispatchTool", () => {
     ],
   };
 
-  async function readResults(args: Record<string, unknown>, asked: string[] = []) {
+  async function readResults(
+    args: Record<string, unknown>,
+    asked: string[] = [],
+    wire: unknown = threeResults
+  ) {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
       if (target.pathname === "/api/v1/issues/DSP-42/results") {
         asked.push(target.search);
-        return response(threeResults);
+        return response(wire);
       }
       throw new Error(`unexpected request: ${target.pathname}`);
     };
@@ -9442,7 +9446,7 @@ describe("executeDispatchTool", () => {
     });
   }
 
-  test("dispatch_results prints every result of a check with where its commit stands", async () => {
+  test("dispatch_results prints the recording sessions and where the results' commits stand", async () => {
     const read = await readResults({});
 
     expect(read.text).toBe(
@@ -9451,16 +9455,46 @@ describe("executeDispatchTool", () => {
         "",
         "- k1 (before_merge). Compared with the head of pull request #3530 at 1111111111111111111111111111111111111111 (Dispatch read it 2026-11-10T09:00:00Z). A pass stands: yes, from implementer.",
         "  The check's words: Run bun test in packages/envoy-client and see every case pass.",
-        "  - fail by tester at 2222222222222222222222222222222222222222. That commit is none of the compared commits. The check's words moved after this result (result version 3, check version 4). Recorded 2026-11-10T11:30:00Z. Result res-3.",
+        "  - fail by tester at 2222222222222222222222222222222222222222. That commit is none of the compared commits. The check's words moved after this result (result version 3, check version 4). Recorded 2026-11-10T11:30:00Z by session session-3. Result res-3.",
         `    Reading: ${longReading}`,
-        "  - pass by reviewer at 1111111111111111111111111111111111111111. That commit is the head of pull request #3530. The check's words did not move after this result (result version 4, check version 4). Recorded 2026-11-10T10:45:00Z. Result res-2.",
+        "  - pass by reviewer at 1111111111111111111111111111111111111111. That commit is the head of pull request #3530. The check's words did not move after this result (result version 4, check version 4). Recorded 2026-11-10T10:45:00Z by session session-2. Result res-2.",
         "    Retracted by user alice at 2026-11-10T12:00:00Z. The reason: The reviewer read the tester's run, not their own.",
         "    Reading: bun test: 1598 pass, 0 fail.",
-        "  - pass by implementer at 1111111111111111111111111111111111111111. That commit is the head of pull request #3530. The check's words did not move after this result (result version 4, check version 4). Recorded 2026-11-10T10:00:00Z. Result res-1.",
+        "  - pass by implementer at 1111111111111111111111111111111111111111. That commit is the head of pull request #3530. The check's words did not move after this result (result version 4, check version 4). Recorded 2026-11-10T10:00:00Z by session session-1. Result res-1.",
         "    Reading: bun test: 1598 pass, 0 fail.",
       ].join("\n")
     );
     expect(read.details).toMatchObject({ issue: "DSP-42", checks: 1, results: 3 });
+  });
+
+  test("dispatch_results explains why an unscoped check is not due and a scoped check has no head", async () => {
+    const [base] = threeResults.checks;
+    const read = await readResults({}, [], {
+      ...threeResults,
+      checks: [
+        {
+          ...base,
+          block_id: "whole",
+          compared_with: [],
+          compared_nothing: "not_yet_due",
+          pass_stands: { answer: "no", reason: "not_yet_due" },
+          results: [],
+        },
+        {
+          ...base,
+          block_id: "part",
+          branches: ["legion/ACME-1-p1", "legion/ACME-1-p2"],
+          compared_with: [],
+          compared_nothing: "no_pull_request_on_branches",
+          pass_stands: { answer: "no", reason: "no_pull_request_on_branches" },
+          results: [],
+        },
+      ],
+    });
+    expect(read.text.split("\n").filter((line) => line.startsWith("- "))).toEqual([
+      "- whole (before_merge). Compared with nothing: the check names no branch and a part of the issue is open, so it is not yet due. A pass stands: no, as the check is not yet due.",
+      "- part (before_merge, branches legion/ACME-1-p1 legion/ACME-1-p2). Compared with nothing: no pull request of the issue is on a branch the check names. A pass stands: no, as no pull request of the issue is on its branches.",
+    ]);
   });
 
   // A basis in a repository the issue links a pull request in and does not resolve to carries
@@ -9564,12 +9598,12 @@ describe("executeDispatchTool", () => {
       "",
       `- k1 (before_merge). Compared with the head of pull request #9 at ${headCommit}, the head of acme/tools#7 at ${linkedCommit}. A pass stands: yes, from tester.`,
       "  The check's words: The check's words.",
-      `  - pass by tester at ${linkedCommit}. That commit is the head of acme/tools#7. The check's words did not move after this result (result version 1, check version 1). Recorded 2026-11-10T10:00:00Z. Result res-1.`,
+      `  - pass by tester at ${linkedCommit}. That commit is the head of acme/tools#7. The check's words did not move after this result (result version 1, check version 1). Recorded 2026-11-10T10:00:00Z by session session-1. Result res-1.`,
       "    The role recorded no reading.",
       "",
       "- k4 (after_merge). Compared with branch main. A pass stands: yes, from tester.",
       "  The check's words: The check's words.",
-      `  - pass by tester at ${mergeCommit}. That commit is on branch main of acme/tools. The check's words did not move after this result (result version 1, check version 1). Recorded 2026-11-10T10:00:00Z. Result res-2.`,
+      `  - pass by tester at ${mergeCommit}. That commit is on branch main of acme/tools. The check's words did not move after this result (result version 1, check version 1). Recorded 2026-11-10T10:00:00Z by session session-1. Result res-2.`,
       "    The role recorded no reading.",
     ]);
   });
@@ -9913,7 +9947,7 @@ describe("executeDispatchTool", () => {
         "",
         "- k1 (before_merge). Compared with the head of pull request #3530 at 1111111111111111111111111111111111111111 (Dispatch read it 2026-11-10T09:00:00Z). A pass stands: yes, from implementer.",
         "  The check's words: Run bun test in packages/envoy-client and see every case pass.",
-        "  - pass by implementer at 1111111111111111111111111111111111111111. That commit is the head of pull request #3530. The check's words did not move after this result (result version 4, check version 4). Recorded 2026-11-10T10:00:00Z. Result res-1.",
+        "  - pass by implementer at 1111111111111111111111111111111111111111. That commit is the head of pull request #3530. The check's words did not move after this result (result version 4, check version 4). Recorded 2026-11-10T10:00:00Z by session session-1. Result res-1.",
         "    Reading: bun test: 1598 pass, 0 fail.",
         "",
         "- k5 (before_merge): pass at 1111111111111111111111111111111111111111 by ci (CI run contracts, success), that commit is the head of pull request #3530. The contracts job passes at the head.",

@@ -2852,8 +2852,9 @@ export const dispatchToolSpecs = [
     description:
       "Print each check of an issue's Verification document with every result recorded against " +
       "it, newest first. " +
-      "Each check prints what Dispatch compared its results with. A before_merge check compares " +
-      "with open and merged pull request heads, limited to its branches if it names any. " +
+      "Each check's first line lists its branches, if it names any. The output says what " +
+      "Dispatch compared its results with. A before_merge check compares with open and merged " +
+      "pull request heads, limited to its branches if it names any. " +
       "Its pass must stand at each open head, or at the final head of the last matching pull " +
       "request to merge if none is open. A check without branches is not yet due while any open " +
       "pull request matches a branch named by a check. An after_merge result counts only at a commit that holds the work's merge " +
@@ -2865,8 +2866,9 @@ export const dispatchToolSpecs = [
       "program they read. The output names that deploy and says why an excluded result counts " +
       "for nothing. The check's words must be unchanged and the result unretracted. " +
       "The check's own words print once, under the check. Each result then prints its verdict, " +
-      "its role, its whole 40-character commit, where that commit stands, whether the check's " +
-      "words moved after it was recorded, the time, its id, and the reading the role recorded. " +
+      "who recorded it, its whole 40-character commit, where that commit stands, whether the " +
+      "check's words moved after it was recorded, the time, its id, and the reading. If the " +
+      "result names a role and a session, the time is followed by the recording session. " +
       "A result nobody gave a reading says so. A retracted result prints as retracted, with " +
       "the reason and the caller that retracted it. A check with no result says so. " +
       `${CHECK_PROVED_BY_CI}: ` +

@@ -182,6 +182,7 @@ export const NODE_STATE_WORDS = joinWords("NODE_STATE_WORDS", {
   check: {
     failed: "Failed",
     "no-result": "No result",
+    "not-yet-due": "Not yet due",
     /** The newest result that stands does not stand at the commit the server names for the
      *  check: it was recorded against another commit, or against an older wording of the
      *  check, so it no longer speaks for the work as it stands, whatever it found. The check's
@@ -643,6 +644,8 @@ export const PROGRESS_NOUNS = joinWords("PROGRESS_NOUNS", {
 export const STATE_LINES = joinWords("STATE_LINES", {
   advances_at_cap: `An issue advances at most ${MAX_ISSUE_ADVANCES} priorities.`,
   closed: "This issue is closed.",
+  no_pull_request_on_branches: "No pull request of the issue is on a branch the check names.",
+  not_yet_due: "The check names no branch and part of the issue is open, so it is not yet due.",
   /** What Details says of a GitHub link whose issue or pull request Dispatch cannot read, since
    *  it holds no GitHub token for the link's repository, which today's pages say in the link's
    *  tooltip (`features/issue/GitHubLink.tsx`). It is that tooltip's sentence without
@@ -1268,6 +1271,7 @@ export const NODE_FACT_LABELS = joinWords("NODE_FACT_LABELS", {
    *  the head it read (`CheckBlock.ci.detail`), drawn where an ordinary check draws none. */
   ci_unproved: "why no result",
   commit: "commit",
+  compared_nothing: "why no comparison",
   excluded: "excluded",
   failed: "failed",
   role: "role",
@@ -1363,6 +1367,7 @@ export const GLYPH_TOKENS = joinWords("GLYPH_TOKENS", {
     check: {
       failed: "check-failed",
       "no-result": "check-no-result",
+      "not-yet-due": "check-not-yet-due",
       older: "check-older",
       passed: "check-passed",
       retracted: "check-retracted",

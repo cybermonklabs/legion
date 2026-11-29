@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  `dispatch results` lists the branches a check names. It says when a check is not yet due or no pull request of the issue matches its branches. Result lines name the session that recorded the result, even when the result names a role.
+time: 2026-11-29T06:24:07Z
+custom:
+  Issue: INFRA-6538

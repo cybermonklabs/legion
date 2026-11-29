@@ -5,6 +5,7 @@ import {
   NODE_STATE_WORDS,
   RESULT_STANDS_WORDS,
   RESULT_VERDICT_WORDS,
+  STATE_LINES,
 } from "./page-words";
 
 /**
@@ -39,6 +40,13 @@ export function checkFacts(check: CheckBlock): NodeFact[] {
     { draw: "text", name: "surface", value: check.surface },
     { draw: "command", name: "run", value: check.run },
   ];
+  if (check.branches?.length) {
+    facts.push({ draw: "text", name: "branches", value: check.branches.join(", ") });
+  }
+  const reason = check.compared_nothing;
+  if (reason === "not_yet_due" || reason === "no_pull_request_on_branches") {
+    facts.push({ draw: "word", name: "compared_nothing", value: STATE_LINES[reason] });
+  }
   if (check.ci !== undefined) {
     facts.push({ draw: "text", name: "ci_check", value: check.ci.run });
     if ((check.results ?? []).length === 0) {
