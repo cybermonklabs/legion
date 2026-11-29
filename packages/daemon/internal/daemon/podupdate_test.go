@@ -518,12 +518,31 @@ func (r *podUpdateRig) awaitRound(role claim.Role, round string) supervise.Claim
 // whose topic has no holder is never marked; awaitAskQueued waits for its row instead.
 func (r *podUpdateRig) awaitAsked(role claim.Role, round string) supervise.Claim {
 	r.t.Helper()
+	return r.awaitAskedOf(r.tokens[role], round)
+}
+
+// awaitAskedOf is awaitAsked for the claim token names, which is how a test reads a claim of an
+// issue the rig's role map does not name (secondIssue). Every poll after the first sweeps and then
+// runs the lane, because the sweep only enqueues an ask and asks no claim twice while its row is
+// queued (supervision.askRound): a wait that swept and ran no lane would wait for ever on an ask
+// the sweep queued after the lane last ran. Under load the second issue of a two-issue rig
+// records its round a sweep after the first, and its ask is queued a sweep after that, so its
+// row can still be queued once the wait for the first issue's ask has ended.
+func (r *podUpdateRig) awaitAskedOf(token claim.Token, round string) supervise.Claim {
+	r.t.Helper()
+	claimOf := func() supervise.Claim {
+		m, ok := r.sup.Machine(token)
+		if !ok {
+			r.t.Fatalf("%s is not supervised", token)
+		}
+		return m.Claim()
+	}
 	marked := func(c supervise.Claim) bool { return c.UpdateRound == round && c.UpdateTaskedAt != nil }
 	// landing is the first poll, which leaves a decision the last sweep posted the time to land
 	// (awaitSwept).
 	landing := true
-	testwait.Eventually(r.t, fmt.Sprintf("%s: the ask of the update round %s to reach its session", role, round), func() bool {
-		if marked(r.claimOf(role)) {
+	testwait.Eventually(r.t, fmt.Sprintf("%s: the ask of the update round %s to reach its session", token, round), func() bool {
+		if marked(claimOf()) {
 			return true
 		}
 		if landing {
@@ -532,9 +551,9 @@ func (r *podUpdateRig) awaitAsked(role claim.Role, round string) supervise.Claim
 		}
 		r.tick()
 		r.runLane()
-		return marked(r.claimOf(role))
+		return marked(claimOf())
 	})
-	return r.claimOf(role)
+	return claimOf()
 }
 
 // awaitAskQueued sweeps until the outbox holds an update-ask row of round for role, and returns

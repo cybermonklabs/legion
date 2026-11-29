@@ -32,7 +32,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -291,35 +290,4 @@ func (r *podUpdateRig) secondIssue(issue, pod string) claim.Token {
 func (r *podUpdateRig) correctsIssue(issue, repo, branch string) {
 	r.t.Helper()
 	correctRecord(r.t, r.pool, r.records, issue, repo, branch, r.clock.Now())
-}
-
-// awaitAskedOf sweeps until one claim named by its token records round and the sweep's publish
-// mark of its ask (supervise.Claim.UpdateTaskedAt), which is how a test reads an issue the rig's
-// role map does not name (awaitAsked).
-func (r *podUpdateRig) awaitAskedOf(token claim.Token, round string) supervise.Claim {
-	r.t.Helper()
-	claimOf := func() supervise.Claim {
-		m, ok := r.sup.Machine(token)
-		if !ok {
-			r.t.Fatalf("%s is not supervised", token)
-		}
-		return m.Claim()
-	}
-	asked := func() bool {
-		c := claimOf()
-		return c.UpdateRound == round && c.UpdateTaskedAt != nil
-	}
-	landing := true
-	testwait.Eventually(r.t, string(token)+": the ask of the update round "+round, func() bool {
-		if asked() {
-			return true
-		}
-		if landing {
-			landing = false
-			return false
-		}
-		r.tick()
-		return asked()
-	})
-	return claimOf()
 }
