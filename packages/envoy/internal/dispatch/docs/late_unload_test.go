@@ -674,13 +674,14 @@ func TestARoomALateSettlementLoadedIsRetiredAsTheTimersRetryOfThatSettlementEnds
 		}
 		select {
 		case <-socketEnded:
-			return nil
-		default:
-		}
-		select {
-		case <-socketEnded:
 		case <-waits.Done():
-			t.Error("the departing browser's socket never ended while the retry waited for it")
+			// The cleanups end waits before the fixture's Shutdown calls this hook again, so both
+			// cases can be ready: report only a socket that has not ended.
+			select {
+			case <-socketEnded:
+			default:
+				t.Error("the departing browser's socket never ended while the retry waited for it")
+			}
 		}
 		return nil
 	}
