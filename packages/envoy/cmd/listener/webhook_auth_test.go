@@ -377,7 +377,7 @@ func TestTheListenerRefusesAGhostWisprWebhookAtItsStart(t *testing.T) {
 			"PORT=0",
 			"ENVOY_LISTEN_HOST=127.0.0.1",
 			"ENVOY_MACHINE_ID=ghostwispr-webhook-refused",
-			"NATS_URLS=nats://127.0.0.1:1",
+			"NATS_URLS=nats://" + testport.Refused(t),
 			"ENVOY_API_TOKEN=" + listenerTestToken,
 			"ENVOY_WEBHOOKS=github,slack,ghostwispr",
 		}, secrets...)
@@ -387,7 +387,7 @@ func TestTheListenerRefusesAGhostWisprWebhookAtItsStart(t *testing.T) {
 		}
 	})
 	t.Run("control: github and slack", func(t *testing.T) {
-		listener := startListenerProcess(t, binary, "nats://127.0.0.1:1", "ghostwispr-webhook-control", append([]string{"ENVOY_WEBHOOKS=github,slack"}, secrets...)...)
+		listener := startListenerProcess(t, binary, "nats://"+testport.Refused(t), "ghostwispr-webhook-control", append([]string{"ENVOY_WEBHOOKS=github,slack"}, secrets...)...)
 		listener.WaitForOutput(t, `"msg":"envoy-listener listening"`)
 	})
 }
