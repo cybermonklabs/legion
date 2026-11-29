@@ -39,7 +39,8 @@ type Store struct {
 	kv   bus.KeyValue
 	now  func() time.Time
 	log  *slog.Logger
-	// scanClock is the clock a listing's scan idle bound runs on (WithScanClock).
+	// scanClock is the clock a listing's scan idle bound runs on (WithScanClock); nil is the real
+	// clock (kvwatch.ScanExistingKeysOn).
 	scanClock clock.Clock
 	// readWait is the JetStream MaxWait of the store's handle (WithReadWait), which Reopen opens
 	// its next handle under too.
@@ -77,9 +78,10 @@ func WithLogger(log *slog.Logger) Option {
 
 // WithScanClock sets the clock the idle bound of a listing's scan runs on (ReadTimeout, list): a
 // listing whose watch delivers no key for ReadTimeout on c gives up as timed out. nil, or no
-// WithScanClock, is clock.Real(), the clock production's listings run on. A test sets a
-// clocktest.Fake it never moves, so each listing ends with its last key or its caller's context
-// however slowly the machine runs, never on the wall clock.
+// WithScanClock, is the real clock (kvwatch.ScanExistingKeysOn reads a nil clock as clock.Real()),
+// the clock production's listings run on. A test sets a clocktest.Fake it never moves, so each
+// listing ends with its last key or its caller's context however slowly the machine runs, never on
+// the wall clock.
 func WithScanClock(c clock.Clock) Option {
 	return func(o *options) { o.scanClock = c }
 }
@@ -100,9 +102,6 @@ func Open(ctx context.Context, conn *nats.Conn, opts ...Option) (*Store, error) 
 	o := options{replicas: 1, now: time.Now, log: slog.Default()}
 	for _, opt := range opts {
 		opt(&o)
-	}
-	if o.scanClock == nil {
-		o.scanClock = clock.Real()
 	}
 	if o.readWait <= 0 {
 		o.readWait = ReadTimeout
