@@ -3429,8 +3429,8 @@ describe("the dispatch entry as its own process", () => {
       const { code, stdout, stderr } = await spawnDispatch(argv, entry, {});
       expect({ code, stdout }, argv[0]).toEqual({ code: 2, stdout: "" });
       expect(stderr, argv[0]).toStartWith("dispatch: DISPATCH_HOST is not set.");
-      expect(stderr, argv[0]).toContain("pi-envoy sets omp in an Oh My Pi session");
-      expect(stderr, argv[0]).toContain("set DISPATCH_HOST=omp");
+      expect(stderr, argv[0]).toContain("under Oh My Pi, pi-envoy sets DISPATCH_HOST=omp");
+      expect(stderr, argv[0]).toContain("under Codex, CODEX_THREAD_ID holds the session");
     }
     expect(requests).toEqual([]);
   });
@@ -3828,7 +3828,7 @@ describe("the dispatch CLI's envoy.json", () => {
       // An agent in a Python cell reads this first, if it prints standard error. With a made-up
       // session id, the CLI finds no AskGate record, so the write posts with no review.
       expect(stderr).toContain("From an agent's session, send the command as a bash call.");
-      expect(stderr).toContain("set DISPATCH_SESSION_ID to the id of your own session");
+      expect(stderr).toContain("set DISPATCH_HOST to the host of the session it acts for");
       expect(code).toBe(2);
     }
     expect(requests).toEqual([]);

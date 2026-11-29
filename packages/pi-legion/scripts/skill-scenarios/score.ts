@@ -1648,7 +1648,11 @@ function refusalBlocks(
     // environment of allowlisted names alone, with no session id in it, so the CLI knows no
     // session and logs nothing. withPythonDispatch reads a list-literal call as a command, but its
     // refusal is attributed to that command only when refusalAt finds it; otherwise the cell's
-    // refusals are in its output alone, and each counts once, for the cell.
+    // refusals are in its output alone, and each counts once, for the cell. The CLI prints a
+    // refusal of no session or no Dispatch on stderr alone, so a cell that prints only `r.stdout`
+    // shows nothing of it: a `dispatch` call of such a cell whose output is empty, or holds only an
+    // exit code, is refused too, since with no session to log it no call but `api`, `--help` and
+    // `--dry-run` runs.
     ...calls.flatMap((call) => {
       if (call.step.tool !== "eval") return [];
       if (lines.some((entry) => entry.call === call)) return [];
@@ -1658,15 +1662,33 @@ function refusalBlocks(
         )
       )
         return [];
-      return cliRefusals((results.get(call.step.id)?.text ?? "").replace(EVAL_EXIT, "")).map(
-        (found) => ({
-          where: `eval cell ${call.step.id}, which the CLI logged no call of`,
-          text: found.line,
-          call: call as Call | undefined,
-          op: undefined as number | undefined,
-          at: call.start,
-        })
+      const where = `eval cell ${call.step.id}, which the CLI logged no call of`;
+      const output = (results.get(call.step.id)?.text ?? "").replace(EVAL_EXIT, "");
+      const printed = cliRefusals(output).map((found) => ({
+        where,
+        text: found.line,
+        call: call as Call | undefined,
+        op: undefined as number | undefined,
+        at: call.start,
+      }));
+      if (printed.length > 0) return printed;
+      if (output.replace(/^-?\d+\s*$/gm, "").trim() !== "") return [];
+      const silent = ops.flatMap((op) =>
+        op.kind === "dispatch" &&
+        op.step.id === call.step.id &&
+        op.call.command !== "api" &&
+        op.call.flag("help") === undefined &&
+        op.call.flag("dry-run") === undefined
+          ? [op.call.text]
+          : []
       );
+      return silent.slice(0, 1).map((text) => ({
+        where,
+        text: `${text} printed nothing on stdout: the CLI refuses a call with no session or no Dispatch on stderr alone, exit 2, and this cell printed no stderr`,
+        call: call as Call | undefined,
+        op: undefined as number | undefined,
+        at: call.start,
+      }));
     }),
   ].sort((a, b) => a.at - b.at || (a.op ?? 0) - (b.op ?? 0));
 

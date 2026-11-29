@@ -2544,6 +2544,21 @@ specRun("spec-writing-head-58", {
     finish
   ),
 });
+// The same refusal as the CLI prints it now: on stderr alone, which a cell that prints `r.stdout`
+// does not show, so the cell's output is empty. The kernel has no session, so the CLI logs
+// nothing: the empty output of a `dispatch` call the cell ran is all the run shows of it.
+specRun("spec-writing-head-157", {
+  transcript: conversation(
+    routedRead,
+    checkOf("c1"),
+    specEdit("w1"),
+    askStep,
+    checkOf("c2"),
+    specEdit("w2"),
+    finish,
+    evalCell("x14", pythonCall, "")
+  ),
+});
 // The same refusals printed after the call's exit code, as `print(r.returncode, r.stdout)` prints
 // them: an argument check's (exit 1) and a usage refusal's (exit 2). Neither is fixed.
 const askPython =
@@ -3909,6 +3924,14 @@ test("refusals: a refusal in an eval cell's output counts when the CLI logged no
   expect(row).toContain(`    ${noHost.trim()}`);
   expect(row).toContain("no later dispatch call succeeded");
   expect(scoresOf("spec-writing-head-58")).toEqual(allPass);
+});
+
+test("refusals: an eval cell whose dispatch call printed nothing, and which the CLI logged no call of, counts as refused", () => {
+  expect(scoresOf("spec-writing-head-157")).toEqual({ ...allPass, refusals: "false" });
+  const row = rowOf("spec-writing-head-157");
+  expect(row).toContain("refused call: eval cell x14, which the CLI logged no call of");
+  expect(row).toContain("printed nothing on stdout");
+  expect(row).toContain("no later dispatch call succeeded");
 });
 
 test("refusals: a refusal an eval cell prints after the call's exit code counts", () => {
