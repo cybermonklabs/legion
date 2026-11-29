@@ -566,7 +566,7 @@ func TestTheBrokerBuildsOnePodVerifierForTheListAndKeepsTheNATSAudienceApart(t *
 	t.Run("two listed audiences beside the NATS auth service", func(t *testing.T) {
 		asked, read = nil, nil
 		cfg := load(t, []string{"BROKER_K8S_OIDC_ISSUER=" + cluster.URL(), "BROKER_K8S_OIDC_AUDIENCE=" + podAudienceList}, nats)
-		identities, err := identityboot.Open(t.Context(), cfg, identityboot.KeysFunc(readKeys))
+		identities, err := identityboot.Open(t.Context(), cfg.Identity, readKeys)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -611,7 +611,7 @@ func TestTheBrokerBuildsOnePodVerifierForTheListAndKeepsTheNATSAudienceApart(t *
 
 	t.Run("neither setting", func(t *testing.T) {
 		asked, read = nil, nil
-		identities, err := identityboot.Open(t.Context(), load(t), identityboot.KeysFunc(readKeys))
+		identities, err := identityboot.Open(t.Context(), load(t).Identity, readKeys)
 		if err != nil {
 			t.Fatal(err)
 		}

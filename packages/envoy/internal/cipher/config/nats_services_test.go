@@ -9,6 +9,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/identity/google"
+	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 )
 
 const (
@@ -21,7 +23,7 @@ const (
 
 // inCluster is the Kubernetes service account whose subject is address.
 func inCluster(address string) identity.Account {
-	return identity.Account{Kind: kubernetesAccountKind, Address: address}
+	return identity.Account{Kind: kubernetes.Kind, Address: address}
 }
 
 // Each entry is read as <kind>/<machine id or ->/<* or ->=<account>, the account written as
@@ -35,7 +37,7 @@ func TestParseNATSServicesReadsEachEntry(t *testing.T) {
 	require.Equal(t, []NATSService{
 		{Kind: NATSListener, MachineID: "dev-stack", Account: inCluster(listenerAccount), AllProjects: true, Text: listener},
 		{Kind: NATSDaemon, Account: inCluster(daemonAccount), Text: daemon},
-		{Kind: NATSMeasure, Account: identity.Account{Kind: googleAccountKind, Address: measureAccount}, AllProjects: true, Text: measure},
+		{Kind: NATSMeasure, Account: identity.Account{Kind: google.Kind, Address: measureAccount}, AllProjects: true, Text: measure},
 		{Kind: NATSDispatch, MachineID: "example-dispatch", Account: inCluster("system:serviceaccount:dispatch:dispatch"), AllProjects: true, Text: dispatch},
 		{Kind: NATSWebhookListener, MachineID: "example-webhook", Account: inCluster(webhookListenerAccount), AllProjects: true, Text: webhook},
 	}, services)
@@ -66,7 +68,7 @@ func TestEdgeListenersAreTheEdgeListenerEntries(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []api.EdgeListener{
 		{Account: inCluster(edgeAccount), Projects: []string{"PRIV"}},
-		{Account: identity.Account{Kind: googleAccountKind, Address: "example-edge@example-project.iam.gserviceaccount.com"}, Projects: []string{"OTHER"}},
+		{Account: identity.Account{Kind: google.Kind, Address: "example-edge@example-project.iam.gserviceaccount.com"}, Projects: []string{"OTHER"}},
 	}, NATSCallout{Services: services}.EdgeListeners())
 	require.Empty(t, NATSCallout{}.EdgeListeners())
 }
@@ -183,7 +185,7 @@ func TestParseNATSServicesReadsTheJSReadKind(t *testing.T) {
 	require.Equal(t, []NATSService{
 		{Kind: NATSJSRead, Account: inCluster(worker), AllProjects: true, Text: first},
 		{Kind: NATSJSRead, Account: inCluster(other), AllProjects: true, Text: second},
-		{Kind: NATSJSRead, Account: identity.Account{Kind: googleAccountKind, Address: google}, AllProjects: true, Text: third},
+		{Kind: NATSJSRead, Account: googleAccount(t, google), AllProjects: true, Text: third},
 	}, services)
 	for index, account := range []string{worker, other, google} {
 		require.Equal(t, "jsread/"+account, services[index].Name())
@@ -216,4 +218,15 @@ func TestAnEdgeEntryOfEveryOrTheExchangeProjectsIsRefusedNamingWhy(t *testing.T)
 		_, err := ParseNATSServices("edge-listener/edge-a/" + scope + "=" + edgeAccount)
 		require.ErrorContains(t, err, "an edge listener serves only the projects its entry names", "scope %q", scope)
 	}
+}
+
+// googleAccount is the account a google: entry of a setting parses to, read through the same
+// parse the broker reads its settings with, so this test names no kind of its own.
+func googleAccount(t *testing.T, address string) identity.Account {
+	t.Helper()
+	account, err := ParseAccount("BROKER_NATS_SERVICES", "measure/-/*=google:"+address, "google:"+address)
+	if err != nil {
+		t.Fatalf("ParseAccount(google:%s): %v", address, err)
+	}
+	return account
 }

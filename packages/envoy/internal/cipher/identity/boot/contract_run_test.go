@@ -13,7 +13,7 @@ import (
 
 // TestEachRegisteredProviderRunsTheContract: every identity provider this build registers has a
 // test that calls identitytest.Contract in its own package, so a provider added to the registry
-// with no contract run fails the build (spec R7). It reads each provider package's test files with
+// with no contract run fails the build. It reads each provider package's test files with
 // go/parser, so it sees the call whether or not that package's tests run in the same go test.
 func TestEachRegisteredProviderRunsTheContract(t *testing.T) {
 	kinds := boot.Kinds()

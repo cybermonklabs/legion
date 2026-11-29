@@ -119,7 +119,7 @@ func (p *Provider) workflow(token map[string]any, session string, projects []str
 // would have two answers. The request may name the entry's project or nothing, as for every
 // entry that fixes its project (exchange.EntryProjects).
 func (p *Provider) resultRun(token map[string]any, key resultKey, workflowRef, ref, session string, projects []string) (exchange.Claims, error) {
-	var matched []exchange.ResultWorkflowEntry
+	var matched []ResultEntry
 	for _, entry := range p.results[key] {
 		// New refused every pattern path.Match cannot read, so the error is never set.
 		if ok, _ := path.Match(entry.RefPattern, ref); ok {
@@ -141,7 +141,7 @@ func (p *Provider) resultRun(token map[string]any, key resultKey, workflowRef, r
 	if err != nil {
 		return exchange.Claims{}, err
 	}
-	name, err := exchange.ResolveSession(exchange.ResultSession(key.repository, key.workflow), session, key.repository+"/"+key.workflow)
+	name, err := exchange.ResolveSession(ResultSession(key.repository, key.workflow), session, key.repository+"/"+key.workflow)
 	if err != nil {
 		return exchange.Claims{}, err
 	}

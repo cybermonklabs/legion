@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-jose/go-jose/v4/jwt"
+
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -24,28 +26,78 @@ const SubjectTokenType = oauthwire.SubjectTokenTypeGitHub
 // the exchange accepts.
 const tolerance = time.Hour
 
-// Config is the issuer this provider trusts and the workflows the exchange lists.
+// Config is the issuer this provider trusts and the workflows the exchange lists, as LoadConfig
+// reads them from the broker's environment.
 type Config struct {
-	// Issuer and Audience are BROKER_EXCHANGE_GITHUB_ISSUER and BROKER_EXCHANGE_GITHUB_AUDIENCE;
-	// an empty Issuer registers the subject token type unconfigured.
-	Issuer, Audience string
-	// Keys is the issuer's published key set.
+	// BROKER_EXCHANGE_GITHUB_ISSUER: the issuer of the token a continuous-integration workflow
+	// run presents to the exchange, https://token.actions.githubusercontent.com for runs on
+	// GitHub's own hosts. Set it with BROKER_EXCHANGE_GITHUB_AUDIENCE, or neither, in which case
+	// the broker accepts no workflow token at all.
+	Issuer string
+	// BROKER_EXCHANGE_GITHUB_AUDIENCE: the audience a workflow run's token must carry, the one
+	// the run asks GitHub to mint it for.
+	Audience string
+	// Keys is the issuer's published key set, which the identity registry reads at boot
+	// (identity/boot's Open).
 	Keys *oidc.Keys
-	// Workflows are the exchange's workflow entries.
-	Workflows []exchange.WorkflowEntry
-	// Results are the exchange's result entries, which list a workflow by its repository, its
-	// path and a pattern of the refs whose runs write their project's results and nothing else
-	// (BROKER_EXCHANGE_RESULT_WORKFLOWS).
-	Results []exchange.ResultWorkflowEntry
+	// BROKER_EXCHANGE_WORKFLOWS, BROKER_EXCHANGE_JOB_WORKFLOWS: the GitHub workflows whose runs
+	// exchange their token, BROKER_EXCHANGE_JOB_WORKFLOWS' entries after
+	// BROKER_EXCHANGE_WORKFLOWS' own. BROKER_EXCHANGE_WORKFLOWS lists them as
+	// whitespace-separated <repository>=<workflow path>=<ref>=<project>=<person>[=<session>]
+	// entries, such as
+	// example-org/example-repo=.github/workflows/release.yaml=refs/heads/main=EXAMPLE=ada@example.com.
+	// Each field is compared exactly and nothing is wildcarded: a run of another workflow, or of
+	// this one on another ref, is not this entry. The session is everything after the fifth "=",
+	// so it alone may carry one, and a workflow listed twice is refused. Needs
+	// BROKER_EXCHANGE_GITHUB_ISSUER and BROKER_EXCHANGE_GITHUB_AUDIENCE, whose tokens its runs
+	// present. Unset, no workflow exchanges.
+	//
+	// BROKER_EXCHANGE_JOB_WORKFLOWS: the GitHub workflows whose runs are a job that writes for no
+	// person, whitespace-separated <repository>=<workflow path>=<ref>=<projects>[=<session>]
+	// entries, such as example-org/example-repo=.github/workflows/sweep.yaml=refs/heads/main=public.
+	// The repository, the workflow and the ref are compared exactly, as BROKER_EXCHANGE_WORKFLOWS
+	// compares them, and the projects are spelled as BROKER_EXCHANGE_JOB_ACCOUNTS spells them. The
+	// token minted for a run names the workflow, <repository>/<workflow path>@<ref>, as its service
+	// and no person, holds no OAuth scope, and carries the entry's projects whatever the request
+	// names, as a job account's token does. It writes under the session the entry fixes; an entry
+	// that fixes none requires the run to name its own session. The session is everything after the
+	// fourth "=", so it alone may carry one. Refused at start, naming the setting and the entry: an
+	// entry not of that form or with a blank repository, workflow or ref; a workflow listed twice;
+	// projects of any other spelling; and a workflow BROKER_EXCHANGE_WORKFLOWS lists too, since one
+	// workflow run has one answer. Needs BROKER_EXCHANGE_GITHUB_ISSUER and
+	// BROKER_EXCHANGE_GITHUB_AUDIENCE, whose tokens its runs present. A broker of a build older than
+	// this setting does not read it, so it mints those runs no token at all. Unset, no workflow
+	// exchanges for a job's token.
+	Workflows []WorkflowEntry
+	// BROKER_EXCHANGE_RESULT_WORKFLOWS: the GitHub workflows whose runs write the results of
+	// their project's spec checks and nothing else, whitespace-separated
+	// <repository>=<workflow path>=<ref pattern>=<project>=<person> entries, such as
+	// example-org/example-repo=.github/workflows/ci-results.yaml=refs/heads/*=EXAMPLE=ada@example.com.
+	// The repository and the workflow are compared exactly, as BROKER_EXCHANGE_WORKFLOWS compares
+	// them, and the ref pattern takes every ref it matches (CheckRefPattern), so one entry serves
+	// every branch a project's work runs on. The token minted for a run holds the OAuth scope
+	// oauthwire.ScopeResults and the project scope exchange.ProjectScopeResults, acts for the
+	// person, writes under the workflow's own session (ResultSession) and carries the run itself,
+	// which Dispatch reads to hold the write to that run's commit and job. Every field is
+	// required and none may carry "=", since a result entry fixes no session of its own. Refused
+	// at start, naming the setting and the entry: an entry not of that form or with a blank
+	// field; a ref pattern CheckRefPattern refuses; a repository, workflow and ref pattern listed
+	// twice; and a workflow BROKER_EXCHANGE_WORKFLOWS lists too, since one workflow run has one
+	// answer. Needs BROKER_EXCHANGE_GITHUB_ISSUER and BROKER_EXCHANGE_GITHUB_AUDIENCE, whose
+	// tokens its runs present, and BROKER_PROFILES_FILE, whose results profile makes the
+	// placeholder a run is granted worth anything. A broker of a build older than this setting
+	// does not read it, so it mints those runs no token at all. Unset, no workflow writes
+	// results.
+	Results []ResultEntry
 }
 
 // Provider is the GitHub identity provider of one configuration.
 type Provider struct {
 	config    Config
-	workflows map[workflowKey]exchange.WorkflowEntry
+	workflows map[workflowKey]WorkflowEntry
 	// results are the result entries of each workflow, by its repository and path: the ref is
 	// matched against each entry's pattern, so it is no part of the key.
-	results  map[resultKey][]exchange.ResultWorkflowEntry
+	results  map[resultKey][]ResultEntry
 	listings []exchange.Listing
 }
 
@@ -57,18 +109,18 @@ var _ identity.Provider = (*Provider)(nil)
 // session name. A session name two entries fix is refused where the registry composes every
 // provider's listings (exchange.NewSet), with the same words.
 //
-// A result entry (Config.Results) is refused on top of that for a ref pattern
-// exchange.CheckRefPattern refuses, one workflow listed under one pattern twice, and a workflow
-// Config.Workflows lists too, naming both entries, since its run would have two answers, one
-// token that writes its project and one that writes only its results. Two patterns of one
-// workflow that overlap are not refused here, since which refs they share is no finite list; a
-// run whose ref both match is refused instead (resultRun). A workflow's session
-// (exchange.ResultSession) is listed once, however many patterns it is listed under.
+// A result entry (Config.Results) is refused on top of that for a ref pattern CheckRefPattern
+// refuses, one workflow listed under one pattern twice, and a workflow Config.Workflows lists
+// too, naming both entries, since its run would have two answers, one token that writes its
+// project and one that writes only its results. Two patterns of one workflow that overlap are not
+// refused here, since which refs they share is no finite list; a run whose ref both match is
+// refused instead (resultRun). A workflow's session (ResultSession) is listed once, however many
+// patterns it is listed under.
 func New(c Config) (*Provider, error) {
 	p := &Provider{
 		config:    c,
-		workflows: make(map[workflowKey]exchange.WorkflowEntry, len(c.Workflows)),
-		results:   make(map[resultKey][]exchange.ResultWorkflowEntry, len(c.Results)),
+		workflows: make(map[workflowKey]WorkflowEntry, len(c.Workflows)),
+		results:   make(map[resultKey][]ResultEntry, len(c.Results)),
 	}
 	spelledBy := map[string]string{}
 	exactly := map[resultKey]string{}
@@ -112,7 +164,7 @@ func New(c Config) (*Provider, error) {
 		if strings.TrimSpace(entry.Workflow) == "" {
 			return nil, fmt.Errorf("exchange: %s: the workflow's path is required, since an entry with no path matches no run", where)
 		}
-		if err := exchange.CheckRefPattern(entry.RefPattern); err != nil {
+		if err := CheckRefPattern(entry.RefPattern); err != nil {
 			return nil, fmt.Errorf("exchange: %s: %w", where, err)
 		}
 		if err := exchange.CheckGrant(where, entry.Person, entry.Project, exchange.JobProjects{}, "", false); err != nil {
@@ -129,7 +181,7 @@ func New(c Config) (*Provider, error) {
 			}
 		}
 		if len(listed) == 0 {
-			session := exchange.ResultSession(entry.Repository, entry.Workflow)
+			session := ResultSession(entry.Repository, entry.Workflow)
 			if !exchange.ValidSession(session) {
 				return nil, fmt.Errorf("exchange: %s: the entry writes under the session %s of its workflow, and %s", where, session, exchange.SessionRule)
 			}
@@ -184,11 +236,11 @@ func (p *Provider) ReadSubject(string) (identity.Subject, bool) { return identit
 // Principal is the principal of a workflow named by its address, <repository>/<path>@<ref>.
 func (p *Provider) Principal(address string) string { return "workflow:" + address }
 
-// CallerVerifier verifies a workflow run's token of any audience audiences lists, nil for an
-// empty list. No setting wires a GitHub caller of the API or the NATS auth service; the identity
+// CallerVerifier verifies a workflow run's token of any audience audiences lists; nil on a
+// provider that trusts no issuer and for an empty list, each of which would verify nothing. No setting wires a GitHub caller of the API or the NATS auth service; the identity
 // contract holds it all the same.
 func (p *Provider) CallerVerifier(audiences []string) identity.CallerVerifier {
-	if len(audiences) == 0 {
+	if p.config.Issuer == "" || len(audiences) == 0 {
 		return nil
 	}
 	// NewWithKeysFor refuses only an empty list, which is checked above.
@@ -212,9 +264,16 @@ func (v callerVerifier) VerifyCaller(ctx context.Context, raw string) (identity.
 		WorkflowRef string `json:"workflow_ref"`
 		Ref         string `json:"ref"`
 	}
-	claims, err := v.verifier.VerifyClaims(ctx, raw, &run)
+	// The registered claims beside the run's: a caller carries its issue time where its token has
+	// one, which a consumer holds a token's whole life to (identity.Caller.IssuedAt).
+	var registered jwt.Claims
+	claims, err := v.verifier.VerifyClaims(ctx, raw, &run, &registered)
 	if err != nil {
 		return identity.Caller{}, err
+	}
+	var issued time.Time
+	if registered.IssuedAt != nil {
+		issued = registered.IssuedAt.Time()
 	}
 	path, ok := oauthwire.WorkflowPath(run.WorkflowRef, run.Repository, run.Ref)
 	if !ok {
@@ -222,6 +281,6 @@ func (v callerVerifier) VerifyCaller(ctx context.Context, raw string) (identity.
 	}
 	return identity.Caller{
 		Account: identity.Account{Kind: Kind, Address: run.Repository + "/" + path + "@" + run.Ref},
-		Subject: claims.Subject, Expiry: claims.Expiry,
+		Subject: claims.Subject, IssuedAt: issued, Expiry: claims.Expiry,
 	}, nil
 }

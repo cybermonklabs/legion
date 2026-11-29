@@ -28,12 +28,12 @@ const (
 
 // resultEntry is the result entry of resultsWorkflow for the ref pattern, writing project for
 // person.
-func resultEntry(pattern string) exchange.ResultWorkflowEntry {
-	return exchange.ResultWorkflowEntry{Repository: repository, Workflow: resultsWorkflow, RefPattern: pattern, Project: project, Person: person}
+func resultEntry(pattern string) github.ResultEntry {
+	return github.ResultEntry{Repository: repository, Workflow: resultsWorkflow, RefPattern: pattern, Project: project, Person: person}
 }
 
 // results is the provider of the result entries given, with no exact workflow entry.
-func results(t *testing.T, entries ...exchange.ResultWorkflowEntry) *github.Provider {
+func results(t *testing.T, entries ...github.ResultEntry) *github.Provider {
 	t.Helper()
 	p, err := github.New(github.Config{Results: entries})
 	if err != nil {
@@ -47,11 +47,11 @@ func results(t *testing.T, entries ...exchange.ResultWorkflowEntry) *github.Prov
 func listedWithResults(t *testing.T) *github.Provider {
 	t.Helper()
 	p, err := github.New(github.Config{
-		Workflows: []exchange.WorkflowEntry{
+		Workflows: []github.WorkflowEntry{
 			{Repository: repository, Workflow: workflow, Ref: ref, Project: project, Person: person},
 			{Repository: repository, Workflow: nightly, Ref: ref, Project: project, Person: person, Session: nightlySession},
 		},
-		Results: []exchange.ResultWorkflowEntry{resultEntry(resultsPattern)},
+		Results: []github.ResultEntry{resultEntry(resultsPattern)},
 	})
 	if err != nil {
 		t.Fatalf("github.New: %v", err)
@@ -104,12 +104,12 @@ func sameClaims(got, want exchange.Claims) bool {
 // entry carrying one, naming the entry.
 func TestARefPatternWithAWildcardInItsFirstTwoSegmentsIsRefused(t *testing.T) {
 	for _, good := range []string{"refs/heads/*", "refs/heads/*/*", "refs/heads/*/*/*", "refs/heads/main", "refs/heads/legion/*"} {
-		if err := exchange.CheckRefPattern(good); err != nil {
+		if err := github.CheckRefPattern(good); err != nil {
 			t.Errorf("CheckRefPattern(%q) = %v, want it accepted", good, err)
 		}
 	}
 	for _, bad := range []string{"refs/*/x", "*/heads/x", "refs/h?ads/x", "refs/[h]eads/x", "refs/heads", "refs/heads/", "refs//x", "heads/x/y", "refs/heads/[x", ""} {
-		err := exchange.CheckRefPattern(bad)
+		err := github.CheckRefPattern(bad)
 		if err == nil {
 			t.Errorf("CheckRefPattern(%q) = nil, want a refusal", bad)
 			continue
@@ -118,7 +118,7 @@ func TestARefPatternWithAWildcardInItsFirstTwoSegmentsIsRefused(t *testing.T) {
 			t.Errorf("CheckRefPattern(%q) refused with %q, which does not name the pattern", bad, err)
 		}
 	}
-	p, err := github.New(github.Config{Results: []exchange.ResultWorkflowEntry{resultEntry("refs/*/x")}})
+	p, err := github.New(github.Config{Results: []github.ResultEntry{resultEntry("refs/*/x")}})
 	if err == nil || !strings.Contains(err.Error(), "result entry 1") || !strings.Contains(err.Error(), "refs/*/x") {
 		t.Errorf("New(a result entry of refs/*/x) = %v, %v; want a refusal naming the entry and the pattern", p, err)
 	}
@@ -217,7 +217,7 @@ func TestARunIsReadByItsOwnRefWhereAPathOrABranchHoldsAnAt(t *testing.T) {
 	const atPath = ".github/workflows/ci@probe.yaml"
 	p := results(t,
 		resultEntry(resultsPattern),
-		exchange.ResultWorkflowEntry{Repository: repository, Workflow: atPath, RefPattern: resultsPattern, Project: project, Person: person},
+		github.ResultEntry{Repository: repository, Workflow: atPath, RefPattern: resultsPattern, Project: project, Person: person},
 	)
 	for _, row := range []struct{ name, path, gitRef string }{
 		{"a plain path on a plain branch", resultsWorkflow, "refs/heads/legion/ACME-1"},
@@ -249,20 +249,20 @@ func TestARunIsReadByItsOwnRefWhereAPathOrABranchHoldsAnAt(t *testing.T) {
 func TestAnExactEntryAndAResultEntryForOneWorkflowAreRefusedAtLoad(t *testing.T) {
 	for _, c := range []struct {
 		name    string
-		exact   exchange.WorkflowEntry
-		results exchange.ResultWorkflowEntry
+		exact   github.WorkflowEntry
+		results github.ResultEntry
 	}{
 		{name: "the same branch",
-			exact:   exchange.WorkflowEntry{Repository: repository, Workflow: resultsWorkflow, Ref: "refs/heads/legion/X", Project: project, Person: person},
+			exact:   github.WorkflowEntry{Repository: repository, Workflow: resultsWorkflow, Ref: "refs/heads/legion/X", Project: project, Person: person},
 			results: resultEntry(resultsPattern)},
 		{name: "a branch the pattern does not match",
-			exact:   exchange.WorkflowEntry{Repository: repository, Workflow: resultsWorkflow, Ref: "refs/heads/main", Project: project, Person: person},
+			exact:   github.WorkflowEntry{Repository: repository, Workflow: resultsWorkflow, Ref: "refs/heads/main", Project: project, Person: person},
 			results: resultEntry(resultsPattern)},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			p, err := github.New(github.Config{
-				Workflows: []exchange.WorkflowEntry{c.exact},
-				Results:   []exchange.ResultWorkflowEntry{c.results},
+				Workflows: []github.WorkflowEntry{c.exact},
+				Results:   []github.ResultEntry{c.results},
 			})
 			if err == nil {
 				t.Fatalf("New(%s) = %v, want a refusal", c.name, p)
@@ -289,33 +289,33 @@ func TestAnExactWorkflowTokenCarriesNoCI(t *testing.T) {
 // a ref pattern, its project and its person, every field required; a workflow listed twice under
 // one pattern has two answers; and the session a result entry fixes is a usable name.
 func TestNewRefusesAResultEntryItCannotServe(t *testing.T) {
-	with := func(change func(*exchange.ResultWorkflowEntry)) exchange.ResultWorkflowEntry {
+	with := func(change func(*github.ResultEntry)) github.ResultEntry {
 		entry := resultEntry(resultsPattern)
 		change(&entry)
 		return entry
 	}
 	for _, c := range []struct {
 		name    string
-		entries []exchange.ResultWorkflowEntry
+		entries []github.ResultEntry
 		names   string
 	}{
 		{name: "a repository that is not <owner>/<name>",
-			entries: []exchange.ResultWorkflowEntry{with(func(e *exchange.ResultWorkflowEntry) { e.Repository = "example-repo" })}, names: "result entry 1"},
+			entries: []github.ResultEntry{with(func(e *github.ResultEntry) { e.Repository = "example-repo" })}, names: "result entry 1"},
 		{name: "no workflow path",
-			entries: []exchange.ResultWorkflowEntry{with(func(e *exchange.ResultWorkflowEntry) { e.Workflow = " " })}, names: "result entry 1"},
+			entries: []github.ResultEntry{with(func(e *github.ResultEntry) { e.Workflow = " " })}, names: "result entry 1"},
 		{name: "no ref pattern",
-			entries: []exchange.ResultWorkflowEntry{with(func(e *exchange.ResultWorkflowEntry) { e.RefPattern = "" })}, names: "result entry 1"},
+			entries: []github.ResultEntry{with(func(e *github.ResultEntry) { e.RefPattern = "" })}, names: "result entry 1"},
 		{name: "no project",
-			entries: []exchange.ResultWorkflowEntry{with(func(e *exchange.ResultWorkflowEntry) { e.Project = "" })}, names: "result entry 1"},
+			entries: []github.ResultEntry{with(func(e *github.ResultEntry) { e.Project = "" })}, names: "result entry 1"},
 		{name: "no person",
-			entries: []exchange.ResultWorkflowEntry{with(func(e *exchange.ResultWorkflowEntry) { e.Person = " " })}, names: "result entry 1"},
+			entries: []github.ResultEntry{with(func(e *github.ResultEntry) { e.Person = " " })}, names: "result entry 1"},
 		{name: "a workflow path too long for the session it fixes",
-			entries: []exchange.ResultWorkflowEntry{with(func(e *exchange.ResultWorkflowEntry) {
+			entries: []github.ResultEntry{with(func(e *github.ResultEntry) {
 				e.Workflow = ".github/workflows/" + strings.Repeat("w", exchange.MaxSessionBytes) + ".yaml"
 			})},
 			names: "result entry 1"},
 		{name: "one workflow and pattern twice",
-			entries: []exchange.ResultWorkflowEntry{resultEntry(resultsPattern), with(func(e *exchange.ResultWorkflowEntry) { e.Project = "OTHER" })}, names: "result entry 2"},
+			entries: []github.ResultEntry{resultEntry(resultsPattern), with(func(e *github.ResultEntry) { e.Project = "OTHER" })}, names: "result entry 2"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			p, err := github.New(github.Config{Results: c.entries})
@@ -329,8 +329,8 @@ func TestNewRefusesAResultEntryItCannotServe(t *testing.T) {
 	}
 	// A session name two entries fix is refused where the registry composes the listings, as it
 	// is for every other entry of this provider (build).
-	exact := exchange.WorkflowEntry{Repository: repository, Workflow: workflow, Ref: ref, Project: project, Person: person, Session: resultsSession}
-	p, err := github.New(github.Config{Workflows: []exchange.WorkflowEntry{exact}, Results: []exchange.ResultWorkflowEntry{resultEntry(resultsPattern)}})
+	exact := github.WorkflowEntry{Repository: repository, Workflow: workflow, Ref: ref, Project: project, Person: person, Session: resultsSession}
+	p, err := github.New(github.Config{Workflows: []github.WorkflowEntry{exact}, Results: []github.ResultEntry{resultEntry(resultsPattern)}})
 	if err != nil {
 		t.Fatalf("github.New: %v", err)
 	}

@@ -6,7 +6,6 @@ import (
 	"maps"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -30,7 +29,7 @@ func audiences(t *testing.T) audienceRig {
 	}
 	p, err := kubernetes.New(kubernetes.Config{
 		Issuer: issuer.URL(), Keys: keys,
-		Accounts: []exchange.AccountEntry{{Account: workerAccount, Project: project, Person: person}},
+		Accounts: []kubernetes.AccountEntry{{Account: workerAccount, Project: project, Person: person}},
 	})
 	if err != nil {
 		t.Fatalf("kubernetes.New: %v", err)

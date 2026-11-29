@@ -126,21 +126,21 @@ func TestStoredPrincipalsStayValid(t *testing.T) {
 // code decides that caller as today's broker decided it.
 func storedProviders(t *testing.T, row recordedRow) *identity.Registry {
 	t.Helper()
-	var accounts []exchange.AccountEntry
-	var reads []exchange.ReadEntry
-	var workflows []exchange.WorkflowEntry
-	var machines []exchange.GoogleEntry
+	var accounts []kubernetes.AccountEntry
+	var reads []kubernetes.ReadEntry
+	var workflows []github.WorkflowEntry
+	var machines []google.GoogleEntry
 	c := row.Caller
 	switch {
 	case c.Kind == "kubernetes" && c.Service != "" && c.PodUID != "" && c.Person == "" && row.Column == columnBinding:
-		reads = append(reads, exchange.ReadEntry{Account: c.Account, Service: c.Service, Session: c.Session})
+		reads = append(reads, kubernetes.ReadEntry{Account: c.Account, Service: c.Service, Session: c.Session})
 	case c.Kind == "kubernetes" && c.Account != "":
-		accounts = append(accounts, exchange.AccountEntry{Account: c.Account, Project: storedProject, Person: storedPerson})
+		accounts = append(accounts, kubernetes.AccountEntry{Account: c.Account, Project: storedProject, Person: storedPerson})
 	case c.Kind == "github":
-		workflows = append(workflows, exchange.WorkflowEntry{Repository: c.Repository, Workflow: c.Workflow, Ref: c.Ref, Project: storedProject, Person: c.Person})
+		workflows = append(workflows, github.WorkflowEntry{Repository: c.Repository, Workflow: c.Workflow, Ref: c.Ref, Project: storedProject, Person: c.Person})
 	}
 	if account := machineAccountOf(c); account != "" {
-		machines = append(machines, exchange.GoogleEntry{Account: account, Service: c.Service, Project: storedProject, Person: storedPerson})
+		machines = append(machines, google.GoogleEntry{Account: account, Service: c.Service, Project: storedProject, Person: storedPerson})
 	}
 	pods, err := kubernetes.New(kubernetes.Config{Accounts: accounts, Reads: reads})
 	if err != nil {
@@ -191,6 +191,8 @@ func decided(t *testing.T, row recordedRow, registry *identity.Registry) exchang
 	var kind identity.Kind
 	switch c.Kind {
 	case "devbox":
+		// Every recorded row was a full member's: a restricted member's machine is held to one
+		// named project (exchange.ApproverRestricted), which no row here carries.
 		claims, err := registry.Policy().Machine("00000000-0000-4000-8000-000000000001", c.Person, c.Session, nil, exchange.ApproverUnrestricted, nil)
 		if err != nil {
 			t.Fatalf("the set's decision of a dev box session: %v", err)
@@ -375,7 +377,7 @@ func storedEnrollment(t *testing.T, row recordedRow) (*enroll.Service, enroll.Cr
 	}
 	pods, err := kubernetes.New(kubernetes.Config{
 		Issuer: issuer.URL(), Keys: keys,
-		Accounts: []exchange.AccountEntry{{Account: c.Account, Project: storedProject, Person: storedPerson}},
+		Accounts: []kubernetes.AccountEntry{{Account: c.Account, Project: storedProject, Person: storedPerson}},
 	})
 	if err != nil {
 		t.Fatalf("kubernetes.New: %v", err)
