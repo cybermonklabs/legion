@@ -298,7 +298,10 @@ export function ReferenceTriggers({ keys }: { keys: RefObject<ReferenceKeys | nu
 
   // Each row by its id: assistant-ui's items carry an item's words alone, and what a row writes
   // and whether it holds parts are the picker's row's.
-  const rows = useMemo(() => new Map(picker.rows.map((row) => [row.id, row])), [picker.rows]);
+  const rows = useMemo(
+    () => new Map((picker.selectionPending ? [] : picker.rows).map((row) => [row.id, row])),
+    [picker.rows, picker.selectionPending]
+  );
   const items = useMemo<Unstable_TriggerItem[]>(
     () =>
       [...rows.values()].map((row) => ({
@@ -372,6 +375,18 @@ export function ReferenceTriggers({ keys }: { keys: RefObject<ReferenceKeys | nu
         // the library reads Escape on a capture listener of the document, which runs first.
         const { isComposing, keyCode } = event.nativeEvent;
         if (event.key === "Enter" && !isComposing && keyCode === 229) event.preventDefault();
+        return;
+      }
+      if (
+        pickerNow.current.selectionPending &&
+        !event.shiftKey &&
+        (event.key === "Enter" || event.key === "Tab")
+      ) {
+        event.stopPropagation();
+        if (event.key === "Enter") {
+          event.preventDefault();
+          event.currentTarget.form?.requestSubmit();
+        }
         return;
       }
       // Escape shuts the open list, which assistant-ui has already done by the time this handler

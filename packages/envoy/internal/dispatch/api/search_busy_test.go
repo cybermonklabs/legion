@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/embed"
 )
 
 type heldSearchEmbedder struct {
@@ -85,13 +85,14 @@ func TestSearchBusyAnswersAtOnce(t *testing.T) {
 	if len(lines) != 1 || !strings.Contains(lines[0], "search_shape=busy") {
 		t.Errorf("v2 busy search wrote request lines %v, want one with search_shape=busy", lines)
 	}
-	_, localErr := srv.relatedMeaningSearch(t.Context(), "", relatedTerms{}, queryVector(), nil)
+	local := srv.relatedMeaningStage(t.Context(), nil, "", "sextant", nil, nil, false)
+	if local.reason != relatedReasonMeaningBusy {
+		t.Errorf("related stage returned %q with all four slots held, want %q", local.reason, relatedReasonMeaningBusy)
+	}
 	_, crossErr := srv.relatedOtherProjects(t.Context(), queryVector(), "ACME", e.Identity(), nil)
-	for _, err := range []error{localErr, crossErr} {
-		var refusal *apiError
-		if !errors.As(err, &refusal) || refusal.code != apicode.SearchBusy {
-			t.Errorf("related meaning search returned %v with all four slots held, want SEARCH_BUSY", err)
-		}
+	var crossRefusal *apiError
+	if !errors.As(crossErr, &crossRefusal) || crossRefusal.code != apicode.SearchBusy {
+		t.Errorf("cross-project related search returned %v with all four slots held, want SEARCH_BUSY", crossErr)
 	}
 	if response := searchRequest(t, handler, "q=sextant&keywords_only=true"); response.Code != http.StatusOK {
 		t.Fatalf("keyword-only search refused: %d %s", response.Code, response.Body)

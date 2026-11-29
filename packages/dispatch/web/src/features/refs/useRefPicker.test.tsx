@@ -817,6 +817,29 @@ test("a query typed on past a space keeps its first word's rows until its own an
   await waitFor(() => expect(drawnRows()).toEqual(["Issues: Relay drops a reply"]));
 });
 
+test("Enter cannot insert a held first-word result over the rest of the sentence", async () => {
+  const user = userEvent.setup();
+  const later = Promise.withResolvers<void>();
+  renderHost({
+    searchAnswer: async (query) => {
+      if (query === "relay") return searchResponse(hitRows);
+      await later.promise;
+      return searchResponse([]);
+    },
+  });
+  try {
+    const comment = await field();
+    await user.click(comment);
+    await user.keyboard("#relay");
+    await waitFor(() => expect(drawnRows()).toContain("Issues: Relay drops a reply"));
+    await user.keyboard(" is broken{Enter}");
+    expect(comment.value).toContain("#relay is broken");
+    expect(comment.value).not.toContain("dispatch://");
+  } finally {
+    later.resolve();
+  }
+});
+
 // An answer of the trigger the reader already picked from is no row of the next one: shown
 // while the next query's answer is out, it would be what Tab takes.
 test("a new trigger shows no row of the trigger before it while its own answer is out", async () => {

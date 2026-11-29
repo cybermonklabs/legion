@@ -1,3 +1,6 @@
+/** Its one row times a signed-in deployed Dispatch: the time from a keystroke to a selectable
+ *  picker row, which the server's keyword search answers from that deployment's own data. The
+ *  row depends on what the server decides and on a clock, and a recording cannot answer either. */
 import { expect, test } from "@playwright/test";
 import { p95, readSearchQueries, searchQueryClasses } from "../scripts/search-speed-input";
 import type { SearchResponse } from "../web/src/api/types";
@@ -11,8 +14,8 @@ test.use({ trace: "off", screenshot: "off", video: "off" });
 // This driver measures a signed-in deployment. It never seeds or resets the database.
 test("a selectable keyword result appears within 400 ms of typing", async ({ browser }) => {
   test.skip(
-    !process.env.PLAYWRIGHT_BASE_URL,
-    "Use the deployed browser check with private inputs and sign-in state."
+    !process.env.DISPATCH_SEARCH_ISSUE,
+    "Set DISPATCH_SEARCH_ISSUE to opt into the deployed timing check."
   );
   test.setTimeout(15 * 60_000);
   const base = process.env.PLAYWRIGHT_BASE_URL;

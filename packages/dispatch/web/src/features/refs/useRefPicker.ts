@@ -91,6 +91,8 @@ export interface RefPicker {
   readonly state: RefPickerState;
   /** Why a meaning search was refused, while the keyword rows stay available. */
   readonly searchFailure?: string;
+  /** Earlier rows may still be visible, but cannot replace the current draft. */
+  readonly selectionPending?: boolean;
   /** What the live registry read behind the agent and role rows is, so the reader is never
    *  left reading a missing Agents group as an absence. */
   readonly parties: RefPickerParties;
@@ -626,9 +628,12 @@ export function useRefPicker({
     (door === "parties" || hasAnswer);
   if (closeEmptyQuery && trigger !== undefined) setDismissed(trigger);
   const visible = open && !closeEmptyQuery;
+  const selectionPending = searching && wordsToFind.includes(" ") && !hasAnswer;
 
   const insertion = (row: RefPickerRow | undefined): RefPickerInsertion | undefined =>
-    row === undefined || trigger === undefined ? undefined : insertionFor(row, trigger, caret);
+    selectionPending || row === undefined || trigger === undefined
+      ? undefined
+      : insertionFor(row, trigger, caret);
 
   const pressKey = (key: string): RefPickerKeyResult => {
     if (!visible || trigger === undefined) return { action: "ignored" };
@@ -669,6 +674,7 @@ export function useRefPicker({
         : undefined,
     open: visible,
     searchFailure,
+    selectionPending,
     openParts: (id: string) => {
       const row = ordered.find((candidate) => candidate.id === id);
       if (row?.parts !== undefined) setOpenedId(row.id);

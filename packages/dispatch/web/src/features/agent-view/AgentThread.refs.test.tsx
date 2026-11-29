@@ -529,6 +529,25 @@ test("a trigger whose answer is empty stays shut while the reader types on", asy
   await waitFor(() => expect(pane?.sent).toEqual(["see #relay and on"]));
 });
 
+test("Enter sends the draft while a later query still has no selectable answer", async () => {
+  const user = userEvent.setup();
+  const input = renderThread();
+  const later = Promise.withResolvers<void>();
+  pane?.search.mockImplementation(async (query) => {
+    if (query === "relay") return searchResponse(hitRows);
+    await later.promise;
+    return searchResponse([]);
+  });
+  try {
+    await type(user, input, "#relay");
+    await waitFor(() => expect(drawnRows()).toEqual(["Issues: Relay drops a reply"]));
+    await user.keyboard(" is broken{Enter}");
+    await waitFor(() => expect(pane?.sent).toEqual(["#relay is broken"]));
+  } finally {
+    later.resolve();
+  }
+});
+
 test("a picked agent is written as the mention that names it", async () => {
   const user = userEvent.setup();
   const input = renderThread();

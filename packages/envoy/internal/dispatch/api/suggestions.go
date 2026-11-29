@@ -98,6 +98,7 @@ const (
 	relatedReasonNoEmbedder        = "no_embedder"
 	relatedReasonMeaningTimeout    = "meaning_timeout"
 	relatedReasonEmbedFailed       = "embed_failed"
+	relatedReasonMeaningBusy       = "meaning_busy"
 	relatedReasonMeaningFailed     = "meaning_failed"
 	relatedReasonKeywordsRequested = "keywords_only_requested"
 	relatedReasonTooManyBlocks     = "too_many_blocks"
@@ -666,6 +667,10 @@ func (s *server) relatedMeaningStage(
 		}
 		return relatedStage{reason: reason}
 	}
+	if refusal := s.admitMeaningSearch(); refusal != nil {
+		return failed(relatedReasonMeaningBusy, refusal)
+	}
+	defer s.meaningSearches.Add(-1)
 	vector, err := s.embedQuery(ctx, text)
 	if err != nil {
 		return failed(relatedReasonEmbedFailed, err)
@@ -740,10 +745,6 @@ func (s *server) awaitCrossProject(meaningCtx context.Context, cross <-chan []mo
 func (s *server) relatedMeaningSearch(
 	ctx context.Context, project string, picked relatedTerms, vector []float32, excluded []string,
 ) (model.SearchResponse, error) {
-	if refusal := s.admitMeaningSearch(); refusal != nil {
-		return model.SearchResponse{}, refusal
-	}
-	defer s.meaningSearches.Add(-1)
 	tx, err := s.beginMeaningScan(ctx)
 	if err != nil {
 		return model.SearchResponse{}, err
@@ -847,6 +848,8 @@ func relatedKeywordsOnlyNote(reason string, meaningAllowance time.Duration) stri
 		return "meaning search did not answer within " + meaningAllowance.String()
 	case relatedReasonEmbedFailed:
 		return "the text could not be embedded for meaning search"
+	case relatedReasonMeaningBusy:
+		return "meaning search is busy"
 	case relatedReasonMeaningFailed:
 		return "meaning search failed"
 	case relatedReasonKeywordsRequested:

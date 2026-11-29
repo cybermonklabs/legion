@@ -16,7 +16,6 @@ import { RefKindIcon } from "./kind-icons";
 import { PlainText } from "./plain-text";
 import {
   REF_PICKER_DEFAULT_WORDS,
-  REF_PICKER_KIND_NAMES,
   REF_PICKER_TEXT_MAX,
   type RefPickerAgent,
   type RefPickerInsertion,
@@ -340,7 +339,7 @@ export function RefPickerList({
         {sessionLine(one)}
       </span>
       <RefPartsControl picker={picker} row={one} words={words} />
-      <span className="sr-only"> {REF_PICKER_KIND_NAMES[one.kind]}</span>
+      <span className="sr-only"> {words.kinds[one.kind]}</span>
     </div>
   );
   return (

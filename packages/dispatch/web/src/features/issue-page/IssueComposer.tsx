@@ -135,6 +135,7 @@ const TARGET_STATE_WORDS: AgentStateWords = {
  *  its short form (`sessionNames`, decision 548). */
 const PICKER: RefPickerWords = {
   instruction: BOX_PICKER_LINES.instruction,
+  kinds: BOX_PICKER_NAMES.kinds,
   label: BOX_PICKER_NAMES.label,
   marks: TARGET_STATE_WORDS,
   parties: BOX_PICKER_LINES.agents,

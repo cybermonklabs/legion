@@ -73,7 +73,8 @@ export const REF_PICKER_SEARCH_LIMIT = 8;
 export const REF_PICKER_TEXT_MAX = 120;
 
 /** What one row of each kind is, which is the label its icon carries for a reader who cannot
- *  see it (`RefKindIcon`). */
+ *  see it (`RefKindIcon`), and the kind a row is read as wherever its host has no words of its
+ *  own (`RefPickerWords.kinds`). */
 export const REF_PICKER_KIND_NAMES: Record<RefPickerKind, string> = {
   agent: "Agent",
   ask: "Ask",
@@ -514,16 +515,19 @@ export const REF_PICKER_INSTRUCTION = `Type two characters to search ${SEARCHED_
 const REF_PICKER_STOPPED_ROLE = "not running, not told";
 
 /**
- * Every word the picker draws, by what draws it: the list's accessible name (`label`), the
- * heading over each kind's rows, the instruction row, each kind of parts' control and the line
- * under an opened row that holds none, the line of each listing state with no rows, the line of
- * each state of the agent and role rows' own source, and what a role's row says of a role no
- * running session holds (`stoppedRole`). A host that draws the picker in words of its own - the
- * issue page's box, through its look (`OutlineLook.picker`) - hands the field a table of its own;
- * every other host draws `REF_PICKER_DEFAULT_WORDS`.
+ * Every word the picker draws, by what draws it: the list's accessible name (`label`), the name
+ * a screen reader hears each row's kind by (`kinds`), the instruction row, each kind of parts'
+ * control and the line under an opened row that holds none, the line of each listing state with
+ * no rows, the line of each state of the agent and role rows' own source, and what a role's row
+ * says of a role no running session holds (`stoppedRole`). A host that draws the picker in words
+ * of its own - the issue page's box, through its look (`OutlineLook.picker`) - hands the field a
+ * table of its own; every other host draws `REF_PICKER_DEFAULT_WORDS`.
  */
 export interface RefPickerWords {
   readonly label: string;
+  /** The kind of each row, read after the row's own words, since the flat list draws no heading
+   *  over a kind's rows (`RefPickerList`). */
+  readonly kinds: Readonly<Record<RefPickerKind, string>>;
   readonly instruction: string;
   readonly parts: Readonly<
     Record<RefPickerParts["kind"], { readonly control: string; readonly none: string }>
@@ -546,6 +550,7 @@ export interface RefPickerWords {
  *  and the refilling notice every view of the agent list says (`AGENT_LIST_REFILLING`). */
 export const REF_PICKER_DEFAULT_WORDS: RefPickerWords = {
   instruction: REF_PICKER_INSTRUCTION,
+  kinds: REF_PICKER_KIND_NAMES,
   label: "References",
   parties: { ...REF_PICKER_PARTY_WORDS, refilling: AGENT_LIST_REFILLING },
   parts: REF_PICKER_PARTS_WORDS,
