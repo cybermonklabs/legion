@@ -172,9 +172,11 @@ func publishRefusalsOf(client *bus.Client, subject string) <-chan error {
 // (WithPublishAcknowledgementClock), whose deadline is later by the time between the two, so the
 // first ends the wait. The row hands both options one clocktest.Fake, so neither bound runs on the
 // wall clock, and waits until the server's refusal of the publish has reached the client and the
-// client's handler has recorded it (publishRefusalsOf); then both bounds are armed on the fake
-// (AwaitArmedCountAt), and the row moves the fake to them, which ends the wait. Each wait is the
-// shared one's, and the row reads no duration.
+// client's handler has recorded it (publishRefusalsOf), then until both bounds are armed on the
+// fake, and moves the fake to them, which ends the wait. Each of those two waits reads the
+// publish's answer too (failIfReturned), so a publish that returned before them fails the row at
+// once and prints that answer, where a wait for the fact alone would run on until testwait gives up
+// near the test binary's deadline. Each wait is the shared one's, and the row reads no duration.
 //
 // The granted publish is answered by the stream alone: its client hands both options a fake the
 // row never moves (clocktest.Held), so neither arm of its bound ends it however long the stream
@@ -201,9 +203,27 @@ func TestPublishReportsAJetStreamPublishNATSDenies(t *testing.T) {
 	refused := publishRefusalsOf(denied, topic)
 	answered := make(chan error, 1)
 	go func() { answered <- denied.Publish(envelope) }()
-	testwait.Receive(t, "control: the server's refusal of the denied publish, recorded by the client", refused)
+	testwait.Until(t, "control: the server's refusal of the denied publish, recorded by the client", func() (struct{}, bool) {
+		failIfReturned(t, "the denied publish", "the client recorded the server's refusal of it", answered)
+		select {
+		case <-refused:
+			return struct{}{}, true
+		default:
+			return struct{}{}, false
+		}
+	})
 	end := start.Add(bus.PublishBound)
-	fake.AwaitArmedCountAt(t, "the denied publish's bound, on the client's clock and on its acknowledgement clock", end, 2)
+	testwait.Until(t, "the denied publish's bound to be armed on the client's clock and on its acknowledgement clock (the last read is the deadlines armed on the fake)", func() ([]time.Time, bool) {
+		failIfReturned(t, "the denied publish", "its bound was armed on both clocks", answered)
+		armed := fake.Armed()
+		atEnd := 0
+		for _, at := range armed {
+			if at.Equal(end) {
+				atEnd++
+			}
+		}
+		return armed, atEnd >= 2
+	})
 	fake.Set(end)
 	err := testwait.Receive(t, "the denied publish to answer once its bound ended", answered)
 	if !errors.Is(err, bus.ErrPublishDenied) || !errors.Is(err, natsgo.ErrPermissionViolation) {
@@ -263,15 +283,15 @@ func TestStartRequestStoredToReportsAForwardNATSDenies(t *testing.T) {
 }
 
 // A window's Request the server denies answers the denial at once, not as a Request nobody
-// answered. The Request's timeout never fires here (WithRequestExpiry hands it a channel nothing
-// sends on), so only the denial can answer it: a Request that waited for its timeout instead would
-// wait until the shared wait gives up, which fails the row naming the answer it waited for.
+// answered. The Request's timeout runs on a fake clock the row never moves
+// (WithPublishAcknowledgementClock), so it never fires, and only the denial can answer the Request:
+// a Request that waited for its timeout instead would wait until the shared wait gives up, which
+// fails the row naming the answer it waited for.
 func TestAWindowRequestReportsAForwardNATSDenies(t *testing.T) {
 	t.Parallel()
-	client, _ := grantedClient(t, bus.WithRequestExpiry(func(time.Time) (<-chan time.Time, func()) {
-		return make(chan time.Time), nil
-	}))
-	// The timeout's timer never fires here; it still bounds the Request's flush.
+	client, _ := grantedClient(t, bus.WithPublishAcknowledgementClock(clocktest.New(time.Now())))
+	// The timeout's timer, on the fake, never fires here; it still bounds the Request's flush, on
+	// the wall clock.
 	answered := client.WindowUntil(nil).Request(deniedRole, roleEnvelope(deniedRole), bus.RequestOptions{MsgID: bus.ForwardMsgID("denied", deniedRole), Timeout: 2 * time.Second})
 	if err := testwait.Receive(t, "the denied Request to be answered, which its timeout never does here", answered); !errors.Is(err, bus.ErrPublishDenied) || errors.Is(err, bus.ErrNotAcknowledged) {
 		t.Fatalf("denied Request answered %v, want ErrPublishDenied", err)

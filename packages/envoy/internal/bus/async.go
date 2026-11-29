@@ -615,15 +615,13 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 		if begins := w.requestWaitBegins.Load(); begins != nil {
 			(*begins)(replies)
 		}
+		// The timeout fires on the acknowledgement clock a test gave the client
+		// (WithPublishAcknowledgementClock), and otherwise on a timer at the request's deadline.
 		var expired <-chan time.Time
-		var flushSettled func()
-		if expiry := w.client.requestExpiry; expiry != nil {
-			expired, flushSettled = expiry(deadline)
-		}
 		var acknowledgementDue <-chan struct{}
 		if ackWait != nil {
 			acknowledgementDue = ackWait.Done()
-		} else if expired == nil {
+		} else {
 			timer := time.NewTimer(time.Until(deadline))
 			defer timer.Stop()
 			expired = timer.C
@@ -667,8 +665,10 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 				if settled := settleFlush(err); settled != nil {
 					return settled
 				}
-				if flushSettled != nil {
-					flushSettled()
+				if mark := w.client.requestFlushSettled; mark != nil {
+					// A test's mark of the settled flush (WithRequestFlushSettled, export_test.go),
+					// on a goroutine of its own, so it never holds this wait or its timeout.
+					go mark(subject)
 				}
 			case reply := <-replies:
 				if settled, err := outcome(reply); settled {

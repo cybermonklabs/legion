@@ -55,7 +55,7 @@ type connectOpts struct {
 	beforeRequestFlush          func()
 	beforeCoreSendFlush         func()
 	afterCoreSendFlush          func()
-	requestExpiry               func(deadline time.Time) (expired <-chan time.Time, flushSettled func())
+	requestFlushSettled         func(subject string)
 	background                  bool
 	silentCutDetection          bool
 	promptReconnect             bool
@@ -608,13 +608,14 @@ type Client struct {
 	// session of the connection than the one the send began in.
 	beforeCoreSendFlush func()
 	afterCoreSendFlush  func()
-	// requestExpiry, when not nil, gives each Request the channel its timeout fires on, in place of
-	// a timer at the request's deadline, or nil to keep that timer, and a func the request calls
-	// once it has settled a flush that returned before its timeout fired, or nil (window.request).
-	// It is nil outside tests: a test sets it (WithRequestExpiry, export_test.go) to choose which
-	// of the request's timeout and its flush it settles first, so the order of the two is the
-	// test's and not the scheduler's.
-	requestExpiry func(deadline time.Time) (expired <-chan time.Time, flushSettled func())
+	// requestFlushSettled, when not nil, is started on a goroutine of its own, with the Request's
+	// subject, once a Request has settled a flush that returned before its timeout fired and left
+	// the request unanswered (window.request). It is nil outside tests: a test sets it
+	// (WithRequestFlushSettled, export_test.go) to move the Request's acknowledgement clock
+	// (WithPublishAcknowledgementClock) past its timeout only once the flush is settled, so the
+	// order of the two is the test's and not the scheduler's. It marks the flush alone: the timeout
+	// stays on the acknowledgement clock, and the mark neither fires, delays nor replaces it.
+	requestFlushSettled func(subject string)
 	// closedHook, when not nil, runs at the start of onClosed, before the recovery a close starts.
 	// It is nil outside tests: a test sets it (WithClosedHook, export_test.go) to hold the work a
 	// close sets off, so a caller that returned before that work ran is caught reading too early.
@@ -991,7 +992,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		clock:                       opts.clock,
 		requestWait:                 opts.requestWait,
 		connectedVersion:            opts.connectedVersion,
-		requestExpiry:               opts.requestExpiry,
+		requestFlushSettled:         opts.requestFlushSettled,
 		closedHook:                  opts.closedHook,
 		closeSettleBound:            opts.closeSettleBound,
 		stopCh:                      make(chan struct{}),

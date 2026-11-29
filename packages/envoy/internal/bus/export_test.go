@@ -78,19 +78,15 @@ func WithAfterCoreSendFlush(after func()) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.afterCoreSendFlush = after })
 }
 
-// WithRequestExpiry has each Request's timeout fire when the channel expiry returns for it does,
-// in place of a timer at the request's deadline; a nil channel keeps that timer. The func expiry
-// returns beside it, when not nil, runs once the Request has settled a flush that returned before
-// its timeout fired, on the Request's own goroutine: a test that fires the timeout from it has the
-// Request settle the flush first, every time. A Request whose timeout fires while its flush has
-// not returned waits for the flush. Its deadline bounds what follows the flush's take of nats.go's
-// connection lock, from the moment nats.go lets the flush take it (confirmFlushed): a flush that
-// waited X for the lock waits for the server's answer until X after the deadline. So a test that
-// fires the timeout at once and gives the Request a long deadline has the flush's verdict in the
-// answer however late the scheduler runs the flush. It is compiled into the package's tests only;
-// no production connect can set it.
-func WithRequestExpiry(expiry func(deadline time.Time) (expired <-chan time.Time, flushSettled func())) ConnectOption {
-	return clientOption(func(o *connectOpts) { o.requestExpiry = expiry })
+// WithRequestFlushSettled starts settled, with the Request's subject, on a goroutine of its own
+// once a Request has settled a flush that returned before its timeout fired and left the request
+// unanswered (window.request), so a test that moves the Request's acknowledgement clock
+// (WithPublishAcknowledgementClock) past the timeout only once settled has run for that subject
+// has the Request settle the flush first, every time. It marks the flush alone: the timeout stays
+// on the acknowledgement clock, and the mark neither fires, delays nor replaces it. It is compiled
+// into the package's tests only; no production connect can set it.
+func WithRequestFlushSettled(settled func(subject string)) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.requestFlushSettled = settled })
 }
 
 // WithClosedHook runs hook at the start of the client's handling of each close of a connection it

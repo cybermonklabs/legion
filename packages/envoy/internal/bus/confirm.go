@@ -219,8 +219,11 @@ func observeWithin(ctx context.Context, conn *nats.Conn) (connState, bool) {
 // unless the client has a window clock, in which case the context carries the request's wall
 // deadline. If the request times out before the flush returns, it waits for the flush's result,
 // unless a reply already settled the request or the window's connection is lost (window.request).
-// In production the request's wall deadline sets the flush's time budget.
-// A test's requestExpiry or acknowledgement clock can end the answer wait before that deadline.
+// In production the request's wall deadline sets the flush's time budget, and the request's
+// timeout fires at that same deadline. A test's acknowledgement clock
+// (WithPublishAcknowledgementClock) can fire the timeout before it, and the timeout then waits for
+// the flush, whose budget is still what was left of the wall deadline, run on the window clock
+// when the client has one (flushWithin).
 //
 // One change goes unseen: the last error set to a shared nats.go value (ErrSlowConsumer,
 // ErrMaxSubscriptionsExceeded), then this publish's violation, then that same value again, all

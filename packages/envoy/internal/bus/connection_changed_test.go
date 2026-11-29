@@ -21,10 +21,12 @@ import (
 //
 // The row stops its server and waits for the client's disconnect hook, so the disconnect's own
 // event is behind it (cutUntilDisconnected), then publishes on a goroutine of its own. Once the
-// publish's wait has armed its recheck on the fake, so it waits, and while it has not returned, the
-// row starts the server again; the client redials shortReconnectWait apart (WithReconnectWait), and
-// no verdict reads how long that took. Once nats.go reads the connection as connected, the publish
-// returns nil with the fake still where it began: the reconnect's event woke it, not its recheck.
+// publish's wait has armed its recheck on the fake, so it waits (the row's wait for that arm reads
+// the publish's end too, so a publish that returned first fails the row at once and prints its
+// answer: awaitArmedWhileRunning), and while it has not returned, the row starts the server again;
+// the client redials shortReconnectWait apart (WithReconnectWait), and no verdict reads how long
+// that took. Once nats.go reads the connection as connected, the publish returns nil with the fake
+// still where it began: the reconnect's event woke it, not its recheck.
 // Its wait loop passed once (reconnectWaits): no connection event comes between the disconnect and
 // the reconnect, and the reconnect's event finds the connection connected, so a second pass would
 // be one no event made.
@@ -48,7 +50,7 @@ func TestAPublishWaitingForAReconnectWakesOnTheReconnect(t *testing.T) {
 		item := contracts.Envelope{EventID: "evt-reconnect-wake", Topic: "notifications.role.reconnect-wake"}
 		return struct{}{}, client.PublishCoreContext(context.Background(), item.Topic, item)
 	})
-	fake.AwaitArmedAt(t, "the publish's recheck of the connection, armed as its wait for the reconnect blocks", start.Add(reconnectRecheck))
+	awaitArmedWhileRunning(t, fake, start.Add(reconnectRecheck), "the publish's recheck of the connection, armed as its wait for the reconnect blocks", published)
 	if published.ended() {
 		t.Fatalf("the publish returned %v before its server started again, want it waiting for the reconnect", published.err)
 	}
@@ -71,12 +73,13 @@ func TestAPublishWaitingForAReconnectWakesOnTheReconnect(t *testing.T) {
 //
 // The row holds the disconnect's callback, so neither the disconnect's event nor the reconnect's
 // reaches the client, stops its server and publishes on a goroutine of its own. Once the publish's
-// wait has armed its recheck on the fake, the row starts the server again (the client redials
-// shortReconnectWait apart, WithReconnectWait, and no verdict reads how long that took) and waits
-// until nats.go reads the connection as connected. The publish is still waiting while the fake
-// stands just before the recheck's end, and returns nil once the fake reaches it (endsOnlyAt). The
-// publish's own bound (publishBound) is on the fake as well, past the recheck, so nothing else can
-// end it.
+// wait has armed its recheck on the fake (the row's wait for that arm reads the publish's end too,
+// so a publish that returned first fails the row at once and prints its answer:
+// awaitArmedWhileRunning), the row starts the server again (the client redials shortReconnectWait
+// apart, WithReconnectWait, and no verdict reads how long that took) and waits until nats.go reads
+// the connection as connected. The publish is still waiting while the fake stands just before the
+// recheck's end, and returns nil once the fake reaches it (endsOnlyAt). The publish's own bound
+// (publishBound) is on the fake as well, past the recheck, so nothing else can end it.
 //
 // The control: when the publish has returned the client has still not heard of the reconnect (its
 // reconnect hooks, which run only after nats.go has run the reconnect's callback, have not run), so
@@ -110,7 +113,7 @@ func TestAPublishWaitingForAReconnectWhoseEventIsDelayedStillReturns(t *testing.
 		return struct{}{}, client.PublishCoreContext(context.Background(), item.Topic, item)
 	})
 	recheck := start.Add(reconnectRecheck)
-	fake.AwaitArmedAt(t, "the publish's recheck of the connection, armed as its wait for the reconnect blocks", recheck)
+	awaitArmedWhileRunning(t, fake, recheck, "the publish's recheck of the connection, armed as its wait for the reconnect blocks", published)
 	server.Start(t)
 
 	testwait.Receive(t, "the client to reconnect once its server started again", reconnected)
