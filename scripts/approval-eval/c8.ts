@@ -19,7 +19,7 @@ import {
   cachedCliSource,
   citedEvidence,
   type HistoricalEvent,
-  mergeDocuments,
+  type HistoricalSource,
   mergeOwnerWords,
   readIssueEvents,
 } from "./owner-evidence";
@@ -109,6 +109,9 @@ export function buildC8Packet(
     }).text +
     "\n\nOwner's words on this issue:\n" +
     ownerWords.map((word) => `${word.at} ${word.source}\n${word.text}`).join("\n\n") +
+    (cache.citedOmissions?.length
+      ? `\n\nOmitted citations:\n${cache.citedOmissions.join("\n")}`
+      : "") +
     (codeReferences.length
       ? `\n\nCode notice: historical code not in corpus. Named code: ${codeReferences.join(", ")}. This code is not included because no snapshot as of the case time is available. Do not substitute today's code. Use UNKNOWN only if your decision depends on the absent code.`
       : "");
@@ -121,6 +124,41 @@ export function buildC8Packet(
   );
   const size = datingRule ? packetSize(row.caseId, { packet }) : null;
   return { packet, principles, ownerWords, codeReferences, size };
+}
+
+/** Prepare the runner's real evidence packet and control without starting evaluated arms. */
+export async function prepareC8Packet(
+  row: CaseRow,
+  cache: CachedEvidence,
+  corpus: readonly CaseRow[],
+  history: PrinciplesHistory,
+  source: HistoricalSource,
+  person: string
+) {
+  if (row.kind === "question") {
+    const replayed = await replayCase(row, undefined, (path) => source.read(path));
+    if (!replayed.complete) throw new Error(`Case ${row.caseId} has unreadable question documents`);
+    cache.documents = replayed.documents;
+  }
+  if (
+    cache.documents.some(
+      (document) =>
+        document.refusal !== null || (document.markdown === null && !document.omittedKind)
+    )
+  )
+    throw new Error(`Case ${row.caseId} has unreadable evidence`);
+  if (!row.issueKey) throw new Error(`Case ${row.caseId} has no issue for owner-word replay`);
+  const issueEvents = await readIssueEvents(source, row.issueKey);
+  const cited = await citedEvidence(source, row, issueEvents, row.question ?? "", person);
+  cache.citedOmissions = cited.omitted;
+  cache.ownerWords = mergeOwnerWords(
+    cache.ownerWords ?? [],
+    issueOwnerWords(issueEvents, person),
+    cited.words
+  );
+  const built = buildC8Packet(row, cache, corpus, history, true, issueEvents);
+  const control = c8DatingControl(row, cache, corpus, history, person, issueEvents);
+  return { row, ...built, control, omissions: cited.omitted };
 }
 
 export function c8DatingControl(
@@ -246,41 +284,11 @@ export async function runC8(argv: string[]): Promise<number> {
     selected.map(async (row) => {
       const { cache } = await readEvidenceCache(values.round ?? "", row.caseId);
       if (!cache) throw new Error(`Case ${row.caseId} has no evidence cache`);
-      if (row.kind === "question") {
-        const replayed = await replayCase(row, undefined, (path) => source.read(path));
-        if (!replayed.complete)
-          throw new Error(`Case ${row.caseId} has unreadable question documents`);
-        cache.documents = replayed.documents;
-      }
-      if (
-        cache.documents.some(
-          (document) =>
-            document.refusal !== null || (document.markdown === null && !document.omittedKind)
-        )
-      )
-        throw new Error(`Case ${row.caseId} has unreadable evidence`);
-      if (!row.issueKey) throw new Error(`Case ${row.caseId} has no issue for owner-word replay`);
-      const issueEvents = await readIssueEvents(source, row.issueKey);
-      const cited = await citedEvidence(
-        source,
-        row,
-        issueEvents,
-        row.question ?? "",
-        person,
-        cache.documents
-      );
-      cache.documents = mergeDocuments(cache.documents, cited.documents);
-      cache.ownerWords = mergeOwnerWords(
-        cache.ownerWords ?? [],
-        issueOwnerWords(issueEvents, person),
-        cited.words
-      );
-      const built = buildC8Packet(row, cache, corpus.rows, history, true, issueEvents);
-      const control = c8DatingControl(row, cache, corpus.rows, history, person, issueEvents);
+      const built = await prepareC8Packet(row, cache, corpus.rows, history, source, person);
       console.log(
         `${row.caseId}: principles v${built.principles.version ?? "none"}, ${built.principles.entries.length} entries`
       );
-      return { row, ...built, control };
+      return built;
     })
   );
   const packets = packetResults.flatMap((result) =>

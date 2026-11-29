@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { type CaseRow, OwnerAnswers, questionArtifactId, writeCorpus } from "./build-corpus";
 import { outDirectory, readCorpus, recordOf, stringOf } from "./corpus-io";
-import { isOwnerAct } from "./dispatch-read";
+import { DispatchRefusedError, isOwnerAct } from "./dispatch-read";
 import {
   compactRecord,
   issueOwnerWords,
@@ -80,6 +80,7 @@ export const SealedPacket = z.object({
       actor: CitationActor.nullable().optional(),
     })
   ),
+  omissions: z.array(z.string()).optional(),
   size: z.object({ bytes: z.number(), estimatedTokens: z.number() }),
   principles: z.object({
     version: z.number().nullable(),
@@ -342,8 +343,7 @@ export async function sealPacket(options: SealOptions): Promise<SealedPacket> {
     row,
     events,
     `${item.item}\n${row.question ?? ""}`,
-    options.person,
-    replayed.documents
+    options.person
   );
   const requests = [
     ...new Set(
@@ -366,7 +366,6 @@ export async function sealPacket(options: SealOptions): Promise<SealedPacket> {
     replayed.documents = mergeDocuments(replayed.documents, additional.documents);
     replayed.complete &&= additional.complete;
   }
-  replayed.documents = mergeDocuments(replayed.documents, cited.documents);
   if (!replayed.complete) throw new Error(`Missing document version for ${item.id}`);
   for (const doc of replayed.documents)
     if (
@@ -415,6 +414,7 @@ export async function sealPacket(options: SealOptions): Promise<SealedPacket> {
     ownerText,
     "Directly cited owner's words:",
     citedText,
+    ...cited.omitted,
     "Nearest answered decisions:",
     neighbourText,
     options.github?.text ?? "",
@@ -439,6 +439,7 @@ export async function sealPacket(options: SealOptions): Promise<SealedPacket> {
       issueTitle: typeof issueTitle === "string" ? issueTitle : "",
       documents: replayed.documents,
       ownerWords: quotedWords,
+      citedOmissions: cited.omitted,
       examples: 8,
       nearest: {
         ...nearest,
@@ -455,6 +456,7 @@ export async function sealPacket(options: SealOptions): Promise<SealedPacket> {
     t: item.t,
     framing: options.framing,
     evidence,
+    omissions: cited.omitted,
     owner: { email: options.person, github: options.ownerGithub ?? null },
     decision: {
       kind: row.kind === "approval" ? ("approval" as const) : ("question" as const),
@@ -549,8 +551,21 @@ export async function cachedCliSource(directory: string): Promise<HistoricalSour
         new Response(child.stderr).text(),
         child.exited,
       ]);
-      if (code !== 0)
-        throw new Error(`Historical GET ${path} failed: ${error.trim() || text.trim()}`);
+      if (code !== 0) {
+        const reason = error.trim() || text.trim();
+        const named = /^([A-Z][A-Z0-9_]*):/.exec(reason)?.[1];
+        const status =
+          Number(/\bHTTP(?:\/[\d.]+)?\s+(4\d{2})\b/.exec(reason)?.[1]) ||
+          (named?.endsWith("_NOT_FOUND")
+            ? 404
+            : named?.endsWith("_FORBIDDEN")
+              ? 403
+              : named === "UNAUTHORIZED"
+                ? 401
+                : null);
+        if (status) throw new DispatchRefusedError(path, status, reason);
+        throw new Error(`Historical GET ${path} failed: ${reason}`);
+      }
       const value: unknown = JSON.parse(text);
       await Bun.write(file, JSON.stringify(value));
       return value;
@@ -612,43 +627,45 @@ export function mergeDocuments(...lists: readonly ReplayedDocument[][]): Replaye
   ];
 }
 
-/** Direct citations are evidence, not lexical neighbours. Read their source issue once. */
+/** Direct citations add owner words, not documents. Callers must cut words at the case time;
+ * later words are retained only for dating controls. Each source issue is read once. */
 export async function citedEvidence(
   source: HistoricalSource,
   row: CaseRow,
   events: readonly HistoricalEvent[],
   request: string,
-  person: string,
-  documents: readonly ReplayedDocument[] = []
+  person: string
 ) {
   const seeds = [
     request,
     ...events
       .filter((event) => Date.parse(event.created_at) < Date.parse(row.answeredAt))
       .map((event) => JSON.stringify(event.payload)),
-    ...documents.flatMap((document) => document.markdown ?? []),
   ].join("\n");
   const references = [
     ...seeds.matchAll(/dispatch:\/\/([A-Z][A-Z0-9]+-\d+)\/(ask|comment|message)\/([A-Za-z0-9-]+)/g),
   ];
   const history = [...events];
   const issues = new Set<string>();
+  const omitted: string[] = [];
   if (row.issueKey) issues.add(row.issueKey);
   for (const reference of references)
     if (!issues.has(reference[1])) {
       issues.add(reference[1]);
-      history.push(...(await readIssueEvents(source, reference[1])));
+      try {
+        history.push(...(await readIssueEvents(source, reference[1])));
+      } catch (error) {
+        const reason =
+          error instanceof DispatchRefusedError ? `HTTP ${error.status}` : "source read failed";
+        for (const link of new Set(
+          references
+            .filter((candidate) => candidate[1] === reference[1])
+            .map((candidate) => candidate[0])
+        ))
+          omitted.push(`${link}: cited record not readable (${reason})`);
+      }
     }
   const named = new Set(references.map((reference) => reference[0]));
   const words = issueOwnerWords(history, person).filter((word) => named.has(word.source));
-  const replayed = await replayCase(
-    { ...row, kind: "question", question: seeds, questionArtifactId: undefined, approval: null },
-    undefined,
-    (path) => source.read(path)
-  );
-  if (!replayed.complete)
-    throw new Error(
-      `Unreadable cited document for ${row.caseId}: ${replayed.documents.find((document) => document.refusal)?.refusal}`
-    );
-  return { words, documents: replayed.documents, events: history };
+  return { words, omitted, events: history };
 }

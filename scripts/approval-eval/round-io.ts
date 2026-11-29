@@ -196,6 +196,7 @@ export interface CachedEvidence {
   examples: number;
   nearest: CachedNearest | null;
   ownerWords?: OwnerWords[];
+  citedOmissions?: string[];
 }
 
 /** Why one case's evidence was not read, which each caller answers for itself. */
@@ -274,6 +275,12 @@ export function cachedEvidenceOf(text: string): CachedEvidence | null {
       }))
   )
     return null;
+  const citedOmissions = record.citedOmissions;
+  if (
+    citedOmissions !== undefined &&
+    (!Array.isArray(citedOmissions) || citedOmissions.some((value) => typeof value !== "string"))
+  )
+    return null;
   return {
     version: CACHE_VERSION,
     caseId,
@@ -284,6 +291,7 @@ export function cachedEvidenceOf(text: string): CachedEvidence | null {
     examples,
     nearest,
     ownerWords: ownerWords as OwnerWords[] | undefined,
+    citedOmissions: citedOmissions as string[] | undefined,
   };
 }
 

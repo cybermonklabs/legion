@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { chmod } from "node:fs/promises";
 import { join } from "node:path";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { buildC8Packet } from "../c8";
@@ -250,3 +251,156 @@ test.each([
     `Version selection: ${selection}. Replayed version: ${chosen}.`
   );
 });
+
+test("history citations add owner words without replaying their linked documents", async () => {
+  const events = [
+    event(
+      "ACME-1",
+      "ask.created",
+      "2026-01-01T00:00:00Z",
+      { id: "aaaa", question: "Use the cache", options: [] },
+      1
+    ),
+    event(
+      "ACME-1",
+      "comment.created",
+      "2026-01-02T00:00:00Z",
+      {
+        id: "cccc",
+        body: "See dispatch://ACME-2/comment/bbbb and <span>dispatch://ACME-3/artifact/history-only</span>",
+      },
+      2
+    ),
+  ];
+  const reads: string[] = [];
+  const source = {
+    read: async (path: string): Promise<unknown> => {
+      reads.push(path);
+      if (path === "/api/v1/issues/ACME-2/events?after=0&limit=200")
+        return [
+          event(
+            "ACME-2",
+            "comment.created",
+            "2026-01-01T00:00:00Z",
+            {
+              id: "bbbb",
+              body: "EARLIER_OWNER_ONLY dispatch://ACME-4/artifact/also-not-requested",
+            },
+            3
+          ),
+        ];
+      throw new Error(`Unrequested document read: ${path}`);
+    },
+  };
+  const packet = await sealPacket({
+    item,
+    framing: "Judge this request",
+    events,
+    corpus: [],
+    history: [],
+    source,
+    cache: join(directory, "history-scope"),
+    person: "owner@example.com",
+  });
+  expect(packetText(packet)).toContain("EARLIER_OWNER_ONLY");
+  expect(packet.counts.documents).toBe(0);
+  expect(reads).toEqual(["/api/v1/issues/ACME-2/events?after=0&limit=200"]);
+});
+
+test("an unreadable cited record is an explicit omission in both packets", async () => {
+  const events = [
+    event(
+      "ACME-1",
+      "ask.created",
+      "2026-01-01T00:00:00Z",
+      { id: "aaaa", question: "See dispatch://ACME-2/comment/bbbb", options: [] },
+      1
+    ),
+  ];
+  const root = join(directory, "omitted-citation");
+  const packet = await sealPacket({
+    item,
+    framing: "Judge this request",
+    events,
+    corpus: [],
+    history: [],
+    source: {
+      read: async (path) => {
+        throw new DispatchRefusedError(path, 404, "gone");
+      },
+    },
+    cache: root,
+    person: "owner@example.com",
+  });
+  const { cache } = await readEvidenceCache(root, row.caseId);
+  if (!cache) throw new Error("Missing omission cache");
+  for (const text of [
+    packetText(packet),
+    buildC8Packet(rowForItem(item, events), cache, [], [], true, events).packet,
+  ]) {
+    expect(text).toContain("dispatch://ACME-2/comment/bbbb: cited record not readable (HTTP 404)");
+  }
+  expect(packet.ownerWords).toEqual([]);
+});
+
+test("a requested artifact link stops before HTML and entity markup", async () => {
+  const reads: string[] = [];
+  const replayed = await replayCase(
+    {
+      ...row,
+      question:
+        "<span>dispatch://ACME-2/artifact/rules@v1</span> dispatch://ACME-2/artifact/rules@v1&nbsp;",
+    },
+    undefined,
+    async (path) => {
+      reads.push(path);
+      if (path === "/api/v1/issues/ACME-2/artifacts/rules")
+        return {
+          id: "rules",
+          kind: "doc",
+          versions: [{ number: 1, created_at: "2026-01-01T00:00:00Z" }],
+        };
+      if (path === "/api/v1/artifacts/rules/versions/1")
+        return { markdown: "REQUESTED_DOCUMENT_ONLY", created_at: "2026-01-01T00:00:00Z" };
+      throw new Error(`Markup entered the artifact slug: ${path}`);
+    }
+  );
+  expect(replayed.complete).toBe(true);
+  expect(replayed.documents).toHaveLength(1);
+  expect(reads).toEqual([
+    "/api/v1/issues/ACME-2/artifacts/rules",
+    "/api/v1/artifacts/rules/versions/1",
+  ]);
+});
+
+test.each([
+  ["ARTIFACT_NOT_FOUND: artifact not found", "DispatchRefusedError", 404],
+  ["GET /api/v1/artifacts/missing: HTTP 403 Forbidden", "DispatchRefusedError", 403],
+  ["INTERNAL: server failed with HTTP 500", "Error", null],
+] as const)(
+  "the cached CLI source preserves refusal semantics for %s",
+  async (diagnostic, name, status) => {
+    const root = join(directory, `cli-${status ?? "server"}`);
+    const executable = join(root, "bin/dispatch");
+    await Bun.write(
+      executable,
+      `#!/usr/bin/env bun\nconsole.error(${JSON.stringify(diagnostic)}); process.exit(1);\n`
+    );
+    await chmod(executable, 0o700);
+    const script = `import { cachedCliSource } from ${JSON.stringify(new URL("../owner-evidence.ts", import.meta.url).pathname)}; const source = await cachedCliSource(${JSON.stringify(join(root, "cache"))}); try { await source.read('/api/v1/artifacts/missing'); console.error('Unexpected read success'); process.exit(2); } catch (error) { console.log(JSON.stringify({name:error.name,status:error.status??null})); }`;
+    const child = Bun.spawn({
+      cmd: [process.execPath, "--eval", script],
+      stdout: "pipe",
+      stderr: "pipe",
+      env: { ...process.env, PATH: `${join(root, "bin")}:${process.env.PATH}` },
+    });
+    const [text, error, code] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ]);
+    expect(error).toBe("");
+    expect(code).toBe(0);
+    expect(JSON.parse(text)).toEqual({ name, status });
+  }
+);

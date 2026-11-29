@@ -130,7 +130,7 @@ async function questionDocuments(
   if (row.questionArtifactId)
     add(`/api/v1/artifacts/${encodeURIComponent(row.questionArtifactId)}`);
   for (const match of (row.question ?? "").matchAll(
-    /dispatch:\/\/([A-Z][A-Z0-9]+-\d+)\/(?:artifact\/([^\s)\]>"'`\\]+)|(spec)\b(?:@v\d+)?(?:#[^\s)\]>"'`\\]+)?)/g
+    /dispatch:\/\/([A-Z][A-Z0-9]+-\d+)\/(?:artifact\/([^\s)\]<>"'`\\&{}]+)|(spec)\b(?:@v\d+)?(?:#[^\s)\]<>"'`\\&{}]+)?)/g
   )) {
     const link = match[0].replace(/[.,;:]+$/, "");
     const pin = /@v(\d+)(?:#|$)/.exec(link) ?? /@v(\d+)$/.exec(link);

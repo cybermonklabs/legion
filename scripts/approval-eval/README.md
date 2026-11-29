@@ -74,7 +74,7 @@ bun scripts/approval-eval/c8.ts \
 ```
 
 The runner supplements cached documents with the actual owner's dated words on the issue.
-Direct owner records cited by the request or its pre-cut issue history are read from their source issues, even when they are not lexical neighbours. Only the named ask answers, comments and messages reach the dated packet, strictly before the answer. The same collection feeds C6 and C8; it does not change neighbour ranking or private labels.
+Direct owner records cited by the request or its pre-cut issue history are read from their source issues, even when they are not lexical neighbours. Only the named ask answers, comments and messages reach the dated packet, strictly before the answer. Documents are replayed only when the actual request names them; history links do not expand into documents. Unreadable cited records are listed as omissions in both packet kinds. The same collection feeds C6 and C8; it does not change neighbour ranking or private labels.
 Linked images and uploaded files are identified from artifact metadata, including links ending in `@vN`. Their bytes are not read as document JSON. The packet records `<name>: image/file artifact, not included` instead. An unreadable text document still faults that case without stopping other cases.
 `--person <owner login>` overrides the corpus owner's identity for this read-only replay.
 `--owner-github <login>` supplies the GitHub identity for the isolated config; it defaults to absent, never to an email's local part.
@@ -125,6 +125,7 @@ It fails unless a sourced later decision of the owner appears only in the undate
 The citation must identify the configured owner's email or user id as its direct `user` actor. Other users, missing attribution, delegated `act` records, editorial introductions and document publication dates alone do not qualify.
 The owner-word and principles cuts are active differences; removing neighbour dating alone is a no-op for an already time-cut retrieval cache.
 Outputs are `c8.md`, `c8.json`, `packets.json` and per-attempt transcripts.
+`prepareC8Packet` exercises the runner's packet preparation and dating control without starting evaluated arms.
 Unreadable or missing documents and other packet-building faults are recorded per case in `c8.json` and `c8.md`; readable cases still run, but any packet fault makes the run incomplete (exit 2).
 
 ## C6: sealed historical packets, blind to the arm
