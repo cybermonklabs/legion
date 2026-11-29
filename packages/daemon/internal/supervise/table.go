@@ -585,12 +585,13 @@ type RequestReady struct {
 // them. A request of the operator or the controller that takes a pause's hold over clears its
 // Pause (holdSuspension).
 //
-// Asked is set by the routes a person or the controller asks a suspension through alone (api's
-// suspendEvent and suspendAgent): this suspension is asked of this claim, not decided by the
-// daemon, which also sends SuspendedByOperator for its own reasons (a boot's session conflict).
-// Only an asked suspension, by the source the claim's suspension records, makes the write of a
-// suspension memory holds and the row does not (remakeEndAhead). False, the default, is the safe
-// side: a caller that never set it writes nothing it did not decide.
+// Asked means a person's or the controller's route originated this suspension: directly, or as
+// part of a request they made. It is set by the operator's suspendEvent and the controller's
+// suspendAgent. A suspension the daemon decides is not asked, whatever source it names: a boot's
+// session-conflict suspension sends SuspendedByOperator and is the daemon's own. Only an asked
+// suspension, by the source the claim's suspension records, makes the write of a suspension memory
+// holds and the row does not (remakeEndAhead). False, the default, is the safe side: a caller that
+// never set it writes nothing it did not decide.
 type RequestSuspend struct {
 	Claim     claim.Token
 	Reason    string
@@ -671,11 +672,14 @@ type MessageMarked struct {
 // agent the operator's suspension holds, held or landed (Claim.HeldAgainst), since a stop retires
 // the agent and a retry then relaunches it, which would get past that hold.
 //
-// Asked is set by the routes a person or the controller asks a stop of this claim through alone
-// (api's stopEvent and stopAgent), and not by a tree's close or a boot's stop of a controller.
-// Of the stops, only an asked one makes the write of a retirement memory holds and the row does
-// not (remakeEndAhead); the operator's close, its own event, does the same for a root. False, the
-// default, is the safe side, as RequestSuspend's is.
+// Asked means a person's or the controller's route originated this stop: directly, or as part of
+// a request they made. It is set by the operator's stopEvent and the controller's stopAgent, and
+// by the operator's close for its stops of the tree's other claims (api's closeTree), which are
+// part of the close the operator asked for. A stop the daemon decides is not asked: the boot's
+// stop of a controller an earlier boot launched (stopLaunchedController) is the daemon's own, and
+// nothing asks a boot's decision again. Of the stops, only an asked one makes the write of a
+// retirement memory holds and the row does not (remakeEndAhead); the operator's close, its own
+// event, does the same for a root. False, the default, is the safe side, as RequestSuspend's is.
 //
 // A close is its own event rather than a flag here, and there are two of them, because who decided
 // the close is what says whether TreeClosable is asked. A flag has an unsafe default, and the

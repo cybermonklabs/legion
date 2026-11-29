@@ -244,9 +244,11 @@ func TestEveryWritePathOfARefusedEndIsWrittenWhenTheEndIsAskedAgain(t *testing.T
 
 // Only the same end, asked again by the operator or the controller as the source the end records,
 // makes the refused write. The daemon's own events (an outbox delivery, a boot's relaunch, the
-// workflow's close) and the agent's (a ready the fences refuse) never do. A retired claim's rows
-// write nothing for any of these, so any claim write here would be the remake alone. Then the
-// operator's stop asked again makes it.
+// workflow's close, the boot's stop of a controller an earlier boot launched) and the agent's (a
+// ready the fences refuse) never do. The boot's stop names the operator and is still not asked:
+// it is the daemon's decision at boot, which nothing asks again, so it is the stop that keeps
+// RequestStop.Asked meaning something. A retired claim's rows write nothing for any of these, so
+// any claim write here would be the remake alone. Then the operator's stop asked again makes it.
 func TestNoEventButTheEndAskedAgainMakesARefusedWrite(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -256,7 +258,7 @@ func TestNoEventButTheEndAskedAgainMakesARefusedWrite(t *testing.T) {
 		{"a boot's relaunch", RequestSpawn{Claim: testToken}},
 		{"the workflow's close", RequestTreeClose{Claim: testToken}},
 		{"a stale ready the fences refuse", RequestReady{Claim: testToken, Generation: 1, Session: "ses-stale"}},
-		{"a tree close's stop of the claim, which is not asked of it", RequestStop{Claim: testToken, By: SuspendedByOperator}},
+		{"the boot's stop of a controller an earlier boot launched, which nothing asks again", RequestStop{Claim: testToken, By: SuspendedByOperator}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, counted := newCountedHarness(t)
