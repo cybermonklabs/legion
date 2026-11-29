@@ -10,8 +10,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"maps"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -21,6 +23,7 @@ import (
 	"time"
 
 	"github.com/go-jose/go-jose/v4"
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
@@ -91,7 +94,7 @@ const reachAPI = "$JS.API."
 // TestEachConnectionReceivesOnlyItsTokensProjects is check c-connection-reach of
 // dispatch://INFRA-6180: each connection the auth service admits reaches only what its entry's
 // answer gives it. The hub is testnats.HubImage, the nats-server image the hub deploys, started
-// by testnats.StartImageWithCallout behind the real auth service (natscallout.Start, deciding with
+// with the callout configuration behind the real auth service (natscallout.Start, deciding with
 // its own Decide and scopeGrant). The broker's answers are the test's: Introspect answers one
 // session's token, ServiceToken verifies each service's platform token, Exchange gives heldAccount
 // PRIV for reachPerson, and Access and MemberKind answer as Dispatch does that reachPerson is a full
@@ -103,6 +106,9 @@ const reachAPI = "$JS.API."
 //
 //   - A session receives its own delivery channel. The server refuses it every JetStream call and
 //     every private subject.
+//   - The static legion-daemon user connects by its seed without a callout, and its intake
+//     creates a consumer with two filters, reads the stream and a stored message, pulls and
+//     acknowledges under the default inbox prefix without a permission violation.
 //   - The daemon held to PRIV (daemon/-/-) creates, reads, pulls and acknowledges each consumer of
 //     its table, on the public subjects and under private.PRIV., creates the probe of each Dispatch
 //     consumer, and receives its replies under its account's prefix (natsgrant.InboxPrefix). The
@@ -130,6 +136,7 @@ const reachAPI = "$JS.API."
 func TestEachConnectionReceivesOnlyItsTokensProjects(t *testing.T) {
 	h := startReachHub(t)
 
+	t.Run("the static legion-daemon keeps its seed connection and intake", h.staticDaemonRow)
 	t.Run("a session receives its own delivery channel and is refused every JetStream call and private subject", h.sessionRow)
 	t.Run("a daemon held to PRIV opens its table and is refused every other consumer, stream read and reply", h.heldDaemonRow)
 	t.Run("a daemon of every project gets its answer", h.allProjectsDaemonRow)
@@ -148,11 +155,14 @@ func TestEachConnectionReceivesOnlyItsTokensProjects(t *testing.T) {
 // stream, Dispatch's connection and its handle on the private projects bucket, and the listener's
 // connection with its watch of PRIV's key.
 type reachHub struct {
-	url     string
-	admin   *reachClient
-	adminJS jetstream.JetStream
-	session *reachSession
-	tokens  map[string]string
+	url                   string
+	admin                 *reachClient
+	adminJS               jetstream.JetStream
+	session               *reachSession
+	tokens                map[string]string
+	daemonSeed, daemonKey string
+	monitorURL            string
+	serverLog             func(context.Context) (string, error)
 	// stored is every message stored on the notification stream, in the order it was stored.
 	stored []reachStored
 
@@ -189,7 +199,12 @@ func startReachHub(t *testing.T) *reachHub {
 
 	keys := testnats.NewCalloutKeys(t)
 	adminSeed, adminKey := testnats.User(t)
-	h.url = testnats.StartImageWithCallout(t, keys, testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}})
+	h.daemonSeed, h.daemonKey = testnats.User(t)
+	daemon := natsgrant.Daemon()
+	h.url, h.monitorURL, h.serverLog = startReachServer(t, keys,
+		testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}},
+		testnats.StaticUser{NKey: h.daemonKey, Publish: daemon.Publish, Subscribe: daemon.Subscribe},
+	)
 	startReachService(t, h.url, keys, reachServices(), natscallout.Deps{
 		Introspect:   introspectReachSession(h.session),
 		ServiceToken: verifyPlatformTokens(slices.Collect(maps.Values(h.tokens))...),
@@ -258,6 +273,27 @@ func startReachHub(t *testing.T) *reachHub {
 	return h
 }
 
+// startReachServer retains the monitoring endpoint and log that StartImageWithCallout discards.
+func startReachServer(t *testing.T, keys testnats.CalloutKeys, users ...testnats.StaticUser) (string, string, func(context.Context) (string, error)) {
+	t.Helper()
+	server, url := testnats.StartImageReady(t, testnats.HubImage, testnats.CalloutConfig(keys, users...), []string{"-js", "-m", "8222"})
+	ctx, cancel := context.WithTimeout(t.Context(), reachWait)
+	defer cancel()
+	monitor, err := server.PortEndpoint(ctx, "8222/tcp", "http")
+	if err != nil {
+		t.Fatalf("the hub's monitoring endpoint: %v", err)
+	}
+	return url, monitor, func(ctx context.Context) (string, error) {
+		logs, err := server.Logs(ctx)
+		if err != nil {
+			return "", err
+		}
+		defer logs.Close()
+		raw, err := io.ReadAll(logs)
+		return string(raw), err
+	}
+}
+
 // reachServices are the services the auth service admits, in BROKER_NATS_SERVICES' form: one entry
 // of each kind, the daemon in both scopes.
 func reachServices() string {
@@ -290,6 +326,139 @@ func reachDispatchAccess(_ context.Context, project, person string) (projectacce
 		Project: project, Visibility: projectaccess.VisibilityPrivate, Person: person,
 		Visible: person == reachPerson, AskedAt: asked,
 	}, nil
+}
+
+// staticDaemonRow runs the intake calls of the daemon that still connects by seed.
+func (h *reachHub) staticDaemonRow(t *testing.T) {
+	// This new subscription has seen zero requests before the connect. The admin sees a copy
+	// of each request on the same subject as the auth service without joining its queue.
+	requests := h.admin.subscribe(t, natsserver.AuthCalloutSubject)
+	conn, connectErr := testnats.ConnectSeed(t, h.url, h.daemonSeed, natsgo.Name("legion-daemon"))
+	if conn != nil {
+		t.Cleanup(conn.Close)
+	}
+	if _, err := requests.NextMsg(reachQuietWait); !errors.Is(err, natsgo.ErrTimeout) {
+		if err == nil {
+			t.Fatalf("the hub sent an auth callout request for legion-daemon, want none (connect error: %v)", connectErr)
+		}
+		t.Fatalf("watch for a legion-daemon auth callout request: %v", err)
+	}
+	if connectErr != nil {
+		t.Fatalf("connect legion-daemon by seed: %v", connectErr)
+	}
+
+	cid, err := conn.GetClientID()
+	if err != nil {
+		t.Fatalf("read legion-daemon's connection ID: %v", err)
+	}
+	t.Cleanup(func() { h.requireNoPermissionViolation(t, cid) })
+	ctx, cancel := context.WithTimeout(t.Context(), reachWait)
+	defer cancel()
+	h.requireStaticDaemonUser(t, ctx, cid)
+	const inboxPrefix = "_INBOX."
+	if inbox := conn.NewInbox(); !strings.HasPrefix(inbox, inboxPrefix) {
+		t.Fatalf("legion-daemon's inbox is %q, want prefix %q", inbox, inboxPrefix)
+	}
+
+	daemon := &reachClient{who: "legion-daemon", conn: conn}
+	js := newReachJetStream(t, daemon)
+	table := daemonTable(t, reachPrivate)
+	dispatch, mergeHolds := table[0], table[1]
+	t.Cleanup(func() { h.deleteConsumer(t, dispatch.Name) })
+	filters := []string{dispatch.Filter, mergeHolds.Filter}
+	consumer, err := js.CreateConsumer(ctx, bus.Stream, jetstream.ConsumerConfig{
+		Durable: dispatch.Name, FilterSubjects: filters, AckPolicy: jetstream.AckExplicitPolicy,
+	})
+	if err != nil {
+		t.Fatalf("legion-daemon could not create %s with filter list %v: %v", dispatch.Name, filters, err)
+	}
+	before := consumer.CachedInfo()
+	if before.Name != dispatch.Name || !slices.Equal(before.Config.FilterSubjects, filters) {
+		t.Fatalf("legion-daemon created %s with filters %v, want %s with %v", before.Name, before.Config.FilterSubjects, dispatch.Name, filters)
+	}
+	if _, err := js.Stream(ctx, bus.Stream); err != nil {
+		t.Fatalf("legion-daemon STREAM.INFO on %s: %v", bus.Stream, err)
+	}
+
+	// The stream also supports DIRECT.GET. Send STREAM.MSG.GET explicitly so this row tests
+	// the grant today's daemon needs, not the direct get the library selects on such a stream.
+	sample := h.stored[0]
+	reply, err := conn.RequestWithContext(ctx, reachAPI+"STREAM.MSG.GET."+bus.Stream, lastBySubject(t, sample.subject))
+	if err != nil {
+		t.Fatalf("legion-daemon STREAM.MSG.GET on %s: %v", bus.Stream, err)
+	}
+	var stored struct {
+		Error   *jetstream.APIError `json:"error"`
+		Message struct {
+			Subject string `json:"subject"`
+			Seq     uint64 `json:"seq"`
+			Data    []byte `json:"data"`
+		} `json:"message"`
+	}
+	if err := json.Unmarshal(reply.Data, &stored); err != nil || stored.Error != nil ||
+		stored.Message.Subject != sample.subject || string(stored.Message.Data) != sample.body ||
+		!strings.HasPrefix(reply.Subject, inboxPrefix) {
+		t.Fatalf("legion-daemon STREAM.MSG.GET returned %q on %s for %s: %v", reply.Data, reply.Subject, sample.subject, err)
+	}
+	msg, err := consumer.Next(jetstream.FetchContext(ctx))
+	if err != nil {
+		t.Fatalf("legion-daemon pull from %s: %v", dispatch.Name, err)
+	}
+	if msg.Subject() != sample.subject || string(msg.Data()) != sample.body {
+		t.Fatalf("legion-daemon pulled %q on %s, want %q on %s", msg.Data(), msg.Subject(), sample.body, sample.subject)
+	}
+	if err := msg.DoubleAck(ctx); err != nil {
+		t.Fatalf("legion-daemon acknowledgement of %s: %v", msg.Subject(), err)
+	}
+	after, err := consumer.Info(ctx)
+	if err != nil {
+		t.Fatalf("read %s after legion-daemon's acknowledgement: %v", dispatch.Name, err)
+	}
+	if after.AckFloor.Consumer != before.AckFloor.Consumer+1 || after.AckFloor.Stream != stored.Message.Seq {
+		t.Fatalf("legion-daemon's acknowledgement moved the floor from %+v to %+v, want one acknowledgement through stream sequence %d",
+			before.AckFloor, after.AckFloor, stored.Message.Seq)
+	}
+}
+
+func (h *reachHub) requireStaticDaemonUser(t *testing.T, ctx context.Context, cid uint64) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("%s/connz?auth=true&cid=%d", h.monitorURL, cid), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("read the hub's /connz for legion-daemon: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("the hub's /connz for legion-daemon: %s", resp.Status)
+	}
+	var connections natsserver.Connz
+	if err := json.NewDecoder(resp.Body).Decode(&connections); err != nil {
+		t.Fatalf("decode the hub's /connz for legion-daemon: %v", err)
+	}
+	if len(connections.Conns) != 1 || connections.Conns[0].Cid != cid || connections.Conns[0].AuthorizedUser != h.daemonKey {
+		t.Fatalf("the hub's /connz for connection %d: want the static user %s, got %+v", cid, h.daemonKey, connections.Conns)
+	}
+}
+
+func (h *reachHub) requireNoPermissionViolation(t *testing.T, cid uint64) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), reachWait)
+	defer cancel()
+	log, err := h.serverLog(ctx)
+	if err != nil {
+		t.Errorf("read the hub's log for legion-daemon: %v", err)
+		return
+	}
+	connection := fmt.Sprintf(" - cid:%d - ", cid)
+	for line := range strings.SplitSeq(log, "\n") {
+		if strings.Contains(line, connection) &&
+			(strings.Contains(line, "Publish Violation") || strings.Contains(line, "Subscription Violation")) {
+			t.Errorf("the hub logged a permissions violation for legion-daemon: %s", line)
+		}
+	}
 }
 
 // sessionRow: the session receives on its own delivery channel and on no private subject, and the
