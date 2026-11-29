@@ -48,7 +48,10 @@ func TestARegistrationWhoseBudgetTheStepsBeforeItsRecordSpentStillWritesTheRecor
 			advanced.Store(true)
 		})
 	}
-	t.Cleanup(func() { rig.deps.consumers.beforeRepairPlan = nil })
+	t.Cleanup(func() {
+		testwait.Returns(t, "the session's consumer delete to finish", rig.deps.consumers.deletes.Wait)
+		rig.deps.consumers.beforeRepairPlan = nil
+	})
 	recorder := httptest.NewRecorder()
 	rig.mux.ServeHTTP(recorder, postJSON("/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-"+sessionID)))
 	rig.deps.consumers.beforeRepairPlan = nil
