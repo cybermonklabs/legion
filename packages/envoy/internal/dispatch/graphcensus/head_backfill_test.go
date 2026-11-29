@@ -161,9 +161,14 @@ func requireHeadsMarkedAndEqual(t *testing.T, ctx context.Context, database *sto
 // its tree, else it prints `the backfill wrote the head rows of <key> for <nodes>, want one for each
 // node of its tree: <nodes>` (requireHeadTrees); and the census kind issue_head_node reads zero
 // differences, else it prints `after the backfill the census kind issue_head_node reads <n>
-// difference(s) at issue <key>`. It then takes one issue's mark away and appends a tuple of its
+// difference(s) at issue <key>`. The transaction that inserted each issue's mark held the issue's
+// owner lock then, else the test prints `the backfill marked <key> in a transaction that holds no
+// owner lock of it`, and had by then written every row the issue holds after the pass, else it
+// prints `the backfill marked <key> before it wrote every row of that issue in that transaction`
+// (requireMarkedUnderTheOwnerLockAfterItsRows, which reads a log a trigger of this test's database
+// fills as the mark is inserted). It then takes one issue's mark away and appends a tuple of its
 // tree, and the next run of the pass writes that issue's rows again and marks it again, held to the
-// same three lines.
+// same five lines.
 func TestTheHeadProjectionBackfillReadsZero(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -179,6 +184,8 @@ func TestTheHeadProjectionBackfillReadsZero(t *testing.T) {
 	if stored != 0 {
 		t.Fatalf("the store of the release before holds %d head rows, want none", stored)
 	}
+	installHeadMarkLog(t, ctx, database)
+	logged := headMarkLogged(t, ctx, database)
 	report, err := Backfill(ctx, database, io.Discard)
 	if err != nil {
 		t.Fatalf("run the backfill: %v", err)
@@ -190,6 +197,7 @@ func TestTheHeadProjectionBackfillReadsZero(t *testing.T) {
 	}
 	requireHeadsMarkedAndEqual(t, ctx, database, headBackfillIssues)
 	requireHeadTrees(t, ctx, database, trees)
+	requireMarkedUnderTheOwnerLockAfterItsRows(t, ctx, database, headBackfillIssues, logged)
 
 	// A write of the release before takes the first issue's mark away: its trigger, with no
 	// setting, deletes the mark of the issue whose tree holds the block it appends a value of.
@@ -199,11 +207,13 @@ func TestTheHeadProjectionBackfillReadsZero(t *testing.T) {
 	if _, marked := headMark(t, ctx, database, headBackfillIssues[0]); marked {
 		t.Errorf("the mark of %s stands after a write of the release before", headBackfillIssues[0])
 	}
+	logged = headMarkLogged(t, ctx, database)
 	if _, err := Backfill(ctx, database, io.Discard); err != nil {
 		t.Fatalf("run the backfill again: %v", err)
 	}
 	requireHeadsMarkedAndEqual(t, ctx, database, headBackfillIssues)
 	requireHeadTrees(t, ctx, database, trees)
+	requireMarkedUnderTheOwnerLockAfterItsRows(t, ctx, database, headBackfillIssues[:1], logged)
 }
 
 // TestAWriteBehindTheStoresWritersTakesTheMarkAway holds the head projection's triggers to every

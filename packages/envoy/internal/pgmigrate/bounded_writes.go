@@ -183,20 +183,30 @@ func (w *writeReading) boundedWrites(ctx context.Context, table string, oid uint
 }
 
 // reviewedTrigger is one enabled trigger boundedWrites admits a table above the limit beside: the
-// table, the trigger's name, and why its body reads and writes a bounded number of rows for each
-// row a bounded write writes.
+// table, the trigger's name, why its body reads and writes a bounded number of rows for each
+// row a bounded write writes, and the two parts of its definition that decide which rows it runs
+// for, as its create trigger writes them when the entry is written: update, the columns an update
+// fires it for (none where any update does, or none does), and when, its when clause, lowercase,
+// its words one space apart ("" for none).
 type reviewedTrigger struct {
 	table, trigger, bounded string
+	update                  []string
+	when                    string
 }
+
+// headRowsNotKept is the when clause of each of the head projection's triggers but the update
+// trigger of comments: it skips a statement whose transaction claims dispatch.head_rows=kept.
+const headRowsNotKept = "(current_setting('dispatch.head_rows', true) is distinct from 'kept')"
 
 // reviewedTriggers are the enabled triggers boundedWrites admits a table above the limit beside.
 // A trigger runs for each row a write writes and can read any table, and the census does not read
 // its body, so a trigger is admitted only once a person has read that body and written here why
 // it is bounded: what it reads, by which key, and what it writes, for each row. A table with an
 // enabled trigger that is not here is refused, and its trigger is reviewed and added before the
-// migration can pass. An entry names a trigger as the table holds it when the entry is written:
-// a later migration that replaces the trigger's function changes the body the entry reviewed, so
-// that migration reads the entry again.
+// migration can pass. An entry names a trigger as the table holds it when the entry is written,
+// with the update columns and when clause its create trigger writes: a later migration that
+// replaces the trigger or its function changes what the entry reviewed, so that migration reads
+// the entry again.
 //
 // graph_nodes' two block schema triggers are Dispatch's: the first type migration written after
 // the store's backfill (20261123080000_graph_supertags_plan_task_steps) writes graph_nodes by
@@ -213,34 +223,53 @@ type reviewedTrigger struct {
 // writes; comments holds triggers of its own that are not reviewed here, so it stays refused.
 var reviewedTriggers = []reviewedTrigger{
 	{table: "graph_nodes", trigger: "graph_nodes_block_schema_written",
-		bounded: "it runs, after an insert or update of a supertag or attribute node alone (its when clause), block_schema_changed, which reads no table and calls pg_notify('dispatch_block_schema', ''); Postgres folds the notifications of one channel and payload into one per transaction"},
+		bounded: "it runs, after an insert or update of a supertag or attribute node alone (its when clause), block_schema_changed, which reads no table and calls pg_notify('dispatch_block_schema', ''); Postgres folds the notifications of one channel and payload into one per transaction",
+		when:    "(new.kind in ('supertag', 'attribute'))"},
 	{table: "graph_nodes", trigger: "graph_nodes_block_schema_removed",
-		bounded: "it runs, after a delete of a supertag or attribute node alone (its when clause), block_schema_changed, which reads no table and calls pg_notify('dispatch_block_schema', ''); Postgres folds the notifications of one channel and payload into one per transaction"},
+		bounded: "it runs, after a delete of a supertag or attribute node alone (its when clause), block_schema_changed, which reads no table and calls pg_notify('dispatch_block_schema', ''); Postgres folds the notifications of one channel and payload into one per transaction",
+		when:    "(old.kind in ('supertag', 'attribute'))"},
 	{table: "graph_tuples", trigger: "graph_tuples_head_marks", bounded: "for each row inserted or deleted (the deleted row on a delete), " +
 		"one probe of issue_head_nodes_node (node_kind, node_address) for the tuple's near end, and for a part_of one more for its far end, " +
 		"then, for each issue those probes and the two ends' addresses name, the issue's head fill advisory lock in share mode and a delete " +
-		"of issue_head_marks by its primary key; it reads and writes nothing else"},
+		"of issue_head_marks by its primary key; it reads and writes nothing else",
+		when: headRowsNotKept},
 	{table: "graph_nodes", trigger: "graph_nodes_head_marks", bounded: "for each row inserted, updated or deleted (the deleted row on a " +
 		"delete), one probe of issue_head_nodes_node (node_kind, node_address) for the node, then, for each issue the probe and the node's " +
 		"address name, the issue's head fill advisory lock in share mode and a delete of issue_head_marks by its primary key; it reads and " +
-		"writes nothing else"},
+		"writes nothing else",
+		when: headRowsNotKept},
 	{table: "document_blocks", trigger: "document_blocks_head_marks", bounded: "for each row inserted or deleted, or updated in node_id, " +
 		"artifact_id, block_id, type, text_sha256 or changed_version, one probe of issue_head_nodes_node (node_kind, node_address) for the " +
 		"block's node (node_id), before and after an update, then, for each issue those probes and the node's address name, the issue's " +
-		"head fill advisory lock in share mode and a delete of issue_head_marks by its primary key; it reads and writes nothing else"},
+		"head fill advisory lock in share mode and a delete of issue_head_marks by its primary key; it reads and writes nothing else",
+		update: []string{"node_id", "artifact_id", "block_id", "type", "text_sha256", "changed_version"},
+		when:   headRowsNotKept},
 	{table: "comments", trigger: "comments_head_marks", bounded: "for each row inserted or deleted (the deleted row on a delete), " +
 		"where the transaction has not set dispatch.head_rows to kept (its when clause): one probe of issue_head_nodes_node " +
 		"(node_kind, node_address) for the comment's node, then, for each issue that probe and the row's issue_key name, the " +
 		"issue's head fill advisory lock in share mode and a delete of issue_head_marks by its primary key; it reads and writes " +
-		"nothing else"},
+		"nothing else",
+		when: headRowsNotKept},
 	{table: "comments", trigger: "comments_head_marks_update", bounded: "for each row an update moves a value the head rows " +
-		"read of, where the transaction has not set dispatch.head_rows to kept (its when clause), as comments_head_marks does"},
+		"read of, where the transaction has not set dispatch.head_rows to kept (its when clause), as comments_head_marks does",
+		update: []string{"issue_key", "author", "body", "created_at", "edited_at", "deleted_at", "deleted_by", "reply_to", "replies_to_block",
+			"ask_id", "artifact_id", "anchor", "written_version"},
+		when: "(current_setting('dispatch.head_rows', true) is distinct from 'kept' and " +
+			"(old.issue_key, old.author, old.body, old.created_at, old.edited_at, old.deleted_at, old.deleted_by, old.reply_to, " +
+			"old.replies_to_block, old.ask_id, old.artifact_id, old.anchor->>'artifact_id', old.anchor->>'version', old.written_version) " +
+			"is distinct from " +
+			"(new.issue_key, new.author, new.body, new.created_at, new.edited_at, new.deleted_at, new.deleted_by, new.reply_to, " +
+			"new.replies_to_block, new.ask_id, new.artifact_id, new.anchor->>'artifact_id', new.anchor->>'version', new.written_version))"},
 	{table: "comment_blocks", trigger: "comment_blocks_head_marks", bounded: "for each row inserted, deleted or updated in a " +
 		"column the head rows read, where the transaction has not set dispatch.head_rows to kept (its when clause): one probe " +
 		"of comments by its primary key for the block's comment, then its issue's head fill advisory lock in share mode and a " +
-		"delete of issue_head_marks by its primary key; it reads and writes nothing else"},
+		"delete of issue_head_marks by its primary key; it reads and writes nothing else",
+		update: []string{"comment_id", "block_id", "node_id", "position", "excerpt", "made_at", "changed_revision", "changed_at"},
+		when:   headRowsNotKept},
 	{table: "comment_block_texts", trigger: "comment_block_texts_head_marks", bounded: "for each row inserted, deleted or " +
-		"updated in a column the head rows read, as comment_blocks_head_marks does"},
+		"updated in a column the head rows read, as comment_blocks_head_marks does",
+		update: []string{"comment_id", "block_id", "revision", "text"},
+		when:   headRowsNotKept},
 }
 
 // ReviewedTriggerNames is the names of the enabled triggers of table that reviewedTriggers holds,
@@ -255,6 +284,20 @@ func ReviewedTriggerNames(table string) []string {
 		}
 	}
 	return names
+}
+
+// ReviewedTriggerFiring is the columns an update fires the trigger of table for and its when
+// clause, as reviewedTriggers' entry of it states them (reviewedTrigger's update and when), and
+// false where no entry names it: the census reads neither, so a store's own test holds the create
+// trigger statements of its migrations to them (dispatch store's
+// migrationSizeRequireTheNamedMigrations).
+func ReviewedTriggerFiring(table, trigger string) (update []string, when string, ok bool) {
+	for _, reviewed := range reviewedTriggers {
+		if reviewed.table == table && reviewed.trigger == trigger {
+			return slices.Clone(reviewed.update), reviewed.when, true
+		}
+	}
+	return nil, "", false
 }
 
 // unreviewedTriggers says why table, whose enabled triggers are triggers, is refused for the

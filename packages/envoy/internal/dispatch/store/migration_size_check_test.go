@@ -309,8 +309,10 @@ func (r *migrationSizeReading) decode(name string, statement sourceStatement, in
 //     issue_head_marks_drop and issue_head_items_drop, and the seven AFTER ROW triggers on six tables
 //     R8 defines, each with its events, its update columns, its function and its WHEN, which skips a
 //     statement that claims dispatch.head_rows=kept, and each on pgmigrate's reviewed list
-//     (pgmigrate.ReviewedTriggerNames); it writes no row, and the census exempts it as create
-//     function and create trigger statements (catalogOnlyStatements).
+//     (pgmigrate.ReviewedTriggerNames), whose entry states the same update columns and WHEN
+//     (pgmigrate.ReviewedTriggerFiring, internal/pgmigrate/bounded_writes.go); it writes no row,
+//     and the census exempts it as create function and create trigger statements
+//     (catalogOnlyStatements).
 //   - On comments the set's statements are the two create trigger statements of the head
 //     migration, the alter table that adds node_anchor as nullable jsonb with no default, which the
 //     census exempts as an alter table (catalogOnlyAlterTable), and its marked concurrent indexes,
@@ -518,7 +520,9 @@ func (r *migrationSizeReading) requireTheHead() {
 }
 
 // requireHeadTrigger holds one create trigger of the head migration, words its text lowercased
-// with its words one space apart and text as a finding quotes it, to its definition in R8.
+// with its words one space apart and text as a finding quotes it, to its definition in R8, and
+// its update columns and WHEN to the ones its entry in pgmigrate's reviewed list states
+// (pgmigrate.ReviewedTriggerFiring), each difference a finding that names the trigger and table.
 func (r *migrationSizeReading) requireHeadTrigger(trigger migrationSizeTriggerStatement, words, text string) {
 	const name = migrationSizeHead
 	want, defined := migrationSizeHeadTriggers[trigger.Name]
@@ -550,6 +554,27 @@ func (r *migrationSizeReading) requireHeadTrigger(trigger migrationSizeTriggerSt
 	}
 	for _, difference := range differs {
 		r.finding("%s: the trigger %s on table %s in the statement %q differs from its definition in R8: %s", name, trigger.Name, trigger.Relation.Name, text, difference)
+	}
+	// The update columns and the WHEN against the entry of pgmigrate's reviewed list that admits
+	// the trigger's table beside it, which states the two as the migration writes them.
+	update, when, reviewed := pgmigrate.ReviewedTriggerFiring(want.table, trigger.Name)
+	if !reviewed {
+		return
+	}
+	var unreviewed []string
+	if columns := migrationSizeNames(trigger.Columns); !slices.Equal(columns, update) {
+		unreviewed = append(unreviewed, fmt.Sprintf("an update fires it for the columns %v, and its entry reviewed %v", columns, update))
+	}
+	if got := migrationSizeWhen(words); got != when {
+		unreviewed = append(unreviewed, fmt.Sprintf("its WHEN reads %q, and its entry reviewed %q", got, when))
+	}
+	for _, difference := range unreviewed {
+		r.finding("%s: the trigger %s on table %s in the statement %q differs from its entry in pgmigrate's reviewed list (bounded_writes.go): %s",
+			name, trigger.Name, trigger.Relation.Name, text, difference)
+	}
+	if len(differs) == 0 && len(unreviewed) == 0 {
+		r.t.Logf("%s: the trigger %s on %s fires on %v, for an update of the columns %v, when %s, as R8 defines it and its entry in bounded_writes.go reviewed it",
+			name, trigger.Name, want.table, want.events, update, when)
 	}
 }
 
