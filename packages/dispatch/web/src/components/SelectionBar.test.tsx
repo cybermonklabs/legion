@@ -325,6 +325,39 @@ test("below sm the compact bar stands under the header and publishes no band whi
   }
 });
 
+// A page the shell draws no header over - the Inbox on a phone (#6159), whose own bar scrolls away
+// with its list - asks for the foot (`foot`): its bar stands at the foot below `sm` too, clear of
+// the list's first rows and of an opened item's strip, and is a foot element there, as it is from
+// `sm` up, so it publishes its band.
+test("a bar that asks for the foot stands at the foot below sm too, and publishes its band there", () => {
+  const restoreWidth = windowWidth(390);
+  // One line, laid out 16 px above the screen's bottom edge: happy-dom lays nothing out.
+  const own = Element.prototype.getBoundingClientRect;
+  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    if (this.getAttribute("role") !== "toolbar") return own.call(this);
+    return new DOMRect(8, window.innerHeight - 16 - 44, 374, 44);
+  });
+  const view = render(
+    <SelectionBar count={2} foot label="Selected rows" marked={tickedRows} size="compact">
+      <button type="button">Clear selection</button>
+    </SelectionBar>
+  );
+  try {
+    const place = placeUnder(screen.getByRole("toolbar", { name: "Selected rows" }), PLACE_CSS);
+    expect(place).toContain("bottom 16px");
+    expect(place).not.toContain("top 56px");
+    expect(document.documentElement.style.getPropertyValue(SELECTION_BAR_TOP_PROPERTY)).toBe(
+      "60px"
+    );
+  } finally {
+    view.unmount();
+    rect.mockRestore();
+    restoreWidth();
+  }
+});
+
 // Firefox makes a box that scrolls and holds controls a Tab stop of its own, which Chromium and
 // WebKit do not. The comfortable and toolbar lines scroll sideways where their actions outrun them,
 // and every line takes tabindex -1 alike: no stop of its own, while each action in it stays a Tab

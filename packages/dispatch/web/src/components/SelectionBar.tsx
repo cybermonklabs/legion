@@ -52,6 +52,11 @@ export interface SelectionBarProps {
   /** What stands after the count in one group with it, which moves as one when the line wraps:
    *  the project List's **Select all N matching**. Unset, the count stands alone. */
   readonly countAction?: ReactNode;
+  /** Whether the bar stands at the foot of the screen at every width, as it does from `sm` up,
+   *  rather than under the shell's header below `sm`: for a page the shell draws no header over -
+   *  the Inbox on a phone (#6159), whose own bar of 44 px scrolls away with its list - where a bar
+   *  under that header would stand over the list's first rows and an opened item's strip. */
+  readonly foot?: boolean;
   /** The toolbar's accessible name. */
   readonly label: string;
   /** The rows the page's own selection holds, as the page draws them now: the element of each
@@ -843,13 +848,18 @@ function refitAfterLand(live: MarkedList, mark: HTMLElement): void {
  *  null. It is fixed over the top of the rows there and the list keeps no room for it, so a
  *  landing of the hand-off reads its bottom edge as it reads the sticky head's: a mark under the
  *  bar is not whole in sight, and the window scrolls the least that shows it whole below the bar
- *  (`scrollToNearest`'s `over`). From `sm` up the bar stands at the foot, where the list keeps room
- *  for it at its end (`SELECTION_BAR_TOP_PROPERTY`), and a bar that has gone covers nothing. */
+ *  (`scrollToNearest`'s `over`). From `sm` up, and on a page whose bar stands at the foot at every
+ *  width (`foot`, `BAR_FOOT`), the bar stands at the foot, where the list keeps room for it at its
+ *  end (`SELECTION_BAR_TOP_PROPERTY`), and a bar that has gone covers nothing. */
 function barOverRows(): Element | null {
-  return window.matchMedia(SM_VIEWPORT_QUERY).matches
+  const bar = document.querySelector(SELECTION_BAR);
+  return window.matchMedia(SM_VIEWPORT_QUERY).matches || bar?.hasAttribute(BAR_FOOT) === true
     ? null
-    : document.querySelector(SELECTION_BAR);
+    : bar;
 }
+
+/** The mark of a bar that stands at the foot at every width (`SelectionBarProps`'s `foot`). */
+const BAR_FOOT = "data-bar-foot";
 
 /** Puts the focus on a list's own stop with no scroll, as a component's hand-off gives a region
  *  its own (`focusOwnStop`). It is where the selection bar's hand-off ends when no row in sight can
@@ -938,7 +948,8 @@ function markShown(mark: HTMLElement, clips: Map<Element, boolean>, head: Elemen
  * selecting a row leaves the top of the list's first row where it was, and a bar drawn in the
  * page would push every row down the moment the first one was marked. It sits under the header
  * on a narrow screen and at the foot of the screen from `sm`, so the rows a reader is marking
- * stay in sight at either width.
+ * stay in sight at either width; on a page the shell draws no header over (`foot`), at the foot
+ * at every width.
  *
  * The comfortable and toolbar bars are one line of actions that scrolls sideways - an action
  * pushed onto a second line would make the bar taller under the reader's hand - and a notice,
@@ -1071,6 +1082,7 @@ function DrawnBar({
   children,
   count,
   countAction,
+  foot = false,
   label,
   marked,
   notice,
@@ -1091,8 +1103,8 @@ function DrawnBar({
   // its band, its box on the screen, and the floats keep clear of its controls. The compact bar's
   // band gives the list under it its room as well (`SELECTION_BAR_TOP_PROPERTY`). Below `sm` the
   // bar sits under the header, at the top of the screen and not at its foot, so it counts nothing
-  // there and publishes no band.
-  const atFoot = useMediaQuery(SM_VIEWPORT_QUERY);
+  // there and publishes no band - save on a page that asks for the foot at every width (`foot`).
+  const atFoot = useMediaQuery(SM_VIEWPORT_QUERY) || foot;
   useFootInset(ref, atFoot, "page", size === "compact" ? SELECTION_BAR_TOP_PROPERTY : undefined);
   // What inside the bar took the focus last, the bar's own element included, until the reader
   // moves the focus off it: a focus event bubbles up to the bar from every control in it.
@@ -1171,8 +1183,9 @@ function DrawnBar({
   return (
     <div
       aria-label={label}
-      className={`fixed inset-x-2 top-14 z-30 mx-auto flex w-fit max-w-[calc(100vw-1rem)] flex-col gap-2 rounded-2xl border text-sm shadow-xl outline-none focus-visible:ring-2 sm:top-auto sm:bottom-4 ${BAR_BOX[size]} ${card} ${textPrimaryOnCanvas} ${focusVisibleRing}`}
+      className={`fixed inset-x-2 z-30 mx-auto flex w-fit max-w-[calc(100vw-1rem)] flex-col gap-2 rounded-2xl border text-sm shadow-xl outline-none focus-visible:ring-2 ${foot ? "bottom-4" : "top-14 sm:top-auto sm:bottom-4"} ${BAR_BOX[size]} ${card} ${textPrimaryOnCanvas} ${focusVisibleRing}`}
       data-control={CONTROL.selectionBar}
+      data-bar-foot={foot ? "" : undefined}
       onChangeCapture={armAtRoot}
       onClickCapture={armAtRoot}
       onKeyDownCapture={(event) => armOnBarKey(event, rows)}

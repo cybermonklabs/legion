@@ -2911,6 +2911,10 @@ function InboxBody({
     <SelectionBar
       barRef={bulkBarRef}
       count={bulkBarShown ? selectedCount : 0}
+      // On a phone the shell draws no header over the Inbox, whose own bar scrolls away with the
+      // list (`PhoneInboxBar`): the bar stands at the foot, clear of the list's first rows and of
+      // an opened item's strip.
+      foot={phonePage}
       label="Selected rows"
       // The rows the reader's selection holds, as the page draws them: each marked row of the
       // list, and the reading view while the row it shows is marked (`row` above), which draws no
