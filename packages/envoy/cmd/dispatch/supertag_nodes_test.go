@@ -126,7 +126,7 @@ const blockSchemaFile = "../../internal/dispatch/pmdoc/schema/blocks.json"
 // list in its own pull request: the change that moves lenses and lens kinds adds `lens_kind`, the
 // change that moves issues and their documents adds `query` and `query version`, the change that
 // moves handoffs adds `handoff`, and the root adds `priority`, `step` and `plan`. The type
-// migration 20261128235000_graph_supertags_plan_role adds `plan_role`, the typed block of a role
+// migration 20261129160000_graph_supertags_plan_role adds `plan_role`, the typed block of a role
 // an owner's plan defines. The list is written here as the test's own copy, so a seed that adds or
 // drops a name has to be read by a person before this test agrees with it.
 var closedSupertags = []string{
@@ -225,17 +225,17 @@ func TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema(t *test
 }
 
 // planRoleTypeMigration is the type migration that adds `plan_role` and moves every block type to
-// version 9, and taskParentTypeMigration the one that moved every block type to 7. Between the two
+// version 12, and taskParentTypeMigration the one that moved every block type to 7. Between the two
 // sorts 20261128205540_graph_supertags_plan_task_owner, which moved them to 8. A store of the
 // release before, which holds both, meets planRoleTypeMigration as its one pending type migration,
-// and it moves the types from 8 to 9.
+// and it moves the types from 8 to 12.
 const (
-	planRoleTypeMigration   = 20261128235000
+	planRoleTypeMigration   = 20261129160000
 	taskParentTypeMigration = 20261127114415
 )
 
 // TestThePlanRoleTypeMigrationAfterTheTaskParentOneLeavesTheFilesSchema runs
-// 20261128235000_graph_supertags_plan_role over a backfilled store that has applied every other
+// 20261129160000_graph_supertags_plan_role over a backfilled store that has applied every other
 // migration, 20261127114415_graph_supertags_plan_task_parent among them: the store of the release
 // before, which meets it alone. TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema
 // runs it in one run with every type migration after the backfill, a store's that holds none of
@@ -244,7 +244,7 @@ const (
 // schema and keep what the backfill wrote, as in that test. The control is a plan_role migration
 // numbered below 20261125125701 that puts plan_role at version 6 and moves no other block type:
 // run after 20261127114415, it leaves the five other types at 7 and plan_role at 6, below the
-// file's 9, and this test fails.
+// file's 12, and this test fails.
 func TestThePlanRoleTypeMigrationAfterTheTaskParentOneLeavesTheFilesSchema(t *testing.T) {
 	t.Parallel()
 	database := openAtTheBackfill(t)

@@ -316,6 +316,29 @@ func TestValidateRefusesARoleThePlanCannotRun(t *testing.T) {
 	}
 }
 
+// Validate refuses a role of a plan whose name a role of the deployment has, as it refuses one whose
+// name is Legion's (R4): the deployment defines checker, so a plan that defines checker is refused,
+// naming it, and a plan that defines critic, which nothing else defines, is taken. The rows of
+// TestValidateRefusesARoleThePlanCannotRun name only Legion's roles, so a Validate that read
+// IsLegionName alone, and not the deployment's roles (Deployment.Defines), passed every one of them.
+func TestValidateRefusesAPlanRoleNamedAfterARoleOfTheDeployment(t *testing.T) {
+	roles := BuiltinRoles()
+	roles["checker"] = RoleDef{Name: "checker", Type: TypeTesting, Backend: planRoleBackend}
+	deployment := Deployment{Roles: roles, Models: []string{"m-one"}}
+	defining := func(name string) Plan {
+		p := oneTask("a", "implementer "+name)
+		p.Roles = []PlanRole{{Name: name, Type: TypeTesting, Model: "m-one"}}
+		return p
+	}
+	want := []Refusal{{Task: "", Reason: "the plan defines the role checker, which the deployment or Legion defines already; a role of a plan takes a name of its own."}}
+	if got := Validate(defining("checker"), deployment); !reflect.DeepEqual(got, want) {
+		t.Errorf("Validate of a plan role named checker, a role of the deployment =\n%+v\nwant\n%+v", got, want)
+	}
+	if got := Validate(defining("critic"), deployment); got != nil {
+		t.Errorf("Validate of a plan role named critic, which nothing else defines = %+v, want no refusal", got)
+	}
+}
+
 // One agent runs on one model and one harness, so Validate refuses a key whose steps name roles of
 // two models, or of two harnesses, at the first step that differs from the key's first, once for
 // each key. Two roles of no model run on one model, the deployment's default. The steps of no key

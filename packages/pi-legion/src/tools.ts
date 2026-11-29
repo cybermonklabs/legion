@@ -1073,7 +1073,7 @@ export function createLegionTool(deps: {
         "register_plan (issue, artifactId, version) gives Legion the plan of an issue you own: a document on that issue, by its id, slug " +
         "or filename as a dispatch command's --artifact takes it, at a version Dispatch has. Its one `plan_task` block names in `steps` the " +
         "steps its task runs, in the order they run: some of `planner implementer tester reviewer acceptance:owner`, of the roles " +
-        "the deployment defines and, from Dispatch's block schema version 10 on, which writes the block (version 9 only reads one " +
+        "the deployment defines and, from Dispatch's block schema version 13 on, which writes the block (version 12 only reads one " +
         "already stored), " +
         "of the roles a `plan_role` block of the document defines, whose id is the role's name, whose " +
         "`type` and `model` are its type and its model and whose text is its prompt, a role at two steps run by one key's agent " +
