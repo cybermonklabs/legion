@@ -135,8 +135,16 @@ const PAGE_URGENCY_NOTCH_TEXT: Record<AskUrgency, string> = {
 /** Whether an ask draws its urgency notch, which hangs over the top edge of its card's own
  *  frame: that frame must be positioned and leave a row of room above it. A card inside a
  *  decision block draws none - the block's header has the urgency pill. */
-export function hasUrgencyNotch(ask: Pick<Ask, "urgency">, inBlock: boolean): boolean {
+function hasUrgencyNotch(ask: Pick<Ask, "urgency">, inBlock: boolean): boolean {
   return !inBlock && (ask.urgency === "blocking" || ask.urgency === "high");
+}
+
+/** Whether a card's frame leaves the row of room above it that its urgency notch hangs into: the
+ *  open card's (`AskCard`) and each record's (`AskCompletionCard`). In a phone's reading view the
+ *  mark stands in the view's strip instead (`AskUrgencyNotch`), so the frame there leaves none. */
+export function useNotchRoom(ask: Pick<Ask, "urgency">, inBlock: boolean): boolean {
+  const inReadingView = useContext(ReadingViewSlotsContext) !== null;
+  return hasUrgencyNotch(ask, inBlock) && !inReadingView;
 }
 
 /** The urgency mark a card's frame wears (`hasUrgencyNotch`): the open card's (`AskCard`) and

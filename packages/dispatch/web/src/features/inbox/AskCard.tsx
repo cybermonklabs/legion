@@ -24,7 +24,7 @@ import {
 } from "../../theme/classes";
 import { AskBody } from "../ask-body/AskBody";
 import { AskEditHistory, type AskFrame } from "../ask-body/AskCompletionCard";
-import { AskUrgencyNotch, hasUrgencyNotch } from "../ask-body/AskHeader";
+import { AskUrgencyNotch, useNotchRoom } from "../ask-body/AskHeader";
 import { ASK_CARD_WORDS, ASK_SHARED_WORDS } from "../ask-body/ask-body-words";
 import { markdownText } from "../ask-body/ask-text";
 import { answerAsk, createReply, declineAsk, getAskThread } from "../ask-body/ask-writes";
@@ -184,10 +184,11 @@ export function AskCard({
   const sessionTitle = sessionAuthor?.origin?.session_title?.trim();
   const tmuxTarget = sessionAuthor?.origin?.tmux;
   const urgency = askUrgency(displayedAsk.urgency);
-  const notched = hasUrgencyNotch(displayedAsk, inBlock);
-  // In a phone's reading view the card starts its question 8 px under its top edge, and its
-  // urgency mark stands in the view's strip beside the title (`AskUrgencyNotch`), so the question
-  // starts under the strip whatever the urgency.
+  // The row of room above the frame that the urgency notch hangs into, which a phone's reading
+  // view leaves out (`useNotchRoom`). There the card starts its question 8 px under its top edge,
+  // and its urgency mark stands in the view's strip beside the title (`AskUrgencyNotch`), so the
+  // question starts under the strip whatever the urgency.
+  const notchRoom = useNotchRoom(displayedAsk, inBlock);
   const dense = useContext(ReadingViewSlotsContext) !== null;
   // The thread's own "still open?" wording must track the post-answer ask, not the possibly
   // stale prop passed to this instance: `completed` renders before an invalidated `ask` prop
@@ -337,7 +338,7 @@ export function AskCard({
       className={
         inBlock
           ? "relative mt-3"
-          : `relative rounded-xl border-l-4 shadow-sm ${variant === "compact" ? "px-3 pt-4 pb-3" : dense ? "px-3 pt-2 pb-3" : "px-4 pt-5 pb-4"} ${notched && !dense ? "mt-3" : ""} ${tooltips ? `${card} ${askUrgencyAccent[urgency]}` : `${ON_PAGE.frame} ${PAGE_URGENCY_ACCENT[urgency]}`}`
+          : `relative rounded-xl border-l-4 shadow-sm ${variant === "compact" ? "px-3 pt-4 pb-3" : dense ? "px-3 pt-2 pb-3" : "px-4 pt-5 pb-4"} ${notchRoom ? "mt-3" : ""} ${tooltips ? `${card} ${askUrgencyAccent[urgency]}` : `${ON_PAGE.frame} ${PAGE_URGENCY_ACCENT[urgency]}`}`
       }
       // The one handle on a card as a whole, carrying the question the card draws: a page-level
       // key that must not fire while the reader is answering an ask (the issue page's priority

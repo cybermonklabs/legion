@@ -37,7 +37,7 @@ import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
 import { AskApprovalLink } from "./AskApprovalLink";
-import { AskHeader, hasUrgencyNotch } from "./AskHeader";
+import { AskHeader, useNotchRoom } from "./AskHeader";
 import { AskOptionList } from "./AskOptionList";
 import { AskAgent, AskResolutionActor } from "./ask-agent";
 import { ASK_LINK_WORDS, ASK_RECORD_WORDS } from "./ask-body-words";
@@ -300,6 +300,7 @@ function AnsweredAsk({
   const { answer } = ask;
   const chosen = answer?.selected ?? [];
   const inBlock = frame === "block";
+  const notchRoom = useNotchRoom(ask, inBlock);
   const tones = TONES[palette];
   // A chosen "Other" answer carries no real option (answer.selected is empty) but still has
   // free text - render it under an Other label so the record reads as a chosen option, not an
@@ -309,7 +310,7 @@ function AnsweredAsk({
     (ask.options ?? []).length > 0 && answer !== null && chosen.length === 0 ? answer.text : null;
   return (
     <article
-      className={`relative rounded-xl p-4 text-sm ${inBlock || hasUrgencyNotch(ask, inBlock) ? "mt-3" : ""} ${tones.answered}`}
+      className={`relative rounded-xl p-4 text-sm ${inBlock || notchRoom ? "mt-3" : ""} ${tones.answered}`}
       data-testid={`ask-${ask.id}`}
       ref={markRef}
     >
@@ -432,11 +433,12 @@ function ResolvedAsk({
 }): ReactNode {
   const { resolution } = ask;
   const inBlock = frame === "block";
+  const notchRoom = useNotchRoom(ask, inBlock);
   const reason = askResolutionReason(resolution);
   const tones = TONES[palette];
   return (
     <article
-      className={`relative rounded-xl p-4 text-sm ${inBlock || hasUrgencyNotch(ask, inBlock) ? "mt-3" : ""} ${tones.resolved}`}
+      className={`relative rounded-xl p-4 text-sm ${inBlock || notchRoom ? "mt-3" : ""} ${tones.resolved}`}
       data-testid={`ask-${ask.id}`}
     >
       {/* The ask body's root (`AskBody`), inside the record its test id names. */}
