@@ -139,6 +139,11 @@ func newConflictNoTakeoverLive(t *testing.T) *conflictNoTakeoverLive {
 	r.serveGitHub(&liveGitHub{sha: conflictTestedHead, also: r.conflictGitHub()})
 	r.seed()
 	r.bootLogged()
+	controlTester, err := claim.NewToken(r.project, r.control, claim.RoleTester)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.registerClaim(controlTester, claim.RoleTester, "ses_control").ready()
 	return r
 }
 
@@ -146,14 +151,13 @@ func newConflictNoTakeoverLive(t *testing.T) *conflictNoTakeoverLive {
 // tests, onto a base that requires ci and a current head, with no CI run recorded for that head.
 // The control is a second root in testing, holding its tree's admission slot with an open pull
 // request onto a base that requires ci alone, and no CI run is recorded for its head either, so
-// nothing is green on it. It has no claim or phases row because none of its roles are driven. The
-// issue's implementer's phases row is left unwritten, as a daemon that minted no assignment for that
+// nothing is green on it. Its tester's unfinished launch is resumed and registers a session.
+// The issue's implementer's phases row is left unwritten, as a daemon that minted no assignment for that
 // phase would leave it, which is why its completion is not held to one (api/handoff.go: either side
 // empty is nothing to compare); the tester's assignment is minted live, by the start that
 // completion makes. A session holds the issue's architect role on the Envoy stand-in, with no
 // architect claim this daemon supervises, so the stand-in, which refuses a publish to a role no
-// session holds (conflictLive's bootLogged), takes the architect's notices; another holds the
-// control's tester role, which takes the control's notice.
+// session holds (conflictLive's bootLogged), takes the architect's notices.
 func (r *conflictNoTakeoverLive) seed() {
 	t := r.t
 	t.Helper()
@@ -188,7 +192,14 @@ func (r *conflictNoTakeoverLive) seed() {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.notices.holds(string(controlTester), "ses_control")
+	if _, err := r.st.AdmitClaim(ctx, supervise.Claim{
+		Token: controlTester, Project: r.project, Tree: r.control, Issue: r.control, Role: claim.RoleTester,
+		Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)),
+		ServingGeneration: 1,
+	}); err != nil {
+		t.Fatalf("record the control tester's unfinished launch: %v", err)
+	}
+	writePrompt(t, r.cfg, controlTester)
 	r.note("seeded: %s implementing on pull request #%d at %s onto %s, which requires a current head and [%s], with no CI run; control %s testing on #%d at %s onto %s, which requires [%s] alone, with no CI run",
 		r.key, r.number, conflictTestedHead, conflictBase, conflictRequiredCheck, r.control, r.controlNumber,
 		conflictControlHead, conflictControlBase, conflictRequiredCheck)

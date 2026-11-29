@@ -293,9 +293,12 @@ type liveSession struct {
 // registers the session. The holder is marked before the registration, so no publish the
 // registration lets through finds the role unheld. ready then reports it ready.
 func (p *liveIssueProof) register(role claim.Role, session string) *liveSession {
+	return p.registerClaim(p.token(role), role, session)
+}
+
+func (p *liveIssueProof) registerClaim(token claim.Token, role claim.Role, session string) *liveSession {
 	t := p.t
 	t.Helper()
-	token := p.token(role)
 	launch := p.awaitLaunch(token)
 	p.built.mu.Lock()
 	address := p.built.address

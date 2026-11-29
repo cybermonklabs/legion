@@ -4992,7 +4992,7 @@ No `ci` run is recorded for the issue's head.
 The issue holds its admission slot, and the daemon relaunches its implementer.
 The control is in `testing` with an open pull request onto `release`, which requires `ci` but not a current head.
 The control holds its slot, and no `ci` run is recorded for its head either.
-The Envoy stand-in holds the tester's role for it.
+The control's tester also registers its session, so the held notice can reach that launch.
 Facts enter only as production's do:
 pushes onto both bases as `notifications.github.…` envelopes on the `ENVOY_NOTIFICATIONS` stream;
 the daemon's own HTTP routes for each role's registration, readiness, grants and completions, each completion naming a handoff record of its own;
@@ -5011,7 +5011,7 @@ the role's connection is sent nothing at all while the daemon reads the conflict
 What the proof stands in for lies outside the rule:
 the broker is a native `nats-server`, GitHub is a REST stand-in for the two pull requests (the issue's `mergeable` as the driver sets it, the control's conflicting throughout, each base branch's ruleset, `main`'s requiring `ci` and a current head and `release`'s requiring `ci` alone, each branch otherwise unprotected, their reviews and the repository a launch reads, with a GraphQL root that knows no pull request), Dispatch is the board the whole-daemon drivers share (`liveDispatch`, in `internal/daemon/dispatch_board_test.go`), which holds the handoff record each completion names, Envoy's listener is the package's `noticeListener`, which, as the real listener does, names the session a role registered as the holder it stored a message for and refuses a publish to a role no session holds (`refuseUnheldRoles`), with session `ses_architect` holding the issue's architect role and `ses_control` the control's tester role, the two Apps' tokens are placeholders, and no agent runs:
 every claim is launched by the package's fake runtime, which provisions its own workspace so the daemon clones nothing, and each role the proof acts as is driven over the daemon's own worker stream and HTTP routes.
-The two issues, their pull requests, their slots and the implementer's claim are seeded through the store, as every daemon test seeds its fixture.
+The two issues, their pull requests, their slots and the two unfinished claims are seeded through the store.
 The configuration, the store and its migrations, the HTTP API, the claim supervision and its worker stream, `openWorkflow`, the JetStream consumers, the merge-state reads and the outbox lanes — the second read's lane and the role message's among them — are the real ones.
 The driver keeps the daemon's log in memory as the daemon writes it, and reads the daemon's decisions from the lines it logs for them.
 The store is read for what no route shows: the outbox's `conflict_confirm` and `merge_forward` rows, and each pull request's record of its conflict and its merge forward.
