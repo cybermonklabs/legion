@@ -18,24 +18,25 @@ import (
 // that is merely slow passes, and a fact that never comes fails the test by name, with what was
 // last read, before go test's alarm.
 
-// waitUntil asks condition every 10 ms until it holds, failing the test with what when it never
-// does (testwait.UntilPolling).
+// waitUntil waits until condition holds, failing the test with what when it never does. It asks at
+// the shared wait's pace and gives up at its bound (testwait.Until).
 func waitUntil(t *testing.T, what string, condition func() bool) {
 	t.Helper()
-	testwait.UntilPolling(t, 10*time.Millisecond, what, func() (bool, bool) {
+	testwait.Until(t, what, func() (bool, bool) {
 		held := condition()
 		return held, held
 	})
 }
 
-// awaitStill waits until count has not moved for still, reading it every 10 ms, and answers its
-// value then: a wait for activity to settle - a hub's recomputes, a pool's acquires, a log's head
-// - before a test measures one change alone. still is the length of the calm the test needs, not a
-// bound: the wait ends only once count holds still that long, however long the activity runs.
+// awaitStill waits until count has not moved for still, and answers its value then: a wait for
+// activity to settle - a hub's recomputes, a pool's acquires, a log's head - before a test
+// measures one change alone. It reads count at the shared wait's pace and gives up at its bound
+// (testwait.Until). still is the length of the calm the test needs, not a bound: the wait ends
+// only once count holds still that long, however long the activity runs.
 func awaitStill(t *testing.T, what string, still time.Duration, count func() int64) int64 {
 	t.Helper()
 	last, since := count(), time.Now()
-	return testwait.UntilPolling(t, 10*time.Millisecond, fmt.Sprintf("%s to hold still for %s (its last reading)", what, still), func() (int64, bool) {
+	return testwait.Until(t, fmt.Sprintf("%s to hold still for %s (its last reading)", what, still), func() (int64, bool) {
 		if n := count(); n != last {
 			last, since = n, time.Now()
 		}
@@ -63,8 +64,8 @@ func runLeft(t *testing.T) time.Duration {
 	return pastTheRun
 }
 
-// queuedWaiters is what releaseOnceQueued last read: the backends queued behind the held lock, or
-// the error that ended the reading.
+// queuedWaiters is what releaseOnceQueued last read: the backends queued behind the held lock, and
+// the error that ended the reading, either a read's own or the shared wait's give-up.
 type queuedWaiters struct {
 	count int
 	err   error
@@ -74,29 +75,23 @@ type queuedWaiters struct {
 // lock holder's transaction owns (storetest.LockWaiters), and answers a channel that then receives
 // what it last read. It is for a row whose own goroutine is held until the calls it raced answer,
 // which they do only once the lock is released, so the wait cannot run on the test's goroutine.
-// That goroutine calls no t method: at the test binary's deadline less binaryDeadlineMargin
-// (binaryDeadlineGuard) it releases with the count it has, and the row's goroutine fails by name
-// on a count short of want.
+// That goroutine calls no t method, so it waits through the shared wait's form for a helper with
+// no t (testwait.InHelper): at that wait's give-up, the test binary's deadline less testwait's
+// margin, it releases with the count it last read, short of want, and the give-up's error, and the
+// row's goroutine fails by name.
 func releaseOnceQueued(t *testing.T, holder pgx.Tx, want int, release func()) <-chan queuedWaiters {
 	t.Helper()
-	guard := binaryDeadlineGuard(t)
 	queued := make(chan queuedWaiters, 1)
 	go func() {
 		defer release()
-		for {
-			count, err := storetest.LockWaiters(context.Background(), holder)
-			if err != nil || count >= want {
-				queued <- queuedWaiters{count: count, err: err}
-				return
-			}
-			select {
-			case <-guard:
-				queued <- queuedWaiters{count: count}
-				return
-			default:
-			}
-			time.Sleep(10 * time.Millisecond)
+		var last queuedWaiters
+		if err := testwait.InHelper("releaseOnceQueued", fmt.Sprintf("%d backends to queue behind the held lock", want), func() bool {
+			last.count, last.err = storetest.LockWaiters(context.Background(), holder)
+			return last.err != nil || last.count >= want
+		}); err != nil {
+			last.err = err
 		}
+		queued <- last
 	}()
 	return queued
 }

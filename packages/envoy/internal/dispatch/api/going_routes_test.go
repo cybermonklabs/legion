@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -75,9 +76,16 @@ type goingRoutesRig struct {
 	database *store.Store
 }
 
+// newGoingRoutesRig is the server on answerer, whose clock (Deps.Clock) is a held fake
+// (clocktest.Held): the wall clock plus what a test adds, so the server's moments and the
+// database's now() that stamps a run's created_at and ends_at still agree, and a timer armed on it
+// fires only when a test moves it. A run's window and its writes' deadline (startGoingRun) and a
+// stream's deadline (streamGoingAnswer) are armed on that clock, so none of them ends inside a
+// test's steps however long a loaded machine takes over them. Whether a run is past its ends_at is
+// the database's own reading (goingRunStateOf), which no clock of the server's holds.
 func newGoingRoutesRig(t *testing.T, answerer Answerer) goingRoutesRig {
 	t.Helper()
-	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{answerer: answerer})
+	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{answerer: answerer, clock: clocktest.Held()})
 	return goingRoutesRig{handler: handler, server: directServer(deps), database: database}
 }
 
@@ -129,13 +137,13 @@ func (rig goingRoutesRig) streamUnder(t *testing.T, id, token string) *httptest.
 }
 
 // awaitTerminal waits for the run to have stored its ending and answers every frame it holds,
-// rendered "<sequence> <name> <data>" as going_test.go renders them. Its one bound is the test
-// binary's deadline less testwait's margin; a run that never ends fails naming how many frames it
-// held.
+// rendered "<sequence> <name> <data>" as going_test.go renders them. It reads the run's frames at
+// the shared wait's pace and gives up at its bound, the test binary's deadline less testwait's
+// margin (testwait.Until); a run that never ends fails naming how many frames it held.
 func (rig goingRoutesRig) awaitTerminal(t *testing.T, id string) []string {
 	t.Helper()
 	var stored []goingEvent
-	testwait.UntilPolling(t, 20*time.Millisecond, "the run to store its ending (the frames it holds)", func() (int, bool) {
+	testwait.Until(t, "the run to store its ending (the frames it holds)", func() (int, bool) {
 		var err error
 		stored, _, err = rig.server.readGoingStream(context.Background(), id, 0)
 		if err != nil {
@@ -408,7 +416,12 @@ func (s *goingStreamSink) text() string {
 // lock asks for that order rather than waiting for it to happen: the ending is written and held
 // uncommitted, so every frames read answers nothing, and committed only once the state read is
 // waiting on going_requests, so the state it answers holds an ending no frames read could have
-// seen.
+// seen. The stream's own deadline is armed on the rig's held clock and ends inside no step of the
+// row (newGoingRoutesRig), but each poll also asks the database whether the run is past its
+// ends_at, by the database's now() (goingRunStateOf), which no fake holds: a poll that read it so
+// would end the run itself with the deadline's error in the place of the row's ending. So the run's
+// ends_at is staged pastTheRun ahead of the database's now() before the stream opens, and no poll
+// reads the run past it however long the row's steps take.
 func TestGoingStreamCarriesAnEndingStoredBetweenItsTwoReads(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRoutesRig(t, nil)
@@ -416,6 +429,11 @@ func TestGoingStreamCarriesAnEndingStoredBetweenItsTwoReads(t *testing.T) {
 	run, err := rig.server.recordGoingRequest(ctx, goingAsker, "", "who is answering this?")
 	if err != nil {
 		t.Fatalf("record the run: %v", err)
+	}
+	staged, err := rig.database.Pool.Exec(ctx, `update going_requests set ends_at = now() + make_interval(secs => $2) where id = $1::uuid`,
+		run.ID, pastTheRun.Seconds())
+	if err != nil || staged.RowsAffected() != 1 {
+		t.Fatalf("stage the run's ends_at ahead of the database's now(): %d rows (%v)", staged.RowsAffected(), err)
 	}
 	for _, frame := range []going.Event{going.Text("Nobody "), going.Text("has.")} {
 		if _, err := rig.server.appendGoingEvent(ctx, run.ID, frame); err != nil {
@@ -449,7 +467,7 @@ func TestGoingStreamCarriesAnEndingStoredBetweenItsTwoReads(t *testing.T) {
 	`, run.ID, contracts.GoingEventEnd); err != nil {
 		t.Fatalf("store the ending: %v", err)
 	}
-	waitUntil(t, "the stream's state read waiting on going_requests", func() bool {
+	testwait.Until(t, "the stream's state read waiting on going_requests (the waiters pg_locks holds)", func() (int, bool) {
 		var waiting int
 		if err := rig.database.Pool.QueryRow(ctx, `
 			select count(*) from pg_locks where relation = 'going_requests'::regclass and not granted
@@ -457,7 +475,7 @@ func TestGoingStreamCarriesAnEndingStoredBetweenItsTwoReads(t *testing.T) {
 		`).Scan(&waiting); err != nil {
 			t.Fatalf("read what is waiting on going_requests: %v", err)
 		}
-		return waiting > 0
+		return waiting, waiting > 0
 	})
 
 	if err := ending.Commit(ctx); err != nil {

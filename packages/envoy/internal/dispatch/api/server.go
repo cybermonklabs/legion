@@ -260,7 +260,8 @@ type Deps struct {
 	// comment's route and mentions (resolveMentionTarget's mentionLookupTimeout), the read of a
 	// role's holder (roleHolderMayBe), the listener client's window, the take-over's tries
 	// (takeoverRetry), the related-item check's allowance
-	// (relatedBounds), an agent view's wait for its replay (agentStreamReplayTimeout) and the time
+	// (relatedBounds), an agent view's wait for its replay (agentStreamReplayTimeout), a going
+	// run's window and its stream's deadline (startGoingRun, streamGoingAnswer) and the time
 	// each access-log line records (accesslog.HandlerOn), which a test hands AnswersLatency's
 	// clock too. Two listener lookups bound themselves on the wall clock instead
 	// (context.WithTimeout), and only the listener client's window of each runs on this clock:
