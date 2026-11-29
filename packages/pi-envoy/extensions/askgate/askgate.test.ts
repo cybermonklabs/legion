@@ -81,28 +81,32 @@ import { renderTemplate } from "./text";
 // so a row whose stop misses such a call fails on an assertion, at once or when the deadline ends
 // the call.
 
-// A rung is a load: that many busy loops on the pods where dispatch://INFRA-1580 first measured
-// its loads, and where `envoy.test.ts`'s row "session_shutdown resolves within its budget when
-// drain hangs on a dead connection" (row A below) ran 20 times in about 10.4 min at 96. A slower
-// pod runs the same load as fewer loops, matched by row A's run time there, so a figure written
-// "N busy loops for the R rung" is one pod's count at the time of its reading.
-
 /** Runs a `dispatch` command's --dry-run as the entry's binding does. */
 type DryRunner = (script: string, opts: DryRunOptions) => Promise<DryRunResult>;
 
 /**
- * The real dry run (`core.spawnDryRun`) under the row's time left in place of the budget the gate
- * asked, read when the dry run starts: only the command's guard ends it, never the gate's
- * DRY_RUN_TIMEOUT_MS on a starved host. `bind` records the budget the gate asked (`dryRuns`)
- * before it calls this.
+ * The real dry run (`core.spawnDryRun`) under the row's time left, read when the dry run starts,
+ * in place of the budget the gate asked: only the command's guard ends it, never the gate's
+ * DRY_RUN_TIMEOUT_MS on a starved host. `bind` still records the budget the gate asked in
+ * `dryRuns`.
+ *
+ * A held clock, `HELD_CLOCK` in the "dispatch CLI calls" describe or `clockHeldNow()` for a row
+ * whose minted marker a real-clock reader checks, keeps the gate's deadline and dry-run budgets
+ * from moving with the host's speed.
+ *
+ * A rung is a load: that many busy loops on a two-CPU pod, matched on a slower pod by the run time
+ * of `envoy.test.ts`'s row "session_shutdown resolves within its budget when drain hangs on a dead
+ * connection". A row carried to the rule in the file's first comment is measured at the rung
+ * where main's or the base's form of it fails under that load, and never below 96, and its own
+ * comment names its rung only where it is above 96. The `"//"` note of this package's
+ * `package.json` names the base and holds the readings.
  */
 const dryRunToGuard: DryRunner = (script, opts) =>
   core.spawnDryRun(script, { ...opts, timeoutMs: Math.floor(timeLeft()) });
 
 /**
- * A clock held at the moment a row binds the gate, read once there: the gate's deadline and
- * dry-run budgets do not move with the host's speed, and each marker it mints is dated at the
- * bind, which the real CLI and `consumeMarker`, on the real clock, take for fresh
+ * A clock held at the moment a row binds the gate, read once there. Each marker the gate mints is
+ * dated at the bind, which the real CLI and `consumeMarker`, on the real clock, take for fresh
  * (`MARKER_MAX_AGE_MS` in askgate-marker.ts), where HELD_CLOCK's 1970 would be stale.
  */
 const clockHeldNow = (): (() => number) => {
@@ -1369,6 +1373,7 @@ describe("fail-open", () => {
     }
     // What can hang is a model call that never starts or a gate that never answers the call it
     // gave up on; each wait ends at the row's deadline (`boundMs`), naming what it waited for.
+    // This row is measured at the 240 rung, where main's form of it fails.
   });
   test("three consecutive failures halt the gate for the session with one notice", async () => {
     const g = bind({ env: { OMP_ASKGATE_TIMEOUT_MS: "20" }, complete: untilAborted });
@@ -1945,7 +1950,7 @@ describe("deadline and abandonment", () => {
       "dispatch_comment",
       COMMENT
     );
-    await started.promise;
+    await settled("the gate's model call in flight", started.promise);
     const returnedAt = await shutdownOnTestClock(g);
     // "Inside the runner's 2 s cap" is the budgets themselves: the runner gives a session_shutdown
     // handler 2 s (`HOST_SHUTDOWN_HANDLER_MS` in src/session-shutdown.ts, beside
@@ -1958,10 +1963,11 @@ describe("deadline and abandonment", () => {
     expect(g.entries).toMatchObject([{ decision: "allow", outcome: "shutdown" }]);
     expect(returnedAt).toBeGreaterThanOrEqual(core.SHUTDOWN_GRACE_MS);
     expect(returnedAt).toBeLessThan(core.SHUTDOWN_WAIT_MS);
-    await gated;
+    await settled("the gate's answer to the call the shutdown's grace ended", gated);
     // What can hang is a gate that never asks its model, which `started` waits for, or a call the
     // grace ended whose promise never settles, which `gated` waits for; a grace that does not end
     // the call fails the row at `g.entries` once the handler's wait runs out.
+    // This row is measured at the 240 rung, where main's form of it fails.
   });
 });
 
@@ -2049,15 +2055,15 @@ console.log(JSON.stringify(args, null, 2));
   // `Math.min(DRY_RUN_TIMEOUT_MS, readsEnd - deps.now())` (the dry run's `firstMs` in
   // askgate-core.ts), where `readsEnd` is the reads' half of the call's deadline, fixed when the
   // handler is entered (`started` and `readsEnd` there). At the 90 s default deadline that half
-  // is 45 s, so on the
-  // real clock more than 25 s between the handler's entry and the dry run leaves the gate asking
-  // for less than DRY_RUN_TIMEOUT_MS, which a starved host alone can buy. Held, `readsEnd -
-  // now()` is 45_000 ms however long the host takes, and the gate asks for DRY_RUN_TIMEOUT_MS.
+  // is 45 s, so on the real clock more than 25 s between the handler's entry and the dry run
+  // leaves the gate asking for less than DRY_RUN_TIMEOUT_MS, which a starved host alone can buy.
+  // Held, `readsEnd - now()` is 45_000 ms however long the host takes, and the gate asks for
+  // DRY_RUN_TIMEOUT_MS.
   // 1_000_000 is the standing value the deadline rows further down use for their own clocks.
   // What else it freezes: the gate reads this same clock when it mints a marker
   // (its `mintMarker` call in askgate-core.ts), so a row that holds it mints at
   // `createdAt: 1_000_000` and the mint's own sweep of stale markers cannot fire there. Nothing in
-  // these rows asserts either, and the budget clamp they gave up is still covered by the
+  // these rows asserts either, and the budget clamp they leave out is covered by the
   // moving-clock rows "a dry-run cut at its limit runs once more within half the deadline, and
   // the call is reviewed", "a dry-run cut twice runs the call unreviewed and tells the agent why
   // and what to do" and "at a short deadline the reads keep to half of it, and a run cut there is
@@ -2070,14 +2076,10 @@ console.log(JSON.stringify(args, null, 2));
   // what is left of the reads' half of the call's deadline (the dry run's `firstMs` in
   // askgate-core.ts, over its `started` and its `readsEnd`), so once more than 25 s of real time
   // passes between the handler's entry and the dry run the gate asks for less than
-  // DRY_RUN_TIMEOUT_MS and this correct row fails. A starved host bought exactly that: one run
-  // in 105 at 240 busy loops failed at the assertion below, charged 35035.96 ms. Against the row
-  // as it stood, a clock held still for the handler's entry and 30 s on by the dry run makes that
-  // diff every time: `"timeoutMs": 20000` expected, `15000` received, and 15000 is also what 30 s
-  // of real time injected after the handler's `started` leaves (14987 there, the spare being the
-  // row's own cost). The row hands the gate HELD_CLOCK, so `readsEnd - now()` stays 45_000 ms
-  // however long the host takes and the number asserted below is the gate's own
-  // DRY_RUN_TIMEOUT_MS, which no host can lower.
+  // DRY_RUN_TIMEOUT_MS and this correct row fails. The row hands the gate HELD_CLOCK, so
+  // `readsEnd - now()` stays 45_000 ms however long the host takes and the number asserted below
+  // is the gate's own DRY_RUN_TIMEOUT_MS, which no host can lower. This row is measured at the 240
+  // rung, where the base's form of it fails.
   test("a dispatch ask fed a here-document is reviewed with the JSON its --dry-run printed", async () => {
     const g = bind({ env: STUB, cwd: work, dryRun: dryRunToGuard, now: HELD_CLOCK });
     expect(await g.bash("b1", ASK)).toBeUndefined();
@@ -2105,10 +2107,7 @@ console.log(JSON.stringify(args, null, 2));
       },
     ]);
     // What can hang here is the dry run, a real `dispatch` subprocess the gate spawns through bash,
-    // or the charter and rules calls the harness answers. The dry run runs under `dryRunToGuard`,
-    // so only the command's guard ends it. The gate's clock is held (HELD_CLOCK), so no host lowers
-    // the budget asserted above. The row is measured at the rung where main's form of it fails,
-    // never below 96 (INFRA-6557's check `rows`).
+    // or the charter and rules calls the harness answers.
   });
   // The literal one-line grammar: one `dispatch ask`, its question a quoted word.
   const ONE_LINE_ASK = "dispatch ask --issue X-1 --question 'Ship the release today?'";
@@ -2138,11 +2137,7 @@ console.log(JSON.stringify(args, null, 2));
       },
     ]);
     // What can hang here is the dry run, a real `dispatch` subprocess the gate spawns through bash,
-    // or the charter and rules calls the harness answers. The dry run runs under `dryRunToGuard`,
-    // so only the command's guard ends it. The gate's clock is held at the bind's time
-    // (`clockHeldNow`), so its deadline and dry-run budgets do not move with the host's speed. The
-    // row is measured at the rung where main's form of it fails, never below 96 (INFRA-6557's
-    // check `rows`).
+    // or the charter and rules calls the harness answers.
   });
   test("a tool's end during the dry run abandons the call: the dry run is stopped and no model is asked", async () => {
     const running = Promise.withResolvers<AbortSignal>();
@@ -2184,10 +2179,7 @@ console.log(JSON.stringify(args, null, 2));
     // The gate's clock is held (HELD_CLOCK), so the deadline it arms when it asks the models is its
     // whole 90 s (`GATE_TIMEOUT_MS`) however long the dry run took, far past the tool's end that
     // follows at once: the deadline cannot fire before the tool's end, a stop the tool's end misses
-    // shows at the `aborted` assertion, and nothing the host's speed decides comes first. At the
-    // base the row set `OMP_ASKGATE_TIMEOUT_MS: "3000"`, which no floor raises (`deadlineAtBind`
-    // takes the lesser of it and the ceiling's), so on a loaded host the deadline fired before the
-    // tool's end and the row read `timeout` where it asserts `abandoned`.
+    // shows at the `aborted` assertion, and nothing the host's speed decides comes first.
     const g = bind({
       env: STUB,
       cwd: work,
@@ -2218,9 +2210,8 @@ console.log(JSON.stringify(args, null, 2));
     ]);
     expect(g.entries).toHaveLength(1);
     // What can hang is the dry run, a real `dispatch` subprocess the gate spawns through bash, or a
-    // model call that only the call's stop ends. The dry run runs under `dryRunToGuard`, so only
-    // the command's guard ends it. The row is measured at the rung where main's form of it fails,
-    // never below 96 (INFRA-6557's check `rows`).
+    // model call that only the call's stop ends. This row is measured at the 160 rung, where
+    // main's form of it fails.
   });
   test("dispatch search is not reviewed", async () => {
     const g = bind({ env: STUB, cwd: work });
@@ -2528,10 +2519,7 @@ console.log(JSON.stringify(args, null, 2));
     }
     // What can hang here is the quoted calls' dry runs, real `dispatch` subprocesses the gate
     // spawns through bash, or the model calls the harness answers; a call outside the grammar runs
-    // no dry run. The dry runs run under `dryRunToGuard`, so only the command's guard ends them.
-    // The gate's clock is held at the bind's time (`clockHeldNow`), so its deadline and dry-run
-    // budgets do not move with the host's speed. The row is measured at the rung where main's form
-    // of it fails, never below 96 (INFRA-6557's check `rows`).
+    // no dry run.
   });
   const STILL_REFUSED: Array<[string, string, string]> = [
     [
@@ -2745,11 +2733,7 @@ console.log(JSON.stringify(args, null, 2));
       ["cd", "dispatch_ask", "verdict", "allow"],
     ]);
     // What can hang here is the four dry runs, real `dispatch` subprocesses the gate spawns through
-    // bash, or the model calls the harness answers. The dry runs run under `dryRunToGuard`, so only
-    // the command's guard ends them. The gate's clock is held at each bind's time
-    // (`clockHeldNow`), so its deadline and dry-run budgets do not move with the host's speed. The
-    // row is measured at the rung where main's form of it fails, never below 96 (INFRA-6557's
-    // check `rows`).
+    // bash, or the model calls the harness answers.
   });
   // A program word an expansion names or the shell expands, the old scan's "unreadable program".
   for (const command of [
@@ -2871,10 +2855,7 @@ console.log(JSON.stringify(args, null, 2));
       ["dispatch_ask", "verdict"],
     ]);
     // What can hang here is the two dry runs, each the bundle's copy the gate spawns through bash,
-    // or the model calls the harness answers. The dry runs run under `dryRunToGuard`, so only the
-    // command's guard ends them. The gate's clock is held at the bind's time (`clockHeldNow`), so
-    // its deadline and dry-run budgets do not move with the host's speed. The row is measured at
-    // the rung where main's form of it fails, never below 96 (INFRA-6557's check `rows`).
+    // or the model calls the harness answers.
   });
   test("dispatch issue is reviewed with --spec or --spec-file and not without", async () => {
     const g = bind({ env: STUB, cwd: work, dryRun: dryRunToGuard, now: clockHeldNow() });
@@ -2894,11 +2875,7 @@ console.log(JSON.stringify(args, null, 2));
     ]);
     expect(g.calls[0].user).toContain('"spec": "# Spec\\n"');
     // What can hang here is the three dry runs, real `dispatch` subprocesses the gate spawns
-    // through bash, or the model calls the harness answers. The dry runs run under
-    // `dryRunToGuard`, so only the command's guard ends them. The gate's clock is held at the
-    // bind's time (`clockHeldNow`), so its deadline and dry-run budgets do not move with the
-    // host's speed. The row is measured at the rung where main's form of it fails, never below 96
-    // (INFRA-6557's check `rows`).
+    // through bash, or the model calls the harness answers.
   });
   test("the other five scoped commands are reviewed under their tool names", async () => {
     const g = bind({ env: STUB, cwd: work, dryRun: dryRunToGuard, now: clockHeldNow() });
@@ -2925,11 +2902,7 @@ console.log(JSON.stringify(args, null, 2));
     expect(g.calls[4].user).toContain(toolLine("dispatch request-approval"));
     expect(g.calls[4].user).toContain('"summary": "A live sync replaces the nightly export."');
     // What can hang here is the five dry runs, real `dispatch` subprocesses the gate spawns
-    // through bash, or the model calls the harness answers. The dry runs run under
-    // `dryRunToGuard`, so only the command's guard ends them. The gate's clock is held at the
-    // bind's time (`clockHeldNow`), so its deadline and dry-run budgets do not move with the
-    // host's speed. The row is measured at the rung where main's form of it fails, never below 96
-    // (INFRA-6557's check `rows`).
+    // through bash, or the model calls the harness answers.
   });
   // A correction writes or takes down the text a reviewed `comment` or `message` posted, so the
   // gate reviews it too: without this, an agent could post a reviewed comment and rewrite it
@@ -2956,11 +2929,7 @@ console.log(JSON.stringify(args, null, 2));
     // And each one is marked, so the CLI posts it as it posts a reviewed comment.
     expect(markersIn(g.store)).toHaveLength(4);
     // What can hang here is the four dry runs, real `dispatch` subprocesses the gate spawns
-    // through bash, or the model calls the harness answers. The dry runs run under
-    // `dryRunToGuard`, so only the command's guard ends them. The gate's clock is held at the
-    // bind's time (`clockHeldNow`), so its deadline and dry-run budgets do not move with the
-    // host's speed, and the four markers are dated at the bind. The row is measured at the rung
-    // where main's form of it fails, never below 96 (INFRA-6557's check `rows`).
+    // through bash, or the model calls the harness answers.
   });
   test("a command the agent already runs with --dry-run or --help stores nothing and is not reviewed", async () => {
     const g = bind({ env: STUB, cwd: work });
@@ -2986,10 +2955,7 @@ console.log(JSON.stringify(args, null, 2));
       { tool: "dispatch_ask", decision: "revise", outcome: "verdict", verdictMode: "block" },
     ]);
     // What can hang here is the dry run, a real `dispatch` subprocess the gate spawns through bash,
-    // or the model calls the harness answers. The dry run runs under `dryRunToGuard`, so only the
-    // command's guard ends it. The gate's clock is held at the bind's time (`clockHeldNow`), so
-    // its deadline and dry-run budgets do not move with the host's speed. The row is measured at
-    // the rung where main's form of it fails, never below 96 (INFRA-6557's check `rows`).
+    // or the model calls the harness answers.
   });
   test("a revise in warn mode lets the command run and hands the agent the reason", async () => {
     const g = bind({
@@ -3004,10 +2970,7 @@ console.log(JSON.stringify(args, null, 2));
     expect(result?.additionalContext).toContain('verdict="revise"');
     expect(result?.additionalContext).toContain("see the message above");
     // What can hang here is the dry run, a real `dispatch` subprocess the gate spawns through bash,
-    // or the model calls the harness answers. The dry run runs under `dryRunToGuard`, so only the
-    // command's guard ends it. The gate's clock is held at the bind's time (`clockHeldNow`), so
-    // its deadline and dry-run budgets do not move with the host's speed. The row is measured at
-    // the rung where main's form of it fails, never below 96 (INFRA-6557's check `rows`).
+    // or the model calls the harness answers.
   });
   test("--advisor-rebuttal sends the command unreviewed, its flag kept only as a shell comment", async () => {
     const g = bind({
@@ -3052,10 +3015,7 @@ console.log(JSON.stringify(args, null, 2));
       "You sent this call with --advisor-rebuttal='a link'. AskGate recorded your rebuttal \"a link\", and the call was sent without review. dispatch does not take that flag, so it stays a shell comment where the command's line ends"
     );
     // What can hang here is the gate's dry runs, real `dispatch` subprocesses it spawns through
-    // bash; neither call asks a model. The dry runs run under `dryRunToGuard`, so only the
-    // command's guard ends them. The gate's clock is held at the bind's time (`clockHeldNow`), so
-    // its deadline and dry-run budgets do not move with the host's speed. The row is measured at
-    // the rung where main's form of it fails, never below 96 (INFRA-6557's check `rows`).
+    // bash; neither call asks a model.
   });
   test("a rebuttal's command, its flag a comment, runs in bash with the flag out of the CLI's arguments and the here-document intact", async () => {
     const g = bind({
@@ -3236,11 +3196,7 @@ console.log(JSON.stringify({ argv: process.argv.slice(2), stdin }));
             );
           }
           // What can hang here is the dry run, a real `dispatch` subprocess the gate spawns
-          // through bash, or the real bash the row runs. The dry run runs under `dryRunToGuard`,
-          // so only the command's guard ends it. The gate's clock is held at the bind's time
-          // (`clockHeldNow`), so its deadline and dry-run budgets do not move with the host's
-          // speed. Each of the 30 rows this body registers is measured at the rung where main's
-          // form of it fails, never below 96 (INFRA-6557's check `rows`).
+          // through bash, or the real bash the row runs.
         });
 
     // #2161, reviewer round 16: the call's own `cd` is continued over two lines, so the command's
@@ -3287,10 +3243,7 @@ console.log(JSON.stringify({ argv: process.argv.slice(2), stdin }));
       expect(result?.additionalContext).toContain("it stays a shell comment");
       expect(g.entries).toMatchObject([{ outcome: "rebuttal", rebuttal: "the owner asked" }]);
       // What can hang is the dry run, a real `dispatch` subprocess the gate spawns through bash,
-      // or the real bash the row runs; a rebuttal asks no model. The dry run runs under
-      // `dryRunToGuard` and the gate's clock is held at the bind (`clockHeldNow`), so only the
-      // command's guard ends it. The row is measured at the rung where main's form of it fails,
-      // never below 96 (INFRA-6557's check `rows`).
+      // or the real bash the row runs; a rebuttal asks no model.
     });
   });
 
@@ -3314,9 +3267,7 @@ console.log(JSON.stringify({ argv: process.argv.slice(2), stdin }));
     const recorded = (result?.input as { command?: string } | undefined)?.command;
     expect(`${recorded}\n${result?.additionalContext ?? ""}`).toContain(flag);
     // What can hang is the dry run, a real `dispatch` subprocess the gate spawns through bash; a
-    // rebuttal asks no model. The dry run runs under `dryRunToGuard` and the gate's clock is held
-    // at the bind (`clockHeldNow`), so only the command's guard ends it. The row is measured at
-    // the rung where main's form of it fails, never below 96 (INFRA-6557's check `rows`).
+    // rebuttal asks no model.
   });
   test("every --advisor-rebuttal flag a call carries stays where the agent reads its call back", async () => {
     // Live, tester round 7 at 2b7369f4: a call carrying the flag twice ran with both removed and
@@ -3339,9 +3290,7 @@ console.log(JSON.stringify({ argv: process.argv.slice(2), stdin }));
     expect(readBack).toContain(first);
     expect(readBack).toContain(second);
     // What can hang is the dry run, a real `dispatch` subprocess the gate spawns through bash; a
-    // rebuttal asks no model. The dry run runs under `dryRunToGuard` and the gate's clock is held
-    // at the bind (`clockHeldNow`), so only the command's guard ends it. The row is measured at
-    // the rung where main's form of it fails, never below 96 (INFRA-6557's check `rows`).
+    // rebuttal asks no model.
   });
   test("the command a rebuttal hands back, sent again, is recorded as the same rebuttal and comes back unchanged", async () => {
     // Oh My Pi records the call as the gate hands it back, its overrides in one trailing comment,
@@ -3399,10 +3348,7 @@ console.log(JSON.stringify({ argv: process.argv.slice(2), stdin }));
       ]);
     }
     // What can hang is one of the gate's dry runs, each a real `dispatch` subprocess it spawns
-    // through bash; a rebuttal asks no model. The dry runs run under `dryRunToGuard` and the
-    // gate's clock is held at each bind (`clockHeldNow`), so only the command's guard ends them.
-    // The row is measured at the rung where main's form of it fails, never below 96
-    // (INFRA-6557's check `rows`).
+    // through bash; a rebuttal asks no model.
   });
   test("a head line ending in any other comment is still unreadable", async () => {
     // M's tokenizer reads only an override comment, so any other one leaves the call outside the
@@ -3483,10 +3429,7 @@ console.log(JSON.stringify({ argv: process.argv.slice(2), stdin }));
     expect(third?.additionalContext).toContain('outcome="breaker"');
     expect(g.calls).toHaveLength(2);
     // What can hang is the two commands' dry runs, real `dispatch` subprocesses the gate spawns
-    // through bash, or the model calls the harness answers; the device call runs no dry run. The
-    // dry runs run under `dryRunToGuard` and the gate's clock is held at the bind
-    // (`clockHeldNow`), so only the command's guard ends them. The row is measured at the rung
-    // where main's form of it fails, never below 96 (INFRA-6557's check `rows`).
+    // through bash, or the model calls the harness answers; the device call runs no dry run.
   });
   test("the dry-run runs in the call's working directory, resolved against the session's", async () => {
     fs.mkdirSync(path.join(work, "sub"), { recursive: true });
@@ -3496,17 +3439,12 @@ console.log(JSON.stringify({ argv: process.argv.slice(2), stdin }));
     expect(g.dryRuns[0].cwd).toBe(path.join(work, "sub"));
     expect(g.calls[0].user).toContain('"body": "Body from the working directory."');
     // What can hang is the dry run, a real `dispatch` subprocess the gate spawns through bash, or
-    // the model calls the harness answers. The dry run runs under `dryRunToGuard` and the gate's
-    // clock is held at the bind (`clockHeldNow`), so only the command's guard ends it. The row is
-    // measured at the rung where main's form of it fails, never below 96 (INFRA-6557's check
-    // `rows`).
+    // the model calls the harness answers.
   });
   // The dry runs' budgets asserted below are derived from the real clock as the here-document
   // row's is (the dry run's `firstMs` in askgate-core.ts), so this row holds the clock too
   // (HELD_CLOCK): what it reads is each script, the directory it ran in and DRY_RUN_TIMEOUT_MS,
-  // never the host's slowness. Its dry runs, real `dispatch` subprocesses, run under
-  // `dryRunToGuard`, so only the command's guard ends them. The row is measured at the rung where
-  // main's form of it fails, never below 96 (INFRA-6557's check `rows`).
+  // never the host's slowness.
   test("a leading cd and a trailing 2>&1 are reviewed, the dry-run in the cd's directory resolved against the call's", async () => {
     fs.mkdirSync(path.join(work, "sub", "inner"), { recursive: true });
     fs.writeFileSync(path.join(work, "sub", "note.txt"), "Body from the working directory.");
@@ -3608,10 +3546,7 @@ console.log(JSON.stringify({ argv: process.argv.slice(2), stdin }));
     expect(g.calls[0].user).toContain(JSON.stringify(notes));
     expect(markersIn(g.store)).toMatchObject([{ outcome: "verdict" }]);
     // What can hang is the gate's dry runs, the cd's probe and the upload's dry run, each a
-    // subprocess it spawns through bash, or the model calls the harness answers. The dry runs run
-    // under `dryRunToGuard` and the gate's clock is held at the bind (`clockHeldNow`), so only
-    // the command's guard ends them. The row is measured at the rung where main's form of it
-    // fails, never below 96 (INFRA-6557's check `rows`).
+    // subprocess it spawns through bash, or the model calls the harness answers.
   });
   test("a 2>&1 after the here-document opener runs as written and is left out of the dry-run", () => {
     const after = core.scopedCommand(
@@ -3648,10 +3583,7 @@ console.log(JSON.stringify({ argv: process.argv.slice(2), stdin }));
       expect((await g.bash(command, command))?.reason).not.toContain(NOTE);
     }
     // What can hang is one of the five dry runs, each a real `dispatch` subprocess the gate
-    // spawns through bash, or the model calls the harness answers. The dry runs run under
-    // `dryRunToGuard` and the gate's clock is held at the bind (`clockHeldNow`), so only the
-    // command's guard ends them. The row is measured at the rung where main's form of it fails,
-    // never below 96 (INFRA-6557's check `rows`).
+    // spawns through bash, or the model calls the harness answers.
   });
   // Oh My Pi reads no CDPATH ("(c2)" below): from `bin`, its bash tool takes `cd sub &&` as the
   // directory `bin/sub`, which does not exist, and runs nothing. So the gate reads no file from
@@ -3714,10 +3646,7 @@ console.log(JSON.stringify({ argv: process.argv.slice(2), stdin }));
     ]);
     expect(g.entries[0].reason).toContain("unknown flag --fail");
     // What can hang is the dry run, a real `dispatch` subprocess the gate spawns through bash,
-    // which refuses the flag; no model is asked. The dry run runs under `dryRunToGuard` and the
-    // gate's clock is held at the bind (`clockHeldNow`), so only the command's guard ends it, and
-    // the entry's reason is the CLI's refusal, never a cut. The row is measured at the rung where
-    // main's form of it fails, never below 96 (INFRA-6557's check `rows`).
+    // which refuses the flag; no model is asked.
   });
   // The gate's dry run contacts no Dispatch server, so only a busy machine makes it slow: the gate
   // runs a cut run once more within half the call's deadline, and the review keeps the rest. The
@@ -3731,10 +3660,7 @@ console.log(JSON.stringify({ argv: process.argv.slice(2), stdin }));
       now: () => clock,
       dryRun: async (script, runOpts) => {
         runs += 1;
-        // Only the first run is the budget's cut. The second is the real dry run under the row's
-        // time left (`dryRunToGuard`), so only the command's guard ends it, and `g.dryRuns` still
-        // records the 25 000 ms the gate asked. The row is measured at the rung where main's form
-        // of it fails, never below 96 (INFRA-6557's check `rows`).
+        // Only the first run is the budget's cut; the second is the real dry run.
         if (runs > 1) return dryRunToGuard(script, runOpts);
         clock += runOpts.timeoutMs;
         return { exitCode: null, stdout: "", stderr: "", timedOut: true };
@@ -3834,9 +3760,7 @@ console.log(JSON.stringify({ argv: process.argv.slice(2), stdin }));
     } finally {
       if (ownRow()) jest.useRealTimers();
     }
-    // Its acceptance rung is 160 busy loops, 80 per CPU: the lowest load at which the base this
-    // change was cut from fails it (2 of 20 there in a testing round, at its own clock assertion),
-    // so a pass there shows something, where at 96 the base passes it 20 of 20 too.
+    // This row is measured at the 240 rung, where main's form of it fails.
   });
   test("the runner answers when the script ends, and a helper the script left running goes with it", async () => {
     const pidFile = path.join(work, "dry-run-helper.pid");
@@ -3943,10 +3867,7 @@ console.log(JSON.stringify({ argv: process.argv.slice(2), stdin }));
       // The marker is nowhere in the command the agent's transcript shows.
       expect(g.entries[0]?.argsDigest).toBe(argsDigest(QUESTION_ARGS));
       // What can hang is the dry run, a real `dispatch` subprocess the gate spawns through bash,
-      // or the model calls the harness answers. The dry run runs under `dryRunToGuard` and the
-      // gate's clock is held at the bind (`clockHeldNow`), so only the command's guard ends it,
-      // and the marker is dated at the bind. The row is measured at the rung where main's form of
-      // it fails, never below 96 (INFRA-6557's check `rows`).
+      // or the model calls the harness answers.
     });
 
     // The review of the marker design at cf3f1e021, C1, and its attack, B2: the gate rewrote a file
@@ -3973,10 +3894,7 @@ console.log(JSON.stringify({ argv: process.argv.slice(2), stdin }));
         },
       ]);
       // What can hang is the dry run, a real `dispatch` subprocess the gate spawns through bash,
-      // or the model calls the harness answers. The dry run runs under `dryRunToGuard` and the
-      // gate's clock is held at the bind (`clockHeldNow`), so only the command's guard ends it,
-      // and the marker is dated at the bind. The row is measured at the rung where main's form of
-      // it fails, never below 96 (INFRA-6557's check `rows`).
+      // or the model calls the harness answers.
     });
 
     test("block mode mints none for a revise, an unreadable file or a session with no model role; warn mode's revise mints a bound one", async () => {
@@ -4014,10 +3932,7 @@ console.log(JSON.stringify({ argv: process.argv.slice(2), stdin }));
         { argv: argvDigest(ASK_ARGV), args: argsDigest(QUESTION_ARGS), outcome: "verdict" },
       ]);
       // What can hang is a gate call's dry run, a real `dispatch` subprocess the gate spawns
-      // through bash, or the model calls the harness answers. The dry runs run under
-      // `dryRunToGuard` and the gate's clock is held at each bind (`clockHeldNow`), so only the
-      // command's guard ends them. The row is measured at the rung where main's form of it fails,
-      // never below 96 (INFRA-6557's check `rows`).
+      // through bash, or the model calls the harness answers.
     });
 
     test("a call no verdict stands behind mints an argv-only marker for the agent's own command, its override flag removed", async () => {
@@ -4062,11 +3977,7 @@ console.log(JSON.stringify({ argv: process.argv.slice(2), stdin }));
         ],
       ]);
       // What can hang is a gate call's dry run, a real `dispatch` subprocess the gate spawns
-      // through bash, or the model call the harness answers. The dry runs run under
-      // `dryRunToGuard` and the gate's clock is held at each bind (`clockHeldNow`), so only the
-      // command's guard ends them, and each outcome is the one the row names, never a cut. The
-      // row is measured at the rung where main's form of it fails, never below 96 (INFRA-6557's
-      // check `rows`).
+      // through bash, or the model call the harness answers.
     });
 
     test("a session on another provider, and a halt, mint an argv-only marker: no review stands behind either", async () => {
@@ -4114,10 +4025,7 @@ console.log(JSON.stringify({ argv: process.argv.slice(2), stdin }));
       ]);
       // What can hang is the skipped session's dry run, a real `dispatch` subprocess the gate
       // spawns through bash; the halted session's dry run is the row's own and answers at once,
-      // and its 20 ms deadline ends each review it asks. The skipped session's dry run runs under
-      // `dryRunToGuard` and its clock is held at the bind (`clockHeldNow`), so only the command's
-      // guard ends it. The row is measured at the rung where main's form of it fails, never below
-      // 96 (INFRA-6557's check `rows`).
+      // and its 20 ms deadline ends each review it asks.
     });
 
     test("a rebuttal binds the dry run's arguments, its flag gone from the argv", async () => {
@@ -4136,10 +4044,7 @@ console.log(JSON.stringify({ argv: process.argv.slice(2), stdin }));
         },
       ]);
       // What can hang is the dry run, a real `dispatch` subprocess the gate spawns through bash;
-      // a rebuttal asks no model. The dry run runs under `dryRunToGuard` and the gate's clock is
-      // held at the bind (`clockHeldNow`), so only the command's guard ends it. The row is
-      // measured at the rung where main's form of it fails, never below 96 (INFRA-6557's check
-      // `rows`).
+      // a rebuttal asks no model.
     });
 
     test("an upload that is no markdown document, and an ungated command, mint none", async () => {
@@ -4290,10 +4195,7 @@ console.log(JSON.stringify({ argv: process.argv.slice(2), stdin }));
         { tool: "dispatch_comment", outcome: "rebuttal", decision: "revise" },
       ]);
       // What can hang is the dry run, a real `dispatch` subprocess the gate spawns through bash;
-      // a rebuttal asks no model, and the record's Dispatch stand-in answers at once. The dry run
-      // runs under `dryRunToGuard` and the gate's clock is held at the bind (`clockHeldNow`), so
-      // only the command's guard ends it. The row is measured at the rung where main's form of it
-      // fails, never below 96 (INFRA-6557's check `rows`).
+      // a rebuttal asks no model, and the record's Dispatch stand-in answers at once.
     });
 
     // #2161, reviewer round 16: a call the gate refused because its entry could not be written
@@ -4338,10 +4240,7 @@ console.log(JSON.stringify({ argv: process.argv.slice(2), stdin }));
         { tool: "dispatch_comment", outcome: "rebuttal", decision: "revise" },
       ]);
       // What can hang is the dry run, a real `dispatch` subprocess the gate spawns through bash;
-      // a rebuttal asks no model, and the record's Dispatch stand-in answers at once. The dry run
-      // runs under `dryRunToGuard` and the gate's clock is held at the bind (`clockHeldNow`), so
-      // only the command's guard ends it. The row is measured at the rung where main's form of it
-      // fails, never below 96 (INFRA-6557's check `rows`).
+      // a rebuttal asks no model, and the record's Dispatch stand-in answers at once.
     });
 
     // Design 1: a rules refusal blocks, and `handleCall` mints nothing for a decision that blocks.
@@ -4367,10 +4266,7 @@ console.log(JSON.stringify({ argv: process.argv.slice(2), stdin }));
         ]);
       }
       // What can hang is each bind's dry run, a real `dispatch` subprocess the gate spawns through
-      // bash, or the model calls the harness answers. The dry runs run under `dryRunToGuard` and
-      // the gate's clock is held at each bind (`clockHeldNow`), so only the command's guard ends
-      // them. The row is measured at the rung where main's form of it fails, never below 96
-      // (INFRA-6557's check `rows`).
+      // bash, or the model calls the harness answers.
     });
 
     // Design 1: the mint comes after both checks have answered. A marker minted before a check
@@ -4418,9 +4314,6 @@ console.log(JSON.stringify({ argv: process.argv.slice(2), stdin }));
       expect(markersIn(g.store)).toMatchObject([{ toolCallId: "ordered", outcome: "verdict" }]);
       // What can hang is the dry run, a real `dispatch` subprocess the gate spawns through bash,
       // or the model calls the harness answers; the record's Dispatch stand-in answers at once.
-      // The dry run runs under `dryRunToGuard` and the gate's clock is held at the bind
-      // (`clockHeldNow`), so only the command's guard ends it. The row is measured at the rung
-      // where main's form of it fails, never below 96 (INFRA-6557's check `rows`).
     });
 
     // Design 5: a breaker pass is a pass the gate took over the dry run's own arguments, so its
@@ -4446,10 +4339,7 @@ console.log(JSON.stringify({ argv: process.argv.slice(2), stdin }));
         },
       ]);
       // What can hang is one of the three dry runs, each a real `dispatch` subprocess the gate
-      // spawns through bash, or the model calls the harness answers. The dry runs run under
-      // `dryRunToGuard` and the gate's clock is held at the bind (`clockHeldNow`), so only the
-      // command's guard ends them. The row is measured at the rung where main's form of it fails,
-      // never below 96 (INFRA-6557's check `rows`).
+      // spawns through bash, or the model calls the harness answers.
     });
     /**
      * A stand-in `dispatch` of its own, which consumes the marker for the argv bash hands it, as
@@ -4514,10 +4404,7 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
         expect(markersIn(g.store)).toEqual([]);
       }
       // What can hang is a gate call, whose dry run is a real `dispatch` subprocess the gate spawns
-      // through bash, or the real bash the row runs. The dry runs run under `dryRunToGuard`, so only
-      // the command's guard ends them. The gate's clock is held at each bind's time
-      // (`clockHeldNow`), so the CLI stand-in takes the marker for fresh. The row is measured at the
-      // rung where main's form of it fails, never below 96 (INFRA-6557's check `rows`).
+      // through bash, or the real bash the row runs.
     });
 
     // Design 2: `scopedCommand` reads the override comment the gate itself writes, so the command
@@ -4563,10 +4450,7 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
         });
       }
       // What can hang is one of the four dry runs, each a real `dispatch` subprocess the gate
-      // spawns through bash; a rebuttal asks no model. The dry runs run under `dryRunToGuard` and
-      // the gate's clock is held at the bind (`clockHeldNow`), so only the command's guard ends
-      // them, and each marker is dated at the bind. The row is measured at the rung where main's
-      // form of it fails, never below 96 (INFRA-6557's check `rows`).
+      // spawns through bash; a rebuttal asks no model.
     });
 
     // Design 9: the review is the one await a call's own end can fall in, and a marker lives for
@@ -4602,12 +4486,7 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
       expect(markersIn(g.store)).toMatchObject([{ toolCallId: "ends-in-review" }]);
       expect(g.entries[1]?.mintSkipped).toBeUndefined();
       // What can hang is a gate call's dry run, a real `dispatch` subprocess the gate spawns
-      // through bash, or the model call the row holds until its tool ends. The dry runs run under
-      // `dryRunToGuard`, so only the command's guard ends them. The gate's clock is held at the
-      // bind's time (`clockHeldNow`), so the deadline the gate arms when it asks the model is its
-      // whole 90 s however long the dry run took, and the marker the second call mints is dated at
-      // the bind. The row is measured at the rung where main's form of it fails, never below 96
-      // (INFRA-6557's check `rows`).
+      // through bash, or the model call the row holds until its tool ends.
     });
 
     // Design 9 names `tool_result` beside `tool_execution_end`: a result carrying the call's own
@@ -4645,11 +4524,7 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
         { toolCallId: "result-in-review", outcome: "verdict", mintSkipped: "call-ended" },
       ]);
       // What can hang is the dry run, a real `dispatch` subprocess the gate spawns through bash, or
-      // the model calls the row holds until the call's result has arrived. The dry run runs under
-      // `dryRunToGuard`, so only the command's guard ends it. The gate's clock is held at the
-      // bind's time (`clockHeldNow`), so the deadline the gate arms when it asks the models is its
-      // whole 90 s however long the dry run took. The row is measured at the rung where main's
-      // form of it fails, never below 96 (INFRA-6557's check `rows`).
+      // the model calls the row holds until the call's result has arrived.
     });
   });
 
@@ -4676,10 +4551,7 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
       expect(g.calls[0].user).toContain(uploadRule);
       expect(g.entries).toMatchObject([{ tool: "dispatch_artifact", outcome: "verdict" }]);
       // What can hang is the gate's dry run, a real `dispatch` subprocess the gate spawns through
-      // bash, or the model call the harness answers. The dry run runs under `dryRunToGuard` and
-      // the gate's clock is held at the bind (`clockHeldNow`), so only the command's guard ends
-      // it. The row is measured at the rung where main's form of it fails, never below 96
-      // (INFRA-6557's check `rows`).
+      // bash, or the model call the harness answers.
     });
     test("(b) --path reaches the model with the path as written and the file's text, and the marker binds the printed arguments", async () => {
       const g = bind({ env: STUB, cwd: work, dryRun: dryRunToGuard, now: clockHeldNow() });
@@ -4706,10 +4578,7 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
         },
       ]);
       // What can hang is the gate's dry run, a real `dispatch` subprocess the gate spawns through
-      // bash, or the model call the harness answers. The dry run runs under `dryRunToGuard` and
-      // the gate's clock is held at the bind (`clockHeldNow`), so only the command's guard ends
-      // it, and the marker is dated at the bind. The row is measured at the rung where main's
-      // form of it fails, never below 96 (INFRA-6557's check `rows`).
+      // bash, or the model call the harness answers.
     });
     // Design 5 with design 3: an upload of a markdown document that opens an ask gets the rules
     // check too, and the two reads stay apart — the rules check judges the `--path` file's text,
@@ -4761,15 +4630,12 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
         },
       ]);
       // What can hang is the gate's dry run, a real `dispatch` subprocess the gate spawns through
-      // bash, or the charter and rules calls the harness answers. The dry run runs under
-      // `dryRunToGuard` and the gate's clock is held at the bind (`clockHeldNow`), so only the
-      // command's guard ends it, and the marker is dated at the bind. The row is measured at the
-      // rung where main's form of it fails, never below 96 (INFRA-6557's check `rows`).
+      // bash, or the charter and rules calls the harness answers.
     });
     // The clock is held (HELD_CLOCK) for the DRY_RUN_TIMEOUT_MS this row asserts: the gate
     // derives that budget from the real clock (the dry run's `firstMs` in askgate-core.ts), and
     // the row's subject is the directory each dry run ran in, not how long the host took to reach
-    // it.
+    // it. This row is measured at the 240 rung, where the base's form of it fails.
     test("(c) after a leading cd, a relative --path is read from the directory the cd reached, which bash names", async () => {
       const g = bind({ env: STUB, cwd: work, dryRun: dryRunToGuard, now: HELD_CLOCK });
       await g.bash(
@@ -4784,10 +4650,7 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
         g.dryRuns.every((run) => run.cwd === work && run.timeoutMs === core.DRY_RUN_TIMEOUT_MS)
       ).toBe(true);
       // What can hang here is this row's dry runs, real `dispatch` subprocesses the gate spawns
-      // through bash, or the model call the harness answers. The dry runs run under
-      // `dryRunToGuard`, so only the command's guard ends them. The gate's clock is held
-      // (HELD_CLOCK), so no host lowers the budget the `every` above asserts. The row is measured
-      // at the rung where main's form of it fails, never below 96 (INFRA-6557's check `rows`).
+      // through bash, or the model call the harness answers.
     });
     // The second final review of #2159: Oh My Pi at its pin takes a leading `cd X &&` into the
     // call's directory with no CDPATH (`extractLeadingCdTarget`, then `resolveToCwd`), and its
@@ -4812,10 +4675,7 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
       expect(g.calls[0].user).toContain(JSON.stringify(`${BRIEF}(the copy in docs)\n`));
       expect(g.calls[0].user).not.toContain("(the CDPATH copy)");
       // What can hang is this row's dry runs, the cd's probe and the upload's dry run, each a
-      // subprocess the gate spawns through bash, or the model call the harness answers. The dry
-      // runs run under `dryRunToGuard` and the gate's clock is held at the bind (`clockHeldNow`),
-      // so only the command's guard ends them. The row is measured at the rung where main's form
-      // of it fails, never below 96 (INFRA-6557's check `rows`).
+      // subprocess the gate spawns through bash, or the model call the harness answers.
     });
     // At the pin, `resolveToCwd` takes a cwd of only slashes for the session's own directory, so a
     // leading `cd / &&` runs the rest of the call there, not in `/`. A call that names its own
@@ -4843,10 +4703,7 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
       expect(refused?.block).toBe(true);
       expect(refused?.reason).toContain("does not exist");
       // What can hang is a gate call's dry runs, each a subprocess the gate spawns through bash,
-      // or the model call the harness answers. The dry runs run under `dryRunToGuard` and the
-      // gate's clock is held at each bind (`clockHeldNow`), so only the command's guard ends
-      // them. The row is measured at the rung where main's form of it fails, never below 96
-      // (INFRA-6557's check `rows`).
+      // or the model call the harness answers.
     });
     // The CLI resolves --path against its process.cwd(), the physical directory, so `..` from a
     // symlinked directory leaves the link's target, not the link.
@@ -4870,10 +4727,7 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
         JSON.stringify(`${BRIEF}(the copy beside the link's target)\n`)
       );
       // What can hang is this row's dry runs, the cd's probe and the upload's dry run, each a
-      // subprocess the gate spawns through bash, or the model call the harness answers. The dry
-      // runs run under `dryRunToGuard` and the gate's clock is held at the bind (`clockHeldNow`),
-      // so only the command's guard ends them. The row is measured at the rung where main's form
-      // of it fails, never below 96 (INFRA-6557's check `rows`).
+      // subprocess the gate spawns through bash, or the model call the harness answers.
     });
     test("(g) a call whose own directory is a symlink reads ../ from the link target's parent too", async () => {
       const g = bind({ env: STUB, cwd: work, dryRun: dryRunToGuard, now: clockHeldNow() });
@@ -4885,10 +4739,7 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
         JSON.stringify(`${BRIEF}(the copy beside the link's target)\n`)
       );
       // What can hang is this row's dry runs, each a subprocess the gate spawns through bash, or
-      // the model call the harness answers. The dry runs run under `dryRunToGuard` and the gate's
-      // clock is held at the bind (`clockHeldNow`), so only the command's guard ends them. The
-      // row is measured at the rung where main's form of it fails, never below 96 (INFRA-6557's
-      // check `rows`).
+      // the model call the harness answers.
     });
     // The second final review of #2159, N1: the CLI opens `resolvePath(cwd, path)`, which removes
     // a `..` before the kernel sees the link, also for an absolute operand.
@@ -4908,10 +4759,7 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
         },
       ]);
       // What can hang is the gate's dry run, a real `dispatch` subprocess the gate spawns through
-      // bash, or the model call the harness answers. The dry run runs under `dryRunToGuard` and
-      // the gate's clock is held at the bind (`clockHeldNow`), so only the command's guard ends
-      // it, and the marker is dated at the bind. The row is measured at the rung where main's
-      // form of it fails, never below 96 (INFRA-6557's check `rows`).
+      // bash, or the model call the harness answers.
     });
     test("(h) a directory whose name ends in a space keeps that space", async () => {
       fs.mkdirSync(path.join(work, "spaced "), { recursive: true });
@@ -4926,10 +4774,7 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
       expect(g.calls).toHaveLength(1);
       expect(g.calls[0].user).toContain(JSON.stringify(`${BRIEF}(the spaced copy)\n`));
       // What can hang is this row's dry runs, the cd's probe and the upload's dry run, each a
-      // subprocess the gate spawns through bash, or the model call the harness answers. The dry
-      // runs run under `dryRunToGuard` and the gate's clock is held at the bind (`clockHeldNow`),
-      // so only the command's guard ends them. The row is measured at the rung where main's form
-      // of it fails, never below 96 (INFRA-6557's check `rows`).
+      // subprocess the gate spawns through bash, or the model call the harness answers.
     });
     test("(d) a missing --path is refused before AskGate reads it", async () => {
       const g = bind({ env: { ...STUB, OMP_ASKGATE: "block" }, cwd: work });
@@ -5073,10 +4918,7 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
         fs.closeSync(fd);
       }
       // What can hang is a gate call's dry run, a real `dispatch` subprocess the gate spawns
-      // through bash, or the model call the harness answers for the plain link's file. The dry
-      // runs run under `dryRunToGuard` and the gate's clock is held at each bind (`clockHeldNow`),
-      // so only the command's guard ends them. The row is measured at the rung where main's form
-      // of it fails, never below 96 (INFRA-6557's check `rows`).
+      // through bash, or the model call the harness answers for the plain link's file.
     });
     // Finding 6: the CLI's readFileSync lets the kernel resolve `..` after a symlink, while
     // path.resolve collapses it first, so the gate reviewed one file and the command posted
@@ -5110,10 +4952,7 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
         },
       ]);
       // What can hang is the gate's dry run, a real `dispatch` subprocess the gate spawns through
-      // bash, or the model call the harness answers. The dry run runs under `dryRunToGuard` and
-      // the gate's clock is held at the bind (`clockHeldNow`), so only the command's guard ends
-      // it, and the marker is dated at the bind. The row is measured at the rung where main's
-      // form of it fails, never below 96 (INFRA-6557's check `rows`).
+      // bash, or the model call the harness answers.
     });
 
     test("an unreadable --path is told to send the text with --content-file -, never --path -, which the CLI opens as a file named -", async () => {
@@ -5144,10 +4983,7 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
       expect(followed?.block).toBeUndefined();
       expect(g.calls).toHaveLength(1);
       // What can hang is a gate call's dry run, a real `dispatch` subprocess the gate spawns
-      // through bash, or the model call the harness answers for the advice followed. The dry runs
-      // run under `dryRunToGuard` and the gate's clock is held at the bind (`clockHeldNow`), so
-      // only the command's guard ends them. The row is measured at the rung where main's form of
-      // it fails, never below 96 (INFRA-6557's check `rows`).
+      // through bash, or the model call the harness answers for the advice followed.
     });
     // Astra 5 at an earlier head: a file changed while the model reviews it. The marker binds the
     // bytes the model saw, so the CLI refuses the changed file (envoy-client's
@@ -5187,11 +5023,7 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
           { flag, operand: file, sha256: createHash("sha256").update(reviewed).digest("hex") },
         ]);
         // What can hang is the gate's dry run, a real `dispatch` subprocess the gate spawns
-        // through bash, or the model call the harness answers, which changes the file. The dry
-        // run runs under `dryRunToGuard` and the gate's clock is held at the bind
-        // (`clockHeldNow`), so only the command's guard ends it, and the marker is dated at the
-        // bind. Each of the two rows this body registers is measured at the rung where main's
-        // form of it fails, never below 96 (INFRA-6557's check `rows`).
+        // through bash, or the model call the harness answers, which changes the file.
       });
     // A gate that fails must break no valid write: an outcome without a verdict hands the
     // agent's own command back, with an argv-only marker.
@@ -5239,10 +5071,7 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
         expect(JSON.parse(fs.readFileSync(posted, "utf8"))).toMatchObject({ question: text });
         // What can hang is the gate's dry run, a real `dispatch` subprocess the gate spawns
         // through bash (the form "a dry run that throws" keeps its own `dryRun` and spawns none),
-        // or the bash run of the agent's own command. The dry run runs under `dryRunToGuard` and
-        // the gate's clock is held at the bind (`clockHeldNow`), so only the command's guard ends
-        // it. The row is measured at the rung where main's form of it fails, never below 96
-        // (INFRA-6557's check `rows`).
+        // or the bash run of the agent's own command.
       });
 
     test("(e) an upload of shot.png never reaches the model", async () => {
@@ -5285,10 +5114,7 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
       expect(g.calls[0].user).toContain(JSON.stringify("The person said: ship it on Friday.\n"));
       expect(g.entries).toMatchObject([{ tool: "dispatch_artifact", outcome: "verdict" }]);
       // What can hang is the gate's dry run, a real `dispatch` subprocess the gate spawns through
-      // bash, which prints the name the gate decides from. The dry run runs under `dryRunToGuard`
-      // and the gate's clock is held at the bind (`clockHeldNow`), so only the command's guard
-      // ends it. The row is measured at the rung where main's form of it fails, never below 96
-      // (INFRA-6557's check `rows`).
+      // bash, which prints the name the gate decides from.
     });
     test("(j) a --name-file whose name is shot.png stays unreviewed and unrecorded", async () => {
       fs.writeFileSync(path.join(work, "shot.png"), "image bytes");
@@ -5307,10 +5133,7 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
       expect(g.calls).toHaveLength(0);
       expect(g.entries).toHaveLength(0);
       // What can hang is the gate's dry run, a real `dispatch` subprocess the gate spawns through
-      // bash, which prints the name that leaves the upload unreviewed. The dry run runs under
-      // `dryRunToGuard` and the gate's clock is held at the bind (`clockHeldNow`), so only the
-      // command's guard ends it. The row is measured at the rung where main's form of it fails,
-      // never below 96 (INFRA-6557's check `rows`).
+      // bash, which prints the name that leaves the upload unreviewed.
     });
     test("(k) an expansion in --name or --path leaves the upload outside the literal grammar", async () => {
       for (const command of [
@@ -5331,9 +5154,7 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
         ["dispatch_artifact", "verdict"],
       ]);
       // What can hang is each gate call's dry run, a real `dispatch` subprocess the gate spawns
-      // through bash. The dry runs run under `dryRunToGuard` and the gate's clock is held at the
-      // bind (`clockHeldNow`), so only the command's guard ends them. The row is measured at the
-      // rung where main's form of it fails, never below 96 (INFRA-6557's check `rows`).
+      // through bash.
     });
     // The name says the kind wherever it has an extension, whatever the path, and a last part of
     // the digits 0 to 9 alone is no extension (uploadTypeFrom): x.markdown sent from x.txt is a
@@ -5353,10 +5174,7 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
       ]);
       expect(markersIn(g.store)).toMatchObject([{ outcome: "verdict" }, { outcome: "verdict" }]);
       // What can hang is each gate call's dry run, a real `dispatch` subprocess the gate spawns
-      // through bash. The dry runs run under `dryRunToGuard` and the gate's clock is held at the
-      // bind (`clockHeldNow`), so only the command's guard ends them, and each marker the gate
-      // mints is dated at the bind. The row is measured at the rung where main's form of it
-      // fails, never below 96 (INFRA-6557's check `rows`).
+      // through bash.
     });
     test("(n) cases.txt sent from cases.md stays unreviewed and unrecorded", async () => {
       fs.writeFileSync(path.join(work, "cases.md"), BRIEF);
@@ -5379,9 +5197,7 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
       expect(g.entries.map((e) => [e.tool, e.outcome])).toEqual([["dispatch_artifact", "verdict"]]);
       expect(markersIn(g.store)).toMatchObject([{ outcome: "verdict" }]);
       // What can hang is the gate's dry run, a real `dispatch` subprocess the gate spawns through
-      // bash. The dry run runs under `dryRunToGuard` and the gate's clock is held at the bind
-      // (`clockHeldNow`), so only the command's guard ends it. The row is measured at the rung
-      // where main's form of it fails, never below 96 (INFRA-6557's check `rows`).
+      // bash.
     });
     // INFRA-4071 R15, review 6011588028: notes.md/'s last part holds a `/`, so it is no extension
     // (uploadExtensionOf) and its .md path makes the upload a document, which the CLI sends as
@@ -5395,9 +5211,7 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
       expect(g.entries.map((e) => [e.tool, e.outcome])).toEqual([["dispatch_artifact", "verdict"]]);
       expect(markersIn(g.store)).toMatchObject([{ outcome: "verdict" }]);
       // What can hang is the gate's dry run, a real `dispatch` subprocess the gate spawns through
-      // bash. The dry run runs under `dryRunToGuard` and the gate's clock is held at the bind
-      // (`clockHeldNow`), so only the command's guard ends it. The row is measured at the rung
-      // where main's form of it fails, never below 96 (INFRA-6557's check `rows`).
+      // bash.
     });
     // INFRA-4071, review at 1299d195: the CLI resolves --path, which drops a trailing `/`, so
     // `--name Plan --path notes.md/` sends notes.md as text/markdown, a document, and the CLI
@@ -5413,9 +5227,7 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
       expect(g.entries.map((e) => [e.tool, e.outcome])).toEqual([["dispatch_artifact", "verdict"]]);
       expect(markersIn(g.store)).toMatchObject([{ outcome: "verdict" }]);
       // What can hang is the gate's dry run, a real `dispatch` subprocess the gate spawns through
-      // bash. The dry run runs under `dryRunToGuard` and the gate's clock is held at the bind
-      // (`clockHeldNow`), so only the command's guard ends it. The row is measured at the rung
-      // where main's form of it fails, never below 96 (INFRA-6557's check `rows`).
+      // bash.
     });
     // INFRA-4071, review 6012684631 at e0d2289b: the pre-check (uploadMayBeDocument) is the
     // gate's first, quick read of an upload, before it knows the directory the call runs in, so
@@ -5452,9 +5264,7 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
       await g.bash("u8", ASK);
       expect(g.calls[0].user).not.toContain(uploadRule);
       // What can hang is the gate's dry run, a real `dispatch` subprocess the gate spawns through
-      // bash. The dry run runs under `dryRunToGuard` and the gate's clock is held at the bind
-      // (`clockHeldNow`), so only the command's guard ends it. The row is measured at the rung
-      // where main's form of it fails, never below 96 (INFRA-6557's check `rows`).
+      // bash.
     });
     // A rules refusal is the agent's own command refused, whatever the charter's outcome: an
     // unreviewed charter outcome hands an allowed call its own command back, never a refused one.
@@ -5496,10 +5306,7 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
       expect(markersIn(g.store)).toEqual([]);
       expect(snapshotDirs()).toHaveLength(before);
       // What can hang is the gate's dry run, a real `dispatch` subprocess the gate spawns through
-      // bash; the charter model throws and the rules model answers at once. The dry run runs under
-      // `dryRunToGuard` and the gate's clock is held at the bind (`clockHeldNow`), so only the
-      // command's guard ends it. The row is measured at the rung where main's form of it fails,
-      // never below 96 (INFRA-6557's check `rows`).
+      // bash; the charter model throws and the rules model answers at once.
     });
   });
 });
@@ -5970,10 +5777,7 @@ describe("sessions", () => {
       "--dry-run"
     );
     // What can hang is the gate's dry run, the staged `./dispatch` the gate spawns through bash;
-    // the model answers at once, and the device call runs no dry run. The dry run runs under
-    // `dryRunToGuard` and the gate's clock is held at the bind (`clockHeldNow`), so only the
-    // command's guard ends it. The row is measured at the rung where main's form of it fails,
-    // never below 96 (INFRA-6557's check `rows`).
+    // the model answers at once, and the device call runs no dry run.
   });
 });
 
@@ -7048,10 +6852,7 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
     expect((await post(command, g.store)).code).toBe(1);
     // What can hang here is the dry run or the post, each a real `dispatch` subprocess this
     // describe stages and the gate spawns through bash, and the model calls the harness answers
-    // between them. The dry run runs under `dryRunToGuard`, so only the command's guard ends it.
-    // The gate's clock is held at the bind's time (`clockHeldNow`), so the CLI takes the marker
-    // for fresh. The row is measured at the rung where main's form of it fails, never below 96
-    // (INFRA-6557's check `rows`).
+    // between them. This row is measured at the 240 rung, where the base's form of it fails.
   });
 
   // INFRA-4224: the CLI's own `dispatch artifact --dry-run` asks Dispatch how it would store inline
@@ -7138,19 +6939,13 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
     }
     // What can hang is the gate's dry run, a real `dispatch` subprocess the gate spawns through
     // bash, or the call the row then runs under bash, whose output and exit it waits for through
-    // the shared wait. The dry run runs under `dryRunToGuard` and the gate's clock is held at the
-    // bind (`clockHeldNow`), so only the command's guard ends it, and the real CLI the call runs
-    // takes the marker for fresh. The row is measured at the rung where main's form of it fails,
-    // never below 96 (INFRA-6557's check `rows`).
+    // the shared wait.
   });
 
   // The seven rows below, before the warn-mode row, run the same real `dispatch` subprocesses as
   // the row above: the gate's dry run, and the post. Each model call these rows make is answered at
   // once, by `bind`'s default or by the first row's own REVISE, so the gate's 90 s deadline decides
-  // none of them. Each binds the gate with `dryRunToGuard`, so only the command's guard ends its
-  // dry runs. Each holds the gate's clock at the bind's time (`clockHeldNow`), so the CLI takes
-  // the marker for fresh. These rows are measured at the rung where main's form of each fails,
-  // never below 96 (INFRA-6557's check `rows`).
+  // none of them.
 
   // The independent review at 6fd926853, its blocker: the CLI takes a bare issue key only as the
   // first argument after the subcommand (`dispatch-command.ts`), so a dry run that put `--dry-run`
@@ -7283,9 +7078,7 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
       cache: false,
     });
     // What can hang is the gate's dry run, a real `dispatch` subprocess the gate spawns through
-    // bash. The dry run runs under `dryRunToGuard` and the gate's clock is held at the bind
-    // (`clockHeldNow`), so only the command's guard ends it. The row is measured at the rung where
-    // main's form of it fails, never below 96 (INFRA-6557's check `rows`).
+    // bash.
   });
 });
 
@@ -8031,7 +7824,7 @@ describe("rules check", () => {
       "dispatch_ask",
       KEEP_INPUT
     );
-    await both.promise;
+    await settled("the two model calls in flight", both.promise);
     return { g, gated, signals };
   }
   test("both pending calls of a gated ask stop together: at its tool's end, at a stopped run, and at shutdown (rules test 16)", async () => {
@@ -8042,7 +7835,10 @@ describe("rules check", () => {
       isError: true,
     });
     // Warn mode lets the abandoned call go, with #2159's note that it went out unreviewed.
-    const abandoned = await ended.gated;
+    const abandoned = await settled(
+      "the gate's answer to the call its tool's end abandoned",
+      ended.gated
+    );
     expect(abandoned?.block).toBeUndefined();
     expect(abandoned?.additionalContext).toContain('outcome="abandoned"');
     expect(ended.signals.map((s) => s.aborted)).toEqual([true, true]);
@@ -8063,7 +7859,8 @@ describe("rules check", () => {
         { ...fx.assistant({ type: "text", text: "Stopping." }), stopReason: "aborted" },
       ],
     });
-    expect((await stopped.gated)?.block).toBe(true);
+    const refused = await settled("the gate's answer to the stopped run's call", stopped.gated);
+    expect(refused?.block).toBe(true);
     expect(stopped.signals.map((s) => s.aborted)).toEqual([true, true]);
     expect(stopped.g.entries).toMatchObject([
       { decision: "revise", outcome: "abandoned", ruleOutcome: "abandoned", verdictMode: "block" },
@@ -8082,9 +7879,10 @@ describe("rules check", () => {
     ]);
     expect(returnedAt).toBeGreaterThanOrEqual(core.SHUTDOWN_GRACE_MS);
     expect(returnedAt).toBeLessThan(core.SHUTDOWN_WAIT_MS);
-    await shut.gated;
+    await settled("the gate's answer to the call the shutdown's grace ended", shut.gated);
     expect(shut.g.entries).toHaveLength(1);
     // What can hang is a call whose model calls never settle, should a stop not end it.
+    // This row is measured at the 240 rung, where main's form of it fails.
   });
   test("at shutdown a decision record started as the handler returned is cut short, and its follow-up entry lands before the handler returns", async () => {
     // Fake timers, and a clock that moves with them: the shutdown grace and wait run their full
