@@ -356,14 +356,23 @@ func TestADeliveryRecoveredDuringTheLongestBackoffIsDeliveredAndAskedForNoMore(t
 		t.Fatalf("requests before the recovery %d, want 7", got)
 	}
 
-	// The running loop sweeps every interval, and these ticks are offset by a minute so none
-	// lands in the minute the record is due in: the sweep that reads it is the one just past that
-	// minute, which is what the loop's tick and the jitter after it leave. The record is due nine
-	// tenths of the hour after its last request (duty.LeasePeriod).
-	due := h.clock.Now().Add(duty.LeasePeriod(time.Hour))
-	h.clock.Advance(time.Minute)
+	// The skipped ticks see neither a failed attempt nor a due index entry, so they only advance
+	// the cursor. Jumping to the last tick before due keeps the same listing window: the cursor
+	// floor is two minutes before the seventh request, and the listing starts thirteen minutes
+	// before it.
+	//
+	// Offset the ticks by a minute so neither lands in the due minute: the loop's tick and jitter
+	// can leave the record to a sweep just past that minute.
+	last := h.clock.Now()
+	due := last.Add(duty.LeasePeriod(time.Hour))
+	firstTick := last.Add(time.Minute)
+	beforeDue := firstTick.Add(due.Sub(firstTick).Truncate(redeliver.Interval))
+	if beforeDue.Equal(due) {
+		beforeDue = beforeDue.Add(-redeliver.Interval)
+	}
 	closed := false
-	for h.clock.Now().Before(due.Add(2 * time.Minute)) {
+	for _, tick := range [...]time.Time{beforeDue, beforeDue.Add(redeliver.Interval)} {
+		h.clock.Advance(tick.Sub(h.clock.Now()))
 		report := h.sweep(redeliver.Options{})
 		if got := len(h.requests()); got != 7 {
 			t.Fatalf("the sweep %s past the due time asked for a delivered delivery: %d requests, want 7", h.clock.Now().Sub(due), got)
@@ -375,7 +384,6 @@ func TestADeliveryRecoveredDuringTheLongestBackoffIsDeliveredAndAskedForNoMore(t
 		default:
 			t.Fatalf("the sweep %s past the due time: outcome %q, want %q or none", h.clock.Now().Sub(due), got, redeliver.Delivered)
 		}
-		h.clock.Advance(redeliver.Interval)
 	}
 	if !closed {
 		t.Fatalf("no sweep closed the recovered delivery as %q:\n%s", redeliver.Delivered, h.logs)
