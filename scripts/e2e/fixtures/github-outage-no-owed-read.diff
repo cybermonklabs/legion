@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/dispatch/delivery/intake.go
++++ b/packages/envoy/internal/dispatch/delivery/intake.go
+@@ -708,7 +708,10 @@
+ 	if err != nil {
+ 		return repo, number, err
+ 	}
+-	return repo, number, in.attributor.owePullRequestRead(handling, in.pool, repo, number, owedFailure, "")
++	// v-github-outage's negative control, never a build of the branch: a head write that failed
++	// owes no read, so a pull request whose one event met GitHub's outage is never read again
++	// (scripts/e2e/verification-results.sh).
++	return repo, number, nil
+ }
+ 
+ // handlePullRequestEnvelope processes one `kind:"pr"` envelope. Every action — opened,

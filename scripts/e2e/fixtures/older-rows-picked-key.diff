@@ -1,0 +1,21 @@
+--- a/packages/envoy/internal/dispatch/delivery/attribution.go
++++ b/packages/envoy/internal/dispatch/delivery/attribution.go
+@@ -329,6 +329,9 @@
+ // columns of pull_request_texts: the table itself for every reader, and the facts of a results
+ // row's own head alone for the order of the facts line (titleAndBranchTexts).
+ func attributedTermsOver(schema string, renames refs.Renames, judged, texts string) string {
++	// v-older-rows' negative control, never a build of the branch: a row with no facts answers
++	// the key the rule picks, not the issue its row stores (issue_key below;
++	// scripts/e2e/verification-results.sh).
+ 	hasFacts := `b.texts_current and (b.messages_read or p.key is not null)`
+ 	heldAs := `lower(` + canonicalOver("pr_own", "k.repo") + `)`
+ 	held := attributionHeldAs(canonicalOver("issue_rename", refs.IssueRepoResolved), "c.pr_held_as")
+@@ -422,7 +425,7 @@
+ 	), attributed as (
+ 		select b.repo, b.number, b.names, b.stored_repo, b.timeline_repo, b.fallback, ` + hasFacts + ` as has_facts,
+ 			(` + hasFacts + `) or not b.texts_current as known,
+-			case when ` + hasFacts + ` then p.key when b.texts_current then null else b.fallback end as issue_key,
++			case when ` + hasFacts + ` then p.key when b.texts_current then null else p.key end as issue_key,
+ 			case when ` + hasFacts + ` then coalesce(p.source, '` + string(sourceNone) + `')
+ 				when b.texts_current then '` + string(sourceNone) + `'
+ 				else coalesce(b.stored_source, '` + string(sourceNone) + `') end as source,

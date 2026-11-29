@@ -4687,16 +4687,20 @@ Each item below names an input and its default, then what it means.
   before the first start the driver creates the intake's durable to deliver from the stream's first message.
   A run of the head never sets it
 
-- `VERIFICATION_RESULTS_E2E_NO_SETTINGS_CONTROL`, `VERIFICATION_RESULTS_E2E_FROM_GITHUB_CONTROL`, `VERIFICATION_RESULTS_E2E_OUTAGE_CONTROL` — unset
+- `VERIFICATION_RESULTS_E2E_NO_SETTINGS_CONTROL` — unset
 
-  the negative controls of the three head checks, each refused without `VERIFICATION_RESULTS_E2E_ONLY` naming its case, and beside a `DISPATCH_BIN`: the switch names the build the case's server runs (`control_build`).
-  `VERIFICATION_RESULTS_E2E_NO_SETTINGS_CONTROL=1` builds main at `1af8393264`, before the fix of the intake on main and before this change, for `head-no-settings`.
-  `VERIFICATION_RESULTS_E2E_FROM_GITHUB_CONTROL=state` or `head`, for `head-from-github`, builds this checkout with one fault: `go build -overlay` puts a copy of `pull_request_heads.go` with [`fixtures/head-from-github-<value>.diff`](fixtures/head-from-github-state.diff) laid on it in place of the file, so the working copy is never touched; `state` takes the state from the event's action, and `head` takes the head from the event.
-  `VERIFICATION_RESULTS_E2E_FROM_GITHUB_CONTROL=listener` lays [`fixtures/head-from-github-listener.diff`](fixtures/head-from-github-listener.diff) the same way on the listener's `cmd/listener/api.go` and builds the `envoy-listener` with it, while the server is this checkout's: the listener then publishes on GitHub's lane, as it did before main's #4194, and the listener half of each of F1 to F6 fails.
-  A diff whose lines no longer match the file is refused (`patch --fuzz=0`), and the run reads `UNKNOWN`.
-  `VERIFICATION_RESULTS_E2E_OUTAGE_CONTROL=1` builds `4b2d1e83f85c`, for `github-outage`.
-  A commit's tree comes out of this checkout's repository with `git archive`, or out of a bare repository of the run's own that fetches that one commit from `origin`, as the release before's does.
-  A run of the head never sets them
+  `1` is `head-no-settings`' negative control, refused without `VERIFICATION_RESULTS_E2E_ONLY=head-no-settings` and beside a `DISPATCH_BIN`: the case's server is then main at `1af8393264`, before the fix of the intake on main and before this change (`control_build`).
+  Its tree comes out of this checkout's repository with `git archive`, or out of a bare repository of the run's own that fetches that one commit from `origin`, as the release before's does.
+  A run of the head never sets it
+
+- `VERIFICATION_RESULTS_E2E_PLANT` — unset
+
+  a planted fault: the name of a diff in [`fixtures/`](fixtures/), whose name begins with the name of the case it is the negative control of, and which the run refuses without `VERIFICATION_RESULTS_E2E_ONLY` naming that case, beside a `DISPATCH_BIN`, and beside any other control's switch (`plant_build`).
+  The diff changes one file of `packages/envoy`, which its header names; the script lays it with `patch --fuzz=0` on a copy of that file and `go build -overlay` builds this checkout with the copy in place of the file, so the working copy is never touched.
+  A diff on `cmd/listener/` builds the `envoy-listener`, and the server is this checkout's; any other builds the server of every start.
+  A diff whose lines no longer match the file, or that changes nothing in it, is refused, and the run reads `UNKNOWN`.
+  The plants: [`head-from-github-state`](fixtures/head-from-github-state.diff) takes the state from the event's action; [`head-from-github-head`](fixtures/head-from-github-head.diff) takes the head from the event; [`head-from-github-listener`](fixtures/head-from-github-listener.diff) publishes on GitHub's lane, as the listener did before main's #4194; [`github-outage-no-owed-read`](fixtures/github-outage-no-owed-read.diff) owes no read for a head write that failed; [`facts-only-payload-ref`](fixtures/facts-only-payload-ref.diff) takes the head branch from the event; [`key-reading-changes-keys-no-texts`](fixtures/key-reading-changes-keys-no-texts.diff) stores the keys a write's texts give and no texts; [`older-rows-picked-key`](fixtures/older-rows-picked-key.diff) answers a row with no facts by the key the rule picks; [`older-rows-issue-reread`](fixtures/older-rows-issue-reread.diff) has the facts line read GitHub again for each row whose stored issue is not the rule's answer, so the pass after the set-back reads GitHub.
+  A run of the head never sets it
 
 - `VERIFICATION_RESULTS_E2E_DISPATCH_PORT` — `19061`
 
@@ -5028,8 +5032,9 @@ DATABASE_URL=… [DISPATCH_BIN=<envoy-dispatch>] \
 git -C <checkout> worktree remove --force "$TMPDIR/<head tree>"
 ```
 
-The seven checks take their negative controls from `DISPATCH_BIN` and `VERIFICATION_RESULTS_E2E_ONLY`, so the checkout does not change, except one whose mutation is a file of the driver.
-A build of an older commit comes from a detached worktree of that commit; a mutated build of this tree is `go build -overlay` with the changed file beside it, never a commit, and a build with one more migration is a copy of `packages/envoy` with the file added, since the migrations are embedded.
+The seven checks take their negative controls from `VERIFICATION_RESULTS_E2E_ONLY` and either a planted fault (`VERIFICATION_RESULTS_E2E_PLANT`, a diff in [`fixtures/`](fixtures/) that the script lays with `go build -overlay`) or `DISPATCH_BIN`, a build of an older commit; the checkout never changes.
+A build of an older commit comes from a detached worktree of that commit.
+Two older-rows lines below name a build no fixture holds (a migration added to a copy of `packages/envoy`, and a mutant of the facts line): they record an earlier round's runs, and nobody can run them again until their diffs are committed.
 The head of `5ea6b2ffb2` writes no attribution line, so its runs give `VERIFICATION_RESULTS_E2E_OLD_BUILD=1`; the last control shows that a run without it fails the boundary when the line is missing.
 That build serves no `PUT /api/v1/projects/{key}/default-repository` either, so the driver's setup writes each project's default and `acme/attribution-second` as repository mappings there, and its run prints the `setup:` line that says so before the case.
 Each `FAIL <case>` below is that control's own check failing, and the run exits 1; a control that stops before its check prints `UNKNOWN <case>` and exits 2, and shows nothing of that check.
@@ -5038,7 +5043,6 @@ Each `FAIL <case>` below is that control's own check failing, and the run exits 
 git -C <checkout> worktree add --detach "$TMPDIR/<base tree>" 5ea6b2ffb2   # or d52a3f43c6
 go -C "$TMPDIR/<base tree>/packages/envoy" build -o "$TMPDIR/envoy-dispatch-old" ./cmd/dispatch
 git -C <checkout> worktree remove --force "$TMPDIR/<base tree>"
-go -C packages/envoy build -overlay <overlay.json> -o "$TMPDIR/envoy-dispatch-mutant" ./cmd/dispatch
 
 # A migration that gives each results row stored before it texts made of what the row stores (its
 # head, branch, base, title and time, no body, the commit messages read and empty): the rows the
@@ -5046,8 +5050,14 @@ go -C packages/envoy build -overlay <overlay.json> -o "$TMPDIR/envoy-dispatch-mu
 DATABASE_URL=… DISPATCH_BIN=<build with that migration> VERIFICATION_RESULTS_E2E_ONLY=older-rows bash scripts/e2e/verification-results.sh
 # → FAIL older-rows: #7001 is not a basis of L1 before its read (L1 is <key>, which compares with 0 pull request(s))
 # attributedTerms answers the picked key for a row with no facts, in place of its fallback:
-DATABASE_URL=… DISPATCH_BIN=<mutant> VERIFICATION_RESULTS_E2E_ONLY=older-rows bash scripts/e2e/verification-results.sh
+DATABASE_URL=… VERIFICATION_RESULTS_E2E_ONLY=older-rows VERIFICATION_RESULTS_E2E_PLANT=older-rows-picked-key \
+  bash scripts/e2e/verification-results.sh
 # → FAIL older-rows: #7001 is not a basis of L1 before its read (L1 is <key>, which compares with 0 pull request(s))
+# The facts line also reads GitHub again for each row whose stored issue is not the rule's answer;
+# every sentence before the last holds, and the pass after the rows are set back reads GitHub:
+DATABASE_URL=… VERIFICATION_RESULTS_E2E_ONLY=older-rows VERIFICATION_RESULTS_E2E_PLANT=older-rows-issue-reread \
+  bash scripts/e2e/verification-results.sh
+# → FAIL older-rows: the pass after the set-back asked GitHub for 300 read(s) of pull requests, want 0
 # The facts line writes each answer with UpsertPullRequestHead, so a row under the old name stays:
 DATABASE_URL=… DISPATCH_BIN=<mutant> VERIFICATION_RESULTS_E2E_ONLY=older-rows bash scripts/e2e/verification-results.sh
 # → FAIL older-rows: reads_left is 20 after one pass, want 0
@@ -5059,12 +5069,14 @@ DATABASE_URL=… DISPATCH_BIN=<5ea6b2ffb2> VERIFICATION_RESULTS_E2E_ONLY=rule-re
 #   requests; 4950 differ from the rule, …
 # upsertHead stores the issue the rule gives from the texts of each write, and keeps no texts row (a
 # build that stores the keys and no texts):
-DATABASE_URL=… DISPATCH_BIN=<mutant> VERIFICATION_RESULTS_E2E_ONLY=key-reading-changes bash scripts/e2e/verification-results.sh
-# → FAIL key-reading-changes: after the change of the reading, 500 of the 5,000 pull requests the server
-#   stored are under T0 to T99 and 4500 under B0 to B99, and the fake answered 500 read(s) of pull
-#   requests; 4500 differ from the reading, …
+DATABASE_URL=… VERIFICATION_RESULTS_E2E_ONLY=key-reading-changes VERIFICATION_RESULTS_E2E_PLANT=key-reading-changes-keys-no-texts \
+  bash scripts/e2e/verification-results.sh
+# → FAIL key-reading-changes: after the change of the reading, 2880 of the 5,000 pull requests the
+#   server stored are under T0 to T99 and 2120 under B0 to B99, and the fake answered 5460 read(s) of
+#   pull requests; 2120 differ from the reading, …
 # recordPullRequestHead takes the head branch from the envelope's head_ref:
-DATABASE_URL=… DISPATCH_BIN=<mutant> VERIFICATION_RESULTS_E2E_ONLY=facts-only bash scripts/e2e/verification-results.sh
+DATABASE_URL=… VERIFICATION_RESULTS_E2E_ONLY=facts-only VERIFICATION_RESULTS_E2E_PLANT=facts-only-payload-ref \
+  bash scripts/e2e/verification-results.sh
 # → FAIL facts-only: F1 (<key>) compares with #16001 after the envelope with no head_ref, want F2 (<key>) alone
 # The head of 5ea6b2ffb2, then d52a3f43c6 (T10's commit, the commit before the results read
 # compares with the pull request it learns):
@@ -5103,25 +5115,31 @@ DATABASE_URL=… VERIFICATION_RESULTS_E2E_ONLY=head-no-settings VERIFICATION_RES
 # → FAIL head-no-settings: S1 the project's default repository: dispatch results compares k1 with
 #   the head of #11 and a pass stands within 5000 ms of the event (took 45036 ms, not within 45000 ms) …
 # This checkout with the state taken from the event's action, then with the head taken from the event:
-DATABASE_URL=… VERIFICATION_RESULTS_E2E_ONLY=head-from-github VERIFICATION_RESULTS_E2E_FROM_GITHUB_CONTROL=state \
+DATABASE_URL=… VERIFICATION_RESULTS_E2E_ONLY=head-from-github VERIFICATION_RESULTS_E2E_PLANT=head-from-github-state \
   bash scripts/e2e/verification-results.sh
 # → FAIL head-from-github: L: 3 s after the labeled event of the closed #48, #48 is still no basis: …
-DATABASE_URL=… VERIFICATION_RESULTS_E2E_ONLY=head-from-github VERIFICATION_RESULTS_E2E_FROM_GITHUB_CONTROL=head \
+DATABASE_URL=… VERIFICATION_RESULTS_E2E_ONLY=head-from-github VERIFICATION_RESULTS_E2E_PLANT=head-from-github-head \
   bash scripts/e2e/verification-results.sh
 # → FAIL head-from-github: F1: a forged synchronize back to an older commit that carries a pass moves
 #   no head, and that pass does not stand: … F6: …
 # This checkout's server with a listener that publishes on GitHub's lane, as before main's #4194:
-DATABASE_URL=… VERIFICATION_RESULTS_E2E_ONLY=head-from-github VERIFICATION_RESULTS_E2E_FROM_GITHUB_CONTROL=listener \
+DATABASE_URL=… VERIFICATION_RESULTS_E2E_ONLY=head-from-github VERIFICATION_RESULTS_E2E_PLANT=head-from-github-listener \
   bash scripts/e2e/verification-results.sh
 # → FAIL head-from-github: F1: the listener refuses the forged synchronize of acme/default#61 on
 #   GitHub's lane, and it reaches no bus: it answered 200 {…}; notifications.github.acme.default.pr.61
 #   carried 1 message(s) in the second after, and 1 once the copy went straight onto the bus, want 0
 #   and 1 … F6: …
-# The build of 4b2d1e83f85c, about 16 minutes:
-DATABASE_URL=… VERIFICATION_RESULTS_E2E_ONLY=github-outage VERIFICATION_RESULTS_E2E_OUTAGE_CONTROL=1 \
+# This checkout with a head write that failed owing no read, about 17 minutes:
+DATABASE_URL=… VERIFICATION_RESULTS_E2E_ONLY=github-outage VERIFICATION_RESULTS_E2E_PLANT=github-outage-no-owed-read \
   bash scripts/e2e/verification-results.sh
 # → FAIL github-outage: #2001 open at a001a001a001 is not stored within 600000 ms (the head rows of
-#   acme/default are #3001 open at c001c001c001) after GitHub answered again …
+#   acme/default are #3001 open at c001c001c001) after GitHub answered again
+# A build that serves no route the driver takes before the check, such as 4b2d1e83f85c, which serves
+# no PUT /api/v1/issues/{key}/role-holders, stops there and shows nothing of the check:
+DATABASE_URL=… DISPATCH_BIN=<4b2d1e83f85c> VERIFICATION_RESULTS_E2E_ONLY=github-outage bash scripts/e2e/verification-results.sh
+# → setup github-outage: the server does not serve a route the driver takes before the check failed:
+#   PUT /api/v1/issues/ACME-1/role-holders: 404 {"code":"NOT_FOUND","error":"no route for …"}
+# → UNKNOWN github-outage: the run stopped at github-outage, before the check of github-outage: …; exit 2
 ```
 
 ## child-adoption.sh

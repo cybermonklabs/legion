@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/dispatch/delivery/pull_request_heads.go
++++ b/packages/envoy/internal/dispatch/delivery/pull_request_heads.go
+@@ -1578,6 +1578,10 @@
+ 		}
+ 		return headRead{}, markHeadNotStored(err)
+ 	}
++	// v-facts-only's negative control, never a build of the branch: the head branch taken from
++	// the event in place of GitHub's answer, so an event with no head_ref gives an empty branch
++	// to the head row and to the texts row (scripts/e2e/verification-results.sh).
++	pull.Head.Ref = payload["head_ref"]
+ 	// The write waits on a lock of pull_request_reads_owed no longer than the owe beside it does
+ 	// (owedTableBound): its trigger owes a read where two answers of one GitHub second differ, or
+ 	// where the write replaces a newer row no read of GitHub wrote (pull_request_heads_older_read).

@@ -104,8 +104,7 @@
 #     [VERIFICATION_RESULTS_E2E_ONLY=<case>] [VERIFICATION_RESULTS_E2E_OLD_BUILD=1] \
 #     [VERIFICATION_RESULTS_E2E_TIP_CONTROL=1] \
 #     [VERIFICATION_RESULTS_E2E_NO_SETTINGS_CONTROL=1] \
-#     [VERIFICATION_RESULTS_E2E_FROM_GITHUB_CONTROL=state|head|listener] \
-#     [VERIFICATION_RESULTS_E2E_OUTAGE_CONTROL=1] \
+#     [VERIFICATION_RESULTS_E2E_PLANT=<fixture>] \
 #     [VERIFICATION_RESULTS_E2E_RELEASE_BEFORE=<commit>] \
 #     [VERIFICATION_RESULTS_E2E_RELEASE_BEFORE_BIN=<envoy-dispatch of that commit>] \
 #     bash scripts/e2e/verification-results.sh
@@ -144,20 +143,33 @@
 # durable to deliver from the stream's first message, so that start reads each older event and
 # writes its head, and first-start-tip fails.
 # VERIFICATION_RESULTS_E2E_ONLY=head-no-settings, head-from-github or github-outage runs that head
-# check alone, and each has a switch the run refuses without it, which runs its negative control:
-# the case's server is then the build the switch names in place of this checkout's (control_build).
-# VERIFICATION_RESULTS_E2E_NO_SETTINGS_CONTROL=1 builds main at 1af8393264, before the fix of the
-# intake on main and before this change, whose intake writes no head with no delivery settings:
-# S1 finds no pull request 45 seconds after the event. VERIFICATION_RESULTS_E2E_FROM_GITHUB_CONTROL
-# names one of three builds of this checkout, each with one fault, which `go build -overlay` lays from
-# scripts/e2e/fixtures/head-from-github-<value>.diff: `state` and `head` on pull_request_heads.go,
-# the case's server, and `listener` on the envoy-listener's api.go. `state` takes the state from the
-# event's action, so the labeled event of the closed #48 opens it again and F2's forged close closes
-# #62; `head` takes the head from the event, so F1's and F6's forged envelopes move a head;
-# `listener` publishes on GitHub's lane, as the listener did before main's #4194, so each forged
-# envelope the listener takes reaches the bus. VERIFICATION_RESULTS_E2E_OUTAGE_CONTROL=1 builds
-# 4b2d1e83f85c, whose #2001 has no head 10 minutes after GitHub answers again. A build of a commit
-# takes git and tar, as the release before's does; the overlay takes patch.
+# check alone. VERIFICATION_RESULTS_E2E_NO_SETTINGS_CONTROL=1, which the run refuses without
+# VERIFICATION_RESULTS_E2E_ONLY=head-no-settings, is that check's negative control: the case's
+# server is then main at 1af8393264, before the fix of the intake on main and before this change,
+# whose intake writes no head with no delivery settings, so S1 finds no pull request 45 seconds
+# after the event (control_build). A build of a commit takes git and tar, as the release before's
+# does.
+# VERIFICATION_RESULTS_E2E_PLANT names a planted fault, the negative control of every other check
+# that has one: scripts/e2e/fixtures/<fixture>.diff, whose name begins with the name of its case,
+# and which the run refuses without VERIFICATION_RESULTS_E2E_ONLY naming that case. The diff changes
+# one file of packages/envoy, which its header names; it is laid with patch (--fuzz=0) on a copy of
+# that file in $work/plant, and `go build -overlay` builds this checkout with the copy in place of
+# the file, so the working copy is never touched (plant_build). A diff on cmd/listener/ builds the
+# envoy-listener, and the server is this checkout's; any other builds the server of every start,
+# as DISPATCH_BIN's would be. A diff whose lines no longer match the file, or that changes nothing
+# in it, is refused, and the run stops there, UNKNOWN. The fixtures: head-from-github-state takes
+# the state from the event's action, so the labeled event of the closed #48 opens it again and F2's
+# forged close closes #62; head-from-github-head takes the head from the event, so F1's and F6's
+# forged envelopes move a head; head-from-github-listener publishes on GitHub's lane, as the
+# listener did before main's #4194, so each forged envelope the listener takes reaches the bus;
+# github-outage-no-owed-read owes no read for a head write that failed, so #2001, whose one event
+# met the outage, has no head 10 minutes after GitHub answers again; facts-only-payload-ref takes
+# the head branch from the event, so the envelope with no head_ref gives #16001 no branch;
+# key-reading-changes-keys-no-texts stores the keys a write's texts give and no texts, so the
+# change of the reading needs a read of GitHub for each row; older-rows-picked-key answers a row
+# with no facts by the key the rule picks, not the issue the row stores; older-rows-issue-reread
+# has the facts line read GitHub again for each row whose stored issue is not the rule's answer, so
+# the pass after the rows are set back to L(i % 6) reads GitHub, where it should read nothing.
 # VERIFICATION_RESULTS_E2E_RELEASE_BEFORE names the commit of the release before this change, whose
 # build writes older-rows' database. Unset, it is the newest commit of main without this change,
 # read from git at each run (release_before_of_head): on a branch that has not merged, main at the
@@ -244,10 +256,10 @@ case "${VERIFICATION_RESULTS_E2E_ONLY:-}" in
   *) attribution=1 ;;
 esac
 listener_port=${VERIFICATION_RESULTS_E2E_LISTENER_PORT:-19067}
-# The head checks' negative controls (control_build). Each names the build its case's server runs.
+# head-no-settings' negative control (control_build), which names the build its case's server
+# runs, and the planted fault of every other control (plant_build).
 no_settings_control=${VERIFICATION_RESULTS_E2E_NO_SETTINGS_CONTROL:-}
-from_github_control=${VERIFICATION_RESULTS_E2E_FROM_GITHUB_CONTROL:-}
-outage_control=${VERIFICATION_RESULTS_E2E_OUTAGE_CONTROL:-}
+plant=${VERIFICATION_RESULTS_E2E_PLANT:-}
 # A negative control's run (VERIFICATION_RESULTS_E2E_ONLY) shows something of its check only when
 # that check failed: the driver's status 1, which under that setting is a failed case of the named
 # check alone (case_failed). Any other stop (a prerequisite, a build, a start, a server that exited,
@@ -279,12 +291,13 @@ listener_url=''
 # The store of the NATS that runs (start_nats), which fresh_stack removes before the next one and
 # cleanup removes at the end: one store exists at a time.
 nats_store=''
-# The build a head check's negative control names (control_build), and the server of each start
-# of a head check: that build, else the run's own. listener_built is set where the control built
-# the envoy-listener itself (VERIFICATION_RESULTS_E2E_FROM_GITHUB_CONTROL=listener).
+# The build head-no-settings' negative control names (control_build), and the server of each start
+# of a head check: that build, else the run's own, which a plant on the server replaces. A plant on
+# the envoy-listener sets listener_built, and planted_server is set where a plant built the server.
 control_bin=''
 case_bin=''
 listener_built=''
+planted_server=''
 # The pid of the psql session that holds the delivery reconcile's lease (hold_reconcile_lease), ''
 # while the run holds no lease, and the descriptors the run writes its statements to and reads
 # their answers from.
@@ -315,7 +328,7 @@ cleanup() {
     else
       rm -rf "${work:?}/bin" ${nats_store:+"$nats_store"} \
         "${work:?}/release-before" "${work:?}/release-before.git" "${work:?}/main-history.git" \
-        "${work:?}/control" "${work:?}/control.git"
+        "${work:?}/control" "${work:?}/control.git" "${work:?}/plant"
     fi
   fi
   if [ -n "$only_case" ] && [ -z "$case_failed" ] && ! run_passed "$rc"; then
@@ -381,14 +394,26 @@ control_switch() {
     fail "VERIFICATION_RESULTS_E2E_$name names $case_name's server, so DISPATCH_BIN names nothing the run starts"
 }
 control_switch NO_SETTINGS_CONTROL "$no_settings_control" head-no-settings 1
-control_switch FROM_GITHUB_CONTROL "$from_github_control" head-from-github state head listener
-control_switch OUTAGE_CONTROL "$outage_control" github-outage 1
-if [ -n "$no_settings_control" ] || [ -n "$outage_control" ]; then
+if [ -n "$no_settings_control" ]; then
   for tool in git tar; do
     command -v "$tool" >/dev/null || fail "$tool is not on PATH: the negative control takes its commit's tree with git archive"
   done
 fi
-if [ -n "$from_github_control" ]; then
+# A plant is the build of this checkout with one fault, the negative control of the case its name
+# begins with: it is refused without VERIFICATION_RESULTS_E2E_ONLY naming that case, beside a
+# DISPATCH_BIN, which would replace the build the plant makes, and beside any other control's
+# switch, since a run is the control of one fault.
+if [ -n "$plant" ]; then
+  [[ "$plant" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]] ||
+    fail "VERIFICATION_RESULTS_E2E_PLANT=$plant is no name of a fixture: lower-case words joined by -"
+  [ -n "$only_case" ] && [[ "$plant" == "$only_case"-* ]] ||
+    fail "VERIFICATION_RESULTS_E2E_PLANT=$plant is the negative control of the case its name begins with, and needs VERIFICATION_RESULTS_E2E_ONLY to name that case (it is '${only_case}')"
+  [ -f "$root/scripts/e2e/fixtures/$plant.diff" ] ||
+    fail "VERIFICATION_RESULTS_E2E_PLANT=$plant names scripts/e2e/fixtures/$plant.diff, which does not exist"
+  [ -z "$dispatch_bin" ] ||
+    fail "VERIFICATION_RESULTS_E2E_PLANT=$plant builds this checkout with its fault, so DISPATCH_BIN names nothing the run starts"
+  [ -z "$no_settings_control$tip_control${VERIFICATION_RESULTS_E2E_OLD_BUILD:-}" ] ||
+    fail "VERIFICATION_RESULTS_E2E_PLANT=$plant is one negative control, and another control's switch is set beside it"
   command -v patch >/dev/null || fail "patch is not on PATH: the negative control lays its fault with patch"
 fi
 ports=("$dispatch_port" "$envoy_port" "$github_port")
@@ -477,51 +502,51 @@ commit_tree() {
     fail "could not take the tree of $tree_sha"
 }
 
-# control_build builds what a head check's negative control names. VERIFICATION_RESULTS_E2E_
-# NO_SETTINGS_CONTROL and VERIFICATION_RESULTS_E2E_OUTAGE_CONTROL each name a commit, whose tree
-# commit_tree takes, and its server is built to $work/bin/envoy-dispatch-control (control_bin).
-# VERIFICATION_RESULTS_E2E_FROM_GITHUB_CONTROL names a fault of this checkout's own build: its
-# fixture, scripts/e2e/fixtures/head-from-github-<value>.diff, is laid with patch on a copy of the
-# file it names in $work/control, and `go build -overlay` builds this checkout with the copy in
-# place of the file, so the working copy is never touched: `state` and `head` lay it on
-# pull_request_heads.go and build the server (control_bin); `listener` lays it on the listener's
-# api.go and builds the envoy-listener, and the server is this checkout's (listener_built). A diff
-# whose lines no longer match the file is refused (--fuzz=0), and the run stops there, UNKNOWN.
+# control_build builds what head-no-settings' negative control names
+# (VERIFICATION_RESULTS_E2E_NO_SETTINGS_CONTROL): a commit, whose tree commit_tree takes, and whose
+# server is built to $work/bin/envoy-dispatch-control (control_bin).
 control_build() {
-  local commit what file=internal/dispatch/delivery/pull_request_heads.go
-  local copy=pull_request_heads.go command=./cmd/dispatch out=envoy-dispatch-control
-  if [ "$from_github_control" = listener ]; then
-    file=cmd/listener/api.go copy=api.go command=./cmd/listener out=envoy-listener
-  fi
-  if [ -n "$from_github_control" ]; then
-    mkdir -p "$work/control"
-    patch -s --fuzz=0 --no-backup-if-mismatch -o "$work/control/$copy" \
-      "$root/packages/envoy/$file" <"$root/scripts/e2e/fixtures/head-from-github-$from_github_control.diff" ||
-      fail "scripts/e2e/fixtures/head-from-github-$from_github_control.diff does not apply to $file"
-    printf '{"Replace":{"%s":"%s"}}\n' "$root/packages/envoy/$file" "$work/control/$copy" \
-      >"$work/control/overlay.json"
-    go -C "$root/packages/envoy" build -overlay "$work/control/overlay.json" \
-      -o "$work/bin/$out" "$command" ||
-      fail "$command with head-from-github-$from_github_control.diff did not build"
-    note "the negative control's ${out%-control} is this checkout's with head-from-github-$from_github_control.diff laid on $file"
-    if [ "$from_github_control" = listener ]; then
-      listener_built=1
-      return 0
-    fi
-  else
-    if [ -n "$no_settings_control" ]; then
-      commit=1af83932649d138124b4f1691da1521e2a2ff768
-      what="main at 1af8393264, before the fix of the intake on main and before this change"
-    else
-      commit=4b2d1e83f85c8575e2056bb9628da0b5ee2d829f
-      what="4b2d1e83f85c"
-    fi
-    commit_tree "$commit" control "give DISPATCH_BIN, an envoy-dispatch built from it, with VERIFICATION_RESULTS_E2E_ONLY alone"
-    go -C "$work/control/packages/envoy" build -o "$work/bin/envoy-dispatch-control" ./cmd/dispatch ||
-      fail "the negative control's ./cmd/dispatch of $tree_sha did not build"
-    note "the negative control's envoy-dispatch is the build of $what ($tree_sha)"
-  fi
+  local commit=1af83932649d138124b4f1691da1521e2a2ff768
+  commit_tree "$commit" control "give DISPATCH_BIN, an envoy-dispatch built from it, with VERIFICATION_RESULTS_E2E_ONLY alone"
+  go -C "$work/control/packages/envoy" build -o "$work/bin/envoy-dispatch-control" ./cmd/dispatch ||
+    fail "the negative control's ./cmd/dispatch of $tree_sha did not build"
+  note "the negative control's envoy-dispatch is the build of main at 1af8393264, before the fix of the intake on main and before this change ($tree_sha)"
   control_bin=$work/bin/envoy-dispatch-control
+}
+
+# plant_build builds the planted fault VERIFICATION_RESULTS_E2E_PLANT names: the diff
+# scripts/e2e/fixtures/<plant>.diff, whose header names the one file of packages/envoy it changes,
+# is laid with patch on a copy of that file in $work/plant, and `go build -overlay` builds this
+# checkout with the copy in place of the file, so the working copy is never touched. A diff on
+# cmd/listener/ builds the envoy-listener (listener_built); any other builds the server, to the path
+# every start runs (planted_server). It refuses a diff whose header names no file of packages/envoy
+# or more than one, a diff whose lines no longer match the file (--fuzz=0), and a diff that changes
+# nothing in it: each stops the run, UNKNOWN.
+plant_build() {
+  local fixture=$root/scripts/e2e/fixtures/$plant.diff file copy command out
+  file=$(sed -n '1s|^--- a/packages/envoy/||p' "$fixture")
+  [ -n "$file" ] && [ "$(sed -n '2p' "$fixture")" = "+++ b/packages/envoy/$file" ] &&
+    [ "$(grep -c '^+++ b/' "$fixture")" = 1 ] ||
+    fail "scripts/e2e/fixtures/$plant.diff does not begin with the header of one file of packages/envoy (--- a/packages/envoy/<file>, then +++ b/packages/envoy/<file>)"
+  case "$file" in
+    cmd/listener/*) command=./cmd/listener out=envoy-listener ;;
+    *) command=./cmd/dispatch out=envoy-dispatch ;;
+  esac
+  mkdir -p "$work/plant"
+  copy=$work/plant/$(basename "$file")
+  patch -s --fuzz=0 --no-backup-if-mismatch -o "$copy" "$root/packages/envoy/$file" <"$fixture" ||
+    fail "scripts/e2e/fixtures/$plant.diff does not apply to $file"
+  ! cmp -s "$copy" "$root/packages/envoy/$file" ||
+    fail "scripts/e2e/fixtures/$plant.diff changes nothing in $file"
+  printf '{"Replace":{"%s":"%s"}}\n' "$root/packages/envoy/$file" "$copy" >"$work/plant/overlay.json"
+  go -C "$root/packages/envoy" build -overlay "$work/plant/overlay.json" -o "$work/bin/$out" "$command" ||
+    fail "$command with $plant.diff did not build"
+  note "the negative control's $out is this checkout's with $plant.diff laid on $file"
+  if [ "$out" = envoy-listener ]; then
+    listener_built=1
+  else
+    planted_server=1
+  fi
 }
 
 begin build
@@ -529,7 +554,12 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/verification-results.XXXXXXXX")
 evidence=$work
 note "work directory $work"
 mkdir -p "$work/bin" "$work/web-dist" "$work/logs"
-if [ -z "$dispatch_bin" ]; then
+if [ -n "$plant" ]; then
+  plant_build
+fi
+if [ -n "$planted_server" ]; then
+  :
+elif [ -z "$dispatch_bin" ]; then
   go -C "$root/packages/envoy" build -o "$work/bin/envoy-dispatch" ./cmd/dispatch ||
     fail "./cmd/dispatch did not build"
   note "built envoy-dispatch from $root/packages/envoy"
@@ -556,7 +586,7 @@ elif [ -n "$older_rows" ]; then
     fail "the release before's ./cmd/dispatch did not build"
   note "built the release before's envoy-dispatch from $tree_sha"
 fi
-if [ -n "$no_settings_control$from_github_control$outage_control" ]; then
+if [ -n "$no_settings_control" ]; then
   control_build
 fi
 case_bin=${control_bin:-$dispatch_bin}

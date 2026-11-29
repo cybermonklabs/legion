@@ -1,0 +1,17 @@
+--- a/packages/envoy/internal/dispatch/delivery/attribution.go
++++ b/packages/envoy/internal/dispatch/delivery/attribution.go
+@@ -554,7 +554,13 @@
+ 		pullRequestsOfIssues:  attributedTerms(schema, renames, timelineByIssues(renames)) + pullRequestsOfIssuesSelect,
+ 		syncAttributions:      syncAttributionsStatement(schema, renames),
+ 		attributionCounts:     attributedTerms(schema, renames, factsLineJudged) + attributionCountsSelect,
+-		factsLine:             attributedTerms(schema, renames, factsLineJudged) + factsLineSelect,
++		// v-older-rows' negative control for its last sentence, never a build of the branch: the facts
++		// line also reads GitHub again for each open or merged row whose stored issue is not the
++		// statement's answer (scripts/e2e/verification-results.sh).
++		factsLine: attributedTerms(schema, renames, factsLineJudged+`
++			union select h.repo, h.number from pull_request_heads h
++			where h.state in ('open', 'merged') and h.attribution_absent_at is null`) + factsLineSelect + `
++			where not (b.texts_current and b.messages_read) or a.fallback is distinct from a.issue_key`,
+ 		titleAndBranchAnswers: attributedTermsOver(schema, renames, pullRequestKeys, titleAndBranchTexts) + titleAndBranchSelect,
+ 		resolvedCandidates:    resolvedCandidatesStatement(schema, renames),
+ 	}
