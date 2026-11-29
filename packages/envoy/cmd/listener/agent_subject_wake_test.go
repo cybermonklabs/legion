@@ -114,7 +114,7 @@ func requireEventLines(t *testing.T, what, logs, eventID string, allowed ...stri
 // wake. A listener writes its lines down one pipe in the order it wrote them, so their order in
 // its output is the listener's own record of the order. The caller reads it once the output holds
 // every line the listener wrote for item (aloneRig.awaitOutput).
-func requireWakeAfterOneWait(t *testing.T, name string, listener *listenerProcess, item contracts.Envelope) {
+func requireWakeAfterOneWait(t *testing.T, listener *aloneListener, item contracts.Envelope) {
 	t.Helper()
 	want := []string{"listener received", "listener received", "listener agent wake reported"}
 	var got []string
@@ -124,7 +124,7 @@ func requireWakeAfterOneWait(t *testing.T, name string, listener *listenerProces
 		}
 	}
 	if !slices.Equal(got, want) {
-		t.Errorf("listener %s wrote %q for event %s, want %q: the first delivery waits, and the next one reports the wake", name, got, item.EventID, want)
+		t.Errorf("listener %s wrote %q for event %s, want %q: the first delivery waits, and the next one reports the wake", listener.name, got, item.EventID, want)
 	}
 }
 
@@ -161,6 +161,18 @@ type ackRecord struct {
 
 func (a ackRecord) String() string {
 	return fmt.Sprintf("%s (delay %s) to delivery %d of stream sequence %d on %s", a.answer, a.delay, a.delivered, a.seq, a.consumer)
+}
+
+// waited reports whether the answer is a NAK asking the server to wait delay before it delivers
+// the message again: the answerer's own record of the wait it takes.
+func (a ackRecord) waited(delay time.Duration) bool {
+	return a.answer == string(natsserver.AckNak) && a.delay == delay
+}
+
+// acknowledged reports whether the answer is an acknowledgement (+ACK), after which the server
+// delivers the message to that consumer no more.
+func (a ackRecord) acknowledged() bool {
+	return a.answer == string(natsserver.AckAck)
 }
 
 // readAck reads msg, a publish to a consumer's ack subject, as the answer it is.
@@ -404,6 +416,19 @@ func aloneListenerBinary(t *testing.T) string {
 	})
 }
 
+// startAloneListener starts the listener binary of the rigs (aloneListenerBinary) as machineID on
+// the NATS server at uri, with the agent wait aloneProcessWindow (ENVOY_UNPLACEABLE_RETRY_WINDOW),
+// which processRig.requireWaited reads back off its NAKs, and names it name for failures. The
+// caller waits until it is healthy, and logs its output when the test fails.
+func startAloneListener(t *testing.T, binary, uri, name, machineID string) *aloneListener {
+	t.Helper()
+	return &aloneListener{
+		listenerProcess: startListenerProcess(t, binary, uri, machineID, "ENVOY_UNPLACEABLE_RETRY_WINDOW="+aloneProcessWindow.String()),
+		name:            name,
+		durable:         bus.ListenerDurable(machineID),
+	}
+}
+
 // aloneRig is a processRig of two listener processes, A and B, with an agent wait of
 // aloneProcessWindow, and a reader of every exception published on an agent subject's lane.
 type aloneRig struct {
@@ -419,11 +444,7 @@ func startAloneRig(t *testing.T) *aloneRig {
 	_, uri := testnats.Start(t)
 	binary := aloneListenerBinary(t)
 	rig := &aloneRig{processRig: processRig{uri: uri, acks: watchAcks(t, uri)}}
-	window := "ENVOY_UNPLACEABLE_RETRY_WINDOW=" + aloneProcessWindow.String()
-	start := func(name, machineID string) *aloneListener {
-		return &aloneListener{listenerProcess: startListenerProcess(t, binary, uri, machineID, window), name: name, durable: bus.ListenerDurable(machineID)}
-	}
-	rig.a, rig.b = start("A", aloneMachineA), start("B", aloneMachineB)
+	rig.a, rig.b = startAloneListener(t, binary, uri, "A", aloneMachineA), startAloneListener(t, binary, uri, "B", aloneMachineB)
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("listener A's output:\n%s\nlistener B's output:\n%s", rig.a.Output.String(), rig.b.Output.String())
@@ -508,7 +529,7 @@ func (r *processRig) storedWakes(t *testing.T, sessionID string) []aloneWake {
 func (r *processRig) requireWaited(t *testing.T, listener *aloneListener, seq uint64) ackRecord {
 	t.Helper()
 	first := r.acks.answer(t, listener.durable, seq, 1)
-	if first.answer != string(natsserver.AckNak) || first.delay != aloneProcessWindow {
+	if !first.waited(aloneProcessWindow) {
 		t.Fatalf("listener %s sent %s, want a NAK asking the server to wait the agent wait, %s", listener.name, first, aloneProcessWindow)
 	}
 	return first
@@ -519,7 +540,7 @@ func (r *processRig) requireWaited(t *testing.T, listener *aloneListener, seq ui
 // delivers it to the listener's durable no more.
 func (r *processRig) requireAcknowledged(t *testing.T, listener *aloneListener, seq, delivered uint64) {
 	t.Helper()
-	if answer := r.acks.answer(t, listener.durable, seq, delivered); answer.answer != string(natsserver.AckAck) {
+	if answer := r.acks.answer(t, listener.durable, seq, delivered); !answer.acknowledged() {
 		t.Fatalf("listener %s sent %s, want an acknowledgement", listener.name, answer)
 	}
 }
@@ -614,13 +635,13 @@ func aloneReceived(listener *listenerProcess, eventID string) int {
 
 // requireOneWakeLine fails the test unless listener wrote exactly one INFO line that it reported
 // item's wake, naming the event, the session and the topic.
-func requireOneWakeLine(t *testing.T, name string, listener *listenerProcess, item contracts.Envelope, sessionID string) {
+func requireOneWakeLine(t *testing.T, listener *aloneListener, item contracts.Envelope, sessionID string) {
 	t.Helper()
-	got := countRecords(listener, "listener agent wake reported", func(record map[string]any) bool {
+	got := countRecords(listener.listenerProcess, "listener agent wake reported", func(record map[string]any) bool {
 		return record["level"] == "INFO" && record["session_id"] == sessionID && record["event_id"] == item.EventID && record["topic"] == item.Topic
 	})
 	if got != 1 {
-		t.Errorf("listener %s wrote %d INFO lines that it reported the wake of %s for event %s on %s, want one", name, got, sessionID, item.EventID, item.Topic)
+		t.Errorf("listener %s wrote %d INFO lines that it reported the wake of %s for event %s on %s, want one", listener.name, got, sessionID, item.EventID, item.Topic)
 	}
 }
 
@@ -810,8 +831,8 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 		rig.requireAcknowledged(t, rig.a, seq, 2)
 		requireWakes(t, rig.storedWakes(t, sessionID), 1)
 		rig.awaitOutput(t)
-		requireOneWakeLine(t, "A", rig.a.listenerProcess, item, sessionID)
-		requireWakeAfterOneWait(t, "A", rig.a.listenerProcess, item)
+		requireOneWakeLine(t, rig.a, item, sessionID)
+		requireWakeAfterOneWait(t, rig.a, item)
 		if got := aloneLines(rig.b.listenerProcess, "listener agent wake reported", sessionID, ""); got != 0 {
 			t.Errorf("listener B, whose row names A, reported the wake of %s %d times, want never", sessionID, got)
 		}
@@ -864,8 +885,8 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 		requireWakes(t, rig.storedWakes(t, sessionID), 2)
 		rig.awaitOutput(t)
 		for _, listener := range rig.listeners() {
-			requireOneWakeLine(t, listener.name, listener.listenerProcess, item, sessionID)
-			requireWakeAfterOneWait(t, listener.name, listener.listenerProcess, item)
+			requireOneWakeLine(t, listener, item, sessionID)
+			requireWakeAfterOneWait(t, listener, item)
 		}
 		rig.requireQuiet(t, item)
 	}
@@ -1026,8 +1047,8 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 		if got := routeReports(); got != 1 {
 			t.Errorf("the send route reported the wake of %s %d times, want once", sessionID, got)
 		}
-		requireOneWakeLine(t, "A", rig.a.listenerProcess, item, sessionID)
-		requireWakeAfterOneWait(t, "A", rig.a.listenerProcess, item)
+		requireOneWakeLine(t, rig.a, item, sessionID)
+		requireWakeAfterOneWait(t, rig.a, item)
 		if got := aloneLines(rig.b.listenerProcess, "listener agent wake reported", sessionID, ""); got != 0 {
 			t.Errorf("listener B, whose row names A, reported the wake of %s %d times, want never", sessionID, got)
 		}
@@ -1090,11 +1111,11 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 			t.Errorf("the handler saw deliveries %v, want 1, 2 and 3", count)
 		}
 		for delivered := uint64(1); delivered <= 2; delivered++ {
-			if answer := acks.answer(t, run.consumer, seq, delivered); answer.answer != string(natsserver.AckNak) || answer.delay != aloneWindow {
+			if answer := acks.answer(t, run.consumer, seq, delivered); !answer.waited(aloneWindow) {
 				t.Errorf("the handler sent %s, want a NAK asking the server to wait the agent wait, %s", answer, aloneWindow)
 			}
 		}
-		if answer := acks.answer(t, run.consumer, seq, 3); answer.answer != string(natsserver.AckAck) {
+		if answer := acks.answer(t, run.consumer, seq, 3); !answer.acknowledged() {
 			t.Errorf("the handler sent %s, want an acknowledgement of the delivery whose report was stored", answer)
 		}
 		if got := storedWakeCount(t, client); got != 1 {

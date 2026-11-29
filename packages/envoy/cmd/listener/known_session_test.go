@@ -328,14 +328,8 @@ func TestAListenerWhoseKnownSessionBucketIsNotOpenCarriesNeitherCount(t *testing
 		t.Fatalf("the store did not report its bucket not open; its log:\n%s", logged)
 	}
 	lookup := "$JS.API.STREAM.INFO.KV_" + bus.KnownSessionBucket
-	testwait.Until(t, "the listener's connection to report the server's refusal of the store's request "+lookup, func() (string, bool) {
-		logged := connectionLog.String()
-		for line := range strings.Lines(logged) {
-			if strings.Contains(line, "envoy nats async error") && strings.Contains(line, "Permissions Violation for Publish") && strings.Contains(line, lookup) {
-				return logged, true
-			}
-		}
-		return logged, false
+	testwait.Next(t, "the listener's connection to report the server's refusal of the store's request "+lookup, connectionLog.Stream(), func(line string) bool {
+		return strings.Contains(line, "envoy nats async error") && strings.Contains(line, "Permissions Violation for Publish") && strings.Contains(line, lookup)
 	})
 
 	harness := newListenerDeliveryHarnessOn(t, client)

@@ -47,12 +47,9 @@ func TestAStoredPublishNATSDeniesIsAnsweredAtTheDenial(t *testing.T) {
 		IssuedAt:      contracts.NowMillis(),
 	}
 
-	answered := make(chan error, 1)
-	go func() {
-		_, err := client.PublishStoredAck(context.Background(), topic, envelope, "")
-		answered <- err
-	}()
-	err = testwait.Receive(t, "the denied stored publish to be answered", answered)
+	testwait.Returns(t, "the denied stored publish to be answered", func() {
+		_, err = client.PublishStoredAck(context.Background(), topic, envelope, "")
+	})
 	if !errors.Is(err, bus.ErrPublishDenied) || !errors.Is(err, natsgo.ErrPermissionViolation) {
 		t.Fatalf("denied stored publish returned %v, want ErrPublishDenied wrapping the permissions violation", err)
 	}

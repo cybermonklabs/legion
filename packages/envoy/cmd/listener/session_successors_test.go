@@ -308,13 +308,7 @@ func TestTheSuccessorsRouteAnswersAnUnansweredReadWith503(t *testing.T) {
 	// The request's end stands in for the route's budget (sendRequestBudget, on the wall clock):
 	// the same 503 wherever it lands (dispatch://INFRA-3149/comment/8670979e-7665-4a69-8550-45a86ff8653f).
 	ctx, end := endableRequest(t)
-	request := successorsRequest(ctx, replaced, testDispatchPrincipal)
-	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		silent := httptest.NewRecorder()
-		mux.ServeHTTP(silent, request)
-		answered <- silent
-	}()
+	answered := serveInBackground(mux, successorsRequest(ctx, replaced, testDispatchPrincipal))
 	testwait.Receive(t, "the relay to swallow the STREAM.INFO request of the read", relay.swallowed)
 	end()
 	recorder = testwait.Receive(t, "the read of "+replaced+"'s successors to answer once its request ended", answered)

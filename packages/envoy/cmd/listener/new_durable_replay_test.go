@@ -62,11 +62,7 @@ func startReplayRig(t *testing.T) *replayRig {
 // call it.
 func (r *replayRig) start(t *testing.T, name string) *aloneListener {
 	t.Helper()
-	listener := &aloneListener{
-		listenerProcess: startListenerProcess(t, r.binary, r.uri, replayMachine, "ENVOY_UNPLACEABLE_RETRY_WINDOW="+aloneProcessWindow.String()),
-		name:            name,
-		durable:         bus.ListenerDurable(replayMachine),
-	}
+	listener := startAloneListener(t, r.binary, r.uri, name, replayMachine)
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("listener %s's output:\n%s", name, listener.Output.String())
@@ -322,8 +318,8 @@ func TestANewListenerDurableDoesNotReplayTheStream(t *testing.T) {
 		rig.requireAcknowledged(t, listener, freshSeq, 2)
 		requireWakes(t, rig.storedWakes(t, fresh), 1)
 		listener.awaitOutput(t)
-		requireWakeAfterOneWait(t, listener.name, listener.listenerProcess, freshItem)
-		requireOneWakeLine(t, listener.name, listener.listenerProcess, freshItem, fresh)
+		requireWakeAfterOneWait(t, listener, freshItem)
+		requireOneWakeLine(t, listener, freshItem, fresh)
 		if got := aloneReceived(listener.listenerProcess, freshItem.EventID); got < 1 {
 			t.Errorf("control: the new listener's handler took the message stored after its start %d times, want at least once", got)
 		}
@@ -382,8 +378,8 @@ func TestANewListenerDurableDoesNotReplayTheStream(t *testing.T) {
 			t.Errorf("the stream holds %d wake reports for %s, whose message was stored while the durable's listener was stopped, want one", len(wakes), resumed)
 		}
 		restarted.awaitOutput(t)
-		requireOneWakeLine(t, restarted.name, restarted.listenerProcess, item, resumed)
-		requireWakeAfterOneWait(t, restarted.name, restarted.listenerProcess, item)
+		requireOneWakeLine(t, restarted, item, resumed)
+		requireWakeAfterOneWait(t, restarted, item)
 		if got := aloneReceived(restarted.listenerProcess, item.EventID); got < 1 {
 			t.Errorf("control: the restarted listener's handler took the message stored while it was stopped %d times, want at least once", got)
 		}

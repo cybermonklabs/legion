@@ -266,16 +266,7 @@ func TestASendToAStoppedSessionWhileTheDeployedStreamLacksItsSubjectCostsNothing
 	rig.sendFrom(t, sender, target, nil).requireStatus(t, "the same send after the restore", http.StatusOK)
 	rig.requireStoredOnce(t, agent)
 	// The control: the wake the send after the restore raises reaches the wake subscriber.
-	ctx := testwait.Context(t)
-	for {
-		msg, err := rig.wakes.NextMsgWithContext(ctx)
-		if err != nil {
-			t.Fatalf("no agent wake report named %s after the send the stream stored (%v): the wake subscriber sees nothing, so its silence above proves nothing", target, err)
-		}
-		if wakeNamed(wakeReportIn(t, msg), wakeKindAgent, target) {
-			break
-		}
-	}
+	awaitWake(t, rig.wakes, wakeKindAgent, target)
 }
 
 // A send to a stopped Legion agent whose project last said it answers, while a hub move's quiesce

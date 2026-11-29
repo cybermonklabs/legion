@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -283,6 +282,14 @@ func unplaceableHarness(t *testing.T) listenerDeliveryHarness {
 	return newListenerDeliveryHarness(t)
 }
 
+// watchHarnessAcks starts an ackWatch on the account of the test's delivery harness
+// (newListenerDeliveryHarness, unplaceableHarness): testnats.URL gives a test one account however
+// often it asks, the harness's, whose consumers' answers the watch reads.
+func watchHarnessAcks(t *testing.T) *ackWatch {
+	t.Helper()
+	return watchAcks(t, testnats.URL(t))
+}
+
 // startUnplaceableDelivery publishes one envelope for target and then runs a handler built from
 // cfg over target's own durable consumer. It returns once the handler is bound; the deliveries
 // happen on the subscription's goroutine. Several runs may share one harness: each has its own
@@ -325,12 +332,9 @@ func startEnvelopeDeliveryThrough(t *testing.T, harness listenerDeliveryHarness,
 	if _, err := exceptions.NextMsgWithContext(testwait.Context(t)); err != nil {
 		t.Fatalf("control: the exception probe for %s did not read the exception published on its lane: %v", subject, err)
 	}
-	if err := harness.client.Publish(item); err != nil {
-		t.Fatalf("publish %s to %s: %v", item.EventID, subject, err)
-	}
-	stored, err := harness.client.JS().GetLastMsg(bus.Stream, subject)
+	ack, err := harness.client.PublishAckWithin(testwait.Context(t), item)
 	if err != nil {
-		t.Fatalf("read the stored %s on %s: %v", item.EventID, subject, err)
+		t.Fatalf("publish %s to %s: %v", item.EventID, subject, err)
 	}
 
 	inbox := natsgo.NewInbox()
@@ -356,7 +360,7 @@ func startEnvelopeDeliveryThrough(t *testing.T, harness listenerDeliveryHarness,
 		t.Fatalf("create the durable %s over %s: %v", consumer, subject, err)
 	}
 	t.Cleanup(func() { _ = harness.client.JS().DeleteConsumer(bus.Stream, consumer) })
-	return unplaceableDeliveryRun{harness: harness, item: item, exceptions: exceptions, consumer: consumer, seq: stored.Sequence}
+	return unplaceableDeliveryRun{harness: harness, item: item, exceptions: exceptions, consumer: consumer, seq: ack.Sequence}
 }
 
 // agentWakesFor counts the agent wake reports for sessionID that reach subscription, a core
@@ -414,9 +418,7 @@ func TestACopyForASessionWithNoRecordWaitsOnceAndWakesEvenWhenItsInterestNamesTh
 			}
 		}
 		wakes := agentWakeProbe(t, harness)
-		// testnats.URL gives a test one account however often it asks: the harness's, whose
-		// consumers' answers the watch reads.
-		acks := watchAcks(t, testnats.URL(t))
+		acks := watchHarnessAcks(t)
 		cfg := harness.config
 		cfg.unplaceableRetryWindow = capWait
 		cfg.deferredUnplaceable = newUnplaceableDeferrals(capWait)
@@ -448,7 +450,7 @@ func TestACopyForASessionWithNoRecordWaitsOnceAndWakesEvenWhenItsInterestNamesTh
 
 		// The first delivery waits: it is sent back for the agent wait, with no line logged.
 		first := acks.answer(t, run.consumer, run.seq, 1)
-		if first.answer != string(natsserver.AckNak) || first.delay != capWait {
+		if !first.waited(capWait) {
 			t.Fatalf("the handler sent %s to the first delivery, want a NAK asking the server to wait the agent wait, %s", first, capWait)
 		}
 		if got := counterValue(t, metricsBody(t, harness), nakedCounter); got != 1 {
@@ -459,7 +461,7 @@ func TestACopyForASessionWithNoRecordWaitsOnceAndWakesEvenWhenItsInterestNamesTh
 		}
 		// The redelivery, which the row asks for now, finds no record still, and reports the wake.
 		acks.redeliverNow(t, first)
-		if second := acks.answer(t, run.consumer, run.seq, 2); second.answer != string(natsserver.AckAck) {
+		if second := acks.answer(t, run.consumer, run.seq, 2); !second.acknowledged() {
 			t.Fatalf("the handler sent %s to the redelivery, want the acknowledgement of a reported wake", second)
 		}
 		logs := harness.logs.String()
@@ -485,7 +487,7 @@ func TestACopyForASessionWithNoRecordWaitsOnceAndWakesEvenWhenItsInterestNamesTh
 		run, wakes, acks := start(t, target, &session.SessionEntry{MachineID: "test-machine"})
 		harness := run.harness
 
-		if answer := acks.answer(t, run.consumer, run.seq, 1); answer.answer != string(natsserver.AckAck) {
+		if answer := acks.answer(t, run.consumer, run.seq, 1); !answer.acknowledged() {
 			t.Fatalf("the handler sent %s to the delivery, want an acknowledgement - a session with a record is not waited for", answer)
 		}
 		if got := counterValue(t, metricsBody(t, harness), deliveredSeries("skipped")); got != 1 {
@@ -561,8 +563,7 @@ func TestUnplaceableDeferralsStopAtTheirCap(t *testing.T) {
 		preloadDeferrals(t, held, preload)
 		cfg.deferredUnplaceable = held
 		wakes := agentWakeProbe(t, harness)
-		// testnats.URL gives a test one account however often it asks: the harness's.
-		acks := watchAcks(t, testnats.URL(t))
+		acks := watchHarnessAcks(t)
 		return startUnplaceableDelivery(t, harness, cfg, target), held, wakes, acks
 	}
 
@@ -572,7 +573,7 @@ func TestUnplaceableDeferralsStopAtTheirCap(t *testing.T) {
 		run, held, wakes, acks := start(t, target, unplaceableDeferralCap)
 		harness := run.harness
 
-		if answer := acks.answer(t, run.consumer, run.seq, 1); answer.answer != string(natsserver.AckAck) {
+		if answer := acks.answer(t, run.consumer, run.seq, 1); !answer.acknowledged() {
 			t.Fatalf("the handler sent %s to the delivery that found the cap reached, want the acknowledgement of a wake reported at once", answer)
 		}
 		awaitWake(t, wakes, wakeKindAgent, target)
@@ -599,7 +600,7 @@ func TestUnplaceableDeferralsStopAtTheirCap(t *testing.T) {
 		run, held, _, acks := start(t, "ses_cap_last_slot", unplaceableDeferralCap-1)
 		harness := run.harness
 
-		if answer := acks.answer(t, run.consumer, run.seq, 1); answer.answer != string(natsserver.AckNak) || answer.delay != capWait {
+		if answer := acks.answer(t, run.consumer, run.seq, 1); !answer.waited(capWait) {
 			t.Fatalf("the handler sent %s to the delivery in the last slot, want a NAK asking the server to wait the agent wait, %s", answer, capWait)
 		}
 		if got := counterValue(t, metricsBody(t, harness), nakedCounter); got != 1 {
@@ -646,11 +647,10 @@ func TestARedeliveryGivesItsDeferralSlotBack(t *testing.T) {
 		held := newUnplaceableDeferrals(capWait)
 		preloadDeferrals(t, held, unplaceableDeferralCap-1)
 		cfg.deferredUnplaceable = held
-		// testnats.URL gives a test one account however often it asks: the harness's.
-		acks := watchAcks(t, testnats.URL(t))
+		acks := watchHarnessAcks(t)
 		run := startUnplaceableDelivery(t, harness, cfg, target)
 		first := acks.answer(t, run.consumer, run.seq, 1)
-		if first.answer != string(natsserver.AckNak) || first.delay != capWait {
+		if !first.waited(capWait) {
 			t.Fatalf("the handler sent %s to the first delivery, want a NAK asking the server to wait the agent wait, %s", first, capWait)
 		}
 		if got := counterValue(t, metricsBody(t, harness), nakedCounter); got != 1 {
@@ -666,7 +666,7 @@ func TestARedeliveryGivesItsDeferralSlotBack(t *testing.T) {
 		t.Parallel()
 		run, held, acks, first := start(t, "ses_slot_released_by_report")
 		acks.redeliverNow(t, first)
-		if second := acks.answer(t, run.consumer, run.seq, 2); second.answer != string(natsserver.AckAck) {
+		if second := acks.answer(t, run.consumer, run.seq, 2); !second.acknowledged() {
 			t.Fatalf("the handler sent %s to the redelivery, want the acknowledgement of a reported wake", second)
 		}
 		if got := len(deliveryRecords(t, run.harness.logs.String(), "listener agent wake reported")); got != 1 {
@@ -694,7 +694,7 @@ func TestARedeliveryGivesItsDeferralSlotBack(t *testing.T) {
 			t.Fatalf("the session cache answers %s as %v once it registered: the redelivery would be decoded", target, state)
 		}
 		acks.redeliverNow(t, first)
-		if second := acks.answer(t, run.consumer, run.seq, 2); second.answer != string(natsserver.AckAck) {
+		if second := acks.answer(t, run.consumer, run.seq, 2); !second.acknowledged() {
 			t.Fatalf("the handler sent %s to the redelivery, want the acknowledgement of a session that registered", second)
 		}
 		if got := counterValue(t, metricsBody(t, harness), deliveredSeries("skipped")); got != 1 {
@@ -737,8 +737,7 @@ func TestARedeliveryThisListenerNeverDeferredGivesNoSlotBack(t *testing.T) {
 		preloadDeferrals(t, held, preload)
 		cfg.deferredUnplaceable = held
 		handler := jetStreamDeliveryHandler(cfg)
-		// testnats.URL gives a test one account however often it asks: the harness's.
-		acks := watchAcks(t, testnats.URL(t))
+		acks := watchHarnessAcks(t)
 		var firstTaken atomic.Bool
 		run := startDeliveryThrough(t, harness, func(msg *natsgo.Msg) {
 			if firstTaken.CompareAndSwap(false, true) {
@@ -764,7 +763,7 @@ func TestARedeliveryThisListenerNeverDeferredGivesNoSlotBack(t *testing.T) {
 			t.Parallel()
 			run, held, acks := start(t, tc.target, tc.preload)
 			harness := run.harness
-			if second := acks.answer(t, run.consumer, run.seq, 2); second.answer != string(natsserver.AckAck) {
+			if second := acks.answer(t, run.consumer, run.seq, 2); !second.acknowledged() {
 				t.Fatalf("the handler sent %s to the redelivery, want the acknowledgement of a wake reported at once - its one wait is spent", second)
 			}
 			if got := len(deliveryRecords(t, harness.logs.String(), "listener agent wake reported")); got != 1 {

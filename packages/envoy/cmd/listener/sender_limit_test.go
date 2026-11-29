@@ -534,13 +534,8 @@ type pendingAnswer struct {
 
 // startLimited serves request through handler on a goroutine of its own.
 func startLimited(handler http.Handler, logs func() string, request *http.Request) pendingAnswer {
-	answered := make(chan *httptest.ResponseRecorder, 1)
-	pending := pendingAnswer{request: request, logs: logs, before: len(logs()), answered: answered}
-	go func() {
-		recorder := httptest.NewRecorder()
-		handler.ServeHTTP(recorder, request)
-		answered <- recorder
-	}()
+	pending := pendingAnswer{request: request, logs: logs, before: len(logs())}
+	pending.answered = serveInBackground(handler, request)
 	return pending
 }
 

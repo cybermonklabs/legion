@@ -101,7 +101,7 @@ func wakeLogged(t *testing.T, logs *lockedBuffer, msg string) map[string]any {
 // the one that was missing, among them.
 func TestEveryWakeReportCrossesTheBusAsAValidEnvelope(t *testing.T) {
 	t.Parallel()
-	_, url := testnats.Start(t)
+	url := testnats.URL(t)
 	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("connect the bus: %v", err)
@@ -183,7 +183,7 @@ func TestEveryWakeReportCrossesTheBusAsAValidEnvelope(t *testing.T) {
 // once the stream is there.
 func TestAWakeReportIsRetriedUntilTheBusTakesIt(t *testing.T) {
 	t.Parallel()
-	_, url := testnats.Start(t)
+	url := testnats.URL(t)
 	client, err := bus.Connect([]string{url})
 	if err != nil {
 		t.Fatalf("connect the bus: %v", err)
@@ -284,7 +284,7 @@ func TestAWakeReportTheGrantRefusesIsGivenUpAtOnce(t *testing.T) {
 // and the shutdown leaves every one of them running.
 func TestWakeReportsEndWithTheListenerAndAreCappedInFlight(t *testing.T) {
 	t.Parallel()
-	_, url := testnats.Start(t)
+	url := testnats.URL(t)
 	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("connect the bus: %v", err)
@@ -321,10 +321,7 @@ func TestWakeReportsEndWithTheListenerAndAreCappedInFlight(t *testing.T) {
 	// The listener stops: every report still retrying ends with it, rather than holding its
 	// goroutine for the rest of its budget.
 	stopListener()
-	testwait.Until(t, "every report still retrying to end once the listener stopped", func() (int, bool) {
-		inFlight := len(reporter.slots)
-		return inFlight, inFlight == 0
-	})
+	awaitNoWakeInFlight(t, reporter)
 }
 
 // Security[untrusted-input]: the listener's own wake subject is refused to every caller of the

@@ -228,12 +228,8 @@ func publishWakeReport(lifetime context.Context, clk clock.Clock, client *bus.Cl
 				slog.String("kind", report.Kind), slog.String("role", report.Role),
 				slog.String("session", report.Session), slog.Int("attempts", attempt), slog.String("error", err.Error()))
 		}
-		retry := clk.NewTimer(wait)
-		select {
-		case <-ctx.Done():
-			retry.Stop()
+		if clk.Sleep(ctx, wait) != nil {
 			return
-		case <-retry.C():
 		}
 		if wait *= 2; wait > wakeReportRetryCap {
 			wait = wakeReportRetryCap

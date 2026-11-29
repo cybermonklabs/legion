@@ -260,11 +260,16 @@ func (rig *knownSessionRig) send(t *testing.T, target string, fields map[string]
 // own, and answers the channel its recorder arrives on once the route has answered.
 func (rig *knownSessionRig) sendInBackground(t *testing.T, target string, fields map[string]any) <-chan *httptest.ResponseRecorder {
 	t.Helper()
-	request := sendRequest(t, target, fields)
+	return serveInBackground(rig.mux, sendRequest(t, target, fields))
+}
+
+// serveInBackground serves request through handler on a goroutine of its own, and answers the
+// channel its recorder arrives on once the handler has answered.
+func serveInBackground(handler http.Handler, request *http.Request) <-chan *httptest.ResponseRecorder {
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		recorder := httptest.NewRecorder()
-		rig.mux.ServeHTTP(recorder, request)
+		handler.ServeHTTP(recorder, request)
 		answered <- recorder
 	}()
 	return answered
@@ -712,7 +717,10 @@ func awaitWake(t *testing.T, wakes *natsgo.Subscription, kind, name string) {
 // far has gone out, unless its publish gave up: on a bus that answers, none does.
 func awaitNoWakeInFlight(t *testing.T, reporter *wakeReporter) {
 	t.Helper()
-	testwait.Eventually(t, "the wake reporter to hold no report in flight", func() bool { return len(reporter.slots) == 0 })
+	testwait.Until(t, "the wake reporter to hold no report in flight", func() (int, bool) {
+		inFlight := len(reporter.slots)
+		return inFlight, inFlight == 0
+	})
 }
 
 // requireNoWake forbids a report of kind naming name on wakes for the rest of the test
@@ -736,21 +744,10 @@ func requireNoWake(t *testing.T, reporter *wakeReporter, wakes *natsgo.Subscript
 	if !ok {
 		t.Fatalf("build the marker wake report naming %s", marker)
 	}
-	ctx := testwait.Context(t)
-	if err := reporter.client.PublishWithin(ctx, item); err != nil {
+	if err := reporter.client.PublishWithin(testwait.Context(t), item); err != nil {
 		t.Fatalf("publish the marker wake report naming %s: %v", marker, err)
 	}
-	for {
-		msg, err := wakes.NextMsgWithContext(ctx)
-		if err != nil {
-			t.Fatalf("read the wake reports up to the marker naming %s: %v", marker, err)
-		}
-		report := wakeReportIn(t, msg)
-		if wakeNamed(report, wakeKindAgent, marker) {
-			return
-		}
-		requireNotForbidden(t, wakes, report)
-	}
+	awaitWake(t, wakes, wakeKindAgent, marker)
 }
 
 // wakeTarget is a wake report's kind and the name it carries in the field that kind names
@@ -916,16 +913,12 @@ func TestAHundredSendsToAStoppedSessionSendNoJetStreamAPIRequest(t *testing.T) {
 	}
 
 	watch := watchJetStreamAPI(t, rig.url, rig.harness.client.Conn, "$JS.API.CONSUMER.>", "$JS.API.STREAM.INFO.>")
-	recorders := make([]*httptest.ResponseRecorder, 100)
-	var sent sync.WaitGroup
-	for i := range recorders {
-		request := sendRequest(t, gone, map[string]any{"idempotency_key": "stopped-api-free-" + strconv.Itoa(i)})
-		recorders[i] = httptest.NewRecorder()
-		sent.Go(func() { rig.mux.ServeHTTP(recorders[i], request) })
+	answers := make([]<-chan *httptest.ResponseRecorder, 100)
+	for i := range answers {
+		answers[i] = rig.sendInBackground(t, gone, map[string]any{"idempotency_key": "stopped-api-free-" + strconv.Itoa(i)})
 	}
-	testwait.Returns(t, "the 100 sends to answer", sent.Wait)
-	for i, recorder := range recorders {
-		if answer := readSendAnswer(t, recorder); answer.status != http.StatusOK || answer.State != sessionStateStopped {
+	for i, answered := range answers {
+		if answer := readSendAnswer(t, testwait.Receive(t, "send "+strconv.Itoa(i)+" to answer", answered)); answer.status != http.StatusOK || answer.State != sessionStateStopped {
 			t.Fatalf("send %d: status %d, body %s; want 200 stopped", i, answer.status, answer.raw)
 		}
 	}
