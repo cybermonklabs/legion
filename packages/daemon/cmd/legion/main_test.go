@@ -223,8 +223,7 @@ func TestEveryTestCallsParallelOrSaysWhyNot(t *testing.T) {
 // (dispatch.BearerTransport), githubrest's process-wide client and the broker trade of `legion
 // controller start` (cipherclient.HTTPClient). httptest.Server.Close also closes the idle
 // connections of http.DefaultTransport (net/http/httptest's Server.Close), and a request that is
-// about to reuse one of them then fails with "http: CloseIdleConnections called", as a request of
-// TestClaimsCompactPrintsWhyASessionWasNotCompacted did in CI (job 141163584157). That instant is
+// about to reuse one of them then fails with "http: CloseIdleConnections called". That instant is
 // too short for a test to meet at will, so this test holds what the failure needs: after another
 // server's Close, the next request goes out on the connection the first one left open, not on a
 // new one. Each answer is a 204, which has no body, so the connection is idle again before the
