@@ -65,10 +65,8 @@ func BesideFixTask(world FixWorld) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	// The step after the fix's: step 2 of fixWorldSteps, the tester's.
 	place := at.fix.Place + 1
-	if place > len(at.w.Steps) {
-		return "", fmt.Errorf("the world of %s: its steps %v hold no step after the fix's, step %d", world.Issue, plan.Words(fixWorldSteps), at.fix.Place)
-	}
 	issue := at.issue
 	issue.Phase = at.w.steps()[place-1]
 	// The implementer's phases row as its completion wrote it. The record's id is no part of any
@@ -96,8 +94,7 @@ type fixWorldAt struct {
 
 // records is world as fixWorldAt. It refuses a world the engine would open no such fix in: a
 // repository that does not parse, a fix whose own branch cannot be named (refuseFixName), and no
-// implement record. It refuses default steps that do not start with the implementation step too,
-// since the tasks composed from them would leave out the reports of the steps before it.
+// implement record.
 func (world FixWorld) records() (fixWorldAt, error) {
 	if _, err := ghrepo.Parse("the repository of the world of "+world.Issue, world.Repository); err != nil {
 		return fixWorldAt{}, err
@@ -116,12 +113,11 @@ func (world FixWorld) records() (fixWorldAt, error) {
 	if err != nil {
 		return fixWorldAt{}, err
 	}
-	place, ok := firstImplementation(w)
-	if !ok || place != 1 {
-		return fixWorldAt{}, fmt.Errorf("the world of %s: its default steps %v do not start with the implementation step, which a fix runs again, so its tasks would leave out the reports of the steps before it", world.Issue, plan.Words(fixWorldSteps))
-	}
+	// The fix runs again step 1, the implementation step of fixWorldSteps, the place openFix opens a
+	// fix at (firstImplementation); TestAFixWorldsTasksAreTheTasksTheEngineWrites fails where the
+	// two differ.
 	fix := record.TaskFix{Issue: issue.Key, Generation: issue.Generation, Task: w.Task, Fix: 1, State: record.FixRunning, Check: world.Check,
-		Head: world.Head, Place: place, JobName: world.Job, JobURL: world.Page}
+		Head: world.Head, Place: 1, JobName: world.Job, JobURL: world.Page}
 	pr := &record.PullRequest{State: record.PullRequestOpen, Issue: issue.Key, Repo: world.Repository, Number: world.PullRequest,
 		Branch: claim.IssueBranch(issue.Key), HeadSHA: world.Head}
 	return fixWorldAt{engine: engine, issue: issue, w: w, pr: pr, fix: fix}, nil

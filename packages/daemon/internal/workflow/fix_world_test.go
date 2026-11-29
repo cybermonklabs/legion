@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -98,6 +99,48 @@ func TestAFixWorldsTasksAreTheTasksTheEngineWrites(t *testing.T) {
 				t.Fatalf("%s as the world composes it =\n%q\nas the engine writes it =\n%q", tc.name, composed, tc.written)
 			}
 			assertHolds(t, tc.name, composed, tc.names...)
+		})
+	}
+}
+
+// A fix world the engine would open no such fix in is refused, by FixTask and BesideFixTask alike,
+// with the error of the check that refuses it (FixWorld.records): a repository that does not parse,
+// an implement version below 1, and an issue key that no branch beside the fix can name. The
+// control: the world each row changes one field of, which both compose, so each refusal is the
+// changed field's.
+func TestAFixWorldTheEngineWouldOpenNoFixInIsRefused(t *testing.T) {
+	t.Parallel()
+	world := FixWorld{Issue: "LEGION-208", Title: "root", Repository: statesRepo, Generation: 1, Workspace: "/work/LEGION-208",
+		PullRequest: 42, Check: "k-ci", Head: fixHead, Case: "failure", Job: "unit-tests", Page: fixPage, Implemented: 2}
+	composers := []struct {
+		name    string
+		compose func(FixWorld) (string, error)
+	}{{name: "FixTask", compose: FixTask}, {name: "BesideFixTask", compose: BesideFixTask}}
+	for _, c := range composers {
+		if _, err := c.compose(world); err != nil {
+			t.Fatalf("%s of the world = %v, want its task", c.name, err)
+		}
+	}
+	for _, tc := range []struct {
+		name    string
+		change  func(*FixWorld)
+		refusal string
+	}{
+		{name: "a repository that does not parse", change: func(w *FixWorld) { w.Repository = "legion" },
+			refusal: `the repository of the world of LEGION-208 must be "owner/name"`},
+		{name: "no implement record", change: func(w *FixWorld) { w.Implemented = 0 },
+			refusal: "the world of LEGION-208 names implement version 0"},
+		{name: "a fix whose own branch cannot be named", change: func(w *FixWorld) { w.Issue = "LEGION_208" },
+			refusal: "the world of LEGION_208 opens no fix: "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			refused := world
+			tc.change(&refused)
+			for _, c := range composers {
+				if task, err := c.compose(refused); err == nil || !strings.Contains(err.Error(), tc.refusal) {
+					t.Fatalf("%s of a world with %s = %q, %v, want it refused: %s", c.name, tc.name, task, err, tc.refusal)
+				}
+			}
 		})
 	}
 }
