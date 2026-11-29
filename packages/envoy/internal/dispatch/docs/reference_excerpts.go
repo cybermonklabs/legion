@@ -1,6 +1,7 @@
 package docs
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -81,15 +82,16 @@ func (s *Service) IndexDocumentReferences(ctx context.Context, artifactID string
 			"artifact", artifactID, "version", version)
 		rendered = renderedTree{}
 	}
-	// Above deferBlockIndexBlocks the write indexes this version's references alone: migration
-	// 0122's trigger marked the document owed a block index (document_block_versions.version
-	// null) when the version's row was inserted, indexDocument adds this build's own mark
-	// (oweDocumentIndex), and nothing here settles either, so the block-index reconciliation
-	// (RunBlockIndexReconciliation) indexes the blocks and the mentions they hold out of the
-	// request.
-	if blocks := len(rendered.offsets); rendered.tree != nil && blocks > deferBlockIndexBlocks {
+	// Above deferBlockIndexBlocks (deferBlockIndexBound, where a test sets one) the write indexes
+	// this version's references alone: migration 0122's trigger marked the document owed a block
+	// index (document_block_versions.version null) when the version's row was inserted,
+	// indexDocument adds this build's own mark (oweDocumentIndex), and nothing here settles
+	// either, so the block-index reconciliation (RunBlockIndexReconciliation) indexes the blocks
+	// and the mentions they hold out of the request.
+	bound := cmp.Or(s.deferBlockIndexBound, deferBlockIndexBlocks)
+	if blocks := len(rendered.offsets); rendered.tree != nil && blocks > bound {
 		slog.Info("dispatch: a document version left its blocks to the block-index reconciliation: it holds more blocks than a write indexes in its own request",
-			"artifact", artifactID, "version", version, "blocks", blocks, "bound", deferBlockIndexBlocks)
+			"artifact", artifactID, "version", version, "blocks", blocks, "bound", bound)
 		rendered = renderedTree{}
 	}
 	return s.indexDocument(ctx, tx, artifactID, version, versionAt, markdown, rendered)

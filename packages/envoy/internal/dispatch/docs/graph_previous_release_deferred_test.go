@@ -29,10 +29,19 @@ import (
 // The test writes such a version through this build's request path, lets the stand-in for the
 // previous release's block index (indexVersionAsThePreviousRelease, which
 // TestALinkThePreviousReleaseAddsAfterTheBackfillReachesTheStore drives through its version
-// write) index it first, and then drives this build's reconciliation until nothing is owed.
+// write) index it first, and then drives this build's reconciliation until nothing is owed. The
+// service holds its writes to a bound of a few blocks (deferBlockIndexBound) in place of
+// deferBlockIndexBlocks, so that version is a list a few blocks long: neither the deferral nor
+// what the test checks reads how many blocks the bound is.
 func TestADeferredVersionThePreviousReleaseIndexesReachesTheStore(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
+	// The bound this service's writes are held to, and a bullet list one item past it: one block
+	// for the list and one for each item's paragraph, so items+1 blocks against the bound, as
+	// deferredItems is against deferBlockIndexBlocks.
+	const bound = 3
+	const items = bound + 1
+	service.deferBlockIndexBound = bound
 	ctx := context.Background()
 
 	// Rows of every other kind the census reads, as TestTheBlockParentCensusReachesZeroAfterTheBackfill
@@ -53,7 +62,7 @@ func TestADeferredVersionThePreviousReleaseIndexesReachesTheStore(t *testing.T) 
 
 	// This build writes a version it defers: the request indexes the version's references and
 	// leaves its blocks to the reconciliation, under both marks.
-	document := writeDocumentThroughTheRequestPath(t, service, database, "deferred", deferredList(deferredItems))
+	document := writeDocumentThroughTheRequestPath(t, service, database, "deferred", deferredList(items))
 	settle(t, database, document)
 	if rows := countRows(t, database, "document_blocks", document); rows != 0 {
 		t.Fatalf("the request wrote %d block rows, want none: the document is past the in-request bound and this test proves nothing", rows)
@@ -118,9 +127,9 @@ func TestADeferredVersionThePreviousReleaseIndexesReachesTheStore(t *testing.T) 
 		}
 		return blocks, links
 	}
-	if blocks, links := unnamed(); blocks != deferredItems+1 || links != 1 {
+	if blocks, links := unnamed(); blocks != items+1 || links != 1 {
 		t.Fatalf("the previous release left %d block row(s) and %d link row(s) naming no node, want all %d blocks and the one link",
-			blocks, links, deferredItems+1)
+			blocks, links, items+1)
 	}
 	if stands := blockIndexAt(t, database, document); stands == nil || *stands != version {
 		t.Fatalf("the previous release left the document's blocks standing at %v, want version %d", stands, version)
