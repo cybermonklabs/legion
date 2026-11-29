@@ -704,8 +704,8 @@ func typedBlockID(name string) string { return "tb-" + name }
 // creates an element it reads but does not create yet, and not a write that keeps such an element
 // the document already holds (pmdoc's refuseUncreatable), so the reader's next version keeps what
 // the writer wrote. That is the order of releases this row exists for, where one release reads an
-// element before the next creates it: a build at version 8 reads the decision and the reading and
-// creates them from 9, so a writer at 9 writes them for a reader at 8. An element the writer does
+// element before the next creates it: a build at version 9 reads the decision and the reading and
+// creates them from 10, so a writer at 10 writes them for a reader at 9. An element the writer does
 // not create, or the reader does not read, is left out: the writer would refuse the create, or the
 // reader could not read the document at all, which is the point of the manifest's own staging
 // tests and not of this row.

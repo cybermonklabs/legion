@@ -1,5 +1,5 @@
 {
-  "version": 8,
+  "version": 9,
   "nodes": [
     { "name": "doc" },
     { "name": "paragraph" },
@@ -104,8 +104,8 @@
         },
         "shaped": {
           "kind": "block[]",
-          "since": 8,
-          "creatable_since": 9
+          "since": 9,
+          "creatable_since": 10
         }
       }
     },
@@ -140,6 +140,11 @@
           "kind": "block[]",
           "since": 7,
           "creatable_since": 8
+        },
+        "owner": {
+          "kind": "string",
+          "since": 8,
+          "creatable_since": 9
         }
       },
       "since": 3,
@@ -197,54 +202,54 @@
         "uncertainty": {
           "kind": "enum",
           "choices": ["low", "medium", "high"],
-          "since": 8,
-          "creatable_since": 9
+          "since": 9,
+          "creatable_since": 10
         },
         "uncertainty_reason": {
           "kind": "string",
-          "since": 8,
-          "creatable_since": 9
+          "since": 9,
+          "creatable_since": 10
         },
         "shaped": {
           "kind": "block[]",
-          "since": 8,
-          "creatable_since": 9
+          "since": 9,
+          "creatable_since": 10
         },
         "from_ask": {
           "kind": "ask",
-          "since": 8,
-          "creatable_since": 9
+          "since": 9,
+          "creatable_since": 10
         },
         "replaced": {
           "kind": "bool",
           "default": false,
-          "since": 8,
-          "creatable_since": 9
+          "since": 9,
+          "creatable_since": 10
         },
         "decided_by": {
           "kind": "actor",
           "server": true,
           "markdown": false,
-          "since": 8,
-          "creatable_since": 9
+          "since": 9,
+          "creatable_since": 10
         },
         "kept_by": {
           "kind": "actor",
           "server": true,
           "markdown": false,
-          "since": 8,
-          "creatable_since": 9
+          "since": 9,
+          "creatable_since": 10
         },
         "kept_text_sum": {
           "kind": "string",
           "server": true,
           "markdown": false,
-          "since": 8,
-          "creatable_since": 9
+          "since": 9,
+          "creatable_since": 10
         }
       },
-      "since": 8,
-      "creatable_since": 9
+      "since": 9,
+      "creatable_since": 10
     },
     {
       "name": "reading",
@@ -252,8 +257,8 @@
       "render": "host",
       "attributes": {},
       "parents": ["decision", "ask"],
-      "since": 8,
-      "creatable_since": 9
+      "since": 9,
+      "creatable_since": 10
     }
   ]
 }
