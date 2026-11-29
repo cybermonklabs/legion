@@ -150,22 +150,18 @@ func TestAnchorRefreshAndBackfillSerialiseOnTheRowsOwner(t *testing.T) {
 		defer close(settled)
 		service.settleRoom(artifactID, generation)
 	}()
-	waitForHeldAnchorRefresh(t, service, holdKey)
+	waitForHeldAnchorRefresh(t, service, holdKey, settled)
 
 	// The backfill runs beside the held settlement, in a goroutine: it takes the comment's owner
 	// lock, which the settlement's version write holds (lockArtifactOwner, refs.LockItemOwner), so
 	// it parks there until the settlement commits. Its own wait is the proof, read off pg_locks
 	// rather than off a clock.
-	type backfillResult struct {
-		report AnchorBlockBackfill
-		err    error
-	}
 	backfilled := make(chan backfillResult, 1)
 	go func() {
 		report, err := service.BackfillAnchorBlocks(context.Background())
 		backfilled <- backfillResult{report: report, err: err}
 	}()
-	waitForHeldOwnerLock(t, service, store.IssueOwner("DOC-1"))
+	waitForHeldOwnerLock(t, service, store.IssueOwner("DOC-1"), backfilled)
 
 	if err := hold.Rollback(context.Background()); err != nil {
 		t.Fatalf("release the anchor refresh: %v", err)
@@ -199,10 +195,17 @@ func TestAnchorRefreshAndBackfillSerialiseOnTheRowsOwner(t *testing.T) {
 
 // waitForHeldAnchorRefresh returns once the settlement is inside its anchor refresh, waiting on
 // the advisory lock the test holds. The lock's own wait queue is the settlement's observable
-// position; nothing here assumes how long a step takes.
-func waitForHeldAnchorRefresh(t *testing.T, service *Service, key int64) {
+// position; nothing here assumes how long a step takes. A closed settled means settleRoom
+// returned, which it cannot do while the test's lock holds it in the refresh, so the test fails
+// at once.
+func waitForHeldAnchorRefresh(t *testing.T, service *Service, key int64, settled <-chan struct{}) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("the settlement to reach its anchor refresh: a transaction waiting on the test's advisory lock %d", key), func() (int, bool) {
+		select {
+		case <-settled:
+			t.Fatalf("settleRoom returned before it reached its anchor refresh and waited on the test's advisory lock %d", key)
+		default:
+		}
 		var waiting int
 		if err := service.store.Pool.QueryRow(context.Background(), `
 			select count(*) from pg_locks
@@ -216,13 +219,26 @@ func waitForHeldAnchorRefresh(t *testing.T, service *Service, key int64) {
 	})
 }
 
+// backfillResult is what a BackfillAnchorBlocks run on a goroutine of its own returned.
+type backfillResult struct {
+	report AnchorBlockBackfill
+	err    error
+}
+
 // waitForHeldOwnerLock returns once a transaction is waiting on owner's lock, which is where a
 // writer that takes it parks while another transaction holds it (store.LockOwner). The lock's own
 // wait queue is that writer's observable position, read as waitForHeldAnchorRefresh reads the
-// test's own key, so nothing here waits a fixed length for a step to happen.
-func waitForHeldOwnerLock(t *testing.T, service *Service, owner store.Owner) {
+// test's own key, so nothing here waits a fixed length for a step to happen. A result on
+// returned means the backfill returned before it waited on the lock, so the test fails at once
+// with that result.
+func waitForHeldOwnerLock(t *testing.T, service *Service, owner store.Owner, returned <-chan backfillResult) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("a transaction to wait on %s %s's owner lock", owner.Kind, owner.Key), func() (int, bool) {
+		select {
+		case result := <-returned:
+			t.Fatalf("the backfill returned (report %+v, error %v) before it waited on %s %s's owner lock", result.report, result.err, owner.Kind, owner.Key)
+		default:
+		}
 		var waiting int
 		if err := service.store.Pool.QueryRow(context.Background(), `
 			select count(*) from pg_locks
