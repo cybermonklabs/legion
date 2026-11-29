@@ -27,7 +27,7 @@ import (
 // A reconnect in place: the active pod's link to NATS is cut for 7 s, past the lease's 5 s, then
 // it reconnects to the same server, with a message published every 100 ms throughout. The standby
 // takes over while the active pod is away, and once it is back only one of them delivers: every
-// message reaches its session exactly once. Before INFRA-557 the standby binds the durable once
+// message reaches its session exactly once. Without the lease, the standby binds the durable once
 // the server drops the cut pod's interest, and the cut pod's nats.go sends its subscription again
 // on the reconnect, so both deliver and messages arrive twice.
 func TestTwoPodsReconnectInPlaceDeliversEachMessageOnce(t *testing.T) {
@@ -74,7 +74,7 @@ func TestTwoPodsReconnectInPlaceDeliversEachMessageOnce(t *testing.T) {
 // renews in time, so it stays the machine's active pod and the standby never delivers: every
 // message reaches its session exactly once and within 10 s of its publish (a ledger call that
 // failed while the pod's state connection reconnected once cost a message 30 s), and the standby
-// never reports itself anything but a standby. Before INFRA-557 the standby may bind in the gap,
+// never reports itself anything but a standby. Without the lease, the standby may bind in the gap,
 // and the reconnected pod's nats.go then subscribes beside it.
 func TestTwoPodsShortDropKeepsTheActivePod(t *testing.T) {
 	uri := mpNATS(t)
@@ -329,7 +329,7 @@ func TestTwoPodsARefusedFrameReachesItsSessionAcrossAStopAndAKill(t *testing.T) 
 // Node loss: the active pod's link freezes, its sockets left open, so the server keeps its
 // subscription as it does for a node that vanished. The messages published during the freeze
 // reach their sessions through the standby within 15 s, each session's in order; once the link
-// thaws, the old pod delivers none of them again. Before INFRA-557 the server keeps the frozen
+// thaws, the old pod delivers none of them again. Without the lease, the server keeps the frozen
 // pod's binding for minutes and the standby cannot bind.
 func TestTwoPodsNodeLossHandsOverInOrderWithin15s(t *testing.T) {
 	uri := mpNATS(t)
@@ -796,10 +796,10 @@ func TestTwoPodsLogTheirOwnInstance(t *testing.T) {
 // state waits for it. The holder must still release the lease on its own bound
 // (leaseReceiveLost), logging why, and the standby must take it over and deliver every message in
 // publish order, the first published after the cut within 15 s of it, as when the reconnects are
-// refused (TestTwoPodsReceiveConnectionLostHandsOverWithin15s). At 580089b5 (the INFRA-557
-// tester's round-18 finding) the lease loop blocks reading that state, its renewals lapse instead
-// of its release landing, the standby takes the expired record about 8 s after the cut, and the
-// first message after the cut reaches its session 13.9-16.0 s after it (2 of 7 runs past 15 s).
+// refused (TestTwoPodsReceiveConnectionLostHandsOverWithin15s). A lease loop that
+// blocks reading that state lets its renewals lapse instead of its release landing: the standby
+// takes the expired record about 8 s after the cut, and the first message after the cut can reach
+// its session more than 15 s after it.
 func TestTwoPodsReceiveConnectionLostToADroppingRouteReleasesTheLeaseWithin15s(t *testing.T) {
 	uri := mpNATS(t)
 	binary := cmdtest.Build(t, "envoy-listener")
@@ -857,13 +857,13 @@ func mpLinesMatching(output, needle string) string {
 // its packets, its reconnect dials hanging, while the lease connection goes on renewing. The
 // holder must release the lease on its own bound and the standby must take it over: every message
 // reaches its session once, and every message published after the second cut within 15 s of it
-// and in publish order. At 9c247139 the client ran its reconnect hooks on nats.go's callback
-// goroutine, so the disconnect of the second cut waited behind the hanging rewatch, the receive
-// signal read up for as long as the hooks took, and the take-over came long past 15 s.
+// and in publish order. A client that runs its reconnect hooks on nats.go's callback
+// goroutine makes the disconnect of the second cut wait behind the hanging rewatch, the receive
+// signal reads up for as long as the hooks take, and the take-over comes long past 15 s.
 //
-// Since main's 2200c28eae (#4134) a run of the hooks is under a context that ends when its
+// A run of the hooks is under a context that ends when its
 // connection leaves CONNECTED, and a run that ends so is superseded, not failed
-// (internal/bus/recovery.go, runReconnectHooks and reportSuperseded): the rewatch no longer waits
+// (internal/bus/recovery.go, runReconnectHooks and reportSuperseded): the rewatch does not wait
 // out its 10 s request timeout to fail, its open of the role bucket is cancelled by the second
 // cut's loss, and the run's INFO line names that open. That line, which no run has written a
 // second after the reconnect, is what proves the rewatch hung through the cut; a build whose
@@ -888,7 +888,7 @@ func TestTwoPodsReceiveConnectionLostWhileItsReconnectHooksHangHandsOverWithin15
 	}
 	// hungRuns counts the runs of the hooks on the receive connection that its loss superseded
 	// while the rewatch still waited for the dropped stream info: the open of the role bucket is
-	// what the superseded line names as cancelled (2200c28eae).
+	// what the superseded line names as cancelled.
 	hungRuns := func() int {
 		superseded := mpLinesMatching(mpLinesMatching(a.Output.String(), named),
 			"envoy nats reconnect hooks superseded by a newer connection event")

@@ -5308,9 +5308,9 @@ func TestTheDefaultRoleClaimReapIntervalIsFiveMinutesAndTwoPassesFitInsideTheGon
 // departed session's last heartbeat for. The interest reaper can hold a dead session's row until
 // store.InterestReapAllowance after its last write, and /v1/interests/ gives that row's session
 // its real last heartbeat; and a refusal for a session past the gone horizon says when it last
-// registered. A retention shorter than either - the fifteen minutes the listener used to set -
-// leaves a row listed with no heartbeat to give and a gone session's refusal unable to say when
-// it was last seen. A listener with the last-seen bucket reads the time from it, whose MaxAge
+// registered. A retention shorter than either leaves a row listed with no heartbeat to give and a
+// gone session's refusal unable to say when it was last seen. A listener with the last-seen
+// bucket reads the time from it, whose MaxAge
 // (lastSeenAge: the registry's last-seen window, the session TTL and this retention, plus that
 // allowance, 4 h 15 min at the defaults) keeps the record past both deadlines, so the same
 // retention ends the answer there (last_seen_bucket.go: lastSeenAge, openLastSeen).

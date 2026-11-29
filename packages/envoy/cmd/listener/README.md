@@ -353,13 +353,13 @@ A probe contract that fits these answers:
 Every pod of a machine id reads and writes the same records, so a pod that takes over, or a standby answering `/v1`, answers as the active pod would, except where it answers from a record of its own (below):
 
 - **Delivery ledger** (`internal/dedupe`, `delivery.<durable>.<32 hex of sha256(dedupe key)>.<session token>` in `envoy_listener`, where the session token is the session id itself when the id is 1 to 128 characters of ASCII letters, digits, `_` and `-`, and otherwise `=` and the first 32 hex of the id's sha256, `dedupe.SessionToken`):
-  these ask it, and nothing else does — a role-lane forward, the kept lane's drain of a role's stored copies (`keptRoleForwardAttempt`), a fan-out refusal, an unplaceable agent delivery's give-up, an agent-subject delivery whose route to the session failed, which it reports `delivery_failed`, and the publish route's confirmation that the stream stored a forward it made.
-  No session receives from a plain NATS subscription any more (main's #2603 removed that path), so no copy is read off the bus outside this listener and nothing asks the ledger for one.
+  these ask it, and nothing else does — a role-lane forward, the kept lane's drain of a role's stored copies (`keptRoleForwardAttempt`), a fan-out refusal, an unplaceable agent delivery's give-up, an agent-subject delivery to a session with no record or with a consumer it has not read, which reports a wake or sends the message back (`noRecordAgentDelivery`, `unreadAgentDelivery`), and the publish route's confirmation that the stream stored a forward it made.
+  No session receives from a plain NATS subscription, so no copy is read off the bus outside this listener and nothing asks the ledger for one.
   Before any of them, a pod records the pair attempted, and once it lands, delivered:
   a pair another pod delivered is not delivered again.
   A refusal or a give-up stays reported only in the process of the pod that reported it, which keeps that attempt (`dedupe.Ledger.Keep`, below):
   another pod that reaches the same pair takes the attempt over once it is 35 s old, or sooner as a former holder's, and handles it again, so the same refusal or give-up is reported again under the same id ("Delivery exceptions" below).
-  That failed route's ask holds the message: while the ledger cannot answer, the message is NAKed and the failure retried every 30 s.
+  An ask on the durable lane holds its message: while the ledger cannot answer, the message is NAKed and retried every 30 s (`durableRetryDelay`).
   The relay of a session's own consumer asks it for nothing ("When a session can see a message twice" below).
   A pod skips a pair as `listener attempt-dedupe skip` only for an attempt it holds itself:
   one whose forward may still be running (less than 35 s old and not settled), or one a delivery kept (`dedupe.Ledger.Keep`:
@@ -367,7 +367,7 @@ Every pod of a machine id reads and writes the same records, so a pod that takes
   On the role lane that skip, and every other skip the ledger answers there, is logged as `listener role dedupe skip` instead (`ledgerAttempt`).
   An attempted record of its own boot that it holds no such attempt for (a clear that could not be written, a write whose reply was lost) is taken over and the pair delivered.
   An attempt by a boot that held this machine's lease before the current holder (the lease record's `former_boots`) is taken over without that wait, so the settle hold delivers that message in stream order:
-  at once for a holder taken over by force (killed, its node lost, its record left to expire), which writes nothing more, and only after 2.25 s (`ledgerFormerSettle`, `roleForwardTimeout` + 250 ms, `lease_record.go`) for one that released the record, which is alive and whose role lane is finishing the forward it had in flight.
+  at once for a holder taken over by force (killed, its node lost, its record left to expire), which writes nothing more, and, on a pod that has held a term, only 2.25 s after that term's acquisition (`ledgerFormerSettle`, `roleForwardTimeout` + 250 ms, `lease_record.go`) for one that released the record, which is alive and whose role lane is finishing the forward it had in flight; a pod that has never held a term takes that attempt over at once too (`lease.FormerHolder`).
   An attempt by a pod that still holds or renews a lease, or by a live pod's role lane, less than 35 s old (`deliveryHandlingLimit` and `ledgerTakeoverMargin`) is retried later on the durable lane;
   an older one is taken over, since its writer died.
   A ledger that cannot be read NAKs the durable message for a retry; the role lane then delivers without it and logs `delivery ledger unavailable`.

@@ -243,7 +243,7 @@ const subjectsReadJoined = 2 * time.Second
 // Control: a judgement made on the subjects the client held - a publish that read nothing, or
 // whose bound ended before the read landed - answers core NATS, and the stream stores the
 // exception under no Nats-Msg-Id. Every report publishDeliveryException raises takes Publish's
-// one judgement: no agent-subject exception is raised any more (isControlTopic), so none is
+// one judgement: no agent-subject exception is raised (isControlTopic), so none is
 // judged apart under a bound of its own.
 // It must not run in parallel: the locks must be held for 3 s of the exception's publish.
 func TestADeliveryExceptionIsPublishedOnTheOneJudgementOfItsLane(t *testing.T) {

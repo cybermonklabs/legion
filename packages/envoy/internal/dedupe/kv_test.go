@@ -633,7 +633,7 @@ func TestJoining_APairDeliveredBeforeTheJoinIsNotDeliveredAgainAfterIt(t *testin
 	mustAttempt(t, ledger, "publish.delivered", "ses_target", Proceed)
 }
 
-// After the join the Memory is reached only through held, which no Attempt writes to any more, so
+// After the join the Memory is reached only through held, which no Attempt writes to, so
 // held sweeps the records made before the join as Attempt would: a record past the longest age it
 // can hold for is gone once held is reached after it, rather than staying for the life of the
 // process.

@@ -212,7 +212,7 @@ func TestTheFanoutRecordsARecipientItCannotReachBeforeItsException(t *testing.T)
 // a frame whose delivery mode it cannot read without a word, so a refusal left to that relay
 // would be reported by nobody. The fan-out takes no ledger attempt for it: it hands the message
 // to nobody, so a record would have the relay's own copy of the next event under that key
-// skipped as one already on its way (INFRA-594).
+// skipped as one already on its way.
 // It must not run in parallel: its read of the delivery ledger (ledgerAttempted) is two JetStream
 // requests, each under the handle's 2 s wait (listenerStateRequestWait), which the -race run of
 // the whole package outlasted beside its other rows.
@@ -310,7 +310,7 @@ func TestTheRelaySendsAFollowedTopicTheDurablePathAlsoReads(t *testing.T) {
 // echo: the fan-out hands it back to nobody, reports no failure of it, and writes no ledger
 // record for it, so the next event under that key still reaches it. Every other session
 // following the topic is given the message as usual, by the relay of its own consumer, which
-// the fan-out records nothing for either (INFRA-594).
+// the fan-out records nothing for either.
 //
 // Both sessions are on consumer delivery, the shape every live registration has, and the message
 // is stored, so the durable path's fan-out is the lane that reads it: the listener's core

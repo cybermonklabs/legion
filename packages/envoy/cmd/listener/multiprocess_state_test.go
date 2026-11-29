@@ -306,8 +306,8 @@ func TestTwoPodsRepeatAtMostOnceWhatAKilledPodDelivered(t *testing.T) {
 // is SIGKILLed while that frame is unanswered (the session holds it). The standby takes the killed
 // pod's expired lease and restarts S's consumer at the ack floor, which redelivers the held frame
 // to S, once, within the hard take-over bound of the kill (a repeat with the same event id is
-// allowed; the held frame was never answered). Before INFRA-557 the durable's 60 s ack wait keeps
-// the message from the standby past that bound.
+// allowed; the held frame was never answered). Without that restart, the durable's 60 s ack wait
+// keeps the message from the standby past that bound.
 func TestTwoPodsDeliverWhatAKilledPodOnlyAttempted(t *testing.T) {
 	uri := mpNATS(t)
 	binary := cmdtest.Build(t, "envoy-listener")
@@ -345,9 +345,9 @@ func TestTwoPodsDeliverWhatAKilledPodOnlyAttempted(t *testing.T) {
 // consumer relays the message (fanoutDelivery), so no record of the first report makes the second
 // delivery a dedupe skip. Both reports carry one id, deliveryExceptionID of the event, the
 // recipient and the reason, and the stream, which stores the lane under the Nats-Msg-Id of that
-// id's dedupe key, holds one. Before INFRA-557 each report minted an id of its own, and the stream
-// kept both. A message on an agent subject raises no exception (agentSubjectDelivery), so the row
-// reads a team topic's.
+// id's dedupe key, holds one. Were each report to mint an id of its own, the stream would keep
+// both. A message on an agent subject raises no exception (agentSubjectDelivery), so the row reads
+// a team topic's.
 //
 // The acknowledgement lost is the durable's alone. The active pod stands behind a lane relay,
 // which drops every `$JS.ACK.` frame on the pod's receive connection (mpReceiveConnection), the
@@ -413,7 +413,7 @@ func TestTwoPodsReportARedeliveredTeamExceptionOnceUnderOneID(t *testing.T) {
 	killed := a.kill(t)
 	// The standby's restart at the ack floor after the kill recreates this consumer.
 	awaitSessionConsumerStored(t, publisher.client.Conn, sessionID)
-	// Long enough for a build before INFRA-557 to take the message back, after its 60 s ack wait.
+	// Long enough for a message left to the durable's 60 s ack wait to come back.
 	second := mpNextException(t, exceptions, sessionID, 90*time.Second)
 	t.Logf("%s reported %s to %s again %s after %s was killed", b.instance, event, sessionID, time.Since(killed).Round(time.Millisecond), a.instance)
 	mpEventually(t, 10*time.Second, b.instance+" to log its own refusal of "+event+" to "+sessionID, func() bool {
@@ -605,8 +605,8 @@ func TestTwoPodsAnswerARoleWhoseHolderLapsedAlike(t *testing.T) {
 
 // A role holder whose session expired while only the active pod ran is reported with one last_seen
 // by a standby started after it lapsed. The session bucket is made with a 10 s lifetime, so the
-// registration expires within the row. Before INFRA-557 the last-seen time lived in the memory of a
-// pod whose cache had held the session, and the standby reported none.
+// registration expires within the row. A last-seen time kept only in the memory of the
+// pod whose cache held the session would leave the standby none to report.
 func TestTwoPodsReportALapsedHoldersLastSeenAlike(t *testing.T) {
 	uri := mpNATS(t)
 	binary := cmdtest.Build(t, "envoy-listener")

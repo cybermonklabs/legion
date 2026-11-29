@@ -1932,10 +1932,11 @@ func newDeliveryLedger(deliveryLease *lease, machineID string, requestLimit time
 // that takes the lease over neither forwards again what the pod before it delivered nor reports a
 // refusal it already reported, and takes at once an attempt a former lease holder
 // (lease.FormerHolder) only made. A former holder that released the lease is alive and its role
-// lane is finishing the forward it had in flight, so its attempt is deferred until it has had
-// ledgerFormerSettle to record, give up or report that forward, and only a holder taken over by
-// force is taken over at once. Another pod's young attempt is otherwise deferred until it is
-// requestLimit and ledgerTakeoverMargin old.
+// lane is finishing the forward it had in flight, so on a pod that has held a term its attempt is
+// deferred until ledgerFormerSettle after that term's acquisition, to let it record, give up or
+// report that forward; a holder taken over by force, and every former holder on a pod that never
+// held a term, is taken over at once. Another pod's young attempt is otherwise deferred until it
+// is requestLimit and ledgerTakeoverMargin old.
 func leaseLedger(l *lease, machineID string, requestLimit time.Duration) *dedupe.KV {
 	return dedupe.NewKV(l.kv, dedupe.KVConfig{
 		Durable:       bus.ListenerDurable(machineID),

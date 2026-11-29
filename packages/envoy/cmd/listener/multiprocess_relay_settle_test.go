@@ -99,10 +99,10 @@ func mpStartRelayRow(t *testing.T, sessionID string, hold mpRelayHold, lanes boo
 // ending on its connection's event), so the session is given that one message a second time,
 // under the same event id, and nothing else repeats.
 //
-// That repeat is what the merge of #2674 costs here. A frame's reply and the consumer's ack ride
-// the one connection, so a drop loses both together and the relay has no second channel it could
-// have recorded the delivery on - which is what the delivery ledger on the lease connection was
-// for a push to a serving port. What this row holds is that one drop's cost: the frame the drop
+// That repeat is what relaying a session's own consumer costs here. A frame's reply and the
+// consumer's ack ride the one connection, so a drop loses both together and the relay has no
+// second channel it could have recorded the delivery on, as a ledger on another connection would
+// be. What this row holds is that one drop's cost: the frame the drop
 // cut comes back once, under its own event id, and at once rather than after the pull's 30 s
 // silence, and no other frame comes back with it. That is this drop's shape and not the general
 // rule: every relay restart sends again every frame above the ack floor, and a frame that draws
@@ -218,8 +218,7 @@ func TestTwoPodsARelayedFrameInFlightWhenTheTermEndsIsNotSentAgainByTheSuccessor
 // again every frame above the ack floor, which here is this one (cmd/listener/README.md, "When a
 // session can see a message twice").
 // What the row refuses is a second repeat of it, a repeat of any other message, an event id no
-// message carried, and a stopping pod that says nothing about the frame it cut (INFRA-557
-// tester's round 28, the architect's edge (2)).
+// message carried, and a stopping pod that says nothing about the frame it cut.
 func TestTwoPodsARelayedFrameHeldPastTheStoppingRelaysSettleBoundIsRepeatedAtMostOnceWithItsId(t *testing.T) {
 	const sessionID = "ses_mp_relay_past_settle_once"
 	row := mpStartRelayRow(t, sessionID, mpHoldGated, false)
@@ -296,7 +295,7 @@ func TestTwoPodsSIGKILLWithAFrameUnansweredReachesTheSessionWithin15s(t *testing
 // carried. The repeat costs the host nothing: the real client writes a redelivered copy once
 // (packages/envoy-client/src/consumer-delivery.ts joins a copy of a frame it still holds and
 // drops one it has written). The same holds when the term ends for a lost receive connection
-// rather than a stop (INFRA-557 tester's round 29).
+// rather than a stop.
 func TestTwoPodsARelayedFrameReceivedButNotDoneAtAStopIsRepeatedAtMostOnceWithItsId(t *testing.T) {
 	const sessionID = "ses_mp_relay_received_once"
 	row := mpStartRelayRow(t, sessionID, mpHoldReceived, false)

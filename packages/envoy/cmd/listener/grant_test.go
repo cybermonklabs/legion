@@ -260,7 +260,7 @@ func awaitRefusals(t *testing.T, errs <-chan error, what string, subjects ...str
 // still reads every session's last-seen record in the last-seen bucket, whichever machine's
 // listener wrote it: a role claim names its holder session and no machine, and any listener
 // answers a lapsed holder's last_seen out of that record (GET /v1/roles/<role>). The listener
-// state bucket holds no last-seen record any more, and the grant reads none there either.
+// state bucket holds no last-seen record, and the grant reads none there either.
 func TestAMachinesGrantRefusesAReadOfAnotherMachinesLeaseMarkAndLedgerAndReadsEveryLastSeen(t *testing.T) {
 	t.Parallel()
 	seedA, publicA := testnats.User(t)

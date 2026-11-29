@@ -32,12 +32,13 @@ related_issues:
 
 ## Evidence
 
-- `packages/envoy/cmd/listener/main.go:3395` gives the receive stop 10 s
-  (`shutdownCtx`). Its parts come to 11 s, and 12.25 s when the flush and the release run to their
-  bounds: a 3 s grace, a 1 s cancel wait, a 3 s linger, a 2 s drain and a 2 s mark write.
-- Past the budget the shutdown goes on to `server.Shutdown` (`:3419`), then `client.Drain`
-  (`:3455`), which ends a lingering hand-back's subscription, then `os.Exit(1)`, which ends a mark
-  write still in flight. The comment at `:3373-3394` says this.
+- `shutdownListener` (`packages/envoy/cmd/listener/main.go`) gives the receive stop 10 s
+  (`shutdownCtx`, `stopHTTPGrace`). Its parts come to 11 s, and 12.25 s when the flush and the
+  release run to their bounds: a 3 s grace, a 1 s cancel wait, a 3 s linger, a 2 s drain and a 2 s
+  mark write.
+- Past the budget the shutdown goes on to `parts.server.Shutdown`, then `parts.client.Drain`,
+  which ends a lingering hand-back's subscription, then `os.Exit(1)`, which ends a mark write still
+  in flight. The comment above `shutdownCtx` says this.
 - Round 7 of #2404 found the sum missing the mark write. Round 8 found the text blaming the
   runtime's kill. Round 9 found it naming `os.Exit` for what `client.Drain` does. Each finding
   was one line of prose, but a wrong line here misleads anyone sizing the pod's

@@ -33,8 +33,8 @@ type streamInfoLookup interface {
 // registry can still name for it (lastSeenOf). When it can name none the text says so after the
 // kept prefix, because the two cases call for different acts and a missing field names neither:
 // a session this listener watched reach the gone horizon is dead, while one it has no record and
-// no last registration time for may be alive on another listener (dispatch://INFRA-392, A6): an id
-// that never registered here, one this process forgot in a restart when it runs without the
+// no last registration time for may be alive on another listener: an id that never registered
+// here, one this process forgot in a restart when it runs without the
 // last-seen bucket, or one whose last-seen read failed or ran past ctx.
 func noLiveSession(ctx context.Context, sessions *session.SessionRegistry, sessionID string, entry session.SessionEntry, state session.State) listenerwire.NoLiveSessionRefusal {
 	refusal := listenerwire.NoLiveSessionRefusal{
