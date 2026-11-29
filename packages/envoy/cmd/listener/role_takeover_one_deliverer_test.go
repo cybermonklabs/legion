@@ -763,14 +763,16 @@ func newRelayBench(b *testing.B) *relayBench {
 	met := metrics.New()
 	logger := logging.NewWithWriter("relay-bench", io.Discard)
 	// The configuration newListenerDeliveryHarnessOn builds, which takes a *testing.T, with its own
-	// bounds held on a clock nothing moves (newHeldBounds), as every rig of these files holds them.
+	// bounds and its forward's window held on a clock nothing moves (newHeldBounds), as every rig of
+	// these files holds them.
+	held := newHeldBounds()
 	cfg := wireRoleForwarder(listenerDeliveryHandlerConfig{
 		client:              client,
-		forwardRole:         startRoleForward(client),
+		forwardRole:         startRoleForward(client, held),
 		registry:            registry,
 		sessions:            sessions,
 		machineID:           "test-machine",
-		clock:               newHeldBounds(),
+		clock:               held,
 		dedupeCache:         dedupeCache,
 		attemptCache:        attemptCache,
 		logger:              logger,

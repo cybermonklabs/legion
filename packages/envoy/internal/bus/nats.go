@@ -3223,7 +3223,39 @@ var ErrForwardNotStored = errors.New("bus: the stream did not acknowledge storin
 // duplicate, which counts as stored. An error here is the publish's own, before any reply could
 // arrive (a refused, denied or invalid forward, a connection that never came back within
 // timeout); every returned forward must be waited for, which releases its reply subscription.
+//
+// This form, with its window as a duration on the machine's clock, stays for the tests of this
+// package that call it; cmd/listener's role forward calls StartRequestStoredWithin.
 func (c *Client) StartRequestStoredTo(subject string, item contracts.Envelope, msgID string, timeout time.Duration) (*PendingForward, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	forward, err := c.startStoredForward(ctx, subject, item, msgID)
+	if err != nil {
+		return nil, err
+	}
+	forward.deadline, _ = ctx.Deadline()
+	return forward, nil
+}
+
+// StartRequestStoredWithin is StartRequestStoredTo with the forward's window given as ctx, the
+// caller's own bound, rather than as a duration: the publish and its confirmation end when ctx
+// does, and so does Wait's read of the stream's acknowledgement (NextMsgWithContext), on whichever
+// clock made ctx. cmd/listener's role forward makes it on its delivery configuration's clock: the
+// real clock in production, and a clock a test holds. The publish's confirmation is a flush, which
+// nats.go refuses on a context that reports no deadline (clock.WithShownDeadline shows one). ctx
+// must stay live until Wait returns.
+func (c *Client) StartRequestStoredWithin(ctx context.Context, subject string, item contracts.Envelope, msgID string) (*PendingForward, error) {
+	forward, err := c.startStoredForward(ctx, subject, item, msgID)
+	if err != nil {
+		return nil, err
+	}
+	forward.ctx = ctx
+	return forward, nil
+}
+
+// startStoredForward is the publish both forms make, within ctx: the forward to subject under
+// msgID, with its reply inbox subscribed first.
+func (c *Client) startStoredForward(ctx context.Context, subject string, item contracts.Envelope, msgID string) (*PendingForward, error) {
 	if msgID == "" {
 		return nil, fmt.Errorf("%w: to %q", ErrNoForwardMsgID, subject)
 	}
@@ -3234,12 +3266,9 @@ func (c *Client) StartRequestStoredTo(subject string, item contracts.Envelope, m
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
 	if err := c.ensureConnWithContext(ctx); err != nil {
 		return nil, err
 	}
-	deadline, _ := ctx.Deadline()
 	conn := c.Connection()
 	life := lifeOf(conn).current()
 	inbox := conn.NewInbox()
@@ -3258,26 +3287,47 @@ func (c *Client) StartRequestStoredTo(subject string, item contracts.Envelope, m
 		endReplies(replies, false)
 		return nil, err
 	}
-	return &PendingForward{replies: replies, life: life, deadline: deadline, unconfirmed: err}, nil
+	return &PendingForward{replies: replies, life: life, unconfirmed: err}, nil
 }
 
-// PendingForward is a forward StartRequestStoredTo published, whose replies Wait reads.
+// PendingForward is a forward StartRequestStoredTo or StartRequestStoredWithin published, whose
+// replies Wait reads.
 type PendingForward struct {
 	// replies is the forward's reply inbox, which the stream answers on.
 	replies *nats.Subscription
 	// life is the life of the connection replies was subscribed in (connLife), which says where
 	// Wait ends replies (endReplies).
-	life     <-chan struct{}
+	life <-chan struct{}
+	// The forward's window: ctx, the caller's bound (StartRequestStoredWithin), or, where ctx is
+	// nil, deadline on the machine's clock (StartRequestStoredTo).
+	ctx      context.Context
 	deadline time.Time
 	// unconfirmed is publishConfirmed's error for a publish it could not confirm, which the
 	// stream's acknowledgement may still overrule; nil when it confirmed the publish.
 	unconfirmed error
 }
 
+// next reads the forward's next reply within its window. A window that ended is nats.ErrTimeout,
+// as NextMsg reports it.
+func (f *PendingForward) next() (*nats.Msg, error) {
+	if f.ctx != nil {
+		response, err := f.replies.NextMsgWithContext(f.ctx)
+		if err != nil && f.ctx.Err() != nil {
+			return nil, nats.ErrTimeout
+		}
+		return response, err
+	}
+	remaining := time.Until(f.deadline)
+	if remaining <= 0 {
+		return nil, nats.ErrTimeout
+	}
+	return f.replies.NextMsg(remaining)
+}
+
 // Wait reads the forward's replies until the stream has acknowledged storing it or its window
 // ends, releases its reply subscription (endReplies), and returns the stream's acknowledgement:
 // the sequence of the copy it holds under the forward's Nats-Msg-Id, and Duplicate where an
-// earlier forward stored that copy. No acknowledgement by the deadline is ErrForwardNotStored,
+// earlier forward stored that copy. No acknowledgement within the window is ErrForwardNotStored,
 // wrapping, when publishConfirmed could not confirm the publish, the reason for that. The stream's
 // error answer, the server's no-responders answer (nothing captured the subject), and the stream's
 // duplicate acknowledgement that names no sequence are each ErrForwardNotStored wrapping that
@@ -3297,11 +3347,7 @@ func (f *PendingForward) Wait() (StoredAck, error) {
 	replied := false
 	defer func() { endReplies(f.replies, replied && lifeCurrent(f.life)) }()
 	for {
-		remaining := time.Until(f.deadline)
-		if remaining <= 0 {
-			break
-		}
-		response, err := f.replies.NextMsg(remaining)
+		response, err := f.next()
 		if errors.Is(err, nats.ErrTimeout) {
 			break
 		}

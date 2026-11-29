@@ -122,6 +122,9 @@ func newCrashRigOn(t *testing.T, url string, options ...crashRigOption) *crashRi
 	cfg := &rig.harness.config
 	cfg.now = rig.clock.Now
 	cfg.keptScanMax = settings.keptScanMax
+	// Set before the forward is wrapped, since it builds the forward again on the held clock, and
+	// before the forwarder, the relays and the role lane below copy the configuration.
+	holdDeliveryBounds(cfg)
 	forward := cfg.forwardRole
 	cfg.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout time.Duration) (func() (bus.StoredAck, error), error) {
 		if hold := rig.hold.Load(); hold != nil {
@@ -129,8 +132,6 @@ func newCrashRigOn(t *testing.T, url string, options ...crashRigOption) *crashRi
 		}
 		return forward(subject, item, msgID, timeout)
 	}
-	// Set before the forwarder, the relays and the role lane below copy the configuration.
-	holdDeliveryBounds(cfg)
 	*cfg = wireTestRoleForwarder(t, *cfg)
 	delivery, err := connectSessionDelivery([]string{url},
 		inactiveThresholdFor(rig.harness.sessions, defaultSessionReapInterval, defaultSessionConsumerSweepInterval),

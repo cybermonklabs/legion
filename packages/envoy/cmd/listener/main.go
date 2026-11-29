@@ -1675,7 +1675,7 @@ func runListener(credentialWait time.Duration) {
 	deliveryConfig := listenerDeliveryHandlerConfig{
 		client:            client,
 		edge:              edge,
-		forwardRole:       startRoleForward(client),
+		forwardRole:       startRoleForward(client, clock.Real()),
 		registry:          registry,
 		sessions:          sessions,
 		known:             known,

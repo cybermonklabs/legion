@@ -658,16 +658,17 @@ func holdRouteBounds(d *listenerDeps) *listenerDeps {
 // (roleHolderReadTimeout), a pass's read of a known-session record (handoverReadBound), the
 // relay's copy of a frame to the kept lane and a keep (roleKeepPublishWindow), the withdrawal of
 // a late forward (roleForwardTimeout), the agent delivery's session read
-// (deliverySessionReadTimeout), and the kept lane's holder resolutions and handovers
-// (roleKeepHolderWindow, roleKeepHandoverWindow). A takeover pass, a handover's resolution and a
-// keep are answered by the bus and the code under test, however long a loaded machine takes over
-// them, and never by one of those bounds that machine outlasted. That is INFRA-3149 R4: each
-// product timer a test depends on reads the test's clock. Two bounds read no clock of the
-// configuration: a kept-lane walk's and lane read's window (roleKeepDrainWindow), which runs on
-// the machine's clock as its claim's hold does (its doc says why), and the session relay's
-// receipt wait (relayReceiptWait), the relays' own, whose clock comes with INFRA-6371. Held reads
-// the wall clock, as the real clock does, so every moment the code stamps or judges from Now is
-// the machine's.
+// (deliverySessionReadTimeout), the kept lane's holder resolutions and handovers
+// (roleKeepHolderWindow, roleKeepHandoverWindow), and each role forward's window
+// (roleForwardTimeout, the forward holdDeliveryBounds builds on this clock). A takeover pass, a
+// handover's resolution, a keep and a forward are answered by the bus and the code under test,
+// however long a loaded machine takes over them, and never by one of those bounds that machine
+// outlasted. That is INFRA-3149 R4: each product timer a test depends on reads the test's clock.
+// Two bounds read no clock of the configuration: a kept-lane walk's and lane read's window
+// (roleKeepDrainWindow), which runs on the machine's clock as its claim's hold does (its doc says
+// why), and the session relay's receipt wait (relayReceiptWait), the relays' own, whose clock
+// comes with INFRA-6371. Held reads the wall clock, as the real clock does, so every moment the
+// code stamps or judges from Now is the machine's.
 //
 // Its pauses (Sleep) and its timers (After, NewTimer, AfterFunc) are clock.Real's. A pause of
 // the configuration's work delays a row and never decides it: a publish's wait while the stream
@@ -703,13 +704,19 @@ func (c *heldBounds) AfterFunc(d time.Duration, f func()) clock.Timer {
 }
 
 // holdDeliveryBounds puts cfg's own bounds on a heldBounds of its own (newHeldBounds) and
-// returns it. A configuration is copied by value - by the role forwarder (wireRoleForwarder), the
-// session relays (startSessionRelays), a delivery handler (coreNATSDeliveryHandler) and every
-// sweep, pass and handover handed one - so it is called before each of those copies is taken, or
-// the copy is built again after it (holdHarnessDeliveryBounds).
+// returns it. It builds cfg's role forward again over cfg's client on that clock
+// (startRoleForward), so each forward's window is held too; a configuration with no client keeps
+// the forward it has, and a rig that wraps the forward wraps it after this call. A configuration
+// is copied by value - by the role forwarder (wireRoleForwarder), the session relays
+// (startSessionRelays), a delivery handler (coreNATSDeliveryHandler) and every sweep, pass and
+// handover handed one - so it is called before each of those copies is taken, or the copy is
+// built again after it (holdHarnessDeliveryBounds).
 func holdDeliveryBounds(cfg *listenerDeliveryHandlerConfig) *heldBounds {
 	held := newHeldBounds()
 	cfg.clock = held
+	if cfg.client != nil {
+		cfg.forwardRole = startRoleForward(cfg.client, held)
+	}
 	return held
 }
 
@@ -731,12 +738,13 @@ func holdHarnessDeliveryBounds(t *testing.T, harness *listenerDeliveryHarness) *
 // holdRigDeliveryBounds is holdHarnessDeliveryBounds for a session-consumer rig
 // (newSessionConsumerRigOn), which keeps its configuration twice: the harness's (harness.config),
 // which a row copies for a sweep, a pass or the session relays, and the one its routes read at
-// each request (deps.delivery). Both get the one clock and the forwarder wired with it. It is
-// called before the rig's first request and before its relays start.
+// each request (deps.delivery). Both get the one clock, the forward held on it and the forwarder
+// wired with it. It is called before the rig's first request and before its relays start.
 func holdRigDeliveryBounds(t *testing.T, rig *sessionConsumerRig) *heldBounds {
 	t.Helper()
 	held := holdHarnessDeliveryBounds(t, &rig.harness)
 	rig.deps.delivery.clock = held
+	rig.deps.delivery.forwardRole = rig.harness.config.forwardRole
 	rig.deps.delivery.roleForwards = rig.harness.config.roleForwards
 	return held
 }

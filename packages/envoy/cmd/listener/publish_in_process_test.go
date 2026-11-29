@@ -15,6 +15,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
@@ -107,7 +108,7 @@ func newInProcessRig(t *testing.T) *inProcessRig {
 	t.Cleanup(client.Close)
 	harness := newListenerDeliveryHarness(t)
 	delivery := harness.config
-	delivery.forwardRole = startRoleForward(client)
+	delivery.forwardRole = startRoleForward(client, clock.Real())
 	logs := &cmdtest.LockedBuffer{}
 	t.Cleanup(func() {
 		if t.Failed() {
