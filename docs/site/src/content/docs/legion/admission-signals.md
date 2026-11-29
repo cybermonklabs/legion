@@ -31,7 +31,11 @@ This page uses the words of [Admission and the `legion` label](/legion/legion/co
 - A signal holds only a start that has not happened.
   The pass takes no slot from a holder because a signal is over its limit.
 
-- Events run the passes: a change of a signal's input and a person's change of a setting each run an admission pass.
+- Events run the passes: a change of a signal's input and a person's change of a setting each run an admission pass, with one exception.
+  A report of model requests and a turn's start or end run a pass only where they change a signal's hold against the last committed pass, or move the value of a series other than the provider's headroom by at least that series' step ([the limits](#the-limits)).
+  Without such a change, a pass would decide what the pass before it decided.
+  While the rule is off every hold is 0, so a report runs no pass, and a turn's start or end runs one only where it moves the idle share by its step.
+  A turn of an issue that holds no slot runs no pass, since the idle share counts the slot holders alone.
   Where a signal would cross its limit with no event, as when a kill leaves its hour, the daemon keeps one timer for the project, set to the next moment at which a signal with a limit would cross it.
   Each event sets the timer again, and its firing runs a pass.
   It never fires on a period.
@@ -151,7 +155,8 @@ The daemon refuses a limit outside its series' range and changes nothing.
 | `kills` | kills in the hour | a whole number from 1 to 1,000,000 | 5 |
 | `approvals` | open asks | a whole number from 1 to 1,000,000 | 5 |
 
-The step is for [the record of changes](#the-record-of-changes) and changes no decision.
+The step decides which value entries [the record of changes](#the-record-of-changes) keeps, and whether a report of model requests or a turn's start or end runs an admission pass ([What the rule does](#what-the-rule-does)).
+No admission decision depends on it: a pass the step lets go by would decide what the pass before it decided.
 
 ## Read the signals
 
