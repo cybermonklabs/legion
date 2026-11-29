@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import type { BlockSchema } from "../../api/types";
+import type { BlockElementVersions, BlockSchema } from "../../api/types";
 import { compiledBlockSchema } from "./schema";
 import { schemaCreatable } from "./schema-creatable";
 
@@ -49,15 +49,22 @@ function withoutAttributes(schema: BlockSchema, type: string, names: string[]): 
   };
 }
 
+/** The versions an element of the manifest declares: read from `since` and created from
+ *  `creatable_since`, each 1 where the manifest names none, as `schemaCreatable` reads them. */
+function versionsOf(element: BlockElementVersions): { creatable: number; since: number } {
+  return { creatable: element.creatable_since ?? 1, since: element.since ?? 1 };
+}
+
 // The page presents the manifest it was built with: its version V, and R, the highest `since`
 // among the elements it may create (`creatable_since` V or less), as Go's `pmdoc.SchemaCreatable`
-// computes it. Schema 9 stages the decision and reading blocks and the ask block's `shaped`: it
-// reads them from its version and creates them only from the next. It creates `plan_task.owner`,
-// read from the version before its own, `plan_task.parent`, read from version 7 and created from
-// version 8, and `check.subject` and `check.program`, read from version 6 and created from version
-// 7. So the new blocks and `ask.shaped` leave R where the same manifest without them has it, at
-// the version before V, and each counts toward R in the manifest at the next version. The numbers
-// come from the manifest, never from a literal here.
+// computes it. The manifest stages the decision and reading blocks and the ask block's `shaped`:
+// it reads them from its version and creates them only from the next. It creates
+// `plan_task.owner`, `plan_task.parent`, and `check.subject` and `check.program`, each read from
+// the version before the one it is created from. R is `owner`'s `since`, the newest of them, and
+// each counts toward R: without `owner` R falls below its `since`, to `parent`'s, and without
+// `parent` too, below that, to the check marks'. So the new blocks and `ask.shaped` leave R where
+// the same manifest without them has it, below V, and each counts toward R in the manifest at the
+// next version. The numbers come from the manifest, never from a literal here.
 test("the compiled manifest is the page's own: it creates plan_task.parent, plan_task.owner and check's marks, and reads the new blocks before creating them", () => {
   expect(compiledBlockSchema.nodes?.map(({ name }) => name)).toContain("paragraph");
   expect(compiledBlockSchema.types.map(({ name }) => name)).toEqual([
@@ -70,7 +77,39 @@ test("the compiled manifest is the page's own: it creates plan_task.parent, plan
     "reading",
   ]);
   const version = compiledBlockSchema.version;
-  expect(schemaCreatable(compiledBlockSchema)).toBe(version - 1);
+
+  const task = compiledBlockSchema.types.find(({ name }) => name === "plan_task");
+  const owner = task?.attributes.owner;
+  const parent = task?.attributes.parent;
+  if (task === undefined || owner === undefined || parent === undefined) {
+    throw new Error("the compiled manifest declares the plan_task block's owner and parent");
+  }
+  const check = compiledBlockSchema.types.find(({ name }) => name === "check");
+  const subject = check?.attributes.subject;
+  const program = check?.attributes.program;
+  if (check === undefined || subject === undefined || program === undefined) {
+    throw new Error("the compiled manifest declares the check block's subject and program");
+  }
+  expect(owner.kind).toBe("string");
+  expect(parent.kind).toBe("block[]");
+  for (const attribute of [owner, parent, subject, program]) {
+    const { creatable, since } = versionsOf(attribute);
+    expect(creatable).toBeLessThanOrEqual(version);
+    expect(since).toBe(creatable - 1);
+  }
+  expect(schemaCreatable(compiledBlockSchema)).toBe(versionsOf(owner).since);
+  const withoutOwner = schemaCreatable(
+    withoutAttributes(compiledBlockSchema, "plan_task", ["owner"])
+  );
+  expect(withoutOwner).toBeLessThan(versionsOf(owner).since);
+  expect(withoutOwner).toBe(versionsOf(parent).since);
+  const withoutOwnerOrParent = schemaCreatable(
+    withoutAttributes(compiledBlockSchema, "plan_task", ["owner", "parent"])
+  );
+  expect(withoutOwnerOrParent).toBeLessThan(versionsOf(parent).since);
+  expect(withoutOwnerOrParent).toBe(versionsOf(subject).since);
+  expect(versionsOf(program).since).toBe(versionsOf(subject).since);
+
   const ask = compiledBlockSchema.types.find(({ name }) => name === "ask");
   const decision = compiledBlockSchema.types.find(({ name }) => name === "decision");
   const reading = compiledBlockSchema.types.find(({ name }) => name === "reading");
@@ -99,40 +138,6 @@ test("the compiled manifest is the page's own: it creates plan_task.parent, plan
   expect(schemaCreatable(withoutTheNewBlocks(raisedByOne(compiledBlockSchema)))).toBeLessThan(
     version
   );
-
-  const task = compiledBlockSchema.types.find(({ name }) => name === "plan_task");
-  const owner = task?.attributes.owner;
-  const parent = task?.attributes.parent;
-  if (task === undefined || owner === undefined || parent === undefined) {
-    throw new Error("the compiled manifest declares the plan_task block's owner and parent");
-  }
-  expect(owner).toMatchObject({
-    creatable_since: version,
-    kind: "string",
-    since: version - 1,
-  });
-  expect(parent).toMatchObject({
-    creatable_since: version - 1,
-    kind: "block[]",
-    since: version - 2,
-  });
-  expect(schemaCreatable(withoutAttributes(compiledBlockSchema, "plan_task", ["owner"]))).toBe(
-    version - 2
-  );
-  expect(
-    schemaCreatable(withoutAttributes(compiledBlockSchema, "plan_task", ["owner", "parent"]))
-  ).toBe(version - 3);
-
-  const check = compiledBlockSchema.types.find(({ name }) => name === "check");
-  const subject = check?.attributes.subject;
-  const program = check?.attributes.program;
-  if (check === undefined || subject === undefined || program === undefined) {
-    throw new Error("the compiled manifest declares the check block's subject and program");
-  }
-  for (const attribute of [subject, program]) {
-    expect(attribute.since).toBe(version - 3);
-    expect(attribute.creatable_since).toBe(version - 2);
-  }
 });
 
 test("an element the page creates counts toward its creatable version, one it only reads does not", () => {

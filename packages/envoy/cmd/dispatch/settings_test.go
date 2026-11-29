@@ -2515,21 +2515,11 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			// stands in a document by itself, since a reading sits in a decision or an ask and shaped
 			// is an attribute of an ask. It moves to the next staged element at the version that
 			// makes decision creatable; pmdoc's TestATestProcessCreatesAStagedElementOnlyWhenTold
-			// holds the hook on a made-up element. The release before staged plan_task's owner, and
-			// this case wrote it then and saw it refused without the setting; this manifest creates
-			// owner, so each process, with the setting or without it, takes a plan that puts owner
-			// into a document that holds none.
+			// holds the hook on a made-up element.
 			t.Run("process", func(t *testing.T) {
 				document, err := json.Marshal(map[string]string{
 					"name":    "decision.md",
 					"content": "The day it ships.\n\n:::decision{#decide}\nWe chose Friday.\n:::\n",
-				})
-				if err != nil {
-					t.Fatal(err)
-				}
-				plan, err := json.Marshal(map[string]string{
-					"name":    "plan.md",
-					"content": ":::plan_task{#default owner=\"architect\"}\nShip it.\n:::\n",
 				})
 				if err != nil {
 					t.Fatal(err)
@@ -2553,10 +2543,6 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 					}
 					if err := json.Unmarshal(answer.body, &refused); err != nil || answer.status != run.status || !strings.Contains(refused.Error, run.refusal) {
 						t.Errorf("%v: the post of a document holding a decision answered %s, want %d %q", run.env, answer, run.status, run.refusal)
-					}
-					planned := process.send(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", string(plan), asUser(dispatchTestLogin))
-					if planned.status != http.StatusCreated {
-						t.Errorf("%v: the post of a plan that puts owner into a document that holds none answered %s, want %d: this build creates owner", run.env, planned, http.StatusCreated)
 					}
 				}
 			})

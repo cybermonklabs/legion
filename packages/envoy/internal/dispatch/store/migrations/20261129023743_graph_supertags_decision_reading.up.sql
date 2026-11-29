@@ -39,10 +39,9 @@
 -- and its decoder ignores the two fields it does not know (`parents`, `markdown`). So it installs
 -- the schema it installed then and keeps serving.
 --
--- It sorts above 20261125125703_btree_gin, 20261127114415_graph_supertags_plan_task_parent and
--- 20261128205540_graph_supertags_plan_task_owner: a pending `create extension` takes the census's
--- size exemptions from every later pending migration, and this migration needs them, so it needs
--- a store where 20261125125703 is applied already. It is written after the store's backfill, as
+-- It sorts above 20261125125703_btree_gin: a pending `create extension` takes the census's size
+-- exemptions from every later pending migration, and this migration needs them, so it needs a
+-- store where 20261125125703 is applied already. It is written after the store's backfill, as
 -- 20261123080000, 20261125125701, 20261127114415 and 20261128205540 are: it is numbered above
 -- backfillVersion (cmd/dispatch/supertag_nodes_test.go) and above every earlier type migration, so
 -- it runs after all of them on every store, fresh and upgraded alike. Both ways it finds what

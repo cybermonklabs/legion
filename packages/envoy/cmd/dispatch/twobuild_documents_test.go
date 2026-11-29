@@ -704,11 +704,11 @@ func typedBlockID(name string) string { return "tb-" + name }
 // creates an element it reads but does not create yet, and not a write that keeps such an element
 // the document already holds (pmdoc's refuseUncreatable), so the reader's next version keeps what
 // the writer wrote. That is the order of releases this row exists for, where one release reads an
-// element before the next creates it: a build at version 9 reads the decision and the reading and
-// creates them from 10, so a writer at 10 writes them for a reader at 9. An element the writer does
-// not create, or the reader does not read, is left out: the writer would refuse the create, or the
-// reader could not read the document at all, which is the point of the manifest's own staging
-// tests and not of this row.
+// element before the next creates it: a build reads the decision and the reading at its version V
+// and creates them from V+1, so a writer at V+1 writes them for a reader at V. An element the
+// writer does not create, or the reader does not read, is left out: the writer would refuse the
+// create, or the reader could not read the document at all, which is the point of the manifest's
+// own staging tests and not of this row.
 //
 // Where each block stands is the manifest's to say. A type that names no parents is a block of
 // the document's own, in manifest order. A type that names parents, as the reading names the

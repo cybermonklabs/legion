@@ -32,8 +32,8 @@ import (
 // anotherBuildServes reports whether processes.Live, read through q, lists a process of a build
 // that still reads an ask's state and answer from the attributes of its block: one whose
 // registered schema version is below the version at which answers left the markdown
-// (answersLeftTheMarkdown). That version is fixed, the one this release introduced: the release
-// before this one reads schema version 8 and this release 9, so a process of it makes two builds,
+// (answersLeftTheMarkdown). That version is fixed, `decision`'s since, the one this release
+// introduced: the release before reads the version below it, so a process of it makes two builds,
 // and so does a process of a build older still, which registers no schema number at all and
 // whose row holds the column's default, 0 (processes.Process.PredatesFleetColumns). A process at
 // that version or past it reads every answer from the server, as this build does, so to this
