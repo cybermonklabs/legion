@@ -268,7 +268,9 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 	// cut the first send's answer meets the first send's own copy and is refused, a refusal that
 	// wraps ErrUnacknowledged. The write then reads the subject's newest record, finds this same
 	// claim there (its Role, Previous and ClaimedAt), and returns nil, as it must for a claim whose
-	// record stored; the record read back is the first send's.
+	// record stored. The subject holds one message, the first send's: a resend sent without that
+	// precondition would store a second copy of the same body, which the newest record alone
+	// cannot tell from the first.
 	t.Run("a takeover record stored before a reconnect cut its answer is written", func(t *testing.T) {
 		const role, previous = "unacknowledged-claim", "ses_unacknowledged_previous"
 		subject := bus.TakeoverSubject(role, previous, id.New())
@@ -299,6 +301,9 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 		got := testwait.Receive(t, "the takeover record write interrupted by reconnect to return", answered)
 		if got != nil {
 			t.Fatalf("a takeover record write the stream stored before the reconnect = %v, want nil: the subject holds the record", got)
+		}
+		if n := storedOn(t, subject); n != 1 {
+			t.Fatalf("the stream holds %d takeover records on %s, want the one this call stored", n, subject)
 		}
 		// No span of its own: an answer can come late on a loaded machine with nothing wrong.
 		records, err := client.TakeoverRecords(testwait.Context(t), role)

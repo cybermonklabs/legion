@@ -278,9 +278,12 @@ func TestALateConditionalClaimOverAClaimAndItsReleaseSaysItsWriteLost(t *testing
 	if late.writes == 0 {
 		t.Fatal("the claim never reached its conditional write, so nothing overtook it")
 	}
+	if err == nil {
+		t.Fatal("the late conditional claim answered success: it landed over the release made after its read")
+	}
 	var mismatch *ErrRoleClaimRevisionMismatch
 	if !errors.As(err, &mismatch) || mismatch.Expected != 0 || mismatch.Actual != 0 || mismatch.Holder != "" {
-		t.Fatalf("UNKNOWN: the late conditional claim answered %v (%+v), want a mismatch whose required and read revisions are both 0 and that names no holder; the row needs the refusal that reads none twice", err, mismatch)
+		t.Fatalf("the late conditional claim answered %v (%+v), want a mismatch whose required and read revisions are both 0 and that names no holder", err, mismatch)
 	}
 	want := "role " + role + "'s claim changed after this claim read it at revision 0: its conditional write lost to a write that landed since"
 	if got := mismatch.Error(); got != want {

@@ -74,9 +74,6 @@ func TestAnInterestWriteOverACopiedMarkerLandsOnOneRetryFromTheLeader(t *testing
 			}
 			reported := testnats.LastSequence(t, conn, bus.InterestBucket, source)
 			stored := testnats.ServerCopiesKey(t, conn, bus.InterestBucket, victim, bus.InterestBucket, source)
-			if stored == reported {
-				t.Fatalf("the copy of %s's marker is stored at its source's sequence %d: the row shows nothing to correct", source, reported)
-			}
 			awaitInterestApplied(t, reg, victim, stored)
 
 			before := len(counted.fences())
@@ -86,9 +83,9 @@ func TestAnInterestWriteOverACopiedMarkerLandsOnOneRetryFromTheLeader(t *testing
 			}
 			requireOwnRow(t, row, victim, write.name)
 			fences := counted.fences()[before:]
-			if len(fences) != 2 || fences[1] != stored {
-				t.Fatalf("%s for %s sent writes fenced on %v, want two: one the bucket refused, then one at the marker's own sequence %d read from the stream's leader",
-					write.name, victim, fences, stored)
+			if len(fences) != 2 || fences[0] != reported || fences[1] != stored {
+				t.Fatalf("%s for %s sent writes fenced on %v, want two: one at the source's sequence %d a direct get reports for the copy, which the bucket refused, then one at the marker's own sequence %d read from the stream's leader",
+					write.name, victim, fences, reported, stored)
 			}
 			own, revision, err := reg.RefreshAt(ctx, victim)
 			if err != nil || revision <= stored {

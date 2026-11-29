@@ -63,8 +63,13 @@ func storedTopics(t *testing.T, reg *Registry, sessionID string) []string {
 }
 
 // A topic one pod adds is kept by a heartbeat or an unsubscribe on a pod whose cache trails the
-// bucket: each write is a compare-and-set on the revision the writer read, so a stale copy's write
-// fails and is merged again onto what the other pod stored.
+// bucket. Pod B's heartbeat names a topic the row lacks, so it writes rather than taking the
+// heartbeat skip (interestRow), and the row that lands holds pod A's topic beside its own: it was
+// merged onto the row the bucket holds, not onto pod B's trailing cache (UpsertWithin). A
+// heartbeat naming only topics pod B's cache holds would take the skip on a merge made from that
+// cache too, and write nothing to check. Pod B's unsubscribe reads its cache first
+// (removeInterestTopics), so the delete it plans is fenced on the revision that copy holds, is
+// refused, and is built again onto what pod A stored.
 func TestATopicAddedOnOnePodSurvivesAWriteOnAPodWhoseCacheTrails(t *testing.T) {
 	const sessionID = "ses_two_pods"
 	agent := "notifications.agent." + sessionID
@@ -77,10 +82,11 @@ func TestATopicAddedOnOnePodSurvivesAWriteOnAPodWhoseCacheTrails(t *testing.T) {
 		if _, err := a.Upsert(Interest{SessionID: sessionID, MachineID: "box-a"}, []string{"notifications.team.added"}); err != nil {
 			t.Fatalf("add a topic through pod A: %v", err)
 		}
-		if _, err := b.Upsert(Interest{SessionID: sessionID, MachineID: "box-a"}, []string{agent}); err != nil {
+		if _, err := b.Upsert(Interest{SessionID: sessionID, MachineID: "box-a"}, []string{agent, "notifications.team.heartbeat"}); err != nil {
 			t.Fatalf("heartbeat through pod B: %v", err)
 		}
-		if got, want := storedTopics(t, a, sessionID), []string{agent, "notifications.team.added"}; !slices.Equal(got, want) {
+		want := []string{agent, "notifications.team.added", "notifications.team.heartbeat"}
+		if got := storedTopics(t, a, sessionID); !slices.Equal(got, want) {
 			t.Fatalf("stored topics after pod B's stale heartbeat = %v, want %v", got, want)
 		}
 	})

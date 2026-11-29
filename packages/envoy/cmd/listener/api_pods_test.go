@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // A session registered through one pod a moment ago is in the session bucket before the other pod's
@@ -156,8 +158,11 @@ type racedSessionKV struct {
 	nats.KeyValue
 }
 
+// racedSessionValue is the registration racedSessionKV's other writer stores before each write.
+const racedSessionValue = `{"port":0,"machine_id":"box-b","self_subscribed":true}`
+
 func (kv racedSessionKV) race(key string) {
-	_, _ = kv.KeyValue.Put(key, []byte(`{"port":0,"machine_id":"box-b","self_subscribed":true}`))
+	_, _ = kv.KeyValue.Put(key, []byte(racedSessionValue))
 }
 
 func (kv racedSessionKV) Create(key string, value []byte) (uint64, error) {
@@ -181,6 +186,10 @@ func raceSessionWrites(t *testing.T, sessions *session.SessionRegistry) {
 
 // A registration write that loses its compare-and-set on every attempt is a transient failure: the
 // role set answers 503 with Retry-After, never a 500 or an overwrite of the other writer's value.
+// The answer names the write conflict (session.ErrWriteConflict, which storeAnswer counts as the
+// store's own answer and writeNATSError answers as its 503) and is not the bus-unavailable 503,
+// which carries the same status and header. The session bucket still holds the other writer's
+// value, and the role is claimed by nobody: the claim is written only after the registration.
 func TestARoleSetWhoseRegistrationWriteLosesEveryRaceAnswers503(t *testing.T) {
 	t.Parallel()
 	_, observer := trailingListeners(t)
@@ -195,10 +204,36 @@ func TestARoleSetWhoseRegistrationWriteLosesEveryRaceAnswers503(t *testing.T) {
 		t.Fatalf("role set while every registration write races: status %d, Retry-After %q, %s; want 503 with Retry-After",
 			recorder.Code, recorder.Header().Get("Retry-After"), recorder.Body.String())
 	}
+	var refusal listenerwire.APIError
+	if err := json.Unmarshal(recorder.Body.Bytes(), &refusal); err != nil {
+		t.Fatalf("decode the refusal %s: %v", recorder.Body.String(), err)
+	}
+	if strings.HasPrefix(refusal.Error, busUnansweredPrefix) || !strings.Contains(refusal.Error, session.ErrWriteConflict.Error()) {
+		t.Fatalf("the refusal reads %q, want the write conflict's own answer (%q), not the bus-unavailable one (%q)",
+			refusal.Error, session.ErrWriteConflict, busUnansweredPrefix)
+	}
+	sessionKV, err := observer.client.JS().KeyValue(bus.SessionBucket)
+	if err != nil {
+		t.Fatalf("open %s: %v", bus.SessionBucket, err)
+	}
+	entry, err := sessionKV.Get("ses_raced")
+	if err != nil {
+		t.Fatalf("read ses_raced from %s: %v", bus.SessionBucket, err)
+	}
+	if got := string(entry.Value()); got != racedSessionValue {
+		t.Fatalf("ses_raced's registration after the role set = %s, want the other writer's %s", got, racedSessionValue)
+	}
+	if holder, err := observer.registry.RoleHolder("raced"); err != nil || holder != "" {
+		t.Fatalf("raced's holder after the refused role set = %q, %v; want none", holder, err)
+	}
 }
 
-// A registration, an interest and a role claim stored by a newer build carry a field this build does
-// not know. A heartbeat (subscribe) and a role set through this build keep it in all three.
+// A registration, an interest and a role claim stored by a newer build carry a field this build
+// does not know. A heartbeat (subscribe) and a role set through this build keep it in all three:
+// the heartbeat in the claim it renews, renewed, the session's own claim naming no process, which
+// a heartbeat stating none renews (store.Registry.RenewRoleClaims); the role set in the claim it
+// takes, keeper. keeper is another session's claim until the role set, and no heartbeat of this
+// session writes it, so it is checked after the role set alone.
 func TestAHeartbeatAndARoleSetKeepFieldsThisBuildDoesNotKnow(t *testing.T) {
 	t.Parallel()
 	registry, sessions := setupSessionsTest(t, nil, nil)
@@ -232,6 +267,7 @@ func TestAHeartbeatAndARoleSetKeepFieldsThisBuildDoesNotKnow(t *testing.T) {
 		{sessionKV, sessionID, fmt.Sprintf(`{"session_id":"ses_newer_build","port":0,"machine_id":"test-machine","dir":"/work","updated_at":%d,"projects":null,"future_field":"session"}`, registered)},
 		{interestKV, sessionID, fmt.Sprintf(`{"session_id":"ses_newer_build","machine_id":"test-machine","dir":"/work","topics":["notifications.agent.ses_newer_build"],"updated_at":%d,"future_field":"interest"}`, registered)},
 		{roleKV, "keeper", `{"holder_session_id":"ses_before","claimed_at":1,"future_field":"claim"}`},
+		{roleKV, "renewed", fmt.Sprintf(`{"holder_session_id":"ses_newer_build","claimed_at":%d,"future_field":"renewed claim"}`, registered)},
 	} {
 		if _, err := seed.kv.Put(seed.key, []byte(seed.value)); err != nil {
 			t.Fatalf("store a newer build's %s value: %v", seed.kv.Bucket(), err)
@@ -241,7 +277,15 @@ func TestAHeartbeatAndARoleSetKeepFieldsThisBuildDoesNotKnow(t *testing.T) {
 		_, err := sessions.Get(sessionID)
 		return err == nil
 	})
-	kept := func(when string) {
+	// The heartbeat's renewal weighs the roles the role claim copy names for the session, renewed
+	// among them once the copy holds its claim.
+	waitFor(t, "the role claim copy to name the session as renewed's holder", func() bool {
+		held, err := registry.RolesHeldBy(sessionID)
+		return err == nil && slices.Contains(held, "renewed")
+	})
+	// kept reports each of the three records that lost the newer build's field: the session's
+	// registration, its interest row and role's claim.
+	kept := func(when, role, claimWant string) {
 		t.Helper()
 		for _, want := range []struct {
 			kv        nats.KeyValue
@@ -249,7 +293,7 @@ func TestAHeartbeatAndARoleSetKeepFieldsThisBuildDoesNotKnow(t *testing.T) {
 		}{
 			{sessionKV, sessionID, `"session"`},
 			{interestKV, sessionID, `"interest"`},
-			{roleKV, "keeper", `"claim"`},
+			{roleKV, role, claimWant},
 		} {
 			entry, err := want.kv.Get(want.key)
 			if err != nil {
@@ -260,8 +304,11 @@ func TestAHeartbeatAndARoleSetKeepFieldsThisBuildDoesNotKnow(t *testing.T) {
 				t.Fatalf("%s: decode %s: %v", when, entry.Value(), err)
 			}
 			if got := string(stored["future_field"]); got != want.want {
-				t.Fatalf("%s: %s's future_field in %s = %q, want %s; stored %s", when, want.key, want.kv.Bucket(), got, want.want, entry.Value())
+				t.Errorf("%s: %s's future_field in %s = %q, want %s; stored %s", when, want.key, want.kv.Bucket(), got, want.want, entry.Value())
 			}
+		}
+		if t.Failed() {
+			t.FailNow()
 		}
 	}
 
@@ -271,7 +318,10 @@ func TestAHeartbeatAndARoleSetKeepFieldsThisBuildDoesNotKnow(t *testing.T) {
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("heartbeat: status %d %s, want 200", recorder.Code, recorder.Body.String())
 	}
-	kept("after a heartbeat")
+	if claim, err := registry.RoleClaim(context.Background(), "renewed"); err != nil || claim.RenewedAt == 0 {
+		t.Fatalf("renewed's claim after the heartbeat = %+v, %v; want the heartbeat's renewal written", claim, err)
+	}
+	kept("after a heartbeat", "renewed", `"renewed claim"`)
 
 	recorder = httptest.NewRecorder()
 	roleSetHandler(d, "test-machine", logging.New("test")).ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/roles/set",
@@ -279,7 +329,7 @@ func TestAHeartbeatAndARoleSetKeepFieldsThisBuildDoesNotKnow(t *testing.T) {
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("role set: status %d %s, want 200", recorder.Code, recorder.Body.String())
 	}
-	kept("after a role set")
+	kept("after a role set", "keeper", `"claim"`)
 	if holder, err := registry.RoleHolder("keeper"); err != nil || holder != sessionID {
 		t.Fatalf("keeper's holder after the role set = %q, %v; want %s", holder, err, sessionID)
 	}

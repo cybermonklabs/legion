@@ -113,11 +113,12 @@ func TestKnownSessionsTouchKeepsTheRecordAndMovesLastSeen(t *testing.T) {
 }
 
 // A record a newer build wrote carries a key this build does not name, and each rewrite of it
-// through this build keeps that key with its value (KnownSessions.unknown): the registration's and
-// the interest change's (RecordWithin) and the clean stop's (TouchWithin) alike. Every listener
-// pod writes the records of the sessions it serves, so during a roll pods of two builds take
-// turns writing one session's record, and a rewrite that dropped the newer build's field would
-// take it from that build's readers until its own next write.
+// through this build keeps that key with its value (KnownSessions.unknown): the registration's
+// (RecordRegistrationWithin, the admission's branch of writeWithin), the interest change's
+// (RecordWithin) and the clean stop's (TouchWithin) alike. Every listener pod writes the records
+// of the sessions it serves, so during a roll pods of two builds take turns writing one session's
+// record, and a rewrite that dropped the newer build's field would take it from that build's
+// readers until its own next write.
 func TestARewriteOfAKnownSessionRecordKeepsANewerBuildsKeys(t *testing.T) {
 	clock := time.Now()
 	known := openKnown(t, func() time.Time { return clock })
@@ -165,9 +166,22 @@ func TestARewriteOfAKnownSessionRecordKeepsANewerBuildsKeys(t *testing.T) {
 
 	storeNewer("written by a newer build")
 	clock = clock.Add(time.Second)
-	if err := known.RecordWithin(context.Background(), KnownSession{
+	if err := register(t, known, KnownSession{
 		SessionID:    sessionID,
 		Title:        "registered through this build",
+		Capabilities: []string{"aside"},
+		Topics:       []string{"notifications.team.newer"},
+		Principal:    "ada@example.com",
+	}); err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	requireKept("RecordRegistrationWithin")
+
+	storeNewer("written by a newer build again")
+	clock = clock.Add(time.Second)
+	if err := known.RecordWithin(context.Background(), KnownSession{
+		SessionID:    sessionID,
+		Title:        "its topics changed through this build",
 		Capabilities: []string{"aside"},
 		Topics:       []string{"notifications.team.newer"},
 	}); err != nil {
@@ -175,7 +189,7 @@ func TestARewriteOfAKnownSessionRecordKeepsANewerBuildsKeys(t *testing.T) {
 	}
 	requireKept("RecordWithin")
 
-	storeNewer("written by a newer build again")
+	storeNewer("written by a newer build once more")
 	clock = clock.Add(time.Second)
 	if err := known.TouchWithin(context.Background(), sessionID); err != nil {
 		t.Fatalf("touch: %v", err)
