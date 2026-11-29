@@ -96,8 +96,8 @@ const mainClosureQuery = `
 //
 // The cut is what makes the comparisons cheap: main's walk follows each document to its ninth
 // hop. In a pod shared with other work, over the one-hop fixture, it answered 7,112 rows in
-// 1.13-1.30 s against the cut's 25 in 26-30 ms; on the dev box, over an idle Postgres, it read
-// each of the 200 random graphs in about 20 ms against 7 ms.
+// 1.13-1.30 s against the cut's 25 in 26-30 ms; on the dev box, over an idle Postgres and one
+// database holding all 200 random graphs, it read each graph in about 20 ms against 7 ms.
 func mainDepthOneQuery(t testing.TB) string {
 	t.Helper()
 	const bound, cut = "c.depth < 9", "c.depth < 1"
@@ -900,88 +900,110 @@ func TestTheReferencesReadAnswersMainsDepthOneMembers(t *testing.T) {
 	// 200 random graphs of 40 documents, each graph an issue of its own whose first two documents
 	// are the issue's, each document with up to six links to documents of its graph, a block its
 	// document holds or a block none holds, and a comment of the issue citing one to four of them,
-	// the first a document that is not the issue's, which main answers at depth 1. On the first
-	// graph, the cut of main's statement the comparisons read is first held to main's whole walk
+	// the first a document that is not the issue's, which main answers at depth 1
+	// (loadRandomGraphs). The 200 seeds run as 8 parallel subtests of 25 consecutive seeds each,
+	// named by their seeds, each on a database of its own that holds only the RAND project and its
+	// own graphs, so its reads run over the rows of 25 graphs, not 200. On the first graph of each,
+	// the cut of main's statement the comparisons read is first held to main's whole walk
 	// (requireTheCutAgrees).
 	t.Run("200 random graphs", func(t *testing.T) {
-		database := storetest.Open(t)
-		rows := map[string][][]any{}
-		written := map[[4]string]bool{}
-		ref := func(fromKind, fromID, toKind, toID string) {
-			if key := [4]string{fromKind, fromID, toKind, toID}; !written[key] {
-				written[key] = true
-				rows["refs"] = append(rows["refs"], []any{fromKind, fromID, toKind, toID})
-			}
-		}
-		type graph struct{ issue, reached string }
-		graphs := make([]graph, 200)
-		rows["projects"] = [][]any{{"RAND", "RAND project", "alice"}}
-		for seed := range graphs {
-			random := rand.New(rand.NewPCG(uint64(seed+1), 4704))
-			issueKey := "RAND-" + strconv.Itoa(seed+1)
-			rows["issues"] = append(rows["issues"], []any{issueKey, "RAND", seed + 1, "Random graph " + strconv.Itoa(seed+1), edgesFixtureActor, fmt.Sprintf("r%08d", seed+1)})
-			ids := make([]uuid.UUID, 40)
-			refKeys := make([]string, 40)
-			for index := range ids {
-				ids[index] = seededUUID(random)
-				var owner any
-				slug := fmt.Sprintf("g%d-d%d", seed+1, index)
-				refKeys[index] = "RAND/" + slug
-				if index < 2 {
-					owner = issueKey
-					refKeys[index] = issueKey + "/" + slug
-				}
-				rows["artifacts"] = append(rows["artifacts"], []any{ids[index].String(), owner, "RAND", slug, slug, "doc", edgesFixtureActor, refKeys[index]})
-				rows["document_blocks"] = append(rows["document_blocks"], []any{ids[index].String(), "b1", refKeys[index] + "#b1", "paragraph", "sha", slug, 1, time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)})
-			}
-			target := func(index int) (string, string) {
-				switch choice := random.IntN(10); {
-				case choice < 7:
-					return "artifact", refKeys[index]
-				case choice < 9:
-					return "block", refKeys[index] + "#b1"
-				default:
-					return "block", refKeys[index] + "#b9"
-				}
-			}
-			for index, id := range ids {
-				for range random.IntN(7) {
-					to := random.IntN(len(ids) - 1)
-					if to >= index {
-						to++
+		const seeds, chunk = 200, 25
+		for first := 0; first < seeds; first += chunk {
+			t.Run(fmt.Sprintf("seeds %d to %d", first+1, first+chunk), func(t *testing.T) {
+				t.Parallel()
+				database := storetest.Open(t)
+				graphs := loadRandomGraphs(t, database, first, first+chunk)
+				requireTheCutAgrees(t, database, graphs[0].issue)
+				var differ []string
+				for _, graph := range graphs {
+					if diff, _ := depthOneDiff(t, database, graph.issue, graph.reached); diff != "" {
+						differ = append(differ, graph.issue+": "+diff)
 					}
-					kind, toID := target(to)
-					ref("artifact", id.String(), kind, toID)
 				}
-			}
-			comment := seededUUID(random)
-			rows["comments"] = append(rows["comments"], []any{comment.String(), issueKey, edgesFixtureActor, "cites"})
-			reached := 2 + random.IntN(len(ids)-2)
-			ref("comment", comment.String(), "artifact", refKeys[reached])
-			for range random.IntN(4) {
-				kind, toID := target(random.IntN(len(ids)))
-				ref("comment", comment.String(), kind, toID)
-			}
-			graphs[seed] = graph{issue: issueKey, reached: refKeys[reached]}
-		}
-		loadFixture(t, database.Pool, []copyTable{
-			{"projects", []string{"key", "name", "default_assignee"}},
-			{"issues", []string{"key", "project_key", "number", "title", "created_by", "rank"}},
-			{"artifacts", []string{"id", "issue_key", "project_key", "slug", "name", "kind", "created_by", "ref_key"}},
-			{"document_blocks", []string{"artifact_id", "block_id", "node_id", "type", "text_sha256", "excerpt", "changed_version", "changed_at"}},
-			{"comments", []string{"id", "issue_key", "author", "body"}},
-			{"refs", []string{"from_kind", "from_id", "to_kind", "to_id"}},
-		}, rows)
-		requireTheCutAgrees(t, database, graphs[0].issue)
-		var differ []string
-		for _, graph := range graphs {
-			if diff, _ := depthOneDiff(t, database, graph.issue, graph.reached); diff != "" {
-				differ = append(differ, graph.issue+": "+diff)
-			}
-		}
-		if len(differ) > 0 {
-			t.Errorf("%d of %d random graphs answer other members than main's rows of depth 1; the first:\n%s",
-				len(differ), len(graphs), strings.Join(differ[:min(3, len(differ))], "\n"))
+				if len(differ) > 0 {
+					t.Errorf("%d of %d random graphs answer other members than main's rows of depth 1; the first:\n%s",
+						len(differ), len(graphs), strings.Join(differ[:min(3, len(differ))], "\n"))
+				}
+			})
 		}
 	})
+}
+
+// randomGraph is one graph loadRandomGraphs writes: its issue, and the document its comment cites
+// first, which main answers at depth 1.
+type randomGraph struct{ issue, reached string }
+
+// loadRandomGraphs writes into database the RAND project and, for each seed from first up to end,
+// the random graph of issue RAND-(seed+1) that the "200 random graphs" case of
+// TestTheReferencesReadAnswersMainsDepthOneMembers describes, and answers the graphs in the order
+// of their seeds. A seed writes the same rows whichever seeds share its database.
+func loadRandomGraphs(t *testing.T, database *store.Store, first, end int) []randomGraph {
+	t.Helper()
+	rows := map[string][][]any{}
+	written := map[[4]string]bool{}
+	ref := func(fromKind, fromID, toKind, toID string) {
+		if key := [4]string{fromKind, fromID, toKind, toID}; !written[key] {
+			written[key] = true
+			rows["refs"] = append(rows["refs"], []any{fromKind, fromID, toKind, toID})
+		}
+	}
+	graphs := make([]randomGraph, 0, end-first)
+	rows["projects"] = [][]any{{"RAND", "RAND project", "alice"}}
+	for seed := first; seed < end; seed++ {
+		random := rand.New(rand.NewPCG(uint64(seed+1), 4704))
+		issueKey := "RAND-" + strconv.Itoa(seed+1)
+		rows["issues"] = append(rows["issues"], []any{issueKey, "RAND", seed + 1, "Random graph " + strconv.Itoa(seed+1), edgesFixtureActor, fmt.Sprintf("r%08d", seed+1)})
+		ids := make([]uuid.UUID, 40)
+		refKeys := make([]string, 40)
+		for index := range ids {
+			ids[index] = seededUUID(random)
+			var owner any
+			slug := fmt.Sprintf("g%d-d%d", seed+1, index)
+			refKeys[index] = "RAND/" + slug
+			if index < 2 {
+				owner = issueKey
+				refKeys[index] = issueKey + "/" + slug
+			}
+			rows["artifacts"] = append(rows["artifacts"], []any{ids[index].String(), owner, "RAND", slug, slug, "doc", edgesFixtureActor, refKeys[index]})
+			rows["document_blocks"] = append(rows["document_blocks"], []any{ids[index].String(), "b1", refKeys[index] + "#b1", "paragraph", "sha", slug, 1, time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)})
+		}
+		target := func(index int) (string, string) {
+			switch choice := random.IntN(10); {
+			case choice < 7:
+				return "artifact", refKeys[index]
+			case choice < 9:
+				return "block", refKeys[index] + "#b1"
+			default:
+				return "block", refKeys[index] + "#b9"
+			}
+		}
+		for index, id := range ids {
+			for range random.IntN(7) {
+				to := random.IntN(len(ids) - 1)
+				if to >= index {
+					to++
+				}
+				kind, toID := target(to)
+				ref("artifact", id.String(), kind, toID)
+			}
+		}
+		comment := seededUUID(random)
+		rows["comments"] = append(rows["comments"], []any{comment.String(), issueKey, edgesFixtureActor, "cites"})
+		reached := 2 + random.IntN(len(ids)-2)
+		ref("comment", comment.String(), "artifact", refKeys[reached])
+		for range random.IntN(4) {
+			kind, toID := target(random.IntN(len(ids)))
+			ref("comment", comment.String(), kind, toID)
+		}
+		graphs = append(graphs, randomGraph{issue: issueKey, reached: refKeys[reached]})
+	}
+	loadFixture(t, database.Pool, []copyTable{
+		{"projects", []string{"key", "name", "default_assignee"}},
+		{"issues", []string{"key", "project_key", "number", "title", "created_by", "rank"}},
+		{"artifacts", []string{"id", "issue_key", "project_key", "slug", "name", "kind", "created_by", "ref_key"}},
+		{"document_blocks", []string{"artifact_id", "block_id", "node_id", "type", "text_sha256", "excerpt", "changed_version", "changed_at"}},
+		{"comments", []string{"id", "issue_key", "author", "body"}},
+		{"refs", []string{"from_kind", "from_id", "to_kind", "to_id"}},
+	}, rows)
+	return graphs
 }
