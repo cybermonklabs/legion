@@ -7,7 +7,7 @@ import (
 )
 
 // R7: "The procedure is the text of the check and the code that runs it, so a change to either ends
-// the standing of earlier results." R8 (dispatch://INFRA-4930/spec#b-r-own-commit): a result counts
+// the standing of earlier results." R8: a result counts
 // only at the commit that it read, and Dispatch reads no file to decide it. A run of a program
 // check of production or of the graph records the commit of the test that ran (TestCommit), and it
 // counts only where that commit is the subject's, whatever changed between the two; its failing
@@ -36,7 +36,7 @@ func TestARunOfProductionOrTheGraphCountsAtTheCommitOfItsTest(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			s := newCheckCase(t)
-			s.programBase(row.check, "docs/x.md")
+			s.programBase(row.check)
 			s.Results = append(s.Results, programResult(row.check, ResultRun, OutcomePass, row.runCommit, time.Hour),
 				programResult(row.check, ResultFailingExample, OutcomeFail, "c2", 65*time.Minute))
 			want := row.want
@@ -122,12 +122,12 @@ func deriveAlone(t *testing.T, s *checkCase, want CheckState, statements string)
 
 // productionProgram is the case of item 19: the program check Q of production, with a pass under
 // deploy d2 of its test at c2, and a failing example that its test, at commit testCommit, caught;
-// subject c2 under deploy d2, where c2 differs from c1 in changed.
-func (s *checkCase) productionProgram(changed, testCommit string) {
+// subject c2 under deploy d2, where c2 differs from c1 in docs/x.md, a file of no tie.
+func (s *checkCase) productionProgram(testCommit string) {
 	s.t.Helper()
 	q := checkStateProductionProgram
 	s.add(q)
-	s.commit("c2", "c1", changed)
+	s.commit("c2", "c1", "docs/x.md")
 	s.Subject = Point{Commit: "c2", Deploy: "d2"}
 	run := productionRun(q, "d2", OutcomePass, checkStateRun.Add(time.Hour))
 	run.TestCommit = "c2"
@@ -137,13 +137,13 @@ func (s *checkCase) productionProgram(changed, testCommit string) {
 }
 
 // programBase is the base of programPass, passReadAnotherSubject and
-// TestARunOfProductionOrTheGraphCountsForTheCodeThatRanIt: the program check q of production or of
-// the graph, with C's tie, and subject c2 under deploy d2 at tx1, where c2 changes changed from c1.
-func (s *checkCase) programBase(q Check, changed string) {
+// TestARunOfProductionOrTheGraphCountsAtTheCommitOfItsTest: the program check q of production or of
+// the graph, with C's tie, and subject c2 under deploy d2 at tx1, where c2 changes docs/x.md from c1.
+func (s *checkCase) programBase(q Check) {
 	s.t.Helper()
 	s.add(q)
 	s.tieLikeC(q.ID)
-	s.commit("c2", "c1", changed)
+	s.commit("c2", "c1", "docs/x.md")
 	s.Subject = Point{Commit: "c2", Deploy: "d2", GraphTx: "tx1"}
 }
 
@@ -152,7 +152,7 @@ func (s *checkCase) programBase(q Check, changed string) {
 // faultCommit caught.
 func (s *checkCase) programPass(q Check, runCommit, faultCommit string) {
 	s.t.Helper()
-	s.programBase(q, "docs/x.md")
+	s.programBase(q)
 	s.Results = append(s.Results, programResult(q, ResultRun, OutcomePass, runCommit, time.Hour),
 		programResult(q, ResultFailingExample, OutcomeFail, faultCommit, 65*time.Minute))
 }
@@ -188,7 +188,7 @@ func readAt(q Check, r Result, deploy, graphTx string) Result {
 // refused, CI's refusal of q at c1.
 func passReadAnotherSubject(q Check, refused bool) func(c *checkCase) {
 	return func(c *checkCase) {
-		c.programBase(q, "docs/x.md")
+		c.programBase(q)
 		c.Results = append(c.Results, readAt(q, programResult(q, ResultRun, OutcomePass, "c1", time.Hour), "d1", "tx2"))
 		c.JobRuns = []JobRun{{Job: q.Test.Job, Commit: "c2", Ended: true}}
 		if refused {

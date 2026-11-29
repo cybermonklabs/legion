@@ -60,7 +60,7 @@ type citationFault struct {
 // R48), and answers 1 when it names one, 0 when none, and 2 for an input it cannot read, a root
 // that is not the top of its git clone (isCloneTop) or arguments it does not take. It reads no
 // list of changed files and derives no tie: R48 refuses a check whose test did not run at the
-// commit whatever the change holds (R8, dispatch://INFRA-4930/spec#b-r-own-commit). Each answer 2
+// commit whatever the change holds (R8). Each answer 2
 // but a --json file it cannot write comes before it writes that
 // file, so a spec file that does not parse, an input it cannot read and a --needs that does not
 // name exactly the jobs spec-citations needs write no --json file.
@@ -153,13 +153,6 @@ func runCitations(args []string, stdout, stderr io.Writer) int {
 	}
 	say(stdout, "%s: %s; each is cited", *dir, count(programs, "program check"))
 	return 0
-}
-
-// usageFault writes the line that names a fault of the arguments, then the usage, and answers 2.
-func usageFault(stderr io.Writer, format string, args ...any) int {
-	say(stderr, format, args...)
-	fmt.Fprintln(stderr, usage)
-	return 2
 }
 
 // readNeeds reads toJSON(needs) of the citations job, {"<job>":{"result":…,"outputs":…}}, and

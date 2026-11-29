@@ -51,13 +51,13 @@ func subjectFault(p Point, now time.Time) string {
 // history of the repository, the time of the derivation, and the checks that CI refused at each
 // commit (R48), by commit and then by check id, each with the rule that refused it. Its tag input
 // marks how each member reads when the caller does not set it (members.go): a run of a job never
-// moves a state toward true, and a refusal by CI makes its check read unknown at its commit and
-// cancels the results of that commit that support true wherever they count (R48, deriveChecks step
-// 2), so each can move a state away from what the evidence without it gives, and never toward
-// true, and the caller gives JobRuns and Uncited, empty for none, and Input.check refuses nil.
+// moves a state toward true, and a refusal by CI makes its check read unknown at its commit (R48,
+// deriveChecks step 2), so each can move a state away from what the evidence without it gives, and
+// never toward true, and the caller gives JobRuns and Uncited, empty for none, and Input.check
+// refuses nil.
 // Where a result counts is deriveChecks' steps 4 and 7: at the commit that it read, and nowhere
-// else. Dispatch carries nothing between commits and reads no file to decide it (R8,
-// dispatch://INFRA-4930/spec#b-r-own-commit; R9: "Dispatch carries no failing example to another
+// else. Dispatch carries nothing between commits and reads no file to decide it (R8; R9:
+// "Dispatch carries no failing example to another
 // commit, as it carries no result"). Ties and History still decide two things about one record:
 // History whether the commit that a failing example was planted on is a commit at all (unplaced),
 // and Ties whether each path of its fault is code that the check runs (faultCommit). So a caller
@@ -149,7 +149,7 @@ const (
 //     of it counts"): unknown, uncited, Detail the rule, whatever else holds there: C's
 //     results at S.Commit before or after the refusal, so no result of C makes it true
 //     or false at S.Commit. A refusal reaches its own commit and no other, since no result counts
-//     at another commit (R8, dispatch://INFRA-4930/spec#b-r-own-commit): the results of a commit
+//     at another commit (R8): the results of a commit
 //     where CI refused C say nothing at any other subject in any case, so the judge takes none of
 //     them out, and a refusal elsewhere changes no state here. A run of the job is no result, and
 //     no refusal takes one out.
@@ -164,7 +164,7 @@ const (
 //     unknown, statement_changed.
 //  4. The runs that count at S. For a code check, the runs at S.Commit alone: a run at another
 //     commit does not count at S, even where no file of C's tie changed between the two (runCounts;
-//     R8, dispatch://INFRA-4930/spec#b-r-own-commit: "A result counts only at the commit that it
+//     R8: "A result counts only at the commit that it
 //     read. Dispatch carries no result to another commit, also where the change at the new commit
 //     is the same"). For a production check, the runs under S.Deploy; for a graph check, the runs
 //     at S.GraphTx, and none when S names no transaction (R7: "A result counts only for the
@@ -379,7 +379,7 @@ func (j *checkJudge) state(c Check) CheckState {
 
 	if len(counting) == 0 {
 		switch {
-		case job != "" && j.jobEnded(c, job):
+		case job != "" && j.jobEnded(job):
 			return unknownCheck(reasonCIFault, "")
 		case len(runs) > 0:
 			return unknownCheck(reasonSubjectMoved, "")
@@ -391,7 +391,7 @@ func (j *checkJudge) state(c Check) CheckState {
 	newest := map[string]Result{latest.Leg: latest}
 	if countsAtACommit(c) { // the checks that a job's matrix runs
 		newest = newestOfEachLeg(counting)
-		switch leg, ended, found := j.legWithNoResult(c, job, newest); {
+		switch leg, ended, found := j.legWithNoResult(job, newest); {
 		case job == "" || !found:
 		case ended:
 			return unknownCheck(reasonCIFault, leg)
@@ -509,8 +509,7 @@ func (j *checkJudge) countingRuns(c Check, runs []Result) []Result {
 
 // runCountsAt is whether the run r of c counts at the subject (step 4): by the commit where its job
 // ran (runCounts), and for a check of production or of the graph by the deploy or the transaction
-// of the graph that it read too. countingRuns and withoutRefused read it alike, so a refusal marks
-// as counted only a run that would count.
+// of the graph that it read too.
 func (j *checkJudge) runCountsAt(c Check, r Result) bool {
 	if countsAtACommit(c) && !j.runCounts(resultCommit(r)) {
 		return false
@@ -526,7 +525,7 @@ func (j *checkJudge) runCountsAt(c Check, r Result) bool {
 // runCounts is whether a run of a check, or of its job, at commit counts at the subject by that
 // commit (step 4): only at the subject's own commit, for a check of the code and for a program
 // check of production or of the graph alike. Dispatch carries no result to another commit and
-// reads no file to decide it (R8, dispatch://INFRA-4930/spec#b-r-own-commit).
+// reads no file to decide it (R8).
 func (j *checkJudge) runCounts(commit string) bool {
 	return commit == j.in.Subject.Commit
 }
@@ -554,13 +553,18 @@ func readOf(c Check, commit, deploy, graphTx string) string {
 }
 
 // countingFaults is the failing examples of c that count at the subject (step 7; faultCountsAt),
-// with each of a program check of the code that counts nowhere (unknownPlacement) beside them, so
-// that step 7 reads the check unknown when such a record is the newest.
+// with each of a program check of the code that the judge cannot place (unknownPlacement) and
+// that names the subject's commit beside them, so that step 7 reads the check unknown when such a
+// record is the newest. The commit it names is its planted_on, or its own commit where it has
+// none: a record says nothing at another commit, whether the judge can place it or not (R8).
+// Reading its own commit where it names no planted_on also keeps a member added to it from moving
+// a state toward true (TestAddingAMemberMovesNoStateTowardTrue): a planted_on added to such a
+// record names a commit, and the record then counts at that commit as it counted at its own.
 func (j *checkJudge) countingFaults(c Check, faults []Result) []Result {
 	return resultsWhere(faults, func(r Result) bool {
 		if countsFromPlantedOn(c) {
 			if reason, _ := j.unknownPlacement(r); reason != "" {
-				return true
+				return cmp.Or(r.PlantedOn, r.Commit) == j.in.Subject.Commit
 			}
 		}
 		return j.faultCountsAt(c, r)
@@ -570,12 +574,9 @@ func (j *checkJudge) countingFaults(c Check, faults []Result) []Result {
 // faultCountsAt is whether the failing example r of c counts at the subject (step 7): wherever the
 // subject is, for a check whose results count at no commit (countsAtACommit); else at the commit
 // that it counts from (faultCommit) and at no other, whether its test caught its fault or missed
-// it. A caught failing example no longer carries: at each new commit the test runs on its fault
-// again, and only what it finds there counts (R9; R8,
-// dispatch://INFRA-4930/spec#b-r-own-commit). For a program check of the code the commit that it
-// counts from is its PlantedOn, never its own Commit, which CI tested. countingFaults and
-// withoutRefused read it alike, so a refusal marks as counted only a failing example that would
-// count.
+// it. A caught failing example does not carry: at each new commit the test runs on its fault
+// again, and only what it finds there counts (R9, R8). For a program check of the code the commit
+// that it counts from is its PlantedOn, never its own Commit, which CI tested.
 func (j *checkJudge) faultCountsAt(c Check, r Result) bool {
 	if !countsAtACommit(c) {
 		return true
@@ -671,17 +672,16 @@ func isFaultPath(path string) bool {
 	return endsIn(".go", ".ts", ".tsx") && !endsIn("_test.go", ".test.ts", ".test.tsx", ".e2e.ts") && !slices.ContainsFunc(dirs, testDir)
 }
 
-// jobEnded is whether a run of job, in any leg, ended at a commit where a run of c counts at the
-// subject (runCounts): the subject's commit alone.
-func (j *checkJudge) jobEnded(c Check, job string) bool {
+// jobEnded is whether a run of job, in any leg, ended at the subject's commit (runCounts).
+func (j *checkJudge) jobEnded(job string) bool {
 	return slices.ContainsFunc(j.in.JobRuns, func(r JobRun) bool { return r.Job == job && r.Ended && j.runCounts(r.Commit) })
 }
 
-// legWithNoResult is the first leg, by name, of a run of job at a commit where a run of c counts at
-// the subject (runCounts), in which no run of c counts, newest being the newest run of
+// legWithNoResult is the first leg, by name, of a run of job at the subject's commit (runCounts),
+// in which no run of the check counts, newest being the newest run of
 // each leg that counts: of the runs that ended, else of the runs that have not ended; ended is
 // whether its run ended, and found whether there is one.
-func (j *checkJudge) legWithNoResult(c Check, job string, newest map[string]Result) (leg string, ended, found bool) {
+func (j *checkJudge) legWithNoResult(job string, newest map[string]Result) (leg string, ended, found bool) {
 	var silent, running []string
 	for _, r := range j.in.JobRuns {
 		if _, reported := newest[r.Leg]; r.Job != job || reported || !j.runCounts(r.Commit) {

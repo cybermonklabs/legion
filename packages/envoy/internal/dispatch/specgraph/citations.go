@@ -46,8 +46,7 @@ const (
 // CitationInput is what Citations reads beyond the tree: the code at the commit, the jobs of the
 // workflow, and the report of each leg of each job of the run. No list of changed files and no
 // tie is among them: R48 refuses a check whose test did not run at the commit whatever the change
-// holds, and Dispatch reads no file to decide where a result counts (R8,
-// dispatch://INFRA-4930/spec#b-r-own-commit).
+// holds, and Dispatch reads no file to decide where a result counts (R8).
 type CitationInput struct {
 	Code    CodeTests
 	Jobs    WorkflowJobs
@@ -75,7 +74,7 @@ type CitationInput struct {
 //     commit, and the build tool alone decides which runs it can reuse.
 //
 // A report is the account of the process under test (ReadGoTestJSON), so this rule stands against
-// a test that is missing, skipped, filtered out or replayed from go test's cache, and not against
+// a test that is missing, skipped or filtered out, and not against
 // test code that forges the lines of the testing package: a test that prints the marker byte and
 // the run and pass lines of another test makes that test read as run, and that test can be one that
 // go test did not run (TestCitationsStatedLimitAForgedRun). What stands against a test that proves

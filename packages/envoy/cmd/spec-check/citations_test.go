@@ -124,10 +124,9 @@ func newCitationRun() citationRun {
 	}
 }
 
-// citationFiles is where one run's files are, and the base and head commits of its repository.
+// citationFiles is where one run's files are.
 type citationFiles struct {
 	root, repo, dir, reports, needs, json string
-	base, head                            string
 }
 
 // write writes the run's files in a directory of the test's own and answers where they are.
@@ -138,13 +137,13 @@ func (r citationRun) write(t *testing.T) citationFiles {
 }
 
 // writeRepo writes the run's git repository at repo, with its base and head commits, and answers
-// where it is, with no file of the flags (writeFlags).
+// where it is, with no file of the flags (writeFlags). The second commit is the head that the
+// command reads.
 func (r citationRun) writeRepo(t *testing.T, repo string) citationFiles {
 	t.Helper()
 	f := citationFiles{repo: repo, dir: filepath.Join(repo, ".dispatch", "spec")}
 	copyCitationsRepo(t, f.repo, r.spec)
-	f.base = commitAll(t, f.repo, "", "base")
-	f.head = commitAll(t, f.repo, f.base, "head")
+	commitAll(t, f.repo, commitAll(t, f.repo, "", "base"), "head")
 	return f
 }
 
@@ -231,8 +230,8 @@ func commitAll(t *testing.T, dir, parent, message string) string {
 
 // TestCitationsCommand runs the built binary over each fixture of specgraph's TestCitations
 // (v-citations, each run alone), through files on disk: a copy of testdata/citations/repo outside
-// the root go.work, so its go commands need no GOWORK setting, with a go-test-reads.sh at each
-// commit that answers the tie there, a changed.txt, a reports/ tree and a needs.json. Each row
+// the root go.work, so its go commands need no GOWORK setting, with a reports/ tree and a
+// needs.json. Each row
 // asserts the exit status, both streams and the --json file byte for byte.
 func TestCitationsCommand(t *testing.T) {
 	t.Parallel()

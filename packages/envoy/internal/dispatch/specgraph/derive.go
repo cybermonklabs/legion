@@ -113,7 +113,7 @@ func Derive(in Input) (State, error) {
 //     (historyFault): a commit with no files, or a tree with no path, would be an empty tree, and
 //     two of them one tree, a content label of no letter and no digit, such as "" or " ", would be
 //     one content at each commit that has it, a path that is no repository path a change that no
-//     tie covers, and a nil history would panic where a result carries;
+//     tie covers, and a nil history would panic where the judge places a planted fault;
 //   - Ties set, CommitTies{} for none, as ReadCommitTies refuses it (CommitTies.fault), for the
 //     same reason: each commit and check of it a name, the map of each commit that it names set (a
 //     commit where no tie is known has {} or no key), each known tie as NewTie refuses it, since a
@@ -121,8 +121,7 @@ func Derive(in Input) (State, error) {
 //   - JobRuns and Uncited set, empty for none: with no job run a leg that ended with no result
 //     would be hidden (R9), and with no map of the checks that CI refused, a refused check would be
 //     judged at its commit by its results, where R48 makes it unknown ("At that commit, such a
-//     check reads unknown, and no earlier result of it counts"), and elsewhere by the results of
-//     the refused commit that support true, which count nowhere (deriveChecks, step 2); and Uncited
+//     check reads unknown, and no result of it counts"); and Uncited
 //     as the reader of uncited.json refuses it (uncitedFault);
 //   - each job run (JobRun.fault).
 //

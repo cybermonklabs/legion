@@ -1,13 +1,14 @@
 package specgraph
 
 import (
+	"cmp"
 	"slices"
 	"testing"
 	"time"
 )
 
 // A result counts only at the commit that it read, and a run of a CI job only at the commit that
-// the job tested (R8, dispatch://INFRA-4930/spec#b-r-own-commit). So a run of a check of the code
+// the job tested (R8). So a run of a check of the code
 // counts at its own commit alone, and not at a later commit, even where no file that the check's
 // tie covers changed; a run of the check's job that ended there with no result of the check is no
 // fault of CI at the later commit; and a program, a query and an agent of the code each read their
@@ -116,6 +117,60 @@ func TestACaughtFailingExampleDoesNotCarryToANewCommit(t *testing.T) {
 			if row.plant {
 				s.Results = append(s.Results, caughtFault("c2", at.Add(5*time.Minute)))
 			}
+			want := row.want
+			want.ID = checkStateCheck.ID
+			states := checkStates(t, s.input())
+			if i := slices.IndexFunc(states, func(c CheckState) bool { return c.ID == want.ID }); i < 0 || states[i] != want {
+				t.Errorf("deriveChecks = %+v\nwant %+v", states, want)
+			}
+		})
+	}
+}
+
+// R9 and R8: a failing example counts at the commit
+// that it read and nowhere else, and a record that the judge cannot place is no exception: it
+// counts where the commit it names, its planted_on or its own commit when it has none, is the
+// subject's, and there it keeps the check from true. Each row is TestCheckState's base at the
+// subject, with a pass of C and a caught failing example planted there, and the row's record
+// after them, which the judge cannot place. Each control reads the
+// same record at the commit it names, where it counts and the check reads unknown.
+func TestAnUnplaceableFailingExampleCountsAtItsOwnCommitAlone(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		subject string // "" is c2, a commit of the history; c9 is no commit of it
+		change  func(r *Result)
+		want    CheckState
+	}{
+		{name: "planted on c9, a commit the history does not hold", change: func(r *Result) { r.PlantedOn = "c9" },
+			want: CheckState{State: "true", Reason: "passed", From: "c2"}},
+		{name: "control: the same record at the subject c9", subject: "c9", change: func(r *Result) { r.PlantedOn = "c9" },
+			want: CheckState{State: "unknown", Reason: "planted_on_outside_history", Detail: "c9"}},
+		{name: "planted on its own commit, which CI tested, and that commit is not the subject's",
+			change: func(r *Result) { r.Commit, r.PlantedOn = "f-c1", "f-c1" },
+			want:   CheckState{State: "true", Reason: "passed", From: "c2"}},
+		{name: "no fault path, planted on c1", change: func(r *Result) { r.PlantedOn, r.FaultPaths = "c1", nil },
+			want: CheckState{State: "true", Reason: "passed", From: "c2"}},
+		{name: "control: no fault path, planted on the subject's own commit", change: func(r *Result) { r.FaultPaths = nil },
+			want: CheckState{State: "unknown", Reason: "no_fault_paths"}},
+		{name: "planted on the subject's own commit, which CI tested", change: func(r *Result) { r.Commit, r.PlantedOn = "c2", "c2" },
+			want: CheckState{State: "unknown", Reason: "planted_on_tested_commit"}},
+		{name: "no planted_on, and the commit it names, its own, is not the subject's",
+			change: func(r *Result) { r.PlantedOn = "" }, want: CheckState{State: "true", Reason: "passed", From: "c2"}},
+		{name: "control: no planted_on, and its own commit is the subject's",
+			change: func(r *Result) { r.PlantedOn, r.Commit = "", "c2" },
+			want:   CheckState{State: "unknown", Reason: "no_planted_on"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s := newCheckCase(t)
+			s.commit("c2", "c1", "docs/x.md")
+			subject := cmp.Or(row.subject, "c2")
+			s.Subject.Commit = subject
+			at := checkStateRun.Add(time.Hour)
+			later := caughtFault(subject, at.Add(10*time.Minute))
+			row.change(&later)
+			s.Results = append(s.Results, checkRun(subject, OutcomePass, at), caughtFault(subject, at.Add(5*time.Minute)), later)
 			want := row.want
 			want.ID = checkStateCheck.ID
 			states := checkStates(t, s.input())

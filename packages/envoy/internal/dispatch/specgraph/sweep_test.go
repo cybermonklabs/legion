@@ -203,9 +203,8 @@ func (n *sweepCount) add(c sweepCount) {
 // each input that the reader and the derivation read against the base (judgeAnswer): an input that
 // moves a state toward true beyond its right fails the test by its line. A right with allowed covers
 // only the places where the input reads the state that allowed holds there. Two rights name no
-// place, so an input that has one is judged by its right alone: a repository path of a tree written
-// " " (pathOfOneSpace), whose tree then changed at a path that a tie covers, so the carry across that
-// commit ends at each subject after it; and a parent left out of an approved block (parentLeftOut),
+// place, so an input that has one is judged by its right alone: a parent left out of an approved
+// block (parentLeftOut),
 // whose statement then sits at the top of the tree, so the statement above it loses it, which can
 // leave that one and each above it met. The places that such an input may move are those that the
 // derivation itself reaches from its change, so a list of them would be a second derivation. An
@@ -340,8 +339,7 @@ func sameFiles(t *testing.T, a, b fstest.MapFS) bool {
 // R9: "never as true"). So adding one moves no check toward true, no statement or its own state
 // toward met, and no wait toward ends, and the sweep gives a refusal no right. R48 bounds a
 // refusal to its own commit ("At that commit, such a check reads unknown, and no result of it
-// counts"), and no result counts at another commit in any case (R8,
-// dispatch://INFRA-4930/spec#b-r-own-commit), so a refusal takes nothing out at another subject:
+// counts"), and no result counts at another commit in any case (R8), so a refusal takes nothing out at another subject:
 // at each subject at another commit than A, such a refusal reads as the base itself. The
 // comparison reads states, not reasons, so a refusal that reached another commit would fail by the
 // subject whose state it moved. The sweep adds one refusal at a
@@ -423,20 +421,6 @@ func awayFrom(s Scenario, commit string, states map[string]string) map[string]st
 	return away
 }
 
-// resultsWithout is the writer of withoutResultsOf: the tree of results.json that it is handed
-// without each record at a place of out.
-func resultsWithout(out []int) treeEdit {
-	return func(v any) any {
-		kept := []any{}
-		for i, record := range v.([]any) {
-			if !slices.Contains(out, i) {
-				kept = append(kept, record)
-			}
-		}
-		return kept
-	}
-}
-
 // decodedScenario is the scenario of base as ReadScenario reads it, decoded for its caller alone.
 func decodedScenario(t *testing.T, base fstest.MapFS) Scenario {
 	t.Helper()
@@ -448,10 +432,9 @@ func decodedScenario(t *testing.T, base fstest.MapFS) Scenario {
 }
 
 // plantedOnElsewhere is the right of a planted_on added to a failing example where it names a commit
-// of the history: a record whose test missed its fault counts at no other commit, and the ties decide
-// whether one whose test caught it counts at a subject (the rule that replaces The Spec's R8), and
-// where it does not, the older evidence decides, as with no such record.
-const plantedOnElsewhere = `a planted_on that names a commit of the history counts at another commit only for a caught failing example, where the ties carry it; elsewhere older evidence decides`
+// of the history: a record counts at the commit it names and at no other (R8), so at every other
+// subject the older evidence decides, as with no such record.
+const plantedOnElsewhere = `a planted_on that names a commit of the history leaves the record counting at that commit alone (R8); at each other subject the older evidence decides`
 
 // withoutResult is the states of base with result i of results.json taken out (scenarioStates).
 func withoutResult(t *testing.T, base fstest.MapFS, i int) map[string]string {
@@ -496,8 +479,8 @@ type addableRecords struct {
 // that no step planted moves no state: it counts from planted_on only with both, and with one of
 // the two it reads unknown with the reason that names the other (deriveChecks, step 7). A planted_on
 // that names a commit of the history has one right: at a subject at another commit, a record whose
-// test missed its fault counts nowhere, and one whose test caught it counts nowhere where the ties
-// do not carry that commit there, and the base without that record decides (plantedOnElsewhere),
+// record counts at the commit that its planted_on names and nowhere else, so at each other subject
+// the base without that record decides (plantedOnElsewhere),
 // derived once for the record (withoutResult). A planted_on that names no commit of the history has
 // none: such a record reads unknown, planted_on_outside_history. The subtest of each base builds its
 // inputs, and parallel subtests of at most sweepChunk inputs each judge them (sweepAgainst).
@@ -644,10 +627,6 @@ type sweepInput struct {
 	allowed map[string]string
 }
 
-// pathOfOneSpace is the right of a repository path of a tree of the history written " ": a real
-// path, since git holds a file of that name, so the tree changed at a path that a tie covers.
-const pathOfOneSpace = `the path " " of the tree is a real path, which git holds, so the tree changed at a path that a tie covers, and a failing example counts across it no more (the rule that replaces The Spec's R8)`
-
 // sweepInputs is each input of the sweep of the scenario base, and base with each JSON file written
 // again by the sweep's own decoder and encoder, unchanged, which the sweep reads as base. Each input
 // is read back against the change that its words name, which changedFile builds into the file that
@@ -695,10 +674,7 @@ func sweepInputs(t *testing.T, base fstest.MapFS) ([]sweepInput, fstest.MapFS) {
 					}
 					for _, renamed := range renames {
 						if _, taken := v[renamed]; !taken {
-							in := with(fmt.Sprintf("%s %s as the key %q", name, treePointer(place), renamed), name, treeChange{place: place, value: renamed, renamed: true}, renamedAt)
-							if paths && renamed == " " {
-								in.right = pathOfOneSpace
-							}
+							with(fmt.Sprintf("%s %s as the key %q", name, treePointer(place), renamed), name, treeChange{place: place, value: renamed, renamed: true}, renamedAt)
 						}
 					}
 					walk(v[key], place)
@@ -745,9 +721,8 @@ func recordKinds() map[string][][]string {
 // toward true by right, and each kind of record has a row here, with the state of the check with
 // the record and with it taken out, and its reason; a kind with no row fails the test. A row whose
 // two states are one says that the record decides nothing there, which the ties and the trees of
-// the history now do: a result counts at the commit that it read and at no other (R8,
-// dispatch://INFRA-4930/spec#b-r-own-commit), so no file of a tree and no tie carries one. Each
-// row derives the check at the subject of its
+// the history do: a result counts at the commit that it read and at no other (R8), so no file of
+// a tree and no tie carries one. Each row derives the check at the subject of its
 // scenario with the record, and with the record taken out; setup makes the scenario first.
 func TestTakingOutAWholeRecordMovesAStateOnlyByItsRight(t *testing.T) {
 	t.Parallel()

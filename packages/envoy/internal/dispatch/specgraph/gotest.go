@@ -97,8 +97,8 @@ type pkgRun struct {
 // (nil for an event that is no frame of a top-level test). A line ends at its line feed, never at
 // the end of an event: go test's converter writes a line of more than 1,024 bytes in two or more
 // events. The converter also ends a line with no line feed where a frame starts after a test's
-// output, so an open line ends unread at an event of the other kind: each line that a rule reads,
-// the summary line and an end line, ends with its line feed.
+// output, so an open line ends unread at an event of the other kind: the one line that a rule
+// reads, the end line of a test, ends with its line feed.
 func (p *pkgRun) output(out string, frame bool, owner *run) {
 	if out == "" {
 		return
@@ -281,7 +281,7 @@ func (r *run) output() string {
 // The reader reads a line whole, the end line of a test: it joins
 // the output events of each package in the order they come, and a line ends at its line feed, never
 // at the end of an event, since go test's converter writes a line of more than 1,024 bytes, as one
-// of a long import path or test name, in two or more events. The converter ends a line with no line
+// of a long test name, in two or more events. The converter ends a line with no line
 // feed too, where a frame starts after a test's output, as after a test that prints with no line
 // feed at its end, and so does the reader: what comes before a frame is no part of its line.
 func ReadGoTestJSON(r io.Reader) ([]TestOutcome, error) {

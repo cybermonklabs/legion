@@ -189,8 +189,7 @@
 // the commit that it read, and a failing example at the commit that it counts from, its planted_on
 // for a program check of the code; a run of the test of a program check of production or of the
 // graph counts only where its test commit is the subject's commit. Nothing counts at another
-// commit: Dispatch carries no result and no failing example, and reads no file to decide it (R8,
-// dispatch://INFRA-4930/spec#b-r-own-commit). The tie says which paths a planted fault may change.
+// commit: Dispatch carries no result and no failing example, and reads no file to decide it (R8). The tie says which paths a planted fault may change.
 // The reader refuses a commit of ties.json of no letter and no
 // digit, as it refuses such a commit of a subject, and names the form that ties.json needs when a
 // value in it is of another type, such as ties by check alone.

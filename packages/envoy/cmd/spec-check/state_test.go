@@ -45,7 +45,7 @@ func TestScenarios(t *testing.T) {
 	}
 	// R9: the tie at the commit that a fault was planted on says which paths the fault may change,
 	// and a tie that is not known states no such limit. No result and no failing example counts at
-	// another commit (R8, dispatch://INFRA-4930/spec#b-r-own-commit), so a tie carries nothing: with
+	// another commit (R8), so a tie carries nothing: with
 	// no tie at all, carry reads the states of its want.txt. The control is a tie that leaves the
 	// fault's path out, where the planted fault counts nowhere and each subject that it decided
 	// reads unknown.

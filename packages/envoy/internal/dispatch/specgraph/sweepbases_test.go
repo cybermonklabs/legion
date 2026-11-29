@@ -129,22 +129,21 @@ type builtBase struct {
 // and a failure on one such subject and one procedure make the state unknown"): a failure of c2 at
 // 10:03 on 12 November and later passes of c2, with a caught failing example planted on c2; and a
 // failure of m2 at 09:15 on 13 November and later passes of m2, with a caught failing example
-// planted on m2. A run of a check of the code counts only at the commit that it read (the rule that
-// replaces The Spec's R8), so each of the two reads unknown at its own commit alone. A refusal of CI
+// planted on m2. A run of a check of the code counts only at the commit that it read (R8), so each
+// of the two reads unknown at its own commit alone. A refusal of CI
 // at a commit makes its check read unknown there and takes out, of the results of that commit, only
 // those that support true (R48: "At that commit, such a check reads unknown"), so a rule by which a
 // refusal took out a failure, or let newer evidence decide at the refused commit, would read the
 // later pass true. And carry with a later failing example, at the commit f2, in a fault of its own
 // of two paths, carry's and a second source file of the tie, on which the test missed its fault,
-// with no planted_on: the check reads unknown (no_planted_on) at c2 and at m2, and
-// the refusal sweep refuses the check at its own commit, f2, which must not take it out; the member
+// with no planted_on: it counts where its own commit, f2, is the subject's and nowhere else, so
+// the check reads true at c2 from c2's own records; the member
 // sweep adds each planted_on that a record names and c9, no commit of the history. And the same
-// later failing example planted on c9, which no commit of the history holds: it counts from no
-// commit, so the check reads unknown (planted_on_outside_history) at c2 and at m2, and the refusal
-// sweep refuses the check at c9 and at f2, neither of which takes it out (refusalsTakeOut names
-// neither, so neither refusal has a right). And carry with its failing example in the form of a
+// later failing example planted on c9, which no commit of the history holds: it counts at c9
+// alone, so the check reads true at c2 there too. And carry with its failing example in the form of a
 // query or an agent of the code, its commit c1 and no planted_on and no fault path: as no step
-// planted it, it counts nowhere, and the check reads unknown (no_planted_on) at c2 and at m2, so
+// planted it, it counts where its own commit is the subject's, and the check reads unknown
+// (no_planted_on) at c2 and at m2, so
 // the member sweep adds planted_on, and fault_paths, to a failing example that neither alone makes
 // count. And two of wait-cycle where a check that is false is the one fault under a statement, so a
 // failing check that reads as a check of no statement would leave that statement met:
@@ -163,10 +162,8 @@ type builtBase struct {
 // transaction tx1 and count at the commit of their test, and as an agent of production, whose block
 // names no test. And production-and-graph with a pass of its program check of production and a
 // failing example that caught its fault, each of the test of m2, before the failure of the test of
-// c1: the check reads false at m2 by that failure, which counts there by the ties. CI's refusal of
-// the check at c1 takes out c1's pass and caught failing example and keeps that failure (R48), so
-// the check still reads false, and a rule by which a refusal took out each result of its commit
-// would read the pass of m2 true, a state that the refusal sweep compares (refusalsTakeOut). Each
+// c1: the records of the test of c1 count at c1 alone (R8), so the check reads false at m2 by the
+// failure of the test of m2, and CI's refusal at c1 changes nothing there. Each
 // of the nineteen reads, at the subjects of its shape, the state that the shape gives its check
 // (readsAt): the eight above the states that their shapes are for, the ten of production-and-graph
 // their check of the graph, or the check that they write, in the state that the check's kind gives
@@ -261,7 +258,7 @@ func builtBases() map[string]builtBase {
 		{"carry with a later failing example planted by no step",
 			"a failing example after carry's caught one, at the commit f2, with no planted_on and with carry's fault path and a second source file of the tie, on which the test missed its fault",
 			[]addedResult{{1, map[string]any{"commit": "f2", "outcome": "pass", "seq": 7, "fault_paths": []any{faultPath, secondPath}}}},
-			[]fileEdit{{"results.json", lastPlantedOnLeftOut}}, CheckState{State: checkUnknown, Reason: reasonNoPlantedOn}, []string{"c2", "m2"},
+			[]fileEdit{{"results.json", lastPlantedOnLeftOut}}, CheckState{State: CheckTrue, Reason: reasonPassed, From: "c2"}, []string{"c2"},
 			func(s Scenario) bool {
 				return slices.ContainsFunc(s.Results, func(r Result) bool {
 					return r.Check == code && r.Kind == ResultFailingExample && r.Outcome == OutcomePass && r.Commit == "f2" && r.PlantedOn == "" &&
@@ -271,7 +268,7 @@ func builtBases() map[string]builtBase {
 		{"carry with a later failing example planted on c9, no commit of the history",
 			"a failing example after carry's caught one, at the commit f2, planted on c9, which the history does not hold, with carry's fault path and a second source file of the tie, on which the test missed its fault",
 			[]addedResult{{1, map[string]any{"commit": "f2", "outcome": "pass", "seq": 7, "planted_on": "c9", "fault_paths": []any{faultPath, secondPath}}}}, nil,
-			CheckState{State: checkUnknown, Reason: ReasonPlantedOnOutside, Detail: "c9"}, []string{"c2", "m2"},
+			CheckState{State: CheckTrue, Reason: reasonPassed, From: "c2"}, []string{"c2"},
 			func(s Scenario) bool {
 				_, held, err := s.History.Changed("c9", "c9")
 				return err == nil && !held && slices.ContainsFunc(s.Results, func(r Result) bool {
