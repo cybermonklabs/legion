@@ -634,20 +634,16 @@ func (w Walk) planRole(name string) *plan.PlanRole {
 // the issue defines (planDeployment), so a step of a role of the plan, and an agent named for one,
 // is no work the deployment lost (lostRole, lostAgent, lostSlot).
 func (w Walk) deployment(d plan.Deployment) plan.Deployment {
-	return planDeployment(w.Roles, d)
+	return planDeployment(record.PlanRoles(w.Roles), d)
 }
 
 // planDeployment is d with each role of roles, the roles a plan in force defines, as a role a step
 // can name (plan.RolesOf, which reads a role of the plan before the deployment's of its name).
-func planDeployment(roles []record.PlanRole, d plan.Deployment) plan.Deployment {
+func planDeployment(roles []plan.PlanRole, d plan.Deployment) plan.Deployment {
 	if len(roles) == 0 {
 		return d
 	}
-	p := plan.Plan{Roles: make([]plan.PlanRole, 0, len(roles))}
-	for _, role := range roles {
-		p.Roles = append(p.Roles, role.PlanRole())
-	}
-	return plan.Deployment{Roles: plan.RolesOf(p, d), Models: d.Models}
+	return plan.Deployment{Roles: plan.RolesOf(plan.Plan{Roles: roles}, d), Models: d.Models}
 }
 
 // lostStep is the first work w's task still has to do that d lost (lostAt): the step it stands at

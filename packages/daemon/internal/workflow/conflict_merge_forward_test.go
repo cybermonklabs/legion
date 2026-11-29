@@ -321,6 +321,39 @@ func TestAKeyedAgentAskedToMergeIsAskedAgainAtItsNextLaunchAndNeverHeld(t *testi
 	}
 }
 
+// The ready of a launch of a keyed agent's claim asks it again whatever role its step has now, one
+// of Legion's included (dispatch://INFRA-4112 R5). In the plan `coder:a tester:a`, coder a role the
+// plan defines of the type implementation, key a's agent, `…-coder`, ran the coder's step and runs
+// the tester's, so the ask made in testing reaches its claim. The ready of its launch 2 names the
+// role of its step now, the tester, which is neither the implementer, nor the merger, nor a role
+// of the deployment: that launch is asked the merge again, and held by nothing.
+//
+// Before the fix the ready's filter let through only the claims of the implementer's and the
+// merger's steps and the roles of the deployment, so that launch was asked nothing.
+func TestAKeyedAgentOfAPlansRoleIsAskedAgainAtTheReadyOfALegionRolesStep(t *testing.T) {
+	t.Parallel()
+	coder := claim.Token(token(t, "LEGION-208", "coder"))
+	asked := record.MergeForwardMessage{Role: "coder", Claim: coder, Step: record.MergeForwardAsk, Head: conflictHead, Base: "main",
+		Phase: phase.Testing, PullRequest: 42, Why: record.ConflictCheckNotGreen}
+	pool := seedConflictIssue(t, phase.Testing, "testing", settledGreen("lint"))
+	seedStepsPlanDefining(t, pool, "LEGION-208", 1, map[string]plan.Type{"coder": plan.TypeImplementation}, "coder:a", "tester:a")
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		return record.NewStore().MoveTask(t.Context(), tx, "LEGION-208", 1, "a", stepPlace(2), record.TaskRunning)
+	})
+	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: "coder", Claim: coder, StepTask: "a", StepPlace: 1, Entry: 1})
+	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: coder, StepTask: "a", StepPlace: 2, Entry: 1})
+	confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
+	if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, []record.MergeForwardMessage{asked}) {
+		t.Fatalf("the confirmed conflict queued %+v, want the coder's ask alone: the case's premise", got)
+	}
+	asksDelivered(t, pool, 1)
+	before := len(mergeForwardMessages(t, pool))
+	applyRefusingNothing(t, pool, readsAfter(2*time.Minute), intake.ClaimReady{Issue: "LEGION-208", Role: claim.RoleTester, Launch: 2})
+	if got, want := mergeForwardMessages(t, pool)[before:], []record.MergeForwardMessage{sentAgain(asked, 2)}; !reflect.DeepEqual(got, want) {
+		t.Errorf("the ready of launch 2 of the tester's step's claim queued %+v, want %+v", got, want)
+	}
+}
+
 // conflictConfirms is the due time of every second read of a conflict the outbox holds, in the
 // order written, each of them a read of #42 at conflictHead due a minute after the first read it
 // carries (record.ConflictConfirm.FirstReadAt).

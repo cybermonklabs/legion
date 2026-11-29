@@ -359,11 +359,18 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	// resources, so its bindings are not read for a replacement: replacing it would end every role
 	// in it and delete the issue's disk with whatever they did not push. An update round that is over
 	// still replaces it below, and otherwise the launch waits for the pod's round or its release
-	// (runtime.ErrAwaitsPodUpdate).
+	// (runtime.ErrAwaitsPodUpdate). A role the issue's plan defines has no resources of its own (it
+	// names none of the deployment's overlays, launch.overlays, and acts as the App of its type in
+	// the slot it runs in), so its launch asks the slot alone: no pod has a slot named for such a
+	// role that a keyed agent runs in the slot of another, and no drift gives it one.
 	held := templateRoles(s)
 	lacks := ""
 	if !replace {
-		lacks = runtime.PodLacks(templateLacks(s), slot, spec.Role)
+		role := spec.Role
+		if spec.PlanRole && slot != "" {
+			role = claim.Role(slot)
+		}
+		lacks = runtime.PodLacks(templateLacks(s), slot, role)
 	}
 	if !replace && lacks == "" {
 		bound, err := r.launcherBound(bounded, s, pod, &l)

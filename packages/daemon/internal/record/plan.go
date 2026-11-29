@@ -266,7 +266,7 @@ type PlanRole struct {
 	Generation  uint64
 	Role        string
 	PlanVersion int
-	Type        string
+	Type        plan.Type
 	Model       string
 	Prompt      string
 }
@@ -274,7 +274,21 @@ type PlanRole struct {
 // PlanRole is the role as the plan package reads a role block (plan.PlanRole): its name, its type,
 // its model and its prompt.
 func (r PlanRole) PlanRole() plan.PlanRole {
-	return plan.PlanRole{Name: r.Role, Type: plan.Type(r.Type), Model: r.Model, Prompt: r.Prompt}
+	return plan.PlanRole{Name: r.Role, Type: r.Type, Model: r.Model, Prompt: r.Prompt}
+}
+
+// PlanRoles is each of roles as the plan package reads a role block (PlanRole.PlanRole), in
+// roles' order, nil for none: the roles of a stored plan as a version of it holds them
+// (plan.Plan.Roles).
+func PlanRoles(roles []PlanRole) []plan.PlanRole {
+	if len(roles) == 0 {
+		return nil
+	}
+	read := make([]plan.PlanRole, len(roles))
+	for i, role := range roles {
+		read[i] = role.PlanRole()
+	}
+	return read
 }
 
 // PlanAgent is the agent of the step (plan.AgentOf): the agent of its key, which every step of that
@@ -562,6 +576,31 @@ func (s *Postgres) PlanRoleOf(ctx context.Context, tx pgx.Tx, issue, role string
 		return PlanRole{}, false, fmt.Errorf("read the role %s of the plan of %s: %w", role, issue, err)
 	}
 	return found, true, nil
+}
+
+// PlanRoleDefinitions is each role the plan of issue at generation defines, as a deployment takes
+// it in (plan.RolesOf): its name, its type and its model, with no prompt, in name order, and nil
+// where that generation defines none. It reads the plan_roles rows alone, not the plan's tasks,
+// steps or prompts (Plan), for a reader of which roles the plan adds to a deployment.
+func (s *Postgres) PlanRoleDefinitions(ctx context.Context, tx pgx.Tx, issue string, generation uint64) ([]plan.PlanRole, error) {
+	describe := fmt.Sprintf("read the roles of the plan of %s at generation %d", issue, generation)
+	rows, err := tx.Query(ctx, `select role, type, model from plan_roles where issue = $1 and generation = $2 order by role`,
+		issue, int64(generation))
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", describe, err)
+	}
+	roles, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (plan.PlanRole, error) {
+		var role plan.PlanRole
+		err := row.Scan(&role.Name, &role.Type, &role.Model)
+		return role, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", describe, err)
+	}
+	if len(roles) == 0 {
+		return nil, nil
+	}
+	return roles, nil
 }
 
 const planVersionColumns = `issue, generation, version, source, artifact_id, given_by, given_at, earlier_givers`

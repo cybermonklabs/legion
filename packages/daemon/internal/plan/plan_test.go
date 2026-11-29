@@ -405,6 +405,23 @@ func TestEachTakenTaskReadsTasksOfAtMostMostEnumeratedSteps(t *testing.T) {
 	}
 }
 
+// eachTakenTask's two roles of a deployment run on the harness Legion's roles run on, as every role
+// of a deployment that sets no worker_backends does (config.Config.Deployment), so a key across one
+// of them and one of Legion's roles names one agent on one harness, and its task is read:
+// `implementer:a deployment-a:a` and `implementer:a deployment-b:a`.
+//
+// Before the fix the deployment's roles named no harness, and the checks refused both tasks as one
+// agent on two harnesses, so no move back of such a task was read.
+func TestEachTakenTaskReadsAKeyAcrossALegionRoleAndARoleOfTheDeployment(t *testing.T) {
+	read := map[string]bool{}
+	eachTakenTask(2, func(steps []Step) { read[strings.Join(Words(steps), " ")] = true })
+	for _, task := range []string{"implementer:a deployment-a:a", "implementer:a deployment-b:a"} {
+		if !read[task] {
+			t.Errorf("eachTakenTask(2) leaves out %q, a key across a role of Legion's and one of the deployment", task)
+		}
+	}
+}
+
 // CanMoveBack loses no pair to its bound: the pairs are finite, and the tasks of one step more
 // than MostEnumeratedSteps make none that the tasks of at most MostEnumeratedSteps do not
 // (MostEnumeratedSteps says why), and CanMoveBack's set is the pairs of those. The fault is a

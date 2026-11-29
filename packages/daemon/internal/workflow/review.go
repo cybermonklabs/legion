@@ -323,11 +323,13 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
-	// A confirmed read again at a head the record's ask names, made away from the task's
-	// implementation step, asks nothing: that ask covers the head wherever the task stands
-	// (mergeForward), so neither the walk nor R0 is read to decide so. Only an ask made at that step
-	// (record.MergeForward.Own) covers that step alone, and its decision reads the walk.
-	if asked := pr.MergeForward; decide && asked != nil && asked.Head == pr.HeadSHA && !asked.Own {
+	// A confirmed read again at a head whose merge the record's ask still owes where the issue
+	// stands (record.OwedMergeForward), made away from the task's implementation step, asks
+	// nothing: that ask covers the head wherever the task stands (mergeForward), so neither the walk
+	// nor R0 is read to decide so. Only an ask made at that step (record.MergeForward.Own) covers
+	// that step alone, and its decision reads the walk. An ask nobody owes there - withdrawn, or the
+	// merger's outside merging - covers nothing, and the conflict is decided afresh.
+	if asked, owed := record.OwedMergeForward(*pr, *issue, record.StandsAt(*issue)); decide && owed && !asked.Own {
 		decide = false
 	}
 	if decide {

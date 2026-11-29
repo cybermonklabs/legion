@@ -30,7 +30,7 @@
 -- that role.
 --
 -- begin;
--- alter table claims drop column launched_definition, drop column launched_generation;
+-- alter table claims drop column if exists launched_definition, drop column if exists launched_generation;
 -- delete from schema_version where version = 20261128210003;
 -- commit;
 alter table claims add column launched_definition text not null default '',

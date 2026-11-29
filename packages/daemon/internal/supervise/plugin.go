@@ -583,14 +583,19 @@ func StaleRefusesCalls(ctx context.Context, c Claim, daemonContract int, pluginR
 	if !pluginRelaunchable || c.PluginContract == daemonContract || c.UpdateRound != "" {
 		return false, nil
 	}
+	return InstallsPlugin(ctx, c, noPluginInstall)
+}
+
+// InstallsPlugin says whether c's launch installs a plugin, the last term of each stale-plugin
+// rule (StaleRefusesCalls, internal/daemon's staleForTheLane), asked of noPluginInstall with ctx
+// only once the cheap terms found c stale: nil is every launch installing one, and a read that
+// fails is the error, with false beside it.
+func InstallsPlugin(ctx context.Context, c Claim, noPluginInstall func(context.Context, Claim) (bool, error)) (bool, error) {
 	if noPluginInstall == nil {
 		return true, nil
 	}
 	none, err := noPluginInstall(ctx, c)
-	if err != nil {
-		return false, err
-	}
-	return !none, nil
+	return err == nil && !none, err
 }
 
 // staleRefusesClaim is whether this daemon would refuse the claim's own `legion` calls because

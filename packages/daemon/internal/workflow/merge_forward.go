@@ -259,7 +259,7 @@ func (e *Engine) mergeForwardOnEntry(ctx context.Context, tx pgx.Tx, issue recor
 				return err
 			}
 		}
-		return e.holdStartedWorker(ctx, tx, issue, pr)
+		return e.holdStartedWorker(ctx, tx, issue, pr, w.deployment(e.cfg.Deployment))
 	}
 	if classify.ConflictRound(*pr) {
 		switch {
@@ -280,7 +280,7 @@ func (e *Engine) mergeForwardOnEntry(ctx context.Context, tx pgx.Tx, issue recor
 			}
 		}
 	}
-	return e.withdrawUnowed(ctx, tx, issue, pr)
+	return e.withdrawUnowed(ctx, tx, issue, w, pr)
 }
 
 // heldWorker is the worker of the phase issue stands at that the merge owed at the head pr stands
@@ -325,8 +325,9 @@ func withdrawnBy(pr record.PullRequest, asker claim.Role) (claim.Role, bool) {
 // was asked again (mergeForwardOnEntry): the ask made at that step on a move into the retro or an
 // acceptance the merge comes next after, or into a planning before that step, where no merge
 // forward stands. The record keeps the ask, marked withdrawn, for its completion fence, and asks
-// again on a later move or read that owes the merge. A tree that lingers tells nobody.
-func (e *Engine) withdrawUnowed(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest) error {
+// again on a later move or read that owes the merge. A tree that lingers tells nobody. w is the
+// walk of issue's run, whose deployment (Walk.deployment) the tell is judged by.
+func (e *Engine) withdrawUnowed(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, pr *record.PullRequest) error {
 	asked, open := record.OpenMergeForward(*pr)
 	if !open || asked.Withdrawn || asked.Asked() == claim.RoleMerger || record.MergeForwardOwedAt(asked, issue, record.StandsAt(issue)) {
 		return nil
@@ -334,7 +335,7 @@ func (e *Engine) withdrawUnowed(ctx context.Context, tx pgx.Tx, issue record.Iss
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 		return err
 	}
-	if err := e.tellRole(ctx, tx, issue, pr, asked.Asked(), record.MergeForwardWithdrawn, asked.Why); err != nil {
+	if err := e.tellRole(ctx, tx, issue, pr, asked.Asked(), record.MergeForwardWithdrawn, asked.Why, w.deployment(e.cfg.Deployment)); err != nil {
 		return err
 	}
 	withdrawn := asked
@@ -347,8 +348,10 @@ func (e *Engine) withdrawUnowed(ctx context.Context, tx pgx.Tx, issue record.Iss
 // (askAgain). The ready is a fact (intake.ClaimReady) the daemon applies once for each launch of a
 // claim (claimReady), and it names the role the claim's step has now: one agent can work the asked
 // role's step and the step of the role the ready names, as the steps of one key make it, so the
-// ready of that claim asks again whichever of its roles it names (dispatch://INFRA-4112 R5). The
-// ready of a claim no merge forward asks reads nothing more.
+// ready of that claim asks again whichever of its roles it names (dispatch://INFRA-4112 R5), one of
+// Legion's own roles included, such as the tester's step of key a's agent in `coder:a tester:a`.
+// So askAgain decides for every ready: it asks only the claim of the worker on the asked role's
+// step.
 //
 // The asked role's claim can end while the ask is owed: it fails (claimFailed), an operator stops
 // it, or its agent reports its own exit (supervise's stop and exit, which write no workflow fact).
@@ -379,22 +382,6 @@ func (e *Engine) askAgainAtLaunch(ctx context.Context, tx pgx.Tx, issue record.I
 	token, err := record.WorkerClaim(project, issue.Key, fact.Role, rows)
 	if err != nil {
 		return err
-	}
-	// An ask names the agent of the task's implementation step or the merger
-	// (record.MergeForward.Asked): the implementer, or a role the deployment or the plan defines of
-	// the type implementation. So the ready of a claim that works neither the implementer's nor the
-	// merger's step and names one of Legion's own roles is owed no ask (askAgain) and reads nothing
-	// more.
-	asked := claim.IsDeploymentRole(fact.Role)
-	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleMerger} {
-		worker, err := record.WorkerClaim(project, issue.Key, role, rows)
-		if err != nil {
-			return err
-		}
-		asked = asked || worker == token
-	}
-	if !asked {
-		return nil
 	}
 	pr, err := askAgain(ctx, e.store, tx, e.cfg.Deployment, issue, fact.Role, token, fact.Launch, e.now())
 	if err != nil || pr == nil {
@@ -492,20 +479,17 @@ func (e *Engine) holdSentWorker(ctx context.Context, tx pgx.Tx, issue record.Iss
 	if !record.InWorkflow(issue) {
 		return nil
 	}
-	d, err := deploymentOf(ctx, e.store, tx, issue, e.cfg.Deployment)
-	if err != nil {
-		return err
-	}
 	// Only the worker a hold of the phase reaches can be held, which the issue alone says, so the
-	// pull request is read for that worker alone.
-	if worker, reaches := e.mergeForwardWorker(issue, record.StandsAt(issue), record.MergeForwardHold, d); !reaches || worker != role {
+	// pull request is read for that worker alone, and whether nobody defines its role for the
+	// issue (lostRole) is holdStartedWorker's to read.
+	if worker, reaches := record.MergeForwardWorker(record.MergeForwardHold, issue, record.StandsAt(issue)); !reaches || worker != role {
 		return nil
 	}
 	pr, err := e.store.PullRequestRow(ctx, tx, issue.Key)
 	if err != nil {
 		return err
 	}
-	return e.holdStartedWorker(ctx, tx, issue, pr)
+	return e.holdStartedWorker(ctx, tx, issue, pr, e.cfg.Deployment)
 }
 
 // askAgain sends the record's ask of issue's pull request again to the role it asks, at launch, a
@@ -524,7 +508,7 @@ func (e *Engine) holdSentWorker(ctx context.Context, tx pgx.Tx, issue record.Iss
 // where it sent nothing. Launch 0 is no launch: a claim that failed or retired, or one the daemon
 // holds none of, is asked at the ready of its next launch. A claim that runs in the slot of a role
 // nobody defines for the issue (lostSlot, over deployment and the roles the issue's plan defines,
-// deploymentOf) is asked nothing, as tellRole tells it nothing: its launch waits for a pod with
+// lostOn) is asked nothing, as tellRole tells it nothing: its launch waits for a pod with
 // that slot, which the deployment builds none of, and a row of the ask to it ends undelivered
 // (leftMergeForwardAt), whose end would otherwise queue the next row to it, and so on without end.
 // A pull request that is not open and a tree that lingers tell nobody. Its callers are a launch's
@@ -532,15 +516,12 @@ func (e *Engine) holdSentWorker(ctx context.Context, tx pgx.Tx, issue record.Iss
 // the worker on role's step (record.WorkerClaim) and the engine's deployment, and the end of a row
 // of the ask (MergeForwardAskEnded), with the row's role, the claim the row reached and the
 // executing daemon's deployment, which the daemon's executor makes without an engine, so it writes
-// the row through store (queuedRow).
+// the row through store (queuedRow). The ask is read before the plan: a ready of a claim no ask
+// is owed to reads no plan.
 func askAgain(ctx context.Context, store record.Store, tx pgx.Tx, deployment plan.Deployment, issue record.Issue, role claim.Role, token claim.Token, launch uint64,
 	now time.Time) (*record.PullRequest, error) {
 	if launch == 0 || !record.InWorkflow(issue) {
 		return nil, nil
-	}
-	deployment, err := deploymentOf(ctx, store, tx, issue, deployment)
-	if err != nil || lostSlot(token, deployment) {
-		return nil, err
 	}
 	pr, err := store.PullRequestRow(ctx, tx, issue.Key)
 	if err != nil || pr == nil {
@@ -554,6 +535,9 @@ func askAgain(ctx context.Context, store record.Store, tx pgx.Tx, deployment pla
 		if owner, err := workerClaimOf(ctx, store, tx, issue, asked.Asked()); err != nil || owner != token {
 			return nil, err
 		}
+	}
+	if lost, err := lostOn(ctx, store, tx, issue, deployment, func(d plan.Deployment) bool { return lostSlot(token, d) }); err != nil || lost {
+		return nil, err
 	}
 	if queued, err := store.QueuedMergeForwardAsk(ctx, tx, issue.Key, asked.Asked(), asked.Head); err != nil || queued {
 		return nil, err
@@ -663,8 +647,7 @@ func (e *Engine) owedAskClause(ctx context.Context, tx pgx.Tx, issue record.Issu
 	clause := fmt.Sprintf(". The merge of %s forward onto head %s is owed to the %s, and its ask is sent again when the %s starts again",
 		asked.Base, asked.Head, role, role)
 	if worker, held := heldWorker(issue, *pr); held {
-		d, err := deploymentOf(ctx, e.store, tx, issue, e.cfg.Deployment)
-		if err != nil || lostRole(worker, d) {
+		if lost, err := lostOn(ctx, e.store, tx, issue, e.cfg.Deployment, func(d plan.Deployment) bool { return lostRole(worker, d) }); err != nil || lost {
 			return clause, err
 		}
 		one, err := e.oneAgent(ctx, tx, issue, worker, role)
@@ -681,29 +664,31 @@ func (e *Engine) owedAskClause(ctx context.Context, tx pgx.Tx, issue record.Issu
 }
 
 // tellRole queues the merge-forward message of step to role about the record's ask of pr's head
-// (mergeForwardMessageOf) to the claim of the worker on role's step (sendToWorker).
-func (e *Engine) tellRole(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest, role claim.Role, step record.MergeForwardStep, why record.ConflictWhy) error {
-	_, err := e.sendToWorker(ctx, tx, issue, mergeForwardMessageOf(issue, *pr, role, "", step, why))
+// (mergeForwardMessageOf) to the claim of the worker on role's step (sendToWorker), judged by d.
+func (e *Engine) tellRole(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest, role claim.Role, step record.MergeForwardStep, why record.ConflictWhy,
+	d plan.Deployment) error {
+	_, err := e.sendToWorker(ctx, tx, issue, mergeForwardMessageOf(issue, *pr, role, "", step, why), d)
 	return err
 }
 
 // sendToWorker queues message, a merge-forward message to its role on issue, to the claim of the
 // worker on that role's step (addressRoles), naming that claim (record.MergeForwardMessage.Claim),
-// and to no claim whose slot is a role nobody defines for the issue (deploymentOf), as in
+// and to no claim whose slot is a role nobody defines for the issue (lostSlot over d, the
+// deployment the caller holds, and the plan's roles where d alone loses it: lostOn), as in
 // mergeForward. It answers whether it queued a row: what tellRole and mergeForwardLanded send each
 // message through.
-func (e *Engine) sendToWorker(ctx context.Context, tx pgx.Tx, issue record.Issue, message record.MergeForwardMessage) (bool, error) {
+func (e *Engine) sendToWorker(ctx context.Context, tx pgx.Tx, issue record.Issue, message record.MergeForwardMessage, d plan.Deployment) (bool, error) {
 	addressed, err := e.addressRoles(ctx, tx, issue.Project, []roleRecipient{{issue: issue.Key, role: message.Role, row: issue.Key}}, nil)
-	if err != nil {
-		return false, err
-	}
-	d, err := deploymentOf(ctx, e.store, tx, issue, e.cfg.Deployment)
 	if err != nil {
 		return false, err
 	}
 	sent := false
 	for _, to := range addressed {
-		if lostSlot(to.token, d) {
+		lost, err := lostOn(ctx, e.store, tx, issue, d, func(d plan.Deployment) bool { return lostSlot(to.token, d) })
+		if err != nil {
+			return false, err
+		}
+		if lost {
 			continue
 		}
 		message.Claim = to.token
@@ -734,12 +719,13 @@ func mergeForwardMessageOf(issue record.Issue, pr record.PullRequest, role claim
 // the workspace, merge nothing where it is the merger, and wait for the landed message, which
 // mergeForwardLanded sends it as the worker of that phase. The record's ask is left as it is. A
 // tree that lingers tells nobody, and neither does a step whose role nobody defines for the issue
-// (lostRole, deploymentOf), as mergeForwardWorker tells it nothing. Nor is a worker held whose
+// (lostRole over d, the deployment the caller holds, and the plan's roles where d alone loses it:
+// lostOn), as mergeForwardWorker tells it nothing. Nor is a worker held whose
 // claim is the asked role's, one agent on both steps as the steps of one key make it
 // (dispatch://INFRA-4112 R5): the ask covers the hold, which would tell that agent to wait for a
 // merge that is its own to make, as mergeForward names that claim once, with the ask
 // (addressRoles), and the ready of each launch of that claim asks it again (askAgainAtLaunch).
-func (e *Engine) holdStartedWorker(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest) error {
+func (e *Engine) holdStartedWorker(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest, d plan.Deployment) error {
 	if pr == nil {
 		return nil
 	}
@@ -747,7 +733,7 @@ func (e *Engine) holdStartedWorker(ctx context.Context, tx pgx.Tx, issue record.
 	if !held {
 		return nil
 	}
-	if d, err := deploymentOf(ctx, e.store, tx, issue, e.cfg.Deployment); err != nil || lostRole(worker, d) {
+	if lost, err := lostOn(ctx, e.store, tx, issue, d, func(d plan.Deployment) bool { return lostRole(worker, d) }); err != nil || lost {
 		return err
 	}
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
@@ -757,7 +743,7 @@ func (e *Engine) holdStartedWorker(ctx context.Context, tx pgx.Tx, issue record.
 	if one, err := e.oneAgent(ctx, tx, issue, worker, asked.Asked()); err != nil || one {
 		return err
 	}
-	if err := e.tellRole(ctx, tx, issue, pr, worker, record.MergeForwardHold, asked.Why); err != nil {
+	if err := e.tellRole(ctx, tx, issue, pr, worker, record.MergeForwardHold, asked.Why, d); err != nil {
 		return err
 	}
 	e.logOnCommit(ctx, "workflow: a worker waits for a merge forward another role was asked", "issue", issue.Key, "tree", issue.Tree,
@@ -868,7 +854,8 @@ func (e *Engine) mergeForwardLanded(ctx context.Context, tx pgx.Tx, issue record
 	}
 	landing := record.MergeForwardMessage{Head: asked.Head, Landed: pr.HeadSHA, Base: asked.Base, Phase: at, PullRequest: pr.Number, Why: asked.Why}
 	messages := make([]record.MergeForwardMessage, 0, 2)
-	worker, told := e.mergeForwardWorker(issue, at, record.MergeForwardLanded, w.deployment(e.cfg.Deployment))
+	d := w.deployment(e.cfg.Deployment)
+	worker, told := e.mergeForwardWorker(issue, at, record.MergeForwardLanded, d)
 	// The reviewer as the worker is told the review alone, which covers the landed.
 	if told && record.MergeForwardOwedAt(*asked, issue, at) && (!review || worker != claim.RoleReviewer) {
 		// The agent that pushed the merge it was asked for is told nothing of it.
@@ -896,7 +883,7 @@ func (e *Engine) mergeForwardLanded(ctx context.Context, tx pgx.Tx, issue record
 	}
 	reviewAsked := false
 	for _, message := range messages {
-		sent, err := e.sendToWorker(ctx, tx, issue, message)
+		sent, err := e.sendToWorker(ctx, tx, issue, message, d)
 		if err != nil {
 			return err
 		}
@@ -922,7 +909,7 @@ func (e *Engine) mergeForwardLanded(ctx context.Context, tx pgx.Tx, issue record
 // of the issue's, and a message held for its released claim would bring that claim back (the
 // daemon's deliverHeld). The messages a merge forward sends the step's role all read it: its hold
 // when the ask is made (mergeForward) and at each start (holdSentWorker, and holdStartedWorker
-// through the same lostRole), and its landed (mergeForwardLanded); a row of any of them queued
+// through the same lostRole, lostOn), and its landed (mergeForwardLanded); a row of any of them queued
 // before a restart that dropped the role is ended by leftMergeForwardAt.
 func (e *Engine) mergeForwardWorker(issue record.Issue, at phase.Phase, step record.MergeForwardStep, d plan.Deployment) (claim.Role, bool) {
 	worker, reaches := record.MergeForwardWorker(step, issue, at)
@@ -941,15 +928,32 @@ func isAsked(asked roleRecipient, named bool, to addressedRole) bool {
 }
 
 // deploymentOf is d as issue reads it at its generation: d's roles and each role the plan of that
-// generation defines (planDeployment over record.Store.Plan's roles), so neither a role of the plan
-// in force nor an agent named for one is a role the deployment lost (lostRole, lostSlot), as a walk
-// of the issue reads it (Walk.deployment). A generation with no plan rows is d.
+// generation defines (planDeployment over record.Store.PlanRoleDefinitions, the roles' names, types
+// and models alone), so neither a role of the plan in force nor an agent named for one is a role
+// the deployment lost (lostRole, lostSlot), as a walk of the issue reads it (Walk.deployment). A
+// generation whose plan defines no role is d.
 func deploymentOf(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, d plan.Deployment) (plan.Deployment, error) {
-	stored, err := store.Plan(ctx, tx, issue.Key, issue.Generation)
-	if err != nil || stored == nil {
+	roles, err := store.PlanRoleDefinitions(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
 		return d, err
 	}
-	return planDeployment(stored.Roles, d), nil
+	return planDeployment(roles, d), nil
+}
+
+// lostOn says whether lost, a test of a deployment by lostRole or lostSlot of the caller's role or
+// claim, holds of d as issue reads it (deploymentOf). d is the deployment the caller holds: the
+// engine's or the executing daemon's own, or one that holds the plan's roles already
+// (Walk.deployment). The plan only adds roles to a deployment, and a role or a slot that d keeps
+// every deployment with more roles keeps too, so the plan is read only where d alone says lost.
+func lostOn(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, d plan.Deployment, lost func(plan.Deployment) bool) (bool, error) {
+	if !lost(d) {
+		return false, nil
+	}
+	planned, err := deploymentOf(ctx, store, tx, issue, d)
+	if err != nil {
+		return false, err
+	}
+	return lost(planned), nil
 }
 
 // lostRole says whether role is a role nobody in deployment defines: one a daemon restarted
@@ -996,7 +1000,8 @@ func lostSlot(token claim.Token, deployment plan.Deployment) bool {
 // of step to role about the merge forward asked of head is no longer to be delivered
 // (leftMergeForwardAt), "" while it is; deployment is the roles of a step the reading daemon's
 // settings define, which its engine reads too, and the roles the plan of the issue's generation
-// defines are read here beside them (deploymentOf). An issue the record does not hold is a nil issue,
+// defines are read beside them where deployment alone loses the role or the claim's slot
+// (deploymentOf). An issue the record does not hold is a nil issue,
 // no pull request and no reason. The daemon's executor is its one caller: it reads the rule in one
 // transaction at each attempt of a row, just before it delivers (the daemon's mergeForwardMessage),
 // so the executor judges each queued row by this rule, and no row outlives the state it was written
@@ -1019,8 +1024,10 @@ func MergeForwardAt(ctx context.Context, store record.Store, tx pgx.Tx, deployme
 	if err != nil {
 		return nil, nil, "", err
 	}
-	if deployment, err = deploymentOf(ctx, store, tx, *issue, deployment); err != nil {
-		return nil, nil, "", err
+	if lostRole(role, deployment) || lostSlot(token, deployment) {
+		if deployment, err = deploymentOf(ctx, store, tx, *issue, deployment); err != nil {
+			return nil, nil, "", err
+		}
 	}
 	return issue, pr, leftMergeForwardAt(*issue, lingers, pr, deployment, role, token, step, head), nil
 }

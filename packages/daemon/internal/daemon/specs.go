@@ -394,10 +394,7 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 // is the error, and nothing is logged. A read of the plan that fails is the error too, as it is
 // for the launch's own resolution of c's role (resolveClaimRole).
 func (s specs) roleIdentities(ctx context.Context, c supervise.Claim, repository ghrepo.Repository, app appauth.AppRole, own runtime.GitIdentity) (map[claim.Role]runtime.GitIdentity, error) {
-	apps := appauth.RoleApps{Deployed: deploymentApps(s.roles)}
-	if s.planRole != nil {
-		apps = roleApps(apps.Deployed, s.planRole)
-	}
+	apps := roleApps(deploymentApps(s.roles), s.planRole)
 	roles := slices.Clone(claim.Roles)
 	for _, role := range s.roles {
 		roles = append(roles, role.Name)

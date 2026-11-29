@@ -649,16 +649,17 @@ func (r *Runtime) writeLaunchCredential(ctx context.Context, pod *corev1.Pod, sp
 // as (runtime.SlotRoles) against that of the slot's own name, the role a slot of a pod the release
 // before built ran as, and that of the role the slot's last launch recorded on its Secret
 // (launchedRoleAnnotation), where it records one. A role that acts as no App the deployment or the
-// plan of the claim's issue defines is another App (appauth.RoleApps.Of). It reads the slot's
-// Secret and writes nothing; relaunch asks it only of a launcher that does not wait for a start's
-// credential.
+// plan of the claim's issue defines (appauth.ErrRoleNotDefined) is another App
+// (appauth.RoleApps.Of). It reads the slot's Secret and writes nothing; relaunch asks it only of a
+// launcher that does not wait for a start's credential.
 //
 // runtime.SlotRoles asks the runtime's ActsAs once, for the claim, and answers the rule each role
 // read here is judged by, which is the rule one role is judged by at a launch or a refresh
 // (runtime.SlotRole): an ActsAs that gives the claim a role gives it for every role read here. A
-// failed ask, or a failed read of the Secret, is an error the launch retries, never a slot read as
-// starting another App: that answer holds the launch for the pod's update round
-// (runtime.AwaitsPodUpdate), which a read that failed for a moment must not cost.
+// failed ask, a failed read of the Secret, or a failed read of the plan of a role the slot held, is
+// an error the launch retries, never a slot read as starting another App: that answer holds the
+// launch for the pod's update round (runtime.AwaitsPodUpdate), which a read that failed for a
+// moment must not cost.
 func (r *Runtime) slotAppChanges(ctx context.Context, pod *corev1.Pod, spec runtime.SpawnSpec) (bool, error) {
 	slotRole, err := runtime.SlotRoles(ctx, r.actsAs, spec.Claim)
 	if err != nil {
@@ -681,7 +682,11 @@ func (r *Runtime) slotAppChanges(ctx context.Context, pod *corev1.Pod, spec runt
 		held = append(held, launched)
 	}
 	for _, role := range held {
-		if was, err := appOf(role); err != nil || was != app {
+		was, err := appOf(role)
+		if err != nil && !errors.Is(err, appauth.ErrRoleNotDefined) {
+			return false, err
+		}
+		if err != nil || was != app {
 			return true, nil
 		}
 	}

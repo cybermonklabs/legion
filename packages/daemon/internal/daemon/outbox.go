@@ -3517,9 +3517,10 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// this row, before it creates, retrees or hands anything to a claim: a launch into that pod
 		// would replace it with the issue's disk, and only the pod's update round or its release may.
 		// The claim runs in the slot of its agent (claim.Token.Slot), which need not be its step's
-		// role, whose own resources the launch needs too. A token that names no slot runs in no pod,
-		// and the start is refused. A start with no task of an agent the plan in force no longer
-		// names finishes without a wait (agentLeftItsPlan).
+		// role, whose own resources the launch needs too, unless the issue's plan defines that role,
+		// which has none (roleWaitsForItsPod). A token that names no slot runs in no pod, and the
+		// start is refused. A start with no task of an agent the plan in force no longer names
+		// finishes without a wait (agentLeftItsPlan).
 		slot, ok := token.Slot()
 		if !ok {
 			return fmt.Errorf("start %s of %s: its claim token %s names no slot of a pod", payload.Role, issue.Key, token)
@@ -5601,6 +5602,13 @@ func (r *outbox) mergerWaitsForTheDesignGate(ctx context.Context, issue record.I
 // drift — the start creates the claim, whose launch builds the new pod with every slot. A runtime
 // with no pods answers nothing, and the start goes on as before.
 //
+// A role the issue's plan defines has no pod resources of its own: it takes none of the settings
+// the deployment keys by its name (runtime.SpawnSpec.PlanRole), and it acts as the App of its type
+// in the slot it runs in. So a start of its step is judged by the slot alone: a keyed agent that
+// runs it in the slot of another role (`implementer:a prober:a`) needs no slot named for it, which
+// no build and no drift gives the pod, and a wait for one would never end. The plan is read
+// (planRoleReader.of) only where the pod lacks the step's role and the slot is another name.
+//
 // Its caller finishes, before it asks this, a start that carries no task of an agent the plan in
 // force names at no step (agentLeftItsPlan): no round opens for that agent's slot.
 //
@@ -5621,13 +5629,24 @@ func (r *outbox) roleWaitsForItsPod(ctx context.Context, row record.OutboxRow, i
 		return nil
 	}
 	var pod string
-	lacking := runtime.PodLacks(func(name claim.Role) bool {
+	lacks := func(name claim.Role) bool {
 		uid, lacks := podRoles.PodLacksRole(issue.Key, name)
 		if lacks {
 			pod = uid
 		}
 		return lacks
-	}, slot, role)
+	}
+	judged := role
+	if claim.Role(slot) != role && lacks(role) {
+		_, planned, err := planRoleOf(r.supervisor.store).of(ctx, issue.Key, role)
+		if err != nil {
+			return fmt.Errorf("start %s of %s: %w", role, issue.Key, err)
+		}
+		if planned {
+			judged = claim.Role(slot)
+		}
+	}
+	lacking := runtime.PodLacks(lacks, slot, judged)
 	if lacking == "" {
 		return nil
 	}

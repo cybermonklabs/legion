@@ -58,7 +58,7 @@ func seedStepsPlanDefining(t *testing.T, pool *pgxpool.Pool, key string, generat
 	var definedRows []record.PlanRole
 	for name, typ := range defined {
 		roles[name] = plan.RoleDef{Name: name, Type: typ}
-		definedRows = append(definedRows, record.PlanRole{Issue: key, Generation: generation, Role: name, PlanVersion: 2, Type: string(typ)})
+		definedRows = append(definedRows, record.PlanRole{Issue: key, Generation: generation, Role: name, PlanVersion: 2, Type: typ})
 	}
 	steps := make([]record.PlanStep, 0, len(words))
 	for i, word := range words {

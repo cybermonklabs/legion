@@ -505,7 +505,8 @@ type PlanSlotsDrift interface {
 // where it holds both. An empty slot, a token that names no agent, asks the role alone. It is the
 // one decision of what a pod lacks: the outbox's start waits on it before it creates or re-roles a
 // claim, and the Sandbox runtime refuses a launch into a kept pod on it, each naming what it
-// answers.
+// answers. Each asks the slot for role where the step's role is one the issue's plan defines
+// (SpawnSpec.PlanRole), which has no pod resources of its own, so the slot alone is judged.
 func PodLacks(lacks func(name claim.Role) bool, slot claim.Agent, role claim.Role) string {
 	lacksRole := lacks(role)
 	if claim.Role(slot) == role {

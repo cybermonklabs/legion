@@ -149,6 +149,12 @@ func (s *supervision) refreshStalePlugins(ctx context.Context, claims []supervis
 		if m, supervised := s.supervisor.Machine(c.Token); supervised {
 			c = m.Published()
 		}
+		// A claim a parked wake holds is passed over before its read on a daemon that can relaunch
+		// onto a plugin: nothing below posts it. A daemon that can relaunch onto none still reads
+		// every claim, and logs a read that fails (TestTheStalePluginPassLogsAFailedReadOnlyWhileTheDaemonRuns).
+		if s.plan.pluginRelaunchable && parked[c.Token] {
+			continue
+		}
 		stale, err := staleForTheLane(ctx, c, noInstall)
 		if err != nil {
 			if ctx.Err() != nil {
@@ -167,9 +173,6 @@ func (s *supervision) refreshStalePlugins(ctx context.Context, claims []supervis
 				s.log.Error(supervise.NoPluginSourceMessage,
 					"claim", c.Token, "incarnation", c.Locator.Incarnation, "pluginContract", c.PluginContract, "daemonApiVersion", api.DaemonAPIVersion())
 			}
-			continue
-		}
-		if parked[c.Token] {
 			continue
 		}
 		// The two posts that take no credit, each for the reason above it: the controller's
@@ -245,14 +248,7 @@ func staleForTheLane(ctx context.Context, c supervise.Claim, noPluginInstall fun
 	if c.Session == "" || c.PluginContract == api.DaemonAPIVersion() || !supervise.HoldsCapability(c.State) || c.InPodRound() {
 		return false, nil
 	}
-	if noPluginInstall == nil {
-		return true, nil
-	}
-	none, err := noPluginInstall(ctx, c)
-	if err != nil {
-		return false, err
-	}
-	return !none, nil
+	return supervise.InstallsPlugin(ctx, c, noPluginInstall)
 }
 
 // claimsToRefresh is how many of claims the stale-plugin lane still has to relaunch onto this

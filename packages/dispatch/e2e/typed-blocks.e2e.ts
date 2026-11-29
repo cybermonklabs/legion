@@ -10,9 +10,9 @@ import {
   builtSchemaVersion,
   makeStagedTypeCreatable,
   restoreStagedType,
+  STAGED_TYPE_REFUSAL,
   servedStagedCreatableSince,
   shippedStagedCreatableSince,
-  STAGED_TYPE_REFUSAL,
 } from "./block-schema";
 import { documentEditor } from "./editor";
 import { expect, type Locator, test } from "./test";

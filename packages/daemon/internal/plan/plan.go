@@ -529,13 +529,15 @@ func movesBackOf(most int) map[string]bool {
 var stepKeys = []string{"", "owner", "a"}
 
 // eachTakenTask calls take with the steps of each task of 1 to most steps that Refusals takes, each
-// step of one of Legion's five roles or of two roles of a deployment, with each key of stepKeys. A
-// role may stand at any number of those steps: the two checks alone judge which steps, which keys
-// and which repeats of a role a task takes.
+// step of one of Legion's five roles or of two roles of a deployment, with each key of stepKeys. The
+// deployment's roles run on the harness Legion's do, as every role of a deployment that sets no
+// worker_backends does, so a key across one of them and one of Legion's roles is one agent on one
+// harness. A role may stand at any number of those steps: the two checks alone judge which steps,
+// which keys and which repeats of a role a task takes.
 func eachTakenTask(most int, take func(steps []Step)) {
 	roles := slices.Clone(builtinRoles)
 	for _, name := range []string{"deployment-a", "deployment-b"} {
-		roles = append(roles, RoleDef{Name: name, Type: TypeTesting})
+		roles = append(roles, RoleDef{Name: name, Type: TypeTesting, Backend: planRoleBackend})
 	}
 	d := Deployment{Roles: map[string]RoleDef{}}
 	for _, role := range roles {

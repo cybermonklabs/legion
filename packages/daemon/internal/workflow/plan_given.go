@@ -460,9 +460,7 @@ func heldPlan(stored *record.StoredPlan) plan.Plan {
 		}
 		held.Tasks = append(held.Tasks, block)
 	}
-	for _, role := range stored.Roles {
-		held.Roles = append(held.Roles, role.PlanRole())
-	}
+	held.Roles = record.PlanRoles(stored.Roles)
 	return held
 }
 
@@ -500,7 +498,7 @@ func roleRows(fact intake.PlanGiven) []record.PlanRole {
 	roles := make([]record.PlanRole, len(fact.Plan.Roles))
 	for i, role := range fact.Plan.Roles {
 		roles[i] = record.PlanRole{Issue: fact.Issue, Generation: fact.Generation, Role: role.Name, PlanVersion: fact.Plan.Version,
-			Type: string(role.Type), Model: role.Model, Prompt: role.Prompt}
+			Type: role.Type, Model: role.Model, Prompt: role.Prompt}
 	}
 	return roles
 }

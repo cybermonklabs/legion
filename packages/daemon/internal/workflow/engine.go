@@ -2297,12 +2297,14 @@ func (e *Engine) queueRefusedStart(ctx context.Context, tx pgx.Tx, issue record.
 		return nil
 	}
 	// A role the plan in force of the issue defines is no role the deployment lost, nor is an agent
-	// named for one (deploymentOf).
-	d, err := deploymentOf(ctx, e.store, tx, issue, e.cfg.Deployment)
+	// named for one (lostOn, which reads the plan only where the deployment alone loses either).
+	lost, err := lostOn(ctx, e.store, tx, issue, e.cfg.Deployment, func(d plan.Deployment) bool {
+		return lostRole(fact.Role, d) || lostSlot(fact.Claim, d)
+	})
 	if err != nil {
 		return err
 	}
-	if lostRole(fact.Role, d) || lostSlot(fact.Claim, d) {
+	if lost {
 		e.logOnCommit(ctx, "workflow: no start is queued for a refused launch of a claim whose role or slot the deployment no longer defines",
 			"issue", issue.Key, "role", fact.Role, "claim", fact.Claim)
 		return nil
@@ -2877,7 +2879,7 @@ func (e *Engine) retryPhase(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	// worker it starts again is asked at the ready of that worker's new launch
 	// (askAgainAtLaunch). Then it queues the reconcile of the tree's news as a move does after its
 	// start (queueMovedNews).
-	if err := e.holdStartedWorker(ctx, tx, issue, pr); err != nil {
+	if err := e.holdStartedWorker(ctx, tx, issue, pr, e.cfg.Deployment); err != nil {
 		return "", err
 	}
 	return from, e.queueMovedNews(ctx, tx, issue)
@@ -3585,7 +3587,7 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	// the round the move opened on its role's row, so each prompt names the claim of the agent that
 	// works its role's step in that round (fireHook).
 	if backwardMoves != nil {
-		if err := e.fireWorkBackHooks(ctx, tx, issue, from, row.To, backwardMoves, pr); err != nil {
+		if err := e.fireWorkBackHooks(ctx, tx, issue, w, from, row.To, backwardMoves, pr); err != nil {
 			return err
 		}
 	}
