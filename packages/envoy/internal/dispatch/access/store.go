@@ -450,7 +450,7 @@ func SetVisibility(ctx context.Context, tx pgx.Tx, bucket *BucketWrite, ev *even
 		return model.ProjectAccess{}, model.Event{}, err
 	}
 	var closed bool
-	if err := tx.QueryRow(ctx, `select `+closedToDeveloperBoxesSQL("p")+` from projects p where p.key = $1`, key).Scan(&closed); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	if err := tx.QueryRow(ctx, `select `+ClosedToDeveloperBoxesSQL("p")+` from projects p where p.key = $1`, key).Scan(&closed); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("read whether project %s is closing or private: %w", key, err)
 	}
 	if err := updateProject(ctx, tx, key, `update projects set visibility = $2, closing_since = null where key = $1`, visibility); err != nil {
@@ -518,7 +518,7 @@ func SetSlackChannels(ctx context.Context, tx pgx.Tx, bucket *BucketWrite, ev *e
 		return model.ProjectAccess{}, model.Event{}, err
 	}
 	var closed bool
-	err := tx.QueryRow(ctx, `select `+closedToDeveloperBoxesSQL("p")+` from projects p where p.key = $1`, key).Scan(&closed)
+	err := tx.QueryRow(ctx, `select `+ClosedToDeveloperBoxesSQL("p")+` from projects p where p.key = $1`, key).Scan(&closed)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("%w: %s", ErrProjectNotFound, key)
 	}
@@ -595,13 +595,13 @@ func (refusal slackChannelShared) Error() string {
 func (slackChannelShared) Unwrap() error { return ErrSlackChannelShared }
 
 // SharedSlackChannel answers the first of channels, by id, that a closing or private project other
-// than key lists (closedToDeveloperBoxesSQL), and that project, the first by key when several do;
+// than key lists (ClosedToDeveloperBoxesSQL), and that project, the first by key when several do;
 // "" for both when none does. A closing project counts as private, since its key is in the bucket
 // envoy_private_projects, whose values name each channel once.
 func SharedSlackChannel(ctx context.Context, q Querier, key string, channels []string) (channel, other string, err error) {
 	err = q.QueryRow(ctx, `
 		select p.key, c from projects p, unnest(p.slack_channels) c
-		where `+closedToDeveloperBoxesSQL("p")+` and p.key <> $1 and c = any($2)
+		where `+ClosedToDeveloperBoxesSQL("p")+` and p.key <> $1 and c = any($2)
 		order by c, p.key limit 1
 	`, key, channels).Scan(&other, &channel)
 	if errors.Is(err, pgx.ErrNoRows) {

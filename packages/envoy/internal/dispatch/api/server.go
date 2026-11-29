@@ -27,6 +27,7 @@ import (
 	"golang.org/x/sync/singleflight"
 
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -86,10 +87,12 @@ type ServiceTokenVerifier interface {
 // (*bus.Client) where the deployment has NATS, and an AgentPublishRecorder in a test process that
 // has none.
 type AgentPublisher interface {
-	// PublishReportingDuplicateWithin publishes the envelope and returns once the stream has
-	// acknowledged it, reporting whether the stream already held it. ctx bounds the whole publish,
-	// and a publish whose ctx has ended sends nothing.
-	PublishReportingDuplicateWithin(context.Context, contracts.Envelope) (bool, error)
+	// PublishStoredAck publishes item on subject, which differs from item.Topic for a message of a
+	// closing or private project (the private form of the session's subject), under msgID as its
+	// Nats-Msg-Id, and returns once the stream has acknowledged it, with whether the stream already
+	// held it (bus.StoredAck.Duplicate). ctx bounds the whole publish, and a publish whose ctx has
+	// ended sends nothing.
+	PublishStoredAck(ctx context.Context, subject string, item contracts.Envelope, msgID string) (bus.StoredAck, error)
 }
 
 // Deps are the API's application dependencies.

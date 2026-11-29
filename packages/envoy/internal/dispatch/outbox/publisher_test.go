@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -106,7 +107,9 @@ var errMentionPending = errors.New("a mention's delivery is still undecided")
 // publish sends event to each of its destinations not in delivered, as a batch of that one event
 // would, one at a time - a role route forwarded to its holder as deps resolves it - and returns
 // every failure, each named by its destination, or errMentionPending when there is none and a
-// mentioned session's copy was held back.
+// mentioned session's copy was held back. It reads whether the event's project is closing or
+// private as the batch's read does (access.ClosedToDeveloperBoxesSQL, pendingEvent.private), and
+// sends in that project's form.
 func publish(ctx context.Context, deps Deps, event model.Event, slug string, routing routing, delivered map[string]struct{}) error {
 	if event.IssueKey == nil && event.ArtifactID == nil && event.Project == "" {
 		return nil
@@ -115,8 +118,14 @@ func publish(ctx context.Context, deps Deps, event model.Event, slug string, rou
 	if err != nil {
 		return err
 	}
+	var private string
+	if err := deps.Store.Pool.QueryRow(ctx, `
+		select coalesce((select p.key from projects p where p.key = $1 and `+access.ClosedToDeveloperBoxesSQL("p")+`), '')
+	`, event.Project).Scan(&private); err != nil {
+		return fmt.Errorf("read whether project %q is closing or private: %w", event.Project, err)
+	}
 	single := &batchEvent{
-		pendingEvent: pendingEvent{event: event, slug: slug, routing: routing},
+		pendingEvent: pendingEvent{event: event, slug: slug, routing: routing, private: private},
 		item:         item,
 		delivered:    delivered,
 	}
@@ -152,7 +161,7 @@ func publish(ctx context.Context, deps Deps, event model.Event, slug string, rou
 		var answer <-chan error
 		switch {
 		case dest.forward == nil:
-			answer = sender.PublishAsync(routed)
+			answer = publishInForm(sender, routed, single.private)
 		case dest.forward.skip != "":
 			continue
 		case dest.forward.err != nil:

@@ -13,12 +13,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// closedToDeveloperBoxesSQL is the one rule of a project closed to developer boxes, over its
+// ClosedToDeveloperBoxesSQL is the one rule of a project closed to developer boxes, over its
 // projects row p: in its closing state (closing_since, the start of its owner's switch to private)
 // or private. The membership answer carries it (Answer), and the secrets broker mints and renews no
-// developer-box token that lists such a project.
-func closedToDeveloperBoxesSQL(p string) string {
-	return `(` + p + `.closing_since is not null or ` + p + `.visibility = 'private')`
+// developer-box token that lists such a project. It is also the one rule of a project whose
+// messages Dispatch sends only in the private form, private.<P>.<S> (D8 of
+// dispatch://INFRA-6179): the outbox's batch read and fallback pass, and the API's queue for an
+// unknown session, read it.
+func ClosedToDeveloperBoxesSQL(p string) string {
+	return fragment("ClosedToDeveloperBoxesSQL", `(`+p+`.closing_since is not null or `+p+`.visibility = 'private')`)
 }
 
 // Closing is a project's access as a switch to private reads it under the project's owner lock,
