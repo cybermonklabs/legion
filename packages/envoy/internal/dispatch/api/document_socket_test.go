@@ -421,15 +421,18 @@ func TestADocumentSocketNeverReadsABearerThatIsNotDPoP(t *testing.T) {
 	}
 }
 
-// A token that names no person opens a read-only socket, whichever shape it is: a service's token
-// (serviceOnlyToken) and an account entry's token naming no person and no project
-// (personlessAccountToken), which the edits route lets write under its account. On an open issue's
-// spec, a document no project limit or spec-writer rule keeps either from, each socket's token
-// message is answered readonly and an edit it sends is neither taken nor stored.
+// A token that names no person opens a read-only socket, whichever kind it is: a service's token
+// (serviceOnlyToken), an account entry's token naming no person and no project
+// (personlessAccountToken), and a job's token naming a service and no person, scoped to project
+// BRK (liveJobNamedToken). The edits route refuses the service's token every write
+// (writeNeedsASignedInPerson) and lets the account entry's and the job's write under their service
+// (writesAsItsService). On an open issue's spec in the public project TEST, a document no project
+// limit or spec-writer rule keeps any of them from, each socket's token message is answered
+// readonly and an edit it sends is neither taken nor stored.
 //
-// Controls: every broker token's socket admitted writable fails both cases, since their edit is
-// stored; the account entry's token given the edits route's answer (actsAsItsAccount) fails the
-// second.
+// Controls: every broker token's socket admitted writable fails all three cases, since each socket
+// is answered read-write and takes the edit; the account entry's token, or a job's token, given
+// the edits route's answer (writesAsItsService) fails its case the same way.
 func TestADocumentSocketOpensReadOnlyForATokenThatNamesNoPerson(t *testing.T) {
 	t.Parallel()
 	rig := newDocumentSocketTokenRig(t, time.Hour, nil)
@@ -440,6 +443,7 @@ func TestADocumentSocketOpensReadOnlyForATokenThatNamesNoPerson(t *testing.T) {
 	}{
 		{"a service's token", serviceOnlyToken},
 		{"an account entry's token naming no person", personlessAccountToken},
+		{"a job's token naming a service and no person", liveJobNamedToken},
 	} {
 		t.Run(token.name, func(t *testing.T) {
 			value := fmt.Sprintf("a-token-naming-no-person-%d", index)

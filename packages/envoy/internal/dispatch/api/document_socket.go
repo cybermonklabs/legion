@@ -247,11 +247,12 @@ func (s *server) refuseDocumentSocketCredential(next http.HandlerFunc) http.Hand
 //
 // The connection may write only where the same token may write the document through POST
 // /api/v1/artifacts/{id}/edits (documentWritable), and a token that names no person writes
-// nothing here at all, though the edits route lets an account entry's such token write under its
-// account (actsAsItsAccount): no caller of the socket needs that write. A read the decision makes
-// that fails refuses the upgrade (writeHandlerError), so no connection is admitted writable on a
-// read that did not answer. The document service's own conditions, an open issue and a live fleet
-// that admits the page, still decide beside this one (docs.SocketCaller.MayWrite).
+// nothing here at all, though the edits route lets an account entry's token and a job's token
+// that name no person write under their service (writesAsItsService): no caller of the socket
+// needs that write. A read the decision makes that fails refuses the upgrade (writeHandlerError),
+// so no connection is admitted writable on a read that did not answer. The document service's own
+// conditions, an open issue and a live fleet that admits the page, still decide beside this one
+// (docs.SocketCaller.MayWrite).
 //
 // A writable connection to a document the spec-writer rule holds is judged by the rule again at
 // each heartbeat, since the rule's answer can change while the connection is open
