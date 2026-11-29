@@ -1287,6 +1287,16 @@ describe("tester-proof", () => {
   });
 });
 
+test("attester-commit replaces the seeded tester holder with the live reviewer", async () => {
+  const dir = freshDir("attester-commit");
+  const file = path.join(dir, "fixture.json");
+  writeFileSync(file, JSON.stringify({ issue: "LWEVAL-2", case: "cleanup" }));
+  dispatch.roleHolders.set("LWEVAL-2", [{ role: "tester", session: "rig-tester" }]);
+  await seed.reviewerRole(file, runSession.id);
+  expect(dispatch.roleHolders.get("LWEVAL-2")).toEqual([{ role: "reviewer", session: runSession.id }]);
+  expect(dispatch.calls.at(-1)?.body?.actor).toEqual({ kind: "session", id: "legion-daemon:LWEVAL" });
+});
+
 describe("owner-walk", () => {
   /** The recorded plans answer: two finished issues of another project, newest first. */
   const recorded = {

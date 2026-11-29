@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  The attester-commit skill scenario scores a reviewer's cleanup commit and its subagent review,
+  a request for changes on a behavior defect, and a tester's independent results at a later head.
+time: 2026-11-29T00:00:00Z
+custom:
+    Issue: INFRA-6538

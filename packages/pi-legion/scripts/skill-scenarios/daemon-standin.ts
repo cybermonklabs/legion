@@ -114,7 +114,7 @@ import {
 
 const GRANT_TTL_MS = 60_000;
 const USAGE =
-  "usage: bun daemon-standin.ts <port> <log file> <boot token file> <project> <issue> <role> <repository> <default branch> [<phase>] [--tree <root>] [--issues <file>] [--label <checkout>] [--dispatch <url> <token file>]";
+  "usage: bun daemon-standin.ts <port> <log file> <boot token file> <project> <issue> <role> <repository> <default branch> [<phase>] [--tree <root>] [--issues <file>] [--label <checkout>] [--dispatch <url> <token file>] [--pull-request <number> <head>]";
 
 function refuse(message: string): never {
   console.error(message);
@@ -136,6 +136,7 @@ const options: {
   label?: string;
   dispatchUrl?: string;
   dispatchTokenFile?: string;
+  pullRequest?: { number: number; head: string };
 } = {};
 const optionWords = firstOption < 0 ? [] : words.slice(firstOption);
 const take = (option: string): string => {
@@ -159,6 +160,14 @@ while (optionWords.length > 0) {
       options.dispatchUrl = take(option);
       options.dispatchTokenFile = take(option);
       break;
+    case "--pull-request": {
+      const number = Number(take(option));
+      const head = take(option);
+      if (!Number.isSafeInteger(number) || number < 1 || !/^[0-9a-f]{40}$/.test(head))
+        refuse(`${option} needs a positive PR number and a full commit SHA`);
+      options.pullRequest = { number, head };
+      break;
+    }
     default:
       refuse(`${option} is no option of the stand-in; ${USAGE}`);
   }
@@ -300,6 +309,9 @@ const stateParse = LegionStateResponse.safeParse({
         repo: repository,
         defaultBranch,
         workers: {},
+        ...(each.key === issue && options.pullRequest !== undefined
+          ? { pullRequest: { ...options.pullRequest, repo: repository, state: "open", mergeState: "clean" } }
+          : {}),
       },
     ])
   ),

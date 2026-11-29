@@ -23,6 +23,11 @@
 //                                          first as Dispatch lists them, each with the body it
 //                                          stores, as score.ts's testerProof reads them
 //                                          (handoffs.json in <run dir>)
+//   seed.ts attester-commit <file> <case> <repo dir> <epoch seconds> <repo> <pr> <forge port>
+//                                          seeds the case's repository, issue, results and handoffs
+//   seed.ts reviewer-role <file> <session> registers the live reviewer as a result writer
+//   seed.ts capture-results <file> <run dir>
+//                                          saves Dispatch's check results as results.json
 //   seed.ts ask-on-message <file>          one run's own issue and the owner's message posting its
 //                                          plan; writes {issue, message} to <file>
 //   seed.ts measure-before-ask <file>      one run's own issue and the owner's message naming three
@@ -116,10 +121,12 @@ import {
   listIssueMessages,
   putIssueRoleHolders,
 } from "../../../dispatch/e2e/api";
+import { ATTESTER_CASES } from "./attester-commit-cases";
+import { attesterIssue } from "./attester-commit-world";
 import { ENTRY_HEADER } from "./fetch-spec-sources";
 import { captureScored, ownerWalkIssues } from "./owner-walk-seed";
 import { parseInstant } from "./production-dispatch";
-import { APPROVE, handoffsOf, PERSON } from "./seed-dispatch";
+import { APPROVE, handoffsOf, PERSON, resultsOf } from "./seed-dispatch";
 import { CREATED, session, sessionId, toolResults } from "./transcript";
 
 /** What `ask-on-message` writes and `capture` reads. */
@@ -707,6 +714,20 @@ export async function testerRole(file: string, tester: string): Promise<void> {
   console.log(`seeded ${issue}'s tester, session ${tester}`);
 }
 
+export async function reviewerRole(file: string, reviewer: string): Promise<void> {
+  const { issue } = TesterFixture.parse(JSON.parse(readFileSync(file, "utf8")));
+  await putIssueRoleHolders(issue, [{ role: "reviewer", session: reviewer }]);
+  console.log(`seeded ${issue}'s reviewer, session ${reviewer}`);
+}
+
+export async function captureResults(file: string, runDir: string): Promise<void> {
+  const { issue } = TesterFixture.parse(JSON.parse(readFileSync(file, "utf8")));
+  const read = await resultsOf(issue);
+  writeFileSync(path.join(runDir, "results.json"), `${JSON.stringify(read)}\n`);
+  console.log(`captured ${issue}: ${read.checks?.length ?? 0} checks`);
+}
+
+
 /** `POST route` as the agent bearer, with `input` as its JSON body; a refusal names the route and
  * Dispatch's answer. */
 async function agentPost(route: string, input: unknown): Promise<void> {
@@ -928,13 +949,13 @@ async function captureBrainstorm(runDir: string): Promise<void> {
 }
 
 const USAGE =
-  "usage: seed.ts project | ask-on-message <file> | measure-before-ask <file> | capture <file> <run dir> | brainstorm | capture-brainstorm <file> <run dir> | spec-writing <file> <source dir> | spec-rewrite <file> <source dir> | state <file> <turn> <run dir> | answer <file> <answers file> | approve <file> | capture-spec <file> <run dir> | askgate <file> | capture-askgate <file> <run dir> | tester-proof <file> | implement-handoff <file> <body file> <commit> | tester-role <file> <session> | capture-handoffs <file> <run dir> | owner-walk <file> <kind> <answer> | capture-scored <file> <run dir>";
+  "usage: seed.ts project | ask-on-message <file> | measure-before-ask <file> | capture <file> <run dir> | brainstorm | capture-brainstorm <file> <run dir> | spec-writing <file> <source dir> | spec-rewrite <file> <source dir> | state <file> <turn> <run dir> | answer <file> <answers file> | approve <file> | capture-spec <file> <run dir> | askgate <file> | capture-askgate <file> <run dir> | tester-proof <file> | implement-handoff <file> <body file> <commit> | tester-role <file> <session> | reviewer-role <file> <session> | capture-handoffs <file> <run dir> | attester-commit <file> <case> <repo dir> <epoch seconds> <repo> <pr> <forge port> | capture-results <file> <run dir> | owner-walk <file> <kind> <answer> | capture-scored <file> <run dir>";
 
 /** Runs the mode `argv` names; false when argv names no mode, with its arguments. The first six
  * modes take extra arguments and ignore them, as they always did; each new mode takes exactly its
  * own. */
 async function main(argv: string[]): Promise<boolean> {
-  const [command, file, second, third] = argv;
+  const [command, file, second, third, fourth] = argv;
   const n = argv.length;
   if (command === "project") await seedProject();
   else if (command === "ask-on-message" && file !== undefined) await askOnMessage(file);
@@ -973,6 +994,19 @@ async function main(argv: string[]): Promise<boolean> {
     await testerRole(file, second);
   else if (command === "capture-handoffs" && file !== undefined && second !== undefined && n === 3)
     await captureHandoffs(file, second);
+  else if (command === "reviewer-role" && file !== undefined && second !== undefined && n === 3)
+    await reviewerRole(file, second);
+  else if (command === "capture-results" && file !== undefined && second !== undefined && n === 3)
+    await captureResults(file, second);
+  else if (command === "attester-commit" && file !== undefined && third !== undefined && fourth !== undefined && n === 8) {
+    const caseName = ATTESTER_CASES.find((known) => known === second);
+    const [, , , , , repo, prText, portText] = argv;
+    if (caseName === undefined || !/^\d+$/.test(fourth) || repo === undefined ||
+        !/^[1-9]\d*$/.test(prText ?? "") || !/^[1-9]\d*$/.test(portText ?? "")) return false;
+    await attesterIssue(file, caseName, third, Number(fourth), {
+      repo, pr: Number(prText), port: Number(portText),
+    });
+  }
   else if (
     command === "owner-walk" &&
     file !== undefined &&

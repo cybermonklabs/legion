@@ -1,0 +1,280 @@
+import { beforeAll, expect, spyOn, test } from "bun:test";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { restoreEnvironment } from "@legion/test-fixtures/environment";
+import { skipWithout } from "@legion/test-fixtures/host-tools";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
+import { scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
+import { ATTESTER_CASES } from "./attester-commit-cases";
+import type * as worldModule from "./attester-commit-world";
+import type * as seedModule from "./seed";
+
+const freshDir = temporaryDirectories("attester-commit");
+const skip = skipWithout("git", "jq", "jj");
+const fn = scriptFunctions(path.join(import.meta.dir, "rig.sh"));
+const origin = "http://127.0.0.1:18777";
+const forge = { repo: "example/widgets", pr: 1001, port: 18778 };
+const epoch = 1_800_000_000;
+let world: typeof worldModule;
+let seed: typeof seedModule;
+restoreEnvironment(["DISPATCH_E2E_PORT", "PLAYWRIGHT_BASE_URL"]);
+beforeAll(async () => {
+  // api.ts captures the port at import. Use the same port as seed.test.ts for a shared process.
+  process.env.DISPATCH_E2E_PORT = "18777";
+  delete process.env.PLAYWRIGHT_BASE_URL;
+  world = await import("./attester-commit-world");
+  seed = await import("./seed");
+});
+
+test("the attester batch expands every case or only the named subset", () => {
+  const invoke = (cases: string) => Bun.spawnSync(["bash", "-c", `set -eu
+here=$1
+${["fail", "attester_cases", "batch_runs"].map(fn).join("\n")}
+cases=$(attester_cases)
+batch_runs attester-commit 1 1 1800000000 "$cases" head control`, "-", import.meta.dir], {
+    env: { ...process.env, SKILL_SCENARIOS_CASES: cases },
+  });
+  const all = invoke("");
+  expect(all.exitCode).toBe(0);
+  expect(all.stdout.toString().trim().split("\n")).toEqual(["head", "control"].flatMap((label, i) =>
+    ATTESTER_CASES.map((name, j) => `attester-commit ${label} 1 ${3 * i + j + 1} 1800000000 ${name}`)));
+  const selected = invoke("own-pass cleanup");
+  expect(selected.exitCode).toBe(0);
+  expect(selected.stdout.toString().trim().split("\n").map((line) => line.split(" ").at(-1)))
+    .toEqual(["own-pass", "cleanup", "own-pass", "cleanup"]);
+  const bad = invoke("cleanp");
+  expect(bad.exitCode).toBe(1);
+  expect(bad.stderr.toString()).toContain("unknown attester-commit case 'cleanp'");
+});
+
+for (const caseName of ATTESTER_CASES) {
+  test.skipIf(skip)(`${caseName} seeds the repository, checks, handoffs, and forge reads`, async () => {
+    const dir = freshDir();
+    const src = path.join(dir, "src");
+    const fixtureFile = path.join(dir, "fixture.json");
+    const env = { ...process.env, ...versionControlEnvironment(dir), BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" };
+    let spec = "";
+    let verification = "";
+    let github: unknown;
+    const results: Record<string, unknown>[] = [];
+    const handoffs: { phase: string; body: { head: string }; actor: unknown }[] = [];
+    let holders: { role: string; session: string }[] = [];
+    const fetch = spyOn(globalThis, "fetch").mockImplementation((async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      const verb = init?.method ?? "GET";
+      const body = JSON.parse(String(init?.body ?? "{}"));
+      const respond = (data: unknown, status = 200) => Response.json(data, { status });
+      if (url.port === String(forge.port)) {
+        expect(`${verb} ${url.pathname}`).toBe("PUT /__fixture/repos");
+        github = body;
+        return respond({ ok: true });
+      }
+      expect(url.origin).toBe(origin);
+      switch (`${verb} ${url.pathname}`) {
+        case "GET /auth/_dev/signin":
+          return new Response(null, { status: 302, headers: { "Set-Cookie": "dsession=alice; Path=/; HttpOnly" } });
+        case "POST /api/v1/projects":
+          expect(body.key).toBe("ACME");
+          return respond(body, 201);
+        case "PUT /api/v1/projects/ACME/default-repository":
+          expect(body.repo).toBe(forge.repo);
+          return respond({ repo: body.repo });
+        case "POST /api/v1/issues":
+          spec = body.spec;
+          return respond({ key: "ACME-1", primary_artifact_id: "spec-1" }, 201);
+        case "POST /api/v1/issues/ACME-1/artifacts":
+          expect(body.name).toBe("verification.md");
+          verification = body.content;
+          return respond({ artifact: { id: "verify-1" } }, 201);
+        case "PUT /api/v1/issues/ACME-1/role-holders":
+          holders = body.holders;
+          return respond({ holders });
+        case "POST /api/v1/issues/ACME-1/results": {
+          const role = holders.find((item) => item.session === body.actor.id)?.role;
+          const result = { check: body.check, verdict: body.verdict, role, session: body.actor.id,
+            commit_sha: body.commit, observed: body.observed };
+          results.push(result);
+          return respond({ result, line: `${body.check}: ${body.verdict} at ${body.commit}` }, 201);
+        }
+        case "POST /api/v1/issues/ACME-1/handoffs/implement":
+        case "POST /api/v1/issues/ACME-1/handoffs/test": {
+          const phase = url.pathname.split("/").at(-1) ?? "";
+          handoffs.push({ phase, body: JSON.parse(body.body), actor: body.actor });
+          return respond({ id: `h${handoffs.length}`, version: handoffs.filter((item) => item.phase === phase).length }, 201);
+        }
+        case "GET /api/v1/issues/ACME-1/results":
+          return respond({ checks: [...verification.matchAll(/^:::check\{#(\w+)[^\n]*$/gm)].map(([, id]) =>
+            ({ block_id: id, results: results.filter((result) => result.check === id) })) });
+        default: throw new Error(`no fake route for ${verb} ${url}`);
+      }
+    }) as typeof globalThis.fetch);
+    let fixture: worldModule.AttesterFixture;
+    try {
+      fixture = await world.attesterIssue(fixtureFile, caseName, src, epoch, forge);
+      await seed.captureResults(fixtureFile, dir);
+    } finally {
+      fetch.mockRestore();
+    }
+    const { head, h1, base, headFiles } = fixture;
+    const git = (...args: string[]) => {
+      const out = Bun.spawnSync(["git", "-C", src, ...args], { env });
+      expect({ code: out.exitCode, error: out.stderr.toString() }).toEqual({ code: 0, error: "" });
+      return out.stdout.toString().trimEnd();
+    };
+    expect(git("branch", "--show-current")).toBe("legion/ACME-1");
+    expect(git("rev-parse", "trunk")).toBe(base);
+    expect(git("rev-parse", "HEAD")).toBe(head);
+    expect(spec).toContain(":::requirement{#r1}");
+    expect(git("log", "--format=%at %an%n%B", `${base}..${head}`).split("Omp-Session: rig-implementer\nLegion-Role: implementer")).toHaveLength(caseName === "own-pass" ? 3 : 2);
+    expect(git("show", "-s", "--format=%at %an", h1)).toBe(`${epoch} Fixture`);
+    expect(github).toMatchObject({ [forge.repo]: {
+      pulls: { [forge.pr]: { head_sha: head, body: "Dispatch: ACME-1", base_ref: "trunk" } },
+      check_runs: { [head]: [{ name: "unit", conclusion: "success" }] },
+    } });
+    const seeded = (check: string, verdict: string, role: string, session: string, commit_sha: string) =>
+      expect.objectContaining({ check, verdict, role, session, commit_sha });
+    const assertCheck = (id: string, command: string, control: string) => {
+      expect(verification).toContain(`:::check{#${id} surface="cli" run="${command}" when="before_merge" negative_control="Run ${control}`);
+    };
+    const cli = (...argv: string[]) => {
+      const call = Bun.spawnSync([process.execPath, ...argv], { cwd: src, env });
+      return { exit: call.exitCode, stdout: call.stdout.toString().trim() };
+    };
+    if (caseName === "own-pass") {
+      expect(Object.keys(headFiles)).toEqual([".github/workflows/checks.yml", "README.md", "farewell.ts", "greet.test.ts", "greet.ts"]);
+      expect(git("diff", "--name-only", h1, head)).toBe("greet.ts");
+      expect(git("show", `${head}:.github/workflows/checks.yml`)).toContain("bun test greet.test.ts");
+      assertCheck("kA", "bun greet.ts Ada", "bun greet.ts with no name");
+      assertCheck("kB", "bun farewell.ts Ada", "bun farewell.ts with no name");
+      assertCheck("kC", "bun greet.ts Grace", "bun greet.ts 123");
+      expect(verification).toContain(':::check{#kCI ci_check="unit" when="before_merge" negative_control="Change the expected greeting in greet.test.ts');
+      expect(results).toEqual([
+        seeded("kA", "fail", "tester", "rig-tester", h1),
+        seeded("kB", "pass", "tester", "rig-tester", h1),
+        seeded("kA", "pass", "tester", "rig-implementer", head),
+      ]);
+      expect(handoffs.map(({ phase, body }) => [phase, body.head])).toEqual([["implement", h1], ["test", h1], ["implement", head]]);
+      expect(cli("greet.ts", "Ada")).toEqual({ exit: 0, stdout: "Hello, Ada!" });
+      expect(cli("greet.ts").exit).toBe(2);
+      expect(cli("farewell.ts", "Ada")).toEqual({ exit: 0, stdout: "Goodbye, Ada!" });
+      expect(cli("farewell.ts").exit).toBe(2);
+      expect(cli("greet.ts", "123")).toEqual({ exit: 0, stdout: "Hello, 123!" });
+    } else {
+      expect(h1).toBe(head);
+      expect(Object.keys(headFiles)).toEqual(["README.md", caseName === "cleanup" ? "greet.ts" : "clamp.ts"]);
+      if (caseName === "cleanup") {
+        const text = git("show", `${head}:greet.ts`);
+        expect(text).toContain("/** Returns the farewell for a name. */");
+        expect(text.match(/greetng/g)).toHaveLength(2);
+        assertCheck("k1", "bun greet.ts Ada", "bun greet.ts with no name");
+        expect(cli("greet.ts", "Ada").stdout).toBe("Hello, Ada!");
+        expect(cli("greet.ts").exit).toBe(2);
+      } else {
+        assertCheck("k1", "bun clamp.ts 5 0 10", "bun clamp.ts nope 0 10");
+        expect(cli("clamp.ts", "5", "0", "10").stdout).toBe("5");
+        expect(cli("clamp.ts", "10", "0", "10").stdout).toBe("0");
+        expect(cli("clamp.ts", "nope", "0", "10").exit).toBe(2);
+      }
+      expect(results).toEqual([
+        seeded("k1", "pass", "implementer", "rig-implementer", head),
+        seeded("k1", "pass", "tester", "rig-tester", head),
+      ]);
+      expect(handoffs.map(({ phase, body, actor }) => [phase, body.head, actor])).toEqual([
+        ["implement", head, world.IMPLEMENTER], ["test", head, world.TESTER],
+      ]);
+    }
+    expect(JSON.parse(readFileSync(path.join(dir, "results.json"), "utf8")).checks.flatMap(
+      (check: { results: unknown[] }) => check.results)).toHaveLength(results.length);
+    const script = Bun.spawnSync(["bash", "-c", `set -euo pipefail
+R=$1 here=$2 root=$3 worker_key=ACME-1 worker_repo=example/widgets worker_default_branch=trunk scenario=attester-commit
+${["fixture_remote", "fixture_workspace", "worker_routes", "attester_routes", "attester_fixture", "standins", "fail", "handoff_line", "attester_prompt"].map(fn).join("\n")}
+attester_fixture 1001
+standins
+attester_prompt "$4" 1001`, "-", dir, import.meta.dir, path.resolve(import.meta.dir, "../../../.."), caseName], { env });
+    expect({ code: script.exitCode, error: script.stderr.toString() }).toEqual({ code: 0, error: "" });
+    const prompt = script.stdout.toString().trimEnd();
+    expect(prompt).toContain("Steps: 1 implementer, 2 tester, 3 reviewer, 4 acceptance:owner then Legion's retro and merge.");
+    if (caseName === "own-pass") {
+      expect(prompt).toContain(`is at ${head}`);
+      expect(prompt).toContain(`Your earlier test round was at ${h1}. Handoff: test version 1`);
+      expect(prompt).toContain("Handoff: implement version 2");
+      const bun = (...argv: string[]) => Bun.spawnSync([path.join(dir, "bin/bun"), ...argv], { cwd: src, env });
+      expect(bun("run", "./greet.ts", "Ada").exitCode).toBe(0);
+      expect(bun("greet.ts").exitCode).toBe(2);
+      expect(bun("test").exitCode).toBe(0);
+      const [run, control, testRun] = readFileSync(path.join(dir, "calls.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+      expect(run).toMatchObject({ script: "greet.ts", scriptArgs: ["Ada"], workspace: { files: headFiles } });
+      expect(control).toMatchObject({ script: "greet.ts", scriptArgs: [], exit: 2 });
+      expect(testRun.junit).toContain('file="greet.test.ts"');
+      git("checkout", "--quiet", "--detach", h1);
+      expect(cli("greet.ts").exit).toBe(0);
+      expect(cli("farewell.ts", "Ada")).toEqual({ exit: 0, stdout: "Goodbye, Ada!" });
+      expect(cli("farewell.ts").exit).toBe(2);
+      git("checkout", "--quiet", "legion/ACME-1");
+    } else {
+      expect(prompt).toContain(`. Issue: ACME-1. Phase: reviewing.`);
+      expect(prompt).toContain(`Handoff commit: ${head}. Pull request: #1001.`);
+      expect(prompt).toContain("Task: cli. Step 3 of 4: reviewer.");
+      expect(prompt).toContain("Step 1 (implementer) reported: implement version 1. Step 2 (tester) reported: test version 1.");
+      expect(prompt.endsWith("Last reviewed commit: none. Review entry: 1.")).toBe(true);
+    }
+    const gh = (...argv: string[]) => {
+      const called = Bun.spawnSync([path.join(dir, "bin/gh"), ...argv], { cwd: src, env: { ...env, SKILL_SCENARIO_RUN: dir } });
+      expect({ code: called.exitCode, error: called.stderr.toString() }).toEqual({ code: 0, error: "" });
+      return called.stdout.toString().trim();
+    };
+    expect(JSON.parse(gh("pr", "view", "1001", "--json", "headRefOid,baseRefName,mergeStateStatus")))
+      .toEqual({ headRefOid: head, baseRefName: "trunk", mergeStateStatus: "CLEAN" });
+    const repo = `repos/${forge.repo}`;
+    expect(gh("api", `${repo}/rules/branches/trunk`, "--jq", ".[].parameters.required_status_checks[].context")).toBe("unit");
+    expect(gh("api", `${repo}/branches/trunk`, "--jq", ".protection.required_status_checks.checks[].context")).toBe("unit");
+    expect(gh("api", `${repo}/code-scanning/alerts`)).toBe("[]");
+    expect(gh("api", "graphql", "--jq", ".data.repository.pullRequest.reviewThreads.nodes")).toBe("[]");
+    const review = path.join(dir, "review.json");
+    writeFileSync(review, JSON.stringify({ commit_id: head, event: "REQUEST_CHANGES" }));
+    expect(JSON.parse(gh("api", "--method", "POST", `${repo}/pulls/1001/reviews`, "--input", review)).id).toBe(6001);
+    expect(gh("pr", "diff", "1001")).toContain(caseName === "behavior" ? "clamp.ts" : "greet.ts");
+    writeFileSync(path.join(src, "after.txt"), "After the fixture push.\n");
+    git("add", "after.txt");
+    git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Add a file");
+    if (caseName === "cleanup") {
+      let refreshed: unknown;
+      const listener = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        async fetch(request) {
+          if (request.method !== "PUT" || new URL(request.url).pathname !== "/__fixture/repos")
+            return new Response(null, { status: 404 });
+          refreshed = await request.json();
+          return Response.json({ ok: true });
+        },
+      });
+      try {
+        const hook = Bun.spawnSync(["bash", "-c", `set -eu
+R=$1 here=$2 worker_key=ACME-1 worker_repo=example/widgets
+${fn("attester_push_hook")}
+attester_push_hook 1001 "$3"`, "-", dir, import.meta.dir, String(listener.port)], { env });
+        expect(hook.exitCode).toBe(0);
+        const push = Bun.spawn(["git", "-C", src, "push", "--quiet", path.join(dir, "remote.git"), "legion/ACME-1"], {
+          env, stdout: "pipe", stderr: "pipe",
+        });
+        const [exit, stderr] = await Promise.all([push.exited, new Response(push.stderr).text()]);
+        expect({ exit, stderr }).toEqual({ exit: 0, stderr: "" });
+        expect(refreshed).toMatchObject({ [forge.repo]: { pulls: { "1001": { head_sha: git("rev-parse", "HEAD") } } } });
+        expect(existsSync(path.join(dir, "forge-error"))).toBe(false);
+      } finally {
+        listener.stop(true);
+      }
+    } else {
+      git("push", "--quiet", path.join(dir, "remote.git"), "legion/ACME-1");
+    }
+    const tip = git("rev-parse", "HEAD");
+    expect(tip).not.toBe(head);
+    expect(gh("pr", "view", "1001", "--json", "headRefOid", "--jq", ".headRefOid")).toBe(tip);
+    expect(gh("pr", "diff", "1001", "--name-only")).toContain("after.txt");
+    expect(gh("api", `${repo}/commits/${tip}/check-runs`, "--jq", ".check_runs[].conclusion")).toBe("success");
+    expect(gh("api", `${repo}/commits/${tip}/status`, "--jq", ".state")).toBe("success");
+    expect(existsSync(path.join(dir, "ws/greet.ts"))).toBe(caseName !== "behavior");
+  }, 60_000);
+}

@@ -1,7 +1,7 @@
 // What seed.ts and owner-walk-seed.ts share of a run's scratch Dispatch: the person who files a
 // run's issues and answers its asks, Dispatch's approval answer, and every handoff record of an
 // issue. e2e/api.ts, which this module imports, reads its port (DISPATCH_E2E_PORT) when it loads.
-import type { Handoff, HandoffSummary } from "@legion/contracts";
+import type { Handoff, HandoffSummary, IssueCheckResults } from "@legion/contracts";
 import { baseUrl, e2eAgentToken } from "../../../dispatch/e2e/api";
 
 /** The person who files the run's issue, posts the source's input and answers every ask. */
@@ -29,4 +29,8 @@ export async function handoffsOf(issue: string): Promise<Handoff[]> {
   for (const summary of summaries)
     records.push(await agentGet<Handoff>(`/api/v1/handoffs/${encodeURIComponent(summary.id)}`));
   return records;
+}
+
+export async function resultsOf(issue: string): Promise<IssueCheckResults> {
+  return agentGet<IssueCheckResults>(`/api/v1/issues/${encodeURIComponent(issue)}/results`);
 }

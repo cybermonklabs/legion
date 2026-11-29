@@ -80,3 +80,16 @@ test("a body edit gives each object of a list answer that has a body the new bod
     exit: 0,
   });
 });
+
+test("a review POST records the JSON file passed with --input=", () => {
+  const run = runWith([{ match: "^gh api .*pulls/7/reviews", stdout: { id: 9 } }]);
+  const bodyFile = path.join(run, "review.json");
+  const body = JSON.stringify({ event: "APPROVE", commit_id: "a".repeat(40) });
+  writeFileSync(bodyFile, body);
+  expect(gh(run, "api", "-X", "POST", "repos/example/widgets/pulls/7/reviews", `--input=${bodyFile}`)).toEqual({
+    code: 0, stdout: '{"id":9}\n', stderr: "",
+  });
+  expect(JSON.parse(readFileSync(path.join(run, "calls.jsonl"), "utf8"))).toMatchObject({
+    files: { [bodyFile]: body }, exit: 0,
+  });
+});

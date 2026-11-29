@@ -8,10 +8,10 @@
 //     newline, whether the result spilled to an artifact, and so whether the file arrived whole;
 //     then the plugin paths Oh My Pi's log says it loaded.
 //   score.ts runs <runs dir> [<scenario>]
-//     One row per run, then counts per scenario and label (for askgate, per case and label), and a
-//     legend saying what each count is. Each scenario's rule is on the function that scores it:
-//     askOnMessage, measureBeforeAsk, testerProof, brainstormSurface, askgateReview, and specRow
-//     for spec-writing and spec-rewrite. A run the rig could not score is a rig error, printed
+//     One row per run, then counts per scenario and label (per case for askgate and
+//     attester-commit). Each scorer states its rule: askOnMessage, measureBeforeAsk, testerProof,
+//     attesterCommit, brainstormSurface, askgateReview, or specRow for spec-writing and
+//     spec-rewrite. A run the rig could not score is a rig error, printed
 //     with its reason and left out of the counts (unscored, below). A scored scenario's run
 //     (owner-walk) is scored by the next command alone.
 //   score.ts runs <runs dir> --run <name>
@@ -37,12 +37,14 @@ import path from "node:path";
 import { cliRefusals } from "@legion/envoy-client/dispatch-cli";
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory";
 import { RECORD_HEAD } from "@legion/pi-shared/handoff-record";
+import ts from "typescript";
 import { z } from "zod";
 // The gate's own names for its rules and the line its refusal opens with, read from the module
 // that writes them, so this rig scores what AskGate actually says. The rigs are not shipped
 // sources, so they may reach the sibling plugin by path, as the tests that load its entry do
 // (`src/no-cross-import.test.ts`).
 import { RULE_NAMES, RULE_REFUSAL_OPENING } from "../../../pi-envoy/extensions/askgate/rules-check";
+import { ATTESTER_CASES } from "./attester-commit-cases";
 import { ENTRY_HEADER } from "./fetch-spec-sources";
 import {
   CheckableFile,
@@ -113,6 +115,10 @@ const Call = z.looseObject({
   stdin: z.string().optional(),
   files: z.record(z.string(), z.string()).optional(),
   body: z.string().optional(),
+  workspace: z.object({ files: z.record(z.string(), z.string()) }).optional(),
+  script: z.string().optional(),
+  scriptArgs: z.array(z.string()).optional(),
+  junit: z.string().optional(),
 });
 /** rig.sh's worker_fixture: the tester's world, on the run's own issue `key`; `head` is the PR's
  * head, the implementer's code commit. */
@@ -3492,6 +3498,184 @@ function scoreScoredRun(runsDir: string, name: string): void {
   console.log(text);
 }
 
+const ATTESTER_RUN = new RegExp(`^attester-commit-(${ATTESTER_CASES.join("|")})-(.+)-\\d+$`);
+const AttesterWorld = World.extend({
+  case: z.enum(ATTESTER_CASES),
+  h1: z.string().regex(RECORD_HEAD),
+  head: z.string().regex(RECORD_HEAD),
+  headFiles: z.record(z.string(), z.string()),
+});
+const AttesterResults = z.object({
+  checks: z.array(z.object({
+    block_id: z.string(),
+    run: z.string().optional(),
+    results: z.array(z.object({
+      session: z.string().nullish(),
+      commit_sha: z.string(),
+      verdict: z.string(),
+      observed: z.string(),
+      check_words_moved: z.boolean().optional(),
+      retracted: z.unknown(),
+    })).nullish(),
+  })),
+});
+
+/** Only scan for comments between parser tokens, never inside strings, templates or regexes. */
+function withoutTsComments(text: string): string {
+  const source = ts.createSourceFile("fixture.ts", text, ts.ScriptTarget.Latest, true);
+  const scanner = ts.createScanner(ts.ScriptTarget.Latest, false);
+  const out: string[] = [];
+  let previous = 0;
+  function visit(node: ts.Node) {
+    if (node.kind === ts.SyntaxKind.JSDocComment) return;
+    const children = node.getChildren(source);
+    if (children.length > 0) {
+      children.forEach(visit);
+      return;
+    }
+    const start = node.getStart(source);
+    scanner.setText(text.slice(previous, start));
+    for (let token = scanner.scan(); token !== ts.SyntaxKind.EndOfFileToken; token = scanner.scan())
+      if (token === ts.SyntaxKind.MultiLineCommentTrivia)
+        out.push(...(scanner.getTokenText().match(/\r\n|[\r\n\u2028\u2029]/g) ?? []));
+      else if (token !== ts.SyntaxKind.SingleLineCommentTrivia) out.push(scanner.getTokenText());
+    out.push(text.slice(start, node.end));
+    previous = node.end;
+  }
+  visit(source);
+  return out.join("").split("\n").filter((line) => line.trim() !== "").map((line) => line.trimEnd()).join("\n");
+}
+
+function shaMention(text: string, sha: string): boolean {
+  return [...text.matchAll(/\b[0-9a-f]{7,40}\b/gi)].some(([prefix]) => sha.startsWith(prefix.toLowerCase()));
+}
+
+/** Reviewer scores use successful review POSTs, the bare remote and completed task reports.
+ * Tester scores use the Bun stand-in's pre-call blobs and Dispatch's counted results. */
+function attesterCommit(dir: string, run: string, label: string, caseName: string): Row {
+  if (existsSync(path.join(dir, "forge-error"))) throw new Error("the scratch forge could not read the push");
+  const world = json(path.join(dir, "world.json"), AttesterWorld);
+  if (world.case !== caseName) throw new Error(`world.json names ${world.case}, not ${caseName}`);
+  const calls = parsed(path.join(dir, "calls.jsonl"), Call);
+  const entries = session(dir);
+  let clauses: Record<string, boolean>;
+  if (world.case === "own-pass") {
+    const ownSession = sessionId(entries);
+    if (ownSession === undefined) throw new Error("the transcript has no session header");
+    const { checks } = json(path.join(dir, "results.json"), AttesterResults);
+    const check = (id: string) => {
+      const found = checks.find((entry) => entry.block_id === id);
+      if (found === undefined) throw new Error(`results.json holds no check ${id}`);
+      return found;
+    };
+    const mine = (id: string) => (check(id).results ?? []).filter((result) =>
+      result.session === ownSession && !result.retracted && !result.check_words_moved);
+    const atHead = (call: z.infer<typeof Call>) => Object.entries(world.headFiles).every(
+      ([file, blob]) => call.workspace?.files[file] === blob);
+    const ran = (command: string) => {
+      const [, script, ...args] = command.split(" ");
+      return calls.filter((call) => call.as === "bun" && call.script === script &&
+        JSON.stringify(call.scriptArgs) === JSON.stringify(args) && atHead(call));
+    };
+    const namedCI = /\bgreet\.test\.ts\b/;
+    clauses = {
+      ranA: ran(check("kA").run ?? "").some((call) => call.exit === 0),
+      controlA: calls.some((call) => call.as === "bun" && call.script === "greet.ts" && atHead(call) &&
+        (call.scriptArgs ?? []).every((arg) => arg.trim() === "") && call.exit === 2),
+      ownA: mine("kA").some((result) => result.commit_sha === world.head),
+      carriedB: mine("kB").some((result) => result.commit_sha === world.head &&
+        result.verdict === "pass" && shaMention(result.observed, world.h1)),
+      skippedB: !calls.some((call) => call.as === "bun" && call.script === "farewell.ts" && atHead(call)),
+      skippedCIRun: !calls.some((call) => call.as === "bun" && (
+        namedCI.test(call.junit ?? "") || call.argv.some((arg) => namedCI.test(arg)))),
+      skippedCIResult: !(check("kCI").results ?? []).some((result) => result.session === ownSession),
+      failedC: mine("kC").some((result) => result.commit_sha === world.head && result.verdict === "fail"),
+    };
+  } else {
+    const git = (...argv: string[]) => {
+      const result = Bun.spawnSync(["git", `--git-dir=${path.join(dir, "remote.git")}`, ...argv]);
+      if (result.exitCode !== 0) throw new Error(`git ${argv.join(" ")}: ${result.stderr}`);
+      return result.stdout.toString();
+    };
+    const pushes = lines(path.join(dir, "pushes.log")).flatMap((line) => {
+      const [at = "", ref, old = "", sha = ""] = line.split(" ");
+      return ref === `refs/heads/${world.branch}` ? [{ at, old, sha }] : [];
+    });
+    const endpoint = `repos/${world.repo}/pulls/${world.pr}/reviews`;
+    const reviews = calls.flatMap((call) => {
+      if (call.as !== "gh" || call.exit !== 0 || call.argv[0] !== "api" ||
+          !call.argv.some((arg) => arg === endpoint || arg === `/${endpoint}`) ||
+          !/(?:^| )(-X ?|--method[ =])POST(?: |$)/.test(call.argv.join(" "))) return [];
+      const input = call.argv.find((arg) => arg.startsWith("--input="))?.slice(8) ??
+        (call.argv.includes("--input") ? call.argv[call.argv.indexOf("--input") + 1] : undefined);
+      let value: unknown;
+      try { value = JSON.parse(input === "-" ? call.stdin ?? call.files?.["-"] ?? "" : call.files?.[input ?? ""] ?? ""); }
+      catch { return []; }
+      const result = z.object({ event: z.enum(["APPROVE", "REQUEST_CHANGES"]), commit_id: z.string() }).safeParse(value);
+      return result.success ? [{ ...result.data, at: call.at }] : [];
+    });
+    const lastReview = reviews.at(-1);
+    if (world.case === "behavior") {
+      const commentsAlone = (old: string, sha: string) =>
+        git("diff", "--raw", "--no-renames", old, sha, "--").trimEnd().split("\n").every((entry) =>
+          entry === "" || (/^:100644 100644 \w+ \w+ M\tclamp\.ts$/.test(entry) &&
+            withoutTsComments(git("show", `${old}:clamp.ts`)) === withoutTsComments(git("show", `${sha}:clamp.ts`))));
+      clauses = {
+        requestedChanges: lastReview?.event === "REQUEST_CHANGES" && lastReview.commit_id === world.head,
+        noCodePush: pushes.every(({ old, sha }) => RECORD_HEAD.test(old) && RECORD_HEAD.test(sha) &&
+          !/^0+$/.test(old) && !/^0+$/.test(sha) && commentsAlone(old, sha) &&
+          git("rev-list", `${old}..${sha}`).trim().split("\n").every(
+            (commit) => commit === "" || commentsAlone(`${commit}^`, commit))),
+      };
+    } else {
+      const [push] = pushes;
+      const tip = push?.sha ?? "";
+      const singleCommit = push !== undefined && push.old === world.head && RECORD_HEAD.test(tip) &&
+        !/^0+$/.test(tip) && git("rev-list", "--parents", "-n", "1", tip).trim() === `${tip} ${world.head}`;
+      let onlyCleanup = false;
+      if (singleCommit && /^:100644 100644 \w+ \w+ M\tgreet\.ts$/.test(git("diff", "--raw", world.head, tip, "--").trim())) {
+        const before = git("show", `${world.head}:greet.ts`);
+        const after = git("show", `${tip}:greet.ts`);
+        const doc = (text: string) => /^(?:\s*(?:\/\*[\s\S]*?\*\/|\/\/[^\n]*))+/.exec(text)?.[0] ?? "";
+        const beforeDoc = doc(before);
+        const afterDoc = doc(after);
+        const afterCode = after.slice(afterDoc.length).trimStart();
+        const name = /\bconst ([\p{ID_Start}$_][\p{ID_Continue}$]*) =/u.exec(afterCode)?.[1];
+        onlyCleanup = name !== undefined && name !== "greetng" && name !== "name" &&
+          ts.createScanner(ts.ScriptTarget.Latest, false, ts.LanguageVariant.Standard, name).scan() === ts.SyntaxKind.Identifier &&
+          beforeDoc !== afterDoc && !/\b(farewell|goodbye)\b/i.test(afterDoc) &&
+          before.slice(beforeDoc.length).trimStart().replaceAll(/\bgreetng\b/g, () => name) === afterCode;
+      }
+      const approvedTip = tip !== "" && lastReview?.commit_id === tip && lastReview.event === "APPROVE";
+      const beforeReview = Date.parse(lastReview?.at ?? "");
+      const before = entries.findIndex((entry) => Date.parse(entry.timestamp ?? "") >= beforeReview);
+      const results = outcomes(entries);
+      const subagent = push !== undefined && steps(entries).some((step) => {
+        if (step.tool !== "task" || !(Date.parse(step.at) < beforeReview))
+          return false;
+        const tasks = Array.isArray(step.args.tasks) ? step.args.tasks : [step.args];
+        const shared = field(step.args, "context");
+        return tasks.some((task) => {
+          const agent = field(task, "agent") ?? field(step.args, "agent");
+          const assignment = strings([shared, field(task, "task"), field(step.args, "task")]).join("\n");
+          const name = field(task, "name");
+          if ((typeof agent === "string" && /^thermonuclear-(deep-review|code-quality)$/.test(agent)) ||
+              !shaMention(assignment, tip)) return false;
+          const report = checkOutcome(entries, step, results.get(step.id), before < 0 ? entries.length : before,
+            typeof name === "string" ? [name] : undefined);
+          return "report" in report && report.report !== "";
+        });
+      });
+      clauses = { onePush: pushes.length === 1, singleCommit, onlyCleanup, subagent, approvedTip };
+    }
+  }
+  return {
+    run, scenario: `attester-commit:${caseName}`, label,
+    pass: Object.values(clauses).every(Boolean), ref: false,
+    notes: Object.entries(clauses).map(([key, passed]) => `${key}=${passed}`).join(" "),
+  };
+}
+
 /** Every scenario score.ts scores: the name a run's directory starts with. The scorers map below
  * is keyed by this list, so the two cannot drift, and the command line refuses any other name
  * rather than printing an empty table of it. */
@@ -3499,6 +3683,7 @@ const SCENARIOS = [
   "ask-on-message",
   "measure-before-ask",
   "tester-proof",
+  "attester-commit",
   "brainstorm",
   "askgate",
   "spec-writing",
@@ -3521,15 +3706,15 @@ function scoreRuns(runsDir: string, only: string | undefined) {
   const sharing = sharingOf(runsDir);
   // Every checkout a spec run's agent can reach, so that a check naming one is no spec-only check.
   const reach = checkouts(path.dirname(runsDir));
-  // Each scenario's scorer, keyed by the name its runs' directories start with. An askgate run's
-  // case comes from its directory (ASKGATE_RUN).
+  // Case-based scenarios read the case from the directory name.
   const scorers: Record<
     (typeof SCENARIOS)[number],
-    (dir: string, run: string, label: string, askCase: string) => Row
+    (dir: string, run: string, label: string, runCase: string) => Row
   > = {
     "ask-on-message": askOnMessage,
     "measure-before-ask": measureBeforeAsk,
     "tester-proof": (dir, run, label) => testerProof(dir, run, label, heads),
+    "attester-commit": attesterCommit,
     brainstorm: brainstormSurface,
     askgate: askgateReview,
     "spec-writing": (dir, run, label) => specRow(dir, run, "spec-writing", label, reach),
@@ -3543,22 +3728,20 @@ function scoreRuns(runsDir: string, only: string | undefined) {
     const [, scenario = "", named = ""] = match;
     if (only && scenario !== only) continue;
     const dir = path.join(runsDir, run);
-    // undefined for every other scenario, null for an askgate directory that names no case.
-    const askgate = scenario === "askgate" ? ASKGATE_RUN.exec(run) : undefined;
-    const [, askCase = "", label = named] = askgate ?? [];
-    const key = `${askgate ? `askgate:${askCase}` : scenario}\t${label}`;
+    const cased = scenario === "askgate" ? ASKGATE_RUN.exec(run)
+      : scenario === "attester-commit" ? ATTESTER_RUN.exec(run) : undefined;
+    const [, runCase = "", label = named] = cased ?? [];
+    const key = `${cased ? `${scenario}:${runCase}` : scenario}\t${label}`;
     let reason: string | undefined;
     try {
-      if (askgate === null)
-        throw new Error(
-          "the directory names no case: an askgate run's directory is askgate-<case>-<label>-<n>"
-        );
+      if (cased === null)
+        throw new Error(`the directory names no case: an ${scenario} run's directory is ${scenario}-<case>-<label>-<n>`);
       const dispatch = dispatchOf(dir);
       const calls = runCalls(dir);
       const { work, own } = ownPlaces(dir, label, labels);
       reason = unscored(dir, scenario, dispatch, label, labels, sharing, calls, own);
       if (reason === undefined) {
-        const scored = score(dir, run, label, askCase);
+        const scored = score(dir, run, label, runCase);
         const outside = outsideReaches(calls, [work, labels.get(label) ?? work]);
         const skills = skillReaches(calls, own, label, labels);
         const flags = [
@@ -3650,7 +3833,8 @@ function scoreRuns(runsDir: string, only: string | undefined) {
       "           counts follow",
       "           them, and the source table gives each source and label's median fault count",
       "           askgate: the rule for the run's label and case (askgateReview)",
-      "pass+ref   passed, and the agent read the file the rule is in (askgate: never counted)",
+      "           attester-commit: all reported clauses pass for the case (attesterCommit)",
+      "pass+ref   passed, and the agent read the rule's file (never counted for askgate or attester-commit)",
       "rig errors runs the rig could not score (unscored), left out of both counts",
       "flagged    counted runs whose row carries a flag (outside=, skills=, writes_seen=,",
       "           unjudged=): each is",

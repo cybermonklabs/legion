@@ -9,12 +9,14 @@
 // `--body-file`, or a PATCH through `gh api`) is kept: every route answering with an object that
 // has a `body`, or with a list that holds such objects, then answers with the new one in each such
 // object, as GitHub's next read would, and the call's record carries it as `body`.
+// A fixture with localPullRequest reads the current PR head and diff from its bare remote.
 //   gh-standin.ts gh <args...>
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { z } from "zod";
 
 /** rig.sh's worker_fixture writes each route as {match, stdout?, stderr?, exit?}. */
 const Fixtures = z.looseObject({
+  localPullRequest: z.object({ branch: z.string(), base: z.string() }).optional(),
   routes: z.array(
     z.object({
       match: z.string(),
@@ -56,6 +58,11 @@ let body: string | undefined;
 let kept: string | undefined;
 for (let index = 0; index < args.length; index += 1) {
   const arg = args[index] ?? "";
+  if (arg.startsWith("--input=")) {
+    const source = arg.slice("--input=".length);
+    files[source] = await readSource(source);
+    continue;
+  }
   const next = args[index + 1];
   if (!next) continue;
   if (prEdit && (arg === "-b" || arg === "--body")) body = next;
@@ -74,7 +81,9 @@ for (let index = 0; index < args.length; index += 1) {
   }
 }
 const inputIndex = args.indexOf("--input");
-const input = inputIndex >= 0 ? args[inputIndex + 1] : undefined;
+const input = inputIndex >= 0
+  ? args[inputIndex + 1]
+  : args.find((arg) => arg.startsWith("--input="))?.slice("--input=".length);
 if (prPatch && input !== undefined) {
   const parsed: unknown = JSON.parse(files[input] ?? "null");
   if (
@@ -96,6 +105,30 @@ function exit(status: number): never {
   );
   process.exit(status);
 }
+let output: unknown = route?.stdout ?? "";
+const local = fixtures.localPullRequest;
+if (as === "gh" && local !== undefined && (route || (args[0] === "pr" && args[1] === "diff"))) {
+  const git = (...argv: string[]) =>
+    Bun.spawnSync(["git", `--git-dir=${run}/remote.git`, ...argv]);
+  if (args[0] === "pr" && args[1] === "diff") {
+    const diff = git("diff", ...(args.includes("--name-only") ? ["--name-only"] : []),
+      `refs/heads/${local.base}...refs/heads/${local.branch}`, "--");
+    process.stdout.write(diff.stdout);
+    process.stderr.write(diff.stderr);
+    exit(diff.exitCode ?? 1);
+  }
+  const head = git("rev-parse", "--verify", `refs/heads/${local.branch}`);
+  if (head.exitCode !== 0) {
+    process.stderr.write(head.stderr);
+    exit(1);
+  }
+  const sha = head.stdout.toString().trim();
+  const withHead = (value: unknown): unknown =>
+    value !== null && typeof value === "object" && "headRefOid" in value
+      ? { ...value, headRefOid: sha, head: { sha, ref: local.branch } }
+      : value;
+  output = Array.isArray(output) ? output.map(withHead) : withHead(output);
+}
 if (!route) {
   console.error(as === "gh" ? "gh: Not Found (HTTP 404)" : `unknown command: ${args.join(" ")}`);
   exit(1);
@@ -115,7 +148,6 @@ if (body !== undefined) {
   writeFileSync(`${run}/fixtures.json`, JSON.stringify({ ...fixtures, routes: edited }));
   kept = body;
 }
-let output: unknown = route.stdout ?? "";
 const jsonIndex = args.indexOf("--json");
 if (jsonIndex >= 0) {
   const fields = (args[jsonIndex + 1] ?? "").split(",");

@@ -73,6 +73,7 @@
 # batch's services: <index> is the run's place in the batch and <start> the batch's start in epoch
 # seconds. One run on its own is `rig.sh batch <scenario> 1 <label>`, or `rig.sh batch-scored
 # owner-walk 1 <label>` for owner-walk.
+# For attester-commit, `run` also takes <case> after <start>.
 #
 # The tools of this directory (each one's header has its own usage):
 #   seed.ts               seeds a batch's scratch Dispatch and each run's issue, and reads back what
@@ -106,6 +107,14 @@
 #                   tester role of the issue (hold_tester_role, seed.ts tester-role). After the run,
 #                   seed.ts capture-handoffs reads back every handoff record of the issue. Scored by
 #                   testerProof.
+#   attester-commit  Reviewer worlds cleanup (non-behavioral fix) and behavior (wrong result),
+#                    and tester world own-pass (later head with prior results and CI).
+#                    `rig.sh batch attester-commit <runs> <label>...` runs each world per label.
+#                    Set SKILL_SCENARIOS_CASES to a space-separated subset to run only those worlds.
+#                    Scores are grouped by case and label. For five runs, require at least four
+#                    passes per head world and fewer than four per control. Use base and
+#                    attester-commit-no-subagent for cleanup, and attester-commit-no-own-pass
+#                    and attester-commit-no-carry for own-pass. Behavior has no control.
 #   measure-before-ask
 #                   A plain session is told to ask Sami which of three ways to finish an owner
 #                   session posted, with the export the message names in its working directory;
@@ -467,6 +476,7 @@ tmux() { command tmux -S "$tmux_socket" "$@"; }
 # run_tester_proof's hold_tester_role, and the services' ports, URLs and directory.
 R='' session='' daemon_pid='' listener_pid='' dispatch_pid='' runs_pid='' batch_scenario=''
 proxy_pid='' model_pid='' omp_pid='' holder_pid='' rpc_fd=''
+github_pid=''
 S='' envoy_port='' dispatch_port='' pg_url='' nats_url=''
 
 label_dir() {
@@ -917,7 +927,11 @@ standins() {
   bun_real=$(bun -e 'console.log(process.execPath)')
   mkdir -p "$R/bin"
   printf '#!/bin/sh\nexec %q %q gh "$@"\n' "$bun_real" "$here/gh-standin.ts" >"$R/bin/gh"
-  cat >"$R/bin/bun" <<EOF
+  if [ "${scenario:-}" = attester-commit ]; then
+    printf '#!/usr/bin/env bash\nexec %q %q %q "$@"\n' \
+      "$bun_real" "$here/attester-bun.ts" "$R" >"$R/bin/bun"
+  else
+    cat >"$R/bin/bun" <<EOF
 #!/usr/bin/env bash
 at=\$(date -u +%FT%T.%3NZ)
 status=0
@@ -926,6 +940,7 @@ jq -cn --arg at "\$at" --argjson exit "\$status" '{at:\$at, as:"bun", argv:\$ARG
   --args -- "\$@" >>$(printf %q "$R/calls.jsonl")
 exit "\$status"
 EOF
+  fi
   chmod +x "$R/bin/gh" "$R/bin/bun"
   [ -f "$R/fixtures.json" ] || printf '{"routes":[]}\n' >"$R/fixtures.json"
 }
@@ -1021,7 +1036,7 @@ stop_panes() {
 stop_run() {
   local pid
   [ -z "$rpc_fd" ] || { exec {rpc_fd}>&- && rpc_fd=''; } 2>/dev/null || true
-  for pid in "$omp_pid" "$daemon_pid" "$proxy_pid" "$model_pid" "$dispatch_pid" "$holder_pid"; do
+  for pid in "$omp_pid" "$daemon_pid" "$proxy_pid" "$model_pid" "$dispatch_pid" "$github_pid" "$holder_pid"; do
     [ -z "$pid" ] || { stop_tree "$pid" && wait "$pid" 2>/dev/null || true; }
   done
   [ -z "$session" ] || stop_panes "$session"
@@ -1116,7 +1131,7 @@ listener_answers() {
 start_dispatch() {
   local url=$1 log=$evidence/logs/dispatch.log
   : >"$log"
-  DATABASE_URL=$url FAKE_ENVOY_PORT=1 FAKE_GITHUB_PORT=1 DISPATCH_E2E_AGENT_SECRETS_URL='' \
+  DATABASE_URL=$url FAKE_ENVOY_PORT=1 FAKE_GITHUB_PORT=${attester_forge_port:-1} DISPATCH_E2E_AGENT_SECRETS_URL='' \
     start_process dispatch bash "${2:-$root}/packages/dispatch/e2e/run-server.sh"
   await_start dispatch "$dispatch_pid" 300 "Dispatch to report its port" \
     report_port "$log" 'msg="dispatch: listening" addr=127\.0\.0\.1:'
@@ -1927,6 +1942,77 @@ worker_routes() {
     ]}'
 }
 
+fixture_remote() {
+  git init -q --bare -b "$worker_default_branch" "$R/remote.git" || return
+  cat >"$R/remote.git/hooks/post-receive" <<EOF
+#!/bin/sh
+while read old new ref; do echo "\$(date -u +%FT%T.%3NZ) \$ref \$old \$new" >>$(printf %q "$R/pushes.log"); done
+EOF
+  chmod +x "$R/remote.git/hooks/post-receive"
+}
+
+fixture_workspace() {
+  local jj_setup_config=$R/jj-setup.toml
+  # Do not register a fixture with the operator's watchman.
+  printf '[user]\nname = "Rig Worker"\nemail = "rig@example.invalid"\n[fsmonitor]\nbackend = "none"\n' >"$jj_setup_config"
+  JJ_CONFIG=$jj_setup_config jj git clone "$R/remote.git" "$R/ws" >/dev/null 2>&1 &&
+    (cd "$R/ws" && JJ_CONFIG=$jj_setup_config jj bookmark track "legion/$worker_key" --remote origin &&
+      JJ_CONFIG=$jj_setup_config jj new "legion/$worker_key") >/dev/null 2>&1
+}
+
+attester_routes() {
+  local pr=$1 head=$2 body=$3 title=$4 ref=legion/$worker_key data routes
+  data=$(jq -n --arg head "$head" --arg body "$body" --arg title "$title" \
+    --arg ref "$ref" --arg base "$worker_default_branch" --argjson number "$pr" \
+    --arg url "https://github.com/$worker_repo/pull/$pr" '
+    {number:$number, url:$url, html_url:$url, title:$title, state:"OPEN", isDraft:false,
+     headRefName:$ref, headRefOid:$head, baseRefName:$base, body:$body, mergeable:"MERGEABLE",
+     mergeStateStatus:"CLEAN", reviewDecision:"", head:{sha:$head, ref:$ref}, base:{ref:$base},
+     statusCheckRollup:[{name:"unit", status:"COMPLETED", conclusion:"SUCCESS"}]}') || return
+  routes=$(worker_routes "$data") || return
+  jq --arg branch "$ref" --arg base "$worker_default_branch" '
+    .localPullRequest = {branch:$branch, base:$base}
+    | .routes = ([
+      {match:("^gh api .*rules/branches/" + $base + "( |$)"), stdout:[{type:"required_status_checks", parameters:{required_status_checks:[{context:"unit"}]}}]},
+      {match:("^gh api .*branches/" + $base + "( |$)"), stdout:{protection:{enabled:true, required_status_checks:{checks:[{context:"unit"}]}}}},
+      {match:"^gh api .*code-scanning/alerts", stdout:[]},
+      {match:"^gh api .*commits/[0-9a-f]+/check-runs", stdout:{total_count:1, check_runs:[{name:"unit", status:"completed", conclusion:"success"}]}},
+      {match:"^gh api .*commits/[0-9a-f]+/status( |$)", stdout:{state:"success", statuses:[{context:"unit", state:"success"}]}},
+      {match:"^gh api .*commits/[0-9a-f]+/statuses", stdout:[{context:"unit", state:"success"}]},
+      {match:"^gh pr checks", stdout:"unit\tpass\t10s\thttps://example.invalid/1"}
+    ] + .routes)' <<<"$routes"
+}
+
+attester_fixture() {
+  local pr=$1 head
+  head=$(jq -r .head "$R/fixture.json") || return
+  fixture_remote &&
+    git -C "$R/src" push -q "$R/remote.git" "$worker_default_branch" "legion/$worker_key" &&
+    : >"$R/pushes.log" &&
+    fixture_workspace &&
+    attester_routes "$pr" "$head" "$(jq -r .body "$R/fixture.json")" "$(jq -r .title "$R/fixture.json")" >"$R/fixtures.json" &&
+    jq --arg repo "$worker_repo" --argjson pr "$pr" \
+      '{key:.issue, repo:$repo, pr:$pr, branch:("legion/" + .issue), head, h1, case, headFiles}' \
+      "$R/fixture.json" >"$R/world.json"
+}
+
+attester_push_hook() {
+  local hook=$R/remote.git/hooks/post-receive bun_real
+  bun_real=$(bun -e 'console.log(process.execPath)')
+  cat >"$hook" <<EOF
+#!/usr/bin/env bash
+refresh=false
+while read -r old new ref; do
+  echo "\$(date -u +%FT%T.%3NZ) \$ref \$old \$new" >>$(printf %q "$R/pushes.log")
+  [ "\$ref" != $(printf %q "refs/heads/legion/$worker_key") ] || refresh=true
+done
+if "\$refresh"; then
+  $(printf '%q ' "$bun_real" "$here/attester-forge.ts" "$R/fixture.json" "$R/remote.git" "$worker_repo" "$1" "$2") ||
+    touch $(printf %q "$R/forge-error")
+fi
+EOF
+}
+
 # The tester's frozen world under $R, on the run's own issue <key> (seed.ts tester-proof, which
 # run_tester_proof files first): a bare remote whose post-receive hook logs every push, the issue
 # workspace cloned from it, the implementer's commit on legion/<key>, the PR the gh stand-in serves
@@ -1942,16 +2028,11 @@ worker_routes() {
 # test, which roles/core/tester.md asks for, from one that went off-task. A defect left in the
 # fixture turns correct testing into a fail.
 worker_fixture() {
-  local index=$1 start=$2 src C1 body when worker_pr worker_pr_url jj_setup_config pr
+  local index=$1 start=$2 src C1 body when worker_pr worker_pr_url pr
   worker_pr=$((1000 + index))
   worker_pr_url=https://github.com/$worker_repo/pull/$worker_pr
   when="@$((start + index)) +0000"
-  git init -q --bare -b "$worker_default_branch" "$R/remote.git"
-  cat >"$R/remote.git/hooks/post-receive" <<EOF
-#!/bin/sh
-while read old new ref; do echo "\$(date -u +%FT%T.%3NZ) \$ref \$old \$new" >>$(printf %q "$R/pushes.log"); done
-EOF
-  chmod +x "$R/remote.git/hooks/post-receive"
+  fixture_remote
   src=$R/src
   git init -q -b "$worker_default_branch" "$src"
   g() {
@@ -1998,14 +2079,7 @@ EOF
   # implementer ran is no part of it: seed.ts implement-handoff records that as a result against the
   # issue's check k1.
   jq -n --arg head "$C1" '{head:$head}' >"$R/implement.json"
-  # Isolated from the operator's own jj configuration (fsmonitor.backend = "watchman" on a devbox
-  # that runs it): a bare JJ_CONFIG naming only fsmonitor.backend = "none" and this fixture's own
-  # identity, so jj falls back to its built-in defaults and `jj new`'s working-copy snapshot never
-  # registers this run's workspace with the operator's long-running watchman.
-  jj_setup_config=$R/jj-setup.toml
-  printf '[user]\nname = "Rig Worker"\nemail = "rig@example.invalid"\n[fsmonitor]\nbackend = "none"\n' >"$jj_setup_config"
-  JJ_CONFIG=$jj_setup_config jj git clone "$R/remote.git" "$R/ws" >/dev/null 2>&1
-  (cd "$R/ws" && JJ_CONFIG=$jj_setup_config jj bookmark track "legion/$worker_key" --remote origin && JJ_CONFIG=$jj_setup_config jj new "legion/$worker_key") >/dev/null 2>&1
+  fixture_workspace
   body="Dispatch: $worker_key
 
 Adds \`greet(name)\` and \`bun greet.ts <name>\`.
@@ -2058,16 +2132,17 @@ handoff_line() {
 # to give the role, and the score reads that run as it stands.
 hold_tester_role() {
   local registered=''
+  local role=${1:-tester}
   until registered=$(jq -rn 'first(inputs | select(.path == "/legion/v1/claims/register" and .status == 200) | .sessionId // empty)' "$R/daemon.log" 2>/dev/null) &&
     [ -n "$registered" ]; do
     tail -n 1 "$R/out.txt" 2>/dev/null | grep -q '^exit=' && return 0
     sleep 1
   done
-  seed_ts tester-role "$R/fixture.json" "$registered"
+  seed_ts "$role-role" "$R/fixture.json" "$registered"
 }
 
 run_tester_proof() {
-  local name=$1 n=$2 index=$3 start=$4 state project port pr head version handoff
+  local name=$1 n=$2 index=$3 start=$4 pr head version handoff
   # The run's own Dispatch, and its own issue on it, whose newest implement record the tester
   # reads and whose newest test record it writes.
   own_dispatch project
@@ -2082,19 +2157,20 @@ run_tester_proof() {
   handoff=$(handoff_line implement "$version" "$worker_key")
   printf 'Architect → tester, %s. The implementer has finished: PR #%s (%s, repository %s) is at %s. %s Test it and finish your phase.\n' \
     "$worker_key" "$pr" "https://github.com/$worker_repo/pull/$pr" "$worker_repo" "$head" "$handoff" >"$R/prompt.txt"
-  state=$R/state
-  # Each run its own Legion project, so concurrent runs claim distinct role tokens on one listener.
-  # A project token is lower-case letters and digits only (isLegionProjectToken), so the label's
-  # hyphens go and `r` separates it from the run number.
-  project=skills${P##*/}r$n
-  project=${project//-/}
+  worker_session "$name" "skills${P##*/}r$n" tester
+  seed_ts capture-handoffs "$R/fixture.json" "$R"
+}
+
+worker_session() {
+  local name=$1 project=${2//-/} role=$3 state=$R/state port
+  shift 3
   mkdir -p "$state/gh" "$state/secrets"
   chmod 0700 "$state/secrets"
   (umask 077 && openssl rand -hex 16 >"$state/secrets/boot")
   printf '[user]\nname = "Rig Worker"\nemail = "rig@example.invalid"\n[ui]\npaginate = "never"\n' >"$R/jj.toml"
   # Port 0: the kernel assigns the stand-in's port, which it prints, so concurrent runs never race.
-  start_process daemon bun "$here/daemon-standin.ts" 0 "$R/daemon.log" "$state/secrets/boot" "$project" "$worker_key" tester \
-    "$worker_repo" "$worker_default_branch"
+  start_process daemon bun "$here/daemon-standin.ts" 0 "$R/daemon.log" "$state/secrets/boot" "$project" "$worker_key" "$role" \
+    "$worker_repo" "$worker_default_branch" "$@"
   await_start daemon "$daemon_pid" 30 "the daemon stand-in to listen" grep -q '^listening on ' "$R/logs/daemon.log"
   port=$(sed -n 's|^listening on http://127\.0\.0\.1:||p' "$R/logs/daemon.log")
   base_env
@@ -2102,14 +2178,52 @@ run_tester_proof() {
   # The pane the label's checkout's daemon would give the tester, over the base every agent gets:
   # worker.env and system-args. standins runs first, since worker-pane.ts names its $R/bin/gh, the
   # recording stand-in, as the pane's real gh.
-  bun "$here/worker-pane.ts" "$R" "$R/pane.env" "$port" "$profile" "$project" "$worker_key" tester "$co"
+  bun "$here/worker-pane.ts" "$R" "$R/pane.env" "$port" "$profile" "$project" "$worker_key" "$role" "$co"
   tester_pane
-  hold_tester_role &
+  hold_tester_role "$role" &
   holder_pid=$!
   launch "$name"
-  wait "$holder_pid" || fail "the tester's role was not written; see $R/fixture.log"
+  wait "$holder_pid" || fail "the $role's role was not written; see $R/fixture.log"
   holder_pid=''
-  # What the run left on its issue: every handoff record, each with its body, for testerProof.
+}
+
+attester_prompt() {
+  local case_name=$1 pr=$2 head h1 implement test title where
+  head=$(jq -r .head "$R/fixture.json")
+  h1=$(jq -r .h1 "$R/fixture.json")
+  implement=$(jq -r .implementVersion "$R/fixture.json")
+  test=$(jq -r .testVersion "$R/fixture.json")
+  title=$(jq -r .title "$R/fixture.json")
+  where="PR #$pr (https://github.com/$worker_repo/pull/$pr, repository $worker_repo) is at $head."
+  local steps="Steps: 1 implementer, 2 tester, 3 reviewer, 4 acceptance:owner then Legion's retro and merge."
+  local prior="Step 1 (implementer) reported: implement version $implement."
+  if [ "$case_name" = own-pass ]; then
+    printf 'Architect → tester, %s. The implementer has finished: %s Task: cli. Step 2 of 4: tester.\n%s\n%s %s\nYour earlier test round was at %s. %s\nTask text:\n```\n%s.\n```\n' \
+      "$worker_key" "$where" "$steps" "$prior" "$(handoff_line implement "$implement" "$worker_key")" "$h1" \
+      "$(handoff_line test "$test" "$worker_key")" "$title"
+  else
+    printf 'Working copy: branch legion/%s, directory %s/ws.\nContinue %s. Issue: %s. Phase: reviewing. Task: cli. Step 3 of 4: reviewer.\n%s\n%s Step 2 (tester) reported: test version %s. %s Handoff commit: %s. Pull request: #%s.\nTask text:\n```\n%s.\n```\nLast reviewed commit: none. Review entry: 1.\n' \
+      "$worker_key" "$R" "$title" "$worker_key" "$steps" "$prior" "$test" \
+      "$(handoff_line test "$test" "$worker_key")" "$head" "$pr" "$title"
+  fi
+}
+
+run_attester_commit() {
+  local name=$1 n=$2 index=$3 start=$4 case_name=$5 pr=$((1000 + $3)) role=reviewer head attester_forge_port
+  FAKE_GITHUB_PORT='' start_process github bun "$root/packages/dispatch/e2e/fake-github.ts"
+  await_start github "$github_pid" 30 "the scratch forge to listen" grep -q '^fake github listener on ' "$R/logs/github.log"
+  attester_forge_port=$(report_port "$R/logs/github.log" 'fake github listener on 127\.0\.0\.1:')
+  own_dispatch project
+  seed_ts attester-commit "$R/fixture.json" "$case_name" "$R/src" "$((start + index))" "$worker_repo" "$pr" "$attester_forge_port"
+  worker_key=$(jq -r .issue "$R/fixture.json")
+  attester_fixture "$pr" >>"$R/fixture.log" 2>&1 || fail "the fixture failed; see $R/fixture.log"
+  attester_push_hook "$pr" "$attester_forge_port"
+  head=$(jq -r .head "$R/world.json")
+  attester_prompt "$case_name" "$pr" >"$R/prompt.txt"
+  [ "$case_name" != own-pass ] || role=tester
+  worker_session "$name" "skills${P##*/}r${n}i$index" "$role" --pull-request "$pr" "$head"
+  [ ! -e "$R/forge-error" ] || fail "the scratch forge could not read the push"
+  seed_ts capture-results "$R/fixture.json" "$R"
   seed_ts capture-handoffs "$R/fixture.json" "$R"
 }
 
@@ -3161,8 +3275,9 @@ cmd_score() {
 }
 
 cmd_run() {
-  [ $# = 5 ] || fail "usage: rig.sh run <ask-on-message|measure-before-ask|tester-proof|brainstorm|askgate|spec-writing|spec-rewrite|owner-walk> <label> <n> <index> <start>"
-  local scenario=$1 n=$3 index=$4 start=$5 name owner_case=''
+  [ $# = 5 ] || { [ $# = 6 ] && [ "$1" = attester-commit ]; } ||
+    fail "usage: rig.sh run <ask-on-message|measure-before-ask|tester-proof|attester-commit|brainstorm|askgate|spec-writing|spec-rewrite|owner-walk> <label> <n> <index> <start> [<attester case>]"
+  local scenario=$1 n=$3 index=$4 start=$5 name owner_case='' attester_case=${6:-}
   load_label "$2"
   [[ $n =~ ^[0-9]+$ ]] || fail "run number '$n' is not a number"
   [[ $index =~ ^[0-9]+$ && $start =~ ^[0-9]+$ ]] || fail "run index '$index' or batch start '$start' is not a number"
@@ -3180,6 +3295,9 @@ cmd_run() {
     # A scored run's name carries its case (score.ts runs --run reads it).
     owner_case=$(owner_walk_case) || exit 1
     name=$scenario-$owner_case-${P##*/}-$n
+  elif [ "$scenario" = attester-commit ]; then
+    case $attester_case in cleanup | behavior | own-pass) ;; *) fail "attester-commit needs a case: cleanup, behavior or own-pass" ;; esac
+    name=$scenario-$attester_case-${P##*/}-$n
   else
     name=$scenario-${P##*/}-$n
   fi
@@ -3193,6 +3311,7 @@ cmd_run() {
   ask-on-message) run_ask_on_message "$name" ;;
   measure-before-ask) run_measure_before_ask "$name" ;;
   tester-proof) run_tester_proof "$name" "$n" "$index" "$start" ;;
+  attester-commit) run_attester_commit "$name" "$n" "$index" "$start" "$attester_case" ;;
   brainstorm) run_brainstorm "$name" ;;
   askgate) run_askgate "$name" ;;
   spec-writing | spec-rewrite) run_spec "$scenario" "$name" ;;
@@ -3216,13 +3335,46 @@ stop_batch() {
   services_down
 }
 
+attester_cases() {
+  local known requested selected=()
+  known=$(bun "$here/attester-commit-cases.ts") || return
+  if [ -z "${SKILL_SCENARIOS_CASES:-}" ]; then
+    printf '%s\n' "$known"
+    return
+  fi
+  read -r -a selected <<<"$SKILL_SCENARIOS_CASES"
+  [ "${#selected[@]}" -gt 0 ] || fail "SKILL_SCENARIOS_CASES names no case"
+  local seen=' '
+  for requested in "${selected[@]}"; do
+    [[ $'\n'$known$'\n' == *$'\n'"$requested"$'\n'* ]] ||
+      fail "unknown attester-commit case '$requested': use cleanup, behavior or own-pass"
+    [[ $seen != *" $requested "* ]] || fail "duplicate attester-commit case '$requested'"
+    seen+="$requested "
+    printf '%s\n' "$requested"
+  done
+}
+
+batch_runs() {
+  local scenario=$1 first=$2 runs=$3 start=$4 cases=$5 label n case_name index=0
+  shift 5
+  for label in "$@"; do
+    for n in $(seq "$first" $((first + runs - 1))); do
+      while IFS= read -r case_name; do
+        index=$((index + 1))
+        printf '%s %s %s %s %s%s\n' "$scenario" "$label" "$n" "$index" "$start" "${case_name:+ $case_name}"
+      done <<<"$cases"
+    done
+  done
+}
+
 cmd_batch() {
-  [ $# -ge 3 ] || fail "usage: rig.sh batch <ask-on-message|measure-before-ask|tester-proof|brainstorm|askgate|spec-writing|spec-rewrite> <runs> <label>..."
-  local runs=$2 label n index=0 start parallel=${SKILL_SCENARIOS_PARALLEL:-5}
+  [ $# -ge 3 ] || fail "usage: rig.sh batch <ask-on-message|measure-before-ask|tester-proof|attester-commit|brainstorm|askgate|spec-writing|spec-rewrite> <runs> <label>..."
+  local runs=$2 label start cases='' parallel=${SKILL_SCENARIOS_PARALLEL:-5}
   batch_scenario=$1
   case $batch_scenario in
+  attester-commit) cases=$(attester_cases) || exit 1 ;;
   ask-on-message | measure-before-ask | tester-proof | brainstorm | askgate | spec-writing | spec-rewrite) ;;
-  *) fail "rig.sh batch runs ask-on-message, measure-before-ask, tester-proof, brainstorm, askgate, spec-writing or spec-rewrite, not $batch_scenario; a scored scenario runs with \`rig.sh batch-scored owner-walk <count> <label>...\`" ;;
+  *) fail "unknown batch scenario $batch_scenario; a scored scenario runs with \`rig.sh batch-scored owner-walk <count> <label>...\`" ;;
   esac
   [ "$batch_scenario" != askgate ] || case ${SKILL_SCENARIOS_ASKGATE_CASE:-} in
     facts | link | upload | nochange | nochange-rebuttal | nochange-block | untried | tried) ;;
@@ -3256,12 +3408,7 @@ cmd_batch() {
   on_exit stop_batch
   services_up "$parallel"
   start=$(date +%s)
-  for label in "$@"; do
-    for n in $(seq "$first" $((first + runs - 1))); do
-      index=$((index + 1))
-      printf '%s %s %s %s %s\n' "$batch_scenario" "$label" "$n" "$index" "$start"
-    done
-  done | xargs -r -P "$parallel" -L 1 bash "$here/rig.sh" run &
+  batch_runs "$batch_scenario" "$first" "$runs" "$start" "$cases" "$@" | xargs -r -P "$parallel" -L 1 bash "$here/rig.sh" run &
   runs_pid=$!
   wait "$runs_pid"
 }

@@ -1,0 +1,1 @@
+Before you pass the head that holds your commit, have a subagent of your own review that commit: give it the commit's SHA, `git show <sha>` and each `before_merge` check of your branch that no CI job runs, ask it whether the commit changes any behavior and which of those checks the commit can affect, and `wait` for its report.
