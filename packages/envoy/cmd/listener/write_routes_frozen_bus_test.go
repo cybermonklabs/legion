@@ -157,18 +157,19 @@ func answerFrozenRouteAtBudget(t *testing.T, fake *clocktest.Fake, relay *listen
 	cancel()
 	answer := testwait.Receive(t, route+" to refuse the silent bus at its budget", answered)
 	wantAnswerAtBudget(t, route, deadline, answer)
-	refusal := wantWriteBusUnanswered(t, route, answer.ResponseRecorder)
+	refusal := wantWriteBusUnanswered(t, route+" with the bus silent", answer.ResponseRecorder)
 	if !strings.HasSuffix(refusal, ": "+context.DeadlineExceeded.Error()) {
 		t.Fatalf("%s refusal = %q, want the route's deadline (%s) to end the frozen store call", route, refusal, context.DeadlineExceeded)
 	}
 	return refusal
 }
 
-// wantWriteBusUnanswered asserts the named 503 with Retry-After: 1.
+// wantWriteBusUnanswered asserts the named 503 with Retry-After: 1. route names the request and
+// the outage it met.
 func wantWriteBusUnanswered(t *testing.T, route string, recorder *httptest.ResponseRecorder) string {
 	t.Helper()
 	if recorder.Code != http.StatusServiceUnavailable {
-		t.Fatalf("%s with the bus silent: status %d, body %s; want 503", route, recorder.Code, recorder.Body.String())
+		t.Fatalf("%s: status %d, body %s; want 503", route, recorder.Code, recorder.Body.String())
 	}
 	var refusal listenerwire.APIError
 	if err := json.Unmarshal(recorder.Body.Bytes(), &refusal); err != nil {
@@ -180,7 +181,7 @@ func wantWriteBusUnanswered(t *testing.T, route string, recorder *httptest.Respo
 	if got := recorder.Header().Get("Retry-After"); got != "1" {
 		t.Fatalf("Retry-After = %q, want 1", got)
 	}
-	t.Logf("%s with the bus silent: 503: %s", route, refusal.Error)
+	t.Logf("%s: 503: %s", route, refusal.Error)
 	return refusal.Error
 }
 
@@ -347,7 +348,7 @@ func TestAClaimWhoseRoleStoreStopsAnsweringIsAnsweredInsideTheBudget(t *testing.
 				rig.mux.ServeHTTP(w, r.WithContext(ctx))
 			}, request)
 			recorder := testwait.Receive(t, "the hard claim to refuse the unanswered role store", answered)
-			wantWriteBusUnanswered(t, route, recorder)
+			wantWriteBusUnanswered(t, route+" with the role store silent", recorder)
 			select {
 			case <-rig.relay.swallowed:
 				t.Logf("%s: the relay swallowed the write", freeze.name)
@@ -366,7 +367,7 @@ func TestAClaimWhoseRoleStoreStopsAnsweringIsAnsweredInsideTheBudget(t *testing.
 			defer cancel()
 			rig.mux.ServeHTTP(w, r.WithContext(ctx))
 		}, request)
-		wantWriteBusUnanswered(t, route, testwait.Receive(t, "the claim with an already expired caller deadline to answer", answered))
+		wantWriteBusUnanswered(t, route+" with the role store silent", testwait.Receive(t, "the claim with an already expired caller deadline to answer", answered))
 	})
 }
 

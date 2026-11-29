@@ -823,11 +823,9 @@ var listenerSendRequestBudget = listenerBuildDuration("sendRequestBudgetBuild", 
 
 // sendRequestBound returns bound, a bound that a route runs inside its budget, scaled by the same
 // factor as a test build's shorter budget: of two bounds it wraps, the one that ends a call first
-// at 3.5 s ends it first there too, and the route reaches its 503 by the same path. The bounds it
-// wraps include sendSessionReadTimeout, senderStampReadTimeout, connectionProbeTimeout, the
-// role-holder reads, and the claim route's takeover and handover records and its principal read;
-// a bound a route does not wrap keeps its production value in such a build. With the production
-// budget it returns bound exactly.
+// at 3.5 s ends it first there too, and the route reaches its 503 by the same path. A bound that a
+// route does not wrap keeps its production value in such a build. With the production budget it
+// returns bound exactly.
 func sendRequestBound(bound time.Duration) time.Duration {
 	if listenerSendRequestBudget >= sendRequestBudget {
 		return bound

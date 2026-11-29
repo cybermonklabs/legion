@@ -252,7 +252,7 @@ func TestSendAnswersServiceUnavailableWhileTheBusIsUnreachable(t *testing.T) {
 	fake.AwaitArmedAt(t, "the send request budget", started.Add(sendRequestBudget))
 	finishUnansweredPublish(t, fake, started)
 	recorder := testwait.Receive(t, "the send to refuse the cut bus at the request budget", answered)
-	wantWriteBusUnanswered(t, "send", recorder)
+	wantWriteBusUnanswered(t, "send with the bus cut", recorder)
 }
 
 // A bus that goes silent without closing the connection - a partition, or a hub host that stops
@@ -326,7 +326,7 @@ func TestASendAndAPublishAnswerABusThatStoppedAnsweringInsideTheBudget(t *testin
 			testwait.Receive(t, "the relay to swallow the "+route.name+"'s bus traffic", relay.swallowed)
 			finishUnansweredPublish(t, fake, started)
 			recorder := testwait.Receive(t, "the "+route.name+" to refuse the silent bus at the request budget", answered)
-			wantWriteBusUnanswered(t, route.name, recorder)
+			wantWriteBusUnanswered(t, route.name+" with the bus silent", recorder)
 		})
 	}
 }
