@@ -2878,7 +2878,7 @@
     },
     "/api/v2/artifacts/{id}/edits": {
       "post": {
-        "description": "Apply a batch of quote- and block-anchored edit ops to a document, a bearer naming its session in actor: precondition holds the batch to the tokens the caller read. A batch that changed the document writes a version, named with the summary, else a snapshot, and appends artifact.version. Answers 200 with advice. 409 PRECONDITION_FAILED for a precondition the document no longer meets, 409 EDIT_LOST_TO_CONCURRENT_CHANGE for text a concurrent change removed first, 409 TARGET_AMBIGUOUS for a quote found in several places, 409 ISSUE_CLOSED, 400 INVALID_OP, 400 REPLACE_FIELDS for a replace that names no with or carries a member a replace does not take, 400 NOT_DOCUMENT, 404 ARTIFACT_NOT_FOUND. On an issue Legion runs, an edit of its spec or Verification document by a session that is no person and no architect of the issue or of an issue above it is 403 DOCUMENT_WRITER_NOT_ARCHITECT.",
+        "description": "Apply a batch of quote- and block-anchored edit ops to a document, a bearer naming its session in actor: precondition holds the batch to the tokens the caller read. A batch that changed the document writes a version, named with the summary, else a snapshot, and appends artifact.version. Answers 200 with advice. 409 PRECONDITION_FAILED for a precondition the document no longer meets, 409 EDIT_LOST_TO_CONCURRENT_CHANGE for text a concurrent change removed first, 409 TARGET_AMBIGUOUS for a quote found in several places, 409 ISSUE_CLOSED, 400 INVALID_OP, 400 REPLACE_FIELDS for a replace that names no with or carries a member a replace does not take, 400 FIND_CROSSES_SPAN for a find that would lose a span's text or a link, or cut a bold or italic span on a space, 400 INSERT_DOES_NOT_FIT for an insert whose markdown the block holding its anchor cannot hold there, 400 NOT_DOCUMENT, 404 ARTIFACT_NOT_FOUND. On an issue Legion runs, an edit of its spec or Verification document by a session that is no person and no architect of the issue or of an issue above it is 403 DOCUMENT_WRITER_NOT_ARCHITECT.",
         "operationId": "postApiV2ArtifactsByIdEdits",
         "parameters": [
           {
@@ -2990,8 +2990,10 @@
           "DOC_SERVICE_UNAVAILABLE": 503,
           "EDIT_LOST_TO_CONCURRENT_CHANGE": 409,
           "EDIT_QUEUE_FULL": 429,
+          "FIND_CROSSES_SPAN": 400,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
+          "INSERT_DOES_NOT_FIT": 400,
           "INTERNAL": 500,
           "INVALID_ASK_BLOCK": 400,
           "INVALID_CI_CHECK": 400,
@@ -31179,6 +31181,12 @@
               "null"
             ]
           },
+          "unguarded_blocks": {
+            "items": {
+              "$ref": "#/components/schemas/EditBlockPrecondition"
+            },
+            "type": "array"
+          },
           "version": {
             "anyOf": [
               {
@@ -31243,6 +31251,12 @@
               "array",
               "null"
             ]
+          },
+          "unguarded_blocks": {
+            "items": {
+              "$ref": "#/components/schemas/EditBlockPrecondition"
+            },
+            "type": "array"
           },
           "version": {
             "anyOf": [
@@ -31524,6 +31538,12 @@
               "array",
               "null"
             ]
+          },
+          "unguarded_blocks": {
+            "items": {
+              "$ref": "#/components/schemas/EditBlockPrecondition"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -42767,6 +42787,7 @@
       "FILE_MISSING": 500,
       "FILE_STORE_UNAVAILABLE": 502,
       "FILE_STORE_UNCONFIGURED": 503,
+      "FIND_CROSSES_SPAN": 400,
       "FOLLOWER_FORBIDDEN": 403,
       "FOLLOWER_INPUT": 400,
       "FOLLOWER_NOT_FOUND": 404,
@@ -42787,6 +42808,7 @@
       "HOST_MISMATCH": 421,
       "IDENTITY_ERROR": 500,
       "ID_AMBIGUOUS": 409,
+      "INSERT_DOES_NOT_FIT": 400,
       "INTERNAL": 500,
       "INVALID_ADVANCES": 400,
       "INVALID_ANCHOR": 400,
