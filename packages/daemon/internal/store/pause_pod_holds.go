@@ -206,6 +206,18 @@ func (s *Store) OpenPausePodHolds(ctx context.Context, project string) ([]PauseP
 	return holds, nil
 }
 
+// unusedPausePod is the one unused-disk predicate for both the unowned release
+// and the round clock. Resumes belong to the issue, not just the pause that
+// first acquired its still-open hold: a later pause can owe that pod a launch.
+func unusedPausePod(project, issue string) string {
+	return `not exists (select 1 from project_pauses active where lower(active.project) = ` + project + ` and active.ended_at is null)
+		and not exists (select 1 from claims c where c.project = ` + project + ` and c.issue = ` + issue + `
+			and (c.state not in ('suspended', 'failed', 'retired') or c.locator is not null))
+		and not exists (select 1 from outbox o where o.issue = ` + issue + ` and o.held_by_pause is not null)
+		and not exists (select 1 from pod_resumes owed where owed.project = ` + project + ` and owed.issue = ` + issue + `
+			and owed.pause_id is not null and owed.first_turn_at is null and owed.closed_at is null and owed.pod_ready_at is null)`
+}
+
 // PausePodHoldsSince is every hold of project's pods that stands, that ended after since, whose
 // pause let out a launch of the pod after since, or whose pause still owes a role of the pod a
 // launch, by issue and then by when it began, each with its latest let-out (PausePodHold.LetOut)
@@ -233,11 +245,7 @@ func (s *Store) PausePodHoldsSince(ctx context.Context, project string, since, n
 		rows, err := tx.Query(ctx, `select h.id, h.pause_id, h.project, h.issue, h.held_at, h.ended_at, coalesce(h.ended_why, ''),
 				l.let_out, l.owed_roles,
 				case when h.ended_at is null and p.ended_at is not null
-					and cardinality(l.owed_roles) = 0
-					and not exists (select 1 from project_pauses active where active.project = h.project and active.ended_at is null)
-					and not exists (select 1 from claims c where c.project = lower(h.project) and c.issue = h.issue
-						and (c.state <> all($4::text[]) or c.locator is not null))
-					and not exists (select 1 from outbox o where o.issue = h.issue and o.held_by_pause is not null)
+					and `+unusedPausePod("lower(h.project)", "h.issue")+`
 					then p.ended_at end
 			from project_pause_pod_holds h
 			join project_pauses p on p.id = h.pause_id
@@ -247,7 +255,7 @@ func (s *Store) PausePodHoldsSince(ctx context.Context, project string, since, n
 				from pod_resumes r
 				where r.project = lower(h.project) and r.issue = h.issue and r.pause_id = h.pause_id) l on true
 			where h.project = $1 and (h.ended_at is null or h.ended_at > $2 or l.let_out > $2 or cardinality(l.owed_roles) > 0)
-			order by h.issue, h.held_at`, project, since, now, supervise.GoneStates())
+			order by h.issue, h.held_at`, project, since, now)
 		if err != nil {
 			return err
 		}

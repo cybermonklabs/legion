@@ -1793,8 +1793,8 @@ type IssueWorkspaceCheck struct {
 	Launcher       bool         `json:"launcher,omitempty"`
 	Close          bool         `json:"close,omitempty"`
 	PodUID         string       `json:"podUid,omitempty"`
-	// AfterPause requires an all-head read before deleting the pause's disk.
-	AfterPause bool `json:"afterPause,omitempty"`
+	// AllHeads requires the complete proof before deleting a pause-held disk.
+	AllHeads bool `json:"allHeads,omitempty"`
 }
 
 // LeftPodClose is whether the check is the first act of a left pod's close (CloseRoles, or Close
@@ -1828,7 +1828,6 @@ type IssueRelease struct {
 	Tree           string `json:"tree"`
 	Generation     uint64 `json:"generation"`
 	TreeGeneration uint64 `json:"treeGeneration"`
-	AfterPause     bool   `json:"afterPause,omitempty"`
 	PodUID         string `json:"podUid,omitempty"`
 }
 

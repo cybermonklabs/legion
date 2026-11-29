@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -85,6 +86,60 @@ func TestOnlyALauncherThatSaysItReadsAWorkspaceIsAskedToReadIt(t *testing.T) {
 	}
 }
 
+// readThroughALauncher has the runtime read testTree's workspace through pod-a's one launcher that
+// says it reads a workspace (Runtime.launcherWorkspaceWork), the launcher answering answer under
+// the request's id. It returns the runtime's answer, the budget the request asked the launcher to
+// read within, and the runtime's error.
+func readThroughALauncher(t *testing.T, answer shimwire.WorkspaceWorkResult, allHeads bool) (runtime.WorkspaceWork, time.Duration, error) {
+	t.Helper()
+	launchers := testLaunchers()
+	session := launchers.accept(claim.Token("legion-legion-legion-208-planner"), testTree, time.Time{},
+		shimwire.LauncherHello{PodUID: "pod-a", LauncherID: "reader", ReadsWorkspace: true})
+	server, peer := net.Pipe()
+	t.Cleanup(func() { _ = server.Close(); _ = peer.Close() })
+	go session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
+	if err := shimwire.NewWriter(peer).WriteFrame(shimwire.LauncherState{}); err != nil {
+		t.Fatalf("write the launcher's state: %v", err)
+	}
+	testwait.Eventually(t, "pod-a's launcher that reads a workspace", func() bool {
+		return launchers.workspaceReader(testTree, "pod-a") != nil
+	})
+	answered := make(chan error, 1)
+	asked := make(chan int, 1)
+	go func() {
+		line, err := shimwire.NewReader(bufio.NewReader(peer)).ReadLine()
+		if err != nil {
+			answered <- err
+			return
+		}
+		frame, err := shimwire.Decode(line)
+		if err != nil {
+			answered <- err
+			return
+		}
+		request, ok := frame.(shimwire.WorkspaceWork)
+		if !ok {
+			answered <- &unexpectedFrame{frame}
+			return
+		}
+		if request.AllHeads != allHeads {
+			t.Errorf("launcher was asked for allHeads=%t, want %t", request.AllHeads, allHeads)
+		}
+		asked <- request.TimeoutMs
+		result := answer
+		result.ID = request.ID
+		answered <- shimwire.NewWriter(peer).WriteFrame(result)
+	}()
+	work, err := (&Runtime{launchers: launchers, slowCommandTimeout: testSlowCommandTimeout}).launcherWorkspaceWork(testwait.Context(t), testTree, "pod-a", allHeads)
+	if err != nil {
+		_ = peer.Close()
+	}
+	if sent := <-answered; sent != nil {
+		t.Fatalf("the launcher's side of the read: %v", sent)
+	}
+	return work, time.Duration(<-asked) * time.Millisecond, err
+}
+
 // A launcher that refuses the read is a read that could not be made (the Legion reviewer's point
 // 4 on R6). The daemon keeps the pod for any error of the read, and takes a read with no error as
 // the disk's word, so a refusal answered as an empty read would have the disk deleted. The read
@@ -107,47 +162,7 @@ func TestALauncherThatRefusesTheReadIsAReadThatCouldNotBeMade(t *testing.T) {
 		{"control:_an_all_head_read_that_found_work", shimwire.WorkspaceWorkResult{OK: true, Head: commit, Count: 1, Commits: []string{commit}, AllHeads: true}, "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			launchers := testLaunchers()
-			session := launchers.accept(claim.Token("legion-legion-legion-208-planner"), testTree, time.Time{},
-				shimwire.LauncherHello{PodUID: "pod-a", LauncherID: "reader", ReadsWorkspace: true})
-			server, peer := net.Pipe()
-			t.Cleanup(func() { _ = server.Close(); _ = peer.Close() })
-			go session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
-			if err := shimwire.NewWriter(peer).WriteFrame(shimwire.LauncherState{}); err != nil {
-				t.Fatalf("write the launcher's state: %v", err)
-			}
-			testwait.Eventually(t, "pod-a's launcher that reads a workspace", func() bool {
-				return launchers.workspaceReader(testTree, "pod-a") != nil
-			})
-			answered := make(chan error, 1)
-			go func() {
-				line, err := shimwire.NewReader(bufio.NewReader(peer)).ReadLine()
-				if err != nil {
-					answered <- err
-					return
-				}
-				frame, err := shimwire.Decode(line)
-				if err != nil {
-					answered <- err
-					return
-				}
-				request, ok := frame.(shimwire.WorkspaceWork)
-				if !ok {
-					answered <- &unexpectedFrame{frame}
-					return
-				}
-				if request.AllHeads != tc.allHeads {
-					t.Errorf("launcher was asked for allHeads=%t, want %t", request.AllHeads, tc.allHeads)
-				}
-				result := tc.answer
-				result.ID = request.ID
-				answered <- shimwire.NewWriter(peer).WriteFrame(result)
-			}()
-			ctx := testwait.Context(t)
-			work, err := (&Runtime{launchers: launchers}).launcherWorkspaceWork(ctx, testTree, "pod-a", tc.allHeads)
-			if sent := <-answered; sent != nil {
-				t.Fatalf("the launcher's side of the read: %v", sent)
-			}
+			work, _, err := readThroughALauncher(t, tc.answer, tc.allHeads)
 			if work.PodUID != "pod-a" {
 				t.Fatalf("the read names pod %q, want pod-a, the pod it read", work.PodUID)
 			}
@@ -164,6 +179,19 @@ func TestALauncherThatRefusesTheReadIsAReadThatCouldNotBeMade(t *testing.T) {
 				t.Fatalf("the read of a launcher that found one commit = %+v, %v; want that commit", work, err)
 			}
 		})
+	}
+}
+
+// The read through a pod's launcher asks the launcher to read within the runtime's
+// slow-command budget (Options.SlowCommandTimeout), the budget of the adoption, which snapshots
+// the same working copy.
+func TestALauncherIsAskedToReadWithinTheSlowCommandBudget(t *testing.T) {
+	t.Parallel()
+	const commit = "f2f134541b30dfa5160a5d1ce5e17b76c967c661"
+	for _, allHeads := range []bool{false, true} {
+		if _, budget, err := readThroughALauncher(t, shimwire.WorkspaceWorkResult{OK: true, Head: commit, AllHeads: allHeads}, allHeads); err != nil || budget != testSlowCommandTimeout {
+			t.Fatalf("allHeads=%t: launcher read budget %v, error %v, want %v", allHeads, budget, err, testSlowCommandTimeout)
+		}
 	}
 }
 

@@ -2376,9 +2376,9 @@ export const LegionAgentActionResponse = z.object({
  * waits more than the daemon's bound (30 s) for a sweep's walk over the project's issues, or ends
  * before it, opens nothing and is `POD_UPDATE_BUSY` (503, with `Retry-After`, whose wait its
  * sentence names). While the project is paused it is `PROJECT_PAUSED` (409, with the `pause` that
- * stands). A pod a pause holds is `POD_HELD_BY_PAUSE` (409): the hold of a pause that began after
- * the daemon read the project as running, or a hold the resume left on a pod none of whose roles
- * is live yet. Neither opens a round. */
+ * stands). A pause-held pod is `POD_HELD_BY_PAUSE` (409) while a pause, live claim, recorded
+ * process, held delivery or owed launch still protects it. An unused pod after resume can enter
+ * a round, but replacement requires an all-head clean-disk proof; an unreadable or dirty disk stays. */
 export const LegionPodUpdateRequest = z.strictObject({
   grantId: nonEmptyString,
   issue: nonEmptyString,

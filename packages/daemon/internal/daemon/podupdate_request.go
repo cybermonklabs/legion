@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -67,7 +68,8 @@ const requestedPodUpdateReasons = "the project's controller asked for the replac
 //     record, which the next sweep ends: refused, the pod is changing (api.PodUpdatePodChanging).
 //     Opened over the pod in its place, the round would write over the record of the round before
 //     it that the sweep reads to say what that pod took with it (podWentWithoutItsRound).
-//   - no claim records a pod: refused (api.PodUpdateNoPod).
+//   - no claim records a pod, and no unused post-pause hold names a pod the
+//     runtime still holds: refused (api.PodUpdateNoPod).
 //   - no claim whose machine would record the round (noticeClaims) — none has a session or waits
 //     on that pod for its launch, or every one that does has failed: refused (api.PodUpdateNoPod).
 //   - a project's pause still protects the issue's pod for a live claim, recorded
@@ -187,6 +189,17 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) 
 	if open != "" && (split || pod == "" || open == supervise.PodRound(pod)) {
 		return api.PodUpdateResponse{Round: open, Reasons: s.roundTerms(group, open)}, nil, nil
 	}
+	holds, err := s.podPauseHolds(ctx, group, now)
+	if err != nil {
+		return api.PodUpdateResponse{}, nil, fmt.Errorf("read whether a project's pause holds the pod of %s: %w", issue, err)
+	}
+	if pod == "" && open == "" && holds[issue].unused() {
+		if reader, ok := s.runtime.(runtime.IssuePodReader); ok {
+			if current, read := reader.IssuePod(issue); read {
+				pod = current
+			}
+		}
+	}
 	switch {
 	case split:
 		return refusePodUpdate(api.PodUpdatePodChanging,
@@ -208,10 +221,6 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) 
 	tokens := make([]claim.Token, len(asked))
 	for i, c := range asked {
 		tokens[i] = c.Token
-	}
-	holds, err := s.podPauseHolds(ctx, group, now)
-	if err != nil {
-		return api.PodUpdateResponse{}, nil, fmt.Errorf("read whether a project's pause holds the pod of %s: %w", issue, err)
 	}
 	built, err := s.podBuiltFrom(ctx, issue, group)
 	if err != nil {

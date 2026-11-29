@@ -114,7 +114,7 @@ func (r *outbox) readIssueWorkspace(ctx context.Context, issue string, payload r
 		if !ok {
 			return runtime.WorkspaceWork{}, errors.New("the runtime cannot have the pod's launcher read the issue workspace")
 		}
-		return reader.PodWorkspaceWork(ctx, issue, payload.AfterPause)
+		return reader.PodWorkspaceWork(ctx, issue, payload.AllHeads)
 	}
 	reader, ok := r.supervisor.deps.Runtime.(runtime.WorkspaceWorkReader)
 	if !ok {
@@ -268,9 +268,8 @@ func (r *outbox) checkLeftPodWorkspace(ctx context.Context, row record.OutboxRow
 // or for a read that failed (failed), and the hold and the sentence it is recorded under: the
 // pod's launcher's (keptDecline) where payload.Launcher, else the role's (roleDecline).
 func (r *outbox) declineFor(ctx context.Context, issue string, payload record.IssueWorkspaceCheck, readAt time.Time, work runtime.WorkspaceWork, failed error) (store.IdleReleaseDecline, workflow.IdleHold, string, error) {
-	if payload.AfterPause {
-		decline := declineOf(claim.RoleArchitect, payload.PodUID, readAt, work, failed)
-		decline.Kept = true
+	if payload.AllHeads {
+		decline := silentKeptDecline(readPod(payload, work), readAt, work, failed)
 		hold, why := declineHold(true, work, failed)
 		return decline, hold, why, nil
 	}
@@ -278,6 +277,14 @@ func (r *outbox) declineFor(ctx context.Context, issue string, payload record.Is
 		return r.keptDecline(ctx, issue, readAt, work, failed)
 	}
 	return r.roleDecline(issue, payload.Role, readAt, work, failed)
+}
+
+// silentKeptDecline retains a pause-held disk without a notice that would wake
+// the stopped architect. Both its unowned release and its round use this record.
+func silentKeptDecline(pod string, at time.Time, work runtime.WorkspaceWork, failed error) store.IdleReleaseDecline {
+	decline := declineOf(claim.RoleArchitect, pod, at, work, failed)
+	decline.Kept = true
+	return decline
 }
 
 // declineOf is what every decline records of its read: its moment, readAt, the moment the read

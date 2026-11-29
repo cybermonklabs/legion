@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // A hold that still protects live claims refuses a controller's round after the
@@ -37,5 +38,28 @@ func TestPodUpdateTheControllerAsksForOverAPodAPauseHoldsIsRefusedAndPostsNothin
 	}
 	if asks := rig.rows(record.OutboxKindUpdateAsk); len(asks) != 0 {
 		t.Errorf("the refused request queued %d asks, want none", len(asks))
+	}
+}
+
+func TestTheControllerOpensARoundOverAnUnusedPostPausePod(t *testing.T) {
+	t.Parallel()
+	rig := newPodUpdateRig(t, readyWorker(claim.RoleArchitect))
+	pause := openLegionPause(t, rig.pool, podUpdateStart.Add(-time.Hour))
+	holdLegionPod(t, rig.st, pause, podUpdateIssue, podUpdateStart.Add(-time.Hour))
+	rig.suspendBy(claim.RoleArchitect, supervise.SuspendedByReleased)
+	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
+	endLegionPause(t, rig.pool, pause, podUpdateStart.Add(-time.Minute))
+	route := newPodUpdateRoute(t, rig.s, rig.sup, quietLogger())
+	route.answered(podUpdateIssue, requestedRound)
+	rig.awaitRound(claim.RoleArchitect, podUpdateRound)
+	rig.awaitSwept(claim.RoleArchitect, "the requested unused pod's round to end", func(c supervise.Claim) bool { return c.UpdateRound == "" })
+	if calls := rig.rt.CallsOf("ReplaceIssuePod"); len(calls) != 1 {
+		t.Fatalf("requested unused pod replacements = %+v, want one", calls)
+	}
+	if calls := rig.rt.CallsOf("PodWorkspaceWork"); len(calls) != 1 || !calls[0].AllHeads {
+		t.Fatalf("requested unused pod disk reads = %+v, want one all-head read", calls)
+	}
+	if calls := len(rig.rt.CallsOf("Spawn")) + len(rig.rt.CallsOf("Resume")); calls != 0 {
+		t.Fatalf("request started %d roles, want none", calls)
 	}
 }

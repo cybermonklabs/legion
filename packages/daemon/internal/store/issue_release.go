@@ -135,10 +135,12 @@ type ReleaseDecision struct {
 	Release        int64
 	Suspended      []claim.Role
 	SuspendsNoRole bool
-	PodTaken       bool
-	Committed      bool
-	Teardown       ReleaseTeardown
-	MarkedAt       time.Time
+	// PauseHeld is read from the durable hold, not from a queued log-only flag.
+	PauseHeld bool
+	PodTaken  bool
+	Committed bool
+	Teardown  ReleaseTeardown
+	MarkedAt  time.Time
 }
 
 // ReleaseTeardown is whether the teardown of the release of a pod no role can use may have taken
@@ -548,6 +550,12 @@ func (s *Store) issueRelease(ctx context.Context, project string, release IssueR
 			return err
 		}
 		decision = mark.decision()
+		if decision.SuspendsNoRole {
+			if err := tx.QueryRow(ctx, `select exists (select 1 from project_pause_pod_holds
+				where lower(project) = $1 and issue = $2 and ended_at is null)`, project, release.Issue).Scan(&decision.PauseHeld); err != nil {
+				return err
+			}
+		}
 		if mark.released != 0 {
 			decision.Act, decision.PodTaken = ReleaseActs, true
 			return nil

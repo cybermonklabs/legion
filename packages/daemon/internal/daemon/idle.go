@@ -957,14 +957,14 @@ func unownedReleaseRows(view pods.IdleView, decision workflow.IdleDecision, now 
 	pod := ""
 	if decision.Read {
 		check := launcherCheck(view)
-		check.AfterPause = view.PauseHeld
+		check.AllHeads = view.PauseHeld
 		pod = check.PodUID
 		if err := rows.add(check, false); err != nil {
 			return store.IdleReleaseMark{}, err
 		}
 	}
 	if err := rows.add(record.IssueRelease{Tree: view.Tree, Generation: view.Generation,
-		TreeGeneration: view.Root.Generation, PodUID: pod, AfterPause: view.PauseHeld}, true); err != nil {
+		TreeGeneration: view.Root.Generation, PodUID: pod}, true); err != nil {
 		return store.IdleReleaseMark{}, err
 	}
 	return store.IdleReleaseMark{Generation: view.Generation, SuspendsNoRole: true, Rows: rows.rows}, nil

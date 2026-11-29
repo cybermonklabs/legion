@@ -2,6 +2,8 @@ package workspace
 
 import (
 	"fmt"
+	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -57,29 +59,49 @@ func ReadWork(run func(args ...string) (string, error), jj, dir string, global .
 	return readWork(run, jj, dir, WorkRevset, global...)
 }
 
-// ReadAllWork includes every visible jj commit and every Git ref, including side
-// heads, tags and nonstandard refs. Origin-reachable and undescribed empty
-// commits do not count as work. It proves an unused post-pause disk clean.
+// ReadAllWork includes every visible jj commit and every non-internal Git ref,
+// including side heads, tags and nonstandard refs. jj's internal refs retain
+// hidden rewrite snapshots, which are not unpublished work. Origin-reachable
+// and undescribed empty commits do not count either.
 func ReadAllWork(run func(args ...string) (string, error), jj, dir string, global ...string) (head string, changed bool, work []string, err error) {
-	refs, err := run("git", "-C", dir, "rev-list", "--all", "--no-walk=unsorted")
+	head, changed, work, err = readWork(run, jj, dir, `(all() ~ ::(remote_bookmarks(remote=exact:"origin") | remote_tags(remote=exact:"origin"))) & (~empty() | ~description(exact:""))`, global...)
 	if err != nil {
-		return "", false, nil, fmt.Errorf("read every Git ref: %w", err)
+		return "", false, nil, err
 	}
-	var heads strings.Builder
-	heads.WriteString("all()")
+	located, err := layoutWorkspace(dir)
+	if err != nil {
+		return "", false, nil, err
+	}
+	// Use the guarded clone, never a role-written .git pointer in the workspace.
+	git := func(args ...string) (string, error) {
+		return run(append([]string{"git", "--git-dir=" + filepath.Join(located.Clone, ".git")}, args...)...)
+	}
+	// jj knows which tags came from origin; an unpushed local tag is work.
+	tags, err := run(append(append([]string{jj}, global...), "log", "-R", dir, "--ignore-working-copy", "-r", `remote_tags(remote=exact:"origin")`, "--no-graph", "-T", `commit_id ++ "\n"`)...)
+	if err != nil {
+		return "", false, nil, fmt.Errorf("read origin's tags: %w", err)
+	}
+	args := []string{"rev-list", "--exclude=refs/jj/*", "--all", "--not", "--remotes=origin"}
+	args = append(args, OutputLines(tags)...)
+	refs, err := git(args...)
+	if err != nil {
+		return "", false, nil, fmt.Errorf("read Git refs: %w", err)
+	}
 	for _, id := range OutputLines(refs) {
-		if len(id) != 40 && len(id) != 64 {
-			return "", false, nil, fmt.Errorf("Git answered %q, not a full commit id", id)
+		if slices.Contains(work, id) {
+			continue
 		}
-		for _, c := range id {
-			if !strings.ContainsRune("0123456789abcdef", c) {
-				return "", false, nil, fmt.Errorf("Git answered %q, not a full commit id", id)
-			}
+		// Git-only commits need not be in jj's index. Git also decides whether
+		// such a commit has a description or a change, including a root commit.
+		content, err := git("show", "--format=%B", "--raw", "--root", "-m", "--no-renames", "--no-ext-diff", "--no-textconv", id)
+		if err != nil {
+			return "", false, nil, fmt.Errorf("read Git commit %s: %w", id, err)
 		}
-		heads.WriteString(` | ::commit_id("` + id + `")`)
+		if strings.TrimSpace(content) != "" {
+			work = append(work, id)
+		}
 	}
-	revset := `((` + heads.String() + `) ~ ::(remote_bookmarks(remote=exact:"origin") | remote_tags(remote=exact:"origin"))) & (~empty() | ~description(""))`
-	return readWork(run, jj, dir, revset, global...)
+	return head, changed, work, nil
 }
 
 func readWork(run func(args ...string) (string, error), jj, dir, revset string, global ...string) (head string, changed bool, work []string, err error) {

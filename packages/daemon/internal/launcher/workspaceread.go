@@ -54,6 +54,8 @@ func launcherReadEnv(home string) []string {
 		"XDG_STATE_HOME=" + filepath.Join(home, ".local", "state"),
 		"XDG_CACHE_HOME=" + filepath.Join(home, ".cache"),
 		"JJ_CONFIG=" + filepath.Join(home, readUserConfig),
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_CONFIG_GLOBAL=/dev/null",
 	}
 }
 

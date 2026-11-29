@@ -282,6 +282,9 @@ type IdleView struct {
 	// (project_pause_pod_holds). After resume, an otherwise unused pod may be
 	// released with its disk kept or after every jj head and Git ref proves clean.
 	PauseHeld bool
+	// PauseUnused is the store's common unused-disk proof, shared with the
+	// update round's hold read. In particular, no pause still owes a launch.
+	PauseUnused bool
 	// Holding is whether a hold streak of this pod is running (store's pod_holds). The rule
 	// never reads it: it is here because the daemon's pass needs it to know whether it has a
 	// streak to end, and the view is the one read of the pod that pass already makes.

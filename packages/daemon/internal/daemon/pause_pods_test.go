@@ -343,6 +343,11 @@ func TestAPostPauseUpdateRoundReadsAnArchitectOnlyPodBeforeItReplacesIt(t *testi
 			if got := len(rig.rt.CallsOf("PodWorkspaceWork")); got == 0 {
 				t.Fatal("the round ended without a workspace read")
 			}
+			for _, call := range rig.rt.CallsOf("PodWorkspaceWork") {
+				if !call.AllHeads {
+					t.Fatal("the post-pause round requested only the ordinary workspace read")
+				}
+			}
 			want := 1
 			if tc.dirty || tc.unread {
 				want = 0

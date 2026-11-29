@@ -13,7 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -29,31 +28,21 @@ import (
 // protects an unused post-pause disk even over breaking drift (read.allHeads).
 // A kept volume that the next pod mounts is no exception: R7 keeps the pod since a replacement
 // would stop the turn that runs at the bound and its subagents although the volume keeps the files.
-// A round over a drift that breaks the pod (a reason of a kind runtime.DriftDeclarations declares
-// breaks, which the round records opening on runtime.BreakingDrift: the pod's service account, its
-// exchange identity where a launch into the pod is refused until its round replaces it, spec v23
-// and v26, a pod built from a repository the issue's record has left, R3 of #3712, and the kinds
-// dispatch://INFRA-4754 declares) is replaced whatever
-// the read found, since no role can keep working in that pod, and the issue's architect is told
-// what the replacement took (roundReplaced). A round is read by the reasons it recorded at its
-// open: a drift that breaks the pod and comes while a round is open is the next round's, which the
-// keep of this round's read holds back no more than any other.
+// Except for an unused post-pause disk, a round over breaking drift replaces
+// whatever the ordinary read found, since no role can keep working in that pod;
+// the architect is told what it took. The unused disk's all-head proof still
+// keeps unpushed or unreadable work. The round uses the reasons it recorded at
+// its open, not drift that arrived later.
 func roundKeeps(reasons string, read workspaceRead) bool {
 	return !read.clean() && (read.allHeads || !runtime.Breaks(reasons))
 }
 
-// keepPodForRound ends round with no replacement, because the read before its replacement found
-// work that no branch or tag on origin holds, or could not be made, over a drift the pod's roles
-// can keep working under (roundKeeps). It first records the keep as a release's decline is
-// recorded (recordPodKept): the pod, the work and the moment, and whom it told. Only once that row
-// is written does it end the round (endPodUpdates): each claim that answered gets the task the
-// round held (supervise.PodUpdateEnded), and the pod and its roles keep working on the old image
-// and settings, a turn that runs at the bound included. The walk opens a round over the pod only
-// for a drift that breaks it (dispatch://INFRA-4754), which no keep holds back, and the idle
-// release reads the same row as its own decline. The project's controller's request
-// (requestPodUpdate) can still open one, and that round's own read before its replacement keeps
-// the pod again where it still finds such work or fails. A write that fails ends nothing: the round stays open, and the next
-// sweep reads the workspace again. group is the issue's claims, the round's members among them.
+// keepPodForRound records why the disk stays and then ends the round with no
+// replacement (roundKeeps). Live roles keep working with their held tasks. An
+// unused post-pause pod stays stopped, with its durable disk hold and no notice
+// that would wake its architect. A controller request or later breaking drift
+// can open another round, whose own read decides whether the pod can go. A failed
+// record write leaves the round open for another sweep. group holds its claims.
 func (s *supervision) keepPodForRound(ctx context.Context, issue, round, pod, reasons string, read workspaceRead, group []supervise.Claim) {
 	keep, err := s.supervisor.store.PodKeepOf(ctx, s.plan.project, issue)
 	if err == nil {
@@ -91,15 +80,10 @@ func (s *supervision) keepPodForRound(ctx context.Context, issue, round, pod, re
 // has ended (pods.IdleDecline.TurnedSince). A turn that started after read.at owes that read
 // anyway (the Legion reviewer's point 1).
 //
-// The open phase's worker (workflow.OpenPhaseRole of issuePhase) is told, where its claim has a
-// process in the pod and is not gone, and the read could read: by a role message that the pod
-// waits for the push of the work (podKeptMessage). Otherwise the issue's architect is told, by the
-// workspace-kept notice (record.WorkspaceKeptNotice, roundKeptMessage) on the decline a launcher's
-// read records too (keptNoticeDecline), with each claim's state and what the read found or why it
-// failed. Each is told once: the store queues a role's message only where the decline names other
-// work than the row on record, and the architect's notice once for each pod (store's
-// recordDecline). So a read after a turn that finds the same work moves the row's moment and tells
-// nobody.
+// An unused post-pause disk records a silent keep: no role is woken only to end
+// the hold. Otherwise a live open-phase worker is told by a role message when
+// the read succeeds; the architect receives a workspace-kept notice in every
+// other case. The store deduplicates each message by the work or pod it names.
 func (s *supervision) recordPodKept(ctx context.Context, issue, round, pod, reasons string, read workspaceRead, group []supervise.Claim, issuePhase phase.Phase) (bool, error) {
 	after, err := s.supervisor.Claims(ctx)
 	if err != nil {
@@ -107,9 +91,7 @@ func (s *supervision) recordPodKept(ctx context.Context, issue, round, pod, reas
 	}
 	at := keptMoment(read.at, append(slices.Clone(group), s.noticeGroup(claimsOf(after, issue))...))
 	if read.allHeads {
-		decline := declineOf(claim.RoleArchitect, pod, at, read.work, read.err)
-		decline.Kept = true
-		return s.supervisor.store.DeclinePodReplacement(ctx, s.plan.project, issue, decline)
+		return s.supervisor.store.DeclinePodReplacement(ctx, s.plan.project, issue, silentKeptDecline(pod, at, read.work, read.err))
 	}
 	if worker, live := openPhaseWorker(group, round, issuePhase); live && read.err == nil {
 		message, err := record.NewOutboxRow(issue, record.RoleMessage{Role: string(worker.Token), Body: podKeptMessage(issue, pod, reasons, read.work)}, at)

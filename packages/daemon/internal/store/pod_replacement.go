@@ -2,9 +2,11 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -57,8 +59,12 @@ func (s *Store) RecordPodReplacement(ctx context.Context, project string, r PodR
 		return errors.New("the record of a pod's replacement needs its project, its operation, its issue, what it takes, its target and the record")
 	}
 	if err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := LockIssueForPause(ctx, tx, r.Issue); err != nil {
+			return err
+		}
 		_, err := tx.Exec(ctx, `insert into pod_replacements (project, operation, issue, pod_uid, takes, target_uid, with_pod, record, written_at)
-			values ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, now())
+			values ($1, $2, $3, $4, $5, $6, $7, $8::jsonb || coalesce((select jsonb_build_object('pauseHoldId', id)
+				from project_pause_pod_holds where lower(project) = $1 and issue = $3 and ended_at is null), '{}'::jsonb), now())
 			on conflict (project, operation) do nothing`,
 			project, r.Operation, r.Issue, r.PodUID, string(r.Act.Takes), r.Act.Target, r.WithPod, string(r.Record))
 		return err
@@ -184,6 +190,8 @@ func (s *Store) FinishPodReplacement(ctx context.Context, project, issue, operat
 		if err != nil {
 			return err
 		}
+		// Records of the same taken pod may have been written on opposite
+		// sides of its pause. The surviving act must retain the newest hold id.
 		at := slices.IndexFunc(standing, func(r PodReplacement) bool { return r.Operation == operation })
 		if at < 0 {
 			return nil
@@ -197,9 +205,23 @@ func (s *Store) FinishPodReplacement(ctx context.Context, project, issue, operat
 			if err != nil {
 				return err
 			}
-			if record != nil {
-				if _, err := tx.Exec(ctx, `update pod_replacements set record = $4::jsonb where project = $1 and issue = $2 and operation = $3`,
-					project, issue, onto.Operation, string(record)); err != nil {
+			fromHold, err := replacementHoldID(finished)
+			if err != nil {
+				return err
+			}
+			ontoHold, err := replacementHoldID(onto)
+			if err != nil {
+				return err
+			}
+			holdID := max(fromHold, ontoHold)
+			if record != nil || holdID != 0 {
+				if record == nil {
+					record = onto.Record
+				}
+				if _, err := tx.Exec(ctx, `update pod_replacements set record = $4::jsonb ||
+					case when $5::bigint > 0 then jsonb_build_object('pauseHoldId', $5::bigint) else '{}'::jsonb end
+					where project = $1 and issue = $2 and operation = $3`,
+					project, issue, onto.Operation, string(record), holdID); err != nil {
 					return err
 				}
 			}
@@ -211,15 +233,31 @@ func (s *Store) FinishPodReplacement(ctx context.Context, project, issue, operat
 			return nil
 		}
 		took := takenWith(finished, standing)
-		if finished.PodUID != "" && (finished.Act == runtime.PodAct(finished.PodUID) || finished.WithPod) {
-			// The confirmed act took this pod. End only a hold that already stood
-			// when that act was recorded, never a later hold of a replacement pod.
-			if _, err := tx.Exec(ctx, `update project_pause_pod_holds h
-				set ended_at = greatest(clock_timestamp(), h.held_at), ended_why = 'deleted'
-				where h.project = upper($1) and h.issue = $2 and h.ended_at is null
-					and h.held_at <= (select written_at from pod_replacements where project = $1 and issue = $2 and operation = $3)`,
-				project, issue, operation); err != nil {
-				return err
+		if finished.PodUID != "" && slices.Contains(finished.Targets(), runtime.PodAct(finished.PodUID)) {
+			var holdID int64
+			for _, r := range took {
+				if !slices.Contains(r.Targets(), runtime.PodAct(finished.PodUID)) {
+					continue
+				}
+				id, err := replacementHoldID(r)
+				if err != nil {
+					return err
+				}
+				holdID = max(holdID, id)
+			}
+			if holdID != 0 {
+				var key string
+				var at time.Time
+				err := tx.QueryRow(ctx, `select project, greatest(clock_timestamp(), held_at) from project_pause_pod_holds
+					where id = $1 and lower(project) = $2 and issue = $3 and ended_at is null`, holdID, project, issue).Scan(&key, &at)
+				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+					return err
+				}
+				if err == nil {
+					if _, err := EndPausePodHoldTx(ctx, tx, key, issue, PausePodHoldDeleted, at); err != nil {
+						return err
+					}
+				}
 			}
 		}
 		operations := make([]string, 0, len(took))
@@ -318,4 +356,16 @@ func (s *Store) ForgetPodReplacement(ctx context.Context, project, issue, operat
 		return fmt.Errorf("forget the replacement %s of %s's pod: %w", operation, issue, err)
 	}
 	return nil
+}
+
+// Only one pause hold of an issue can stand. Sequence ids order the holds
+// without comparing the daemon's timestamps to PostgreSQL's clock.
+func replacementHoldID(r PodReplacement) (int64, error) {
+	var held struct {
+		ID int64 `json:"pauseHoldId"`
+	}
+	if err := json.Unmarshal(r.Record, &held); err != nil {
+		return 0, fmt.Errorf("read the pause hold of replacement %s: %w", r.Operation, err)
+	}
+	return held.ID, nil
 }

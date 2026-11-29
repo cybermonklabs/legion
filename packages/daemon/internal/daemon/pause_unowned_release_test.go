@@ -60,6 +60,11 @@ func TestTheUnownedSweepReleasesAnUnusedPodAfterItsPauseEnds(t *testing.T) {
 			}
 			rig.w.releaseUnownedPods(ctx)
 			rig.drain(t)
+			for _, call := range rig.rt.CallsOf("PodWorkspaceWork") {
+				if !call.AllHeads {
+					t.Fatal("the post-pause release requested only the ordinary workspace read")
+				}
+			}
 			if got := api.mode(name); got != tc.want {
 				t.Fatalf("Sandbox after the post-pause sweep = %s, want %s", got, tc.want)
 			}

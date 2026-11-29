@@ -108,7 +108,7 @@ func TestTheRuleForAnIssueWithNoLiveClaim(t *testing.T) {
 		},
 		{
 			name:    "the resume left an unused pod held",
-			view:    func() pods.IdleView { v := unownedIssue(); v.PauseHeld = true; return v }(),
+			view:    func() pods.IdleView { v := unownedIssue(); v.PauseHeld = true; v.PauseUnused = true; return v }(),
 			sandbox: true, want: IdleHoldNone,
 		},
 		{
