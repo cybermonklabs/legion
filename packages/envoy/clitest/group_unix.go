@@ -28,8 +28,12 @@ func inOwnGroup(cmd *exec.Cmd) {
 }
 
 // waitGroup waits until no process of the group cmd leads is left and answers true, or, when ctx
-// ends first, kills what is left and answers false. Call it once cmd.Wait has returned.
+// ends first, kills what is left and answers false. Call it once cmd.Wait has returned. As it
+// begins, it calls groupWaitBegins, when set.
 func waitGroup(ctx context.Context, cmd *exec.Cmd) bool {
+	if groupWaitBegins != nil {
+		groupWaitBegins(cmd)
+	}
 	group := -cmd.Process.Pid
 	tick := time.NewTicker(groupPoll)
 	defer tick.Stop()
