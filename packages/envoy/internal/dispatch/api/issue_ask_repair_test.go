@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -80,7 +81,7 @@ func newRepairFixtureWith(t *testing.T, settle time.Duration, tracer pgx.QueryTr
 		database = &store.Store{Pool: storetest.Traced(t, database.Pool, tracer, nil)}
 	}
 	documents := docs.New(docs.Deps{Store: database, Identity: headerIdentity(database), Settle: settle, RoomIdleTimeout: repairRoomsNeverIdleOut})
-	t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
+	t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documents) })
 	// A close or reopen reaches the document rooms from its commit (migration 20261101181500's
 	// trigger), whoever wrote it, an older release's SQL below included.
 	runDocumentRoomSync(t, database, documents)
@@ -97,7 +98,10 @@ func newRepairFixtureWith(t *testing.T, settle time.Duration, tracer pgx.QueryTr
 		t.Fatalf("new API dependencies: %v", err)
 	}
 	mux := http.NewServeMux()
-	t.Cleanup(Register(mux, t.Context(), deps).Wait)
+	background := Register(mux, t.Context(), deps)
+	t.Cleanup(func() {
+		testwait.Returns(t, "the server's background work to return once the test's context ended", background.Wait)
+	})
 	return repairFixture{handler: mux, database: database, documents: documents, deps: deps}
 }
 
@@ -384,7 +388,7 @@ func TestTwoRepairsAtOnceWithdrawEachAskOnce(t *testing.T) {
 		}()
 	}
 	close(start)
-	wait.Wait()
+	testwait.Returns(t, "both repairs started together to return (two that wait on each other never do)", wait.Wait)
 	for index, err := range failures {
 		if err != nil {
 			t.Fatalf("repair %d: %v", index, err)
@@ -519,7 +523,7 @@ func TestRepairSweepsAClosedIssuesDocumentWrittenByAnotherProcess(t *testing.T) 
 	// long over the closes' answers and the writes had the gate refuse a write, which was then never
 	// stored and never owed, and the row failed for nothing the repair did.
 	other := docs.New(docs.Deps{Store: f.database, Identity: headerIdentity(f.database), Settle: time.Hour, CloseMargin: pastTheRun})
-	t.Cleanup(func() { _ = other.Shutdown(context.Background()) })
+	t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), other) })
 	peers := map[string]*syncedPeer{
 		swept.PrimaryArtifactID:     connectBrowserPeer(t, other, swept.PrimaryArtifactID),
 		untouched.PrimaryArtifactID: connectBrowserPeer(t, other, untouched.PrimaryArtifactID),
@@ -587,7 +591,7 @@ func TestAnIntervalRepairSweepsOnlyTheDocumentsMarkedSinceItsLastPass(t *testing
 	// The other process's close margin is pastTheRun, as in
 	// TestRepairSweepsAClosedIssuesDocumentWrittenByAnotherProcess.
 	other := docs.New(docs.Deps{Store: f.database, Identity: headerIdentity(f.database), Settle: time.Hour, CloseMargin: pastTheRun})
-	t.Cleanup(func() { _ = other.Shutdown(context.Background()) })
+	t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), other) })
 	peers := map[string]*syncedPeer{
 		stale.PrimaryArtifactID: connectBrowserPeer(t, other, stale.PrimaryArtifactID),
 		fresh.PrimaryArtifactID: connectBrowserPeer(t, other, fresh.PrimaryArtifactID),
@@ -614,7 +618,9 @@ func TestAnIntervalRepairSweepsOnlyTheDocumentsMarkedSinceItsLastPass(t *testing
 		t.Fatalf("age the stale document's mark: %v", err)
 	}
 	s := &server{deps: f.deps}
-	bound := time.Now().Add(-time.Hour)
+	// The pass compares its bound with each owed settlement's marked_at, the database's now() at
+	// its mark, so the bound is read off that clock, not this process's.
+	bound := databaseNow(t, f.database.Pool).Add(-time.Hour)
 	repair, _, _, err := s.repairIssueAsks(context.Background(), &bound, nil)
 	if err != nil {
 		t.Fatalf("bounded repair: %v", err)
@@ -677,7 +683,9 @@ func TestARepairThatChangesNothingAppendsNoUpdateAndMarksNoDocument(t *testing.T
 		awaitOwedSettlement(t, f.database, document)
 	}
 
-	bound := time.Now().Add(-IssueAskRepairInterval)
+	// The interval pass compares its bound with each owed settlement's marked_at, the database's
+	// now() at its mark, so the bound is read off that clock, not this process's.
+	bound := databaseNow(t, f.database.Pool).Add(-IssueAskRepairInterval)
 	for _, pass := range []struct {
 		name        string
 		markedSince *time.Time
@@ -848,9 +856,9 @@ func TestTheBlockIndexAfterTheBootRepairIndexesAClosedIssuesDocument(t *testing.
 	}()
 	defer func() {
 		stopLoop()
-		<-loopDone
+		testwait.Receive(t, "the block index reconciliation to return once stopped", loopDone)
 	}()
-	testwait.UntilPolling(t, 20*time.Millisecond, "the block-index loop to index the closed issue's document, with no document owed (its indexed version and the count owed)", func() (string, bool) {
+	testwait.Until(t, "the block-index loop to index the closed issue's document, with no document owed (its indexed version and the count owed)", func() (string, bool) {
 		var indexed *int
 		var owed int
 		if err := f.database.Pool.QueryRow(ctx, `
@@ -899,26 +907,27 @@ func TestTheBlockIndexAfterTheBootRepairIndexesAClosedIssuesDocument(t *testing.
 }
 
 // awaitOwedSettlement waits until document owes a settlement. Its one bound is the test binary's
-// deadline (testwait.UntilPolling): a write a loaded machine stores late still ends the wait.
+// deadline (testwait.Until): a write a loaded machine stores late still ends the wait, and its
+// failure prints the count of the document's pending settlements it last read.
 func awaitOwedSettlement(t *testing.T, database *store.Store, document string) {
 	t.Helper()
-	testwait.UntilPolling(t, 20*time.Millisecond, fmt.Sprintf("document %s to owe a settlement", document), func() (bool, bool) {
-		var owed bool
+	testwait.Until(t, fmt.Sprintf("document %s to owe a settlement (the count of its pending settlements)", document), func() (int, bool) {
+		var pending int
 		if err := database.Pool.QueryRow(context.Background(), `
-			select exists (select 1 from doc_settlements_pending where artifact_id = $1)
-		`, document).Scan(&owed); err != nil {
+			select count(*) from doc_settlements_pending where artifact_id = $1
+		`, document).Scan(&pending); err != nil {
 			t.Fatalf("read the pending settlement: %v", err)
 		}
-		return owed, owed
+		return pending, pending > 0
 	})
 }
 
 // awaitLiveText waits until document's live text, as this server reads it, holds part. Its one
-// bound is the test binary's deadline (testwait.UntilPolling), and its failure prints the live
+// bound is the test binary's deadline (testwait.Until), and its failure prints the live
 // text it last read.
 func awaitLiveText(t *testing.T, handler http.Handler, document, part string) {
 	t.Helper()
-	testwait.UntilPolling(t, 20*time.Millisecond, fmt.Sprintf("document %s's live text to hold %q (its live text)", document, part), func() (string, bool) {
+	testwait.Until(t, fmt.Sprintf("document %s's live text to hold %q (its live text)", document, part), func() (string, bool) {
 		live, _ := documentTexts(t, handler, document)
 		return live, strings.Contains(live, part)
 	})
@@ -938,11 +947,11 @@ func storedUpdateCount(t *testing.T, database *store.Store, document string) int
 // awaitStoredUpdates waits until document's stored history holds at least want updates, which is
 // how a test waits for a browser's update to be durable: its room stores it in a batch of its
 // own, after the linger that gathers the room's next keystrokes into the same one. Its one bound
-// is the test binary's deadline (testwait.UntilPolling): a batch a loaded machine stores late
+// is the test binary's deadline (testwait.Until): a batch a loaded machine stores late
 // still ends the wait, and an append that never lands fails it by name.
 func awaitStoredUpdates(t *testing.T, database *store.Store, document string, want int) {
 	t.Helper()
-	testwait.UntilPolling(t, 10*time.Millisecond, fmt.Sprintf("document %s to hold %d stored updates, an append landing (the count it holds)", document, want), func() (int, bool) {
+	testwait.Until(t, fmt.Sprintf("document %s to hold %d stored updates, an append landing (the count it holds)", document, want), func() (int, bool) {
 		stored := storedUpdateCount(t, database, document)
 		return stored, stored >= want
 	})
