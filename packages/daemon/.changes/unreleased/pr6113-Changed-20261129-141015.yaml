@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+    `prompts.Composer.ComposeSubOwner` takes a role the deployment defines too, by its prompt file
+    (its new second argument, `roles.<name>.prompt_file`): the sub-owner of such a role is told the
+    headless mechanics and that prompt file, as a step of the role is (`ComposeStep`), then
+    `go/architect-common.md` and `go/sub-owner.md`. A role nobody defines, `acceptance`, the merger
+    and the controller are still refused. No launch calls `ComposeSubOwner` yet.
+time: 2026-11-29T14:10:15Z
+custom:
+    Issue: pr6113

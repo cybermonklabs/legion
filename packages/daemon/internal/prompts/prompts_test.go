@@ -135,10 +135,12 @@ func newlinesWhereTheyMeet(before, after string) int {
 // gives the role, the sub-architect's for architect, and the table names them for each role of
 // subOwnerRoles and for no other. It joins neither the role's own part of this daemon
 // (go/architect.md, go/architect-root.md, go/<role>.md) nor the phase workers' (go/worker-common.md),
-// and its two daemon parts meet at one blank line, as Compose's do. Any other role has no such
-// prompt, and the error names it: a role nobody defines, acceptance, which has no prompt in this
-// release, the merger and the controller. This reads the paths ComposeSubOwner answers and the
-// newlines where two parts meet, never the words of a part.
+// and its two daemon parts meet at one blank line, as Compose's do. For a role the deployment
+// defines, its parts before those two are the ones a step of the role composes (ComposeStep): the
+// headless mechanics, then the role's prompt file. Any other role has no such prompt, and the error
+// names it: a role nobody defines, which no prompt file names, acceptance, which has no prompt in
+// this release, and the merger and the controller, also when a prompt file is given. This reads the
+// paths ComposeSubOwner answers and the newlines where two parts meet, never the words of a part.
 func TestASubOwnersPromptIsAnOwnersPart(t *testing.T) {
 	stateDir := t.TempDir()
 	composer, err := New(stateDir)
@@ -165,7 +167,7 @@ func TestASubOwnersPromptIsAnOwnersPart(t *testing.T) {
 			if !named {
 				t.Fatalf("the table names no shared parts of %q, which subOwnerRoles names", role)
 			}
-			parts, err := composer.ComposeSubOwner(role)
+			parts, err := composer.ComposeSubOwner(role, "")
 			if err != nil {
 				t.Fatalf("ComposeSubOwner(%q): %v", role, err)
 			}
@@ -187,13 +189,35 @@ func TestASubOwnersPromptIsAnOwnersPart(t *testing.T) {
 			}
 		})
 	}
+	t.Run("checker, a role of the deployment", func(t *testing.T) {
+		promptFile := filepath.Join(t.TempDir(), "checker.md")
+		parts, err := composer.ComposeSubOwner("checker", promptFile)
+		if err != nil {
+			t.Fatalf("ComposeSubOwner(checker, %s): %v", promptFile, err)
+		}
+		want := []string{shared("mechanics/headless.md"), promptFile, daemon("architect-common.md"), daemon("sub-owner.md")}
+		if got := parts.RolePromptPaths; !slices.Equal(got, want) {
+			t.Errorf("ComposeSubOwner(checker) = %q, want the headless mechanics, the prompt file, then go/architect-common.md, then go/sub-owner.md: %q", got, want)
+		}
+		if step := composer.ComposeStep(promptFile).RolePromptPaths; !slices.Equal(step[:2], want[:2]) {
+			t.Errorf("ComposeStep(checker's prompt file) begins %q, and the sub-owner's prompt %q", step[:2], want[:2])
+		}
+	})
 	if gap := newlinesWhereTheyMeet(readJoined(t, daemon("architect-common.md")), readJoined(t, daemon("sub-owner.md"))); gap != 2 {
 		t.Errorf("go/architect-common.md meets go/sub-owner.md with %d newlines, want one blank line", gap)
 	}
-	for _, role := range []string{"no-such-role", "acceptance", "merger", "controller"} {
-		t.Run("refuses "+role, func(t *testing.T) {
-			if parts, err := composer.ComposeSubOwner(claim.Role(role)); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("%q", role)) {
-				t.Errorf("ComposeSubOwner(%q) = %q, %v; want an error that names the role", role, parts.RolePromptPaths, err)
+	promptFile := filepath.Join(t.TempDir(), "role.md")
+	for _, tc := range []struct{ name, role, promptFile string }{
+		{"no-such-role, which nobody defines", "no-such-role", ""},
+		{"acceptance", "acceptance", ""},
+		{"merger", "merger", ""},
+		{"merger, given a prompt file", "merger", promptFile},
+		{"controller", "controller", ""},
+		{"controller, given a prompt file", "controller", promptFile},
+	} {
+		t.Run("refuses "+tc.name, func(t *testing.T) {
+			if parts, err := composer.ComposeSubOwner(claim.Role(tc.role), tc.promptFile); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("%q", tc.role)) {
+				t.Errorf("ComposeSubOwner(%q, %q) = %q, %v; want an error that names the role", tc.role, tc.promptFile, parts.RolePromptPaths, err)
 			}
 		})
 	}

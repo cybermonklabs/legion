@@ -195,31 +195,44 @@ func (c *Composer) Compose(role claim.Role, isRoot bool) (Parts, error) {
 	return c.parts(composed.shared(isRoot), composed.daemon(isRoot)), nil
 }
 
-// subOwnerRoles are the roles the `owner` of a task can name for its sub-owner, each a role of
+// subOwnerRoles are Legion's roles the `owner` of a task can name for its sub-owner, each a role of
 // compositions: the one list of them, which ComposeSubOwner composes and its refusal names. A role
-// added to compositions is no sub-owner's role until it is added here too.
+// added to compositions is no sub-owner's role until it is added here too. A role the deployment
+// defines is a sub-owner's role too, by its prompt file (ComposeSubOwner).
 var subOwnerRoles = []claim.Role{claim.RoleArchitect, claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}
 
-// ComposeSubOwner returns the prompt parts of the sub-owner of a task whose `owner` names role:
-// the shared parts Compose gives that role, the sub-architect's for architect, then the owners'
-// part (architect-common.md), then the sub-owner's own (sub-owner.md). The role is one of
-// subOwnerRoles, and any other role answers an error that names it and lists subOwnerRoles.
-// Neither the role's own part of this daemon nor worker-common.md is joined: a sub-owner writes
-// the parts of its task and works no step.
-func (c *Composer) ComposeSubOwner(role claim.Role) (Parts, error) {
+// subOwnerParts are this daemon's parts every sub-owner ends with: the owners' part
+// (architect-common.md), then the sub-owner's own (sub-owner.md).
+var subOwnerParts = []string{"architect-common.md", "sub-owner.md"}
+
+// ComposeSubOwner returns the prompt parts of the sub-owner of a task whose `owner` names role: the
+// parts a step of that role is told before this daemon's, then subOwnerParts. For a role of
+// subOwnerRoles those are the shared parts Compose gives it, the sub-architect's for architect. For
+// a role the deployment defines they are the headless mechanics and promptFile, the role's own
+// prompt (`roles.<name>.prompt_file`), as ComposeStep gives them; promptFile is "" for Legion's
+// roles and for a role the deployment does not define. Any other role answers an error that names
+// it: a role of compositions outside subOwnerRoles, a name that is no role of a claim
+// (claim.IsDeploymentRole), and a role no prompt file defines. acceptance is one of those: no
+// deployment defines a role of Legion's names (config's legionName), and Legion has no prompt of
+// its own for it in this release. So is a role a plan defines, which Compose does not compose in
+// this release either. Neither the role's own part of this daemon nor worker-common.md is joined: a
+// sub-owner writes the parts of its task and works no step.
+func (c *Composer) ComposeSubOwner(role claim.Role, promptFile string) (Parts, error) {
 	if c == nil {
 		return Parts{}, fmt.Errorf("compose sub-owner prompt: nil composer")
 	}
-	composed, composable := compositions[role]
-	if !composable || !slices.Contains(subOwnerRoles, role) {
-		names := make([]string, len(subOwnerRoles))
-		for i, subOwner := range subOwnerRoles {
-			names[i] = string(subOwner)
-		}
-		return Parts{}, fmt.Errorf("compose sub-owner prompt: role %q has no sub-owner's prompt; a sub-owner's role is %s or %s",
-			role, strings.Join(names[:len(names)-1], ", "), names[len(names)-1])
+	if composed, composable := compositions[role]; composable && slices.Contains(subOwnerRoles, role) {
+		return c.parts(composed.shared(false), subOwnerParts), nil
 	}
-	return c.parts(composed.shared(false), []string{"architect-common.md", "sub-owner.md"}), nil
+	if claim.IsDeploymentRole(role) && promptFile != "" {
+		return c.deploymentRole(promptFile, subOwnerParts...), nil
+	}
+	names := make([]string, len(subOwnerRoles))
+	for i, subOwner := range subOwnerRoles {
+		names[i] = string(subOwner)
+	}
+	return Parts{}, fmt.Errorf("compose sub-owner prompt: role %q has no sub-owner's prompt; a sub-owner's role is %s or a role the deployment defines",
+		role, strings.Join(names, ", "))
 }
 
 // parts is the snapshot path of each shared part, then of each of this daemon's parts, in order.
@@ -240,9 +253,18 @@ func (c *Composer) parts(shared, daemonParts []string) Parts {
 // (worker-common.md, Legion's own words, the SEPARATE-POD line among them). The runtime appends
 // addressing and deployment instructions after these paths, as it does to Compose's.
 func (c *Composer) ComposeStep(promptFile string) Parts {
-	return Parts{RolePromptPaths: []string{
-		filepath.Join(c.sharedDir, "mechanics", "headless.md"),
-		promptFile,
-		filepath.Join(c.goDir, "worker-common.md"),
-	}}
+	return c.deploymentRole(promptFile, "worker-common.md")
+}
+
+// deploymentRole is the prompt of a role the deployment defines, whose own prompt is promptFile:
+// the headless mechanics, then promptFile, then the snapshot path of each of this daemon's parts
+// daemonParts names, in order. A step of the role (ComposeStep) and its sub-owner (ComposeSubOwner)
+// are each told it.
+func (c *Composer) deploymentRole(promptFile string, daemonParts ...string) Parts {
+	paths := make([]string, 0, 2+len(daemonParts))
+	paths = append(paths, filepath.Join(c.sharedDir, "mechanics", "headless.md"), promptFile)
+	for _, part := range daemonParts {
+		paths = append(paths, filepath.Join(c.goDir, part))
+	}
+	return Parts{RolePromptPaths: paths}
 }
