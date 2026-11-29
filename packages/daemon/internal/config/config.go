@@ -744,7 +744,10 @@ func unknownKeyAt(node *yaml.Node, under string) string {
 // never its text. place is the key and, where the reader holds it, its line (lineOf). Such a word
 // is no typo of one the key takes; it can be a token pasted where the word goes, which no rule
 // that reads a URL or a token's run finds whole, so it is named by its place alone. A word of a
-// key's shape that the key does not take is named as written, by the key's own refusal.
+// key's shape that the key does not take is named as written, by the key's own refusal. The `plan`
+// of an experiment's arm gates on nameShape instead (readVariants), since one of its words,
+// `owner-alone`, has the role grammar's shape and no key's: a plan of either shape is named as
+// written there, and only a plan of neither is refused here.
 func shapelessWord(place, want string) error {
 	return fmt.Errorf("%s has no key's shape (%s): it must be %s", place, keyShapeWords, want)
 }
@@ -795,9 +798,10 @@ func pathShape(path string) bool {
 	return pathWord.MatchString(path) && !tokenShaped(path)
 }
 
-// nameShape reports whether a refusal may name name, the name of a thing the reader holds to no
-// grammar of its own (a hook's), as written: a name of a key's shape (keyShape) or of the role
-// grammar (roleWordShape), lower-case letters and digits joined by "_" or by "-", holding no
+// nameShape reports whether a refusal may name name as written: the name of a thing the reader
+// holds to no grammar of its own (a hook's), or the `plan` of an experiment's arm that is no word
+// of PlanGroup (readVariants). It may where name has a key's shape (keyShape) or the role
+// grammar's (roleWordShape), lower-case letters and digits joined by "_" or by "-", holding no
 // token's run. Any other name, one of capitals or another sign, can be a token pasted where the
 // name goes, and is named by its place.
 func nameShape(name string) bool {

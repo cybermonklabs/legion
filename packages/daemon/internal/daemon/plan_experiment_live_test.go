@@ -36,8 +36,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httputil"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -259,7 +257,7 @@ func (l *experimentLive) variantOnSteps() {
 // one that refuses either report, naming the status, the code and the error it answered.
 func (l *experimentLive) ownerAlone() {
 	opened := &openPull{}
-	l.r.github = experimentGitHub(l.t, l.r.github, opened)
+	l.r.github = experimentGitHub(l.t, opened)
 	l.reboot("c")
 	l.note("the daemon was stopped and booted a third time with the experiment planning at the arm c, its GitHub listing the open pull request of the fourth issue's branch once its owner opens it")
 	created := l.r.create(asSession, "Onboarding emails welcome newcomers", map[string]any{"labels": []string{"legion"}})
@@ -273,13 +271,7 @@ func (l *experimentLive) ownerAlone() {
 			issue.Key, ran, ownerAloneTasks)
 	}
 	l.note("its gate opened: %s runs at %s on the plan of the source %s, whose tasks are %q", issue.Key, ran.firstStep, ran.source, ran.tasks)
-	owner := l.r.architectToken(issue.Key)
-	work := l.r.readOwnersWork(issue.Key, ownerAloneStep)
-	if err := givenToTheOwner(issue.Key, work, owner, phase.Implementing); err != nil {
-		l.t.Fatal(err)
-	}
-	l.note("Legion gave %s of %s to its owner: the implementer's phases row holds %s at entry %d, the owner-step notices queued tell %q, and no start of an implementer's claim was launched or queued",
-		placeWords(ownerAloneStep), issue.Key, work.claim, work.entry, work.told)
+	l.givenToItsOwner(issue.Key, ownerAloneStep, phase.Implementing)
 	branch := claim.IssueBranch(issue.Key)
 	opened.open(branch, ownerAlonePull, ownerAloneHead)
 	l.note("the owner opened pull request #%d on %s at %s, which GitHub now lists open on that branch", ownerAlonePull, branch, ownerAloneHead)
@@ -289,12 +281,7 @@ func (l *experimentLive) ownerAlone() {
 	if at := l.r.record(issue.Key).Phase; at != phase.Retro {
 		l.t.Fatalf("%s stands in %s after its owner reported %s; want retro, since its task runs no other step", issue.Key, at, placeWords(ownerAloneStep))
 	}
-	retro := l.r.readOwnersWork(issue.Key, ownerAloneRetro)
-	if err := givenToTheOwner(issue.Key, retro, owner, phase.Retro); err != nil {
-		l.t.Fatal(err)
-	}
-	l.note("Legion gave %s of %s to its owner: the implementer's phases row holds %s at entry %d, the owner-step notices queued tell %q, and no start of an implementer's claim was launched or queued",
-		placeWords(ownerAloneRetro), issue.Key, retro.claim, retro.entry, retro.told)
+	l.givenToItsOwner(issue.Key, ownerAloneRetro, phase.Retro)
 	rating, reason := 4, "One step of the owner's own fit the whole of this work."
 	l.reportOwnersRun(issue, ownerAloneRetro, phase.Retro, api.CompleteStepRequest{Summary: "Rated the plan of one step.", Commit: ownerAloneHead,
 		PlanRating: &rating, PlanReason: &reason})
@@ -321,16 +308,26 @@ const (
 	ownerAloneSummary = "Built the onboarding email."
 )
 
+// givenToItsOwner reads who works place of key's task (readOwnersWork) and fails the proof unless
+// Legion gave it to key's owner, the claim of key's architect, in the phase at (givenToTheOwner),
+// noting what it read.
+func (l *experimentLive) givenToItsOwner(key string, place record.StepPlace, at phase.Phase) {
+	l.t.Helper()
+	work := l.r.readOwnersWork(key, place)
+	if err := givenToTheOwner(key, work, l.r.architectToken(key), at); err != nil {
+		l.t.Fatal(err)
+	}
+	l.note("Legion gave %s of %s to its owner: the implementer's phases row holds %s at entry %d, the owner-step notices queued tell %q, and no start of an implementer's claim was launched or queued",
+		placeWords(place), key, work.claim, work.entry, work.told)
+}
+
 // writeHandoff writes the implement handoff record of key with the real `dispatch handoff-write`,
 // run as its owner's session runs it: the session admit registered for key's architect, the one
 // the daemon holds the record of the owner's report to (api's handoffRecord). It answers the record
 // the command reported (parseWritten); a session admit did not register fails the proof.
 func (l *experimentLive) writeHandoff(key string) handoffWritten {
 	l.t.Helper()
-	architect, ok := l.r.architects[key]
-	if !ok {
-		l.t.Fatalf("no architect of %s was launched and registered by admit", key)
-	}
+	architect := l.r.architect(key)
 	file := filepath.Join(l.cliHome, "implement-"+key+".json")
 	body := fmt.Sprintf("{\"schemaVersion\": 1, \"phase\": \"implement\", \"issue\": %q, \"summary\": %q}\n", key, ownerAloneSummary)
 	if err := os.WriteFile(file, []byte(body), 0o600); err != nil {
@@ -535,26 +532,19 @@ func (p *openPull) listing(request *http.Request) (string, bool) {
 
 // experimentGitHub is GitHub's REST API as the third boot of the proof's daemon reads it: the
 // listing of the open pull request opened holds (openPull.listing), and every other request
-// forwarded to standIn, the rig's own stand-in (blockersGitHub), whose answer it is. So until the
-// fourth issue's owner opens its pull request the daemon reads GitHub as the two boots before it
-// did, and after that it reads the pull request on that issue's branch alone: the listing of any
-// other branch is still the stand-in's 404, and blockersGitHub serves every other proof of the rig
-// as before.
-func experimentGitHub(t *testing.T, standIn string, opened *openPull) string {
+// answered as the rig's own stand-in answers it (blockersGitHubHandler). So until the fourth
+// issue's owner opens its pull request the daemon reads GitHub as the two boots before it did, and
+// after that it reads the pull request on that issue's branch alone: the listing of any other
+// branch is still the stand-in's 404, and blockersGitHub serves every other proof of the rig as
+// before.
+func experimentGitHub(t *testing.T, opened *openPull) string {
 	t.Helper()
-	target, err := url.Parse(standIn)
-	if err != nil {
-		t.Fatalf("parse the URL of the rig's GitHub stand-in %q: %v", standIn, err)
-	}
-	forward := httputil.NewSingleHostReverseProxy(target)
+	standIn := blockersGitHubHandler(t)
 	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		if listed, ok := opened.listing(r); ok {
 			_, _ = io.WriteString(w, listed)
 			return
 		}
-		// The stand-in sets its own content type, and the forward adds each header of its answer
-		// to this one's, so the header set here goes and the answer is the stand-in's alone.
-		w.Header().Del("Content-Type")
-		forward.ServeHTTP(w, r)
+		standIn(w, r)
 	}})
 }

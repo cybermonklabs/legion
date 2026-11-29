@@ -1139,15 +1139,23 @@ func (r *personHandoverRig) roleToken(key string, role claim.Role) claim.Token {
 func (r *personHandoverRig) ready(key string) {
 	t := r.t
 	t.Helper()
-	architect, ok := r.architects[key]
-	if !ok {
-		t.Fatalf("no architect of %s was launched and registered by admit", key)
-	}
+	architect := r.architect(key)
 	if status, body := r.d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
 		ClaimToken: architect.launch.Claim, SessionID: architect.session, Secret: architect.secret, Generation: architect.launch.Generation,
 	}, false); status != http.StatusNoContent {
 		t.Fatalf("the ready of the architect of %s = %d; body %s", key, status, body)
 	}
+}
+
+// architect is the launch and the registered session of key's architect that admit launched and
+// registered; a key admit did not reach fails the test.
+func (r *personHandoverRig) architect(key string) rigArchitect {
+	r.t.Helper()
+	architect, ok := r.architects[key]
+	if !ok {
+		r.t.Fatalf("no architect of %s was launched and registered by admit", key)
+	}
+	return architect
 }
 
 // registerGate registers artifactID, key's primary document, at version 1 as key's architect, as
