@@ -1,6 +1,6 @@
 kind: Changed
 body: |-
-  A session's `Dispatch: <KEY>` commit line is scoped to the jj repository of the pane's workspace (`--when.repositories` over its resolved `.jj/repo`) rather than to that one workspace, so a commit in any working copy of the issue's clone, a task's working copy beside the issue's included, carries the issue key; a commit in any other repository still carries the session and role lines alone.
+  A session's `Dispatch: <KEY>` commit line is scoped to the jj repository of the pane's workspace (`--when.repositories` over its resolved `.jj/repo`) rather than to that one workspace, so a commit in any working copy of that clone, a task's working copy beside the issue's included, carries the issue key; a commit in any other repository still carries the session and role lines alone. In a Kubernetes issue pod the clone is the pod's own and holds the issue's working copies alone; under tmux it is the repository's one clone on the host, which every issue's working copy of that repository is a workspace of, so a commit the session makes in another issue's working copy of that repository carries the session's key too.
 time: 2026-11-28T21:47:12Z
 custom:
     Issue: trailer-clone-scope
