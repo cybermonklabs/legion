@@ -140,8 +140,11 @@ func ownerStepsSince(t *testing.T, r *retroRig, key string, mark int64) []record
 // at the run's count of starts starts, whose task is the retro's after the close and names
 // complete_step; that one is the only owner-step of that run the outbox holds, so a queued one was
 // dropped; no start of any claim, the implementer's among them, and no start of a retro after a
-// close; the owner's claim, the one record.PlaceWorker names at the retro, spared by the close; and
-// the run's record open with that claim as the retro's agent. It answers the owner-step.
+// close; the owner's claim, the one record.PlaceWorker names at the retro, spared by the close, which
+// queues nothing for it but a slot_credential, the write of its slot back to its own App where the
+// close ended a step of its that acted as another App (ownerSlotCredential), which leaves the claim
+// running; and the run's record open with that claim as the retro's agent. It answers the
+// owner-step.
 func assertOwnersRetroAfterClose(t *testing.T, r *retroRig, key string, run uint64, starts int64, mark int64) record.Notice {
 	t.Helper()
 	owner := claim.Token(treeRoleToken(t, key, claim.RoleArchitect))
@@ -171,7 +174,7 @@ func assertOwnersRetroAfterClose(t *testing.T, r *retroRig, key string, run uint
 		}
 	}
 	for _, request := range supervises {
-		if request.Claim == owner || request.Role == claim.RoleArchitect && request.Claim == "" {
+		if request.Op != "slot_credential" && (request.Claim == owner || request.Role == claim.RoleArchitect && request.Claim == "") {
 			t.Fatalf("the close of %s queued %+v for its owner, want the owner's claim spared for the retro", key, request)
 		}
 	}
@@ -180,6 +183,25 @@ func assertOwnersRetroAfterClose(t *testing.T, r *retroRig, key string, run uint
 		t.Fatalf("the run_retros row of %s run %d = %+v (found %t), want a retro after its close open by the owner %s", key, run, row, found, owner)
 	}
 	return told[0]
+}
+
+// assertOwnersSlotWrittenBack fails unless the close of key since mark queued exactly one supervise
+// slot_credential, of the owner's claim: the close of an issue of the group owner-alone ended the
+// owner's step implementer:owner, whose slot acts as the implement App, so the owner's slot gets
+// its own App back (ownerSlotCredential). The fault it catches is a close that leaves the owner's
+// slot acting as the implement App once its step has ended.
+func assertOwnersSlotWrittenBack(t *testing.T, r *retroRig, key string, mark int64) {
+	t.Helper()
+	owner := claim.Token(treeRoleToken(t, key, claim.RoleArchitect))
+	var written []record.SuperviseRequest
+	for _, request := range supervisesSince(t, r.pool, key, mark) {
+		if request.Op == "slot_credential" {
+			written = append(written, request)
+		}
+	}
+	if len(written) != 1 || written[0].Claim != owner || written[0].Role != claim.RoleArchitect {
+		t.Fatalf("the close of %s queued the slot_credential rows %+v, want one, of the owner %s, which gives its slot its own App back", key, written, owner)
+	}
 }
 
 // assertOwnersReportTaken fails unless the owner's rated report of key's retro after its close, of

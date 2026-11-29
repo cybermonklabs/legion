@@ -1064,6 +1064,7 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 				mark := r.mark(t)
 				r.closeOf(t, key)
 				assertOwnersRetroAfterClose(t, r, key, run, 1, mark)
+				assertOwnersSlotWrittenBack(t, r, key, mark)
 				assertOwnersReportTaken(t, r, key, run)
 			}},
 		)
