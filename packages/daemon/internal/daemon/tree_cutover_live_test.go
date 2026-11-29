@@ -338,6 +338,20 @@ func (r *treeDaemon) drained() {
 	})
 }
 
+// echoesHandled waits until the daemon has nothing left to do that a stop would leave to its next
+// boot: the Dispatch consumer caught up (caughtUp), the outbox's due rows tried (drained), and then
+// the consumer caught up again, since the outbox's own writes raise Dispatch events, the echoes of
+// those writes, and a stop that cancels the handling of one leaves its record level only at the
+// next boot, which then writes what this boot left. The outbox is drained again behind them for a
+// row an echo's handling queued.
+func (r *treeDaemon) echoesHandled() {
+	r.t.Helper()
+	r.caughtUp()
+	r.drained()
+	r.caughtUp()
+	r.drained()
+}
+
 // oldPluginOperations drives each operation of a deployed plugin of the oldest contract in the
 // fleet against this release, through that plugin's own client (oldPluginCall), as the planner of
 // issue that plugin registered with the release before: ready, activity, a credential (a grant),
@@ -712,14 +726,12 @@ func TestTheTreeCutoverLive(t *testing.T) {
 			held := strings.LastIndex(logs, holdingMessage)
 			return held < 0 || held < strings.LastIndex(logs, releaseMessage)
 		})
-		r.caughtUp()
-		r.drained()
+		r.echoesHandled()
 		r.d.stop()
 		before := treeDump(t, pool)
 		rebindHeldPorts(t, &r.cfg)
 		r.boot("this release, booted last")
-		r.caughtUp()
-		r.drained()
+		r.echoesHandled()
 		r.d.stop()
 		after := treeDump(t, pool)
 		if !maps.EqualFunc(before, after, slices.Equal[[]string]) {
