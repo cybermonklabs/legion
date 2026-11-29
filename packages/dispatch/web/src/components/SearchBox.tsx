@@ -3,6 +3,8 @@ import type { KeyboardEvent, ReactNode, Ref } from "react";
 
 import { focusVisibleRing, inputClasses } from "../theme/classes";
 import { CONTROL, type ControlSize, controlPadding } from "./control-names";
+import { PAGE_SEARCH_BOX as ON_PAGE } from "./search-box-page";
+import { useTooltips } from "./tooltips";
 
 export interface SearchBoxProps {
   /** The caller's layout alone — a width, or how it shares its row. The fill, the border and the
@@ -62,7 +64,8 @@ export function SearchBox({
   size = "comfortable",
   value,
 }: SearchBoxProps): ReactNode {
-  const own = `block min-w-0 rounded-lg border text-sm text-ellipsis outline-none focus-visible:ring-2 ${controlPadding[size]} ${inputClasses(true)} ${focusVisibleRing}`;
+  const tooltips = useTooltips();
+  const own = `block min-w-0 rounded-lg border text-sm text-ellipsis outline-none focus-visible:ring-2 ${controlPadding[size]} ${tooltips ? inputClasses(true) : ON_PAGE} ${focusVisibleRing}`;
   // The combobox's own attributes, which only a box driving a list may carry: a plain search
   // box has no rows to claim, and `aria-expanded` on one is an attribute its role refuses.
   const drives =

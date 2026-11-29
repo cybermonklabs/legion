@@ -4,6 +4,8 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type KeyboardEvent, type Ref, useRef, useState } from "react";
 
+import { NoTooltips } from "../features/issue-page/NoTooltips";
+import { inputClasses, pageField } from "../theme/classes";
 import { SearchBox } from "./SearchBox";
 
 function Host({
@@ -190,5 +192,29 @@ test("a host's test id rides along, so a check that names one keeps it", () => {
     );
   } finally {
     view.unmount();
+  }
+});
+
+// Inside `NoTooltips`, the new issue page's surface, the box is the page's field, as every box of
+// that page is: every colour the page draws is a page colour (part N's R13). Outside it the box
+// keeps `main`'s field.
+test("inside NoTooltips the box draws the page's field", () => {
+  const page = pageField.split(" ");
+  const mains = inputClasses(true).split(" ");
+  const drawn = () => [...screen.getByRole("searchbox", { name: "Search" }).classList];
+  const box = <SearchBox label="Search" onChange={() => undefined} value="" />;
+  const inside = render(<NoTooltips>{box}</NoTooltips>);
+  try {
+    expect(drawn()).toEqual(expect.arrayContaining(page));
+    expect(drawn().filter((token) => mains.includes(token))).toEqual([]);
+  } finally {
+    inside.unmount();
+  }
+  const outside = render(box);
+  try {
+    expect(drawn()).toEqual(expect.arrayContaining(mains));
+    expect(drawn().filter((token) => page.includes(token))).toEqual([]);
+  } finally {
+    outside.unmount();
   }
 });
