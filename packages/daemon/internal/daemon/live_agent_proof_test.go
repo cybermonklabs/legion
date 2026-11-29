@@ -50,6 +50,7 @@ package daemon
 //ci:reads patches/** installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -65,6 +66,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -279,6 +281,7 @@ func installProofPlugins(t *testing.T, root, work, home, profile, omp string) {
 	if err := os.MkdirAll(filepath.Join(home, ".omp"), 0o700); err != nil {
 		t.Fatalf("make the run's Oh My Pi home %s: %v", home, err)
 	}
+	t.Cleanup(func() { takeDownOmpHome(t, home) })
 	testbin.OMPHome(t, omp, home)
 	for _, pkg := range []string{"pi-envoy", "pi-legion"} {
 		packed := filepath.Join(work, "pack-"+pkg)
@@ -329,6 +332,169 @@ func installProofPlugins(t *testing.T, root, work, home, profile, omp string) {
 		t.Fatalf("the profile %s has %v enabled, want this checkout's pi-envoy and pi-legion", profile, installed)
 	}
 	fmt.Printf("   plugins %s in Oh My Pi profile %s under %s\n", strings.Join(installed, " and "), profile, home)
+}
+
+// takeDownOmpHome ends every process still running under the Oh My Pi home a proof's panes ran
+// in, and removes that home, before the work directory it sits in is removed. installProofPlugins
+// registers it, and every proof builds its runtime after calling that (newLocalRuntime), so
+// t.Cleanup's last-registered-first order runs it after the runtime has killed every pane's
+// process group and before t.TempDir's own removal of the work directory.
+//
+// The runtime's kill is not enough on its own. Oh My Pi starts a daemon broker of its own in a
+// session of its own, recorded under `.omp/profiles/<profile>/run/daemons`, which no kill of a
+// pane's process group reaches. One outlived mode "" of role-holders-real-sessions on
+// 2026-11-29: at 13:35:20.850Z it logged `Daemon broker runtime dir was deleted; releasing the
+// scope` and then wrote its own log and a daemon record back under the profile, while the work
+// directory was being removed, which left `unlinkat …/.omp/profiles/legion-rh-real-rr373c95:
+// directory not empty` and failed a run whose every check had passed.
+//
+// What it ends is every process whose HOME is this home, read from the process itself
+// (/proc/<pid>/environ) rather than from a list of what was started: a pane's environment names
+// it (localRuntime.paneEnvironment), and so does anything a pane starts, however it detaches, so
+// the set is closed under detachment and needs no name of what Oh My Pi runs.
+func takeDownOmpHome(t *testing.T, home string) {
+	t.Helper()
+	left, err := endProcessesUnderHome(home, 10*time.Second)
+	if err != nil {
+		t.Errorf("end the processes still running under %s: %v", home, err)
+	}
+	if len(left) != 0 {
+		t.Errorf("%d process(es) still run under %s after SIGKILL: %v", len(left), home, left)
+	}
+	if err := os.RemoveAll(home); err != nil {
+		t.Errorf("remove the run's Oh My Pi home %s: %v", home, err)
+	}
+}
+
+// endProcessesUnderHome SIGKILLs every live process whose HOME is home, this one aside, and waits
+// up to within for each to go. It answers the processes still alive at the end, none for a home
+// nothing runs under, and an error only where /proc cannot be read at all: a process that ends
+// between the read and the signal, and one of another user, are not errors.
+func endProcessesUnderHome(home string, within time.Duration) ([]int, error) {
+	pids, err := processesUnderHome(home)
+	if err != nil {
+		return nil, err
+	}
+	for _, pid := range pids {
+		_ = syscall.Kill(pid, syscall.SIGKILL)
+	}
+	deadline := time.Now().Add(within)
+	for {
+		left, err := processesUnderHome(home)
+		if err != nil {
+			return nil, err
+		}
+		if len(left) == 0 || !time.Now().Before(deadline) {
+			return left, nil
+		}
+		for _, pid := range left {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// processesUnderHome is every live process whose environment holds exactly HOME=home, this
+// process aside.
+func processesUnderHome(home string) ([]int, error) {
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return nil, err
+	}
+	want := []byte("HOME=" + home)
+	var found []int
+	for _, entry := range entries {
+		pid, err := strconv.Atoi(entry.Name())
+		if err != nil || pid == os.Getpid() {
+			continue
+		}
+		environ, err := os.ReadFile(filepath.Join("/proc", entry.Name(), "environ"))
+		if err != nil {
+			// The process ended, or belongs to another user: neither is this home's.
+			continue
+		}
+		for _, pair := range bytes.Split(environ, []byte{0}) {
+			if bytes.Equal(pair, want) {
+				found = append(found, pid)
+				break
+			}
+		}
+	}
+	return found, nil
+}
+
+// A process a proof's pane left behind in a session of its own, as Oh My Pi's daemon broker is,
+// writes under the Oh My Pi home while the work directory is being removed, and leaves it
+// `directory not empty`: a run whose every check passed then fails at its teardown. The control
+// is the first half of this test, which must see that removal fail while such a process runs;
+// an instrument that cannot see it would report the second half clean without proving anything.
+// takeDownOmpHome is then the whole fix: the process is gone and the home with it.
+func TestAProcessOutsideEveryPaneGroupDoesNotOutliveTheProofsOmpHome(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "omp-home")
+	profile := filepath.Join(home, ".omp", "profiles", "legion-proof")
+	if err := os.MkdirAll(profile, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Setsid puts it in a session of its own, so no kill of a process group the runtime started
+	// reaches it, which is how the broker outlived killEverything. It writes under the profile
+	// without pause, as the broker wrote its log and its daemon record on the way out.
+	writer := exec.Command("bash", "-c", `while :; do d="$HOME/.omp/profiles/legion-proof/run/daemons/$RANDOM"; mkdir -p "$d" && : >"$d/meta.json"; done`)
+	writer.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home}
+	writer.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := writer.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = syscall.Kill(-writer.Process.Pid, syscall.SIGKILL)
+		_ = writer.Wait()
+	})
+	running := func() []int {
+		pids, err := processesUnderHome(home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pids
+	}
+	deadline := time.Now().Add(30 * time.Second)
+	for len(running()) == 0 {
+		if !time.Now().Before(deadline) {
+			t.Fatal("the writer never showed up under this home: the control cannot run, and nothing here is proved")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	// The writer must be seen recreating before the removal is measured: a removal that succeeds
+	// only because the writer had not written yet proves nothing either way, so this waits for the
+	// fault rather than counting attempts. Where it never comes, the test says it could not see
+	// the fault and fails, which is the one answer a control may give besides catching it.
+	var refused error
+	for deadline = time.Now().Add(30 * time.Second); refused == nil && time.Now().Before(deadline); {
+		entries, err := os.ReadDir(filepath.Join(profile, "run", "daemons"))
+		if err != nil || len(entries) == 0 {
+			time.Sleep(10 * time.Millisecond)
+			continue
+		}
+		refused = os.RemoveAll(home)
+	}
+	if refused == nil {
+		t.Fatal("control: removing the home while the writer runs never failed in 30 s, so this test cannot see the fault it is for")
+	}
+	if !strings.Contains(refused.Error(), "directory not empty") {
+		t.Fatalf("control: removing the home failed with %v, want the teardown's own `directory not empty`", refused)
+	}
+	t.Logf("control: %v", refused)
+
+	takeDownOmpHome(t, home)
+
+	if left := running(); len(left) != 0 {
+		t.Fatalf("%v still run under %s after the teardown", left, home)
+	}
+	if _, err := os.Stat(home); !os.IsNotExist(err) {
+		t.Fatalf("stat %s after the teardown = %v, want it gone", home, err)
+	}
+	if err := os.RemoveAll(home); err != nil {
+		t.Fatalf("removing the home after the teardown = %v, want it to succeed as t.TempDir's own removal must", err)
+	}
 }
 
 // newPaneListener is the Envoy listener a pane is told through ENVOY_URL, and answers the URL of

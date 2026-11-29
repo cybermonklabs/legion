@@ -1485,13 +1485,24 @@ func (r *rhrRun) refusedEnd(issue, action string) {
 	r.note("the trigger is dropped: the store takes the write again")
 	status, body = r.operatorStatus(c.Token, action, nil)
 	r.note("a second operator %s, the claim's next request: %d %.300s", action, status, body)
-	if !r.holdsWithin(10*time.Second, func() bool { s, _ := r.storedState(c.Token); return s == ended }) {
+	// The write the store refused was made after the runtime had already stopped the process, so
+	// the claim the daemon rebuilt over the row has no process and the daemon launches it again.
+	// A request that meets that launch is held for it (202) and written when it ends, so the row
+	// reaching the end is measured by the wait below rather than inside ten seconds. Any other
+	// answer must write the end at once: that is what the window after a refused write no longer
+	// holds back.
+	held := status == http.StatusAccepted && r.claim(c.Token).State == "launching"
+	if !held && !r.holdsWithin(10*time.Second, func() bool { s, _ := r.storedState(c.Token); return s == ended }) {
 		s, _ := r.storedState(c.Token)
 		r.check(false, "%s: after the second %s the store holds %s, want %s", issue, action, s, ended)
+	}
+	if held {
+		r.note("the second %s is held for the launch the rebuild started; the row takes the end when that launch ends", action)
 	}
 	took, ok := r.gone(issue, c.Session, 30*time.Second)
 	stored, _ = r.storedState(c.Token)
 	r.note("after the repair the store holds %s; within %s Dispatch lists %v; the daemon's live set is %v", stored, took.Round(time.Millisecond), r.listed(issue), r.live(issue))
+	r.check(stored == ended, "%s: after the %s was repaired the store holds %s, want %s", issue, action, stored, ended)
 	r.check(ok, "%s: 30 s after the repair of the %s's write, Dispatch still lists the ended session %s", issue, action, c.Session)
 	r.notePuts(issue, start, "PUTs from the refused "+action+" on")
 }

@@ -1254,10 +1254,12 @@ func TestTheOperatorsCloseNamesTheWorkersItCouldNotStop(t *testing.T) {
 }
 
 // A worker whose stop's write the store refused, judging the statement, during the operator's
-// close is retired in memory and not in its row, and the tree's cleanup waits on every claim whose
-// row is not retired (pendingTreeClaims). The close asked again stops the tree's other claims
-// again, and those stops are the operator's request: each writes the retirement memory holds, so
-// the second close leaves every worker retired in the store.
+// close leaves its row unretired, and the tree's cleanup waits on every claim whose row is not
+// retired (pendingTreeClaims). The close asked again stops the tree's other claims again, and
+// those stops are the operator's request (RequestStop.Asked, set by closeTree): the window after
+// the refusal, which paces the daemon's own writes for a probe interval, does not hold them back,
+// so the second close answers 200 and leaves every worker retired in the store rather than
+// telling the operator to wait out an interval this harness's clock never passes.
 func TestTheOperatorsCloseAskedAgainWritesAWorkerStopTheStoreRefused(t *testing.T) {
 	h := newHarness(t)
 	h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
