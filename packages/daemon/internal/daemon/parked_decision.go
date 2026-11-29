@@ -317,9 +317,15 @@ func (r *outbox) toldKept(ctx context.Context, root, key string) error {
 // to that telling was published while the key was not told, so the mark already stands for each
 // of them that withheld the approval; a later publish under the key is answered from the forward
 // the listener stored, or dropped by a session that holds a forward under it, and the settle after
-// the telling may have forgotten the approval's row already. The worst case is a second telling,
-// an attempt that withheld the approval never reaching the session and a later one naming it,
-// never a loss. A failure returns an error before anything is published, so the row retries.
+// the telling may have forgotten the approval's row already. Where an attempt that withheld the
+// approval never reached the session and a later one named it, the approval is told a second
+// time. One case loses it: a listener of a release before the confirmed publish route can answer
+// a publish 200 and report later, on its role lane, that its forward failed (rehold). Where that
+// 200 was for a text that named the approval, its telling marked the key told and its settle
+// forgot the approval's row; the copy rehold queues under the same key is then the text the
+// architect reads, and where the copy's text withholds the approval, no mark can keep a row that
+// is already gone, and no later start or ready names that approval. A failure returns an error
+// before anything is published, so the row retries.
 func (r *outbox) withheldKept(ctx context.Context, root, key string) error {
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		told, err := r.records.Processed(ctx, tx, record.KeptToldSource, key)
@@ -353,9 +359,8 @@ func (r *outbox) withheldKept(ctx context.Context, root, key string) error {
 // and the gate did not stand open on it. So the rest of what the row named is forgotten, and the
 // claim the row still holds then, which is that approval's, is released
 // (record.Store.ReleaseKeptClaims): the approval is KEPT at once for the next start or ready to
-// name, as a compose in that window leaves it (workflow.ParkedDecisionTask). Where the text the
-// architect read named the approval after all, the attempt that withheld it never having reached
-// the session, the approval is told a second time, which is the worst case here, never a loss. The
+// name, as a compose in that window leaves it (workflow.ParkedDecisionTask). What this leaves to
+// a second telling, and the one case in which it loses the approval, is withheldKept's. The
 // mark is read, not the gates: the mark is the answer of the read that wrote each text that
 // withheld the approval, and the owed digest can settle the step before this runs, after which the
 // gates of an approval such a text withheld read as those of one it named. An approval a text left

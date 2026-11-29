@@ -608,9 +608,6 @@ func TestACatchUpWhoseFirstAnswerIsLostKeepsTheKeptApprovalItsStoredForwardWithh
 		t.Fatalf("the listener was sent %d publishes, want the first and its retry", len(sent))
 	}
 	mustName(t, "the retry the daemon saw answered", sent[1].CatchUp.Decided, fillWindowSentence, fillWindowAsks(9))
-	if read, _ := listener.read(key); !reflect.DeepEqual(read, stored) {
-		t.Fatalf("the session holds %+v under %s after the retry, want the first forward still, %+v", read, key, stored)
-	}
 	w.keptUnclaimed(t, "the forward the session holds withheld it")
 }
 

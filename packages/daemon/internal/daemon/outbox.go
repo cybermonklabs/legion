@@ -2150,9 +2150,8 @@ func (r *outbox) wakeRan(row record.OutboxRow, notice record.Notice) {
 // claimed, not to what a read at delivery would name. The one thing the settling takes from the
 // read is whether Decided leaves out the kept approval because the told standing alone withholds
 // it (recomposedCatchUp.withheld). That is marked under the key before the publish, on every
-// attempt whose text withholds it until the key is told (withheldKept), and not with the answer:
-// the listener answers a repeat of a key from the forward it stored first, so the text the
-// architect read can be an earlier attempt's than the one whose answer the daemon sees.
+// attempt whose text withholds it until the key is told (withheldKept, which says why the mark
+// does not wait for the answer).
 func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payload record.Notice) error {
 	if r.notices == nil {
 		return errors.New("notice executor has no Envoy publisher")

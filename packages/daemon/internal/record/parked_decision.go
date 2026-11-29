@@ -259,8 +259,8 @@ const KeptToldSource = "kept-told"
 // again at each delivery and the row carries the payload it was queued with, and the gates cannot
 // say it later, since the owed digest can settle the step between the publish and the settle. The
 // settle of any row of a told key reads the mark and leaves the approval's row KEPT (the daemon's
-// settleTold): the worst case is a second telling, where an attempt that withheld the approval
-// never reached the session and a later one named it, never a loss.
+// settleTold). The daemon's withheldKept says what that leaves to a second telling, and the one
+// case in which it loses the approval.
 const KeptApprovalWithheldSource = "kept-approval-withheld"
 
 func (k KeptDecisions) validate() error {

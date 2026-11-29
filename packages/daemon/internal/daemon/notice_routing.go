@@ -153,11 +153,8 @@ type recomposedCatchUp struct {
 // (workflow.KeptApprovalWithheld) has a row that nothing has ended, and the settling keeps it
 // (settleTold). Whether Decided withheld it so is answered here, of the gates Decided is written
 // from and in the same snapshot, so the answer is this attempt's text's own, and the delivery
-// marks it before that text is published (withheldKept). The settling cannot ask the gates again,
-// since the owed digest can settle the step between this read and the settling, nor take this
-// attempt's answer alone: every attempt writes Decided again, and the listener answers a repeat of
-// the row's key from the forward it stored first, so the text the architect read can be an earlier
-// attempt's. A catch-up an earlier release queued with Decided and no Kept is told as its row
+// marks it before that text is published (withheldKept, which says why the mark cannot wait for
+// the answer). A catch-up an earlier release queued with Decided and no Kept is told as its row
 // holds it. It is nil for every other notice. The transaction stays read-only.
 func (r *outbox) readNoticeTree(ctx context.Context, row record.OutboxRow, payload record.Notice) (record.Issue, treeSnapshot, *recomposedCatchUp, error) {
 	var issue record.Issue
