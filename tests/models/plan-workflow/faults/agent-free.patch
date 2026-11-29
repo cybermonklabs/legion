@@ -1,8 +1,10 @@
-# agent-free (R6): an agent takes a step or a fix only while it does no other. Dropping it breaks oneStepPerAgent.
+# agent-free (R6): an agent takes a step or a fix only while it does no other. Dropping it breaks oneStepPerAgent. Its runs start from the fixture shared.
 --- a/tests/models/plan-workflow/drop.qnt
 +++ b/tests/models/plan-workflow/drop.qnt
-@@ -4,3 +4,3 @@
+@@ -6,4 +6,4 @@
  module drop {
 -  pure val DROP = ""
+-  pure val FOCUS = ""
 +  pure val DROP = "agent-free"
++  pure val FOCUS = "shared"
  }

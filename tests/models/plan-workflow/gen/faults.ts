@@ -3,13 +3,16 @@
  * faults/<name>.patch for each rule of workflow.qnt `RULES`, each refusal of its `refusalFaults` and
  * each action fault. A patch sets `DROP` of drop.qnt to the fault's name, and every main module
  * binds workflow.qnt's `DROP` to it, so the patched model drops that one rule, refusal or action.
+ * It sets `FOCUS` to the fixture of the fault's test (FIXTURE_OF), so that the patched model starts
+ * only there and a check stops at the first run that breaks the property; "" for a fault with none.
  *
  *   bun tests/models/plan-workflow/gen/faults.ts write [<out dir>]
  *     writes faults/<name>.patch for each fault of FAULTS; into <out dir> when one is given.
  *
  * gen/faults.test.ts fails when a committed patch differs from the script's output, when FAULTS
- * and workflow.qnt name different faults, and when the manifest's faults are not the faults of
- * FAULTS that break a property that the ci simulation reaches.
+ * and workflow.qnt name different faults, when FIXTURE_OF names a fault or a fixture that does not
+ * exist, and when the manifest's faults are not the faults of FAULTS that break a property that
+ * the ci simulation reaches.
  */
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -19,7 +22,52 @@ export const FAULTS_DIR = join(MODEL_DIR, "faults");
 
 /** drop.qnt, as a path of the repository: the patches apply with `-p1` from its root. */
 export const DROP_PATH = "tests/models/plan-workflow/drop.qnt";
-const DROP_LINE = '  pure val DROP = ""';
+const DROP_LINES = ['  pure val DROP = ""', '  pure val FOCUS = ""'];
+
+/** The fixture (examples.qnt `FIXTURES`, by name) of each fault's test in faults_test.qnt. */
+export const FIXTURE_OF: Record<string, string> = {
+  "start-needs": "early",
+  "part-parent": "nested",
+  "part-added": "nested-repair",
+  "agent-free": "shared",
+  "fix-step-order": "review-by-implementer",
+  "fix-only-push": "independent",
+  "own-pass": "ineligible",
+  "return-destination": "default",
+  "group-reported": "default",
+  "default-common-head": "default",
+  "preserve-done": "stopped-by-owner",
+  "rejoin-repaired": "late-return",
+  "all-attesters": "after-attester",
+  "early-inputs": "early-chain",
+  "no-open-fix": "shared-implementer",
+  "current-ci": "stopped",
+  "separate-merge": "early-chain",
+  "merge-needs": "early",
+  "merge-retro": "stopped",
+  "parts-done": "nested",
+  "fix-eligible": "independent",
+  "fix-once": "independent",
+  "fix-drained": "independent",
+  "restart-stopped": "shared-versions",
+  "close-done": "stopped",
+  "close-no-defect": "stopped-by-owner",
+  "v-confirm-stale": "stale-variant",
+  "v-substitute": "oldinput-variant",
+  "v-late-defect": "multitarget-variant",
+  "v-serialize-joined": "serial-variant",
+  "v-notify-head": "early-variant",
+  "v-adopt-head": "early-chain-variant",
+  "v-targets-done": "after-attester-variant",
+  "refuse-cycle": "plain-cycle",
+  "refuse-needs-part": "needs-part",
+  "refuse-steps-and-owner": "owner-and-implementation",
+  "refuse-unattested": "no-attester",
+  "refuse-attester-keyed": "both-author",
+  "refuse-merge-wait": "refused-merge",
+  "refuse-wait-cycle": "merge-cycle-variant",
+  "action-subReport": "nested",
+};
 
 export interface Fault {
   /** The name of the rule, refusal or action, as workflow.qnt spells it. */
@@ -147,8 +195,6 @@ export const FAULTS: Fault[] = [
     cites: "R7a",
     rule: "a task finishes only when no fix of it waits or runs",
     breaks: "doneStays",
-    unreached:
-      "fewer than 1 in 100 random runs of its fixture break it: the fix must wait for its agent while a cleanup commit makes CI pass again (faults_test.qnt, noOpenFixTest)",
   },
   {
     name: "current-ci",
@@ -264,7 +310,7 @@ export const FAULTS: Fault[] = [
     rule: "a later failure of a Done task is a defect of the issue, not a return",
     breaks: "completionOnFixtures",
     unreached:
-      "no random run in 1,000 of its fixture broke it: the test must fail both targets after one is Done and the other's fix pushed (faults_test.qnt, lateDefectTest)",
+      "its shortest break takes about 40 steps, more than the ci steps (30): the test must fail both targets after one is Done and the other's fix pushed (faults_test.qnt, lateDefectTest); no random run in 1,000 of its fixture broke it at 30 steps, and 2 in 1,000 at 50",
   },
   {
     name: "v-serialize-joined",
@@ -349,26 +395,34 @@ export const FAULTS: Fault[] = [
 /** The fault's patch: its first line names the rule and what dropping it breaks. */
 export function renderPatch(fault: Fault, drop: string): string {
   const lines = drop.split("\n");
-  const at = lines.indexOf(DROP_LINE);
-  if (at < 1 || at + 1 >= lines.length || lines.indexOf(DROP_LINE, at + 1) !== -1) {
+  const at = lines.indexOf(DROP_LINES[0]);
+  if (
+    at < 1 ||
+    lines[at + 1] !== DROP_LINES[1] ||
+    at + 2 >= lines.length ||
+    lines.lastIndexOf(DROP_LINES[0]) !== at
+  ) {
     throw new Error(
-      `${DROP_PATH} must hold the line ${JSON.stringify(DROP_LINE)} once, inside its module`
+      `${DROP_PATH} must hold the lines ${JSON.stringify(DROP_LINES)} once, inside its module`
     );
   }
+  const focus = FIXTURE_OF[fault.name] ?? "";
   const outcome = !fault.breaks
     ? `breaks no property, because ${fault.why}`
     : fault.unreached
       ? `breaks ${fault.breaks}, which the ci simulation does not reach: ${fault.unreached}`
       : `breaks ${fault.breaks}`;
+  const start = focus ? ` Its runs start from the fixture ${focus}.` : "";
   return [
-    `# ${fault.name} (${fault.cites}): ${fault.rule}. Dropping it ${outcome}.`,
+    `# ${fault.name} (${fault.cites}): ${fault.rule}. Dropping it ${outcome}.${start}`,
     `--- a/${DROP_PATH}`,
     `+++ b/${DROP_PATH}`,
-    `@@ -${at},3 +${at},3 @@`,
+    `@@ -${at},4 +${at},4 @@`,
     ` ${lines[at - 1]}`,
-    `-${DROP_LINE}`,
+    ...DROP_LINES.map((line) => `-${line}`),
     `+  pure val DROP = "${fault.name}"`,
-    ` ${lines[at + 1]}`,
+    `+  pure val FOCUS = "${focus}"`,
+    ` ${lines[at + 2]}`,
     "",
   ].join("\n");
 }

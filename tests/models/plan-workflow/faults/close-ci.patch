@@ -1,8 +1,10 @@
 # close-ci (R22): the issue closes only when CI passed at each task's head. Dropping it breaks no property, because current-ci keeps it: each Done task passed CI at its head, and a Done task's head does not change.
 --- a/tests/models/plan-workflow/drop.qnt
 +++ b/tests/models/plan-workflow/drop.qnt
-@@ -4,3 +4,3 @@
+@@ -6,4 +6,4 @@
  module drop {
 -  pure val DROP = ""
+-  pure val FOCUS = ""
 +  pure val DROP = "close-ci"
++  pure val FOCUS = ""
  }

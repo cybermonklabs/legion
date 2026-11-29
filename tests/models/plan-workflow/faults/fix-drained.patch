@@ -1,8 +1,10 @@
-# fix-drained (R7a): after a fix, its task returns only once no step of the task is active. Dropping it breaks onlyAllowedStartsOnFixtures.
+# fix-drained (R7a): after a fix, its task returns only once no step of the task is active. Dropping it breaks onlyAllowedStartsOnFixtures. Its runs start from the fixture independent.
 --- a/tests/models/plan-workflow/drop.qnt
 +++ b/tests/models/plan-workflow/drop.qnt
-@@ -4,3 +4,3 @@
+@@ -6,4 +6,4 @@
  module drop {
 -  pure val DROP = ""
+-  pure val FOCUS = ""
 +  pure val DROP = "fix-drained"
++  pure val FOCUS = "independent"
  }

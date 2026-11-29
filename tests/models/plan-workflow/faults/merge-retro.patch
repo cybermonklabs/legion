@@ -1,8 +1,10 @@
-# merge-retro (R13): the last step of a task that merges by itself starts the retro with the merger. Dropping it breaks oneRetroPerMergeOnFixtures.
+# merge-retro (R13): the last step of a task that merges by itself starts the retro with the merger. Dropping it breaks oneRetroPerMergeOnFixtures. Its runs start from the fixture stopped.
 --- a/tests/models/plan-workflow/drop.qnt
 +++ b/tests/models/plan-workflow/drop.qnt
-@@ -4,3 +4,3 @@
+@@ -6,4 +6,4 @@
  module drop {
 -  pure val DROP = ""
+-  pure val FOCUS = ""
 +  pure val DROP = "merge-retro"
++  pure val FOCUS = "stopped"
  }

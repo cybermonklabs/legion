@@ -1,8 +1,10 @@
-# fix-only-push (R7a): no step of a task pushes while its fix runs. Dropping it breaks fixAlone.
+# fix-only-push (R7a): no step of a task pushes while its fix runs. Dropping it breaks fixAlone. Its runs start from the fixture independent.
 --- a/tests/models/plan-workflow/drop.qnt
 +++ b/tests/models/plan-workflow/drop.qnt
-@@ -4,3 +4,3 @@
+@@ -6,4 +6,4 @@
  module drop {
 -  pure val DROP = ""
+-  pure val FOCUS = ""
 +  pure val DROP = "fix-only-push"
++  pure val FOCUS = "independent"
  }

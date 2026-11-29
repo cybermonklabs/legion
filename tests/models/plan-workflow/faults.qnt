@@ -7,14 +7,14 @@ module fault_basis {
   const REDUCED: bool
   const CI_FAILURES: int
   import examples.examplePlans from "./examples"
-  import workflow(PLANS = examplePlans, TEXTS = Set(POLICY), SETUPS = List(), DROP = FAULT, REDUCE = REDUCED,
-    K = 1, CI_FAILS = CI_FAILURES, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1, VERSIONS = 1,
-    DEFECTS = 1) as wf from "./workflow"
+  import workflow(PLANS = examplePlans, TEXTS = Set(POLICY), SETUPS = List(), DROP = FAULT, FOCUS = "",
+    REDUCE = REDUCED, K = 1, CI_FAILS = CI_FAILURES, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1,
+    VERSIONS = 1, DEFECTS = 1) as wf from "./workflow"
   invariant completion = wf::completion
 
   // Forward the instantiated definitions: re-exports can resolve the unbound module.
   val viol = wf::viol
-  observation didSubReport = wf::didSubReport
+  val didSubReport = wf::didSubReport
   action initPlan(p) = wf::initPlan(p)
   action startTask(t) = wf::startTask(t)
   action acquire(s) = wf::acquire(s)

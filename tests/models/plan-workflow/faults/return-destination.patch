@@ -1,8 +1,10 @@
-# return-destination (R7, R24): a failed step names an earlier group of its task, and an attesting step names its failed targets. Dropping it breaks onlyAllowedStartsOnFixtures.
+# return-destination (R7, R24): a failed step names an earlier group of its task, and an attesting step names its failed targets. Dropping it breaks onlyAllowedStartsOnFixtures. Its runs start from the fixture default.
 --- a/tests/models/plan-workflow/drop.qnt
 +++ b/tests/models/plan-workflow/drop.qnt
-@@ -4,3 +4,3 @@
+@@ -6,4 +6,4 @@
  module drop {
 -  pure val DROP = ""
+-  pure val FOCUS = ""
 +  pure val DROP = "return-destination"
++  pure val FOCUS = "default"
  }

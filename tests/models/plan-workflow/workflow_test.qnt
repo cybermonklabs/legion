@@ -26,17 +26,17 @@ module workflow_test {
   import plan_form.Review from "./plan_form"
   import plan_form.Other from "./plan_form"
   import examples.* from "./examples"
-  import workflow(PLANS = examplePlans, TEXTS = Set("approved"), SETUPS = List(), DROP = "", REDUCE = false,
+  import workflow(PLANS = examplePlans, TEXTS = Set("approved"), SETUPS = List(), DROP = "", FOCUS = "", REDUCE = false,
     K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1, VERSIONS = 1,
     DEFECTS = 1) as w from "./workflow"
-  import workflow(PLANS = examplePlans, TEXTS = Set("variant"), SETUPS = List(), DROP = "", REDUCE = false,
+  import workflow(PLANS = examplePlans, TEXTS = Set("variant"), SETUPS = List(), DROP = "", FOCUS = "", REDUCE = false,
     K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1, VERSIONS = 1,
     DEFECTS = 1) as v from "./workflow"
   // The same texts under the reduction: Legion's own actions run to quiescence first.
-  import workflow(PLANS = examplePlans, TEXTS = Set("approved"), SETUPS = List(), DROP = "", REDUCE = true,
+  import workflow(PLANS = examplePlans, TEXTS = Set("approved"), SETUPS = List(), DROP = "", FOCUS = "", REDUCE = true,
     K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1, VERSIONS = 1,
     DEFECTS = 1) as wr from "./workflow"
-  import workflow(PLANS = examplePlans, TEXTS = Set("variant"), SETUPS = List(), DROP = "", REDUCE = true,
+  import workflow(PLANS = examplePlans, TEXTS = Set("variant"), SETUPS = List(), DROP = "", FOCUS = "", REDUCE = true,
     K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1, VERSIONS = 1,
     DEFECTS = 1) as vr from "./workflow"
 

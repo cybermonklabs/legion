@@ -17,11 +17,12 @@ module plan_form {
     k: int, ciFails: int, ciTasks: Set[int], cleanups: int, mergeRefusals: int,
     stops: int, versions: int, defects: int
   }
-  // A setup of the model: a plan, the text that runs it, its bounds and whether Legion's own
-  // actions run to quiescence first (workflow.qnt, `othersMayAct`). `twins` names each property
-  // whose twin (workflow.qnt, `onFixtures`) reads this setup: a fixture of examples.qnt `FIXTURES`
-  // names them, a plan of `PLANS` and a setup of `WITNESSES` none.
-  type Setup = { plan: Plan, text: str, bounds: Bounds, reduce: bool, twins: Set[str] }
+  // A setup of the model: its name (workflow.qnt, `FOCUS`; "" for a plan of `PLANS`), a plan, the
+  // text that runs it, its bounds and whether Legion's own actions run to quiescence first
+  // (workflow.qnt, `othersMayAct`). `twins` names each property whose twin (workflow.qnt,
+  // `onFixtures`) reads this setup: a fixture of examples.qnt `FIXTURES` names them, a plan of
+  // `PLANS` and a setup of `WITNESSES` none.
+  type Setup = { name: str, plan: Plan, text: str, bounds: Bounds, reduce: bool, twins: Set[str] }
   // The role `Test` by a name that `quint test` does not take for a test, which ends in `Test`:
   // each corpus/*.qnt is a test file and imports the roles by name.
   pure val Tester: Role = Test

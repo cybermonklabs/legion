@@ -1,8 +1,10 @@
-# rejoin-repaired (R24): an attesting task runs again only after each target it failed passed its implementation again. Dropping it breaks completionOnFixtures.
+# rejoin-repaired (R24): an attesting task runs again only after each target it failed passed its implementation again. Dropping it breaks completionOnFixtures. Its runs start from the fixture late-return.
 --- a/tests/models/plan-workflow/drop.qnt
 +++ b/tests/models/plan-workflow/drop.qnt
-@@ -4,3 +4,3 @@
+@@ -6,4 +6,4 @@
  module drop {
 -  pure val DROP = ""
+-  pure val FOCUS = ""
 +  pure val DROP = "rejoin-repaired"
++  pure val FOCUS = "late-return"
  }

@@ -1,8 +1,10 @@
-# restart-stopped (R16): only a stopped task restarts. Dropping it breaks doneStays.
+# restart-stopped (R16): only a stopped task restarts. Dropping it breaks doneStays. Its runs start from the fixture shared-versions.
 --- a/tests/models/plan-workflow/drop.qnt
 +++ b/tests/models/plan-workflow/drop.qnt
-@@ -4,3 +4,3 @@
+@@ -6,4 +6,4 @@
  module drop {
 -  pure val DROP = ""
+-  pure val FOCUS = ""
 +  pure val DROP = "restart-stopped"
++  pure val FOCUS = "shared-versions"
  }

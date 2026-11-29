@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { FAULTS, FAULTS_DIR, MODEL_DIR, writeFaults } from "./faults";
+import { FAULTS, FAULTS_DIR, FIXTURE_OF, MODEL_DIR, writeFaults } from "./faults";
 import { firstDifference } from "./plans";
 
 const scratchDirectories: string[] = [];
@@ -13,16 +13,16 @@ afterEach(async () => {
   );
 });
 
-/** The quoted names in the parentheses of `pure val <name> ... = Set(...)` or `Map(...)`, in order. */
+/** The quoted names in the value of `pure val <name> ... = Set(...)`, `Map(...)` or `[...]`, in order. */
 function quotedNames(source: string, name: string, item: RegExp): string[] {
   const code = source.replace(/\/\/[^\n]*/g, "");
   const start = code.indexOf(`pure val ${name}`);
   expect(start).toBeGreaterThan(-1);
-  const open = code.indexOf("(", start);
+  const open = code.slice(start).search(/= *(?:Set|Map)?[([]/) + start;
   let end = open;
   for (let depth = 0; end < code.length; end++) {
-    if (code[end] === "(") depth++;
-    if (code[end] === ")" && --depth === 0) break;
+    if ("([".includes(code[end])) depth++;
+    if (")]".includes(code[end]) && --depth === 0) break;
   }
   return [...code.slice(open, end).matchAll(item)].map((m) => m[1]);
 }
@@ -63,6 +63,20 @@ test("FAULTS has each rule of RULES, each refusal fault and only actions that wo
 test("each fault either breaks a property or says why none breaks", () => {
   for (const f of FAULTS)
     expect({ name: f.name, one: !f.breaks !== !f.why }).toEqual({ name: f.name, one: true });
+});
+
+test("FIXTURE_OF names faults of FAULTS and fixtures of examples.qnt FIXTURES", async () => {
+  const examples = await readFile(join(MODEL_DIR, "examples.qnt"), "utf8");
+  const fixtures = quotedNames(examples, "FIXTURES", /fixture\("([a-z-]+)"/g);
+  expect(new Set(fixtures).size).toBe(fixtures.length);
+  const faults = new Set(FAULTS.map((f) => f.name));
+  for (const [fault, fixture] of Object.entries(FIXTURE_OF)) {
+    expect({ fault, known: faults.has(fault), fixture: fixtures.includes(fixture) }).toEqual({
+      fault,
+      known: true,
+      fixture: true,
+    });
+  }
 });
 
 test("the manifest's plan-workflow faults are the faults whose break the ci simulation reaches", async () => {

@@ -1,8 +1,10 @@
-# group-reported (R25): a group settles only after each of its steps reported. Dropping it breaks onlyAllowedStartsOnFixtures.
+# group-reported (R25): a group settles only after each of its steps reported. Dropping it breaks onlyAllowedStartsOnFixtures. Its runs start from the fixture default.
 --- a/tests/models/plan-workflow/drop.qnt
 +++ b/tests/models/plan-workflow/drop.qnt
-@@ -4,3 +4,3 @@
+@@ -6,4 +6,4 @@
  module drop {
 -  pure val DROP = ""
+-  pure val FOCUS = ""
 +  pure val DROP = "group-reported"
++  pure val FOCUS = "default"
  }

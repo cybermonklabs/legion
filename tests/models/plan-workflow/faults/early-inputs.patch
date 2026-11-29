@@ -1,8 +1,10 @@
-# early-inputs (R24): a task that started early finishes only when each early input is attested at a head it holds. Dropping it breaks attestedMerge.
+# early-inputs (R24): a task that started early finishes only when each early input is attested at a head it holds. Dropping it breaks attestedMerge. Its runs start from the fixture early-chain.
 --- a/tests/models/plan-workflow/drop.qnt
 +++ b/tests/models/plan-workflow/drop.qnt
-@@ -4,3 +4,3 @@
+@@ -6,4 +6,4 @@
  module drop {
 -  pure val DROP = ""
+-  pure val FOCUS = ""
 +  pure val DROP = "early-inputs"
++  pure val FOCUS = "early-chain"
  }

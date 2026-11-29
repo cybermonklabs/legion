@@ -1,8 +1,10 @@
-# v-late-defect (F-C, variant): a later failure of a Done task is a defect of the issue, not a return. Dropping it breaks completionOnFixtures, which the ci simulation does not reach: no random run in 1,000 of its fixture broke it: the test must fail both targets after one is Done and the other's fix pushed (faults_test.qnt, lateDefectTest).
+# v-late-defect (F-C, variant): a later failure of a Done task is a defect of the issue, not a return. Dropping it breaks completionOnFixtures, which the ci simulation does not reach: its shortest break takes about 40 steps, more than the ci steps (30): the test must fail both targets after one is Done and the other's fix pushed (faults_test.qnt, lateDefectTest); no random run in 1,000 of its fixture broke it at 30 steps, and 2 in 1,000 at 50. Its runs start from the fixture multitarget-variant.
 --- a/tests/models/plan-workflow/drop.qnt
 +++ b/tests/models/plan-workflow/drop.qnt
-@@ -4,3 +4,3 @@
+@@ -6,4 +6,4 @@
  module drop {
 -  pure val DROP = ""
+-  pure val FOCUS = ""
 +  pure val DROP = "v-late-defect"
++  pure val FOCUS = "multitarget-variant"
  }

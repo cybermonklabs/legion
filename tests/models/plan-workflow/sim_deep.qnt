@@ -4,59 +4,62 @@
 // their own bounds. A fault's patch changes drop.qnt.
 module sim_deep {
   import drop.DROP from "./drop"
+  import drop.FOCUS from "./drop"
   import examples.FIXTURES from "./examples"
   import examples.WITNESSES from "./examples"
   import corpus.CORPUS from "./corpus/all"
   import plans_sim12 as sim12 from "./plans/sim12"
   import workflow(PLANS = CORPUS.concat(sim12::PLANS), TEXTS = Set("approved", "variant"),
-    SETUPS = FIXTURES.concat(WITNESSES), DROP = DROP, REDUCE = false, K = 1, CI_FAILS = 1, CLEANUPS = 1,
+    SETUPS = FIXTURES.concat(WITNESSES), DROP = DROP, FOCUS = FOCUS, REDUCE = false, K = 1, CI_FAILS = 1, CLEANUPS = 1,
     MERGE_REFUSALS = 1, STOPS = 1, VERSIONS = 1, DEFECTS = 1) as wf from "./workflow"
 
   action init = wf::init
   action step = wf::step
 
-  invariant attestedDone = wf::attestedDone
-  invariant attestedMerge = wf::attestedMerge
-  invariant noOwnPass = wf::noOwnPass
-  invariant oneStepPerAgent = wf::oneStepPerAgent
-  invariant onlyAllowedStarts = wf::onlyAllowedStarts
-  invariant startOrder = wf::startOrder
-  invariant mergeOrder = wf::mergeOrder
-  invariant doneStays = wf::doneStays
-  invariant noLostWork = wf::noLostWork
-  invariant oneFixPerHead = wf::oneFixPerHead
-  invariant fixAlone = wf::fixAlone
-  invariant oneRetroPerMerge = wf::oneRetroPerMerge
-  invariant closeOnlyWhenDone = wf::closeOnlyWhenDone
-  invariant completion = wf::completion
-  invariant noSilentStuck = wf::noSilentStuck
-  invariant restartable = wf::restartable
-  invariant completionOnFixtures = wf::completionOnFixtures
-  invariant onlyAllowedStartsOnFixtures = wf::onlyAllowedStartsOnFixtures
-  invariant oneRetroPerMergeOnFixtures = wf::oneRetroPerMergeOnFixtures
+  // Every property is a plain definition: the runner names the one it checks (`--invariant=<name>`,
+  // `--temporal=<name>`), and a check of `terminates` checks no invariant beside it.
+  val attestedDone = wf::attestedDone
+  val attestedMerge = wf::attestedMerge
+  val noOwnPass = wf::noOwnPass
+  val oneStepPerAgent = wf::oneStepPerAgent
+  val onlyAllowedStarts = wf::onlyAllowedStarts
+  val startOrder = wf::startOrder
+  val mergeOrder = wf::mergeOrder
+  val doneStays = wf::doneStays
+  val noLostWork = wf::noLostWork
+  val oneFixPerHead = wf::oneFixPerHead
+  val fixAlone = wf::fixAlone
+  val oneRetroPerMerge = wf::oneRetroPerMerge
+  val closeOnlyWhenDone = wf::closeOnlyWhenDone
+  val completion = wf::completion
+  val noSilentStuck = wf::noSilentStuck
+  val restartable = wf::restartable
+  val completionOnFixtures = wf::completionOnFixtures
+  val onlyAllowedStartsOnFixtures = wf::onlyAllowedStartsOnFixtures
+  val oneRetroPerMergeOnFixtures = wf::oneRetroPerMergeOnFixtures
   temporal terminates = wf::terminates
 
-  observation didMerge = wf::didMerge
-  observation didReturnAfterAttestation = wf::didReturnAfterAttestation
-  observation didFix = wf::didFix
-  observation didFixNoCommit = wf::didFixNoCommit
-  observation didStalePass = wf::didStalePass
-  observation didSubReport = wf::didSubReport
-  observation didAddPart = wf::didAddPart
-  observation didStopAndRestart = wf::didStopAndRestart
-  observation didRestartedDone = wf::didRestartedDone
-  observation didClose = wf::didClose
-  observation didNoticeFailed = wf::didNoticeFailed
-  observation didTakeHead = wf::didTakeHead
-  observation didAgentWait = wf::didAgentWait
-  observation didRetro = wf::didRetro
-  observation didMergeRefused = wf::didMergeRefused
-  observation didDefect = wf::didDefect
-  observation didNextChange = wf::didNextChange
-  observation didStopNoReturn = wf::didStopNoReturn
-  observation didEarlyStart = wf::didEarlyStart
-  observation didJoinedReturn = wf::didJoinedReturn
-  observation didSubstitute = wf::didSubstitute
-  observation didConfirm = wf::didConfirm
-  observation didLateDefect = wf::didLateDefect
+  val didMerge = wf::didMerge
+  val didReturnAfterAttestation = wf::didReturnAfterAttestation
+  val didFix = wf::didFix
+  val didFixNoCommit = wf::didFixNoCommit
+  val didStalePass = wf::didStalePass
+  val didSubReport = wf::didSubReport
+  val didAddPart = wf::didAddPart
+  val didStopAndRestart = wf::didStopAndRestart
+  val didRestartedDone = wf::didRestartedDone
+  val didClose = wf::didClose
+  val didNoticeFailed = wf::didNoticeFailed
+  val didTakeHead = wf::didTakeHead
+  val didAgentWait = wf::didAgentWait
+  val didRetro = wf::didRetro
+  val didMergeRefused = wf::didMergeRefused
+  val didDefect = wf::didDefect
+  val didNextChange = wf::didNextChange
+  val didStopNoReturn = wf::didStopNoReturn
+  val didEarlyStart = wf::didEarlyStart
+  val didJoinedReturn = wf::didJoinedReturn
+  val didSubstitute = wf::didSubstitute
+  val didConfirm = wf::didConfirm
+  val didLateDefect = wf::didLateDefect
 }

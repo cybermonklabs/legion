@@ -1,8 +1,10 @@
-# fix-once (R7a): one fix starts for each failing check at each head. Dropping it breaks oneFixPerHead.
+# fix-once (R7a): one fix starts for each failing check at each head. Dropping it breaks oneFixPerHead. Its runs start from the fixture independent.
 --- a/tests/models/plan-workflow/drop.qnt
 +++ b/tests/models/plan-workflow/drop.qnt
-@@ -4,3 +4,3 @@
+@@ -6,4 +6,4 @@
  module drop {
 -  pure val DROP = ""
+-  pure val FOCUS = ""
 +  pure val DROP = "fix-once"
++  pure val FOCUS = "independent"
  }

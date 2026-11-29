@@ -1,8 +1,10 @@
-# refuse-unattested (R14): a plan with an implementation task that no step attests is refused. Dropping it breaks attestedDone.
+# refuse-unattested (R14): a plan with an implementation task that no step attests is refused. Dropping it breaks attestedDone. Its runs start from the fixture no-attester.
 --- a/tests/models/plan-workflow/drop.qnt
 +++ b/tests/models/plan-workflow/drop.qnt
-@@ -4,3 +4,3 @@
+@@ -6,4 +6,4 @@
  module drop {
 -  pure val DROP = ""
+-  pure val FOCUS = ""
 +  pure val DROP = "refuse-unattested"
++  pure val FOCUS = "no-attester"
  }

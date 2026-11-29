@@ -1,8 +1,10 @@
-# v-adopt-head (F-A, variant): a task that started early takes in each newly attested head of its inputs before it finishes. Dropping it breaks attestedMerge.
+# v-adopt-head (F-A, variant): a task that started early takes in each newly attested head of its inputs before it finishes. Dropping it breaks attestedMerge. Its runs start from the fixture early-chain-variant.
 --- a/tests/models/plan-workflow/drop.qnt
 +++ b/tests/models/plan-workflow/drop.qnt
-@@ -4,3 +4,3 @@
+@@ -6,4 +6,4 @@
  module drop {
 -  pure val DROP = ""
+-  pure val FOCUS = ""
 +  pure val DROP = "v-adopt-head"
++  pure val FOCUS = "early-chain-variant"
  }

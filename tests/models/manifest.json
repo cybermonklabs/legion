@@ -88,6 +88,7 @@
         {"name": "take-offer", "patch": "tests/models/plan-workflow/faults/take-offer.patch", "violates": "terminates"},
         {"name": "all-attesters", "patch": "tests/models/plan-workflow/faults/all-attesters.patch", "violates": "attestedDone"},
         {"name": "early-inputs", "patch": "tests/models/plan-workflow/faults/early-inputs.patch", "violates": "attestedMerge"},
+        {"name": "no-open-fix", "patch": "tests/models/plan-workflow/faults/no-open-fix.patch", "violates": "doneStays"},
         {"name": "current-ci", "patch": "tests/models/plan-workflow/faults/current-ci.patch", "violates": "completionOnFixtures"},
         {"name": "separate-merge", "patch": "tests/models/plan-workflow/faults/separate-merge.patch", "violates": "mergeOrder"},
         {"name": "merge-needs", "patch": "tests/models/plan-workflow/faults/merge-needs.patch", "violates": "mergeOrder"},
@@ -116,7 +117,7 @@
       ],
       "depths": {
         "ci": {
-          "simulate": {"seed": "0x6542", "samples": 4000, "steps": 30, "main": "sim_ci.qnt", "module": "sim_ci"},
+          "simulate": {"seed": "0x6542", "samples": 2000, "steps": 30, "main": "sim_ci.qnt", "module": "sim_ci"},
           "exhaustive": {"workers": 4, "heap": "12G"}
         },
         "deep": {

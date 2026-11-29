@@ -1,8 +1,10 @@
-# separate-merge (R12): a task that merges by itself goes to its merge, not straight to Done. Dropping it breaks mergeOrder.
+# separate-merge (R12): a task that merges by itself goes to its merge, not straight to Done. Dropping it breaks mergeOrder. Its runs start from the fixture early-chain.
 --- a/tests/models/plan-workflow/drop.qnt
 +++ b/tests/models/plan-workflow/drop.qnt
-@@ -4,3 +4,3 @@
+@@ -6,4 +6,4 @@
  module drop {
 -  pure val DROP = ""
+-  pure val FOCUS = ""
 +  pure val DROP = "separate-merge"
++  pure val FOCUS = "early-chain"
  }

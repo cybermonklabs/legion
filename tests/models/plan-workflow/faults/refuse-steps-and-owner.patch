@@ -1,8 +1,10 @@
-# refuse-steps-and-owner (R14): a plan with a task that has both steps and a sub-owner is refused. Dropping it breaks completionOnFixtures.
+# refuse-steps-and-owner (R14): a plan with a task that has both steps and a sub-owner is refused. Dropping it breaks completionOnFixtures. Its runs start from the fixture owner-and-implementation.
 --- a/tests/models/plan-workflow/drop.qnt
 +++ b/tests/models/plan-workflow/drop.qnt
-@@ -4,3 +4,3 @@
+@@ -6,4 +6,4 @@
  module drop {
 -  pure val DROP = ""
+-  pure val FOCUS = ""
 +  pure val DROP = "refuse-steps-and-owner"
++  pure val FOCUS = "owner-and-implementation"
  }

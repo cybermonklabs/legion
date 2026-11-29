@@ -9,6 +9,9 @@ module workflow {
   const SETUPS: List[Setup]
   // The planted fault: one rule of RULES, one refusal of `refusalFaults` or one action, or "".
   const DROP: str
+  // "" runs every setup; the name of one setup of SETUPS runs that setup alone. A fault's patch
+  // (faults/, drop.qnt) names the fixture of its fault test, so that its runs start there.
+  const FOCUS: str
   // The reduction of the setups of PLANS: Legion handles each event to quiescence. While one of
   // Legion's own actions is enabled, no agent, environment or owner action fires. Each setup of
   // SETUPS names its own reduction.
@@ -183,16 +186,18 @@ module workflow {
     refusals(p, text).subseteq(allowed)
   }
   pure def planSetup(p: Plan, text: str): Setup = {
-    plan: p, text: text, reduce: REDUCE, twins: Set(),
+    name: "", plan: p, text: text, reduce: REDUCE, twins: Set(),
     bounds: {
       k: K, ciFails: CI_FAILS, ciTasks: taskIds(p), cleanups: CLEANUPS, mergeRefusals: MERGE_REFUSALS,
       stops: STOPS, versions: VERSIONS, defects: DEFECTS
     }
   }
-  // Every setup that init can pick: only a plan and a text that `refusals` accepts.
-  pure val planSetups: Set[Setup] = PLANS.indices().map(i => PLANS[i])
+  // Every setup that init can pick: only a plan and a text that `refusals` accepts, and with FOCUS
+  // only the setup it names.
+  pure val planSetups: Set[Setup] = if (FOCUS != "") Set() else PLANS.indices().map(i => PLANS[i])
     .map(p => TEXTS.map(text => planSetup(p, text))).flatten().filter(r => accepts(r.plan, r.text))
-  pure val ownSetups: Set[Setup] = SETUPS.indices().map(i => SETUPS[i]).filter(r => accepts(r.plan, r.text))
+  pure val ownSetups: Set[Setup] = SETUPS.indices().map(i => SETUPS[i])
+    .filter(r => accepts(r.plan, r.text) and (FOCUS == "" or r.name == FOCUS))
   pure val setups: Set[Setup] = planSetups.union(ownSetups)
   // Init picks from SETUPS as often as from the plans of PLANS, however many plans there are, so that
   // random runs reach each fixture and each witness setup. TLC starts from every setup either way.
@@ -1133,28 +1138,30 @@ module workflow {
   // an action that stays enabled while it changes nothing. TLC checks it.
   temporal terminates = weakFair(step, (state, viol)).implies(eventually(not(workEnabled(state))))
 
-  observation didMerge = state.info.tasks.exists(t => state.merges.get(t) > 0)
-  observation didReturnAfterAttestation = state.announce != Set()
-  observation didFix = state.info.tasks.exists(t => state.fix.get(t).st == "ended" and state.fix.get(t).pushed)
-  observation didFixNoCommit = state.info.tasks.exists(t => state.fix.get(t).st == "ended" and not(state.fix.get(t).pushed))
-  observation didStalePass = stalePass(state)
-  observation didSubReport = state.present.exists(t => isSub(state, t) and Set(Last, Merging, Done).contains(state.phase.get(t)))
-  observation didAddPart = state.present.exists(t => state.info.added.contains(t))
-  observation didStopAndRestart = state.restarted != Set()
-  observation didRestartedDone = state.restarted.exists(t => state.phase.get(t) == Done)
-  observation didClose = state.closed
-  observation didNoticeFailed = state.notices.exists(n => n._2 == "attestation-failed")
-  observation didTakeHead = state.tookHead
-  observation didAgentWait = agentWait(state)
-  observation didRetro = state.info.tasks.exists(t => state.retros.get(t) > 0)
-  observation didMergeRefused = state.info.tasks.exists(t => state.left.mergeRefusals.get(t) < state.info.bounds.mergeRefusals)
-  observation didDefect = state.left.defects < state.info.bounds.defects
-  observation didNextChange = state.nextChanged
-  observation didStopNoReturn = state.present.exists(t => state.phase.get(t) == Stopped and state.notices.contains((t, "no-return")))
-  observation didEarlyStart = state.present.exists(t => started(state, t) and state.early.get(t) != Set())
-  observation didJoinedReturn = state.joinedReturn
-  observation didSubstitute = state.info.steps.exists(s => state.subst.get(s) != -1)
-  observation didConfirm = state.info.tasks.exists(t => state.probe.get(t) != Set() and
+  // The witnesses, as plain definitions: `quint run --observation=<name>` reaches one, and a run
+  // that checks an invariant does not wait for any of them to be reached.
+  val didMerge = state.info.tasks.exists(t => state.merges.get(t) > 0)
+  val didReturnAfterAttestation = state.announce != Set()
+  val didFix = state.info.tasks.exists(t => state.fix.get(t).st == "ended" and state.fix.get(t).pushed)
+  val didFixNoCommit = state.info.tasks.exists(t => state.fix.get(t).st == "ended" and not(state.fix.get(t).pushed))
+  val didStalePass = stalePass(state)
+  val didSubReport = state.present.exists(t => isSub(state, t) and Set(Last, Merging, Done).contains(state.phase.get(t)))
+  val didAddPart = state.present.exists(t => state.info.added.contains(t))
+  val didStopAndRestart = state.restarted != Set()
+  val didRestartedDone = state.restarted.exists(t => state.phase.get(t) == Done)
+  val didClose = state.closed
+  val didNoticeFailed = state.notices.exists(n => n._2 == "attestation-failed")
+  val didTakeHead = state.tookHead
+  val didAgentWait = agentWait(state)
+  val didRetro = state.info.tasks.exists(t => state.retros.get(t) > 0)
+  val didMergeRefused = state.info.tasks.exists(t => state.left.mergeRefusals.get(t) < state.info.bounds.mergeRefusals)
+  val didDefect = state.left.defects < state.info.bounds.defects
+  val didNextChange = state.nextChanged
+  val didStopNoReturn = state.present.exists(t => state.phase.get(t) == Stopped and state.notices.contains((t, "no-return")))
+  val didEarlyStart = state.present.exists(t => started(state, t) and state.early.get(t) != Set())
+  val didJoinedReturn = state.joinedReturn
+  val didSubstitute = state.info.steps.exists(s => state.subst.get(s) != -1)
+  val didConfirm = state.info.tasks.exists(t => state.probe.get(t) != Set() and
     state.probe.get(t).forall(s => state.sst.get(s) == Reported and state.rep.get(s).ok))
-  observation didLateDefect = state.notices.exists(n => n._2 == "late-defect")
+  val didLateDefect = state.notices.exists(n => n._2 == "late-defect")
 }

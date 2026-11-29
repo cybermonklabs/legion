@@ -1,8 +1,10 @@
 # v-cleanup-readonly (F-A, variant): a step that runs again with only cleanup commits new to it pushes nothing. Dropping it breaks no property, because no property limits a cleanup commit.
 --- a/tests/models/plan-workflow/drop.qnt
 +++ b/tests/models/plan-workflow/drop.qnt
-@@ -4,3 +4,3 @@
+@@ -6,4 +6,4 @@
  module drop {
 -  pure val DROP = ""
+-  pure val FOCUS = ""
 +  pure val DROP = "v-cleanup-readonly"
++  pure val FOCUS = ""
  }

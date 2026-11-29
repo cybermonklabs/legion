@@ -1,8 +1,10 @@
-# refuse-needs-part (R14): a plan where a task needs a part of another task, or a task of another level, is refused. Dropping it breaks completionOnFixtures.
+# refuse-needs-part (R14): a plan where a task needs a part of another task, or a task of another level, is refused. Dropping it breaks completionOnFixtures. Its runs start from the fixture needs-part.
 --- a/tests/models/plan-workflow/drop.qnt
 +++ b/tests/models/plan-workflow/drop.qnt
-@@ -4,3 +4,3 @@
+@@ -6,4 +6,4 @@
  module drop {
 -  pure val DROP = ""
+-  pure val FOCUS = ""
 +  pure val DROP = "refuse-needs-part"
++  pure val FOCUS = "needs-part"
  }
