@@ -296,13 +296,14 @@ func TestCheckPodRefusesWhatCollidesWithLegionsOwn(t *testing.T) {
 
 // CheckPod prints no provider_keys variable that holds a token's run, in any case: providerVarName
 // takes capitals, so an upper-case token pasted where the variable goes, such as an access key's id,
-// passes the loader. Each refusal that names a variable runs twice: with such a token, which it
-// names as a variable that holds a token's run, and with an ordinary variable, which it names as
-// written.
+// passes the loader. Each refusal that names a variable runs three times: with two such ids, one
+// whose base32 suffix holds no digit, which it names as a variable that holds a token's run, and
+// with an ordinary variable, which it names as written. The refusal is compared whole, so a
+// refusal that held the id would fail it.
 func TestCheckPodNamesATokenShapedProviderVariableByNoText(t *testing.T) {
 	t.Parallel()
-	// Joined so that no scanner of this file reads an access key id in it.
-	const pasted = "AKIA" + "MADEUP0123456789"
+	// Made up, and joined so that no scanner of this file reads an access key id in them.
+	const pasted, pasted32 = "AKIA" + "MADEUP0123456789", "AKIA" + "QWERTYUIOPASDFGH"
 	const ordinary = "OPENAI_API_KEY"
 	for _, tc := range []struct {
 		name string
@@ -324,6 +325,7 @@ func TestCheckPodNamesATokenShapedProviderVariableByNoText(t *testing.T) {
 	} {
 		for _, run := range []struct{ label, variable, shown, pointer string }{
 			{"a token", pasted, "a variable that holds a token's run", "(its name and _FILE)"},
+			{"a base32 token with no digit", pasted32, "a variable that holds a token's run", "(its name and _FILE)"},
 			{"an ordinary name", ordinary, ordinary, ordinary + "_FILE"},
 		} {
 			t.Run(tc.name+" as "+run.label, func(t *testing.T) {
@@ -336,9 +338,6 @@ func TestCheckPodNamesATokenShapedProviderVariableByNoText(t *testing.T) {
 					[]string{"NATS_NKEY_SEED"}, postgresStore, NoExchange)
 				if err == nil || err.Error() != want {
 					t.Fatalf("CheckPod = %v, want %q", err, want)
-				}
-				if strings.Contains(strings.ToLower(err.Error()), strings.ToLower(pasted)) {
-					t.Errorf("the refusal prints the variable pasted from a token: %v", err)
 				}
 			})
 		}

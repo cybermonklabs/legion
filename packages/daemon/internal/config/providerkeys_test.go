@@ -383,13 +383,13 @@ func TestMaterializeProviderKeysRefusesAFileKeyItCannotUse(t *testing.T) {
 // line of boot. providerVarName takes capitals, so an upper-case token pasted where the variable
 // goes, such as an access key's id, passes the loader and reaches boot. Such a variable is named
 // by its entry (`provider_keys entry 2`), and a file named for it as `[the variable name]`, in the
-// error of its write or removal too, which quotes the file's path. Each row runs twice: once with a
-// made-up access key id as the second entry's variable (the stale file's name in the last row),
-// which neither the refusal nor the log holds in any case, and once with an ordinary variable,
-// which both name as written.
+// error of its write or removal too, which quotes the file's path. Each row runs three times: with
+// two made-up access key ids as the second entry's variable (the stale file's name in the last row),
+// one whose base32 suffix holds no digit, which neither the refusal nor the log holds in any case,
+// and once with an ordinary variable, which both name as written.
 func TestMaterializeProviderKeysNamesATokenShapedVariableByItsEntry(t *testing.T) {
-	// Joined so that no scanner of this file reads an access key id in it.
-	const pasted = "AKIA" + "MADEUP0123456789"
+	// Joined so that no scanner of this file reads an access key id in them.
+	const pasted, pasted32 = "AKIA" + "MADEUP0123456789", "AKIA" + "QWERTYUIOPASDFGH"
 	const ordinary = "OPENAI_API_KEY"
 	for _, tc := range []struct {
 		name string
@@ -422,8 +422,8 @@ func TestMaterializeProviderKeysNamesATokenShapedVariableByItsEntry(t *testing.T
 			return ProviderKey{Env: env, File: filepath.Join(t.TempDir(), "missing")}
 		}, "{entry} names a file that could not be read: it does not exist", "", false},
 		{"its file cannot be written", func(t *testing.T, env string, _ []string, providerDir string) ProviderKey {
-			// A directory that holds a file stands where the variable's file goes.
-			if err := os.MkdirAll(filepath.Join(providerDir, env, "inner"), 0o700); err != nil {
+			// A directory stands where the variable's file goes.
+			if err := os.MkdirAll(filepath.Join(providerDir, env), 0o700); err != nil {
 				t.Fatal(err)
 			}
 			return ProviderKey{Env: env, Secret: "AGENT_KEY"}
@@ -451,6 +451,7 @@ func TestMaterializeProviderKeysNamesATokenShapedVariableByItsEntry(t *testing.T
 		// subtest, and a refusal that quotes a path would quote the token in the directory's name.
 		for _, run := range []struct{ label, env, entry, name string }{
 			{"a token", pasted, "provider_keys entry 2", "[the variable name]"},
+			{"a base32 token with no digit", pasted32, "provider_keys entry 2", "[the variable name]"},
 			{"an ordinary name", ordinary, "provider_keys." + ordinary, ordinary},
 		} {
 			t.Run(tc.name+" as "+run.label, func(t *testing.T) {
@@ -481,7 +482,7 @@ func TestMaterializeProviderKeysNamesATokenShapedVariableByItsEntry(t *testing.T
 					}
 					printed += err.Error()
 				}
-				if run.env == pasted && strings.Contains(strings.ToLower(printed), strings.ToLower(pasted)) {
+				if run.env != ordinary && strings.Contains(strings.ToLower(printed), strings.ToLower(run.env)) {
 					t.Errorf("the variable pasted from a token is printed:\n%s", printed)
 				}
 			})
