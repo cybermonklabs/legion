@@ -553,9 +553,11 @@ func newAsOfRig(t *testing.T) *asOfRig {
 }
 
 // newAsOfRigOn is the package's broker-token rig on database, with the test hooks in (the harness
-// settles every document before it reads) and the listener above.
+// settles every document before it reads) and the listener above. It sets database's
+// TextVersionsReachMargin to asOfReachMargin before it builds the server, which reads it.
 func newAsOfRigOn(t *testing.T, database *store.Store) *asOfRig {
 	t.Helper()
+	database.TextVersionsReachMargin = asOfReachMargin
 	listener := newAsOfListener(t)
 	rig := newBrokerTokenRigOn(t, testServerOptions{
 		store:     database,

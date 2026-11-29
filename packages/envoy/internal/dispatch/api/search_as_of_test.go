@@ -7,6 +7,7 @@
 package api
 
 import (
+	"cmp"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -38,14 +40,21 @@ func fillTextVersions(t *testing.T, database *store.Store) {
 	}
 }
 
+// asOfReachMargin is the margin the stores of the as-of searches' servers compute the keyword
+// table's reach with (store.Store.TextVersionsReachMargin), on the server and on the fill alike,
+// where every serving process computes it with 1 s, so fillTextVersionsPast passes it sooner: the
+// same span textversions' reach tests use (their reachMargin).
+const asOfReachMargin = 50 * time.Millisecond
+
 // fillTextVersionsPast waits until the keyword table's fill has stored a reach at or past cut, so
 // a search at cut reads the stored reach alone (TextVersionsAt): it is neither refused nor made to
-// compute the reach again. A reach stays a second behind the database's clock, and behind every
-// transaction still open (store.ComputeTextVersionsReach), so it first waits until that clock is a
-// second past cut (awaitDatabasePast), reading only the clock.
+// compute the reach again. A reach stays the store's margin (TextVersionsReachMargin; zero is 1 s)
+// behind the database's clock, and behind every transaction still open
+// (store.ComputeTextVersionsReach), so it first waits until that clock is that margin past cut
+// (awaitDatabasePast), reading only the clock.
 func fillTextVersionsPast(t *testing.T, database *store.Store, cut asof.Cut) {
 	t.Helper()
-	awaitDatabasePast(t, database, cut.Time().Add(time.Second))
+	awaitDatabasePast(t, database, cut.Time().Add(cmp.Or(database.TextVersionsReachMargin, time.Second)))
 	// The fill's batch stores the reach it computes, where that is later than the one stored, even
 	// when it reads no event (textversions' fill); the query reads the stored reach as
 	// TextVersionsAt does: the cursor row's, of rules no earlier than TextVersionsRules, null while
@@ -80,7 +89,9 @@ type searchAtCutWorld struct {
 func newSearchAtCutWorld(t *testing.T, project, title, spec string) *searchAtCutWorld {
 	t.Helper()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{searchAtCutQuery: queryVector()}}
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder})
+	database := storetest.Open(t)
+	database.TextVersionsReachMargin = asOfReachMargin
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: database, embedder: embedder})
 	issue := createInteractionIssue(t, handler, project, title, spec)
 	return &searchAtCutWorld{handler: handler, database: database, served: served, embedder: embedder, issue: issue.Key, spec: issue.PrimaryArtifactID}
 }
