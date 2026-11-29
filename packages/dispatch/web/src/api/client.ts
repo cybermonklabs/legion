@@ -17,6 +17,7 @@ import {
   retryNoRoute,
   type Sleep,
   sleep,
+  WRITE_KEY_HEADER,
 } from "@legion/contracts";
 
 import { decisionsFromTree } from "./decisions-tree";
@@ -288,6 +289,11 @@ export interface WriteRequest<T = unknown> {
   /** The precondition the write goes under, `If-Match` (`withIfMatch`), which `send` sets as it
    *  is; absent on a write that names none. */
   readonly headers?: { readonly "If-Match": string };
+  /** Whether the write marks the events it causes with its key, which `send` then sends under
+   *  `Dispatch-Write-Key` (`WRITE_KEY_HEADER`) whatever its method: a change write of Graph's
+   *  outline. A kept write keeps no mark (`write-storage.ts`' `keptRequest`), so a write a reload
+   *  makes again marks nothing. */
+  readonly marksEvents?: boolean;
   readonly [answeredWith]?: T;
 }
 
@@ -1024,6 +1030,8 @@ export class DispatchApiClient {
    * body is not JSON rejects with `UnreadableAnswerError`, a 2xx whose body stops part way with
    * `NetworkError`, and a replay of an answer Dispatch did not keep with `AnswerNotKeptError`.
    * A precondition the request carries (`If-Match`, `withIfMatch`) goes with it as it is.
+   * A request that marks events (`marksEvents`) sends its key under `Dispatch-Write-Key` as well,
+   * whatever its method, the `DELETE` among them.
    */
   send<T>(
     request: WriteRequest<T>,
@@ -1040,6 +1048,7 @@ export class DispatchApiClient {
       ...(form !== undefined ? { body: form } : json !== undefined ? { body: json } : {}),
       headers: {
         ...(keyed ? { [IDEMPOTENCY_KEY_HEADER]: key } : {}),
+        ...(request.marksEvents === true ? { [WRITE_KEY_HEADER]: key } : {}),
         ...(login === undefined ? {} : { [DISPATCH_LOGIN_HEADER]: login }),
         ...(json === undefined ? {} : { "Content-Type": "application/json" }),
         ...request.headers,

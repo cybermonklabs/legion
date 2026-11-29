@@ -1,6 +1,7 @@
 import { type ReactNode, useCallback, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
+import { useOpenInRoom } from "../../api/own-writes";
 import type { Artifact, IssueDetails } from "../../api/types";
 import type { DocumentToolbar } from "../doc/ProofDocument";
 import { buildIssuePath } from "../refs/routes";
@@ -35,6 +36,9 @@ export function useOutlineEditing(issue: IssueDetails): {
       setEditing(artifactId === undefined ? undefined : { artifactId, onEditor }),
     []
   );
+  // The document a row edits is open in the page's room while it does, so a version the reader
+  // writes of it through that room reads no page of the outline (`api/own-writes.ts`).
+  useOpenInRoom(issue.key, editing?.artifactId);
   // A node written into the issue is edited in the tree artifact, which no document of the issue
   // is, so its editor is drawn from the artifact read.
   const tree = useEditedTree(issue.key, editing?.artifactId);

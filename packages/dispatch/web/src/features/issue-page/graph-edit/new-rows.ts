@@ -3,6 +3,7 @@ import { useCallback, useEffect, useSyncExternalStore } from "react";
 
 import { api } from "../../../api/client";
 import { subscribeFeedEvents } from "../../../api/feed-listeners";
+import { letOwnWritesGo } from "../../../api/own-writes";
 import type { Actor, DispatchEvent, DisplayTree } from "../../../api/types";
 import type { TreeNode } from "../issue-tree";
 import { editWords } from "../own-act";
@@ -92,8 +93,10 @@ import {
  * The rows, their timers, their listener of the feed and their watch of the cache are one client's,
  * as the node writes are (`node-writes.ts`), by issue: the outline of an issue holds that issue's
  * rows while it is drawn (`useNewRows`), and once no outline of it is drawn every row of it is let
- * go, each timer cleared and nothing more read. No word of this file is a literal: each line is
- * `ANSWER_LINES`'.
+ * go, each timer cleared and nothing more read. The records of the page's own change writes of the
+ * issue (`api/own-writes.ts`) are kept while its rows are and go with them, so an event of one of
+ * those writes reads as another's from then on (this issue's R6). No word of this file is a
+ * literal: each line is `ANSWER_LINES`'.
  */
 
 /** The period of the block index's reconcile tick (`docs/block_index.go`), at which the page
@@ -683,8 +686,10 @@ function letPlacedGo(client: QueryClient, issue: string): void {
 }
 
 /** Lets every row of `issue` go, with each of its timers, its watch, its listener of the feed and
- *  the moves pressed on its rows, which end dropped. */
+ *  the moves pressed on its rows, which end dropped, and the records of the page's own change
+ *  writes of `issue` (`api/own-writes.ts`). */
 function endIssue(client: QueryClient, issue: string): void {
+  letOwnWritesGo(client, issue);
   const { issues } = stateOf(client);
   const held = issues.get(issue);
   if (held === undefined) return;

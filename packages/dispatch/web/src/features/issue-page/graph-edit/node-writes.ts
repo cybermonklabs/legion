@@ -10,6 +10,7 @@ import {
   withIfMatch,
   writeRequest,
 } from "../../../api/client";
+import { recordOwnWrite } from "../../../api/own-writes";
 import { type Query, routeUrl } from "../../../api/paths";
 import { TREE_FILTERS } from "../../../api/queries";
 import { type RefreshTarget, refreshQueries } from "../../../api/query-refresh";
@@ -148,6 +149,12 @@ import {
  * once the held read holds the node where the `PATCH` put it (`placement.ts`' `standsAt`): ranked
  * under the parent the answer names, or, where no answer came, under the body's parent at the
  * place the body asked for.
+ *
+ * Each change write - a move's `PATCH`, a placing's `PATCH` and a `DELETE` - goes under a key
+ * minted for it, the same on each attempt, which marks each event the write causes
+ * (`Dispatch-Write-Key`, this issue's R6); the key is recorded as the page's own before the write
+ * goes, with whether the Decisions read holds or ties the change's node (`sendChange`,
+ * `api/own-writes.ts`), so an event of the page's own write reads no tree of the issue (R3).
  *
  * A taken move reads no page of the outline: its answer and its body give the node's place, and
  * the rank and the attributes the answer does not give change nothing the page reads. Nor does a
@@ -1323,18 +1330,58 @@ function readToPlace(client: QueryClient, chain: Chain): void {
 }
 
 /** The write of one act of `chain`, as the store makes and keeps it: on the node's own line, its
- *  refusal drawn on the row (`inline`), holding the issue's tree reads while it is out. */
-function writeOf<T>(chain: Chain, label: string, request: WriteRequest<T>) {
+ *  refusal drawn on the row (`inline`), holding the issue's tree reads while it is out, under
+ *  `key`, which its request marks each event it causes with (`marksEvents`, this issue's R6). */
+function writeOf<T>(chain: Chain, label: string, request: WriteRequest<T>, key: string) {
   return {
     detail: null,
     inline: true,
     issue: chain.issue,
+    key,
     kind: plainWrite,
     label,
     presentation: "indicator",
-    request,
+    request: { ...request, marksEvents: true },
     target: `node:${chain.issue}:${chain.node}`,
   } as const;
+}
+
+/** The supertags of the nodes the Decisions read holds (this issue's R3): a question - an ask or
+ *  an `:::ask` block -, a decision and a reading. */
+const DECISIONS_SUPERTAGS: Readonly<Record<string, true>> = {
+  ask: true,
+  decision: true,
+  reading: true,
+};
+
+/**
+ * Sends `request`, a change write of `chain` - a move's or a placing's `PATCH`, or a `DELETE` -
+ * labelled `label` in the write store (this issue's R6): under a key minted now, the store's key of
+ * the write, the same on each attempt of it, which the request marks each event the write causes
+ * with (`writeOf`). The key is recorded as the page's own before the write goes
+ * (`api/own-writes.ts`), with whether the Decisions read holds or ties one of `nodes`, the change's
+ * nodes in `held`, the held read: a question, a decision or a reading, or a node a `shaped` tuple
+ * of that read names, a decision's or a question's tie. So an event of the write, which Dispatch
+ * can publish before it answers, reads no tree of the issue, nor the Decisions read where that
+ * read neither holds nor ties them (R3).
+ */
+function sendChange<T>(
+  client: QueryClient,
+  chain: Chain,
+  label: string,
+  request: WriteRequest<T>,
+  held: TreeAnswer | undefined,
+  nodes: readonly TreeAnswerNode[]
+): Promise<T | null> {
+  const key = newSendKey();
+  const shaped = new Set(
+    (held?.tuples ?? []).flatMap((tuple) => (tuple.kind === "shaped" ? [tuple.to.id] : []))
+  );
+  const decisions = nodes.some(
+    (node) => Object.hasOwn(DECISIONS_SUPERTAGS, node.supertag) || shaped.has(node.id)
+  );
+  recordOwnWrite(client, chain.issue, key, decisions);
+  return writesOf(client).run(writeOf(chain, label, request, key));
 }
 
 /**
@@ -1402,7 +1449,8 @@ function sendMove(
   );
   if (act.kind === "move") drawAtTurn(client, chain, act, body);
   giveUpGraphRead(client, chain.issue);
-  const sent = writesOf(client).run(writeOf(chain, CONTROL_LABELS[`edit_${act.entry}`], request));
+  const label = CONTROL_LABELS[`edit_${act.entry}`];
+  const sent = sendChange(client, chain, label, request, heldRead(client, chain.issue), [node]);
   void sent.then(
     (answer) => {
       chain.acts.shift();
@@ -1448,7 +1496,11 @@ function sendDelete(
   request: WriteRequest<NodeDeleted>
 ): void {
   giveUpGraphRead(client, chain.issue);
-  const sent = writesOf(client).run(writeOf(chain, CONTROL_LABELS.edit_delete, request));
+  const sending = heldRead(client, chain.issue);
+  const nodes = sending?.nodes ?? [];
+  const at = nodes.findIndex((each) => each.id === chain.node);
+  const subtree = at < 0 ? [] : cutSubtree(nodes, at).subtree;
+  const sent = sendChange(client, chain, CONTROL_LABELS.edit_delete, request, sending, subtree);
   void sent.then(
     () => {
       chain.acts.shift();

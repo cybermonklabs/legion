@@ -1,6 +1,12 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { hashKey, type QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import {
+  hashKey,
+  matchQuery,
+  type QueryClient,
+  QueryClientProvider,
+  useQuery,
+} from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { http } from "msw";
 import { createElement, type ReactNode } from "react";
@@ -22,6 +28,7 @@ import {
 import { eventRefreshTargets } from "../../../api/event-refresh";
 import { tellFeedEvent } from "../../../api/feed-listeners";
 import { liveFeedUp, liveSocketFor } from "../../../api/live-socket";
+import { dropOwnReads } from "../../../api/own-writes";
 import { refreshQueries } from "../../../api/query-refresh";
 import type { DispatchEvent } from "../../../api/types";
 import { newSendKey } from "../../../lib/send-key";
@@ -4464,4 +4471,91 @@ test("an Outdent of a node left right after a sibling past a refused page goes w
   expect(outcome).toEqual({ status: "taken" });
   expect(patches.calls[1]?.body, "the Outdent").toEqual({ parent: question });
   expect(cursors, "the reads after the placing and the Outdent").toEqual([]);
+});
+
+/** The request header a change write names its write by (`WRITE_KEY_HEADER`), as it reaches the
+ *  wire. */
+const WRITE_KEY = "Dispatch-Write-Key";
+
+/** A key as the write store mints one (`newSendKey`): a UUID. */
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** Whether the version of the spec the write of `key` writes, by alice with no `act`, heard now,
+ *  asks for Graph's read of the issue `client` holds, as the event feed asks for an event's reads:
+ *  the event's targets (`eventRefreshTargets`) with those the page's own write makes needless
+ *  taken out (`api/own-writes.ts`' `dropOwnReads`). */
+function ownVersionReadsGraph(client: QueryClient, key: string): boolean {
+  const event = {
+    actor: { id: "alice", kind: "user" },
+    created_at: "2026-01-01T00:00:00Z",
+    id: 900,
+    issue_key: KEY,
+    notify: true,
+    payload: { artifact_id: "<spec>", name: "spec", version: 9 },
+    project: "CORE",
+    seq: 900,
+    type: "artifact.version",
+    write_key: key,
+  } as unknown as DispatchEvent;
+  const targets = eventRefreshTargets(event, "alice");
+  dropOwnReads(client, event, "alice", targets);
+  const { queryKey } = outlineQuery(KEY, "graph");
+  const graph = client.getQueryCache().find({ exact: true, queryKey });
+  return (
+    graph !== undefined &&
+    targets.some(
+      (target) =>
+        matchQuery(target, graph) &&
+        (target.when === undefined || target.when(graph.state.data, graph, client))
+    )
+  );
+}
+
+// This issue's R6: each change write - a move's PATCH, the DELETE and a new row's placing PATCH -
+// names its write under Dispatch-Write-Key by a key of its own, the key the write store sends it
+// under (`Idempotency-Key` on a PATCH), and the page records that key as its own before the
+// request leaves: the version the write writes, which Dispatch can publish before it answers,
+// heard by the event feed as the request reaches the server, reads no page of Graph's outline.
+test("each change write records its key before it goes", async () => {
+  const { client, writes } = mount();
+  const sent: { method: string; key: string | null; underKey: string | null; reads: boolean }[] =
+    [];
+  const note = (request: Request): void => {
+    const key = request.headers.get(WRITE_KEY);
+    sent.push({
+      key,
+      method: request.method,
+      reads: key === null || ownVersionReadsGraph(client, key),
+      underKey: request.headers.get("Idempotency-Key"),
+    });
+  };
+  const placing = { after: null, parent: KEY };
+  answerRequests(
+    http.patch(`/api/v1/issues/${KEY}/nodes/:id`, ({ request }) => {
+      note(request);
+      const answer = sent.length === 1 ? moved.indent.body : { ...placing, placement_seq: 2 };
+      return Response.json(renamed(answer));
+    }),
+    http.delete(`/api/v1/issues/${KEY}/nodes/:id`, ({ request }) => {
+      note(request);
+      return Response.json(deleteTaken(1).body);
+    })
+  );
+  await act(async () => {
+    await writes().move(STATEMENT, "indent");
+  });
+  await act(async () => {
+    await writes().remove("<prose-under-criterion>", 1);
+  });
+  await act(async () => {
+    await placeNode(client, KEY, "<tree/paragraph>", placing, "new_below");
+  });
+  expect(sent.map(({ method }) => method)).toEqual(["PATCH", "DELETE", "PATCH"]);
+  for (const [at, { key, method, reads }] of sent.entries()) {
+    expect(key, `the ${method} ${at} named no write`).toMatch(UUID);
+    expect(reads, `its version, heard as the ${method} ${at} went, read the outline`).toBe(false);
+  }
+  expect(new Set(sent.map(({ key }) => key)).size, "two writes named one key").toBe(sent.length);
+  expect(sent[0]?.underKey, "the move named another key than its own").toBe(sent[0]?.key ?? "");
+  expect(sent[2]?.underKey, "the placing named another key than its own").toBe(sent[2]?.key ?? "");
 });

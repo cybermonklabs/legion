@@ -12,6 +12,7 @@ import { api } from "../../../api/client";
 import { useEventFeed } from "../../../api/event-feed";
 import { tellFeedEvent } from "../../../api/feed-listeners";
 import { liveSocketFor } from "../../../api/live-socket";
+import { holdOpenInRoom } from "../../../api/own-writes";
 import type { DispatchEvent } from "../../../api/types";
 import { KEY } from "../decisions-filter/decisions-fixtures";
 import { waitInAct } from "../outline-fixtures";
@@ -464,12 +465,13 @@ test("a refused placing draws the new row where the server keeps it and takes ou
 // R3 and the Design's "Versions of the room": while a new row waits, a version of the tree artifact
 // the reader wrote through the room the page holds open - no write key, the signed-in reader as
 // its actor with no `act` - sends the prose read, as every version of the tree artifact does, and
-// reads no page of the outline. The page's own event feed (`useEventFeed`) hears it as the new
-// rows' subscription does. Until the page's feed reads no outline for such a version (a later part
-// of this issue), the feed's refresh of the issue's tree reads Graph's outline here.
+// reads no page of the outline. The new row's editor holds the tree artifact open in the room, as
+// a row editing a block of a document holds it (`IssuePresetPanels.tsx`' `useOutlineEditing`). The
+// page's own event feed (`useEventFeed`) hears the version as the new rows' subscription does.
 test("while a new row waits, a version of the tree document written by the reader sends the prose read and no outline page", async () => {
   const reads = answerTreeReads(owing);
   const { client, hear } = drawPage({ feed: true });
+  ends.push(holdOpenInRoom(client, KEY, TREE));
   typed(client, underCriterion());
   hear(versionOf(TREE, "alice"));
   await waitFor(() => expect(reads.prose(), "the reader's version sent no prose read").toBe(1));

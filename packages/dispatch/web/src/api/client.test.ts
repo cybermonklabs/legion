@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { NO_ROUTE_ROLLING_RELEASE_MESSAGE, type Sleep, sleep } from "@legion/contracts";
 
+import { keptRequest, requestFrom } from "../features/writes/write-storage";
 import { ApiError, createApiClient, type FetchImplementation, isNoRoute } from "./client";
 
 // While a release rolls out, an older Dispatch process answers a route only the newer build serves
@@ -168,4 +169,100 @@ test("a request aborted during a no-route wait rejects at once with the abort an
 
   await expect(api.githubRest("user", { signal: controller.signal })).rejects.toBe(reason);
   expect(stub.requests).toHaveLength(1);
+});
+
+/** The request header a change write of Graph names its write by, as Dispatch reads it
+ *  (`WRITE_KEY_HEADER`). */
+const WRITE_KEY = "Dispatch-Write-Key";
+
+/** The key the write store minted for a write when the person acted, as `Writes.run` hands it to
+ *  `send` on each attempt of the write. */
+const KEY_OF_WRITE = "0193f0a2-7c4e-7b1d-8a2f-5e6d7c8b9a01";
+
+/** The route of one node's move and of its delete. */
+const NODE_PATH = "/api/v1/issues/CORE-1/nodes/CORE-1%2Fspec%23s1";
+
+/** The header `name` of the request `at` of `requests`, what a scripted fetch was sent, as it went
+ *  out; null where it went with none. */
+function headerAt(
+  requests: readonly { readonly init: RequestInit | undefined }[],
+  at: number,
+  name: string
+): string | null {
+  return new Headers(requests[at]?.init?.headers).get(name);
+}
+
+// A change write of Graph marks the events it causes: a PATCH that marks events sends the write's
+// key under Dispatch-Write-Key, the very key it goes under as its Idempotency-Key.
+test("a marked PATCH sends the write's key under Dispatch-Write-Key", async () => {
+  const stub = scriptedFetch([
+    () => Response.json({ after: null, parent: "CORE-1", placement_seq: 2 }),
+  ]);
+  const api = createApiClient(stub.fetch);
+  await api.send(
+    {
+      body: { after: null, parent: "CORE-1" },
+      marksEvents: true,
+      method: "PATCH",
+      path: NODE_PATH,
+    },
+    { key: KEY_OF_WRITE }
+  );
+  expect(headerAt(stub.requests, 0, WRITE_KEY), "the PATCH named no write").toBe(KEY_OF_WRITE);
+  expect(headerAt(stub.requests, 0, "Idempotency-Key")).toBe(KEY_OF_WRITE);
+});
+
+// A DELETE goes under no Idempotency-Key, and one that marks events names its write all the same.
+test("a marked DELETE sends the write's key under Dispatch-Write-Key", async () => {
+  const stub = scriptedFetch([() => Response.json({ count: 2 })]);
+  const api = createApiClient(stub.fetch);
+  await api.send(
+    { marksEvents: true, method: "DELETE", path: `${NODE_PATH}?expected_count=2` },
+    { key: KEY_OF_WRITE }
+  );
+  expect(headerAt(stub.requests, 0, WRITE_KEY), "the DELETE named no write").toBe(KEY_OF_WRITE);
+  expect(headerAt(stub.requests, 0, "Idempotency-Key"), "the DELETE took a key").toBeNull();
+});
+
+// A write of any method that marks no events, as every write of today's page is, sends no
+// Dispatch-Write-Key; the same request marked sends one.
+test("an unmarked write sends no Dispatch-Write-Key", async () => {
+  const methods = ["DELETE", "PATCH", "POST", "PUT"] as const;
+  const stub = scriptedFetch([...methods, "PATCH"].map(() => () => Response.json({})));
+  const api = createApiClient(stub.fetch);
+  for (const method of methods) await api.send({ method, path: NODE_PATH }, { key: KEY_OF_WRITE });
+  await api.send({ marksEvents: true, method: "PATCH", path: NODE_PATH }, { key: KEY_OF_WRITE });
+  for (const [at, method] of methods.entries()) {
+    expect(headerAt(stub.requests, at, WRITE_KEY), `the unmarked ${method}`).toBeNull();
+  }
+  expect(headerAt(stub.requests, methods.length, WRITE_KEY), "the marked one").toBe(KEY_OF_WRITE);
+});
+
+// A write kept for a reload keeps no mark (`write-storage.ts`' `keptRequest`): the request a reload
+// makes again from it sends no Dispatch-Write-Key, though the write as it was made sent one, and
+// its precondition goes with it as before.
+test("a kept request drops the mark", async () => {
+  const request = {
+    body: { after: null, parent: "CORE-1" },
+    headers: { "If-Match": '"7"' },
+    marksEvents: true,
+    method: "PATCH",
+    path: NODE_PATH,
+  } as const;
+  const kept = keptRequest(request);
+  expect(kept, "the kept request holds more than the request's own parts").toEqual({
+    body: request.body,
+    headers: request.headers,
+    method: "PATCH",
+    path: NODE_PATH,
+  });
+  const again = requestFrom(JSON.parse(JSON.stringify(kept)));
+  if (again === undefined) throw new Error("the kept request was not made again");
+  const stub = scriptedFetch([() => Response.json({}), () => Response.json({})]);
+  const api = createApiClient(stub.fetch);
+  await api.send(request, { key: KEY_OF_WRITE });
+  await api.send(again, { key: KEY_OF_WRITE });
+  expect(headerAt(stub.requests, 0, WRITE_KEY), "the write as it was made").toBe(KEY_OF_WRITE);
+  expect(headerAt(stub.requests, 1, WRITE_KEY), "the write a reload made again").toBeNull();
+  expect(headerAt(stub.requests, 1, "If-Match"), "the kept precondition").toBe('"7"');
 });
