@@ -2,15 +2,18 @@ package cistore
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -58,8 +61,7 @@ func (w stalledWatcher) Updates() <-chan jetstream.KeyValueEntry { return w.upda
 // While every scan of the watch of the verify requests stalls, the watch reads the bucket again
 // and again, each re-read a new watch that the server serves by walking the stream from its oldest
 // verify message. Those re-reads back off: after each scan's idle timeout, the n-th re-read waits
-// 5 s doubled n-1 times, so the gaps between the watches grow (15 s, 20 s, 30 s), where a fixed
-// 5 s wait made one every 15 s for as long as the stall lasted.
+// 5 s doubled n-1 times, so the gaps between the watches grow (15 s, 20 s, 30 s).
 func TestARereadLoopOverStalledScansBacksOff(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
@@ -93,4 +95,80 @@ func TestARereadLoopOverStalledScansBacksOff(t *testing.T) {
 	if t.Failed() {
 		t.Logf("the watches came at %v", at)
 	}
+}
+
+// A watcher that ended is made again by a listing on the writer's connection: the first attempt at
+// once, each later one after the backoff (5 s, then 10 s, then 20 s), a listing between attempts
+// refused with when the next is due. Once a listing has found the copy following again, the next
+// end is made again at once, not at the backoff's next wait.
+func TestAListingMakesAnEndedWatchAgainAtOnceThenByTheBackoff(t *testing.T) {
+	url := testnats.URL(t)
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	openVerifyingStore(t, conn)
+	requests := NewVerifyWatch(logging.New("writer"))
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		requests.End(ctx)
+	})
+	start := time.Unix(1_800_000_000, 0)
+	now := start
+	requests.now = func() time.Time { return now }
+	// on is a writer's handle on a connection of its own, which the test closes to end the watcher
+	// that reads through it.
+	on := func() (*natsgo.Conn, bus.KeyValue) {
+		c := testnats.Connect(t, url)
+		t.Cleanup(c.Close)
+		return c, dispatchWriter(t, c).store.kv()
+	}
+	listOn := func(kv bus.KeyValue) error {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_, err := requests.list(ctx, kv)
+		return err
+	}
+	ended := func(c *natsgo.Conn) {
+		t.Helper()
+		c.Close()
+		testwait.Until(t, "the watcher on the closed connection to end", func() (error, bool) {
+			err := requests.watcher.Err()
+			return err, err != nil
+		})
+	}
+	const (
+		attempted = "making it again failed"
+		heldBack  = "it is made again from"
+	)
+	expect := func(kv bus.KeyValue, offset time.Duration, want string) {
+		t.Helper()
+		now = start.Add(offset)
+		if err := listOn(kv); err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("the listing %s after the first attempt answered %v, want an error saying %q", offset, err, want)
+		}
+	}
+
+	first, firstKV := on()
+	if err := listOn(firstKV); err != nil {
+		t.Fatalf("the first listing: %v", err)
+	}
+	ended(first)
+	expect(firstKV, 0, attempted)
+	expect(firstKV, 4*time.Second, heldBack)
+	expect(firstKV, 5*time.Second, attempted)
+	expect(firstKV, 14*time.Second, heldBack)
+	expect(firstKV, 15*time.Second, attempted)
+	expect(firstKV, 34*time.Second, heldBack)
+
+	second, secondKV := on()
+	now = start.Add(35 * time.Second)
+	// The listing that makes the watcher again answers that the watch does not follow the bucket
+	// until the new read completes, as the next pass's listing finds it; the clock stays put, so no
+	// listing between makes another attempt.
+	testwait.Until(t, "a listing once the watcher made again on a live connection follows the bucket", func() (error, bool) {
+		err := listOn(secondKV)
+		return err, err == nil
+	})
+	ended(second)
+	expect(secondKV, 36*time.Second, attempted)
 }

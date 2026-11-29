@@ -63,7 +63,8 @@ type AfterFunc func(d time.Duration, f func()) Timer
 
 // WithAfterFunc sets how the watcher arms its waits, time.AfterFunc by default: the unrepairedDelay
 // wait for a repair, the wait before a bucket is read again (rereadDelay after a timed-out scan or
-// a re-read that failed to start, none after a recreate a stream read found), the wait before a
+// a re-read that failed to start, none after a recreate a stream read found, or the re-read
+// backoff's wait in place of either: WithRereadBackoff), the wait before a
 // scheduled read (WithScheduledRead), the wait before the next stream probe, and a read's scan idle
 // wait (the idle timeout, ScanIdleTimeout by default, and what remains of it when it is armed
 // again: idleExpired). The production waits are a minute and seconds, so a test hands in its own,
@@ -111,8 +112,9 @@ func WithScheduledRead(interval time.Duration) Option {
 	return func(w *Watcher) { w.scheduledInterval = interval }
 }
 
-// WithStaleBound sets the longest stale episode served, in place of the 2-minute default, for
-// tests. A stream with a MaxAge still caps it at half that MaxAge.
+// WithStaleBound sets the longest stale episode served, in place of the 2-minute default: for tests,
+// and for a copy that is safe to follow a bucket unconfirmed for longer (cistore.VerifyWatch). A
+// stream with a MaxAge still caps it at half that MaxAge.
 func WithStaleBound(bound time.Duration) Option {
 	return func(w *Watcher) { w.staleBound = bound }
 }

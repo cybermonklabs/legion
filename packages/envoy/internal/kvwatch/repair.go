@@ -9,7 +9,8 @@ import (
 )
 
 // rereadDelay is how long a watcher waits before it reads its bucket again after the current
-// read's scan timed out, or a re-read failed to start.
+// read's scan timed out, or a re-read failed to start, unless it has a re-read backoff
+// (WithRereadBackoff, armReread).
 const rereadDelay = 5 * time.Second
 
 // The causes a re-read names in the line it logs when it fails to start (reread). A timed-out
@@ -32,7 +33,8 @@ const unrepairedDelay = bus.RepairGrace
 
 // readAgainLater ends generation's read without completing it -- its scan timed out, or the stream
 // it read could not be confirmed (completeRead) -- so the cache removes nothing, and the watcher
-// reads the bucket again after rereadDelay (reread) rather than wait for a Rewatch that nothing
+// reads the bucket again after rereadDelay, or its re-read backoff's wait (armReread, reread),
+// rather than wait for a Rewatch that nothing
 // would start: the watcher still runs, so Err stays nil and the listener's self-health rebuild has
 // nothing to rebuild. cause names the re-read in the line a failed one logs.
 func (w *Watcher) readAgainLater(generation uint64, cause string) {
@@ -64,7 +66,8 @@ func (w *Watcher) armReread(generation uint64, delay time.Duration, cause string
 // generation began a read of its own, and through watch's expect, so a Rewatch that installs first
 // wins. A re-read whose setup fails (the stream read or the watcher's create; a recreated bucket
 // deleted again, say) logs a WARN naming cause and is armed again for the same generation after
-// rereadDelay; the watcher it would have replaced goes on, and so does whether its copy follows.
+// rereadDelay, or its re-read backoff's next wait (armReread); the watcher it would have replaced
+// goes on, and so does whether its copy follows.
 func (w *Watcher) reread(generation uint64, cause string) {
 	w.mu.RLock()
 	due := generation == w.generation && !w.stopped

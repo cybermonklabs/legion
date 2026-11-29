@@ -39,10 +39,11 @@ import (
 // The four the watcher handles itself -- the recreated bucket, the idle scan, the failed completion
 // check and the stale bound -- are re-reads, each waiting verifyRereads: 5 s, doubled at each
 // re-read up to 2 minutes, and from 5 s again once a read completes. The ended watcher and the
-// "stream not found" probe are made again by a listing
-// (list), on the writer's connection, waiting the same backoff between attempts, from the first
-// again once a listing finds the copy following. So a hub that stalls or flaps costs each process
-// at most one walk every 2 minutes, not one a pass.
+// "stream not found" probe are made again by a listing (list), on the writer's connection: the
+// first attempt at once, each later one after the same backoff, and the next at once again once a
+// listing has found the copy following. So a hub that stalls or flaps costs each process at most
+// one walk every 2 minutes once the backoff has reached its cap, starting from 5 s again after each
+// read that completes.
 //
 // Anything else nats.go rides out without a new watch: after a reconnect, or idle heartbeats
 // missing for a whole check, its ordered consumer is made again starting at the record after the
@@ -67,9 +68,12 @@ type VerifyWatch struct {
 	requests kvwatch.Copy[contracts.CIVerifyRequest]
 	stream   time.Time
 	// repairs counts the attempts to make the watcher again since a listing last found the copy
-	// following, and repairAt is when the next may be made (repair).
+	// following, and repairAt is when the next may be made (repair); a listing that finds the copy
+	// following zeroes both.
 	repairs  int
 	repairAt time.Time
+	// now is the clock repair times its attempts by, time.Now when nil: a test moves its own.
+	now func() time.Time
 }
 
 // verifyRereads is how long the watch waits before each walk of the bucket it makes again while it
@@ -79,12 +83,15 @@ var verifyRereads = kvwatch.Backoff{First: 5 * time.Second, Max: 2 * time.Minute
 
 // verifyStaleBound is how long reads of the bucket's stream may fail without a break before the
 // copy stops following and is read whole again (kvwatch.WithStaleBound), in place of kvwatch's 2
-// minutes. A copy that follows while those reads fail can follow a bucket created again, which
-// nothing finds until a read answers. For this copy that costs no wrong answer: a request it lists
-// carries the identity of the stream its last complete read read, and MarkVerified refuses an
-// answer of any other stream. A walk after the outage would cost more than the resume nats.go makes
-// of its ordered consumer, which starts later in the stream, so an outage shorter than this bound
-// costs no walk.
+// minutes. A walk after the outage would cost more than the resume nats.go makes of its ordered
+// consumer, which starts later in the stream, so an outage shorter than this bound costs no walk
+// from the stale bound. The cost: while those reads fail, for up to this bound, listings are served
+// from a copy nothing can confirm. It can miss a request written since its last delivery, which
+// waits for the delivery or for the listener's next request, and list one already answered, which
+// costs a GitHub read whose MarkVerified changes nothing. A bucket created again in that time is
+// found only once a read answers; meanwhile a request the copy lists carries the identity of the
+// stream its last complete read read, and MarkVerified refuses an answer of any other stream, so no
+// answer reaches the wrong stream.
 const verifyStaleBound = 30 * time.Minute
 
 // errVerifyWatchEnded is a listing's refusal once the process has ended its watch (End).
@@ -146,7 +153,7 @@ func (v *VerifyWatch) list(ctx context.Context, kv bus.KeyValue) ([]contracts.CI
 	if !watcher.Following() {
 		return nil, errVerifyWatchBehind
 	}
-	v.repairs = 0
+	v.repairs, v.repairAt = 0, time.Time{}
 	stream := v.stream.UnixNano()
 	requests := make([]contracts.CIVerifyRequest, 0, v.requests.Len())
 	for _, request := range v.requests.All() {
@@ -158,11 +165,15 @@ func (v *VerifyWatch) list(ctx context.Context, kv bus.KeyValue) ([]contracts.CI
 }
 
 // repair makes watcher again on kv's connection (kvwatch.Watcher.Rewatch), a walk of the bucket
-// whole, unless the backoff (verifyRereads) holds it back: the attempts after the first wait 5 s,
-// doubled at each up to 2 minutes, until a listing finds the copy following.
+// whole, unless the backoff (verifyRereads) holds it back: the first attempt is made at once, and
+// each later one waits 5 s, doubled at each up to 2 minutes, until a listing finds the copy
+// following.
 func (v *VerifyWatch) repair(ctx context.Context, watcher *kvwatch.Watcher, kv bus.KeyValue) error {
 	v.mu.Lock()
 	now := time.Now()
+	if v.now != nil {
+		now = v.now()
+	}
 	if now.Before(v.repairAt) {
 		at := v.repairAt
 		v.mu.Unlock()

@@ -27,8 +27,9 @@ func (w *Watcher) boundFor(maxAge time.Duration) time.Duration {
 }
 
 // Servable reports whether the copy can be served: nil once a read has completed and the copy
-// either follows its bucket or stopped following it no longer ago than the stale bound (2 minutes,
-// or half the stream's MaxAge when that is shorter), and ErrRefilling otherwise. It reads the
+// either follows its bucket or stopped following it no longer ago than the stale bound (2 minutes
+// unless WithStaleBound set another, or half the stream's MaxAge when that is shorter), and
+// ErrRefilling otherwise. It reads the
 // watcher's state only, never the cache, so a caller may ask it under the cache's mutex.
 func (w *Watcher) Servable() error {
 	w.mu.RLock()

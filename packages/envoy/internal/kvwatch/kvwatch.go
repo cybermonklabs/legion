@@ -784,14 +784,15 @@ func (w *Watcher) clearIdleArm() {
 // consumer can move onto a bucket recreated during the scan and end the scan with records of two
 // streams, so a read is complete only of the stream it was installed on. Another stream, or none,
 // stops the copy following and completes nothing, and the new bucket is read again; a stream read
-// that fails completes nothing and is read again after rereadDelay, as a timed-out scan is. Then,
+// that fails completes nothing and is read again (readAgainLater), as a timed-out scan is. Then,
 // under applyMu, so no other hook runs between the check and the state write, it checks the read
 // may still complete (completes), has the cache sweep what the read did not find (CompleteRead),
 // and only then records that the copy follows its bucket, so expiry that waits on following
 // resumes only after the sweep. A recreate found, or a disconnect, between the sweep and the state
 // write skips the write: the read did deliver every record of the stream it read, so its sweep
 // stands, and the copy stays not following until the next read. A read that completes arms the
-// generation's scheduled read (WithScheduledRead), so its wait counts from this completion.
+// generation's scheduled read (WithScheduledRead), so its wait counts from this completion, and
+// starts the re-read backoff again (WithRereadBackoff).
 func (w *Watcher) completeRead(generation uint64, read Read) {
 	w.mu.RLock()
 	completes := w.completes(generation)
