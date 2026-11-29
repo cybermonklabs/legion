@@ -1534,8 +1534,8 @@ type plan struct {
 // a role of a plan reaches what its pod's other roles reach (deployed, each role of the
 // deployment's App, which sandbox.PodAppRoles reads with role). A role whose pod's Apps cannot be
 // read holds no bundle, so its addressing names no owner.
-func (p plan) appOwners(runtimeName string, deployed appauth.DeploymentApps) func(ctx context.Context, app appauth.AppRole, role claim.Role) []string {
-	return func(_ context.Context, app appauth.AppRole, role claim.Role) []string {
+func (p plan) appOwners(runtimeName string, deployed appauth.DeploymentApps) func(app appauth.AppRole, role claim.Role) []string {
+	return func(app appauth.AppRole, role claim.Role) []string {
 		if app == "" {
 			return nil
 		}
@@ -2017,9 +2017,11 @@ type supervision struct {
 	// paces nothing, which grants every refresh. The state fixtures' supervision (newSupervision
 	// alone) holds none, since the state route never reads it.
 	refreshGate supervise.RefreshAdmitter
-	// backends is the one decision of the harness a role runs on for a claim of an issue
-	// (roleBackends), which the launch, the stale-plugin rule (noPluginInstall) and the API's
-	// compaction route read; nil in a supervision a test builds by hand reads worker_backends alone.
+	// backends is the harness a role runs on for a claim of an issue (roleBackends), for the two
+	// readers that hold no resolution of the claim's role: the stale-plugin rule (noPluginInstall)
+	// and the API's compaction route (api.Options.Backend). The launch resolves the role itself
+	// (resolveClaimRole). Nil, in a supervision a test builds by hand, reaches the API as nil, which
+	// answers Oh My Pi for every role; only noPluginInstall reads worker_backends alone for it.
 	backends roleBackend
 	// planRole is the daemon's one reader of a role an issue's plan defines (planRoleOf), which the
 	// stall backstop reads for a role the deployment gives a bound of its own (stallBackstopOf);

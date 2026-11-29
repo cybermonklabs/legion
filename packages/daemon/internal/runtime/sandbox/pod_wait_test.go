@@ -190,8 +190,9 @@ func TestALaunchIntoAKeptPodWaitsForTheSlotOfItsClaimAndTheRoleOfItsStep(t *test
 // control is the same launch of a coder no plan defines (PlanRole false), whose own resources the
 // pod lacks: it waits for the pod's update round, naming coder as the role of its step.
 //
-// Before the fix the plan's coder waited as the control does, and no round ever came.
+// The fault it guards: the plan's coder waits as the control does, and no round ever comes.
 func TestALaunchOfARoleOfThePlanIntoAKeptPodNeedsItsSlotAlone(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		planRole bool

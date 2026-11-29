@@ -11480,10 +11480,9 @@ each issue's pod (every role of it alike) and the image probe's.
   a forced one writes its copy back, and one without force fails on any key whose value differs and leaves the operator's copy;
   either way, stop it declaring the ConfigMap first.
   To change the model of one of Oh My Pi's model roles (`default`, `review`, `smol` and the rest), edit its line under `modelRoles` in that `overlay.yml` and run the same command again.
-  `modelRoles.default` is the model of every Legion role that names none of its own, whose launch names `--model @default`.
-  A role of `roles` with a `model`, and a role an issue's plan defines with a `model`, start on that model (`--model <model>`).
   Pods started after that use it; a running pod keeps the files it started with until it restarts, since both are mounted by `subPath`, which the kubelet never refreshes.
-  A role of `roles` that names a `model` runs on that `model` in `legion.yaml`, in place of the `default` line.
+  `modelRoles.default` is the model of every Legion role that names none of its own, whose launch names `--model @default`.
+  A role whose `roles.<name>.model` in `legion.yaml` or whose plan's role block names a `model` runs on that model (`--model <model>`), in place of the `default` line.
   The example overlay also turns `retry.modelFallback` on (a failed model call is retried on another model;
   which model is the repository's `retry.fallbackChains` to name):
   the probe pod reads the effective value under the operator's configuration (`omp config get retry.modelFallback`) onto its OK line's `model-fallback` mark (`unread` when it could not read it:

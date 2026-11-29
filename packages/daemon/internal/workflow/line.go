@@ -160,7 +160,7 @@ func (w Walk) agentIDAt(place record.TaskPlace) plan.AgentID {
 // is its own, and every step stands before the retro and the merge; where none stands there - a
 // task sent back to a step before every step of that type, or a place its line does not hold - the
 // task's last step of that type, whose agent made the head the task stands on. That agent runs the
-// retro (AgentAt), is asked to merge the base forward (mergeForward) and is told what CI said of its
+// retro (stepAt), is asked to merge the base forward (mergeForward) and is told what CI said of its
 // head (tellChecks), each on the claim the start of its step names (Engine.implementationAgent).
 // A walk with no plan rows names its implementer's step. ok is false for a task with no step of
 // that type.
@@ -192,7 +192,7 @@ func (w Walk) implementationPlace(place record.TaskPlace) (record.TaskPlace, boo
 // Engine.implementationAgent reads it): implementing on today's steps, or a step of the type
 // implementation under another role's name, which runs as step. There the work a merge forward
 // needs is already where the issue stands (mergeForward), and a move in drops the merge forward
-// the record holds (mergeForwardOnEntry). The retro, which that agent also runs (AgentAt), is not
+// the record holds (mergeForwardOnEntry). The retro, which that agent also runs (stepAt), is not
 // that step: the retro is an assignment of its own.
 func (w Walk) atImplementation(at phase.Phase) bool {
 	place, _ := w.placeIn(at)
@@ -299,17 +299,6 @@ func (w Walk) passedStep(at, p phase.Phase) bool {
 	here, standing := w.placeIn(at)
 	there, held := w.PlaceOf(p)
 	return standing && held && there.Rank() < here.Rank()
-}
-
-// passedImplementation says whether w's task, while its issue stands in at, stands past the step
-// whose agent does its implementation work there (implementationPlace from placeIn, as
-// atImplementation reads it): the step of that type the task left behind, as passedStep reads the
-// implementer's step on today's steps, whatever the role of that step is called. An issue that
-// stands at no place of the line passed nothing.
-func (w Walk) passedImplementation(at phase.Phase) bool {
-	here, standing := w.placeIn(at)
-	step, ok := w.implementationPlace(here)
-	return standing && ok && step.Rank() < here.Rank()
 }
 
 // implementationStart is the place of the first step of w's task of the type implementation

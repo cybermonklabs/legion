@@ -124,6 +124,7 @@ func withDeploymentProber(o *Options) {
 // none of the overlays role_config_files names for the name. The deployment's own prober,
 // launched for an issue whose plan defines no prober, names them after the operator's.
 func TestAPlansRoleNamesNoneOfTheDeploymentRolesOverlays(t *testing.T) {
+	t.Parallel()
 	opts := testOptions()
 	withDeploymentProber(&opts)
 	r, err := configure(opts)
@@ -156,6 +157,7 @@ func TestAPlansRoleNamesNoneOfTheDeploymentRolesOverlays(t *testing.T) {
 // The control is the order of the two terms of launch.overlays, swapped by hand: the plan's role
 // cleared before the kept pod's overlays are read. The kept launch then names the overlay.
 func TestAPlansRoleLaunchedIntoAKeptPodNamesNoneOfTheDeploymentRolesOverlays(t *testing.T) {
+	t.Parallel()
 	g := newRig(t, nil, withOptions(withDeploymentProber))
 	operator := operatorPod().Env["PI_CONFIG_FILES"]
 	token := claim.Token("legion-legion-legion-208-prober")

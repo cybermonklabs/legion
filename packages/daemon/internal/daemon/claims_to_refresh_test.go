@@ -171,6 +171,7 @@ func TestTheStateCountsTheClaimsTheStalePluginLaneHasLeftToRefresh(t *testing.T)
 // itself answers both (stateNoPluginInstall): a read refused or failed answers neither, so the
 // count of 1 is what a read that left the snapshot cannot give.
 func TestTheStateCountReadsAClaimsPlanThroughItsOwnSnapshot(t *testing.T) {
+	t.Parallel()
 	cfg := testConfig(t)
 	cfg.Runtime.Name = "kubernetes"
 	cfg.Roles = []config.Role{{Name: "prober", Type: "testing", GitHubApp: config.RoleAppReview}}
@@ -240,6 +241,7 @@ func putPlanRole(t *testing.T, st *store.Store, issue string, role record.PlanRo
 // the claim. The state's read then ends on the project's pause, with the aborted transaction's
 // error (25P02) in place of the plan read's (42P01).
 func TestAFailedPlanReadEndsTheStatesReadWithItsOwnError(t *testing.T) {
+	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	cfg := testConfig(t)
 	cfg.PostgresDSN = pool.Config().ConnString()

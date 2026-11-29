@@ -1541,9 +1541,10 @@ func MergeForwardStands(implementation, place record.TaskPlace, reached bool) bo
 //
 //   - The fact moves the head, and a merge forward stands where the task stands
 //     (MergeForwardStands, dispatch://INFRA-4374 R0): the implementer's place, or a place after it
-//     on the task's line. GitHub runs no checks on a head that conflicts with its base, so without
-//     a read a conflicting push stands with no CI and nobody is told; the read that finds the head
-//     CONFLICTING is the first of the two reads that confirm a conflict (R2).
+//     on the task's line, and, once the task's run has reached the implementer's step (reached),
+//     any place of its line. GitHub runs no checks on a head that conflicts with its base, so
+//     without a read a conflicting push stands with no CI and nobody is told; the read that finds
+//     the head CONFLICTING is the first of the two reads that confirm a conflict (R2).
 //   - The fact is a push to the base, and a merge forward stands where the task stands at a place
 //     other than the implementer's on its line. GitHub sends no event of the pull request while
 //     it computes whether the head

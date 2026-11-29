@@ -124,7 +124,7 @@ func TestRepositoryCorrectionFollowsRerunChildIntoTheFirstLaunch(t *testing.T) {
 	launches := specs{
 		stateDir: t.TempDir(), project: project, prompts: composer,
 		repository: w.issueLaunchRepository,
-		appOwners:  func(context.Context, appauth.AppRole, claim.Role) []string { return []string{"acme"} },
+		appOwners:  func(appauth.AppRole, claim.Role) []string { return []string{"acme"} },
 	}
 	token, err := claim.NewToken(project, rerunChildKey, claim.RolePlanner)
 	if err != nil {

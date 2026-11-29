@@ -332,7 +332,7 @@ func roleReasons(p Plan, d Deployment, found *reasons) {
 				return fmt.Sprintf("the plan defines the role %s, whose name %s", quoted(role.Name), recordForm)
 			})
 		}
-		if _, ok := d.Roles[role.Name]; ok || IsLegionName(role.Name) {
+		if d.Defines(role.Name) || IsLegionName(role.Name) {
 			found.add(roleTaken, "", func() string {
 				return fmt.Sprintf("the plan defines the role %s, which the deployment or Legion defines already; a role of a plan takes a name of its own.",
 					quoted(role.Name))

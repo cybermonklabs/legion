@@ -2,14 +2,18 @@
 // plan's model and a step record of the role's type. An issue that ran before a plan could define a
 // role goes on.
 //
-// The first test boots the whole daemon over the rig of the deployment's roles
-// (newDeploymentRolesRig, deployment_roles_test.go), whose settings here define no role and list
-// the model prober-model: the real store, the real outbox and the real Dispatch of this package's
-// tests, each role's agent over the worker stream, the owner's plan given with register_plan.
-// GitHub's REST API and the panes are stood in for, each pane answering with the model its launch's
-// spec named. The second boots it over the rig of an earlier release's store
-// (newEarlierReleaseRig, deployment_roles_test.go), stopped below the migration of the roles a plan
-// defines.
+// The file holds four tests. Three boot the whole daemon over the rig of the deployment's roles
+// (newDeploymentRolesRig, deployment_roles_test.go): the real store, the real outbox and the real
+// Dispatch of this package's tests, each role's agent over the worker stream, the owner's plan
+// given with register_plan. GitHub's REST API and the panes are stood in for, each pane answering
+// with the model its launch's spec named. Each sets the rig's settings its own way:
+// TestARoleThePlanDefinesRunsWithItsPromptAndModel defines no role and lists the model
+// prober-model; TestARoleOfTheDeploymentListsItsModel defines the deployment's roles of
+// deploymentRoles, whose checker names checker-model, and lists no `models`; and
+// TestARoleOfAPlanInForceKeepsItsDefinitionWhenTheDeploymentTakesItsName starts as the first does
+// and restarts with a deployment role prober. The fourth, TestAnIssueThatRanBeforePlanRolesGoesOn,
+// boots it over the rig of an earlier release's store (newEarlierReleaseRig,
+// deployment_roles_test.go), stopped below the migration of the roles a plan defines.
 //
 // Dispatch's block schema is at version 8 in this release: its manifest reads plan_role from
 // version 8 and creates it only from version 9 (pmdoc/schema/blocks.json), so the release ships
@@ -180,6 +184,7 @@ func (served servedBlockSchema) planRoleCreatable() error {
 // Control (the check's own): the plan without its role block is refused, naming prober, so no plan
 // is in force and the issue's gate opens at planning, which the walk's assertion fails on.
 func TestARoleThePlanDefinesRunsWithItsPromptAndModel(t *testing.T) {
+	t.Parallel()
 	proof := newLiveProofOn(t, workflowNATS(t))
 	proof.cfg.Models = []string{planProberModel}
 	r := newDeploymentRolesRig(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), nil,
@@ -231,6 +236,7 @@ func TestARoleThePlanDefinesRunsWithItsPromptAndModel(t *testing.T) {
 // settings print the same list (TestCheckConfigPrintsTheListedModels,
 // TestSettingsOfServesTheListedModels).
 func TestARoleOfTheDeploymentListsItsModel(t *testing.T) {
+	t.Parallel()
 	r := newDeploymentRolesRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), deploymentRoles(t),
 		[]string{"Critic on the role's model", "Critic on another model"})
 	listed, other := r.issues[0].key, r.issues[1].key
@@ -272,6 +278,7 @@ func TestARoleOfTheDeploymentListsItsModel(t *testing.T) {
 // plan's for every issue (specs.rolePromptPaths, appauth.AppRoleFor). A's prober then launches on
 // the deployment's model, and the check of A's launch fails.
 func TestARoleOfAPlanInForceKeepsItsDefinitionWhenTheDeploymentTakesItsName(t *testing.T) {
+	t.Parallel()
 	const deploymentProberModel = "deployment-prober-model"
 	const deploymentProberPrompt = "You are the deployment's prober: probe the deployed service and report pass or fail."
 	proof := newLiveProofOn(t, workflowNATS(t))
@@ -370,6 +377,7 @@ func (r *deploymentRolesRig) proberLaunched(model, prompt, bot string, planRole 
 // plan_roles row; the daemon's boot then fails at its read of the issue's plan, and the test fails
 // before the tester's pass.
 func TestAnIssueThatRanBeforePlanRolesGoesOn(t *testing.T) {
+	t.Parallel()
 	r := newEarlierReleaseRig(t, planRolesMigration)
 	r.work(claim.RoleTester, "test", testCompletion, phase.Reviewing)
 	if kind, position := r.taskPlace(); kind != "step" || position != 3 {

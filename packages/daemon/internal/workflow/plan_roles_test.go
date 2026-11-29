@@ -20,6 +20,7 @@ import (
 // taken, and the role is kept as the new version gives it. So no agent that runs gets another
 // prompt.
 func TestAPlansRoleIsStoredWithItsTypeAndAChangedRoleIsAChangedTask(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
 	apply := applyFacts(t, pool, engine)
@@ -76,6 +77,7 @@ func TestAPlansRoleIsStoredWithItsTypeAndAChangedRoleIsAChangedTask(t *testing.T
 // task runs on at step 2, with no task-stopped notice; a boot of the daemon then leaves the task
 // running and stops no claim.
 func TestAStepOfARoleOfAPlanIsNoLostRole(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
 	if _, defined := engine.cfg.Deployment.Roles["prober"]; defined {

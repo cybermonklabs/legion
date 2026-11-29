@@ -80,9 +80,10 @@ func TestTheOperatorGuidesSayWhatTheCodeDoes(t *testing.T) {
 				{
 					path: kubernetes,
 					want: []string{
-						"A role of `roles` that names a `model` runs on that `model` in `legion.yaml`, in place of the `default` line.",
+						"A role whose `roles.<name>.model` in `legion.yaml` or whose plan's role block names a `model` runs on that model (`--model <model>`), in place of the `default` line.",
 					},
 					gone: []string{
+						"A role of `roles` that names a `model` runs on that `model` in `legion.yaml`, in place of the `default` line.",
 						"A role of `roles` that names a `model` runs on it, and its line under `modelRoles` does not apply to it.",
 						"and no line under `modelRoles` applies to it.",
 					},

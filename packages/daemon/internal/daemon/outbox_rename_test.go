@@ -243,6 +243,7 @@ func TestTheGitIdentityOfADeploymentRoleIsItsAppsBot(t *testing.T) {
 // The plan is the issue's own, so the same role on an issue whose plan does not define it gets
 // no identity, which would otherwise stop its launch at the git identity (specs.SpawnSpec).
 func TestTheGitIdentityOfARoleOfAPlanIsTheBotOfItsType(t *testing.T) {
+	t.Parallel()
 	recorded := ghrepo.MustParse("sjawhar/legion")
 	tc := transferStates[0]
 	owner := ghrepo.MustParse(tc.want).Owner()

@@ -410,8 +410,8 @@ func TestEachTakenTaskReadsTasksOfAtMostMostEnumeratedSteps(t *testing.T) {
 // of them and one of Legion's roles names one agent on one harness, and its task is read:
 // `implementer:a deployment-a:a` and `implementer:a deployment-b:a`.
 //
-// Before the fix the deployment's roles named no harness, and the checks refused both tasks as one
-// agent on two harnesses, so no move back of such a task was read.
+// The fault it guards: the deployment's roles name no harness, and the checks refuse both tasks as
+// one agent on two harnesses, so no move back of such a task is read.
 func TestEachTakenTaskReadsAKeyAcrossALegionRoleAndARoleOfTheDeployment(t *testing.T) {
 	read := map[string]bool{}
 	eachTakenTask(2, func(steps []Step) { read[strings.Join(Words(steps), " ")] = true })

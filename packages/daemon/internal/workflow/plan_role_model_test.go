@@ -54,9 +54,10 @@ func proberAtStep2(t *testing.T, pool *pgxpool.Pool, model string) record.Issue 
 	return root
 }
 
-// modelsTypoFile is a legion.yaml whose `models` misses a comma: `[m-a m-b]` is one entry, which
-// holds white space, where `[m-a, m-b]` was meant.
-const modelsTypoFile = `project: DEMO
+// modelsFile is a legion.yaml whose `models` is models as written: `[m-a m-b]` misses a comma and
+// is one entry, which holds white space, where `[m-a, m-b]` was meant.
+func modelsFile(models string) string {
+	return `project: DEMO
 state_dir: /var/lib/legion
 postgres_dsn: postgres://legion@127.0.0.1:5432/legion
 dispatch_url: http://127.0.0.1:8080
@@ -73,36 +74,45 @@ github_apps:
     app_id: "2"
     private_key: review-test-key
 nats_urls: [nats://127.0.0.1:4222]
-models: [m-a m-b]
+models: ` + models + `
 `
+}
 
 // A typo in `models` refuses the whole file at load, naming the entry, so no daemon boots on it
 // and the store keeps every task as it stood. A loader that took the file, leaving the entry out,
 // would list no model, and the boot on it would stop each task whose plan role runs on m-a or
 // m-b; fixing the file would start none of them again. The release before refuses the key
 // `models` itself, so no file an earlier release took holds one, and no warning release is owed.
+// The control is the file with its comma: it loads, and the daemon booted on it stops no task,
+// since it lists m-a, the model of the running prober.
 func TestATypoInModelsRefusesTheLoadAndStopsNoTask(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	root := proberAtStep2(t, pool, "m-a")
-	path := filepath.Join(t.TempDir(), "legion.yaml")
-	if err := os.WriteFile(path, []byte(modelsTypoFile), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	cfg, err := config.Load(path, func(string) string { return "" })
-	if err == nil {
-		// The daemon boots on the settings it loaded.
-		booted := returnEngine()
-		booted.cfg.Deployment = cfg.Deployment()
-		applyRefusingNothing(t, pool, booted, intake.DaemonBooted{Boot: 1})
+	load := func(models string) (config.Config, error) {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "legion.yaml")
+		if err := os.WriteFile(path, []byte(modelsFile(models)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return config.Load(path, func(string) string { return "" })
 	}
 
 	const refusal = `models[0] is "m-a m-b", which holds white space: a model's name is one word`
-	if err == nil || !strings.Contains(err.Error(), refusal) {
-		t.Errorf("Load of models: [m-a m-b] = %v (listed %v, warnings %q), want a refusal naming %q", err, cfg.ListedModels(), cfg.Warnings, refusal)
+	if cfg, err := load("[m-a m-b]"); err == nil || !strings.Contains(err.Error(), refusal) {
+		t.Fatalf("Load of models: [m-a m-b] = %v (listed %v, warnings %q), want a refusal naming %q", err, cfg.ListedModels(), cfg.Warnings, refusal)
 	}
-	if task := taskOf(t, pool, listingModels("m-a", "m-b"), root.Key); task.State != record.TaskRunning {
-		t.Fatalf("task a after the load of models: [m-a m-b] = %s (%q), want running: a refused file boots no daemon", task.State, task.StoppedReason)
+
+	cfg, err := load("[m-a, m-b]")
+	if err != nil {
+		t.Fatalf("Load of models: [m-a, m-b] = %v, want it taken", err)
+	}
+	// The daemon boots on the settings it loaded.
+	booted := returnEngine()
+	booted.cfg.Deployment = cfg.Deployment()
+	applyRefusingNothing(t, pool, booted, intake.DaemonBooted{Boot: 1})
+	if task := taskOf(t, pool, booted, root.Key); task.State != record.TaskRunning {
+		t.Fatalf("task a after the boot on models: [m-a, m-b] = %s (%q), want running: the settings list m-a", task.State, task.StoppedReason)
 	}
 }
 
@@ -113,6 +123,7 @@ func TestATypoInModelsRefusesTheLoadAndStopsNoTask(t *testing.T) {
 // model, and the owner is told once, in a task-stopped notice that names the prober. A restart
 // whose settings still list m-b stops nothing.
 func TestABootStopsATaskWhosePlanRolesModelTheDeploymentNoLongerLists(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	root := proberAtStep2(t, pool, "m-b")
 	after := listingModels("m-a")
@@ -147,6 +158,7 @@ func TestABootStopsATaskWhosePlanRolesModelTheDeploymentNoLongerLists(t *testing
 // there, so the gate's opening into `prober implementer` starts no prober on m-b, the task stops
 // naming step 1, the role and the model, and the owner is told once.
 func TestTheMoveIntoAStepWhosePlanRolesModelIsUnlistedStopsTheTask(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	root := stepRoot(t, pool, phase.Admitted)
 	planProbedOnModel(t, pool, listingModels("m-a", "m-b"), root, "m-b", "prober", "implementer")

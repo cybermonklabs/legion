@@ -240,10 +240,10 @@ const (
 // runs it in one run with every type migration after the backfill, a store's that holds none of
 // them. The census of the one pending migration, at the one-byte limit (censusLimit), must admit it
 // for bounded writes of graph_nodes and graph_tuples, and the store must then build the file's
-// schema and keep what the backfill wrote, as in that test. The control is the plan_role migration
-// an earlier commit of this change wrote, numbered below 20261125125701, which put plan_role at
-// version 6 and moved no other block type: run after 20261127114415, it leaves the five other types
-// at 7 and plan_role at 6, below the file's 8, and this test fails.
+// schema and keep what the backfill wrote, as in that test. The control is a plan_role migration
+// numbered below 20261125125701 that puts plan_role at version 6 and moves no other block type:
+// run after 20261127114415, it leaves the five other types at 7 and plan_role at 6, below the
+// file's 8, and this test fails.
 func TestThePlanRoleTypeMigrationAfterTheTaskParentOneLeavesTheFilesSchema(t *testing.T) {
 	t.Parallel()
 	database := openAtTheBackfill(t)

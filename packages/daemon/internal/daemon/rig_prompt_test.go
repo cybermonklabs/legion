@@ -36,6 +36,7 @@ import (
 // models after their addressing, the root's architect its design gate steps after those, and both
 // the production check last.
 func TestTheRigsArchitectPromptIsTheDaemons(t *testing.T) {
+	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
 	if err != nil {
 		t.Fatalf("compose the shipped prompts: %v", err)
@@ -50,7 +51,7 @@ func TestTheRigsArchitectPromptIsTheDaemons(t *testing.T) {
 		repository: func(context.Context, string) (launchRepository, error) {
 			return launchRepository{Repo: ghrepo.MustParse("example/widgets"), DefaultBranch: "trunk"}, nil
 		},
-		appOwners: func(context.Context, appauth.AppRole, claim.Role) []string { return []string{"example"} },
+		appOwners: func(appauth.AppRole, claim.Role) []string { return []string{"example"} },
 	}
 	for _, tc := range []struct{ name, issue, mode string }{
 		{"the root's architect", "RIG-1", "root"},
@@ -90,6 +91,7 @@ func TestTheRigsArchitectPromptIsTheDaemons(t *testing.T) {
 // carries it, rather than print a prompt without the sentences that function adds; and it still
 // prints another role's prompt.
 func TestTheRigRefusesAnArchitectsPromptWithoutTheDaemonsComposition(t *testing.T) {
+	t.Parallel()
 	got, stderr, err := runRig(t, false, "prompt", "architect", "root")
 	if err == nil {
 		t.Fatalf("the rig printed an architect's prompt with no ArchitectAddressing to compose it:\n%s", around(got, len(got)))

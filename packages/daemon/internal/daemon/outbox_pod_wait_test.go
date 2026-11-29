@@ -178,8 +178,8 @@ func TestAKeyedAgentsStartWaitsWhereThePodLacksItsSlotOrTheRoleOfItsStep(t *test
 // built with a slot named for the plan's role, and no drift adds one, so a wait for it would never
 // end. Where the pod lacks the slot, the start still waits, naming the slot.
 //
-// Before the fix the start waited for the pod's update round, naming prober as the role of its
-// step.
+// The fault it guards: the start waits for the pod's update round, naming prober as the role of
+// its step.
 func TestAKeyedStartOfARoleOfThePlanJudgesThePodByItsSlotAlone(t *testing.T) {
 	t.Parallel()
 	implementer, err := claim.NewToken("legion", "LEGION-208", claim.RoleImplementer)

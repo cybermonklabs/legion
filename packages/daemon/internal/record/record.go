@@ -1601,16 +1601,17 @@ type PullRequest struct {
 	// ask that replaces the one the record holds - of a new head whose conflict was confirmed, or
 	// of the same head asked again on a phase entry - carries that ask's Earlier, and the ask
 	// itself, its head and the head that landed, once it landed.
-	// What clears it: any transition into implementing, a move into awaiting_children, the issue
+	// What clears it: a move into the task's implementation step (workflow's
+	// mergeForwardOnEntry, Walk.atImplementation), a move into awaiting_children, the issue
 	// leaving the workflow, and a new generation (Store.ClearGeneration), since it is an ask of the
 	// run before. That ends the stretch of work, Earlier with it.
 	//
 	// Who reads it: Engine.mergeForward, which asks once for each head, so a later confirmed
-	// conflict or a transition at the head it names sends nothing (an ask made in implementing
-	// covers implementing only); the merge_forward row's executor in internal/daemon, which
-	// finishes undelivered once the record's ask no longer names the row's head; Engine.handoff,
-	// which refuses a completion at MergeForward.Head once the record's head has moved off it, or
-	// at the head of any merge forward of Earlier the record's head is not
+	// conflict or a transition at the head it names sends nothing (an ask made at the task's
+	// implementation step (Own) covers that step only); the merge_forward row's executor in
+	// internal/daemon, which finishes undelivered once the record's ask no longer names the row's
+	// head; Engine.handoff, which refuses a completion at MergeForward.Head once the record's head
+	// has moved off it, or at the head of any merge forward of Earlier the record's head is not
 	// (HANDOFF_HEAD_MERGED_FORWARD); and the merger's start task, which waits for the reviewer's
 	// approval of the landed head when the reviewer was asked to read it.
 	//
@@ -1728,14 +1729,14 @@ const (
 	ConflictCheckNotGreen ConflictWhy = "required-check-not-green"
 )
 
-// MergeForwardAsker is the role the daemon asks to merge the base forward while the issue stands
-// in at (cybermonklabs/legion#4979): the merger in merging, where the merge is its own work, and
-// the implementer in every earlier phase where a merge forward stands (classify.MergeForwardStands:
-// the task at the implementer's place, or a place after it on the task's line). The ask's row goes to it
-// (MergeForwardMessage), and the record's ask keeps it (MergeForward.Role). Before merging the
-// workflow asks the agent of the task's implementation step (workflow's implementationAgent),
-// which is the implementer on today's steps and can be a role of the type implementation under
-// another name, which a phase alone does not tell; this answers the implementer there.
+// MergeForwardAsker says which role the daemon asks to merge the base forward while the issue
+// stands in at (cybermonklabs/legion#4979): the merger in merging, where the merge is its own
+// work, and the implementer in every other phase. Only its answer of the merger decides a role.
+// The workflow asks the merger where it names the merger, and in every other phase the agent of
+// the task's implementation step (workflow's mergeForward, implementationAgent), which is the
+// implementer on today's steps and can be a role of the type implementation under another name,
+// which a phase alone does not tell. The check of a merge_forward row refuses an ask of the merger
+// in any phase where it does not name the merger (validateOutboxPayload).
 func MergeForwardAsker(at phase.Phase) claim.Role {
 	if at == phase.Merging {
 		return claim.RoleMerger

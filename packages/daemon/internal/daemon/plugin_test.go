@@ -569,6 +569,7 @@ func TestAKubernetesDaemonWithNoPluginSourceRelaunchesNothing(t *testing.T) {
 // The control is the pass on the boot's own context, run by hand: each read of the plan then fails
 // on the spent budget, the pass decides nothing for the claim, and no line names it.
 func TestTheBootsStalePluginPassReadsThePlanOnceTheBootsBudgetIsSpent(t *testing.T) {
+	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	cfg := testConfig(t)
 	cfg.PostgresDSN = pool.Config().ConnString()

@@ -343,6 +343,7 @@ func toldOf(t *testing.T, role claim.Role, step record.MergeForwardStep, at phas
 // with no message to it. In `coder tester` that is the coder at its step, which runs as step. The
 // control is the implementer of the default steps of a run with no plan rows, in implementing.
 func TestAMergeForwardAtTheImplementationStepAsksItsAgentAlone(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		at    phase.Phase
@@ -385,6 +386,7 @@ func TestAMergeForwardAtTheImplementationStepAsksItsAgentAlone(t *testing.T) {
 // moves the task to the tester's step, in testing. The control is the implementer's completion on
 // the default steps, which moves the issue from implementing to testing.
 func TestAnAskAtTheImplementationStepIsAskedAgainOnceTheTaskMovesOn(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		at    phase.Phase
@@ -432,6 +434,7 @@ func TestAnAskAtTheImplementationStepIsAskedAgainOnceTheTaskMovesOn(t *testing.T
 // a conflict of its own. In `coder tester` the tester's fail returns the task to the coder's step,
 // which runs as step. The control is the tester's fail on the default steps, into implementing.
 func TestAMoveIntoTheImplementationStepDropsTheMergeForward(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		plan bool

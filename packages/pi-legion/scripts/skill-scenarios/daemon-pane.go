@@ -115,10 +115,9 @@ const (
 )
 
 // rigRole is a role of the rig's deployment, as a deployment's settings define one
-// (`roles.<name>`): its name, the type of its steps, and its model, "" where the settings name
-// none. It is this program's own type rather than the daemon's config.Role, which an older
-// checkout of the daemon module lacks.
-type rigRole struct{ name, typ, model string }
+// (`roles.<name>`): its name and the type of its steps. It is this program's own type rather than
+// the daemon's config.Role, which an older checkout of the daemon module lacks.
+type rigRole struct{ name, typ string }
 
 // rigRoles is the rig's deployment: a checker, whose steps are of the type testing and who works
 // as the implement App (`github_app: implement`), then a critic, of the type review, who works as

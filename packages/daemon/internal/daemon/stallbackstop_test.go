@@ -328,6 +328,7 @@ func TestTheStallBackstopEndsAStalledTurnAndTellsTheOwnerOnce(t *testing.T) {
 // LEGION-44's prober is the deployment's, whose backstop is off, and is left alone. The plan is
 // read for the name the file gives a bound of its own and for no role of Legion's.
 func TestARoleOfAPlanRunsUnderTheBackstopOfARoleTheFileNamesNoBoundFor(t *testing.T) {
+	t.Parallel()
 	rig := newBackstopRig(t)
 	rig.s.cfg.WorkerStallBackstops["prober"] = 0
 	silent := 3 * time.Hour

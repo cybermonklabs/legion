@@ -21,10 +21,10 @@
 -- pending migrations in ascending order, and every store that records 20261127114415 meets this one
 -- as pending after it. It moves the same five block types to 8, so it must run after the migration
 -- that left them at 7: run before it, the 7 that migration then writes on them would stand below
--- the 8 of `plan_role`. An earlier commit of this change numbered it below 20261125125701, wrote
--- `plan_role` at version 6 and moved no other type; no release holds that file, and on a store
--- that also ran 20261127114415 it left `plan_role` at 6 beside five types at 7. For the same reason
--- as 20261127114415, it sorts above 20261125125703_btree_gin: a pending `create extension` takes
+-- the 8 of `plan_role`. A migration numbered below 20261125125701 that wrote `plan_role` at
+-- version 6 and moved no other type would leave, on a store that also ran 20261127114415,
+-- `plan_role` at 6 beside five types at 7. For the same reason as 20261127114415, it sorts above
+-- 20261125125703_btree_gin: a pending `create extension` takes
 -- the census's size exemptions from every later pending migration, and this migration needs them,
 -- so it needs a store where 20261125125703 is applied already. That migration's release note
 -- requires its release (from legion-envoy-v35.4.0) to be applied before any release that holds a

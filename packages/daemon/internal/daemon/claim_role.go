@@ -77,11 +77,11 @@ type claimRole struct {
 }
 
 // resolveClaimRole is the one resolution of a claim's role on its issue, which the launch, its git
-// identity, its addressing, the stall backstop and the outbox's check of a running process all
-// read. The plan is read once, through read, and only for a role that is none of Legion's on a
-// claim of an issue; a nil read reads none. Whose definition the name takes is stepplan.RoleOf's,
-// with the deployment's role of the name from roles, on the harness backendFor names; a role of a
-// plan runs on Oh My Pi whatever backendFor says of its name.
+// identity, its addressing and the outbox's check of a running process all read. The plan is read
+// once, through read, and only for a role that is none of Legion's on a claim of an issue; a nil
+// read reads none. Whose definition the name takes is stepplan.RoleOf's, with the deployment's
+// role of the name from roles, on the harness backendFor names; a role of a plan runs on Oh My Pi
+// whatever backendFor says of its name.
 func resolveClaimRole(ctx context.Context, read planRoleReader, roles []config.Role, backendFor func(claim.Role) runtime.Backend,
 	issue string, role claim.Role) (claimRole, error) {
 	var planned *stepplan.PlanRole

@@ -22,6 +22,7 @@ const mergeForwardOwnRelease = "the release that marks an ask made at the task's
 // the release before reads the record leniently and drops the mark at its next write of the ask,
 // so the roll forward marks again each ask in implementing that release wrote in between.
 func TestAnAskTheReleaseBeforeMadeInImplementingIsMarkedAsMadeAtTheImplementationStep(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := emptyStore(t)
 	migrateThrough(t, store, mergeForwardOwnVersion-1)

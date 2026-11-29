@@ -85,6 +85,7 @@ func TestASettlementMovesNothingAndTellsTheThreeRoles(t *testing.T) {
 // role implementer, which no step names and no agent works, is told nothing. The control is the
 // same settlement on the default steps of a run with no plan rows, which tells the implementer.
 func TestASettlementTellsTheAgentOfTheTasksImplementationStep(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		steps []string

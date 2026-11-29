@@ -224,37 +224,28 @@ func (l *planRolesLive) planRoleRuns(plan string) {
 }
 
 // planRoleLinesHold says whether out, what `dispatch steps --issue <issue>` printed, is exactly the
-// four runs of task a under a header of one task: step 1 implementer of the type implementation
-// with the model stand-in/model, step 2 prober of the type testing with the model prober-model,
-// the retro and the merge, each attempt 1, with an agent, ended passed. The error names the first
-// run that is missing or wrong.
+// four runs of task a under a header of one task (taskLinesHold): step 1 implementer of the type
+// implementation, step 2 prober of the type testing, the retro and the merge, each attempt 1, with
+// an agent, ended passed; and whether step 1 names the model stand-in/model and step 2 the model
+// prober-model. The error names the first run that is missing or wrong.
 func planRoleLinesHold(issue, out string) error {
-	printed, err := parseSteps(issue, out)
-	if err != nil {
-		return err
-	}
-	models := map[int]string{1: stepRecordsModel, 2: planProberModel}
 	want := []stepWant{
 		{kind: "step", step: 1, attempt: 1, role: "implementer", typ: "implementation", result: "passed"},
 		{kind: "step", step: 2, attempt: 1, role: string(planProber), typ: "testing", result: "passed"},
 		{kind: "retro", attempt: 1, role: "implementer", result: "passed"},
 		{kind: "merge", attempt: 1, role: "merger", result: "passed"},
 	}
-	for _, w := range want {
-		got, name := findLine(printed.lines, w), lineName(w)
-		switch {
-		case got.text == "":
-			return fmt.Errorf("no line of %s", name)
-		case got.task != "a" || got.role != w.role || got.typ != printedType(w) || got.agent == "-":
-			return fmt.Errorf("%s prints %q: want task a, role %s, type %s and an agent", name, got.text, w.role, printedType(w))
-		case !printedMoment(got.ended) || got.result != w.result:
-			return fmt.Errorf("%s prints %q: want an end and result %s", name, got.text, w.result)
-		case w.kind == "step" && got.model != models[w.step]:
-			return fmt.Errorf("%s prints %q: want the model %s", name, got.text, models[w.step])
-		}
+	if err := taskLinesHold(issue, out, "a", want); err != nil {
+		return err
 	}
-	if len(printed.lines) != len(want) || printed.tasks != 1 {
-		return fmt.Errorf("the header says %d steps in %d tasks and %d lines follow it, want %d steps in 1 tasks", printed.steps, printed.tasks, len(printed.lines), len(want))
+	printed, err := parseSteps(issue, out)
+	if err != nil {
+		return err
+	}
+	for i, model := range []string{stepRecordsModel, planProberModel} {
+		if got := findLine(printed.lines, want[i]); got.model != model {
+			return fmt.Errorf("%s prints %q: want the model %s", lineName(want[i]), got.text, model)
+		}
 	}
 	return nil
 }

@@ -21,6 +21,7 @@ import (
 // cleared between the rounds, the second task names none, so the commit comes from that row alone;
 // and with the role of the type testing no commit is kept, so the commit follows the role's type.
 func TestAReviewStepOfARoleOfAPlanGetsTheCommitTheReviewBeforeItRead(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		typ     plan.Type

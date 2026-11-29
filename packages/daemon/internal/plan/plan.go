@@ -294,8 +294,6 @@ func RoleOf(name string, planned *PlanRole, d Deployment) (RoleDef, Source) {
 		}
 	case SourcePlan:
 		def = RoleDef{Name: name, Type: planned.Type, Model: planned.Model, Backend: planRoleBackend}
-	case SourceNone:
-		def = RoleDef{}
 	}
 	return def, source
 }

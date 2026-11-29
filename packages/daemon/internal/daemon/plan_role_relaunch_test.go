@@ -83,9 +83,10 @@ func poolPlanRole(pool *store.Pool, records record.Store) func(context.Context, 
 // whose next mint would hand it the App of the new type. The control is a version 2 that changes
 // no part of the role: the start hands the running process its task and relaunches nothing.
 //
-// Before the fix the start found a live claim of the same role and handed it the task, and the
-// prober went on as P1 on m-a.
+// The fault it guards: a start that finds a live claim of the same role hands it the task, and the
+// prober goes on as P1 on m-a.
 func TestAStartAfterAChangedRoleBlockRelaunchesTheRolesLiveClaim(t *testing.T) {
+	t.Parallel()
 	const p1, p2 = "# Prober\n\nProbe the change, first wording.", "# Prober\n\nProbe the change, second wording."
 	for _, tc := range []struct {
 		name               string
@@ -224,13 +225,14 @@ func modelOf(launches []fake.Call) []string {
 // definition as this release wrote it, so the definition names a process that no longer runs, and
 // the start relaunches the process once, with the plan's definition, its line saying why.
 //
-// Before the claim kept the definition, the restarted daemon compared the time the plan in force
-// was given with the agent's last ready: a version given while the agent came up relaunched
-// nothing, so a process of P1 on m-a ran the step while its mints acted as the implement App, and
-// a claim that recorded no ready time was relaunched though nothing had changed. Before the claim
-// kept the generation of that launch too, the definition the release before left was taken as the
-// running process's, and nothing was relaunched.
+// The faults it guards: a restarted daemon that compares the time the plan in force was given with
+// the agent's last ready relaunches nothing for a version given while the agent came up, so a
+// process of P1 on m-a runs the step while its mints act as the implement App, and it relaunches a
+// claim that records no ready time though nothing changed; and a claim that keeps the definition of
+// its launch but not the generation takes the definition a release before left as the running
+// process's, so nothing is relaunched.
 func TestARestartedDaemonRelaunchesAPlanRolesAgentWhoseLaunchRanAnotherDefinition(t *testing.T) {
+	t.Parallel()
 	const p1, p2 = "# Prober\n\nProbe the change, first wording.", "# Prober\n\nProbe the change, second wording."
 	const changed = "the definition of its role prober on LEGION-208 changed since its process launched"
 	const unrecorded = "a release that records no definition of its role prober launched its process on LEGION-208"
@@ -362,9 +364,12 @@ func TestARestartedDaemonRelaunchesAPlanRolesAgentWhoseLaunchRanAnotherDefinitio
 				t.Fatalf("restore the prober's claim: %v", err)
 			}
 			machine, found = restarted.Machine(token)
-			if !found || machine.Claim().RunsNothing() || machine.Claim().LaunchedDefinition == "" {
-				t.Fatalf("the restore made a machine of the prober's claim %t, running a process, with its launch's definition %q; want one, running, with the definition of version 1: the case's premise",
-					found, machine.Claim().LaunchedDefinition)
+			if !found {
+				t.Fatal("the restore made no machine of the prober's claim: the case's premise")
+			}
+			if machine.Claim().RunsNothing() || machine.Claim().LaunchedDefinition == "" {
+				t.Fatalf("the restore made a machine of the prober's claim running a process %t, with its launch's definition %q; want one running, with the definition of version 1: the case's premise",
+					!machine.Claim().RunsNothing(), machine.Claim().LaunchedDefinition)
 			}
 			second := mustOutboxRow(t, stepStartKey, record.SuperviseRequest{Op: "start", Tree: stepStartKey, Role: relaunchProber, Generation: 2,
 				Phase: phase.Step, Task: "Probe it again. Issue: LEGION-208. Phase: step.", Entry: 2}, time.Now())
@@ -413,11 +418,12 @@ func TestARestartedDaemonRelaunchesAPlanRolesAgentWhoseLaunchRanAnotherDefinitio
 // it hands the claim its task, the retry launches the prober once, with P2 and m-b, on its own
 // session, and the agent that comes up is not suspended.
 //
-// Before the fix the start compared the definition of the process the claim had let go with the
-// plan in force and asked the launching claim to suspend: the start waited, its line said the
-// definition changed since the process launched though no process ran, and the suspension held for
-// the retry's agent stopped it once it came up, to be launched again.
+// The fault it guards: a start that compares the definition of the process the claim let go with
+// the plan in force asks the launching claim to suspend: the start waits, its line says the
+// definition changed since the process launched though no process runs, and the suspension held
+// for the retry's agent stops it once it comes up, to be launched again.
 func TestAStartWhileAFailedLaunchWaitsToBeTriedAgainSuspendsNothing(t *testing.T) {
+	t.Parallel()
 	const p1, p2 = "# Prober\n\nProbe the change, first wording.", "# Prober\n\nProbe the change, second wording."
 	storeDown := fmt.Errorf("resume the prober: %w: dial tcp: connection refused", runtime.ErrSessionStore)
 	for _, tc := range []struct {
