@@ -44,6 +44,17 @@ export const NO_FILE: EnvoyConfig = {
   warnings: [],
 };
 
+/**
+ * The line a dry run prints on standard error where `--token-file` gives its call the one
+ * credential, without its newline: the file, as the command opens it, and the server its bearer
+ * goes to, never the bearer. Every dry run that takes the flag prints it, a spec command's from
+ * `dispatch-cli.ts` and a CI job's from job-result.ts, which writes it in the runner log's
+ * printable form. It opens with no `dispatch: `, which `cliRefusals` would read as a refusal.
+ */
+export function tokenFileLine(tokenFile: string, url: string): string {
+  return `This call's credential: the bearer in --token-file ${JSON.stringify(tokenFile)}, sent to ${url}`;
+}
+
 /** The host a command runs under and the session it acts as there, with the envoy.json that
  *  host's plugin chose, or the usage error a command refuses the absence of either with. */
 export type HostSession =

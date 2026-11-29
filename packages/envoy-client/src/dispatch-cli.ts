@@ -23,6 +23,7 @@ import { parentStatusConflictLines } from "./dispatch-commands/failures";
 import {
   hostedDispatch,
   hostSessionDirectory,
+  tokenFileLine,
   unhostedDispatch,
 } from "./dispatch-commands/host-session";
 import { printsJson } from "./dispatch-commands/issues";
@@ -173,13 +174,6 @@ const SUBSCRIPTIONS_TIMEOUT_MS = 1_500;
 /** Why the session's Dispatch is off, in the words the call is refused with after `dispatch: `. */
 function dispatchOffText(off: SectionOff): string {
   return off.error === null ? off.notice : `dispatch config: ${off.error}`;
-}
-
-/** What a dry run prints on standard error where `--token-file` gives its call the one credential:
- *  the file, as the command opens it, and the server its bearer goes to, never the bearer. It opens
- *  with no `dispatch: `, which `cliRefusals` would read as a refusal. */
-function tokenFileLine(tokenFile: string, url: string): string {
-  return `This call's credential: the bearer in --token-file ${JSON.stringify(tokenFile)}, sent to ${url}\n`;
 }
 
 /**
@@ -569,7 +563,7 @@ export async function runDispatchCli(
       if (tokenFileFlag !== undefined) {
         const resolved = await unhostedDispatch(env, tokenFileFlag);
         if ("problem" in resolved) return refuse(resolved.problem, USAGE, parsed.tool);
-        io.stderr(tokenFileLine(tokenFileFlag, resolved.config.url));
+        io.stderr(`${tokenFileLine(tokenFileFlag, resolved.config.url)}\n`);
       }
       print(JSON.stringify(parsed.args, null, 2));
       return OK;
@@ -620,7 +614,7 @@ export async function runDispatchCli(
           parsed.tool
         );
       }
-      io.stderr(tokenFileLine(tokenFileFlag, settings.url));
+      io.stderr(`${tokenFileLine(tokenFileFlag, settings.url)}\n`);
     }
     const checked = await checkDispatchCall({
       tool: parsed.tool,
@@ -706,7 +700,7 @@ export async function runDispatchCli(
   // the same configuration, and through the record's own command. Like every dry run that
   // passed, it leaves no entry in this session's ledger.
   if (parsed.dryRun) {
-    if (tokenFileFlag !== undefined) io.stderr(tokenFileLine(tokenFileFlag, config.url));
+    if (tokenFileFlag !== undefined) io.stderr(`${tokenFileLine(tokenFileFlag, config.url)}\n`);
     try {
       const result = await executeDispatchTool({
         tool: parsed.tool,

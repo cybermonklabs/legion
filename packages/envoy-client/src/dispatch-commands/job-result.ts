@@ -24,7 +24,7 @@ import { messageFor } from "../errors";
 import { printable, printableJson, printableLine } from "../runner-log";
 import { ToolInputError } from "../tool-input-errors";
 import { OK, REFUSED, USAGE } from "./exit-codes";
-import { NO_FILE } from "./host-session";
+import { NO_FILE, tokenFileLine } from "./host-session";
 import { specCheckResultCommand } from "./spec-check-results";
 
 /** What `jobResultCommand` reads of the command's `DispatchCliIo` (dispatch-cli.ts). */
@@ -32,6 +32,8 @@ export interface JobResultIo {
   readonly cwd: string;
   readonly fetchImpl?: typeof fetch | undefined;
   readonly resultBound?: ResultBound | undefined;
+  /** Where a dry run with `--token-file` names the credential it chose (`tokenFileLine`). */
+  stderr(text: string): void;
 }
 
 /**
@@ -87,6 +89,9 @@ function outcomeCode(error: unknown): string {
  * `tokenFileFlag`, the path `--token-file` names as the command opens it, is the one credential
  * of the call where it is given, as on every command (`tokenFileTarget` in dispatch-config.ts):
  * the file's bearer goes to `DISPATCH_URL` in the placeholder's place, and Dispatch judges it.
+ * Its dry run reads the file as the call does: one that gives no credential refuses the dry run
+ * with the call's line and exit 2, and one that does is named on standard error with the server
+ * (`tokenFileLine`), never the token. A dry run without the flag reads no credential, as before.
  *
  * What it prints goes into a GitHub Actions runner's log, which reads workflow commands from it,
  * so each text it did not write (an argument, a variable, an answer of the airlock proxy or of
@@ -123,6 +128,16 @@ export async function jobResultCommand(
     );
   }
   if (parsed.dryRun) {
+    if (tokenFileFlag !== undefined) {
+      if (!resolution.enabled) {
+        return refuse(
+          `dispatch: ${printable(resolution.error ?? resolution.notice)}`,
+          USAGE,
+          parsed.tool
+        );
+      }
+      io.stderr(`${printable(tokenFileLine(tokenFileFlag, resolution.url))}\n`);
+    }
     print(printableJson(JSON.stringify(parsed.args, null, 2)));
     return OK;
   }
