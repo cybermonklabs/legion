@@ -120,6 +120,13 @@ export const exemptions: readonly Exemption[] = [
     reason:
       "`dispatch artifact --dry-run` is held to the call, each run of the real command its own process against a real Dispatch, over every row of api/testdata/text-refusals.json: a bun test has only a fake Dispatch and a Go test has no command, so no other layer holds both halves of the claim",
   },
+  {
+    file: "reset.e2e.ts",
+    // The scan keys a row by its title's source text, so a string literal keeps its quotes.
+    title: '"a reset ends the backend of a reset its row gave up on, then empties the database"',
+    reason:
+      "the claim is `resetDatabase()` itself, the reset every row of this suite starts from: it asks the harness's real Dispatch to close its documents and empties a database that server migrated, under the harness psql session a worker holds; a bun test has no real Dispatch, no migrated database and no worker session, and a Go test has neither the harness nor its psql",
+  },
 ];
 
 /** The fixtures that are a browser. Playwright's `request` is not one of them: it is

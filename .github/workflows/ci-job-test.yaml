@@ -385,6 +385,13 @@ jobs:
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"dispatch_browser_samples_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/dispatch-browser-samples.test.sh .github/scripts/dispatch-browser-samples.test.sh
 
+      # What a shard leg of dispatch-browser.yaml keeps after its run, over fixture run
+      # directories: each stack's server logs and its Postgres log, which holds every reset's own
+      # lines, copied whole into the record, and the slowest resets printed.
+      - name: Test the browser lane's shard record
+        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"dispatch_browser_shard_record_test"')
+        run: .github/scripts/harness-pool.sh start .github/scripts/dispatch-browser-shard-record.test.sh .github/scripts/dispatch-browser-shard-record.test.sh
+
       - name: Test the race memory sampler
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"race_memory_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/race_memory.test.sh .github/scripts/race_memory.test.sh

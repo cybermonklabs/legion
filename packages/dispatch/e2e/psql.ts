@@ -12,6 +12,14 @@ import { splitDatabaseUrl } from "./pg-url";
 
 const execFileAsync = promisify(execFile);
 
+/** The name every psql the harness starts gives PostgreSQL (`application_name`, through libpq's
+ *  `PGAPPNAME`), so a backend a harness psql opened is known on the server by it. The reset ends
+ *  every other backend of its database under this name before it locks a table (e2e/seed.ts): a
+ *  worker runs one row at a time and the reset is its row's first statement, so such a backend is
+ *  one an earlier row left running - above all a reset Playwright gave up on, whose statement
+ *  PostgreSQL goes on running after its psql is gone. */
+export const harnessApplicationName = "dispatch-e2e-harness";
+
 /** The arguments and environment of a psql against `url`: the URL without its password first,
  *  then `rest`, and the password, when the URL holds one, in `PGPASSWORD` of that psql's
  *  environment alone. A process's arguments are in the process list for any user of the machine
@@ -25,7 +33,10 @@ const execFileAsync = promisify(execFile);
  *  saw, so it is dropped before psql runs. PGHOST and PGSERVICE stay, since pgx and libpq read
  *  both; a service entry's `hostaddr` is the one key they part on, and pgx sends it to Postgres
  *  as a setting, which refuses the connection, so the harness server never boots on such an
- *  entry. */
+ *  entry.
+ *
+ *  Every psql here names itself `harnessApplicationName` (`PGAPPNAME`), which the server shows as
+ *  the backend's `application_name`. */
 function psqlCommand(
   url: string,
   rest: readonly string[]
@@ -35,6 +46,7 @@ function psqlCommand(
     Object.entries(process.env).filter(([name]) => name !== "PGHOSTADDR")
   );
   if (split.password !== undefined) env.PGPASSWORD = split.password;
+  env.PGAPPNAME = harnessApplicationName;
   return { args: [split.url, ...rest], env };
 }
 
@@ -131,6 +143,29 @@ function markedStream(stream: Readable): MarkedStream {
   };
 }
 
+/** A line psql prints for a message the server sent while a statement ran rather than for its
+ *  result: a warning or a notice. The reset raises the lines a reader of a row that hangs in it
+ *  needs at WARNING, and its per-phase lines at LOG, which the server keeps in its own log and does
+ *  not send at the default `client_min_messages` (e2e/seed.ts). With `VERBOSITY=verbose` it reads
+ *  `WARNING:  01000: …` or `NOTICE:  00000: …`; the `CONTEXT:` and `LOCATION:` lines psql prints
+ *  under it are not copied. Neither is a failure: `send` judges a statement by psql's own `:ERROR`,
+ *  which neither sets. */
+const messageLine = /^(?:WARNING|NOTICE): /;
+
+/** Copies each message line psql writes on `stream` to this process's stderr the moment its line
+ *  is whole, beside `markedStream`'s own reading of the same stream, which still hands the line to
+ *  the statement's caller. psql prints a message as it arrives, so a statement that never ends - a
+ *  reset Playwright gave up on at its row's deadline - has said all it said by then, and a
+ *  Playwright worker's stderr is the failed row's own output. */
+function forwardMessages(stream: Readable): void {
+  let partial = "";
+  stream.on("data", (chunk: string) => {
+    const lines = `${partial}${chunk}`.split("\n");
+    partial = lines.pop() ?? "";
+    for (const line of lines) if (messageLine.test(line)) process.stderr.write(`${line}\n`);
+  });
+}
+
 type Session = { child: ChildProcessWithoutNullStreams; out: MarkedStream; errors: MarkedStream };
 
 /** The one psql of this process, started by the first `sql` call. A process per call cost a spawn,
@@ -153,6 +188,8 @@ function startSession(): Session {
     out: markedStream(child.stdout),
     errors: markedStream(child.stderr),
   };
+  // After `markedStream`, which sets the pipe's encoding, so this reader is handed text as well.
+  forwardMessages(child.stderr);
   const lose = (error: Error): void => {
     if (session === started) session = null;
     started.out.fail(error);
@@ -179,6 +216,19 @@ function startSession(): Session {
     if ("unref" in pipe && typeof pipe.unref === "function") pipe.unref();
   }
   return started;
+}
+
+/** A psql of its own on this run's database, reading statements from its stdin, named
+ *  `applicationName` on the server (`harnessApplicationName` unless the caller names another).
+ *  For a row that stands a session of its own beside this process's: e2e/reset.e2e.ts starts one as
+ *  the reset its row gave up on, and another that is no harness psql at all. */
+export function spawnPsql(
+  applicationName: string = harnessApplicationName
+): ChildProcessWithoutNullStreams {
+  const command = psqlCommand(databaseUrl(), ["-X", "-tA"]);
+  return spawn("psql", command.args, {
+    env: { ...command.env, PGAPPNAME: applicationName },
+  });
 }
 
 /** Ends this process's psql, so the next `sql` call starts another and resolves its database

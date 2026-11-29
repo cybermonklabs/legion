@@ -819,6 +819,17 @@ The log glob is the run directory e2e/harness-pool.ts made under $TMPDIR, which 
 stack writes under `worker-<its index>/log`, so the glob matches them however many
 stacks ran.
 
+Each stack's Postgres log is collected beside them, from `worker-<its index>/postgres.log` (the
+binaries provider's `-l`, e2e/harness-postgres.ts). It holds every reset's own lines - `reset:
+<phase> …`, each phase's time and the rows each table held at the reset's start (e2e/seed.ts) -
+and the plan auto_explain wrote of any statement of a reset that ran slow, so a reset that ran
+long names the statement it spent the time in. Those lines are in the server's log alone, at LOG;
+the job's log carries only the WARNING lines a hung row needs (the backends a reset ended, the
+table it waits for and who holds it), which psql prints on the worker's stderr. The browser step
+keeps the run's logs whether the leg passed or not (`DISPATCH_E2E_KEEP_LOGS=1`,
+e2e/global-teardown.ts), so a green leg's record holds them too, and the step prints each stack's
+five slowest resets.
+
 Always, not `if: failure()`: the config retries a failed row once on CI
 (`retries: process.env.CI ? 1 : 0`), so a flaky row passes on its retry and this leg
 ends green, and the memory and CPU readings are of the run that passed as much as of the

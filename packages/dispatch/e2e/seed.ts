@@ -4,7 +4,7 @@ import { resetFakeBroker } from "./fake-broker-helpers";
 import { resetFakeEmbedder } from "./fake-embedder-helpers";
 import { resetFakeGithub } from "./fake-github-helpers";
 import { measured } from "./measure";
-import { sql } from "./psql";
+import { harnessApplicationName, sql } from "./psql";
 
 // The dashboard tables (dashboard_builds, dashboard_assets, dashboard_build_assets, migration 0136)
 // are not on this list, and no foreign key ties them to a table on it, so the deletes below never
@@ -159,12 +159,44 @@ export async function clearIssueCreator(issueKey: string): Promise<void> {
 // timers. So before the delete, the reset takes ACCESS EXCLUSIVE on every table it can empty: the
 // tables it names, and every table whose foreign keys reach them, which a cascading delete empties
 // too. It never waits while it holds one of those locks. Each try takes them all with NOWAIT; when
-// one is held, the try lets go of every lock it took, and the next try first waits for that one
-// table while it holds none, so the wait cannot close a cycle. Once it holds them all, nothing
-// else touches those tables until the block commits; the reset's other locks are on the tables'
-// own sequences, which only an insert into one of those tables advances. Each wait is capped at
-// the time left of 5 s, so a table still held 5 s after the step began fails the reset then,
-// naming that table's holders.
+// one is held, the try lets go of every lock it took and names that table's holders, and the next
+// try first waits for that one table while it holds none, so the wait cannot close a cycle. Once
+// it holds them all, nothing else touches those tables until the block commits; the reset's other
+// locks are on the tables' own sequences, which only an insert into one of those tables advances.
+// The wait has no bound of its own (`lock_timeout` 0 for the block): a table that is never let go
+// ends the row at the row's own deadline, and the line naming its holders is the reset's last.
+//
+// A reset its row gave up on is still running. At the row's deadline Playwright ends the worker,
+// psql goes with it (the exit handler in e2e/psql.ts), and PostgreSQL does not see a client that
+// left while one of its statements runs, so that statement runs on, holding every table it locked.
+// So each reset first ends every other backend of its database that a harness psql opened
+// (`harnessApplicationName`, e2e/psql.ts): a worker runs one row at a time and the reset is its
+// row's first statement, so each such backend is one an earlier row left running. A terminate
+// returns once its signal is sent, before the backend has ended. The lock loop after it is what
+// waits for it: a backend lets go of its locks only as it ends, so a try that meets one of them
+// waits for that table, and holds none while it does.
+//
+// The block keeps a record of itself, which nothing reads back. Each phase ends with a line of its
+// own, `reset: <phase> …`, with the phase's time, and the first names how many rows each table it
+// empties held at its start; a login that may not load auto_explain (below) adds one more, `reset:
+// no statement plans: …`. Those lines are raised at LOG, which the server writes to its log (a
+// stack's `postgres.log`, which the shard record keeps) at the default `log_min_messages` and does
+// not send to psql at the default `client_min_messages`, so the job's log stays lean. The lines a
+// reader of a row that hangs in its reset needs - the backends it ended or may not end, the table
+// it waits for and who holds it - are raised at WARNING, which the server writes to its log and
+// sends to psql as it is raised, and e2e/psql.ts copies to the worker's stderr. Where the login may
+// load auto_explain (the harness's own Postgres signs in as its superuser), the block loads it, and
+// a statement of the block that runs longer than `slowStatementMs` writes its plan, with each
+// trigger's time and calls, into the server's log.
+
+/** How long a statement of the reset runs before auto_explain writes its plan into the server's
+ *  log: well past what the statements of a reset after an ordinary row take, which is tens of
+ *  milliseconds for the whole block, so only a slow statement is written. A record's threshold,
+ *  not a wait: nothing waits for it and no verdict reads it. */
+const slowStatementMs = 1000;
+
+/** The elapsed milliseconds since `phase_start`, in the block's own SQL. */
+const elapsedMs = "round(1000 * extract(epoch FROM clock_timestamp() - phase_start))";
 
 // One statement: a DO block is a transaction of its own, so the inserts that end it are the ones
 // the delete's own transaction makes, and the reset pays psql one round trip rather than the five
@@ -183,10 +215,43 @@ async function resetDatabaseOnce(): Promise<void> {
         deletes text[];
         sequence_name text;
         holds_rows boolean;
+        held bigint;
+        counts text[] := '{}';
         contended regclass;
         holders text;
-        deadline timestamptz := clock_timestamp() + interval '5 seconds';
+        others int[];
+        other int;
+        tries int := 0;
+        restarted int := 0;
+        reset_start timestamptz := clock_timestamp();
+        phase_start timestamptz := clock_timestamp();
       BEGIN
+        -- No wait of this block has a bound of its own, whatever the session set.
+        PERFORM set_config('lock_timeout', '0', true);
+        BEGIN
+          EXECUTE 'LOAD ''auto_explain''';
+          PERFORM set_config('auto_explain.log_min_duration', '${slowStatementMs}', true);
+          PERFORM set_config('auto_explain.log_nested_statements', 'on', true);
+          PERFORM set_config('auto_explain.log_analyze', 'on', true);
+          PERFORM set_config('auto_explain.log_triggers', 'on', true);
+        EXCEPTION WHEN insufficient_privilege OR undefined_file THEN
+          RAISE LOG 'reset: no statement plans: %', SQLERRM;
+        END;
+        -- The backends an earlier row left running (the comment above this function).
+        SELECT coalesce(array_agg(pid), '{}') INTO others FROM pg_stat_activity
+          WHERE datname = current_database() AND pid <> pg_backend_pid()
+            AND application_name = ${sqlLiteral(harnessApplicationName)};
+        FOREACH other IN ARRAY others LOOP
+          BEGIN
+            PERFORM pg_terminate_backend(other);
+          EXCEPTION WHEN insufficient_privilege THEN
+            -- Another login's backend under this name: the lock loop names it if it holds a table.
+            RAISE WARNING 'reset: may not end the backend %: %', other, SQLERRM;
+          END;
+        END LOOP;
+        IF cardinality(others) > 0 THEN
+          RAISE WARNING 'reset: ended the backends % an earlier row left running', others;
+        END IF;
         -- The closure a TRUNCATE ... CASCADE of these tables would empty, which is the closure
         -- the deletes below reach. packages/envoy/internal/pgmigrate/touched.go
         -- (reachedByForeignKeys) walks the same closure for a migration's truncate.
@@ -203,14 +268,12 @@ async function resetDatabaseOnce(): Promise<void> {
         -- tuple between the projection's delete and theirs.
         locked := targets || ARRAY[${storeDeletes.map((entry) => sqlLiteral(entry.table)).join(", ")}]::regclass[];
         LOOP
+          tries := tries + 1;
           -- A failed try rolls back this block, releasing every lock it took.
           BEGIN
             IF contended IS NOT NULL THEN
               -- PostgreSQL checks a wait for a deadlock after deadlock_timeout (1 s by default);
               -- this wait holds none of the tables' locks, so no cycle can run through it.
-              PERFORM set_config('lock_timeout',
-                greatest(1, ceil(1000 * extract(epoch FROM deadline - clock_timestamp())))::int || 'ms',
-                true);
               EXECUTE format('LOCK TABLE %s IN ACCESS EXCLUSIVE MODE', contended);
             END IF;
             FOREACH target IN ARRAY locked LOOP
@@ -220,20 +283,20 @@ async function resetDatabaseOnce(): Promise<void> {
           EXCEPTION WHEN lock_not_available THEN
             contended := target;
           END;
-          IF clock_timestamp() >= deadline THEN
-            -- Every lock mode conflicts with ACCESS EXCLUSIVE, so each granted lock on the table
-            -- the last try waited for is one that blocked it.
-            SELECT string_agg(DISTINCT format('%s (%s, %s)',
-                     left(regexp_replace(a.query, '\\s+', ' ', 'g'), 120), l.mode, a.state), '; ')
-              INTO holders
-              FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
-              WHERE l.granted AND l.pid <> pg_backend_pid() AND l.relation = contended;
-            RAISE EXCEPTION 'could not lock % to truncate it within 5 s; held by: %', contended,
-              coalesce(holders, 'a transaction that ended just before this report');
-          END IF;
+          -- Every lock mode conflicts with ACCESS EXCLUSIVE, so each granted lock on the table this
+          -- try met is one that blocked it. A relation's oid names it within its database alone.
+          SELECT string_agg(DISTINCT format('%s (%s, %s, pid %s, %s)',
+                   left(regexp_replace(a.query, '\\s+', ' ', 'g'), 120), l.mode, a.state, a.pid,
+                   coalesce(nullif(a.application_name, ''), 'no application name')), '; ')
+            INTO holders
+            FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
+            WHERE l.granted AND l.pid <> pg_backend_pid() AND l.relation = contended
+              AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database());
+          RAISE WARNING 'reset: waiting for % to lock it; held by: %', contended,
+            coalesce(holders, 'a transaction that ended before this read');
         END LOOP;
-        -- The waits above are the only ones lock_timeout bounds.
-        PERFORM set_config('lock_timeout', '0', true);
+        RAISE LOG 'reset: lock % ms, % tries', ${elapsedMs}, tries;
+        phase_start := clock_timestamp();
         -- Unlike TRUNCATE, a DELETE fires the row triggers, and the delivery tables' log their
         -- own deletions into delivery_changes. So a pass that emptied a table whose deletion
         -- fires one (pg_trigger's tgtype bit 8) probes again; the log table itself has no such
@@ -245,17 +308,33 @@ async function resetDatabaseOnce(): Promise<void> {
         LOOP
           -- Almost every row dirties a handful of the closure's tables, and emptying the ones that
           -- hold no rows is most of what a TRUNCATE of all of them cost. Each table is probed
-          -- instead, and only the ones holding rows are emptied.
+          -- instead, and only the ones holding rows are emptied; on the first pass each of those
+          -- is counted as well, for the record.
           deletes := '{}';
           refilled := false;
           FOREACH target IN ARRAY targets LOOP
             EXECUTE format('SELECT EXISTS (SELECT 1 FROM %s)', target) INTO holds_rows;
             IF holds_rows THEN
+              IF passes = 0 THEN
+                EXECUTE format('SELECT count(*) FROM %s', target) INTO held;
+                counts := counts || format('%s=%s', target, held);
+              END IF;
               emptied := emptied || target;
               deletes := deletes || format('d%s AS (DELETE FROM %s)', cardinality(deletes), target);
               refilled := refilled OR target = ANY (logging);
             END IF;
           END LOOP;
+          IF passes = 0 THEN
+${storeDeletes
+  .map(
+    (entry) =>
+      `            SELECT count(*) INTO held FROM ${entry.table}${entry.keep === undefined ? "" : ` WHERE NOT (${entry.keep})`};\n            counts := counts || format('%s=%s', ${sqlLiteral(entry.table)}, held);`
+  )
+  .join("\n")}
+            RAISE LOG 'reset: probe % ms; rows at the start: %', ${elapsedMs},
+              coalesce(nullif(array_to_string(counts, ' '), ''), 'none');
+            phase_start := clock_timestamp();
+          END IF;
           EXIT WHEN cardinality(deletes) = 0;
           -- One statement, because this schema's foreign keys that are neither CASCADE nor SET
           -- NULL are NO ACTION (none is RESTRICT), and a NO ACTION reference is checked at the
@@ -263,6 +342,9 @@ async function resetDatabaseOnce(): Promise<void> {
           -- and a referenced row emptied after its referrers is still fine. Every CTE of a
           -- data-modifying WITH runs, whether the main query reads it or not.
           EXECUTE 'WITH ' || array_to_string(deletes, ', ') || ' SELECT 1';
+          RAISE LOG 'reset: delete pass % % ms, % tables', passes + 1, ${elapsedMs},
+            cardinality(deletes);
+          phase_start := clock_timestamp();
           EXIT WHEN NOT refilled;
           passes := passes + 1;
           IF passes > 3 THEN
@@ -275,7 +357,7 @@ async function resetDatabaseOnce(): Promise<void> {
 ${storeDeletes
   .map(
     (entry) =>
-      `        DELETE FROM ${entry.table}${entry.keep === undefined ? "" : ` WHERE NOT (${entry.keep})`};`
+      `        DELETE FROM ${entry.table}${entry.keep === undefined ? "" : ` WHERE NOT (${entry.keep})`};\n        RAISE LOG 'reset: ${entry.table} % ms', ${elapsedMs};\n        phase_start := clock_timestamp();`
   )
   .join("\n")}
         -- What RESTART IDENTITY did, for the tables that were emptied: the sequences their own
@@ -290,7 +372,10 @@ ${storeDeletes
             WHERE s.relkind = 'S' AND d.refobjid = ANY (emptied::oid[])
         LOOP
           EXECUTE format('ALTER SEQUENCE %s RESTART', sequence_name);
+          restarted := restarted + 1;
         END LOOP;
+        RAISE LOG 'reset: sequences % ms, % restarted', ${elapsedMs}, restarted;
+        phase_start := clock_timestamp();
         -- The people the scenarios act as, as if each had signed in: the only assignable names.
         INSERT INTO people (email) VALUES ${resetLogins.map((login) => `(${sqlLiteral(login)})`).join(", ")};
         -- And the session a sign-in of each would have created (PgSessionStore.EnsureSession
@@ -303,6 +388,8 @@ ${storeDeletes
         INSERT INTO user_sessions (login, generation) VALUES ${resetLogins
           .map((login) => `(${sqlLiteral(login)}, 0)`)
           .join(", ")};
+        RAISE LOG 'reset: people and sessions % ms; the block % ms', ${elapsedMs},
+          round(1000 * extract(epoch FROM clock_timestamp() - reset_start));
       END
     $$`
   );
