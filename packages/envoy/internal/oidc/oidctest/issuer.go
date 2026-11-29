@@ -138,7 +138,10 @@ type codeFlow struct {
 	// the clock it waits on (DelayTokenOn).
 	tokenDelay time.Duration
 	tokenClock clock.Clock
-	revocation revocation
+	// tokenBodyDelay and tokenBodyClock hold back part of a granted answer (SlowTokenBodyOn).
+	tokenBodyDelay time.Duration
+	tokenBodyClock clock.Clock
+	revocation     revocation
 	// omitRefresh makes a code exchange answer with no refresh token
 	// (OmitRefreshTokens).
 	omitRefresh bool
@@ -570,6 +573,15 @@ func (i *Issuer) DelayTokenOn(c clock.Clock, d time.Duration) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	i.codeFlow.tokenClock, i.codeFlow.tokenDelay = c, d
+}
+
+// SlowTokenBodyOn flushes the headers and the first part of each granted token response,
+// then waits d on c or until the client hangs up before sending the rest.
+// Call SlowTokenBodyOn(c, 0) to stop delaying responses.
+func (i *Issuer) SlowTokenBodyOn(c clock.Clock, d time.Duration) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.codeFlow.tokenBodyClock, i.codeFlow.tokenBodyDelay = c, d
 }
 
 // TokenRequests is how every request the token endpoint has received authenticated its client,
