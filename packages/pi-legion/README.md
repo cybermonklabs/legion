@@ -103,7 +103,7 @@ From this directory:
 bun run test
 bun test src/tools.test.ts   # one file
 bun run typecheck   # renders the Dispatch API types from the document first, then tsc --noEmit
-bunx biome check extensions/ src/
+bunx biome check extensions/ src/ preload/
 ```
 
 The real-binary tests (`extensions/*-omp.test.ts`) skip unless `LEGION_TEST_OMP` names an Oh My Pi

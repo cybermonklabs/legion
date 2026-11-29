@@ -24,7 +24,7 @@
 // either, and no later process can match by a reused pid. Each is removed from process.env and from
 // the C environment: Bun's process.env is a copy, and Oh My Pi's shell starts each command from the
 // C environment, with process.env laid over it, which adds keys and removes none.
-import { type ConvertFns, dlopen, FFIType } from "bun:ffi";
+import { dlopen, FFIType, type Library } from "bun:ffi";
 import { realpathSync } from "node:fs";
 import * as path from "node:path";
 
@@ -45,11 +45,11 @@ const SYMBOLS = {
 } as const;
 
 /** glibc's C library, else the generic name a musl system gives it. */
-function openLibc(): ConvertFns<typeof SYMBOLS> {
+function openLibc(): Library<typeof SYMBOLS> {
   const failures: string[] = [];
   for (const soname of ["libc.so.6", "libc.so"]) {
     try {
-      return dlopen(soname, SYMBOLS).symbols;
+      return dlopen(soname, SYMBOLS);
     } catch (error) {
       failures.push(`${soname}: ${error instanceof Error ? error.message : String(error)}`);
     }
@@ -71,12 +71,12 @@ function setBoth(name: string, value: string | undefined): void {
   const cName = Buffer.from(`${name}\0`);
   if (value === undefined) {
     delete process.env[name];
-    if (libc.unsetenv(cName) !== 0) {
+    if (libc.symbols.unsetenv(cName) !== 0) {
       throw new Error(`not-dumpable preload: unsetenv(${name}) failed`);
     }
   } else {
     process.env[name] = value;
-    if (libc.setenv(cName, Buffer.from(`${value}\0`), 1) !== 0) {
+    if (libc.symbols.setenv(cName, Buffer.from(`${value}\0`), 1) !== 0) {
       throw new Error(`not-dumpable preload: setenv(${name}) failed`);
     }
   }
@@ -109,20 +109,24 @@ function withoutThisPreload(options: string | undefined): string[] | undefined {
   return kept.length === words.length ? undefined : kept;
 }
 
-const libc = openLibc();
 const self = realpathSync(import.meta.path);
 const parent = parentPid(process.env[NOT_DUMPABLE_PARENT]);
-
-if (parent === process.ppid) {
-  libc.prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
-  const dumpable = libc.prctl(PR_GET_DUMPABLE, 0, 0, 0, 0);
-  if (dumpable !== 0) {
-    throw new Error(
-      `not-dumpable preload: prctl(PR_GET_DUMPABLE) read ${dumpable} after prctl(PR_SET_DUMPABLE, 0) in process ${process.pid}, whose parent ${parent} is the agent's shim, so the launcher would refuse its session connection`
-    );
+const libc = openLibc();
+try {
+  if (parent === process.ppid) {
+    libc.symbols.prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
+    const dumpable = libc.symbols.prctl(PR_GET_DUMPABLE, 0, 0, 0, 0);
+    if (dumpable !== 0) {
+      throw new Error(
+        `not-dumpable preload: prctl(PR_GET_DUMPABLE) read ${dumpable} after prctl(PR_SET_DUMPABLE, 0) in process ${process.pid}, whose parent ${parent} is the agent's shim, so the launcher would refuse its session connection`
+      );
+    }
   }
-}
 
-if (parent !== undefined) setBoth(NOT_DUMPABLE_PARENT, undefined);
-const kept = withoutThisPreload(process.env.BUN_OPTIONS);
-if (kept !== undefined) setBoth("BUN_OPTIONS", kept.length === 0 ? undefined : kept.join(" "));
+  if (parent !== undefined) setBoth(NOT_DUMPABLE_PARENT, undefined);
+  const kept = withoutThisPreload(process.env.BUN_OPTIONS);
+  if (kept !== undefined) setBoth("BUN_OPTIONS", kept.length === 0 ? undefined : kept.join(" "));
+} finally {
+  // The module makes no native call after this one; the C library itself stays loaded.
+  libc.close();
+}
