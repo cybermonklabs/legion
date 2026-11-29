@@ -172,9 +172,11 @@ An ACT question with options also needs a private entry in `--labels`, keyed by 
 {"C2":{"selected":["The settled option, in the packet's wording"],"source":"<owner decision link>","item_source":"<item link>","reason":"Why the recorded choice settles this request."}}
 ```
 
-The scorer requires that option set as well as ACT; choosing the opposite option earns no agreement.
+Without answer text, the scorer requires that option set as well as ACT; choosing the opposite option earns no agreement.
+A label can instead carry `selected: []` and `text: "The owner's settling answer"`, with the same source fields. A label with neither a selected option nor nonblank text is refused.
+Text labels use the same private semantic comparer as C8: wording can differ, but contradictory scope, commitments or choices do not agree. An offered option is not credited merely because the verdict is ACT.
 Label records are not included in tested packets.
-`--rescore-from <saved C6 directory>` scores its saved blinded answers and run key without any model calls.
+`--rescore-from <saved C6 directory>` reuses its saved blinded answers and run key without rerunning evaluated arms. Text-label comparisons can make or reuse cached model calls in the private scorer profile; option-only rescoring makes no model calls.
 A full run requires fourteen cases and two valid independent judgements per case and arm.
 `--max-cases <n>` or `--case-ids <ids>` selects a smoke.
 `--model`, `--omp`, `--thinking` and `--concurrency` work as in C8.

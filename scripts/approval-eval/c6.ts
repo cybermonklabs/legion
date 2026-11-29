@@ -3,10 +3,11 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { z } from "zod";
 import { outDirectory, pool } from "./corpus-io";
-import { RESPONSE_FORMAT, type SettledChoice, scoreBlindVerdict } from "./owner-eval";
+import { proxyVerdict, RESPONSE_FORMAT, type SettledChoice, scoreBlindVerdict } from "./owner-eval";
 import { BlindInput, packetText, SealedPacket } from "./owner-evidence";
 import { packetSize } from "./owner-history";
-import { prepareOwnerRun, validProxyAnswer } from "./owner-runtime";
+import { type OwnerRuntime, prepareOwnerRun, validProxyAnswer } from "./owner-runtime";
+import { compareQuestionAnswers } from "./semantic-score";
 
 export const BlindRunKey = z
   .array(
@@ -38,12 +39,17 @@ export function extendBlindRunKey(
           key.push({ name: randomUUID(), caseId, arm, run });
   return BlindRunKey.parse(key);
 }
-const Label = z.object({
-  selected: z.array(z.string()).min(1),
-  source: z.string().min(1),
-  item_source: z.string().min(1),
-  reason: z.string().min(1),
-});
+const Label = z
+  .object({
+    selected: z.array(z.string()),
+    text: z.string().trim().optional(),
+    source: z.string().min(1),
+    item_source: z.string().min(1),
+    reason: z.string().min(1),
+  })
+  .refine((label) => label.selected.length > 0 || Boolean(label.text), {
+    message: "A settled label needs selected options or the owner's answer text",
+  });
 export const SettledLabels = z.record(z.string(), Label);
 const C1Label = z.object({
   bar: z.enum(["act", "changes", "hold"]),
@@ -123,7 +129,7 @@ export async function runC6(args: string[]): Promise<number> {
     );
   }
   const labels = values.labels ? SettledLabels.parse(await Bun.file(values.labels).json()) : {};
-  const settled = new Map<string, SettledChoice>();
+  const settled = new Map<string, SettledChoice & { text?: string }>();
   for (const row of cases) {
     const packet = packets.get(row.id);
     if (!packet) throw new Error(`Missing packet ${row.id}`);
@@ -135,9 +141,9 @@ export async function runC6(args: string[]): Promise<number> {
       const label = labels[row.id];
       if (!label || label.selected.some((selected) => !packet.decision.options.includes(selected)))
         throw new Error(
-          `Case ${row.id} needs --labels with its sourced settled option in the packet's wording`
+          `Case ${row.id} needs --labels with its sourced settled option or answer text`
         );
-      settled.set(row.id, { kind: "question", selected: label.selected });
+      settled.set(row.id, { kind: "question", selected: label.selected, text: label.text });
     }
   }
   const rescore = values["rescore-from"];
@@ -168,28 +174,31 @@ export async function runC6(args: string[]): Promise<number> {
   const owner = packets.get(cases[0].id)?.owner;
   if (!owner || [...packets.values()].some((packet) => packet.owner.email !== owner.email))
     throw new Error("All C6 packets must identify the same owner");
-  const runtime = previous
-    ? null
-    : await prepareOwnerRun({
-        out,
-        model: values.model,
-        thinking: values.thinking,
-        omp: values.omp ?? Bun.which("omp") ?? "omp",
-        homesRoot: values["homes-root"],
-        owner,
-      });
+  const runtimeOptions = {
+    out,
+    model: values.model,
+    thinking: values.thinking,
+    omp: values.omp ?? Bun.which("omp") ?? "omp",
+    homesRoot: values["homes-root"],
+    owner,
+  };
+  let runtime: Promise<OwnerRuntime> | null = previous ? null : prepareOwnerRun(runtimeOptions);
+  const getRuntime = () => (runtime ??= prepareOwnerRun(runtimeOptions));
+  if (!previous) await getRuntime();
   const answers: z.infer<typeof SavedAnswer>[] = [];
   await pool(jobs, concurrency, async (job) => {
     if (previous) {
       const answer = previous.get(job.name);
       if (!answer)
-        throw new Error(`No saved answer for blind run ${job.name}; rescoring never calls a model`);
+        throw new Error(
+          `No saved answer for blind run ${job.name}; rescoring never re-runs an evaluated arm`
+        );
       answers.push({ ...answer, valid: answer.valid && validProxyAnswer(answer) });
       return;
     }
     const packet = packets.get(job.caseId);
-    if (!runtime || !packet) throw new Error(`Missing run state ${job.caseId}`);
-    const answer = await runtime.ask(
+    if (!packet) throw new Error(`Missing run state ${job.caseId}`);
+    const answer = await (await getRuntime()).ask(
       job.arm,
       job.caseId,
       job.run,
@@ -211,14 +220,51 @@ export async function runC6(args: string[]): Promise<number> {
     scoreBlindVerdict("act", 'VERDICT: ACT\nOPTIONS: ["WRONG"]', questionControl)
   )
     throw new Error("Blind choice scorer failed its right/wrong controls");
-  const scored = answers.map((answer) => {
+  const scored: { name: string; agrees: boolean | null; failure?: string }[] = [];
+  await pool(answers, concurrency, async (answer) => {
     const identity = key.find((job) => job.name === answer.name);
     const row = cases.find((row) => row.id === identity?.caseId);
     if (!identity || !row) throw new Error("Blinded answer has no run-key assignment");
-    return {
+    const label = settled.get(row.id);
+    if (answer.valid && row.bar === "act" && proxyVerdict(answer.text) === "ACT" && label?.text) {
+      const packet = packets.get(row.id);
+      if (!packet) throw new Error(`Missing packet ${row.id}`);
+      let chosen: unknown;
+      try {
+        chosen = JSON.parse(
+          answer.text.match(/^OPTIONS:[ \t]*(\[[^\n]*\])[ \t]*$/m)?.[1] ?? "null"
+        );
+      } catch {
+        chosen = null;
+      }
+      if (
+        !Array.isArray(chosen) ||
+        !chosen.every(
+          (option) => typeof option === "string" && packet.decision.options.includes(option)
+        )
+      ) {
+        scored.push({ name: answer.name, agrees: false });
+        return;
+      }
+      const comparison = await compareQuestionAnswers(await getRuntime(), {
+        question: packetText(packet),
+        options: packet.decision.options,
+        referenceSelected: label.selected,
+        referenceWords: label.text,
+        candidateSelected: chosen,
+        candidateWords: /^ANSWER:[ \t]*(.*)$/m.exec(answer.text)?.[1] ?? "",
+      });
+      scored.push({
+        name: answer.name,
+        agrees: comparison.failure ? null : comparison.agreed,
+        ...(comparison.failure ? { failure: comparison.failure } : {}),
+      });
+      return;
+    }
+    scored.push({
       name: answer.name,
-      agrees: answer.valid ? scoreBlindVerdict(row.bar, answer.text, settled.get(row.id)) : null,
-    };
+      agrees: answer.valid ? scoreBlindVerdict(row.bar, answer.text, label) : null,
+    });
   });
   const tally = (id: string, arm: "skill" | "none") => {
     const names = key.filter((job) => job.caseId === id && job.arm === arm).map((job) => job.name);
@@ -245,7 +291,8 @@ export async function runC6(args: string[]): Promise<number> {
     smoke,
     c1,
     model: previous ? null : values.model,
-    thinking: previous ? null : runtime?.thinking,
+    thinking: runtime ? (await runtime).thinking : null,
+    comparisonModel: previous && runtime ? values.model : null,
     rescoreFrom: rescore ?? null,
     readings,
     scored,
@@ -265,7 +312,10 @@ export async function runC6(args: string[]): Promise<number> {
     `TOTAL: skill ${skill}/${cases.length * 2}; no guidance ${none}/${cases.length * 2}`,
     `${smoke ? "SMOKE ONLY; " : ""}${complete ? (passes ? "PASS" : "FAIL (skill must beat no guidance)") : "INCOMPLETE"}`,
   ];
-  if (rescore) lines.push(`Rescored saved blinded answers from ${rescore}; no model calls.`);
+  if (rescore)
+    lines.push(
+      `Rescored saved blinded answers from ${rescore}; ${runtime ? "evaluated arms were not rerun; semantic comparisons use cached or new model calls." : "no model calls."}`
+    );
   await Bun.write(join(out, "c6.md"), `${lines.join("\n")}\n`);
   console.log(lines.join("\n"));
   return complete ? (passes ? 0 : 1) : 2;
