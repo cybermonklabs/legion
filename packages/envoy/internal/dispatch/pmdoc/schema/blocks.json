@@ -1,5 +1,5 @@
 {
-  "version": 9,
+  "version": 12,
   "nodes": [
     { "name": "doc" },
     { "name": "paragraph" },
@@ -202,8 +202,8 @@
           "default": ""
         }
       },
-      "since": 9,
-      "creatable_since": 10
+      "since": 12,
+      "creatable_since": 13
     }
   ]
 }

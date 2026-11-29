@@ -66,6 +66,11 @@ var storedTaskReaders = map[string]string{
 	"(*" + senderModule + "workflow.Engine).implementationReached": "it reads only whether the implementation step's row holds " +
 		"an entry's task, the mark that the task's run reached that step, to decide whether a merge forward stands where the task " +
 		"stands (Engine.mergeForwardStands), and sends no text",
+	"(*" + senderModule + "workflow.Engine).owedTask": "the entry of an owner's step, which startOwnersStep raised on the row of " +
+		"the place's role at the step's own place (record.StepRowOf's RowOfTheStep) with the task a worker of that place is sent, " +
+		"composed from the phase as every phase worker's is (workflow's task and Engine.ResumeTask), which names no person's " +
+		"review; that role is a role of a step (record.PlaceWorker), never the architect, so the root architect's entry, into " +
+		"which the resume renders a person's review (workflow.Engine.ResumeAwaitedRoot), is never read here",
 	senderModule + "workflow.namingTheReviewRound": "it reads only whether the reviewer's row holds an entry's task, to name that " +
 		"entry's number in a reviewer's round sentences; it sends no stored text, and a reviewer's task names no person's review " +
 		"of a design document",

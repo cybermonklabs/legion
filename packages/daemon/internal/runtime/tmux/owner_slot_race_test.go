@@ -79,7 +79,7 @@ func (g *ownerPaneRig) stepTold(ctx context.Context, t *testing.T) error {
 // the role again where it writes, so a write judged before the step started never lands after the
 // step's own. The control is the same refresh with no step starting in its mint.
 func TestAStepsWriteInARefreshsMintIsNotUndoneByTheRefresh(t *testing.T) {
-	t.Parallel()
+	// Not parallel: this package's tests run one at a time, so its test files write the programs they run with os.WriteFile, which the fork of a test beside them could hold open (docs/testing.md, "A file a test runs").
 	for _, tc := range []struct {
 		name   string
 		starts bool
@@ -137,7 +137,7 @@ func TestAStepsWriteInARefreshsMintIsNotUndoneByTheRefresh(t *testing.T) {
 // the step's App whenever the ask answers nil, and once the launch ends the ask, made again as the
 // outbox makes a held notice's again, answers nil.
 func TestAStepThatStartsInALaunchsMintIsToldOnlyOnceThePaneHoldsItsApp(t *testing.T) {
-	t.Parallel()
+	// Not parallel: this package's tests run one at a time, so its test files write the programs they run with os.WriteFile, which the fork of a test beside them could hold open (docs/testing.md, "A file a test runs").
 	ctx := context.Background()
 	g := newOwnerPaneRig(t)
 	var told error
@@ -178,7 +178,7 @@ func TestAStepThatStartsInALaunchsMintIsToldOnlyOnceThePaneHoldsItsApp(t *testin
 // judged before the step started, never lands after the step's write the owner was told of. Only
 // that second judgment holds this, since the file check answered before the relaunch wrote.
 func TestARelaunchJudgedBeforeAStepDoesNotUndoTheWriteTheOwnerWasToldOf(t *testing.T) {
-	t.Parallel()
+	// Not parallel: this package's tests run one at a time, so its test files write the programs they run with os.WriteFile, which the fork of a test beside them could hold open (docs/testing.md, "A file a test runs").
 	ctx := context.Background()
 	g := newOwnerPaneRig(t)
 	if _, err := g.Spawn(ctx, g.spec); err != nil {
@@ -213,7 +213,7 @@ func TestARelaunchJudgedBeforeAStepDoesNotUndoTheWriteTheOwnerWasToldOf(t *testi
 // the ask is a wait (runtime.ErrSlotCredentialPending); once the owner's step runs and the pane is
 // written for it, the same ask answers nil.
 func TestATmuxPaneHoldingAnotherAppIsNotSaidToHoldTheStepsApp(t *testing.T) {
-	t.Parallel()
+	// Not parallel: this package's tests run one at a time, so its test files write the programs they run with os.WriteFile, which the fork of a test beside them could hold open (docs/testing.md, "A file a test runs").
 	ctx := context.Background()
 	g := newOwnerPaneRig(t)
 	if _, err := g.Spawn(ctx, g.spec); err != nil {
@@ -258,7 +258,7 @@ func retroSteps(words ...string) []record.PlanStep {
 // retro of `implementer reviewer`, which its implementer does, the same writes, refresh and
 // relaunch leave the owner's pane on the review App.
 func TestTheOwnersRetroHoldsTheImplementAppUnderTmux(t *testing.T) {
-	t.Parallel()
+	// Not parallel: this package's tests run one at a time, so its test files write the programs they run with os.WriteFile, which the fork of a test beside them could hold open (docs/testing.md, "A file a test runs").
 	implement, review := staticCredentialToken(claim.RoleImplementer), staticCredentialToken(claim.RoleArchitect)
 	reviewing := record.Issue{Key: "LEGION-1", Phase: phase.Reviewing, PlaceRole: claim.RoleReviewer, StepRole: claim.RoleReviewer}
 	for _, tc := range []struct {

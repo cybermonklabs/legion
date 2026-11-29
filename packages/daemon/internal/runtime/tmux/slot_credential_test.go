@@ -21,7 +21,7 @@ import (
 // as when its step ended and no other act of the owner's runs, the write puts the review App's
 // back, and the pane is said to hold that.
 func TestASlotSaysWhenItsFilesHoldTheCredentialUnderTmux(t *testing.T) {
-	t.Parallel()
+	// Not parallel: this package's tests run one at a time, so its test files write the programs they run with os.WriteFile, which the fork of a test beside them could hold open (docs/testing.md, "A file a test runs").
 	ctx := context.Background()
 	g := newOwnerPaneRig(t)
 	if _, err := g.Spawn(ctx, g.spec); err != nil {
@@ -52,7 +52,7 @@ func TestASlotSaysWhenItsFilesHoldTheCredentialUnderTmux(t *testing.T) {
 // WriteSlotCredential of LEGION-43's architect while it does coder writes the implement App's lease
 // and while it does prober the review App's.
 func TestASlotCredentialIsTheAppOfTheStepsRoleOnItsIssueUnderTmux(t *testing.T) {
-	t.Parallel()
+	// Not parallel: this package's tests run one at a time, so its test files write the programs they run with os.WriteFile, which the fork of a test beside them could hold open (docs/testing.md, "A file a test runs").
 	ctx := context.Background()
 	widgets := ghrepo.MustParse("acme/widgets")
 	architect, err := claim.NewToken("omp", "LEGION-43", claim.RoleArchitect)
