@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -124,6 +125,7 @@ func lookupOf(values map[string]string) func(string) (string, bool) {
 // cannot pass, and every client is closed and its close logged before the lines are read. The rows
 // that read an unreadable file skip under root, which reads a 0000 file.
 func TestTheBusCredentialPrintsNoSeedOrToken(t *testing.T) {
+	t.Parallel()
 	seed, public := madeUpSeed(t, nkeys.PrefixByteUser, "a made-up user seed")
 	account, _ := madeUpSeed(t, nkeys.PrefixByteAccount, "a made-up account seed")
 	letter := byte('A')
@@ -354,6 +356,14 @@ func TestTheBusCredentialPrintsNoSeedOrToken(t *testing.T) {
 	})
 
 	t.Run("every line logged while a server refuses the connection", func(t *testing.T) {
+		// These three clients need log lines that follow a redial. No assertion reads how long
+		// the redial took, so shorten nats.go's reconnect wait on those clients alone.
+		const reconnectWait = 20 * time.Millisecond
+		refusalClock := clocktest.New(time.Time{})
+		// The deferred closes run before this cleanup. The refusal readers' next tick sees
+		// the connections closed and lets the readers return.
+		t.Cleanup(func() { refusalClock.Advance(time.Second) })
+
 		logs := captureLogs()
 		logged := func(name, message string) bool {
 			for _, record := range logs.records(t) {
@@ -363,19 +373,21 @@ func TestTheBusCredentialPrintsNoSeedOrToken(t *testing.T) {
 			}
 			return false
 		}
+		// requireLogged waits for every named line and reports the missing lines and log on failure.
 		requireLogged := func(what string, lines ...[2]string) {
 			t.Helper()
-			missing := func() (absent [][2]string) {
+			testwait.Until(t, what, func() (string, bool) {
+				var absent [][2]string
 				for _, line := range lines {
 					if !logged(line[0], line[1]) {
 						absent = append(absent, line)
 					}
 				}
-				return absent
-			}
-			if !testwait.Holds(30*time.Second, 100*time.Millisecond, func() bool { return len(missing()) == 0 }) {
-				t.Fatalf("%s: no %q line logged within 30s, so the check below sees nothing of it:\n%s", what, missing(), logs)
-			}
+				if len(absent) == 0 {
+					return "", true
+				}
+				return fmt.Sprintf("missing lines %q; log:\n%s", absent, logs), false
+			})
 		}
 		withUser := func(t *testing.T, raw, user string) string {
 			t.Helper()
@@ -389,7 +401,8 @@ func TestTheBusCredentialPrintsNoSeedOrToken(t *testing.T) {
 		// reconnects, is refused twice and closes the connection (TestANkeyConnectionRefusedTwice-
 		// ClosesAsAtTheMergeBase).
 		server, seedURL := testnats.StartNkeyAuthorizedServer(t, public)
-		seeded, err := Dial("printed-seed-refused", []string{seedURL}, lookupOf(map[string]string{NkeySeedEnvVar: seed}), WithLogger(logs.logger))
+		seeded, err := Dial("printed-seed-refused", []string{seedURL}, lookupOf(map[string]string{NkeySeedEnvVar: seed}),
+			WithReconnectWait(reconnectWait), WithLogger(logs.logger))
 		require.NoError(t, err)
 		defer seeded.Close()
 		_, other := testnats.User(t)
@@ -398,18 +411,34 @@ func TestTheBusCredentialPrintsNoSeedOrToken(t *testing.T) {
 			[2]string{"printed-seed-refused", "envoy nats disconnected"}, [2]string{"printed-seed-refused", "envoy nats async error"},
 			[2]string{"printed-seed-refused", "envoy nats connection closed"})
 
-		// A service token the server refuses from the first connect, in the background, which logs
-		// each refusal until the connection connects (reportRefusalsUntilConnected).
+		// A service token the server refuses from the first connect, in the background. The
+		// refusal read runs on refusalClock, as does the read of the token in the URL below.
 		_, serviceURL := testnats.StartConfig(t, "authorization {\n  users = [ { user: \"service\", password: \"another-service-password\" } ]\n}\n", nil, false)
-		serviced, err := Dial("printed-token-refused", []string{serviceURL}, lookupOf(map[string]string{ServiceTokenFileEnvVar: tokenFile}), WithConnectInBackground(), WithLogger(logs.logger))
+		serviced, err := Dial("printed-token-refused", []string{serviceURL}, lookupOf(map[string]string{ServiceTokenFileEnvVar: tokenFile}),
+			WithConnectInBackground(), WithClock(refusalClock), WithLogger(logs.logger))
 		require.NoError(t, err)
 		defer serviced.Close()
 
 		// The same token written as the server URL's user name, which nats.go presents as a token.
 		_, tokenServerURL := testnats.StartConfig(t, "authorization {\n  token: \"another-nats-token\"\n}\n", nil, false)
-		refusedInURL, err := Dial("printed-url-token-refused", []string{withUser(t, tokenServerURL, token)}, lookupOf(nil), WithConnectInBackground(), WithLogger(logs.logger))
+		refusedInURL, err := Dial("printed-url-token-refused", []string{withUser(t, tokenServerURL, token)}, lookupOf(nil),
+			WithConnectInBackground(), WithClock(refusalClock), WithLogger(logs.logger))
 		require.NoError(t, err)
 		defer refusedInURL.Close()
+		// nats.go clears the initial refusal when its retry loop starts. Ask it to redial now
+		// rather than wait for that loop's timer; the reconnect wait setting stays unchanged.
+		// The server refuses again, and nats.go keeps that refusal as LastError.
+		require.NoError(t, serviced.ForceReconnect())
+		require.NoError(t, refusedInURL.ForceReconnect())
+		testwait.Until(t, "nats.go to hold both token refusals as the connections' last errors", func() ([2]error, bool) {
+			retried := serviced.Stats().Reconnects > 0 && refusedInURL.Stats().Reconnects > 0
+			errs := [2]error{serviced.LastError(), refusedInURL.LastError()}
+			return errs, retried && authorizationRefusal(errs[0]) && authorizationRefusal(errs[1])
+		})
+		nextTick := refusalClock.Now().Add(time.Second)
+		refusalClock.AwaitArmedCountAt(t, "both refusal reads' next ticks", nextTick, 2)
+		refusalClock.Advance(time.Second)
+		refusalClock.AwaitArmedCountAt(t, "both refusal reads' ticks after the read, for cleanup", nextTick.Add(time.Second), 2)
 		requireLogged("the refusals of the service token and of the URL's token",
 			[2]string{"printed-token-refused", "envoy nats authorization refused"}, [2]string{"printed-url-token-refused", "envoy nats authorization refused"})
 
@@ -418,7 +447,8 @@ func TestTheBusCredentialPrintsNoSeedOrToken(t *testing.T) {
 		// it starts again. testnats holds the stopped server's port and refuses each connection
 		// there after accepting it, which nats.go reports to no callback.
 		admitting, admittingURL := testnats.StartConfig(t, fmt.Sprintf("authorization {\n  token: %q\n}\n", token), nil, false)
-		admittedInURL, err := Dial("printed-url-token-admitted", []string{withUser(t, admittingURL, token)}, lookupOf(nil), WithConnectInBackground(), WithLogger(logs.logger))
+		admittedInURL, err := Dial("printed-url-token-admitted", []string{withUser(t, admittingURL, token)}, lookupOf(nil),
+			WithConnectInBackground(), WithReconnectWait(reconnectWait), WithLogger(logs.logger))
 		require.NoError(t, err)
 		defer admittedInURL.Close()
 		requireLogged("the URL token's connect", [2]string{"printed-url-token-admitted", "envoy nats connected"})
@@ -428,7 +458,7 @@ func TestTheBusCredentialPrintsNoSeedOrToken(t *testing.T) {
 		for range 5 {
 			require.NoError(t, admittedInURL.Publish("printed.slow", []byte("{}")))
 		}
-		require.NoError(t, admittedInURL.Flush())
+		require.NoError(t, admittedInURL.FlushWithContext(testnats.Context(t)))
 		requireLogged("the slow consumer", [2]string{"printed-url-token-admitted", "envoy nats async error"})
 		admitting.Stop(t)
 		requireLogged("the stopped server's disconnect", [2]string{"printed-url-token-admitted", "envoy nats disconnected"})
@@ -436,7 +466,8 @@ func TestTheBusCredentialPrintsNoSeedOrToken(t *testing.T) {
 		requireLogged("the reconnect", [2]string{"printed-url-token-admitted", "envoy nats reconnected"})
 
 		// The token in the URL of a server nothing answers at: each failed dial is logged.
-		unanswered, err := Dial("printed-url-token-unanswered", []string{"nats://" + token + "@127.0.0.1:1"}, lookupOf(nil), WithConnectInBackground(), WithLogger(logs.logger))
+		unanswered, err := Dial("printed-url-token-unanswered", []string{"nats://" + token + "@127.0.0.1:1"}, lookupOf(nil),
+			WithConnectInBackground(), WithReconnectWait(reconnectWait), WithLogger(logs.logger))
 		require.NoError(t, err)
 		defer unanswered.Close()
 		requireLogged("the failed dial", [2]string{"printed-url-token-unanswered", "envoy nats reconnect attempt failed"})
