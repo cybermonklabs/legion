@@ -442,8 +442,8 @@ func (s *goingStreamSink) text() string {
 // and no poll reads the run past it however long the row's steps take.
 func TestGoingStreamCarriesAnEndingStoredBetweenItsTwoReads(t *testing.T) {
 	t.Parallel()
-	start := time.Now()
-	polls := clocktest.New(start)
+	polls := clocktest.New(time.Now())
+	start := polls.Now()
 	rig := newGoingRoutesRigPolledOn(t, nil, polls)
 	ctx := context.Background()
 	run, err := rig.server.recordGoingRequest(ctx, goingAsker, "", "who is answering this?")
