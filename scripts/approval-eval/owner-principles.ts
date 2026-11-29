@@ -1,10 +1,18 @@
 import { z } from "zod";
 
+export const CitationActor = z.object({
+  kind: z.string(),
+  id: z.string(),
+  act: z.record(z.string(), z.unknown()).nullish(),
+});
+type CitationActor = z.infer<typeof CitationActor>;
+
 export const PrinciplesVersion = z.object({
   number: z.number().int().positive(),
   createdAt: z.iso.datetime({ offset: true }),
   text: z.string(),
   recordDates: z.record(z.string(), z.iso.datetime({ offset: true })).default({}),
+  recordActors: z.record(z.string(), CitationActor.nullable()).optional(),
 });
 export const PrinciplesHistory = z.array(PrinciplesVersion);
 export type PrinciplesHistory = z.infer<typeof PrinciplesHistory>;
@@ -12,12 +20,13 @@ export interface PrincipleEntry {
   text: string;
   newestAt: string;
   directive: boolean;
-  sources: { link: string; at: string }[];
+  sources: { link: string; at: string; actor?: CitationActor | null }[];
 }
 export interface PrincipleContext {
   year?: number;
   createdAt?: string;
   recordDates?: Readonly<Record<string, string>>;
+  recordActors?: Readonly<Record<string, CitationActor | null>>;
   datingRule?: boolean;
 }
 const references = (text: string) =>
@@ -72,7 +81,8 @@ export function principleEntries(
     if (context.recordDates && refs.some((link) => !context.recordDates?.[link])) return [];
     const sources = refs.flatMap((link) => {
       const at = context.recordDates?.[link];
-      return at ? [{ link, at }] : [];
+      const actor = context.recordActors?.[link];
+      return at ? [{ link, at, ...(actor === undefined ? {} : { actor }) }] : [];
     });
     dates.push(...sources.map((source) => Date.parse(source.at)));
     if (context.createdAt) dates.push(Date.parse(context.createdAt));
@@ -100,7 +110,12 @@ export function laterOwnerDecision(
 ) {
   for (const entry of entries) {
     if (!entry.directive || cutText.includes(entry.text)) continue;
-    const source = entry.sources.find((source) => Date.parse(source.at) >= Date.parse(before));
+    const source = entry.sources.find(
+      (source) =>
+        Date.parse(source.at) >= Date.parse(before) &&
+        (source.actor === undefined || source.actor?.kind === "user") &&
+        source.actor?.act == null
+    );
     if (source)
       return { text: entry.text, laterAt: new Date(source.at).toISOString(), source: source.link };
   }
@@ -117,6 +132,7 @@ export function principlesAt(history: PrinciplesHistory, before: string, datingR
         createdAt: version.createdAt,
         year: new Date(version.createdAt).getUTCFullYear(),
         recordDates: version.recordDates,
+        recordActors: version.recordActors,
         datingRule,
       })
     : [];

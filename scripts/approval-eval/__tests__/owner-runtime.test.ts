@@ -7,7 +7,7 @@ import { askAgent } from "../agent-process";
 import { askClaude } from "../models";
 import { prepareOwnerRun } from "../owner-runtime";
 
-const directory = temporaryDirectory("owner-eval-runtime-");
+const directory = temporaryDirectory("owner-eval-runtime-", { removeInBackground: true });
 restoreEnvironment(["ANTHROPIC_BASE_URL", "MODEL_GATEWAY_KEY_FILE"]);
 
 test("skill startup gets the case's config, dated principles and a writable local ledger", async () => {

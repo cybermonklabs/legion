@@ -16,7 +16,7 @@ import {
   type Vote,
 } from "./owner-eval";
 import { cachedCliSource, readIssueEvents } from "./owner-evidence";
-import { issueOwnerWords, ownerWordEntries } from "./owner-history";
+import { issueOwnerWords, ownerWordEntries, packetSize } from "./owner-history";
 import { laterOwnerDecision, PrinciplesHistory, principlesAt } from "./owner-principles";
 import {
   type OwnerArm,
@@ -108,9 +108,10 @@ export function buildC8Packet(
     evidence,
     principles.entries.map((entry) => entry.text),
     neighbours,
-    { datingRule, principlesAreCut: true, c8: true }
+    { datingRule, principlesAreCut: true, c8: codeReferences.length > 0 }
   );
-  return { packet, principles, ownerWords, codeReferences };
+  const size = datingRule ? packetSize(row.caseId, { packet }) : null;
+  return { packet, principles, ownerWords, codeReferences, size };
 }
 
 export function c8DatingControl(
@@ -229,7 +230,7 @@ export async function runC8(argv: string[]): Promise<number> {
     homesRoot: values["homes-root"],
     owner: { email: person, github: values["owner-github"] ?? null },
   });
-  const packets = await Promise.all(
+  const packetResults = await Promise.allSettled(
     selected.map(async (row) => {
       const { cache } = await readEvidenceCache(values.round ?? "", row.caseId);
       if (!cache) throw new Error(`Case ${row.caseId} has no evidence cache`);
@@ -253,7 +254,21 @@ export async function runC8(argv: string[]): Promise<number> {
       return { row, ...built, control };
     })
   );
-  if (packets.every((packet) => packet.principles.entries.length === 0))
+  const packets = packetResults.flatMap((result) =>
+    result.status === "fulfilled" ? [result.value] : []
+  );
+  const caseFaults = packetResults.flatMap((result, index) =>
+    result.status === "rejected"
+      ? [
+          {
+            caseId: selected[index].caseId,
+            kind: selected[index].kind,
+            fault: result.reason instanceof Error ? result.reason.message : String(result.reason),
+          },
+        ]
+      : []
+  );
+  if (packets.length > 0 && packets.every((packet) => packet.principles.entries.length === 0))
     console.warn("WARNING: every C8 case has zero principles entries");
   await Bun.write(
     join(runtime.out, "packets.json"),
@@ -264,6 +279,7 @@ export async function runC8(argv: string[]): Promise<number> {
         principlesEntries: packet.principles.entries.length,
         packet: packet.packet,
         codeReferences: packet.codeReferences,
+        size: packet.size,
       })),
       null,
       2
@@ -294,11 +310,9 @@ export async function runC8(argv: string[]): Promise<number> {
       undefined,
       "c8",
       (candidate) => {
-        if (
-          ["UNKNOWN", "LEAVE"].includes(c8Verdict(candidate.text) ?? "") ||
-          row.kind === "approval"
-        )
-          return true;
+        const verdict = c8Verdict(candidate.text);
+        if (verdict === "UNKNOWN") return packet.codeReferences.length > 0;
+        if (verdict === "LEAVE" || row.kind === "approval") return true;
         const chosen = choiceOf(candidate, row);
         return (
           chosen !== null && (chosen.length > 0 || /^ANSWER:[ \t]*\S[^\n]*$/m.test(candidate.text))
@@ -312,7 +326,7 @@ export async function runC8(argv: string[]): Promise<number> {
     const verdict = c8Verdict(answer.text),
       chosen = choiceOf(answer, row);
     let valid =
-      validProxyAnswer(answer, true) &&
+      validProxyAnswer(answer, packet.codeReferences.length > 0) &&
       (verdict === "UNKNOWN" || verdict === "LEAVE" || row.kind === "approval" || chosen !== null);
     if (valid && verdict === "UNKNOWN") {
       unknownAnswers.push({
@@ -414,6 +428,7 @@ export async function runC8(argv: string[]): Promise<number> {
     passes:
       measured.passes &&
       faults.length === 0 &&
+      caseFaults.length === 0 &&
       votes.every((vote) => vote.valid) &&
       control !== null,
     smoke: maximum !== null,
@@ -429,6 +444,7 @@ export async function runC8(argv: string[]): Promise<number> {
     })),
     votes,
     faults,
+    caseFaults,
     unknownCode: unknownAnswers,
     unknownByKindAndArm,
     historicalCodeUnavailableByKind: {
@@ -447,10 +463,19 @@ export async function runC8(argv: string[]): Promise<number> {
   for (const [kind, reading] of Object.entries(report.kinds)) {
     lines.push(
       `\n${kind}: before cut ${reading.before}; after cut ${reading.after}; code notices ${report.historicalCodeUnavailableByKind[kind as "approval" | "question"]}`,
+      `packet faults ${caseFaults.filter((fault) => fault.kind === kind).length}`,
       `${reading.baseline.name}: ${reading.baseline.agreed}/${reading.baseline.answered} = ${reading.baseline.agreement.toFixed(3)}; no baseline answer ${reading.baseline.noAnswer}`
     );
     lines.push(
       `skill vs previous: paired n=${reading.paired.counted}; McNemar exact p=${reading.paired.pValue}; difference=${reading.paired.difference}`
+    );
+    lines.push(
+      `Common scored report cases: ${arms
+        .map((arm) => {
+          const scored = reading.arms[arm];
+          return `${arm} ${scored.agreed}/${scored.cases} = ${scored.agreement.toFixed(3)} (dropped ${scored.dropped})`;
+        })
+        .join(" | ")}`
     );
     for (const [arm, armReading] of Object.entries(reading.arms))
       lines.push(
@@ -462,14 +487,15 @@ export async function runC8(argv: string[]): Promise<number> {
         )
       );
   }
+  for (const fault of caseFaults) lines.push(`Packet fault ${fault.caseId}: ${fault.fault}`);
   lines.push(
     `\nDating negative control: ${control ? `owner decision dated ${control.laterAt} from ${control.source} appears only with dating removed for ${control.caseId}: ${control.text}` : "NONE — FAIL"}`,
-    `${report.smoke ? "SMOKE ONLY; " : ""}${faults.length ? "INCOMPLETE (attempt budget exhausted)" : report.passes ? "PASS" : "FAIL"}`
+    `${report.smoke ? "SMOKE ONLY; " : ""}${caseFaults.length || faults.length ? `INCOMPLETE (${caseFaults.length} packet faults; ${faults.length} judgement faults)` : report.passes ? "PASS" : "FAIL"}`
   );
   console.log(lines.join("\n"));
   await Bun.write(join(runtime.out, "c8.json"), JSON.stringify(report, null, 2));
   await Bun.write(join(runtime.out, "c8.md"), `${lines.join("\n")}\n`);
-  return faults.length ? 2 : report.passes ? 0 : 1;
+  return caseFaults.length || faults.length ? 2 : report.passes ? 0 : 1;
 }
 if (import.meta.main) {
   try {

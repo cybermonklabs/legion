@@ -154,6 +154,7 @@ function searchQueries(question: string, frequency: ReadonlyMap<string, number>)
       ).filter((term) => !stop.has(term) && !(/\d/.test(term) && /^[a-f0-9-]{8,}$/.test(term)))
     ),
   ]
+    .filter((term) => (frequency.get(term) ?? 0) > 0)
     .sort((left, right) => (frequency.get(left) ?? 0) - (frequency.get(right) ?? 0))
     .slice(0, QUERY_WORDS);
   return terms.map((_, index) => terms.slice(0, terms.length - index).join(" "));

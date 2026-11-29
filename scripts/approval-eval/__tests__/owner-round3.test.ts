@@ -159,11 +159,11 @@ test("C8 counts actual UNKNOWN answers by kind and arm instead of packet keyword
   });
 });
 
-test("UNKNOWN votes leave agreement and counted confidence unchanged for the scored answers", () => {
+test("UNKNOWN votes stay unscored but reduce confidence over all judgements", () => {
   const known = { key: "ACT:keep", agreed: true };
   expect(countVotes("one", [known, known, { key: "", agreed: false, unknown: true }])).toEqual({
     caseId: "one",
-    confidence: 1,
+    confidence: 2 / 3,
     agreed: true,
   });
   const q = { ...row, caseId: "one", kind: "question", selected: ["Keep"] };
@@ -194,7 +194,7 @@ test("UNKNOWN votes leave agreement and counted confidence unchanged for the sco
     .arms.none;
   expect(reading.cases).toBe(1);
   expect(reading.confidence).toEqual([
-    { caseId: "one", votes: 2, total: 2, confidence: 1, agreed: true },
+    { caseId: "one", votes: 2, total: 3, confidence: 2 / 3, agreed: true },
   ]);
 });
 
@@ -272,7 +272,7 @@ test("retrieval uses corpus rarity instead of the first non-stop words", async (
       },
     }
   );
-  expect(queries[0]).toBe("unfinished scheduler admission");
+  expect(queries[0]).toBe("scheduler admission parent");
 });
 
 test("each principles line keeps only its own citation date and control source", () => {

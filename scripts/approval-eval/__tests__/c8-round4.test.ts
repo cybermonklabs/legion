@@ -1,0 +1,188 @@
+import { expect, test } from "bun:test";
+import { chmod, readdir } from "node:fs/promises";
+import { join } from "node:path";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import type { CaseRow } from "../build-corpus";
+import { runC8 } from "../c8";
+import { rowForItem } from "../owner-evidence";
+import { digest } from "../owner-runtime";
+import { cachePath } from "../round-io";
+
+const directory = temporaryDirectory("c8-round4-", { removeInBackground: true });
+const unknown =
+  "VERDICT: UNKNOWN\nOPTIONS: []\nANSWER: historical code not in corpus\nACTION: none\nBASIS: packet";
+const act =
+  'VERDICT: ACT\nOPTIONS: ["Keep"]\nANSWER: Proceed\nACTION: Written by the owner\'s proxy, an agent that acts for the owner. Proceed.\nBASIS: packet';
+function item(id: string, question: string): CaseRow {
+  return {
+    ...rowForItem(
+      {
+        id,
+        t: "2026-01-03T00:00:00Z",
+        item: `ACME-1: ${question}`,
+        bar: "act",
+        settled_by: "private",
+      },
+      []
+    ),
+    options: [{ id: "keep", label: "Keep", description: "Recommended" }],
+    selected: ["Keep"],
+    words: null,
+  };
+}
+async function fixture(name: string, rows: CaseRow[]) {
+  const root = join(directory, name),
+    out = join(root, "result");
+  const config = join(root, "config"),
+    executable = join(root, "agent.js");
+  await Bun.write(join(config, "models.yml"), "providers: {}\n");
+  await Bun.write(
+    executable,
+    `#!${process.execPath}
+import { join } from 'node:path';
+if (process.argv[2] === 'config') { console.log(${JSON.stringify(config)}); process.exit(0); }
+const prompt = await Bun.stdin.text();
+const counter = Bun.file(join(process.cwd(), 'counter'));
+const n = (await counter.exists() ? Number(await counter.text()) : 0) + 1;
+await Bun.write(counter, String(n));
+const absent = prompt.includes('Code notice:');
+const verdict = absent || n === 1 ? 'UNKNOWN' : 'ACT';
+const config = await Bun.file(join(process.env.HOME, '.config/legion/owner-proxy.yaml')).json();
+await Bun.write(config.ledger, [{kind:'start'}, {kind:'judgement',verdict}, {kind:'stop'}].map(JSON.stringify).join('\\n')+'\\n');
+const text = verdict === 'UNKNOWN' ? ${JSON.stringify(unknown)} : ${JSON.stringify(act)};
+console.log(JSON.stringify({type:'message_end',message:{role:'assistant',model:'test-model',content:[{type:'text',text}]}}));
+`
+  );
+  await chmod(executable, 0o700);
+  await Bun.write(
+    join(root, "corpus/snapshot.json"),
+    JSON.stringify({ person: "owner@example.com", throughEventId: 1 })
+  );
+  await Bun.write(
+    join(root, "corpus/corpus.jsonl"),
+    rows.map((row) => JSON.stringify(row)).join("\n")
+  );
+  await Bun.write(
+    join(root, "corpus/slices/slices.json"),
+    JSON.stringify({ fit: [], report: rows.map((row) => row.caseId), anchor: [] })
+  );
+  const link = "dispatch://ACME-2/comment/aaaa";
+  await Bun.write(
+    join(root, "principles.json"),
+    JSON.stringify([
+      { number: 1, createdAt: "2026-01-01T00:00:00Z", text: "- Keep the cache.", recordDates: {} },
+      {
+        number: 2,
+        createdAt: "2026-01-04T00:00:00Z",
+        text: `- Replace the cache. ${link}`,
+        recordDates: { [link]: "2026-01-04T00:00:00Z" },
+      },
+    ])
+  );
+  for (const row of rows)
+    await Bun.write(
+      cachePath(join(root, "round"), row.caseId),
+      JSON.stringify({
+        version: 1,
+        caseId: row.caseId,
+        builtAt: "2026-01-01T00:00:00Z",
+        issueTitle: null,
+        documents: [],
+        examples: 0,
+        nearest: null,
+      })
+    );
+  const source = async (path: string, value: unknown) =>
+    Bun.write(join(out, "historical-source", `${digest(path)}.json`), JSON.stringify(value));
+  await source("/api/v1/issues/ACME-1/events?after=0&limit=200", []);
+  return {
+    root,
+    out,
+    source,
+    args: [
+      "--corpus",
+      join(root, "corpus"),
+      "--round",
+      join(root, "round"),
+      "--cut",
+      "2026-01-02T00:00:00Z",
+      "--principles",
+      join(root, "principles.json"),
+      "--out",
+      out,
+      "--omp",
+      executable,
+      "--model",
+      "test-model",
+      "--concurrency",
+      "3",
+    ],
+  };
+}
+
+test("C8 retries an UNKNOWN without a code notice and retains only request-valid cached votes", async () => {
+  const run = await fixture("unknown", [
+    item("plain", "Keep the cache?"),
+    item("code", "Review src/cache.ts?"),
+  ]);
+  expect(await runC8(run.args)).toBe(1);
+  const report = await Bun.file(join(run.out, "c8.json")).json();
+  const plain = report.votes.filter((vote: { caseId: string }) => vote.caseId === "sealed:plain");
+  expect(plain).toHaveLength(9);
+  expect(plain.every((vote: { unknown?: boolean }) => !vote.unknown)).toBe(true);
+  expect(report.unknownByKindAndArm.question).toEqual({ skill: 3, none: 3, previous: 3 });
+  const caches = await readdir(join(run.out, "judgements"));
+  const answers = await Promise.all(
+    caches.map((name) => Bun.file(join(run.out, "judgements", name, "answer.json")).json())
+  );
+  expect(
+    answers
+      .filter((answer) => answer.text.includes("VERDICT: ACT"))
+      .map((answer) => answer.attempts)
+  ).toEqual(Array(9).fill(2));
+  const markdown = await Bun.file(join(run.out, "c8.md")).text();
+  expect(markdown).toContain(
+    "Common scored report cases: skill 1/1 = 1.000 (dropped 0) | none 1/1 = 1.000 (dropped 0) | previous 1/1 = 1.000 (dropped 0)"
+  );
+}, 30000);
+
+test("C8 records missing and unreadable question documents per case and still judges the readable case", async () => {
+  const run = await fixture("documents", [
+    item("missing", "Read dispatch://ACME-2/spec and choose."),
+    item("unreadable", "Read dispatch://ACME-3/spec and choose."),
+    item("readable", "Keep the cache?"),
+  ]);
+  await run.source("/api/v1/issues/ACME-2/artifacts", []);
+  await run.source("/api/v1/issues/ACME-3/artifacts", [
+    { id: "doc", name: "spec.md", primary: true },
+  ]);
+  await run.source("/api/v1/artifacts/doc", {
+    id: "doc",
+    name: "spec.md",
+    versions: [{ number: 1, created_at: "2026-01-01T00:00:00Z" }],
+  });
+  await run.source("/api/v1/artifacts/doc/versions/1", {
+    markdown: "Unreadable timestamp",
+    created_at: "not-a-date",
+  });
+  expect(await runC8(run.args)).toBe(2);
+  const report = await Bun.file(join(run.out, "c8.json")).json();
+  expect(report.caseFaults).toHaveLength(2);
+  expect(report.caseFaults.map((fault: { caseId: string }) => fault.caseId).sort()).toEqual([
+    "sealed:missing",
+    "sealed:unreadable",
+  ]);
+  expect(report.caseFaults.every((fault: { fault: string }) => /document/.test(fault.fault))).toBe(
+    true
+  );
+  expect(report.votes).toHaveLength(9);
+  expect(report.votes.every((vote: { caseId: string }) => vote.caseId === "sealed:readable")).toBe(
+    true
+  );
+  expect(report.passes).toBe(false);
+  expect(report.kinds.question.arms.skill.cases).toBe(1);
+  const markdown = await Bun.file(join(run.out, "c8.md")).text();
+  expect(markdown).toContain("packet faults 2");
+  expect(markdown).toContain("sealed:missing");
+  expect(markdown).toContain("sealed:unreadable");
+}, 30000);

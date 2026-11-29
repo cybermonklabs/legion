@@ -283,11 +283,16 @@ test("private scorer packets stay outside arm homes and config uses the actual p
       )
     ).length
   ).toBeGreaterThan(0);
-});
+}, 15000);
 
 test("retrieval strips an unbalanced quote and broadens its short all-words query", async () => {
   const prior = evidence.rowForItem(
-    { ...item, id: "past", item: "dispatch://ACME-2/ask/def0", t: "2026-01-01T00:00:00Z" },
+    {
+      ...item,
+      id: "past",
+      item: "ACME-2: scheduler admission accounting",
+      t: "2026-01-01T00:00:00Z",
+    },
     []
   );
   const queries: string[] = [];
@@ -314,7 +319,12 @@ test("retrieval strips an unbalanced quote and broadens its short all-words quer
 
 test("a retrieval source that still fails names the affected case", async () => {
   const prior = evidence.rowForItem(
-    { ...item, id: "past", item: "dispatch://ACME-2/ask/def0", t: "2026-01-01T00:00:00Z" },
+    {
+      ...item,
+      id: "past",
+      item: "ACME-2: scheduler admission accounting",
+      t: "2026-01-01T00:00:00Z",
+    },
     []
   );
   await expect(

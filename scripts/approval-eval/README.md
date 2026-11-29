@@ -53,13 +53,13 @@ The recipe arms are `bare`, `distilled`, `many-shot` and `both`, each on three m
 `--distillation <file>` supplies the distilled recipes.
 The Jev arms require `TYPESAFE_API_KEY` through the credential broker.
 `--deadline-seconds <n>` bounds those grants; exit 10 means resume the identical command from its stored rows.
-Retrieval ranks its quote-safe search terms by the lexical ranker's inverse document frequency over eligible earlier cases, then tries three, two and one terms.
+Retrieval drops terms absent from eligible earlier cases, ranks the remaining terms by corpus rarity, then tries three, two and one terms.
 This shared retrieval also applies to the recipe arms in `run-round.ts`.
 
 ## C8: approvals and questions, beside the previous version
 
-Supply principles history as a JSON array of `{number, createdAt, text, recordDates}`.
-`recordDates` maps each cited record URL to its newest creation, update or answer timestamp.
+Supply principles history as a JSON array of `{number, createdAt, text, recordDates, recordActors}`.
+`recordDates` maps each cited record URL to its newest creation, update or answer timestamp; `recordActors` retains the comment author or the ask's answering user, including any delegated `act`.
 The packet builder selects the newest document version created before each answer and cuts its individual list entries by their newest source timestamp, including short month-day dates.
 Each entry uses only its own citations, not other entries' citations in the same section.
 A cited entry whose record cannot be dated is excluded.
@@ -76,9 +76,11 @@ The runner supplements cached documents with the actual owner's dated words on t
 `--owner-github <login>` supplies the GitHub identity for the isolated config; it defaults to absent, never to an email's local part.
 Requests that explicitly name source files, pull requests or commits state that no historical code snapshot is included.
 Every request still receives judgements in every arm.
-An arm returns `UNKNOWN` with `ANSWER: historical code not in corpus` only when its decision depends on the missing code.
-The report counts these answers by kind and arm and excludes them from agreement, confidence and threshold fitting; other answers are scored normally.
-UNKNOWN does not make a run incomplete; a kind with no scored report cases cannot produce a pass.
+Only a packet carrying a code notice offers `UNKNOWN`, with `ANSWER: historical code not in corpus`, when a decision depends on that missing code.
+An UNKNOWN without a code notice is a request-invalid fault and is retried, not cached as an answer.
+The report counts valid UNKNOWN answers by kind and arm. They are non-votes, but all k judgements remain in the confidence denominator: one known answer and two UNKNOWNs give confidence 1/3.
+An all-UNKNOWN case/arm is unscored for agreement and threshold fitting, and is not decided; share decided uses every report case as its denominator.
+UNKNOWN does not make a run incomplete; a kind with no common scored report cases cannot produce a pass.
 The runner never substitutes today's code.
 
 `--slices <directory>` overrides the corpus's `slices` directory.
@@ -106,17 +108,19 @@ A hold, malformed response or tied plurality is not a decided agreement.
 Confidence is the winning answer group's counted share across independent judgements, not the model's stated certainty.
 
 The fit slice selects a threshold with `stats.ts`'s one-sided 90% Clopper-Pearson bound at risk 0.05.
-The report prints counts on each side of the cut, agreement, share decided, report bound, anchor agreement, counted-confidence tables and baselines, side by side for all arms.
-The skill and previous arm also receive the existing exact paired McNemar test on identical report cases.
+The report prints counts on each side of the cut, share decided, report bound, anchor agreement, counted-confidence tables and baselines.
+Headline agreement compares the skill, previous version and no-guidance arms on their common scored report cases, with the number dropped from each arm's scored set printed beside it.
+The skill and previous arm also receive the exact paired McNemar test on that same common set.
 Questions with an absent or ambiguous recommendation count as no baseline answer, reported separately.
 A kind with no report cases prints zero and fails.
 The report records each case's principles version and entry count and warns if all counts are zero.
 
 The dating negative control uses the measured packet builder twice, with and without dating.
 It fails unless a sourced later decision of the owner appears only in the undated packet, and names that decision, its record link and date.
-Editorial introductions and document publication dates alone do not qualify.
+Editorial introductions, document publication dates alone and citations carrying a delegated `act` do not qualify.
 The owner-word and principles cuts are active differences; removing neighbour dating alone is a no-op for an already time-cut retrieval cache.
 Outputs are `c8.md`, `c8.json`, `packets.json` and per-attempt transcripts.
+Unreadable or missing documents and other packet-building faults are recorded per case in `c8.json` and `c8.md`; readable cases still run, but any packet fault makes the run incomplete (exit 2).
 
 ## C6: sealed historical packets, blind to the arm
 
@@ -143,7 +147,7 @@ The packet builder also accepts `--owner-github <login>`; absent means no config
 Only an explicit `--case-ids <ids>` smoke may derive neighbours from the case issues instead.
 `--source-cache <directory>` reuses previously fetched read-only source responses across output directories.
 Issue history keeps comments, requests, answers, status and link changes, and document-version metadata, but not repeated document bodies or diffs.
-The builder and C6 runner reject packets above 800,000 estimated tokens at 2.2 UTF-8 bytes per token.
+The C6 and C8 measured-packet builders and the C6 runner reject packets above 800,000 estimated tokens at 2.2 UTF-8 bytes per token.
 A compact packet measured 2.29 bytes per token; rounding down keeps the estimate conservative.
 The measured model's million-token window leaves 200,000 tokens for up to 128,000 output tokens, the skill and tools.
 An oversized packet names the case and largest component; it is never truncated.
@@ -218,5 +222,5 @@ A `SMOKE ONLY` result is not evidence that the full check passed.
 ```bash
 bun test scripts/approval-eval
 bunx tsc --noEmit -p scripts/approval-eval/tsconfig.json
-bunx biome check --error-on-warnings scripts/approval-eval
+bunx biome check --error-on-warnings --diagnostic-level=warn --max-diagnostics=none scripts/approval-eval
 ```

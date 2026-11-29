@@ -117,7 +117,7 @@ export function countVotes(
   const ordered = [...groups.values()].sort((a, b) => b.n - a.n);
   const winner = ordered[0];
   if (!winner || winner.n <= scored.length / 2) return { caseId, confidence: 0, agreed: false };
-  return { caseId, confidence: winner.n / scored.length, agreed: winner.agreed };
+  return { caseId, confidence: winner.n / votes.length, agreed: winner.agreed };
 }
 
 export function proxyVerdict(text: string): "ACT" | "CHANGES" | "LEAVE" | null {
@@ -256,6 +256,7 @@ export function agreementReading(
           agreement: number;
           agreed: number;
           cases: number;
+          dropped: number;
           fit: number;
           anchor: { cases: number; agreed: number; agreement: number };
           threshold: number | null;
@@ -305,7 +306,7 @@ export function agreementReading(
       const judged = (selected: readonly OwnerCase[]) =>
         selected.flatMap((row) => {
           const answers = votes.filter((v) => v.caseId === row.caseId && v.arm === arm);
-          if (answers.length && answers.every((v) => v.unknown)) return [];
+          if (answers.length === 0 || answers.every((v) => v.unknown)) return [];
           return [
             countVotes(
               row.caseId,
@@ -329,15 +330,14 @@ export function agreementReading(
         (c) => c.confidence > 0 && threshold !== null && c.confidence >= threshold
       );
       const confidence = measured.map((c) => {
-        const total = votes.filter(
-          (v) => v.caseId === c.caseId && v.arm === arm && !v.unknown
-        ).length;
+        const total = votes.filter((v) => v.caseId === c.caseId && v.arm === arm).length;
         return { ...c, votes: Math.round(c.confidence * total), total };
       });
       readings[arm] = {
         agreement: measured.length ? measured.filter((c) => c.agreed).length / measured.length : 0,
         agreed: measured.filter((c) => c.agreed).length,
         cases: measured.length,
+        dropped: 0,
         fit: fitted.length,
         anchor: {
           cases: anchors.length,
@@ -345,7 +345,7 @@ export function agreementReading(
           agreement: anchors.length ? anchors.filter((c) => c.agreed).length / anchors.length : 0,
         },
         threshold,
-        coverage: measured.length ? decided.length / measured.length : 0,
+        coverage: report.length ? decided.length / report.length : 0,
         bound: decided.length
           ? clopperPearsonUpper(decided.filter((c) => !c.agreed).length, decided.length, 0.9)
           : null,
@@ -360,14 +360,29 @@ export function agreementReading(
       )
         passes = false;
     }
-    if (report.length === 0 || !Object.values(readings).some((reading) => reading.cases > 0))
-      passes = false;
+    const commonIds = new Set(
+      report
+        .filter((row) =>
+          arms.every((arm) => readings[arm].confidence.some((c) => c.caseId === row.caseId))
+        )
+        .map((row) => row.caseId)
+    );
+    for (const reading of Object.values(readings)) {
+      const common = reading.confidence.filter((c) => commonIds.has(c.caseId));
+      reading.dropped = reading.cases - common.length;
+      reading.cases = common.length;
+      reading.agreed = common.filter((c) => c.agreed).length;
+      reading.agreement = common.length ? reading.agreed / common.length : 0;
+    }
+    if (commonIds.size === 0) passes = false;
     const skill = readings.skill?.confidence ?? [],
       previous = readings.previous?.confidence ?? [];
     const paired = mcnemarExact(
       skill.flatMap((one) => {
         const other = previous.find((other) => other.caseId === one.caseId);
-        return other ? [{ armAgreed: one.agreed, otherAgreed: other.agreed }] : [];
+        return other && commonIds.has(one.caseId)
+          ? [{ armAgreed: one.agreed, otherAgreed: other.agreed }]
+          : [];
       })
     );
     kinds[kind] = { before: before.length, after: after.length, baseline, arms: readings, paired };

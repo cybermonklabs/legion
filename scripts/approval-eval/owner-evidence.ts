@@ -11,7 +11,12 @@ import {
   packetSize,
   renderRecords,
 } from "./owner-history";
-import { laterOwnerDecision, type PrinciplesHistory, principlesAt } from "./owner-principles";
+import {
+  CitationActor,
+  laterOwnerDecision,
+  type PrinciplesHistory,
+  principlesAt,
+} from "./owner-principles";
 import { digest } from "./owner-runtime";
 import { renderChecked } from "./render";
 import { readVersionWith, replayCase } from "./replay";
@@ -167,6 +172,7 @@ export async function fetchPrinciplesHistory(
     const read = await readVersionWith(artifact.id, version.number, (path) => source.read(path));
     if ("refusal" in read) throw new Error(read.refusal);
     const recordDates: Record<string, string> = {};
+    const recordActors: NonNullable<PrinciplesHistory[number]["recordActors"]> = {};
     for (const match of read.markdown.matchAll(
       /dispatch:\/\/[A-Z][A-Z0-9]+-\d+\/(?:ask|comment)\/([\da-f-]+)/g
     )) {
@@ -176,6 +182,12 @@ export async function fetchPrinciplesHistory(
         const raw = recordOf(await source.read(`/api/v1/${type}/${match[1]}`));
         const record = recordOf(raw?.[type === "asks" ? "ask" : "comment"]) ?? raw;
         const answer = recordOf(record?.answer);
+        const actor = CitationActor.safeParse(
+          type === "asks"
+            ? { kind: "user", id: answer?.user, act: answer?.act }
+            : (record?.author ?? record?.actor)
+        );
+        recordActors[ref] = actor.success ? actor.data : null;
         const dates = [
           record?.created_at,
           record?.updated_at,
@@ -195,6 +207,7 @@ export async function fetchPrinciplesHistory(
       createdAt: version.created_at,
       text: read.markdown,
       recordDates,
+      recordActors,
     });
   }
   return history;
