@@ -9,7 +9,7 @@ Add a new item next to the item it belongs with, never at the end of a list unle
 `bun scripts/semantic-line-breaks.ts docs/kubernetes.md` checks the layout, and `--write` fixes it.
 
 The Go coordinator (`packages/daemon`, LEGION-208) runs each process as an Agent Sandbox;
-its live proof is `scripts/e2e/stage4b-sandbox-tree.sh` on the production cluster.
+its live proofs are the kind tests that `ci.yaml`'s `kind` job runs on a kind cluster ([The live proof](#the-live-proof)).
 The TypeScript daemon no longer runs on Kubernetes:
 it refuses `runtime: kubernetes` at config load and names the Go daemon (LEGION-286), and its sources were deleted on 2026-10-03.
 Its runtime's section below is kept for reference until someone removes it (LEGION-223).
@@ -546,8 +546,8 @@ the same two probes, run by the daemon's own code, plus three that only the imag
 — the `pi.agents` probe, which requires that the image's OMP exposes `pi.agents`, the session-storage probe, which prints `session-storage=probed` on the OK line ([The image guard](#the-image-guard)), and the Claude lane, on `--claude-root /opt/legion/claude-envoy` and `--claude-code-pin /opt/legion/claude-code` (the image's own paths, which the flags default to):
 that root's built channel server (`dist/envoy-channel.js`) and generated Legion plugin (`legion/.claude-plugin/plugin.json`), each a regular file, and the daemon API contract the root's own manifest declares, which the image's build of it wrote;
 and Claude Code's pin, which must name one exact version and lock that release and its `linux-x64` package, the one whose binary a pod's install runs, at that version with the `sha512` integrity `npm ci` holds each tarball to.
-The lane reads the pin and fetches nothing:
-installing from it would make the publish depend on the npm registry and could not promise a pod's later fetch anyway, so the image proves it is self-consistent and the fetch is proved where it happens, by each Claude launch's start script and by `scripts/e2e/claude-backend-sandbox.sh` (`verifyClaude`, `packages/daemon/internal/daemon/bootgate.go`).
+The lane (`verifyClaude`, `packages/daemon/internal/daemon/bootgate.go`) reads the pin and fetches nothing:
+installing from it would make the publish depend on the npm registry and could not promise a pod's later fetch anyway, so the image proves it is self-consistent and the fetch is proved where it happens, by each Claude launch's start script, which the Sandbox runtime's tests run against a stand-in registry (`runClaudeStart`, `packages/daemon/internal/runtime/sandbox/plugins_test.go`); no kind test runs a Claude Code role, since cybermonklabs/legion#6249 deleted that proof while no deployment set `worker_backends`.
 Each of the lane's refusals names a build of the image from this daemon's commit.
 The two probes the daemon shares hold the Legion plugin to the daemon's own contract number ([Contract discipline](#contract-discipline)), the Envoy plugin's interface to the one the Legion plugin speaks, and resolve every task agent and skill Legion's prompts name (`task(agent="…")`, `skill://…`) by name through the same launch (the agents and skills each plugin ships are listed below), so a build whose OMP or plugins are broken fails instead of publishing.
 
@@ -4886,6 +4886,7 @@ Contract 283's keys came in three releases, in this order: #5488 added `admissio
 A rollback to a contract 283 image before #5615 takes the two `runtime.kubernetes.repository_cache` keys out of `legion.yaml` before that image is pinned, a rollback to one before #5487, the #5488 image among them, takes the two controller keys out too, and a rollback below contract 283 takes `admission_p0_bound` out as well, since each such image refuses a key it does not know by name.
 A rollback below contract 282 takes `runtime.kubernetes.pod.controller_service_account` out of `legion.yaml` before its earlier image is pinned, as #4065's section says, since a release before 282 refuses the key by name.
 cybermonklabs/legion#5294, the release that reads the merge state of a base push's pull requests in one GraphQL query a page, added `github_graphql_share` at contract 232, after #5271 and before #5303, so a rollback to an image before #5294, the #5271 image and every image below contract 232 among them, takes `github_graphql_share` out of `legion.yaml` before that image is pinned, since such an image refuses the key by name and does not start.
+cybermonklabs/legion#6249, the release that adds the GitHub base setting, added the top-level key `github_url` and no contract entry, so a rollback to an image before #6249 takes `github_url` out of `legion.yaml` before that image is pinned, since such an image refuses the key by name and does not start.
 A rollback below contract 220 takes `plan` out of every arm of `legion.yaml` that names it before its earlier image is pinned, as #4930's section says, since a release before 220 refuses the key by name.
 A rollback below contract 219 takes `projects.<KEY>.default_steps` out of `legion.yaml` before its earlier image is pinned, as #4611's section says, since a release before 219 refuses the key by name.
 A rollback below contract 213 takes `capabilities.decided.repository-cache-room` out of `legion.yaml` after the steps here, before its earlier image is pinned, since a release before 213 refuses at load a decided name that is not one of its four ([The deployment's capability report](#the-deployments-capability-report)).
@@ -5579,7 +5580,7 @@ A volume may also be an existing network share: [Network shares](#network-shares
 `provider_keys` names keys of the providers Secret, which every pod mounts, those keys alone, for the shim to export.
 `deploy/kubernetes/operator-route/` is an example of one:
 the Hawk model gateway, keyed by a projected ServiceAccount token, with a `models.yml`, a settings overlay, and the pod that mounts them;
-the operator keeps their own copies of the two files in a directory of their own ([Operator configuration](#operator-configuration)), and the Stage 4a and 4b proofs run on the example, each with its own copy of its ConfigMap.
+the operator keeps their own copies of the two files in a directory of their own ([Operator configuration](#operator-configuration)), and the Stage 4a and 4b kind tests run on the example, each with its own copy of its ConfigMap.
 
 **A Claude Code role's model route is the operator's too.**
 A phase worker `worker_backends` puts on `claude` runs Claude Code in its pod, and Claude Code reads its route from its own environment:
@@ -7820,8 +7821,8 @@ its task goes back to waiting and is sent again once the relaunched agent is rea
 A claim whose suspension was held for that turn's end is suspended instead, as it is when its process dies.
 
 The record costs one API write per generation started, the annotation's patch (844 bytes in the runtime's tests, with Dispatch and the broker unset), where a start in a running issue pod made none before.
-Stage 4b drives both cases with real agents on the cluster:
-`address-moved-env-same-pod` respells `envoy_url`'s host, and `address-moved-stream-new-pod` swaps the daemon's API and worker-stream ports ([`scripts/e2e/README.md`](../scripts/e2e/README.md#stage4b-sandbox-treesh)).
+`packages/daemon/internal/runtime/sandbox`'s `restage_test.go` holds both cases:
+`TestARoleToldAStaleDaemonURLGetsANewGenerationInTheSamePod` moves the daemon's API and keeps its worker stream, and `TestAnIssuePodDialingAStaleStreamIsReplacedAndEveryRoleResumesIntoTheNewPod` moves the worker stream.
 
 ### A shell on an issue's disk
 
@@ -8570,7 +8571,7 @@ What it may wait on instead is the predecessor's claim being *reaped*
 Under gVisor the container cgroup changes nothing inside the sandbox:
 `runsc` sizes the sandbox from the pod's cgroup, so inside a pod `nproc` is max(2, ⌈Σ cpu limits⌉)
 — except on GKE Autopilot's container-optimized compute platform, where a sandboxed pod reads `nproc` 2 whatever it reserves and whatever its host holds (measured 2026-11-05 at 2, 2.5, 3, 4 and 6 CPU, each on an 8-vCPU node, dispatch://INFRA-928/artifact/measurements-2026-11-05-md):
-there the pod's own cgroup cpu quota (`cpu.cfs_quota_us`/`cpu.cfs_period_us`) read Σ cpu limits exactly at each of those sizes, which is why that quota, not `nproc`, is what [the live proof](../scripts/e2e/README.md) asserts there,
+there the pod's own cgroup cpu quota (`cpu.cfs_quota_us`/`cpu.cfs_period_us`) read Σ cpu limits exactly at each of those sizes, which is why that quota, not `nproc`, is what the Stage 4a kind test asserts (`checkResources`, `packages/daemon/internal/runtime/sandbox/live_lifecycle_test.go`),
 while a pod of the same cluster placed on a node of a named machine series (`cloud.google.com/machine-family`) read 3 at a 3-CPU limit, its whole reservation, where the rule above holds
 — and `/proc/meminfo`'s `MemTotal` is about Σ memory limits of the pod's containers, and an active role may use the pod's whole reservation while its siblings idle.
 The reservation is the pod's working set, and its request is what the scheduler counts.
@@ -11014,8 +11015,10 @@ It has no pod create or delete and no PVC verb (LEGION-206 Requirement 8).
 
 ### The live proof
 
-`scripts/e2e/stage4b-sandbox-tree.sh` drives three real issue trees through the Go daemon on this runtime, in the production cluster's namespace `legion`, against production Dispatch, the Envoy listener and NATS, with real agents.
-What it holds, and what it touches in production, is in [`scripts/e2e/README.md`](../scripts/e2e/README.md#stage4b-sandbox-treesh).
+The Sandbox runtime's live proofs are the kind tests that `ci.yaml`'s `kind` job runs, each on a kind cluster on the runner with Agent Sandbox, gVisor and the worker image the job built from the head, against a fake GitHub and stand-ins for the other hosts a pod reaches ([`docs/testing.md`](testing.md#the-kind-tests-of-the-sandbox-runtime)).
+`TestStage4aSandboxRuntimeLive` (`packages/daemon/internal/runtime/sandbox/live_test.go`) drives the runtime itself, and the three Stage 4b tests of `packages/daemon/internal/daemon/stage4b_kind_live_test.go` drive issue trees through the whole Go daemon on it, with real Oh My Pi agents that a stand-in model answers, and restart the daemon over a running tree.
+The job runs in each merge group whose diff its filter selects, and in a dispatch of `ci.yaml` with the input `kind` (`gh workflow run ci.yaml --ref <branch> -f kind=true`), which is how to run it at the head you deploy.
+What only a production system shows, such as the room its nodes have for a run's pods, the projected token's rotation and the operator-launched controller's own files, is the operator's to prove, and the header of `stage4b_kind_live_test.go` lists each.
 
 ### Probing a configuration before the daemon boots on it
 
@@ -11669,8 +11672,8 @@ each issue's pod (every role of it alike) and the image probe's.
   After a login the broker refused (any other 4xx), one a fault on the daemon's own side ended (a TLS handshake that failed or a TLS alert, or a host name that does not resolve), or a token file it could not read, it waits 30 s, doubling each time to at most 5 minutes, because no wait of seconds changes any of those: its trust store, its broker URL or its resolver has to change.
   On both schedules it waits whether or not it still holds a credential, and a successful login resets both waits.
   One line is logged per failed login: its class (`broker-unavailable`, `daemon-side-fault`, `broker-refusal` or `login-not-made`), the schedule that class takes (`short` or `long`), the wait before the next login, and the cause.
-  Running the daemon off the cluster (the Stage 4a live proof), `token_file` holds a token the operator mints, at most an hour long, for a ServiceAccount of the proof's own that `BROKER_SERVICE_LOGINS` lists for `legion-daemon` and no running daemon uses, with `kubectl create token <account> -n <namespace> --audience <the broker's audience> --duration 1h`:
-  each account holds one credential, so a proof logging in as a running daemon's account would take that daemon's credential.
+  Running a daemon off the cluster, `token_file` holds a token the operator mints, at most an hour long, for a ServiceAccount of that daemon's own that `BROKER_SERVICE_LOGINS` lists for `legion-daemon` and no running daemon uses, with `kubectl create token <account> -n <namespace> --audience <the broker's audience> --duration 1h`:
+  each account holds one credential, so a daemon off the cluster logging in as a running daemon's account would take that daemon's credential.
 
 - A held enrollment can come long after the shim's hello, which carries the pod's projected token as the shim read it then, and that token lives `token_expiry_seconds` from when the kubelet wrote it;
   the broker refuses an expired one as `POD_TOKEN_EXPIRED`, naming its expiry.
@@ -12315,7 +12318,8 @@ A claim that exists but is not bound yet is waited on through every attempt of t
 The daemon needs no right on PersistentVolumeClaims for any of this: the pod names the claim and the kubelet mounts it.
 An `nfs` volume is not among the Pod Security "restricted" profile's volume types, which GKE Autopilot's own policy extends with it:
 a namespace that enforces `restricted` (`pod-security.kubernetes.io/enforce`) refuses such a pod, and takes the share through a `persistent_volume_claim` bound to an NFS PersistentVolume instead.
-`scripts/e2e/share-volumes-kind.sh` is the live proof.
+No kind test mounts a share: cybermonklabs/legion#6249 deleted the kind proof of shares while no deployment mounted one.
+`internal/config`'s tests hold the loader's rules and refusals, and `internal/runtime/sandbox`'s hold the pod's volumes (`manifest_test.go`, `operatorpod_test.go`) and the image probe's refusals (`probe_test.go`).
 
 ### Cutting over an instance from tmux to pods
 
@@ -12326,7 +12330,7 @@ Drain every tree while it is still on tmux, stop the daemon, choose a new `state
 The state file intentionally holds the controller's tmux locator beside root and worker pod locators; the daemon routes them by process kind.
 
 The Go daemon's cutover is the same drain and fresh `state_dir`;
-its [Configuration](#configuration) says where its rules differ, and its [live proof](#the-live-proof) is what to run at the head you deploy.
+its [Configuration](#configuration) says where its rules differ, and a dispatch of its kind tests ([The live proof](#the-live-proof)) is what to run at the head you deploy.
 
 ```yaml
 runtime:
@@ -12542,7 +12546,7 @@ While the registry holds the controller role for nobody, the daemon also logs `c
 liveness: the controller role has no live holder; the controller is gone` at every check.
 Both modes log both lines on the same schedule, and every line names the mode (`mode`;
 the not-registered line also says whether a session holds the record, `registered`), so one log query on either line's text counts either mode.
-Stage 4b's `daemon-controller-liveness` checkpoint shows both lines for a daemon-launched controller whose pod is gone and whose relaunches cannot schedule, and neither while it runs ([`scripts/e2e/README.md`](../scripts/e2e/README.md#stage4b-sandbox-treesh)).
+`internal/daemon`'s `TestTheDaemonSaysWhenItsOwnControllerIsNotRegistered` (`controller_watch_test.go`) holds both lines for a daemon-launched controller whose launch has not registered or whose session the registry says is gone, and neither while the controller holds the role.
 
 ### Daemon-launched controller
 

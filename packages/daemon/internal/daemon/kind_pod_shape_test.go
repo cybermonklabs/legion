@@ -4,8 +4,8 @@ package daemon
 // rig) read of a pod, and the judgements they make of what they read that need no cluster: the
 // issue pod's shape (stage4bPodShape), a role's gh bundle as its namespaces list it
 // (stage4bGhBundleProblems) and the open children a WAITING_ON_CHILDREN refusal names
-// (stage4bRefusedChildren). Each judgement is the one stage4b-sandbox-tree.sh made in jq or sh
-// (shape_problems with lib/stage4b-pods.jq's reservation_problems, assert_gh_files,
+// (stage4bRefusedChildren). Each judgement is the one the deleted stage4b-sandbox-tree.sh made
+// in jq or sh (shape_problems with lib/stage4b-pods.jq's reservation_problems, assert_gh_files,
 // refusals_waiting). They live outside the e2e tag, beside their unit tests, so the package's
 // ordinary tests hold each rule against a pod that keeps it and one that breaks it.
 
@@ -192,7 +192,7 @@ type stage4bShape struct {
 	reservation                      config.Reservation
 }
 
-// stage4bPodShape is every departure of pod from an issue pod's shape, as stage4b-sandbox-tree.sh's
+// stage4bPodShape is every departure of pod from an issue pod's shape, as the deleted script's
 // shape_problems judged one: the gvisor runtime class; the operator's ServiceAccount, no automounted
 // token and one projected token, the model gateway's; the one container `roles` and the one init
 // container workspace-init; one volume of the operator route's ConfigMap, whose models.yml the
@@ -412,7 +412,7 @@ func stage4bGhVolumeProblems(pod, role string, volumes map[string]kindVolume) []
 }
 
 // stage4bReservationProblems is each way container of the pod named pod departs from the issue
-// pod's reservation (lib/stage4b-pods.jq's reservation_problems): cpu, memory and
+// pod's reservation (the deleted lib/stage4b-pods.jq's reservation_problems): cpu, memory and
 // ephemeral-storage each set as a request and a limit; cpu and memory requested as their limits;
 // ephemeral-storage requested no more than its limit; and each value the reservation's.
 func stage4bReservationProblems(pod string, container kindContainer, want config.Reservation) []string {

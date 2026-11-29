@@ -894,6 +894,42 @@ the same timeout too, as `drift_test.go` gives it; #5651 makes `secondRuntime` t
 test that asserts which deadline a wait meets sets a `clocktest.Fake` as the runtime's clock
 (`g.r.clock = fc`) and moves it one recheck at a time (`step`), and runs beside the others.
 
+## The kind tests of the Sandbox runtime
+
+The tests that run the Sandbox runtime on a real cluster run in ci.yaml's `kind` job alone, each on a kind cluster on the runner (`.github/ci-notes/ci.md`, "The kind job and its legs").
+They are `TestStage4aSandboxRuntimeLive` (`packages/daemon/internal/runtime/sandbox/live_test.go`) and the three Stage 4b tests of `packages/daemon/internal/daemon/stage4b_kind_live_test.go` (`TestStage4bSandboxTreeOnTheKindRigLive`, `TestStage4bDaemonRestartsOnTheKindRigLive` and `TestStage4bControllerRestartOnTheKindRigLive`, under `-tags e2e`); the same job runs the leak guard's probe of the worker image, which needs no cluster.
+The job runs in each merge group whose diff its filter selects, and on no pull request, whatever its labels.
+To run them at a branch's head, which no pull request does, dispatch `ci.yaml` on the branch with the input `kind`:
+
+```sh
+gh workflow run ci.yaml -R cybermonklabs/legion --ref <branch> -f kind=true
+```
+
+`kind / image` builds the worker image of the head once, and ten legs, each a check run `kind / <leg>`, run the tests against it.
+Each leg runs one test step of `.github/actions/kind`, which names one test, or one group of `TestStage4aSandboxRuntimeLive`, in its `-run`, so a red leg names the test that failed.
+
+Each leg keeps its go test events, on every run, as the artifact `go-test-events-<check run id>` ([Which tests a CI job ran](#which-tests-a-ci-job-ran)).
+Each leg but the leak guard's also keeps the rig's evidence as the artifact `kind-<leg>-logs`: the TLS stand-ins' requests and each node's containerd journal on every run, and, where a test failed, the cluster's nodes, pods and events, the pods' descriptions and logs, the Agent Sandbox controller's log and the fake GitHub's requests.
+Where a leg failed and the cluster outlived the test process, as when Go's alarm ended the process before its teardown ran, the leg also writes that cluster's state into the artifact's `prepared-cluster` directory.
+
+```sh
+gh run download <run id> -R cybermonklabs/legion -n kind-<leg>-logs -D <directory>
+```
+
+`BenchmarkABurstableGVisorPodOnTheKindRigClonesFromTheFakeGitHub` (`packages/daemon/internal/kindtest/rig_test.go`) is a tool, not a test, and no CI step runs it.
+It brings the rig up on the machine it runs on, clones a private repository of the fake GitHub from a Burstable pod under gVisor, checks that the node refuses a pull from Docker Hub, and logs how long each piece took and the disk of the machine and of the node: the measurements the kind legs are sized from.
+It runs on an amd64 Linux machine with Docker, with `kubectl`, `go`, `git`, `bash`, `curl`, `zstd`, `tar` and `sha512sum` on `PATH`, and it fetches kind's and gVisor's releases and the node image itself; a missing prerequisite fails it, naming what is missing.
+It starts the worker image of the docker archive that `LEGION_TEST_KIND_IMAGE_ARCHIVE` names, whose manifest digest is in the file at the archive's path with `.digest` after it.
+The artifact `kind-image-worker-image` of a run whose `kind / image` passed holds both files, `worker-image.tar` and `worker-image.tar.digest`, for one day.
+Run it from `packages/daemon`, as the first line of its file gives it:
+
+```sh
+gh run download <run id> -R cybermonklabs/legion -n kind-image-worker-image -D <directory>
+LEGION_TEST_KIND_IMAGE_ARCHIVE=<directory>/worker-image.tar go test -count=1 -timeout 30m -run '^$' -bench '^BenchmarkABurstableGVisorPodOnTheKindRigClonesFromTheFakeGitHub$' -benchtime 1x ./internal/kindtest/
+```
+
+Its evidence, the stand-ins' requests, each node's containerd journal and, when it fails, the cluster's state, goes to a directory of its own under `LEGION_TEST_KIND_LOG_DIR`, or, where that is unset, to a temporary directory that its log names.
+
 ## A test in Dispatch's smaller packages runs beside the others
 
 Every top-level test of these 20 packages of `packages/envoy` calls `t.Parallel()` as its first

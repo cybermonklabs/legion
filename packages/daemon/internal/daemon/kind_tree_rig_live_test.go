@@ -767,7 +767,7 @@ func (r *kindTreeRig) roleExec(pod string, role claim.Role, command ...string) (
 }
 
 // roleInits is every `launcher role-init` running in pod's roles container, one
-// "ROLE GENERATION PID" a role generation, sorted, as stage4b-sandbox-tree.sh's role_inits printed
+// "ROLE GENERATION PID" a role generation, sorted, as the deleted Stage 4b script's role_inits printed
 // them: the init of each role generation's namespaces, its pid as the container sees it. The
 // container prints each process's pid and its argv up to the shim's `--`, one line a process
 // (printf, since dash's echo would expand a backslash an argv holds into a line break), and the
