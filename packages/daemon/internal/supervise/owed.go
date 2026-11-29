@@ -406,7 +406,14 @@ func (m *Machine) dropOwedWrite(method string, err error) {
 // What the decisions whose writes the mark owed do outside the machine, which the window after a
 // refused write held on the mark (owedClaimWrite.after), is done here too, first, since their
 // record is now written (act).
+//
+// A claim write that lands holding the commits carried across a rebuild (Machine.carriedEdits)
+// ends that carry too, before the owed check: every caller here has just written memory's claim
+// to the store, so the row holds them now, whether a write was owed or not.
 func (m *Machine) settleOwedWrite(ctx context.Context, method string) {
+	if m.carriedEdits.heldBy(m.claim.LeftEdits) {
+		m.carriedEdits = carriedEdits{}
+	}
 	if m.owedWrite == nil {
 		return
 	}

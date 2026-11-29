@@ -1812,6 +1812,16 @@ type Machine struct {
 	// of that round publishes nothing. It is memory only: a restart loses it, and the round is
 	// asked once more.
 	askDelivered string
+	// carriedEdits is the stale-adoption commits that leftEdits could not record on the claim's
+	// row — because the store refused the write, or because a read of the row was owed
+	// (rereadWait) — with the delivery the adoption was made for and when it answered, the zero
+	// value for none (carriedEdits). The rebuild keeps it, and reread re-records it on the rebuilt
+	// claim and writes the claim through the rule (persist), which the window after the read owes
+	// and writes at the window's end (TimerWindowEnd). It ends only once a claim write holding
+	// those commits lands (settleOwedWrite), or once a read finds them already recorded on the
+	// row (reread), so a second refusal carries them across the next rebuild too. It is memory
+	// only: a daemon restart loses it, and leftEdits' Error line is what names the commits then.
+	carriedEdits carriedEdits
 	// awaitingRecord is what the decisions of this machine do outside it once the claim's next
 	// record is written (afterRecord): the acts letGo leaves to the record, the stop of a process a
 	// decision ended, the revocation of an enrollment stored detached, and the report of a forget a

@@ -188,6 +188,15 @@ func (m *Machine) reread(ctx context.Context, store string) {
 		attrs = append(attrs, "dropped", total, "droppedEvents", dropped)
 	}
 	m.log.Info(RereadLine, attrs...)
+	if len(m.carriedEdits.commits) > 0 {
+		if m.carriedEdits.heldBy(m.claim.LeftEdits) {
+			m.carriedEdits = carriedEdits{}
+		} else {
+			m.claim.LeftEdits = m.claim.LeftEdits.with(m.carriedEdits.commits, m.carriedEdits.delivery, m.carriedEdits.at)
+			m.carried.leftEdits = false
+			_ = m.persist(ctx)
+		}
+	}
 }
 
 // awaitRead is handle while a read of the claim's row is owed after a refused claim write
@@ -282,6 +291,9 @@ func (m *Machine) giveBackHeld() {
 //     unlock against the rebuilt claim (giveBackHeld).
 //   - askDelivered: a publish of an update round's ask that happened and whose mark the store
 //     refused (PublishUpdateAsk), which the row read again does not hold.
+//   - carriedEdits: the stale-adoption commits whose write the store refused or that met an owed
+//     read (leftEdits), which the row read again does not hold yet, re-recorded once a read lands
+//     (reread) until a claim write holding them lands (settleOwedWrite).
 //
 // Set by the rebuild, the state of the rule itself: refusal, cleared as the rebuild begins
 // (settleRefusal); rereadOwed and rereadDropped, set while no read of the row has landed and

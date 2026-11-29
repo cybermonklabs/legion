@@ -71,8 +71,9 @@ func phaseOwnerOf(t *testing.T, run *uint64) *harness {
 // working copy up to date by then, names no commit. A refusal that names a commit is recorded on
 // the claim the same way. An adoption that names none leaves the claim, the task and its id as
 // they were. A write of the commit and the new id that the store refuses ends the send
-// (leftEdits): the agent is prompted nothing, nothing is charged, and the machine is built again
-// over the claim's row, which holds the task under its old id.
+// (leftEdits): the agent is prompted nothing, no outcome is recorded, one Error line names the
+// commit, and the machine carries the commit across the rebuild, writes it once the window ends,
+// and names it in the next prompt — even if that carried write is refused once more.
 func TestAStaleAdoptionsCommitIsNamedInTheTaskItsRoleGets(t *testing.T) {
 	task := RequestDeliver{Claim: testToken, ID: "outbox:41", Task: "implement the plan", Phase: phase.Implementing, Generation: 1}
 	names := runtime.Adoption{EditsCommits: []string{staleEditsCommit}}
@@ -177,9 +178,47 @@ func TestAStaleAdoptionsCommitIsNamedInTheTaskItsRoleGets(t *testing.T) {
 		}
 	})
 
-	t.Run("a refused write of the commit and the new id prompts nothing, and the claim is its row again", func(t *testing.T) {
+	t.Run("a refused write of the commit and the new id carries the commit across the rebuild and names it in the next prompt", func(t *testing.T) {
 		h := adoptingHarness(t)
-		s := &refusingStore{memStore: h.store, err: checkRefusal()}
+		s := &refusingStore{memStore: h.store, err: checkRefusal(), now: h.clock.Now}
+		h.m.deps.Store = s
+		s.refuseWhere(func(method string, c Claim) bool {
+			return method == "PutClaimAndDelivery" && len(c.LeftEdits.Commits) > 0
+		})
+		h.rt.AnswerAdoptWorkingCopy(names)
+		mark := s.mark()
+		h.must(task)
+		s.wantOneRefusalLast(t, mark, "PutClaimAndDelivery")
+		s.refuseWhere(nil)
+
+		h.wantPrompts(0)
+		p := h.pending()
+		if p.ID != task.ID || p.SendFailures != 0 || p.LastSendError != "" {
+			t.Fatalf("the pending task is %+v, want %s with no send failure or error recorded", p, task.ID)
+		}
+		h.wantBudgets(Budgets{})
+		if lines := h.logs.lines("level=ERROR", staleEditsCommit); len(lines) != 1 {
+			t.Fatalf("Error lines naming %s = %d (%v), want one", staleEditsCommit, len(lines), lines)
+		}
+		if lines := h.logs.lines("the claim's next prompt names the commit"); len(lines) != 0 {
+			t.Fatalf("false Warn lines = %v, want none", lines)
+		}
+		if lines := h.logs.lines("were not written; they are written again at the next decision"); len(lines) != 0 {
+			t.Fatalf("owed-write Warn lines after a refusal = %v, want none", lines)
+		}
+
+		h.advance(testProbe)
+		h.wantLeftEdits([]string{staleEditsCommit}, "", "once the window after the refusal ends")
+		h.rt.AnswerAdoptWorkingCopy(runtime.Adoption{})
+		h.observe(runtime.Alive) // the sweep's re-send
+		if sent := h.wantPrompts(1)[0]; !namesTheEdits(sent.Message) {
+			t.Fatalf("the next prompt was %q, want it naming %s", sent.Message, staleEditsCommit)
+		}
+	})
+
+	t.Run("a second refusal of the carried write still carries the commit across the next rebuild and names it in the next prompt", func(t *testing.T) {
+		h := adoptingHarness(t)
+		s := &refusingStore{memStore: h.store, err: checkRefusal(), now: h.clock.Now}
 		h.m.deps.Store = s
 		s.refuseWhere(func(method string, c Claim) bool {
 			return method == "PutClaimAndDelivery" && len(c.LeftEdits.Commits) > 0
@@ -189,12 +228,31 @@ func TestAStaleAdoptionsCommitIsNamedInTheTaskItsRoleGets(t *testing.T) {
 		h.must(task)
 		s.wantOneRefusalLast(t, mark, "PutClaimAndDelivery")
 		h.wantPrompts(0)
-		stored, ok := h.store.delivery(testToken)
-		if p := h.pending(); p.ID != task.ID || !ok || stored.ID != task.ID {
-			t.Fatalf("the pending task is %+v, stored %+v (%v); want the row's, under its id %s", p, stored, ok, task.ID)
+
+		// Refuse the carry's own repair write once more, at the end of the first window.
+		refusals := 0
+		s.refuseWhere(func(_ string, c Claim) bool {
+			if len(c.LeftEdits.Commits) > 0 && refusals == 0 {
+				refusals++
+				return true
+			}
+			return false
+		})
+		mark = s.mark()
+		h.advance(testProbe)
+		s.wantOneRefusalLast(t, mark, "PutClaimAndDelivery")
+		if got := h.store.load(h.token).LeftEdits.Commits; len(got) != 0 {
+			t.Fatalf("the store holds %v after the second refusal, want none yet", got)
 		}
-		h.wantMemoryIsTheRow()
-		h.wantBudgets(Budgets{})
+
+		// Once the second window ends, the carry's write lands and the next prompt names it.
+		h.advance(testProbe)
+		h.wantLeftEdits([]string{staleEditsCommit}, "", "once the second window ends")
+		h.rt.AnswerAdoptWorkingCopy(runtime.Adoption{})
+		h.observe(runtime.Alive)
+		if sent := h.wantPrompts(1)[0]; !namesTheEdits(sent.Message) {
+			t.Fatalf("the next prompt was %q, want it naming %s", sent.Message, staleEditsCommit)
+		}
 	})
 }
 

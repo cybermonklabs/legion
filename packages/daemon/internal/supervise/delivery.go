@@ -1376,8 +1376,9 @@ func renderedID(was string, news, held []byte) string {
 // the send that follows carries, and a failed write leaves memory as the record holds it. The one
 // other rewrite of a held task, leftEdits' new id, runs in the other order, memory first and a
 // failed write settled later: it runs once the send is under way, and the commits it records on
-// the claim are named by that one adoption alone, so memory must keep them whether the write
-// holds or not.
+// the claim are named by that one adoption alone, so a write the rule owes keeps them and is made
+// again at the next decision, and a refused one carries them across the rebuild and writes them
+// again once the claim's row is read (reread).
 func (m *Machine) rewritePending(ctx context.Context, id, task string, kept, news []byte) error {
 	next := *m.claim.Pending
 	next.ID, next.Task, next.Kept, next.News = id, task, kept, news
@@ -2068,30 +2069,33 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 		// decision share one fresh context, one after another.
 		working := m.worker()
 		var err error
+		ended := false
 		if adopting {
 			var edits []string
 			edits, err = m.adopt(working, role, loc, &d)
 			if len(edits) > 0 {
-				next, text, ok, refused := m.leftEdits(working, send, edits)
-				if ok {
+				next, text, outcome := m.leftEdits(working, send, edits)
+				switch outcome {
+				case leftEditsRewritten:
 					d, prompt = next, text
-				}
-				if err == nil {
-					err = refused
+				case leftEditsEnded:
+					ended = true
 				}
 			}
 		}
-		if err == nil {
-			sending, cancel := context.WithTimeout(working, m.deps.Timeouts.RPC)
-			err = conn.Prompt(sending, d.ID, prompt)
-			cancel()
-		}
-		var ev Event = PromptAcked{Claim: token, Generation: generation, DeliveryID: d.ID}
-		if err != nil {
-			ev = PromptRefused{Claim: token, Generation: generation, DeliveryID: d.ID, Err: err}
-		}
-		if err := m.Handle(working, ev); err != nil {
-			m.log.Error("supervise: prompt outcome", "delivery", d.ID, "error", err)
+		if !ended {
+			if err == nil {
+				sending, cancel := context.WithTimeout(working, m.deps.Timeouts.RPC)
+				err = conn.Prompt(sending, d.ID, prompt)
+				cancel()
+			}
+			var ev Event = PromptAcked{Claim: token, Generation: generation, DeliveryID: d.ID}
+			if err != nil {
+				ev = PromptRefused{Claim: token, Generation: generation, DeliveryID: d.ID, Err: err}
+			}
+			if err := m.Handle(working, ev); err != nil {
+				m.log.Error("supervise: prompt outcome", "delivery", d.ID, "error", err)
+			}
 		}
 		m.mu.Lock()
 		m.goroutines--
@@ -2309,19 +2313,69 @@ func (l LeftEdits) with(commits []string, delivery string, at time.Time) LeftEdi
 	return LeftEdits{Commits: held, At: at, Delivery: delivery}
 }
 
+// carriedEdits is the stale-adoption commits that leftEdits could not record on the claim's row —
+// because the store refused its write, or because a read of the row was owed (rereadWait) — kept
+// on Machine across rebuilds so reread can re-record them once a read lands. The zero value is no
+// carry: commits is empty.
+type carriedEdits struct {
+	commits  []string
+	delivery string
+	at       time.Time
+}
+
+// with adds commits, from the adoption of delivery answering at at, to c, keeping every commit
+// already carried, each once, in order.
+func (c carriedEdits) with(commits []string, delivery string, at time.Time) carriedEdits {
+	held := slices.Clone(c.commits)
+	for _, commit := range commits {
+		if !slices.Contains(held, commit) {
+			held = append(held, commit)
+		}
+	}
+	return carriedEdits{commits: held, delivery: delivery, at: at}
+}
+
+// heldBy is whether every commit c carries is already recorded in l (whether told or not), false
+// when c carries nothing.
+func (c carriedEdits) heldBy(l LeftEdits) bool {
+	if len(c.commits) == 0 {
+		return false
+	}
+	for _, commit := range c.commits {
+		if !slices.Contains(l.Commits, commit) {
+			return false
+		}
+	}
+	return true
+}
+
+// leftEditsOutcome is what leftEdits tells startSend's goroutine to do next.
+type leftEditsOutcome int
+
+const (
+	// leftEditsUnchanged leaves the send as it was: the task is no longer this send's, and the
+	// write of the claim's record was not refused.
+	leftEditsUnchanged leftEditsOutcome = iota
+	// leftEditsRewritten moves the send onto the pending task's new id and recomposed prompt.
+	leftEditsRewritten
+	// leftEditsEnded ends the send without prompting or posting an outcome: the write was refused
+	// by the store, or a read of the claim's row was owed (rereadWait).
+	leftEditsEnded
+)
+
 // leftEdits records on the claim the commits in which the adoption of send, bringing a stale
 // working copy up to date, left the edits that no jj command had recorded, which are no longer on
-// disk (LeftEdits), and answers the delivery and the prompt send goes on with: the pending task
-// under a new id, and its prompt composed again (compose), which carries the record's sentence
-// (staleEditsSentence, Delivery.message). The sentence is the claim's from here on and not the
-// task's: every prompt the claim is sent carries it until a turn takes one that did
-// (confirmCarrying). That is every later send of this task — after a refusal, a busy answer or a
-// daemon restart — where the adoption of each, of a working copy that is up to date by then,
-// names no commit; and, where this task is dropped or replaced before a prompt of it reaches the
-// agent, the next task the claim is given. It is composed at each send after the render of the
-// task's news (currentNews), so no render drops it. The new id keeps the shim's dedupe by id
-// (shimwire's Dedupe) from answering the new text from its record of the old, and send takes it,
-// so the outcome send posts is the pending task's (fenceOutcome).
+// disk (LeftEdits), and answers the delivery, the prompt and what startSend's goroutine does next
+// (leftEditsOutcome): the pending task under a new id and its prompt composed again (compose),
+// which carries the record's sentence (staleEditsSentence, Delivery.message). The sentence is the
+// claim's from here on and not the task's: every prompt the claim is sent carries it until a turn
+// takes one that did (confirmCarrying). That is every later send of this task — after a refusal,
+// a busy answer or a daemon restart — where the adoption of each, of a working copy that is up to
+// date by then, names no commit; and, where this task is dropped or replaced before a prompt of it
+// reaches the agent, the next task the claim is given. It is composed at each send after the
+// render of the task's news (currentNews), so no render drops it. The new id keeps the shim's
+// dedupe by id (shimwire's Dedupe) from answering the new text from its record of the old, and
+// send takes it, so the outcome send posts is the pending task's (fenceOutcome).
 //
 // A record still untold keeps its commits and takes these after them (LeftEdits.with). No prompt
 // sent before carried these words, so the mark of such a prompt goes (Machine.carried), as
@@ -2329,38 +2383,60 @@ func (l LeftEdits) with(commits []string, delivery string, at time.Time) LeftEdi
 // record. The claim and the task are written as memory holds them, and a write that failed for a
 // cause the rule owes is written again at the next decision (saved, claimWriteFailed): the commits
 // are named once, by this adoption, and a write that waited for the store to take it would lose
-// them. A write the rule refuses ends the send instead: refused answers it, read before unlock
-// builds the machine again over the claim's row (settleRefusal), and send prompts nothing and
-// posts that refusal as its outcome, which the rebuilt claim, holding no send, fences as a daemon
-// start would (fenceOutcome): stale where it names the task's new id, which the row never took.
+// them.
+//
+// A write the rule refuses, in either branch, ends the send (leftEditsEnded): unlock builds the
+// machine again over the claim's row (settleRefusal), and send prompts nothing and posts no
+// outcome at all. Because the row read again does not hold these commits, the machine carries them
+// across the rebuild (Machine.carriedEdits), logs one Error line naming them, and re-records and
+// writes them once a read lands (reread). While a read of the claim's row is already owed
+// (rereadWait), leftEdits touches neither the claim nor the store: it carries the commits, logs
+// one Error line naming them, and ends the send (leftEditsEnded).
 //
 // It is a decision of the send's goroutine, made under the machine's lock and ended by unlock as
 // every decision is. The record is the claim's whatever became of the send. The task moves to a
 // new id only on the one condition that send is still the pending task's: no outcome has ended
 // it and the task it was made for is still pending at the generation it was made at. A send that
-// is not goes on as it was (ok false), and its outcome is fenced as ever; the claim is written
-// with its record, and the next prompt it is sent names the commits.
-func (m *Machine) leftEdits(ctx context.Context, send *sending, commits []string) (next Delivery, prompt string, ok bool, refused error) {
+// is not goes on as it was (leftEditsUnchanged), and its outcome is fenced as ever; the claim is
+// written with its record, and the next prompt it is sent names the commits.
+func (m *Machine) leftEdits(ctx context.Context, send *sending, commits []string) (next Delivery, prompt string, outcome leftEditsOutcome) {
 	m.mu.Lock()
 	defer m.unlock()
-	m.claim.LeftEdits = m.claim.LeftEdits.with(commits, send.id, m.deps.Clock.Now())
+	now := m.deps.Clock.Now()
+	if err := m.rereadWait(); err != nil {
+		m.carriedEdits = m.carriedEdits.with(commits, send.id, now)
+		m.log.Error("supervise: a read of the claim's row is owed, so the commits the adoption left the edits in were not written; no prompt names them yet; the claim carries them and writes them again once its row is read, and a daemon restart before that loses them",
+			"delivery", send.id, "editsCommits", commits, "error", err)
+		return Delivery{}, "", leftEditsEnded
+	}
+	m.claim.LeftEdits = m.claim.LeftEdits.with(commits, send.id, now)
 	m.carried.leftEdits = false
 	p := m.claim.Pending
 	if m.send != send || p == nil || p.ID != send.id || send.generation != m.claim.Generation {
-		if err := m.persist(ctx); err != nil {
+		err := m.persist(ctx)
+		if refused := m.refused(); refused != nil {
+			m.carriedEdits = m.carriedEdits.with(commits, send.id, now)
+			m.log.Error("supervise: the store refused the write of the commits the adoption left the edits in; no prompt names them yet; the claim carries them and writes them again once its row is read, and a daemon restart before that loses them",
+				"delivery", send.id, "pending", pendingID(p), "editsCommits", commits, "error", refused)
+			return Delivery{}, "", leftEditsEnded
+		}
+		if err != nil {
 			m.log.Warn("supervise: the claim that records the commits the adoption left the edits in was not written",
 				"error", err)
 		}
 		m.log.Warn("supervise: the adoption left the edits no jj command had recorded in a commit, and the task it was made for is no longer this send's; the claim's next prompt names the commit",
 			"delivery", send.id, "pending", pendingID(p), "editsCommits", commits)
-		return Delivery{}, "", false, m.refused()
+		return Delivery{}, "", leftEditsUnchanged
 	}
 	next = *p
 	next.ID = rotateTaskID(p.ID)
 	*m.claim.Pending = next
 	if err := m.saved(m.claimWriteFailed(m.pendingWriteMethod(), m.putClaimAndPending(ctx))); err != nil {
-		if refused = m.refused(); refused != nil {
-			return next, "", true, refused
+		if refused := m.refused(); refused != nil {
+			m.carriedEdits = m.carriedEdits.with(commits, send.id, now)
+			m.log.Error("supervise: the store refused the write of the commits the adoption left the edits in; no prompt names them yet; the claim carries them and writes them again once its row is read, and a daemon restart before that loses them",
+				"delivery", send.id, "editsCommits", commits, "error", refused)
+			return Delivery{}, "", leftEditsEnded
 		}
 		m.log.Warn("supervise: the claim that records the commits the adoption left the edits in, and its task under a new id, were not written; they are written again at the next decision",
 			"delivery", next.ID, "error", err)
@@ -2372,7 +2448,7 @@ func (m *Machine) leftEdits(ctx context.Context, send *sending, commits []string
 	send.id = next.ID
 	m.log.Info("supervise: the adoption brought a stale working copy up to date and left the edits no jj command had recorded in a commit; the task names it",
 		"delivery", next.ID, "was", was, "issue", m.claim.Issue, "editsCommits", commits)
-	return next, m.compose(next), true, nil
+	return next, m.compose(next), leftEditsRewritten
 }
 
 // compose is d's prompt as message composes it, and records which of the claim's untold records
