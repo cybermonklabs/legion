@@ -1188,11 +1188,11 @@ echo "case: one walk reads each local composite action once, through a diamond 1
 # The verdict is how many times the check opens an action.yml, its work, not a time: a walk that
 # read an action once for each path to it would read d13 2^12 times, and a cycle a walk did not end
 # would never finish.
-# count_reads <root>: a sitecustomize.py in the fixture's .github/scripts, which Python imports at
+# record_reads <root>: a sitecustomize.py in the fixture's .github/scripts, which Python imports at
 # its start since the script puts that folder on PYTHONPATH: an audit hook that notes each open of
 # a file named action.yml or action.yaml and, at exit, writes each one's path, a line each, to
 # <root>/action-reads.
-count_reads() {
+record_reads() {
   cat > "$1/.github/scripts/sitecustomize.py" <<'PY'
 import atexit
 import os
@@ -1218,8 +1218,8 @@ sys.addaudithook(note)
 atexit.register(write)
 PY
 }
-# reads_of <root>: how many opens count_reads wrote, or `none` when it wrote no file, so a check
-# for 0 cannot pass on a hook that never ran.
+# reads_of <root>: how many opens the hook of record_reads noted, or `none` when the hook wrote no
+# file, so a check for 0 cannot pass on a hook that never ran.
 reads_of() {
   if [ -f "$1/action-reads" ]; then
     echo $(($(wc -l <"$1/action-reads")))
@@ -1244,7 +1244,7 @@ diamond() {
 }
 root=$(fixture walk-diamond)
 diamond "$root"
-count_reads "$root"
+record_reads "$root"
 mutate "$root/$RELEASE" $'      - run: echo hello\n' $'      - uses: ./.github/actions/d01\n'
 run_check "$root"
 reads=$(reads_of "$root")
@@ -1253,7 +1253,7 @@ check "one walk reads each of the 13 actions once (read: $reads)" "$(is "$reads"
 
 root=$(fixture walk-diamond-names)
 diamond "$root"
-count_reads "$root"
+record_reads "$root"
 mutate "$root/$NOTES_NAMES" $'      - name: Check the entries name nothing private\n' $'      - uses: ./.github/actions/d01\n      - name: Check the entries name nothing private\n'
 run_check "$root"
 reads=$(reads_of "$root")
@@ -1270,7 +1270,7 @@ printf 'name: outside\nruns:\n  using: composite\n  steps:\n    - shell: bash\n 
   > "$work/beside-checkout/action.yml"
 
 root=$(fixture outside-dotdot)
-count_reads "$root"
+record_reads "$root"
 mutate "$root/$RELEASE" $'      - run: echo hello\n' $'      - uses: ./../beside-checkout\n'
 run_check "$root"
 reads=$(reads_of "$root")
@@ -1280,7 +1280,7 @@ check "makes the job a build job, naming the folder outside the checkout" \
 check "never reads its action.yml (read: $reads)" "$(is "$reads" 0)"
 
 root=$(fixture outside-symlink)
-count_reads "$root"
+record_reads "$root"
 mkdir -p "$root/.github/actions"
 ln -s "$work/beside-checkout" "$root/.github/actions/beside"
 mutate "$root/$RELEASE" $'      - run: echo hello\n' $'      - uses: ./.github/actions/beside\n'
@@ -1291,8 +1291,20 @@ check "names the linked folder as outside the checkout" \
   "$(contains "$out" "uses './.github/actions/beside', which is outside the repository's checkout")"
 check "never reads its action.yml (read: $reads)" "$(is "$reads" 0)"
 
+# A link that loops is a folder this check cannot read, reported as one, not a crash (Python
+# 3.12's Path.resolve raises on a loop).
+root=$(fixture loop-symlink)
+mkdir -p "$root/.github/actions"
+ln -s loop "$root/.github/actions/loop"
+mutate "$root/$RELEASE" $'      - run: echo hello\n' $'      - uses: ./.github/actions/loop\n'
+run_check "$root"
+check "a symbolic link that loops: exits 1" "$(is "$status" 1)"
+check "names it as an action with no action.yml" \
+  "$(contains "$out" "uses './.github/actions/loop', which has no action.yml in the checkout for this check to read")"
+check "reports it, not a traceback" "$(is "$(contains "$out" "Traceback")" false)"
+
 root=$(fixture outside-names)
-count_reads "$root"
+record_reads "$root"
 mutate "$root/$NOTES_NAMES" $'      - name: Check the entries name nothing private\n' $'      - uses: ./../beside-checkout\n      - name: Check the entries name nothing private\n'
 run_check "$root"
 reads=$(reads_of "$root")

@@ -111,18 +111,17 @@
 # The
 # classification is of a command a step runs, never of a word a comment or another command's
 # argument holds: a script named only that way is no exemption. A step whose `uses:` is a local
-# action and no DEPENDENCY_USES entry is read through that action's action.yml: a composite
-# action's steps are read as a job's steps are (each `run:` under its own `shell:`), and any other
-# kind of action, or one this check cannot read, runs dependency code. Each step's walk reads each
-# local action folder once, so a cycle ends and nesting costs one read per action; a folder outside
-# the checkout, with `..` and symbolic links resolved, is one this check cannot read and never
-# reads. Command position is found
-# by `.github/scripts/shell_commands.py#commands_of`, whose docstring gives the rules it reads a
-# `run:` by, as bash does: comments, quotes, line joins, substitutions, redirections, the
-# assignments and keywords before a command, and an interpreter, `-c` or `eval` looked through. A
-# variable in command position (`"$tool" build`), a command behind `xargs` or `nohup`, or a
-# program not on the list passes here; the job-level tripwire (`release-push.sh no-credential`)
-# and review hold the rest.
+# action and no DEPENDENCY_USES entry is read through that action's action.yml: a composite action's
+# steps are read as a job's steps are (each `run:` under its own `shell:`), and any other kind of
+# action, or one this check cannot read, runs dependency code. Each step's walk reads each local
+# action folder once, so a cycle ends and nesting costs one read per action; a folder outside the
+# checkout, with `..` and symbolic links resolved, is one this check cannot read and never reads.
+# Command position is found by `.github/scripts/shell_commands.py#commands_of`, whose docstring
+# gives the rules it reads a `run:` by, as bash does: comments, quotes, line joins, substitutions,
+# redirections, the assignments and keywords before a command, and an interpreter, `-c` or `eval`
+# looked through. A variable in command position (`"$tool" build`), a command behind `xargs` or
+# `nohup`, or a program not on the list passes here; the job-level tripwire (`release-push.sh
+# no-credential`) and review hold the rest.
 #
 # What this check is for, so it is held to the right bar: it pins the release workflows' shape
 # against drift — a later well-meant edit that puts dependency code, a cache or a credential in the
@@ -149,6 +148,7 @@ cd "$(dirname "$0")/../.."
 
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts python3 <<'PY'
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -356,34 +356,38 @@ NO_SCOPE = Mapping()
 NO_SCOPE.lines = {}
 
 
-def local_action_code(uses: str, read: set[Path]) -> str | None:
+def local_action_code(uses: str, seen: set[Path]) -> str | None:
     """How a local action runs dependency code, read off its action.yml in the checkout: each step
     of a composite action as dependency_code reads a job's step, under no job or workflow default;
-    any other kind of action, or one this check cannot read, as dependency code itself. read is
-    the walk's set of folders read (composite_steps), so an action read before adds nothing."""
-    steps, unread = composite_steps(uses, read)
+    any other kind of action, or one this check cannot read, as dependency code itself. seen holds
+    the folders the step's walk has visited (composite_steps), so an action visited before adds
+    nothing."""
+    steps, unread = composite_steps(uses, seen)
     if unread:
         return unread
     found = []
     for index, step in enumerate(steps):
         if isinstance(step, Mapping):
-            if what := dependency_code(step, NO_SCOPE, NO_SCOPE, read):
+            if what := dependency_code(step, NO_SCOPE, NO_SCOPE, seen):
                 found.append(f"{describe(step, index)} {what}")
     return "; ".join(found) or None
 
 
-def composite_steps(uses: str, read: set[Path]) -> tuple[list, str | None]:
+def composite_steps(uses: str, seen: set[Path]) -> tuple[list, str | None]:
     """A local action's steps, read off its action.yml in the checkout, or none and why it cannot
     be read as a composite action's (a folder outside the checkout, with `..` and symbolic links
     resolved, which it never opens; no action.yml; YAML that does not parse; another kind of
-    action). The one reader local_action_code and action_uses share: read holds the folders the
-    step's walk has read, so each is read once and one read before gives no steps and no reason."""
-    directory = (CHECKOUT / uses).resolve()
+    action). The one reader local_action_code and action_uses share: seen holds the folders the
+    step's walk has visited, each one entered before its action.yml is looked for, so each is read
+    once and one visited before gives no steps and no reason. os.path.realpath, unlike
+    Path.resolve on Python 3.12, raises nothing on a symbolic-link loop: such a folder has no
+    action.yml to read."""
+    directory = Path(os.path.realpath(CHECKOUT / uses))
     if not directory.is_relative_to(CHECKOUT):
         return [], "is outside the repository's checkout"
-    if directory in read:
+    if directory in seen:
         return [], None
-    read.add(directory)
+    seen.add(directory)
     files = [directory / name for name in ("action.yml", "action.yaml") if (directory / name).is_file()]
     if not files:
         return [], "has no action.yml in the checkout for this check to read"
@@ -398,33 +402,33 @@ def composite_steps(uses: str, read: set[Path]) -> tuple[list, str | None]:
     return list(runs.get("steps") or []), None
 
 
-def action_uses(uses: str, read: set[Path]) -> list[str]:
+def action_uses(uses: str, seen: set[Path]) -> list[str]:
     """The remote actions a step's `uses:` brings into its job: itself, or, for a local composite
     action, every remote `uses:` of its steps at any depth, each action read once in the step's
     walk (composite_steps). A local action this check cannot read brings one entry that names it
     and why, which no allow-list holds."""
     if not uses.startswith("./"):
         return [uses]
-    steps, unread = composite_steps(uses, read)
+    steps, unread = composite_steps(uses, seen)
     if unread:
         return [f"{uses} ({unread})"]
     found = []
     for step in steps:
         if isinstance(step, Mapping) and isinstance(step.get("uses"), str):
-            found += action_uses(step["uses"], read)
+            found += action_uses(step["uses"], seen)
     return found
 
 
-def dependency_code(step: Mapping, job: Mapping, workflow: Mapping, read: set[Path]) -> str | None:
+def dependency_code(step: Mapping, job: Mapping, workflow: Mapping, seen: set[Path]) -> str | None:
     """How the step runs dependency code (`runs 'bun'`, `uses 'actions/setup-go@…'`, `runs its body
     under shell 'python', not bash or sh`, `uses './.github/actions/x', whose step …`), or None.
-    read is the walk's set of local action folders read (composite_steps)."""
+    seen holds the local action folders the step's walk has visited (composite_steps)."""
     found = []
     uses = step.get("uses")
     if isinstance(uses, str) and uses.lower().startswith(DEPENDENCY_USES):
         found.append(f"uses '{uses}'")
     elif isinstance(uses, str) and uses.startswith("./"):
-        if what := local_action_code(uses, read):
+        if what := local_action_code(uses, seen):
             joined = "whose" if what.startswith("step") else "which"
             found.append(f"uses '{uses}', {joined} {what}")
     run = step.get("run")
