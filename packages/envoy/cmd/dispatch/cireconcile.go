@@ -153,9 +153,8 @@ func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 const ciVerifyWatchEnd = 5 * time.Second
 
 // newCIVerifyWatch is the process's one watch of the CI verify requests (cistore.VerifyWatch),
-// which the first verify pass that lists them makes and which follows the bucket from then on, in
-// place of a watch of their own for each listing, each of which walked the bucket's stream from its
-// oldest verify key. Its watcher logs as the reconcile's writers do.
+// which the first verify pass that lists them makes and which follows the bucket from then on. Its
+// watcher logs as the reconcile's writers do.
 func newCIVerifyWatch() *cistore.VerifyWatch {
 	return cistore.NewVerifyWatch(logging.New("ci-reconcile"))
 }

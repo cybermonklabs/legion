@@ -46,9 +46,15 @@ func (w *Watcher) readAgainLater(generation uint64, cause string) {
 }
 
 // armReread arms the re-read of generation's bucket (reread) after delay, under mu, in place of
-// any armed before. cause names it in the line a failed re-read logs.
+// any armed before. cause names it in the line a failed re-read logs. A watcher with a re-read
+// backoff (WithRereadBackoff) waits by it instead of delay, and counts the re-read toward the next
+// one's wait until a read completes (completeRead).
 func (w *Watcher) armReread(generation uint64, delay time.Duration, cause string) {
 	w.clearRereadArm()
+	if w.rereadBackoff.Max > 0 {
+		delay = w.rereadBackoff.Wait(w.rereads)
+		w.rereads++
+	}
 	w.rereadTimer = w.after(delay, func() { w.reread(generation, cause) })
 }
 

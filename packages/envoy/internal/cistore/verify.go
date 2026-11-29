@@ -251,11 +251,11 @@ func streamIdentity(ctx context.Context, kv bus.KeyValue) (int64, error) {
 // it holds it at, the episode it asks for, and the identity of the stream it was read in: what an
 // answer to it carries (MarkVerified). It lists them from the process's one watch of them
 // (VerifyWatch), which the first listing makes and every later one reads, within ctx and
-// recordWait. A listing waits for the watch's first read of the requests, and one while the watch
-// does not follow its bucket -- a read of it again under way, after a bucket deleted and created
-// again -- is an error, as a watch that ended before it had delivered every request was. The watch
-// follows the bucket a moment behind its writes, so a request written as a listing runs may be
-// listed only by the next one.
+// recordWait. A listing waits for the watch's first read of the requests, and answers an error
+// while the watch does not follow its bucket: a read of the bucket whole under way or armed after
+// one of the six events VerifyWatch names, or an ended watcher whose next attempt to be made again
+// the backoff holds back. The watch follows the bucket a moment behind its writes, so a request
+// written as a listing runs may be listed only by the next one.
 func (w *Writer) VerifyRequests(ctx context.Context) ([]contracts.CIVerifyRequest, error) {
 	ctx, cancel := context.WithTimeout(ctx, recordWait)
 	defer cancel()

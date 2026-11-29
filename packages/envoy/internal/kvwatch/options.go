@@ -27,6 +27,33 @@ func WithKeys(keys string) Option {
 	return func(w *Watcher) { w.keys = keys }
 }
 
+// Backoff is a wait that grows with each try: First before the first, doubled at each try after
+// it, and never more than Max.
+type Backoff struct {
+	First, Max time.Duration
+}
+
+// Wait is how long to wait before try n, counting from 0.
+func (b Backoff) Wait(n int) time.Duration {
+	wait := b.First
+	for ; n > 0 && wait < b.Max; n-- {
+		wait *= 2
+	}
+	return min(wait, b.Max)
+}
+
+// WithRereadBackoff has every re-read the watcher arms wait by backoff, in place of the fixed
+// rereadDelay (and of no wait at all for a bucket a read of its stream found recreated): the n-th
+// re-read armed since the last read that completed waits backoff.Wait(n). Each re-read of a watcher
+// is a new watch of the bucket's last message on each key, which the server serves by walking the
+// stream from the oldest matching message, so a re-read that keeps failing -- a scan that keeps
+// timing out, a stream that answers a watch's create and not its completion check -- would walk it
+// every few seconds for as long as the failure lasts. A read that completes starts the backoff
+// again. Without this option a watcher re-reads at the fixed delays, as the listener's caches do.
+func WithRereadBackoff(backoff Backoff) Option {
+	return func(w *Watcher) { w.rereadBackoff = backoff }
+}
+
 // Timer is a pending wait an AfterFunc armed, which a repair that worked, or a read that made the
 // wait moot, stops. *time.Timer is one.
 type Timer interface{ Stop() bool }

@@ -9,13 +9,19 @@ body: |-
   every hub server's memory grew 60 to 170 MiB an hour from the first verify pass, and listings
   missed their 4-second bound more often as the walk grew. Each Dispatch process now keeps one
   watch of the verify keys for its life (`cistore.VerifyWatch`), which the first pass makes and
-  which follows every put and delete; every pass lists from it. The watch walks the bucket once,
-  when the process makes it, resumes after a NATS reconnect at the record after the last one it
-  delivered, and is made again only for a bucket deleted and created again, or once it has ended.
-  The shutdown deletes its consumer. A request that `DoneVerifying` deleted, or found gone, leaves
-  the watch at once, so one removed with no delete marker is not listed again. The watch follows
-  the bucket a moment behind its writes, so a request written as a pass lists may be listed only
-  by the next pass.
+  which follows every put and delete; every pass lists from it. Six events make a new watch, a
+  walk of the bucket whole: the bucket deleted and created again; the watcher ended; a read whose
+  scan delivers nothing for 10 seconds; a read whose completion check cannot read the stream;
+  reads of the stream failing without a break for 30 minutes; and a read of the stream answered
+  "stream not found" for the stream the watch reads. Each waits a backoff of 5 seconds, doubled up
+  to 2 minutes and started again once a read completes (`kvwatch.WithRereadBackoff`, which the
+  listener's caches do not set), so a hub that stalls or flaps costs each process at most one walk
+  every 2 minutes. After a NATS reconnect, nats.go makes the watch's consumer again from the
+  record after the last verify record it delivered, and the server walks every block written since
+  then. The shutdown deletes the consumer. A request that `DoneVerifying` deleted, or found gone,
+  leaves the watch at once, so one removed with no delete marker is not listed again. The watch
+  follows the bucket a moment behind its writes, so a request written as a pass lists may be
+  listed only by the next pass.
 time: 2026-11-28T22:57:31Z
 custom:
     Issue: ci-verify-watch

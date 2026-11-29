@@ -18,21 +18,37 @@ import (
 
 // VerifyWatch is the one watch of the verify requests (verifyRequestKeys) that a process answering
 // them keeps for its life: Dispatch's CI reconcile, whose every Writer lists the requests from it
-// (OpenWriter, Writer.VerifyRequests). A listing that made a watch of its own, as each listing did
-// before, walked the bucket's stream from its oldest verify key to its end on the server that
-// held the watch's consumer: the bucket keeps one message per key, so a watch of each key's last
-// message starts at the stream's first sequence, and every answered request leaves a delete marker
-// for the bucket's TTL. A watch that follows the bucket walks it once, when it is made, and then
-// reads only what the bucket takes.
+// (OpenWriter, Writer.VerifyRequests). The bucket keeps one message per key, so a new watch of each
+// key's last message starts at the stream's first sequence, and every answered request leaves a
+// delete marker for the bucket's TTL: the server serves each new watch by walking the stream from
+// its oldest verify message to its end, on the server that holds the watch's consumer.
 //
 // The watch is a kvwatch.Watcher of the verify keys alone (kvwatch.WithKeys), which the first
-// listing makes and which follows every put and every delete the bucket takes. nats.go's ordered
-// consumer carries it across a reconnect, and across a missed idle heartbeat, from the record after
-// the last one it delivered, with no new walk, so nothing makes it again for either. It is made
-// again only where it cannot go on: the watcher finds a bucket deleted and created again by itself
-// and reads the new one (kvwatch's stream probe), and a listing that finds the watcher ended -- its
-// connection closed, or its bucket gone -- makes it again on the writer's connection, once a
-// listing at most, which the verify loop makes every five seconds (list).
+// listing makes and which follows every put and every delete the bucket takes. These six events
+// walk the bucket whole again, each a new watch from the oldest verify message:
+//   - the bucket deleted and created again, which the watcher's stream probe finds;
+//   - the watcher ended: its connection closed, or nats.go met a failure it does not retry while it
+//     made its ordered consumer again;
+//   - a read whose scan delivers nothing for kvwatch.ScanIdleTimeout (10 s);
+//   - a read whose completion check cannot read the bucket's stream;
+//   - reads of the stream failing without a break for longer than the stale bound
+//     (verifyStaleBound), after which the copy stops following until a read completes;
+//   - a read of the stream answered "stream not found" for the stream the watch reads, which leaves
+//     the copy not following until a listing makes the watcher again.
+//
+// The four the watcher handles itself -- the recreated bucket, the idle scan, the failed completion
+// check and the stale bound -- are re-reads, each waiting verifyRereads: 5 s, doubled at each
+// re-read up to 2 minutes, and from 5 s again once a read completes. The ended watcher and the
+// "stream not found" probe are made again by a listing
+// (list), on the writer's connection, waiting the same backoff between attempts, from the first
+// again once a listing finds the copy following. So a hub that stalls or flaps costs each process
+// at most one walk every 2 minutes, not one a pass.
+//
+// Anything else nats.go rides out without a new watch: after a reconnect, or idle heartbeats
+// missing for a whole check, its ordered consumer is made again starting at the record after the
+// last verify record it delivered. The server walks the stream from there, every block written
+// since that record, which is little while requests arrive every few seconds and more after a quiet
+// spell.
 //
 // End ends it at the process's shutdown.
 type VerifyWatch struct {
@@ -50,14 +66,37 @@ type VerifyWatch struct {
 	// read swept every request it did not deliver.
 	requests kvwatch.Copy[contracts.CIVerifyRequest]
 	stream   time.Time
+	// repairs counts the attempts to make the watcher again since a listing last found the copy
+	// following, and repairAt is when the next may be made (repair).
+	repairs  int
+	repairAt time.Time
 }
+
+// verifyRereads is how long the watch waits before each walk of the bucket it makes again while it
+// does not follow it: the watcher's re-reads (kvwatch.WithRereadBackoff) and a listing's repairs
+// (repair) alike.
+var verifyRereads = kvwatch.Backoff{First: 5 * time.Second, Max: 2 * time.Minute}
+
+// verifyStaleBound is how long reads of the bucket's stream may fail without a break before the
+// copy stops following and is read whole again (kvwatch.WithStaleBound), in place of kvwatch's 2
+// minutes. A copy that follows while those reads fail can follow a bucket created again, which
+// nothing finds until a read answers. For this copy that costs no wrong answer: a request it lists
+// carries the identity of the stream its last complete read read, and MarkVerified refuses an
+// answer of any other stream. A walk after the outage would cost more than the resume nats.go makes
+// of its ordered consumer, which starts later in the stream, so an outage shorter than this bound
+// costs no walk.
+const verifyStaleBound = 30 * time.Minute
 
 // errVerifyWatchEnded is a listing's refusal once the process has ended its watch (End).
 var errVerifyWatchEnded = errors.New("cistore: the watch of the verify requests has ended")
 
 // errVerifyWatchBehind is a listing's refusal while the watch does not follow its bucket: a read of
-// it is under way again, after a bucket deleted and created again.
+// the bucket whole is under way or armed, after one of the events VerifyWatch names.
 var errVerifyWatchBehind = errors.New("cistore: the watch of the verify requests is reading them again, and does not follow the bucket yet")
+
+// errVerifyWatchDown is a listing's refusal while the watcher has ended, or its copy needs a read
+// nothing has begun, and the backoff holds back the next attempt to make it again (repair).
+var errVerifyWatchDown = errors.New("cistore: the watch of the verify requests does not follow the bucket")
 
 // NewVerifyWatch returns the watch of the verify requests a process keeps, which watches nothing
 // until a writer bound over it lists them. Its watcher logs through logger.
@@ -86,17 +125,17 @@ func decodeVerifyRequest(entry kvwatch.Entry) (contracts.CIVerifyRequest, bool, 
 // list answers every request the copy holds, oldest first, each carrying the identity of the stream
 // it was read in, within ctx. kv is the writer's handle, on the connection its process holds now:
 // the first listing makes the watcher on it, and a listing that finds the watcher ended, or its copy
-// in need of a read that nothing has begun, makes it again on kv's connection. A listing waits for
-// the watcher's first read of the requests, and answers an error while the copy does not follow its
-// bucket.
+// in need of a read that nothing has begun, makes it again on kv's connection (repair). A listing
+// waits for the watcher's first read of the requests, and answers an error while the copy does not
+// follow its bucket.
 func (v *VerifyWatch) list(ctx context.Context, kv bus.KeyValue) ([]contracts.CIVerifyRequest, error) {
 	watcher, err := v.watcherOn(kv)
 	if err != nil {
 		return nil, err
 	}
 	if watcher.Err() != nil || watcher.NeedsRead() {
-		if err := watcher.Rewatch(ctx, kv.Conn()); err != nil {
-			return nil, fmt.Errorf("cistore: the watch of the verify requests ended, and making it again failed: %w", err)
+		if err := v.repair(ctx, watcher, kv); err != nil {
+			return nil, err
 		}
 	}
 	if err := watcher.WaitComplete(ctx); err != nil {
@@ -107,6 +146,7 @@ func (v *VerifyWatch) list(ctx context.Context, kv bus.KeyValue) ([]contracts.CI
 	if !watcher.Following() {
 		return nil, errVerifyWatchBehind
 	}
+	v.repairs = 0
 	stream := v.stream.UnixNano()
 	requests := make([]contracts.CIVerifyRequest, 0, v.requests.Len())
 	for _, request := range v.requests.All() {
@@ -115,6 +155,26 @@ func (v *VerifyWatch) list(ctx context.Context, kv bus.KeyValue) ([]contracts.CI
 	}
 	slices.SortFunc(requests, func(a, b contracts.CIVerifyRequest) int { return cmp.Compare(a.Revision, b.Revision) })
 	return requests, nil
+}
+
+// repair makes watcher again on kv's connection (kvwatch.Watcher.Rewatch), a walk of the bucket
+// whole, unless the backoff (verifyRereads) holds it back: the attempts after the first wait 5 s,
+// doubled at each up to 2 minutes, until a listing finds the copy following.
+func (v *VerifyWatch) repair(ctx context.Context, watcher *kvwatch.Watcher, kv bus.KeyValue) error {
+	v.mu.Lock()
+	now := time.Now()
+	if now.Before(v.repairAt) {
+		at := v.repairAt
+		v.mu.Unlock()
+		return fmt.Errorf("%w; it is made again from %s", errVerifyWatchDown, at.UTC().Format(time.RFC3339))
+	}
+	v.repairAt = now.Add(verifyRereads.Wait(v.repairs))
+	v.repairs++
+	v.mu.Unlock()
+	if err := watcher.Rewatch(ctx, kv.Conn()); err != nil {
+		return fmt.Errorf("%w, and making it again failed: %w", errVerifyWatchDown, err)
+	}
+	return nil
 }
 
 // watcherOn is the watch's watcher, which it makes on kv and starts when no listing has made one
@@ -126,7 +186,11 @@ func (v *VerifyWatch) watcherOn(kv bus.KeyValue) (*kvwatch.Watcher, error) {
 		return nil, errVerifyWatchEnded
 	}
 	if v.watcher == nil {
-		v.watcher = kvwatch.New("ci verify requests", kv, verifyCache{v}, kvwatch.WithKeys(verifyRequestKeys), kvwatch.WithLogger(v.logger.Slog()))
+		v.watcher = kvwatch.New("ci verify requests", kv, verifyCache{v},
+			kvwatch.WithKeys(verifyRequestKeys),
+			kvwatch.WithRereadBackoff(verifyRereads),
+			kvwatch.WithStaleBound(verifyStaleBound),
+			kvwatch.WithLogger(v.logger.Slog()))
 		v.watcher.Start()
 	}
 	return v.watcher, nil
@@ -173,7 +237,7 @@ func (c verifyCache) BeginRead(read kvwatch.Read) {
 // own (kvwatch.Copy.Put, Apply, Evict), so its revision fence guards nothing, and a key it keeps no
 // request for -- a delete or purge marker, a value that names another head -- is forgotten whole
 // (kvwatch.Copy.Forget): every answered request leaves a marker, and the fence would otherwise hold
-// one entry for each until a read of the whole set swept it, which a watch made once never makes.
+// one entry for each until a read of the whole set swept it.
 func (c verifyCache) Apply(entry kvwatch.Entry, _ kvwatch.Read) {
 	c.v.mu.Lock()
 	defer c.v.mu.Unlock()

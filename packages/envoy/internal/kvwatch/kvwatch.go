@@ -128,6 +128,10 @@ type Watcher struct {
 	// scanIdle is how long a read's scan may deliver nothing before the read ends as timed out
 	// (idleExpired): ScanIdleTimeout unless WithScanIdleTimeout replaced it.
 	scanIdle time.Duration
+	// rereadBackoff is how long each re-read waits (WithRereadBackoff), the zero value for the fixed
+	// delays; rereads counts the re-reads armed since the last read that completed, under mu.
+	rereadBackoff Backoff
+	rereads       int
 
 	ready     chan struct{}
 	readyOnce sync.Once
@@ -827,6 +831,7 @@ func (w *Watcher) completeRead(generation uint64, read Read) {
 		w.following = true
 		w.completedOnce = true
 		w.staleSince = time.Time{}
+		w.rereads = 0
 		w.armScheduledRead(generation)
 		// The copy can be served now, so a caller waiting for one (WaitComplete) is released.
 		w.wakeComplete()
