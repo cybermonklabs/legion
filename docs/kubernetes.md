@@ -1844,7 +1844,7 @@ and its root launch takes over the Sandbox its old tree left, if the cleanup has
 the Sandbox is relabelled for the new tree (`ensureSandbox`, `internal/runtime/sandbox/relaunch.go`), and whether it is that Sandbox or one made afresh, the launch brings a new pod, with a disk of its own or on the kept volume of a relabelled Sandbox, and the roles resume from the session table.
 A role still in a turn when the old tree closed holds that close's suspension until the turn ends, and the carry's new generation can reach the issue before the close's suspend row of a role has run at all, after a stop of the old tree finished without acting (a production check's look start supersedes the linger's suspend), or before that look's start, already past its fences, brings its claim up in the old tree.
 So the move itself, a hand-over, an orphan carry or an adoption, queues a suspend of the old tree for every role of the issue (`Engine.StopLeftTree`, `internal/workflow/adopt.go`).
-Every row of the old tree serves an earlier generation, but such a suspend or tree close still stops a claim that stands in the old tree, waiting while its claim's machine is still to come (a rolling restart).
+Every row of the old tree serves an earlier generation, but such a suspend or tree close still stops a claim that stands in the old tree, waiting while its claim's machine is still to come: a claim stored with no machine of this daemon's, which a stopped daemon, or a daemon of an earlier release during an upgrade, left in the store.
 The cleanup waits on every claim still running in its tree, so a claim that no stop reached would hold it, and the old root's next run with it, until the new tree started the issue, which a carried child held on a blocker or behind the admission cap does not do.
 When the stop completes as the row runs, it makes the old tree's close rows due at once (`stopInLeftTree`, `internal/daemon/outbox.go`); a suspension held for a turn is instead picked up at the close row's next retry, at most 64 seconds on.
 Such a row releases nothing of the old tree itself: the deletes of the old tree's Sandboxes run on the close rows of the issues still in that tree, so the carried issue's lane, and its new tree's start on it, do not wait behind them.
@@ -1930,6 +1930,126 @@ A daemon of a release before migration `0058_catch_up_cursor` that runs on a dat
 Before a later release starts on that database again, set every cursor to null (`update issues set caught_up_seq = null`), or its boot catch-up replays the events the earlier daemon already applied;
 a catch-up from a null cursor replays nothing and sets the cursor to the issue's latest event on Dispatch (the comment of `0058_catch_up_cursor.up.sql` says why).
 
+### One daemon of a project on a database
+
+A daemon holds its project on its database while it runs, so a second live daemon of the same project on the same database waits for it and then stops (dispatch://INFRA-4831).
+The hold is a PostgreSQL session advisory lock: `internal/store/project_lock.go` takes, checks and releases it, and the daemon's `run` waits for it, checks it while the daemon runs and lets it go last (`internal/daemon/project_lock.go`).
+
+**When the boot takes it.**
+The boot takes the hold right after its store opens (`store.Open`), before the claims check, the migrations and the boot's `daemon_boot` row, so a refused boot has written nothing to the store.
+It takes it on a connection of its own, outside the store's pool, so a daemon holds one connection more than its `pool_max_conns`.
+That connection is made from the pool's parsed settings, never from the raw `postgres_dsn`, whose `pool_max_conns` the server would refuse.
+The key is `hashtextextended('legion.daemon:' || <project>, 0)`, taken with the one-key `pg_try_advisory_lock(bigint)`, and every later release keeps that prefix and that seed, since a daemon refuses another release's daemon only while both take the same key.
+Once the boot holds it, it logs `legion daemon took its project's hold` at info, with `project`, `host`, `pid` and `serverPid` (the hold's server session), before it migrates.
+
+**The holder's name.**
+The hold's session names its daemon in its `application_name`: `legion <project> boot <id> pid <pid> host <host>`, with the daemon's `daemon_boot` row, its process id and its host name, which in a pod is the pod's name.
+It reads `boot -` until the daemon records its boot, and the daemon then names the row on the session.
+PostgreSQL keeps 63 bytes of the name, so the host comes last, where a long name is cut.
+
+**The wait.**
+While another session holds the key, the boot tries again for 90 seconds: it waits 1, 2 and 4 seconds between its first tries and then 5 seconds between each two, 21 tries whose waits add up to 92 seconds.
+So a boot takes the hold at most 5 seconds after the daemon before it lets go.
+The wait covers the 30 seconds a deleted pod is given to stop while its ReplicaSet already starts the replacement, and the 60-second idle bound below, for a holder that went silent.
+Each wait logs `boot probe failed transiently; waiting to run it again` at warn, with `probe` `project lock` and the refusal below in `detail`, so each wait line names the holder.
+A stop while the boot waits ends the boot as a clean stop.
+
+**The refusal.**
+When the last try is refused too, `legion start` prints the refusal after `legion start:` and exits with status 1.
+The refusal is one of two texts:
+
+- `project <PROJECT> is held by another live daemon on this database: daemon_boot row <id> (started <time>), pid <pid>, host <host>, server session <server pid> since <time>`
+  names the live daemon: its `daemon_boot` row and that row's start, or `a daemon that has not recorded its boot yet` in their place; its process id and host name, from its session's name; and its server session's pid and start, from `pg_stat_activity`.
+  A part the server does not show reads `unknown`, or `an unknown time` for a time.
+  It names no other `daemon_boot` row, not even one with no end that an earlier boot left.
+
+- `the hold keys of projects <PROJECT> and <OTHER> collide on this database: …`, followed by the same holder, is the refusal where the holder's session names another project.
+  The two projects' keys are then equal: each key is a 64-bit hash, so that happens only by chance.
+
+**The check.**
+While the daemon runs, it checks its hold every 10 seconds, and each check has a bound of 5 seconds: the hold's session must answer within it, and `pg_locks` must show the key granted to that session.
+A session that does not answer, or no longer holds the key, is lost: the daemon logs `legion daemon lost its project's hold's session; it takes the hold again on a new one` at warn, with the reason in `loss`, closes that connection, and dials a new one to take the key again.
+What that take finds decides the rest:
+
+- The key is free: the daemon takes it, logs `legion daemon took its project's hold again after its session ended` at warn with the new `serverPid`, and serves on.
+
+- The session the daemon took the key on before still holds it, since the server has not ended that session yet: the daemon logs `legion daemon's project hold is still held by its own earlier session, which the server has yet to end; the next check takes it again` at warn, and the next check tries again.
+  The server ends that session at its idle bound at the latest, where it has one.
+
+- The dial or the take fails, or the store does not answer within the bound: the daemon logs `legion daemon could not take its project's hold again; the next check tries again` at warn, and the next check tries again.
+
+- Any other session holds the key, so another daemon now drives the store: the daemon logs `legion daemon lost its project's hold to another daemon` at error, with the holder's `application_name` in `holder`, and its process exits with status 1 at once.
+  It exits as a crash does, with no drain, no stamp on its `daemon_boot` row and no other write to the store: a drain lets the decisions that API routes asked for run on for up to 8 seconds, and they would write to a store the other daemon drives.
+  Its issue pods and panes go on, and the daemon that holds the project takes them over as it takes over a crashed daemon's.
+
+**The idle bound.**
+On PostgreSQL 14 and later the take sets `idle_session_timeout` to 60 seconds on the hold's session, the time of six checks.
+The server then ends a session that sends nothing for 60 seconds, whatever TCP does, so a daemon whose host was lost or whose process froze lets its project go within 60 seconds, while the checks keep a live daemon's session inside that bound.
+On an older server, or one whose version the daemon cannot read, the take sets no bound and logs `store: the server sets no idle bound on the project's hold, so a silent holder keeps the hold until TCP ends its session` at warn, with the version as the server gave it in `serverVersion`.
+There a silent holder keeps the hold until the server's TCP keepalive ends its session, and an operator can end it sooner by hand ([Clearing a hold a vanished daemon left](#clearing-a-hold-a-vanished-daemon-left)).
+
+**The release.**
+The daemon's stop stops the check first, before the drain and the boot's stamp, whichever way the stop begins: a signal, the API server's end or a start that failed.
+So while a deleted pod drains, its replacement waits on the hold, and a proxy sidecar that ends during the pod's termination is not read as a lost hold, which would end the process with its boot unstamped.
+The hold ends last, after the store's pool is closed, within 2 seconds (`lockReleaseTimeout`): the daemon runs `pg_advisory_unlock` on the hold's session, which frees the key before it answers, and then closes the session.
+Every return of the daemon's run once the hold is taken lets it go before the run returns, a boot refused after the take included, so the next boot of the project takes the hold at once.
+The stop's bounds are its budget, 10 seconds, then the NATS close's 2, the stamp's 10, the store close's 2 and the release's 2, so the daemon returns at most 26 seconds after its stop begins, inside the 30 seconds a pod is given between SIGTERM and SIGKILL.
+A process that ends any other way, by a crash or SIGKILL, ends its session, and the server frees the key as that session ends.
+
+**The route to the database.**
+`postgres_dsn` must keep one server session for each connection, for the connection's whole life: a direct route to the server, or a pool in session mode.
+A proxy that copies each client connection's bytes to a server connection of its own, as Google's `cloud-sql-proxy` does, is a direct route.
+Never route `postgres_dsn` through a pool in transaction mode (PgBouncer's `pool_mode = transaction`, or any pool that hands each transaction whichever server connection is free): a session advisory lock does not hold there, so the hold refuses no second daemon, and the daemon does not detect such a pool.
+
+**The limits.**
+
+- A daemon of a release before this one takes no hold, so nothing refuses this release's daemon beside it.
+  Before an upgrade, stop the earlier daemon: scale its Deployment to 0 and wait for its pod to go, rather than roll one image onto the other.
+
+- The hold acts on one database.
+  Two daemons of one project whose `postgres_dsn` names two databases are not refused.
+
+- A lost hold leaves a window.
+  A check sees a loss within 15 seconds, an interval of 10 and a bound of 5, and until then the old daemon can still write while a new holder starts.
+  A process frozen for more than 60 seconds loses its hold to the server and, when it wakes, can write until its next check.
+  A new boot opens its store, migrates and probes before it writes a claim, and no gate on each write closes that window.
+
+#### Clearing a hold a vanished daemon left
+
+A hold lasts as long as its server session.
+A session can outlive its daemon where the server sets no idle bound (below PostgreSQL 14) and TCP has not ended it yet, and every boot of the project then waits its 90 seconds and is refused, naming that holder.
+To end such a session, run `psql` as [Reaching the daemon's database by hand](#reaching-the-daemons-database-by-hand) says, as the daemon's own login, which sees that session's columns in `pg_stat_activity` and may end it:
+
+1. Read the holder, with `<PROJECT>` replaced by the project's key:
+
+   ```sql
+   select a.pid, a.application_name, a.client_addr, a.backend_start, a.state_change
+   from pg_locks l
+   join pg_stat_activity a on a.pid = l.pid
+   where l.locktype = 'advisory' and l.granted and l.objsubid = 1
+     and l.database = (select oid from pg_database where datname = current_database())
+     and l.classid::bigint = (hashtextextended('legion.daemon:<PROJECT>', 0) >> 32) & 4294967295
+     and l.objid::bigint = hashtextextended('legion.daemon:<PROJECT>', 0) & 4294967295;
+   ```
+
+   A one-key advisory lock shows its key in two halves, the high 32 bits in `classid` and the low 32 bits in `objid`, each as an unsigned number.
+   The mask `& 4294967295` is needed: about half of all keys are negative, and the shifted high half of a negative key is negative too, so without the mask the query finds no row.
+   `pid` is the holder's server session, and `application_name` names its daemon, `legion <project> boot <id> pid <pid> host <host>`.
+
+2. Confirm that the named pod or host runs no daemon of the project.
+   Under Kubernetes, `kubectl -n <namespace> get pod <host>` finds no such pod, or one that has ended; under tmux, the host runs no process `<pid>`, and `legion status <PROJECT>` there prints `legion <PROJECT>: not running`.
+   Where a daemon of the project still runs there, stop here: it still holds its project.
+
+3. End the holder's session, where `<server pid>` is the `pid` that step 1 read:
+
+   ```sql
+   select pg_terminate_backend(<server pid>);
+   ```
+
+   The server frees the key as the session ends, and the next try of a waiting boot, or the next boot, takes the hold.
+
+Ending the session of a daemon that still runs hands its project to a boot that waits for it, where one does: the running daemon's next check then finds another daemon holding the project, and its process exits with status 1 with no drain.
+
 ### Upgrading a deployment with running trees
 
 This section is for a deployment that runs the release before issue pods (`legion-v10.0.0`), whose every role runs in a Sandbox of its own.
@@ -1951,7 +2071,7 @@ A daemon at this release refuses to boot while either layout's work is still in 
 
 - **A per-claim locator** on any claim is refused once the store has connected and before it migrates (`HasLegacySandboxClaims` in `internal/store/claims.go`).
 
-Nothing is written before either refusal: `store.Open` only connects and pings, and the first write is `Migrate`, after both checks.
+Nothing is written before either refusal: `store.Open` only connects and pings; the first thing after it is the project's hold ([One daemon of a project on a database](#one-daemon-of-a-project-on-a-database)), a lock taken on a session of its own, which writes no row; and the first write is `Migrate`, after both checks.
 So a refused boot leaves the database as the earlier release left it, and re-pinning the earlier release's image recovers.
 In the cluster a refused boot is a crash-looping Deployment: the earlier release's pods keep running, but nothing supervises them.
 
@@ -2266,7 +2386,7 @@ The cutover, in this order:
 
 4. **Stop the earlier daemon.**
    Scale its Deployment to 0 and wait for its pod to go, as the session copy does ([Copying file sessions before turning it on](#copying-file-sessions-before-turning-it-on), step 2), rather than rolling one image onto the other:
-   nothing makes a daemon a singleton, and a daemon that is restarting or refusing its configuration leaves the earlier release's issue pods running with nobody supervising them ([Upgrading a deployment with running trees](#upgrading-a-deployment-with-running-trees)).
+   a daemon of the earlier release takes no hold on its project ([One daemon of a project on a database](#one-daemon-of-a-project-on-a-database)), so nothing refuses this release's daemon beside it, and a daemon that is restarting or refusing its configuration leaves the earlier release's issue pods running with nobody supervising them ([Upgrading a deployment with running trees](#upgrading-a-deployment-with-running-trees)).
    Migration 0051 strips the `release` key from every `issue_suspend` row still queued, because this release decodes that payload strictly and no longer has the field;
    an earlier daemon still running after the strip, closing a child as done during the overlap, queues the key again, and the new daemon's decode then stalls that issue's lifecycle lane on a row no retry can finish
    — the very failure the migration exists to prevent.
@@ -10726,9 +10846,9 @@ The contract the caller states in its request decides that, or, where it states 
 It is designed to refuse while the project is paused, and while a pause's hold stands on any pod.
 An operator who must release a held pod ends its hold first, by resuming one role of the pod (`legion claims resume --claim <token>`), which works once the project runs.
 
-**A rolling restart.**
+**A restart or an upgrade.**
 The daemon reads the open pause at boot, before it restores any claim, and again at every outbox sweep, which runs every 30 seconds.
-So a pause or a resume made through another daemon of a rolling restart holds or frees this daemon's launches within one sweep.
+No second daemon of the project boots beside a live one ([One daemon of a project on a database](#one-daemon-of-a-project-on-a-database)), so the sweep's read is for a pause or a resume that a daemon of an earlier release, which takes no hold, made during an upgrade: it holds or frees this daemon's launches within one sweep.
 The outbox's claim and the admission pass read the store each time they run, so they wait for no sweep.
 A boot while the project is paused launches no session but the controller's.
 It asks the stop of each live role that the pause has not asked yet.
