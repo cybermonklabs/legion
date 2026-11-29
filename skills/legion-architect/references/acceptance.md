@@ -79,8 +79,7 @@ When the merger reports:
 
 - a required check that fails on the base too:
   the change does not fail it, so send nothing back; the merger holds the merge with a `WAITING` line naming the check.
-  Find the issue that tracks the base's failure with `dispatch search`, or file one when none does, and add it to this issue's `blocked_by` links, as `skill://dispatch` says for every wait; `dispatch issue-update --blocked-by` replaces the whole list, so read the list first.
-  Once the base's fix lands, tell the merger on its role topic, so it merges the base forward and the check runs on the fixed base.
+  The base's fix is yours to track and to tell the merger of, as "A check that fails on the base" in acceptance-steps.md says.
 
 - a squash into a base other than the default branch:
   tell the implementer of each open pull request of the tree built on that branch whose issue is yours and still in `implementing` to merge that base forward.
@@ -96,8 +95,7 @@ and a check the base's newer code breaks is the merger's to fix in that merge to
 When it asks, the daemon tells you once by `checks-red`, naming the phase the issue stays in, the role asked, the head, the base and why; in `implementing` no notice comes.
 You start nothing for the merge.
 
-A forward merge after the reviewer's approval asks no new review.
-In `accepting`, read the head that the forward merge left and sign it off, with no wait for a new approval; the merger merges it once the checks that the repository requires pass.
+A forward merge after the reviewer's approval asks no new review: in `accepting`, read the head it left and sign it off with no wait for a new approval, and the merger merges that head once the checks the repository requires pass.
 A reviewer step after yours reviews the new head when it runs.
 
 ## A review thread GitHub will not resolve
