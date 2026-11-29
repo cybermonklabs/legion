@@ -3337,13 +3337,12 @@ the job's `-exec=` entry first in each of them, and points GO_CPU_DIR at the job
 The CI filter engine refuses an env name outside `ENV_ALLOWED` around a go command it reduces or a step an exact entry pins, GOFLAGS among them, since most of its values change what go compiles or which tests run.
 It takes this one value (`.github/scripts/ci_filter_coverage.py#GO_CPU_GOFLAGS`): with `-exec` go compiles the same files, and the wrapper hands the test binary its arguments unchanged, so the same tests run, which `.github/scripts/go-cpu.test.sh` holds the wrapper to.
 It takes the value only whole, and only in a workflow's or a job's `env:`.
-It takes it only for the steps of a ci.yaml job whose job gate reads the wrapper, so that a change to the wrapper selects the job it runs in.
-A step gate's read of the wrapper grants nothing, because it makes a change to the wrapper select only its own step.
+It takes it only for the steps of a ci.yaml job whose gate reads the wrapper, so that a change to the wrapper selects the job it runs in.
 `.github/ci-gates/envoy-go.py` reads the wrapper, so a change to the wrapper alone selects envoy-go, and the value is taken for the steps envoy-go runs.
 The grant is the job's, not the file's.
 `.github/workflows/ci.yaml` holds the envoy-go job beside every other job, and a file that two jobs call runs its steps for each of them.
-In such a file, the value is refused for the steps of each job whose job gate does not read the wrapper.
-Another `-exec`, the value beside another entry and the value in a step's `env:` are refused as before.
+In such a file, the value is refused for the steps of each job whose gate does not read the wrapper.
+Another `-exec`, the value beside another entry and the value in a step's `env:` are refused.
 
 Two steps around each job's tests print what the rows add up to:
 
@@ -3364,7 +3363,7 @@ Two steps around each job's tests print what the rows add up to:
   pg-stat-statements in envoy-go-race-impossible). The upload then carries the rows and the
   runner's files in `cpu/` of the artifact `go-test-events-<job id>`, beside the `*.jsonl` events,
   so a reader of the events reads only `*.jsonl` and a reader of the record only `cpu/`.
-  Once the start step or a test binary run through the wrapper has run, `cpu/` holds a file, so the upload, which fails only on a directory with no file, would pass a job that kept no `*.jsonl`.
+  "Report the CPU time of each test binary" saves `cpu/runner/stat-end.txt` whether or not the start step ran, so `cpu/` holds a file in every job that reaches it, and the upload, which fails only on a directory with no file, would pass a job that kept no `*.jsonl`.
   The step between the report and the upload, "Check the job kept go test events" (`.github/actions/go-test-events-check`), fails such a job (docs/testing.md#which-tests-a-ci-job-ran).
 
 The report only measures: it runs under `if: always()`, so a failed or cancelled job is measured

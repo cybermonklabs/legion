@@ -4,12 +4,12 @@ description: >-
   `$RUNNER_TEMP/go-test-events/` holds no `*.jsonl` file, the files that the job's go test runs
   write their events to (docs/testing.md, "Which tests a CI job ran"). The upload after it,
   "Upload the go test events" (.github/actions/go-test-events-upload), fails a job only where it
-  finds no file at all (`if-no-files-found: error`), and in these jobs the same directory holds
-  the CPU record's files under `cpu/` once the start step (.github/actions/go-cpu-start) or a
-  test binary run through .github/scripts/go-cpu-exec.py has run. So the upload no longer fails a
-  job that kept no `*.jsonl`, and this step fails it instead: a run whose events were lost never
-  reads as green. A job that ended before its start step has no such directory, and this step
-  and the upload both fail it.
+  finds no file at all (`if-no-files-found: error`). In these jobs the step right before this
+  one, "Report the CPU time of each test binary" (.github/actions/go-cpu-report), runs under
+  `if: always()` and saves the CPU record's `cpu/runner/stat-end.txt` in that directory, whether
+  or not the record's start step ran, so the upload finds a file in every job that reaches that
+  step. This step is the one that fails a job that kept no `*.jsonl`, so a run whose events were
+  lost never reads as green.
   The calling step goes right before the upload, under the upload's own `if:`, so it runs
   wherever the upload runs, on a failed or cancelled job too.
 
