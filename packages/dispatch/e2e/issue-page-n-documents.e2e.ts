@@ -780,6 +780,78 @@ function newestVersion(artifact: Artifact): NonNullable<Artifact["versions"]>[nu
  *  time, has a second page of its own (root R40). */
 const DOCUMENTS_SEEDED = 25;
 
+/** A "Download version N" link of an opened document's versions as a reader sees it (part N's
+ *  R2): its words read off the boxes they are drawn in, with a space only where a drawn space
+ *  stands or two runs of its text stand apart on one line by at least half a space of its own
+ *  font, and a line break where a run starts below the one before; how many lines its words stand
+ *  on; and its `innerText`. A space the markup holds that no box draws is no space to a reader. */
+interface DrawnDownload {
+  readonly innerText: string;
+  readonly lines: number;
+  readonly seen: string;
+}
+
+/** Each "Download version N" link `versions` draws, as `DrawnDownload` reads it. */
+function drawnDownloads(versions: Locator): Promise<DrawnDownload[]> {
+  return versions.evaluate((list) => {
+    const measure = document.createElement("canvas").getContext("2d");
+    return [...list.querySelectorAll<HTMLAnchorElement>("a[download]")].map((link) => {
+      const style = getComputedStyle(link);
+      if (measure !== null) {
+        measure.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+      }
+      const space = measure?.measureText(" ").width ?? 0;
+      let seen = "";
+      let lines = 0;
+      let lineBottom = Number.NEGATIVE_INFINITY;
+      let last: DOMRect | undefined;
+      const walker = document.createTreeWalker(link, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        const boxes = [...range.getClientRects()].filter((box) => box.width > 0);
+        const first = boxes[0];
+        if (first === undefined) continue;
+        for (const box of boxes) {
+          if (box.top >= lineBottom - 1) lines += 1;
+          lineBottom = box.top >= lineBottom - 1 ? box.bottom : Math.max(lineBottom, box.bottom);
+        }
+        const text = (node.textContent ?? "").replace(/\s+/gu, " ");
+        if (last !== undefined) {
+          if (first.top >= last.bottom - 1) seen += "\n";
+          else if (first.left - last.right >= space / 2 && !seen.endsWith(" ")) seen += " ";
+        }
+        seen += seen.endsWith(" ") || seen.endsWith("\n") ? text.trimStart() : text;
+        last = boxes.at(-1);
+      }
+      return { innerText: link.innerText, lines, seen: seen.trim() };
+    });
+  });
+}
+
+/** Fails on each "Download version N" link of `versions` that a reader does not see as
+ *  "Download version N" on one line: its words as drawn (`DrawnDownload`), and its `innerText`
+ *  with its white space collapsed. Soft, as the first screen's readings are, so a run names every
+ *  width and every list where it fails and the row reads on past it. */
+async function expectDownloadsDrawnWhole(versions: Locator, where: string): Promise<void> {
+  const named = new RegExp(`^${CONTROL_LABELS.download_version} \\d+$`, "u");
+  await expect(
+    versions.getByRole("link", { name: named }).first(),
+    `the versions draw no download ${where}`
+  ).toBeVisible();
+  const drawn = await drawnDownloads(versions);
+  expect(drawn.length, `the versions draw no download ${where}`).toBeGreaterThan(0);
+  expect.soft(
+    drawn.filter(
+      ({ innerText, lines, seen }) =>
+        lines !== 1 ||
+        !named.test(seen) ||
+        !named.test(innerText.replace(/\s+/gu, " ").trim())
+    ),
+    `a version's download is not drawn as "${CONTROL_LABELS.download_version} N" on one line ${where}`
+  ).toEqual([]);
+}
+
 // c-documents (1), R2, R3, R4 and R16: a document is opened from Documents' list, and no menu, no
 // row of the outline and no view draws one. The seeded issue is today's model, an issue the
 // conversion has not reached, so its spec, plan and verification documents are listed as every
@@ -910,6 +982,11 @@ test("documents open from Documents and are never rows of the outline @phone", a
         openedArtifact(page).getByRole("region", { name: /^Versions for / }),
         `the opened document draws no versions ${where}`
       ).toHaveCount(1);
+      // Each version's download reads "Download version N" on one line, as a reader sees it.
+      await expectDownloadsDrawnWhole(
+        openedArtifact(page).getByRole("region", { name: /^Versions for / }),
+        `in the document opened from Documents ${where}`
+      );
       const newest = newestVersion(await getArtifact(seeded.verificationArtifactId));
       if (newest === undefined)
         throw new Error("the seeded Verification document holds no version");
@@ -1105,6 +1182,14 @@ test("documents open from Documents and are never rows of the outline @phone", a
       "Show more does not draw the versions left"
     ).toHaveCount(versions.length);
     await expect(showMoreControl(versionList)).toHaveCount(0);
+    // The list alone: `versionList` also finds the comparison, "Compare versions for <name>".
+    await expectDownloadsDrawnWhole(
+      openedArtifact(page).getByRole("region", {
+        exact: true,
+        name: `${FILE_WORDS.versions_for} ${cited.name}`,
+      }),
+      `in ${cited.name}'s versions at ${DESKTOP.width} px`
+    );
     const downloads = new RegExp(`^${CONTROL_LABELS.download_version} \\d+$`, "u");
     const drawn = (await versionList.getByRole("link", { name: downloads }).allInnerTexts()).map(
       (text) => Number(text.replace(/\D+/gu, ""))
