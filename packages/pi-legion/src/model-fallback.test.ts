@@ -595,6 +595,25 @@ describe("a refusal the host did not walk", () => {
     await pane.runner.turnSettled(REFUSED, pane.ctx);
     expect(pane.setModelCalls).toEqual([SONNET, GPT]);
   });
+
+  // The host can start a continuation's run before the end it continues reaches the plugin: its
+  // retry of an empty stop is scheduled before that end is published, so the retry's `agent_start`
+  // comes first (seen in RPC mode at v18.18.6-sami.20261128-225428). The retried end goes on, so
+  // the retry's refusal is the first settled end of its run, and it steps the session down.
+  test("a refusal of a run whose start reached the plugin before the end it continues steps down", async () => {
+    const pane = fixture();
+    pane.chain.set(OPUS, SONNET);
+
+    // The run a background job's result started, then the host's retry of its empty stop.
+    pane.runner.runStarted();
+    pane.runner.runStarted();
+    // The retried end, which the host goes on from, reaches the plugin after the retry started.
+    await pane.runner.turnSettled({ ...CLEAN, willContinue: true }, pane.ctx);
+    // The retry is refused, and the host does not continue it.
+    await pane.runner.turnSettled(REFUSED, pane.ctx);
+
+    expect(pane.setModelCalls).toEqual([SONNET]);
+  });
 });
 
 describe("a turn that no content filter ended", () => {
