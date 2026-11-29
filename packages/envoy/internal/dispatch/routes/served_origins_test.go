@@ -212,11 +212,14 @@ func TestServedHostAtAnotherPortIsAnsweredAsTheCanonicalOne(t *testing.T) {
 
 // whoamiRouter is newTestRouterWith over a database of its own, whose GET /auth/whoami and GET
 // /api/v1/whoami answer the person the X-Dispatch-User header names, with configure applied to its
-// options, which set the ServerURL and the lists that name the server's origins.
+// options, which set the ServerURL and the lists that name the server's origins. The API serves on
+// the request store (storetest.Request) with the database's own store beside it as System, as
+// api.Register requires and storeRouter builds them.
 func whoamiRouter(t *testing.T, configure func(*AppContextOptions)) http.Handler {
 	t.Helper()
 	handler, _ := newTestRouterWith(t, func(options *AppContextOptions) {
-		options.Store = storetest.Open(t)
+		database := storetest.Open(t)
+		options.Store, options.System = storetest.Request(t, database), database
 		configure(options)
 	})
 	return handler

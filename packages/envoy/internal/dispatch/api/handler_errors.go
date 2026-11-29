@@ -352,7 +352,9 @@ func (s *server) writeHandlerError(w http.ResponseWriter, err error) {
 	}
 	writeError(w, codeInternal, http.StatusInternalServerError, "internal server error")
 	if refusal == refusedByGrant {
-		slog.Error("dispatch: API handler met a privilege the request role lacks", "table", missingGrantTable(err), "error", err)
+		// The line names the table PostgreSQL's refusal names and nothing of the error that wraps
+		// it: a handler's wrapping can carry what the request sent, which no log line holds.
+		slog.Error("dispatch: API handler met a privilege the request role lacks", "table", missingGrantTable(err))
 		return
 	}
 	if !closed {

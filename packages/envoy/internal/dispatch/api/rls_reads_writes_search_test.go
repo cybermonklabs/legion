@@ -213,6 +213,88 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 			t.Errorf("%s counts %d comments for bob, want its %d", open.issue, bobs.CommentCount, comments)
 		}
 	})
+	// Plan D4's search coverage counters (class PC; departure 16,
+	// dispatch://INFRA-6168/comment/13cf7988-37c2-4a4b-8e81-b56aaf9f6284): the counts are kept by
+	// project, and the route sums the rows its caller's row security passes. Each reader's totals,
+	// its issues' items and its document versions are held to those of the projects it sees,
+	// counted from their rows as the owner: alice, who sees every project, reads HUSH's and VEIL's;
+	// bob, who sees OPEN and LIST, reads none of them; lena, a limited member HUSH's list names
+	// through her group, reads HUSH's alone. The two open viewers also read the items of no project
+	// ('').
+	t.Run("search_coverage_totals_count_only_the_projects_the_viewer_sees", func(t *testing.T) {
+		ctx := context.Background()
+		fillCoverageCounts(t, w.database)
+		windowKinds := []string{"document_block", "comment_block", "message_block", "ask_part"}
+		totals := map[string]int64{}
+		for _, reader := range []struct {
+			login    string
+			projects []string
+		}{
+			{rlsOwner, []string{rlsOpen, rlsHush, rlsVeil, rlsList, ""}},
+			{rlsMember, []string{rlsOpen, rlsList, ""}},
+			{rlsGrouped, []string{rlsHush}},
+		} {
+			var issues, windows, versions int64
+			if err := w.database.Pool.QueryRow(ctx, `
+				select (select count(*) from issues where project_key = any($1)),
+				       (select count(*) from embeddings where kind = any($2) and coalesce(project_key, '') = any($1) and text_snapshot ~ '[^[:space:]]'),
+				       (select count(*) from artifact_versions v join artifacts a on a.id = v.artifact_id where coalesce(a.project_key, '') = any($1))`,
+				reader.projects, windowKinds).Scan(&issues, &windows, &versions); err != nil {
+				t.Fatalf("count the items of %v: %v", reader.projects, err)
+			}
+			report := decodeBody[model.SearchCoverage](t, w.asOK(t, reader.login, http.MethodGet, "/api/v1/search/coverage", nil, http.StatusOK))
+			if report.Total.Items != issues+windows || report.Kinds.Issue.Items != issues {
+				t.Errorf("%s's search coverage totals %d items, %d of them issues, want the %d of %q, %d of them issues",
+					reader.login, report.Total.Items, report.Kinds.Issue.Items, issues+windows, reader.projects, issues)
+			}
+			for _, kind := range report.NotIndexed {
+				if kind.Kind == "document_version" && kind.Items != versions {
+					t.Errorf("%s's search coverage counts %d document versions, want the %d of %q", reader.login, kind.Items, versions, reader.projects)
+				}
+			}
+			totals[reader.login] = report.Total.Items
+		}
+		if totals[rlsOwner] <= totals[rlsMember] || totals[rlsGrouped] == 0 {
+			t.Errorf("the totals are alice %d, bob %d, lena %d: want alice's above bob's by HUSH's and VEIL's items and lena's HUSH's, or the row proves nothing",
+				totals[rlsOwner], totals[rlsMember], totals[rlsGrouped])
+		}
+	})
+	// An item of no project counts under project_key '', whose rows pass an open viewer and not a
+	// limited member's credential (the architect's answer, comment 13cf7988, question 1): while HUSH
+	// and VEIL are private, the window of a message on no issue, written as its writer writes one
+	// (embeddings_enqueue_window), moves bob's message blocks by one and lena's by none.
+	t.Run("search_coverage_totals_count_an_item_of_no_project_for_an_open_viewer_only", func(t *testing.T) {
+		ctx := context.Background()
+		fillCoverageCounts(t, w.database)
+		messageBlocks := func(login string) int64 {
+			t.Helper()
+			return decodeBody[model.SearchCoverage](t, w.asOK(t, login, http.MethodGet, "/api/v1/search/coverage", nil, http.StatusOK)).Kinds.MessageBlock.Items
+		}
+		bobsBefore, lenasBefore := messageBlocks(rlsMember), messageBlocks(rlsGrouped)
+		var message string
+		if err := w.database.Pool.QueryRow(ctx, `
+			insert into messages (author, body, target) values ('{"kind":"user","id":"alice"}', 'A message on no issue', 'session:ses_lone0001')
+			returning id::text`).Scan(&message); err != nil {
+			t.Fatalf("write a message on no issue: %v", err)
+		}
+		window := "message/" + message + "#b1"
+		if _, err := w.database.Pool.Exec(ctx, `select embeddings_enqueue_window('message_block', $1, 'A message on no issue', '{b1}')`, window); err != nil {
+			t.Fatalf("write the window of the message on no issue: %v", err)
+		}
+		t.Cleanup(func() {
+			if _, err := w.database.Pool.Exec(context.Background(), `delete from embeddings where kind = 'message_block' and id = $1`, window); err != nil {
+				t.Errorf("delete the window of the message on no issue: %v", err)
+			}
+		})
+		var project *string
+		if err := w.database.Pool.QueryRow(ctx, `select project_key from embeddings where kind = 'message_block' and id = $1`, window).Scan(&project); err != nil || project != nil {
+			t.Fatalf("the window of the message on no issue holds project %v (%v), want none, or the row proves nothing", deref(project), err)
+		}
+		if bobs, lenas := messageBlocks(rlsMember), messageBlocks(rlsGrouped); bobs != bobsBefore+1 || lenas != lenasBefore {
+			t.Errorf("the window of a message on no issue moved bob's message blocks from %d to %d and lena's from %d to %d, want bob's by one and lena's by none",
+				bobsBefore, bobs, lenasBefore, lenas)
+		}
+	})
 	t.Run("keyword_search_holds_no_hidden_match", func(t *testing.T) {
 		// The cut is taken first and the keyword index of past text filled after it, so the fill
 		// has reached the cut (textversions.FillToHorizon).
