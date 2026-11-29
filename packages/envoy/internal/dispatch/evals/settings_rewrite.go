@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"reflect"
 	"runtime"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
+	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -40,7 +42,7 @@ import (
 // on no run and no card's part, so the rewrite reads the history and, once the delivery walk has
 // written today, builds no day: it builds only the days whose rows the change
 // can move (movedDeliveryDays). Until then it builds every day (rewriteSettings says why). It
-// sends only rows and members that moved.
+// sends only rows and members that moved and marks only the cuts those rows reach.
 
 // settingsMoves is the delivery and CI evals (by slug) whose day rows a change of the delivery
 // settings from prev to next can move, and the families of eval_day_members it can move, read from
@@ -360,8 +362,8 @@ func recordKept(ctx context.Context, q pgx.Tx, kept []keptRepo) error {
 }
 
 // rewriteWorkers is the most goroutines rewriteSettings runs at once, each computing one
-// repository's containment under one rule or building one day: the CPUs the process may use, up
-// to this many.
+// repository's containment under one rule, building one day or folding one stored figure: the
+// CPUs the process may use, up to this many.
 const rewriteWorkers = 16
 
 // memberParts is how many parts of the days rewriteSettings reads the stored members of, each
@@ -527,25 +529,33 @@ func keepPushRuns(stored map[memberKey]memberAt, deploys map[string]delivery.Run
 //     and no row that stands sent, by a writer that runs beside the build of the next chunk; the
 //     members of families of those repositories whose day, repository or shipping run moved, or
 //     that are new, upserted, and those of the days written that the days no longer hold deleted,
-//     and no other member sent, once the last chunk is built; and the settings recorded as the
-//     ones the rows stand built under, the repositories they stand built for left as they are
-//     (syncKept's).
+//     and no other member sent, once the last chunk is built; the cuts the changed and deleted
+//     rows reach marked stale, naming the evals those rows moved (markMovedCuts); the first
+//     paints of the cuts whose marks name only computed evals folded (foldMarkedFirstPaints);
+//     and the settings recorded as the ones the rows stand built under, the repositories they
+//     stand built for left as they are (syncKept's). The same pass refolds the marked cuts after
+//     the commit, starting with any first paints still owed (refoldStaleCuts). Until then, a read
+//     folds a marked eval's day rows wherever the stored figures are not ready (builtCut.serves).
+//     The refold writes no day rows and logs no change.
 //     Its eval_days changes are one per eval, as every transaction's are (migration
 //     20261117100014), each under the project that reads the eval (an owner key's under each
 //     project that reads the key), and each carries the rewrite's mark (MarkSettingsRewrite).
 //     Where the deploy repository moved too (repoMoved), the transaction says that the rows
 //     stand at the settings (markSettingsApplied), since a read of any project's evals takes that
-//     repository. With no day to build it writes no row or member: the settings recorded, its
-//     word that the rows stand at them where the deploy repository moved, and a building rebuild
-//     begun again (replaceRebuild) alone.
+//     repository. With no day to build it writes no row, member or figure: the settings recorded,
+//     its word that the rows stand at them where the deploy repository moved, and a building
+//     rebuild begun again (replaceRebuild) alone.
 //
 // A day it does not build holds the rows it would build: its inputs, its rows' first days and the
 // settings its rows read are what they were built from. It leaves eval_days_owed as it is: it
 // writes the moved evals of a day alone, and a day owed is owed the rewrite of every eval of its
 // families (writeOwed). It records each day it wrote in the pass's report, as the walk does, and
 // the first days it moved (noteBuilt), but no day as done (refresh.done): a change of the same
-// page that names a day writes that day whole after it.
+// page that names a day writes that day whole after it. Once it has committed it logs what each of
+// its parts took and what it wrote (rewriteTimes).
 func (r *refresh) rewriteSettings(ctx context.Context, prev delivery.DeliverySettings, slugs, families []string, repoMoved bool) error {
+	var times rewriteTimes
+	times.start()
 	next := *r.settings
 	pool := r.store.database.Pool
 	end := r.today.AddDate(0, 0, 1)
@@ -613,6 +623,7 @@ func (r *refresh) rewriteSettings(ctx context.Context, prev delivery.DeliverySet
 		}
 	}
 	parts := min(memberParts, len(memberDays))
+	partTimes := make([]time.Duration, parts)
 	// The reads side by side, each on a connection of its own. The pull requests are read apart
 	// from the deploy runs, so their attribution, which reads them alone, is read beside the deploy
 	// runs and their jobs, the slowest read (delivery.ReadDeployHistory, which reads the jobs by
@@ -626,18 +637,25 @@ func (r *refresh) rewriteSettings(ctx context.Context, prev delivery.DeliverySet
 	// (compareSpan).
 	reads := []func(context.Context) error{
 		func(ctx context.Context) (err error) {
-			deploys, _, err = delivery.ReadDeployHistory(ctx, pool, names, judged, rewriteHistoryReaders, rewriteRunsPerRead)
+			began := time.Now()
+			deploys, times.deployRunsRead, err = delivery.ReadDeployHistory(ctx, pool, names, judged, rewriteHistoryReaders, rewriteRunsPerRead)
+			times.deploysRead = time.Since(began)
 			return err
 		},
 		func(ctx context.Context) (err error) {
+			began := time.Now()
 			if prs, err = delivery.ReadPullRequestsMergedBefore(ctx, pool, end); err != nil {
 				return err
 			}
+			times.pullRequestsRead = time.Since(began)
 			attribute, err = readAttributionSideBySide(ctx, r.store, prs)
+			times.attributionRead = time.Since(began) - times.pullRequestsRead
 			return err
 		},
 		func(ctx context.Context) (err error) {
+			began := time.Now()
 			storedByDay, err = r.store.readSettingsRows(ctx, owners, slugs, names)
+			times.rowsRead = time.Since(began)
 			return err
 		},
 		func(ctx context.Context) (err error) {
@@ -647,11 +665,13 @@ func (r *refresh) rewriteSettings(ctx context.Context, prev delivery.DeliverySet
 		func(ctx context.Context) (err error) {
 			// Each series either settings make: one the new settings unmake (a deploy card) holds
 			// rows the rewrite deletes from its first day on (lostFirstDays).
+			began := time.Now()
 			zeros := make(map[string][]DayRow, len(owners))
 			for _, project := range owners {
 				zeros[project] = seriesOf(ZeroDeliveryDay(next, project, r.today, every).Rows, ZeroDeliveryDay(prev, project, r.today, every).Rows)
 			}
 			firsts, err = r.store.firstDays(ctx, zeros, nil)
+			times.firstDaysRead = time.Since(began)
 			return err
 		},
 		func(ctx context.Context) (err error) {
@@ -668,10 +688,12 @@ func (r *refresh) rewriteSettings(ctx context.Context, prev delivery.DeliverySet
 	for i := range parts {
 		part := memberDays[i*len(memberDays)/parts : (i+1)*len(memberDays)/parts]
 		reads = append(reads, func(ctx context.Context) error {
+			began := time.Now()
 			held, err := r.store.readMembers(ctx, owners, families, names, part)
 			if err != nil {
 				return err
 			}
+			partTimes[i] = time.Since(began)
 			gathering.Lock()
 			defer gathering.Unlock()
 			maps.Copy(stored, held)
@@ -680,6 +702,10 @@ func (r *refresh) rewriteSettings(ctx context.Context, prev delivery.DeliverySet
 	}
 	if err := store.ReadSideBySide(ctx, reads...); err != nil {
 		return fmt.Errorf("read the delivery history for a settings change: %w", err)
+	}
+	times.reads = times.lap()
+	if parts > 0 {
+		times.membersRead = slices.Max(partTimes)
 	}
 	earliest := map[evalKey]time.Time{}
 	for _, first := range firsts {
@@ -756,7 +782,9 @@ func (r *refresh) rewriteSettings(ctx context.Context, prev delivery.DeliverySet
 	group.SetLimit(min(runtime.GOMAXPROCS(0), rewriteWorkers))
 	if slices.Contains(families, KindCI) {
 		group.Go(func() error {
+			began := time.Now()
 			keepPushRuns(stored, deploys)
+			times.pushMembers = time.Since(began)
 			return nil
 		})
 	}
@@ -781,6 +809,7 @@ func (r *refresh) rewriteSettings(ctx context.Context, prev delivery.DeliverySet
 	if err := group.Wait(); err != nil {
 		return err
 	}
+	times.containment = times.lap()
 	// The owner keys the history counts rows for are found beside the days the change can move,
 	// which read none of them.
 	var keys []string
@@ -825,8 +854,11 @@ func (r *refresh) rewriteSettings(ctx context.Context, prev delivery.DeliverySet
 		return rows
 	}
 	if movedOnly {
+		began := time.Now()
 		days = r.lostFirstDays(days, owners, firsts, ids, names, dayOf)
+		times.lost = time.Since(began)
 	}
+	times.days = times.lap()
 
 	members := map[memberKey]memberAt{}
 	// written is each project's day whose members the rewrite writes.
@@ -834,6 +866,15 @@ func (r *refresh) rewriteSettings(ctx context.Context, prev delivery.DeliverySet
 	// zeros is each project's zero rows of a day of no input under the new settings
 	// (ZeroDeliveryDay), of today: a day's are the same rows on that day (zeroRowsOn).
 	zeros := map[string][]DayRow{}
+	// moved is the eval and repository of each day row the rewrite changed or deleted, by the
+	// project or owner key that held it. All deploy repositories of a cut share one stale mark.
+	moved := map[string]map[evalRepo]bool{}
+	note := func(row *DayRow) {
+		if moved[row.ProjectKey] == nil {
+			moved[row.ProjectKey] = map[evalRepo]bool{}
+		}
+		moved[row.ProjectKey][evalRepo{eval: row.EvalID, repo: row.Repo}] = true
+	}
 
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -853,13 +894,18 @@ func (r *refresh) rewriteSettings(ctx context.Context, prev delivery.DeliverySet
 			return err
 		}
 	}
+	before, err := readRewriteCounts(ctx, tx)
+	if err != nil {
+		return err
+	}
+	times.bookkeeping = times.lap()
 
 	// Each chunk of days is built, compared with the stored rows of its days (diffDay) and handed to
 	// a goroutine that writes what moved in the transaction, beside the build of the next chunk: a
 	// transaction that waits for the whole build before its first write stands idle for it. Only
 	// the refresher writes the computation's rows, one pass at a time (RefresherLease), so the
 	// chunks' writes, in day order and not in the key order of the whole, wait for no other writer.
-	// The members are written after the last chunk.
+	// The members are written after the last chunk, and then the figures.
 	type dayWrite struct{ changed, gone []DayRow }
 	writes, wrote := make(chan dayWrite, 4), make(chan error, 1)
 	go func() {
@@ -868,12 +914,15 @@ func (r *refresh) rewriteSettings(ctx context.Context, prev delivery.DeliverySet
 			if err != nil {
 				continue
 			}
+			began := time.Now()
 			if err = upsertDays(ctx, tx, one.changed, r.build); err == nil {
 				err = deleteDayRows(ctx, tx, one.gone)
 			}
+			times.dayRows += time.Since(began)
 		}
 		wrote <- err
 	}()
+	builtDays, builtRows, sent := len(days), 0, 0
 	buildErr := func() error {
 		// pending is the days left to build, in day order; reached is, of each day a moved first
 		// day reaches that is no other day to build, the projects whose series it begins.
@@ -889,6 +938,7 @@ func (r *refresh) rewriteSettings(ctx context.Context, prev delivery.DeliverySet
 			built := make([][]ProjectDay, len(chunk))
 			group, groupCtx := errgroup.WithContext(ctx)
 			group.SetLimit(min(runtime.GOMAXPROCS(0), rewriteWorkers))
+			chunkBegan := time.Now()
 			for index, day := range chunk {
 				group.Go(func() error {
 					if err := groupCtx.Err(); err != nil {
@@ -901,6 +951,7 @@ func (r *refresh) rewriteSettings(ctx context.Context, prev delivery.DeliverySet
 			if err := group.Wait(); err != nil {
 				return err
 			}
+			times.buildDays += time.Since(chunkBegan)
 
 			// The chunk's days the walk writes, in day order, as it moves each eval's first input
 			// day. A day of a project that builds no row and can hold a stored row of a moved eval
@@ -947,7 +998,16 @@ func (r *refresh) rewriteSettings(ctx context.Context, prev delivery.DeliverySet
 							rows = append(rows, row)
 						}
 					}
+					diffBegan := time.Now()
 					changed, gone := diffDay(storedByDay[projectDay{project: project, day: day}], rows)
+					times.diff += time.Since(diffBegan)
+					builtRows += len(rows)
+					for i := range changed {
+						note(&changed[i])
+					}
+					for i := range gone {
+						note(&gone[i])
+					}
 					write.changed, write.gone = append(write.changed, changed...), append(write.gone, gone...)
 					if only == nil {
 						written[projectDay{project: project, day: day}] = true
@@ -963,6 +1023,7 @@ func (r *refresh) rewriteSettings(ctx context.Context, prev delivery.DeliverySet
 				}
 			}
 			if len(write.changed)+len(write.gone) > 0 {
+				sent += len(write.changed)
 				select {
 				case writes <- write:
 				case <-ctx.Done():
@@ -970,6 +1031,7 @@ func (r *refresh) rewriteSettings(ctx context.Context, prev delivery.DeliverySet
 				}
 			}
 			if len(added) > 0 {
+				builtDays += len(added)
 				pending = slices.SortedFunc(slices.Values(slices.Concat(pending, added)), time.Time.Compare)
 			}
 		}
@@ -982,9 +1044,22 @@ func (r *refresh) rewriteSettings(ctx context.Context, prev delivery.DeliverySet
 	if buildErr != nil {
 		return buildErr
 	}
+	times.build = times.lap()
 	if err := writeMovedMembers(ctx, tx, stored, members, written); err != nil {
 		return err
 	}
+	times.memberWrites = times.lap()
+	scopeOf := figureScopeReader(ctx, tx, r.build)
+	marks, err := markMovedCuts(ctx, tx, scopeOf, moved)
+	if err != nil {
+		return err
+	}
+	times.cutsMarked, times.markCuts = len(marks), times.lap()
+	paintCtx := withFoldWorkers(withFigureTimes(ctx, &times.figures), rewriteWorkers)
+	if times.paints, err = foldMarkedFirstPaints(paintCtx, tx, scopeOf, marks, paintReached); err != nil {
+		return err
+	}
+	times.paints.took = times.lap()
 	if err := recordBuiltUnder(ctx, tx, next); err != nil {
 		return err
 	}
@@ -993,11 +1068,86 @@ func (r *refresh) rewriteSettings(ctx context.Context, prev delivery.DeliverySet
 	if err := replaceRebuild(ctx, tx, "", "", nil); err != nil {
 		return err
 	}
+	after, err := readRewriteCounts(ctx, tx)
+	if err != nil {
+		return err
+	}
+	times.bookkeeping += times.lap()
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit the rewrite of a settings change: %w", err)
 	}
+	times.commit = times.lap()
 	r.store.drainChanges(ctx)
+	times.drain = times.lap()
+	times.log(after.minus(before), builtDays, builtRows, sent, repoMoved)
 	return nil
+}
+
+// evalRepo is a written row's eval and repository, without its deploy repository.
+type evalRepo struct {
+	eval, repo string
+}
+
+// markMovedCuts marks stale the cuts that fold the rows a settings rewrite changed or deleted,
+// where those projects' figures are folded (scopeOf). An owner key has no figures of its own:
+// its rows reach each project that reads the key under the published defaults (readersOf), under
+// that project's eval id (asReader). Resolve repositories to cuts once per project (cutsOfRepos),
+// then write the marks together in the eval tables' lock order (markStaleCuts).
+func markMovedCuts(ctx context.Context, tx pgx.Tx, scopeOf func(string) (*figureScope, error), moved map[string]map[evalRepo]bool) (map[staleCut]cutMark, error) {
+	var owners []string
+	for key := range moved {
+		if isOwner(key) {
+			owners = append(owners, key)
+		}
+	}
+	slices.Sort(owners)
+	readers, err := readersOf(ctx, tx, owners)
+	if err != nil {
+		return nil, err
+	}
+	for _, owner := range owners {
+		for _, project := range readers[owner] {
+			if moved[project] == nil {
+				moved[project] = map[evalRepo]bool{}
+			}
+			for row := range moved[owner] {
+				// Only the project's own rows under this repository fold into its default's cut.
+				if row.repo != legionfacts.DefaultRepo {
+					moved[project][evalRepo{eval: asReader(owner, project, row.eval), repo: row.repo}] = true
+				}
+			}
+		}
+		delete(moved, owner)
+	}
+	marks := map[staleCut][]string{}
+	for _, project := range slices.Sorted(maps.Keys(moved)) {
+		scope, err := scopeOf(project)
+		if err != nil {
+			return nil, err
+		}
+		if scope == nil {
+			continue
+		}
+		repos := map[string]bool{}
+		for row := range moved[project] {
+			repos[row.repo] = true
+		}
+		cuts, err := cutsOfRepos(ctx, tx, project, slices.Sorted(maps.Keys(repos)))
+		if err != nil {
+			return nil, err
+		}
+		for row := range moved[project] {
+			if repo, held := cuts[row.repo]; held {
+				cut := staleCut{project: project, repo: repo}
+				marks[cut] = append(marks[cut], row.eval)
+			}
+		}
+	}
+	for cut, ids := range marks {
+		slices.Sort(ids)
+		marks[cut] = slices.Compact(ids)
+	}
+	return markStaleCuts(ctx, tx, marks)
 }
 
 // markSettingsApplied logs, in tx, that the day rows stand at the delivery settings once tx
@@ -1018,6 +1168,116 @@ func markSettingsApplied(ctx context.Context, tx pgx.Tx) error {
 	}
 	return nil
 }
+
+// rewriteTimes is how long each part of one rewrite of a delivery settings change took
+// (rewriteSettings), read off a stopwatch it starts as it begins, so every moment of the rewrite
+// falls in exactly one part, in the order it runs them, and how long some reads within a part
+// took of their own:
+//
+//   - reads, the history's deploy runs and their jobs (deploysRead, of which the runs alone
+//     deployRunsRead), its pull requests (pullRequestsRead) and then their attribution
+//     (attributionRead), each project's first days (firstDaysRead), the stored rows of the moved
+//     evals (rowsRead), the stored members, read in parts (membersRead, the slowest part's), the
+//     walk's first input day, the walks' records and the serving record, side by side: the wall
+//     time of the slowest;
+//   - containment, each repository's containment under each rule, and beside it the stored
+//     members of the CI family no day builds dropped (pushMembers, keepPushRuns);
+//   - days, the owner keys the history adds and the days to build (movedDeliveryDays, and
+//     lostFirstDays of its own, lost);
+//   - bookkeeping, the transaction begun and marked, the settings applied where the deploy
+//     repository moved, the settings recorded, a building rebuild begun again and the two reads
+//     of what the transaction wrote (rewriteCountsStatement);
+//   - build, the days built chunk by chunk (buildDays, the chunks' days built side by side), each
+//     chunk compared with the stored rows of its days (diff) and its day rows sent upserted and
+//     the gone ones deleted by a writer beside the build of the next chunk (dayRows, the
+//     writer's own time): the wall time of the whole, which ends with the last write;
+//   - memberWrites, the members written;
+//   - markCuts, the cuts the moved rows reach found and marked stale;
+//   - paints, the marked cuts' first paints folded, with the reads of the day rows they folded
+//     (figures);
+//   - commit, and drain, the change log's outbox moved into the log once it has committed.
+type rewriteTimes struct {
+	stopwatch
+	reads, containment, days, build            time.Duration
+	deploysRead, deployRunsRead                time.Duration
+	pullRequestsRead, attributionRead          time.Duration
+	firstDaysRead, rowsRead, lost, pushMembers time.Duration
+	membersRead, buildDays, diff, dayRows      time.Duration
+	bookkeeping, memberWrites                  time.Duration
+	markCuts                                   time.Duration
+	cutsMarked                                 int
+	paints                                     markedPaints
+	figures                                    figureTimes
+	commit, drain                              time.Duration
+}
+
+// log logs the rewrite's parts in the order it ran them, each followed by the reads of its own
+// within it, then what it wrote, how many days it built, how many day rows it built and sent, and
+// whether the deploy repository moved with the rows: the line a measurement of a settings write's
+// way to the open pages reads.
+func (t *rewriteTimes) log(wrote rewriteCounts, days, built, sent int, repoMoved bool) {
+	slog.Info("dispatch: the eval day-row refresher rewrote what a delivery settings change moved",
+		"reads_ms", t.reads.Milliseconds(), "deploys_read_ms", t.deploysRead.Milliseconds(), "deploy_runs_read_ms", t.deployRunsRead.Milliseconds(),
+		"pull_requests_read_ms", t.pullRequestsRead.Milliseconds(), "attribution_read_ms", t.attributionRead.Milliseconds(),
+		"first_days_read_ms", t.firstDaysRead.Milliseconds(), "rows_read_ms", t.rowsRead.Milliseconds(),
+		"containment_ms", t.containment.Milliseconds(), "push_members_ms", t.pushMembers.Milliseconds(),
+		"days_ms", t.days.Milliseconds(), "lost_ms", t.lost.Milliseconds(),
+		"members_read_ms", t.membersRead.Milliseconds(),
+		"build_ms", t.build.Milliseconds(), "build_days_ms", t.buildDays.Milliseconds(), "diff_ms", t.diff.Milliseconds(),
+		"day_rows_ms", t.dayRows.Milliseconds(), "member_writes_ms", t.memberWrites.Milliseconds(),
+		"mark_cuts_ms", t.markCuts.Milliseconds(), "cuts_marked", t.cutsMarked,
+		"first_paint_ms", t.paints.took.Milliseconds(), "first_paints", t.paints.folded,
+		"first_paint_reads", t.figures.reads, "first_paint_rows", t.figures.rows,
+		"bookkeeping_ms", t.bookkeeping.Milliseconds(),
+		"commit_ms", t.commit.Milliseconds(), "drain_ms", t.drain.Milliseconds(), "total_ms", t.total().Milliseconds(),
+		"days_built", days, "day_rows_built", built, "day_rows_sent", sent, "day_rows_written", wrote.dayRows,
+		"day_rows_deleted", wrote.dayRowsGone, "members_written", wrote.members, "evals_moved", wrote.evals,
+		"figures_written", wrote.figures, "deploy_repo_moved", repoMoved)
+}
+
+// rewriteCounts is what a rewrite's transaction has written so far (rewriteCountsStatement): the
+// day rows it inserted or updated and those it deleted, the members and the stored figures it
+// wrote or deleted, and the evals its eval_days changes name.
+type rewriteCounts struct {
+	dayRows, dayRowsGone, members, figures, evals int64
+}
+
+// minus is what c holds beyond before.
+func (c rewriteCounts) minus(before rewriteCounts) rewriteCounts {
+	return rewriteCounts{
+		dayRows: c.dayRows - before.dayRows, dayRowsGone: c.dayRowsGone - before.dayRowsGone, members: c.members - before.members,
+		figures: c.figures - before.figures, evals: c.evals - before.evals,
+	}
+}
+
+// readRewriteCounts reads, in tx, what tx has written so far (rewriteCountsStatement).
+func readRewriteCounts(ctx context.Context, tx pgx.Tx) (rewriteCounts, error) {
+	var c rewriteCounts
+	if err := tx.QueryRow(ctx, rewriteCountsStatement).Scan(&c.dayRows, &c.dayRowsGone, &c.members, &c.figures, &c.evals); err != nil {
+		return rewriteCounts{}, fmt.Errorf("read what the rewrite of a settings change wrote: %w", err)
+	}
+	return c, nil
+}
+
+// rewriteCountsStatement reads what the transaction it runs in has written so far: the day rows it
+// inserted or updated and those it deleted, the members and the stored figures it inserted,
+// updated or deleted, from the transaction's own statistics (pg_stat_get_xact_tuples_inserted,
+// _updated and _deleted, which count each row a statement wrote, and no row an upsert's `where`
+// left as it stood), and how many evals its eval_days changes name (dispatch.eval_days_pending,
+// migration 20261117100014). The statistics also hold what earlier transactions of the connection
+// wrote that its backend has not reported yet, which it does between transactions, so the rewrite
+// reads them at its transaction's start and at its end and logs the difference.
+const rewriteCountsStatement = `
+	select pg_stat_get_xact_tuples_inserted('eval_days'::regclass) + pg_stat_get_xact_tuples_updated('eval_days'::regclass),
+		pg_stat_get_xact_tuples_deleted('eval_days'::regclass),
+		pg_stat_get_xact_tuples_inserted('eval_day_members'::regclass) + pg_stat_get_xact_tuples_updated('eval_day_members'::regclass)
+			+ pg_stat_get_xact_tuples_deleted('eval_day_members'::regclass),
+		pg_stat_get_xact_tuples_inserted('eval_range_figures'::regclass) + pg_stat_get_xact_tuples_updated('eval_range_figures'::regclass)
+			+ pg_stat_get_xact_tuples_deleted('eval_range_figures'::regclass)
+			+ pg_stat_get_xact_tuples_inserted('eval_day_figures'::regclass) + pg_stat_get_xact_tuples_updated('eval_day_figures'::regclass)
+			+ pg_stat_get_xact_tuples_deleted('eval_day_figures'::regclass),
+		(select count(*) from jsonb_object_keys(coalesce(nullif(current_setting('dispatch.eval_days_pending', true), ''), '{}')::jsonb))
+`
 
 // MarkSettingsRewrite marks tx as the refresher's rewrite of a delivery settings change, before its
 // first write of a day row: it sets the transaction-local setting dispatch.eval_days_cause to

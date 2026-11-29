@@ -1188,7 +1188,8 @@ func viaOnly(runs []delivery.DeliveryRun, via []bool) []delivery.DeliveryRun {
 // last write. A write that counts what a row holds keeps that row's time, so it rewrites nothing
 // and logs no change. builtBy is the running build. Its change row waits in the change log's
 // outbox, so the transaction takes no change log lock, and is moved into the log once it has
-// committed (drainChanges), as every writer of the day rows does.
+// committed (drainChanges), as every writer of the day rows does; and its transaction folds again
+// the stored figures of the day where its rows moved and builtBy writes them (figures.go).
 func (s *Store) WriteUnownedP0Day(ctx context.Context, project string, day time.Time, builtBy string) error {
 	pool := s.database.Pool
 	issues, err := delivery.ListUnownedP0(ctx, pool, project)
@@ -1267,6 +1268,9 @@ func (s *Store) WriteUnownedP0Day(ctx context.Context, project string, day time.
 		}
 	}
 	if err := upsertDays(ctx, tx, written, builtBy); err != nil {
+		return err
+	}
+	if err := foldFiguresInTx(ctx, tx, builtBy, map[string]map[string]daySpan{project: {evalID: {first: date, last: date}}}); err != nil {
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {

@@ -45,8 +45,8 @@ import (
 // (writeProjectDays): one commit, whose eval_days changes are one per eval. A page with one
 // builds, in memory and with every read outside a write transaction, the days it names and the
 // span of each series that moved (buildSpan), compares the span's rows and members with the stored
-// ones, and writes the named days and the span's moved rows and members in the transaction that
-// moves its cursors (spanWrite, commitPage): one commit,
+// ones, and writes the named days, the span's moved rows and members, and the stored figures of
+// the days that moved in the transaction that moves its cursors (spanWrite, commitPage): one commit,
 // whose eval_days changes are one per eval and carry the rebuild's mark (MarkRebuild), and no
 // reader sees a state between the one before the change and the one after it. It moves no walk:
 // the span ends at the last day the stored rows are
@@ -448,7 +448,8 @@ func rowsOf(rows []DayRow, key evalKey) []DayRow {
 // longer hold (gone); the members of the days built whole for a changed repository as they
 // are stored (stored), as they are built (members) and the days they are built of (memberDays);
 // the repositories that hold no run any more, whose every row and member goes (goneRepos, of
-// projects); and the days it wrote, for the pass's report.
+// projects); the days whose stored figures it folds again, by project and eval, each run of them
+// apart (spans); and the days it wrote, for the pass's report.
 type spanWrite struct {
 	family     dayFamily
 	build      string
@@ -460,7 +461,14 @@ type spanWrite struct {
 	memberDays map[projectDay]bool
 	goneRepos  []string
 	projects   []string
+	spans      writtenSpans
 	report     []builtDay
+}
+
+// widen adds the days first to last of project's eval evalID to those whose figures the span write
+// folds again (writtenSpans.add).
+func (b *spanWrite) widen(project, evalID string, first, last time.Time) {
+	b.spans.add(project, evalID, first, last)
 }
 
 // writeRows writes the span write's day rows in tx: the named days', as writeProjectDays writes
@@ -531,6 +539,12 @@ func (b *spanWrite) writeMembers(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
+// fold folds again, in tx, after the span write's rows and members, the stored figures of the days
+// whose rows it moved, each project once, an owner key's into its readers' (foldFiguresInTx).
+func (b *spanWrite) fold(ctx context.Context, tx pgx.Tx) error {
+	return foldFiguresInTx(ctx, tx, b.build, b.spans.sets()...)
+}
+
 // MarkRebuild marks tx as a rebuild's write of day rows, before its first write of a day row: the
 // refresher's write of a span (writeSpans) and a verified rebuild's flip (flipRebuild). It sets
 // the transaction-local setting dispatch.eval_days_cause to delivery.EvalDaysWrittenByRebuild
@@ -551,8 +565,8 @@ func markCause(ctx context.Context, tx pgx.Tx, cause, what string) error {
 }
 
 // writeSpans writes spans in tx, a page's commit, before the page's cursors: marked a rebuild's
-// (MarkRebuild), every one's rows, then every one's members, the order
-// every writer of the two takes them in. A span that finds a repository's runs gone begins the
+// (MarkRebuild), every one's rows, then every one's members, then the stored figures, the order
+// every writer of the three takes them in. A span that finds a repository's runs gone begins the
 // rebuild that is building again (replaceRebuild): every day of the repository goes, and building
 // them all again before the flip would be a whole rebuild in the flip's pass.
 func writeSpans(ctx context.Context, tx pgx.Tx, spans []*spanWrite) error {
@@ -577,6 +591,11 @@ func writeSpans(ctx context.Context, tx pgx.Tx, spans []*spanWrite) error {
 			return err
 		}
 		gone = gone || len(one.goneRepos) > 0
+	}
+	for _, one := range spans {
+		if err := one.fold(ctx, tx); err != nil {
+			return err
+		}
 	}
 	if gone {
 		return replaceRebuild(ctx, tx, "", "", nil)
@@ -708,13 +727,16 @@ func (r *refresh) writeNamed(ctx context.Context, days *pageDays, kept *keptMove
 			written = append(written, day)
 		}
 		if withPage {
-			b := &spanWrite{family: family, build: r.build, projects: projects}
+			b := &spanWrite{family: family, build: r.build, projects: projects, spans: writtenSpans{}}
 			for _, day := range written {
 				if err := checkProjectDay(family.what, day, family.slugs, family.families); err != nil {
 					return nil, err
 				}
 				b.days = append(b.days, day)
 				b.report = append(b.report, builtDay{family: family.walk, project: day.Project, day: measures.Midnight(day.Day)})
+				for _, slug := range family.slugs {
+					b.widen(day.Project, EvalID(day.Project, slug), day.Day, day.Day)
+				}
 			}
 			return b, nil
 		}
@@ -755,7 +777,7 @@ func (r *refresh) writeNamed(ctx context.Context, days *pageDays, kept *keptMove
 	if err != nil {
 		return nil, err
 	}
-	b := &spanWrite{family: family, build: r.build, projects: projects, goneRepos: gone,
+	b := &spanWrite{family: family, build: r.build, projects: projects, goneRepos: gone, spans: writtenSpans{},
 		members: built.members, memberDays: built.memberDays}
 	for _, key := range days.order {
 		named := days.days[key]
@@ -772,9 +794,21 @@ func (r *refresh) writeNamed(ctx context.Context, days *pageDays, kept *keptMove
 		}
 		b.days = append(b.days, day)
 		b.report = append(b.report, builtDay{family: family.walk, project: key.project, day: key.day})
+		for _, slug := range family.slugs {
+			b.widen(key.project, EvalID(key.project, slug), key.day, key.day)
+		}
 	}
 	if err := r.compareSpan(ctx, b, built, covered); err != nil {
 		return nil, err
+	}
+	if len(gone) > 0 {
+		for _, project := range projects {
+			for _, slug := range family.slugs {
+				if readsDeployRepo(slug) {
+					b.widen(project, EvalID(project, slug), everyDay.first, everyDay.last)
+				}
+			}
+		}
 	}
 	return b, nil
 }
@@ -825,7 +859,7 @@ func (r *refresh) trackKept(tracked map[string]map[evalKey]*trackedKey, covered 
 // transaction, and records in b what moved: each built row of a span day whose stored row holds
 // other values or is missing, each stored row of a span day of its key that the day no longer
 // builds, and the stored members of the days whose members the span built (covered). It
-// widens b's report by the days whose rows moved. The refresher lease allows
+// widens b's figure spans and its report by the days whose rows moved. The refresher lease allows
 // one refresher pass at a time, but two writers outside it change rows and members and can commit
 // between this read and the span write: the boot's repository rename pass renames an owner key
 // (store.RewriteRenamedRepositories), and a project's delete deletes the project's rows
@@ -868,6 +902,7 @@ func (r *refresh) compareSpan(ctx context.Context, b *spanWrite, built spanBuilt
 	note := func(row *DayRow) {
 		day := measures.Midnight(row.Day)
 		moved[projectDay{project: row.ProjectKey, day: day}] = true
+		b.widen(row.ProjectKey, row.EvalID, day, day)
 	}
 	changed, gone := diffDayRows(stored, built.rows)
 	for _, row := range changed {

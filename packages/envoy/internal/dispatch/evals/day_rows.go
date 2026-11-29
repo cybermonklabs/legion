@@ -78,8 +78,9 @@ func (p ProjectDay) WithZeros(zeros []DayRow) ProjectDay {
 // hold none of are such parts. An empty part adds nothing to a fold, so the repositories' rows
 // that stand still partition the all-repositories row. A write of a day (writeProjectDays) deletes
 // each stored row of the day it does not hold, so a rewrite that leaves a repository's part empty
-// deletes its row, and the delete logs its change as any other. unowned-p0's rows, whose 0 is a
-// count, are WriteUnownedP0Day's, and never pass through here.
+// deletes its row, and the delete logs its change and moves the stored figures of its cut as any
+// other. unowned-p0's rows, whose 0 is a count, are WriteUnownedP0Day's, and never pass through
+// here.
 func repositoryRows(rows []DayRow) []DayRow {
 	return slices.DeleteFunc(rows, func(row DayRow) bool { return emptyPart(row.DayPart) })
 }
@@ -126,7 +127,7 @@ var (
 // writeProjectDay is the write of one project's computed rows of one day: day's rows of family's
 // evals, of every deploy repository the day holds rows of, and its members of family's families,
 // written as writeDayRowsIn and writeDayMembersIn write them, in a transaction of its own
-// (writeProjectDays of one day). figures has no effect in this build.
+// (writeProjectDays of one day).
 func (s *Store) writeProjectDay(ctx context.Context, family dayFamily, day ProjectDay, builtBy string, figures bool) error {
 	return s.writeProjectDays(ctx, family, []ProjectDay{day}, builtBy, figures)
 }
@@ -151,15 +152,19 @@ func (s *Store) writeProjectDay(ctx context.Context, family dayFamily, day Proje
 // the change log's outbox (migration 20261117100014), so the transaction takes no change log lock,
 // and they are moved into the log once it has committed, in one drain (drainChanges): every
 // statement of a transaction widens the one change it logs of an eval, so the days one write
-// writes log one change of each eval they moved.
-// It writes the rows, then the members. figures has no effect in this build.
+// writes log one change of each eval they moved. Where figures is set, as the refresher's write of
+// days outside a walk sets it, the same transaction folds again, once for each project, the stored
+// figures of its days whose rows it moved, each run of them apart and no day between two runs,
+// where builtBy writes them (foldFiguresInTx); a walk's day leaves them to the end of its batch
+// (refresh.foldWalked). It writes the rows, then the members, then the figures, the order every
+// writer of the three takes (writeDayRowsIn, writeDayMembersIn, foldFiguresInTx), which a page
+// whose days move other days takes in its one commit too (spanWrite).
 func (s *Store) writeProjectDays(ctx context.Context, family dayFamily, days []ProjectDay, builtBy string, figures bool) error {
 	return s.writeDays(ctx, family, days, builtBy, figures, nil)
 }
 
 // writeDays is writeProjectDays with then, where it is not nil, written in the same transaction
-// after the rows and the members, so what then writes commits with them. figures has no effect in
-// this build.
+// after the rows, the members and the figures, so what then writes commits with them.
 func (s *Store) writeDays(ctx context.Context, family dayFamily, days []ProjectDay, builtBy string, figures bool, then func(tx pgx.Tx) error) error {
 	if len(days) == 0 {
 		return nil
@@ -175,6 +180,18 @@ func (s *Store) writeDays(ctx context.Context, family dayFamily, days []ProjectD
 		}
 		if err := writeDayMembersIn(ctx, tx, days, family.families); err != nil {
 			return err
+		}
+		if figures {
+			written := writtenSpans{}
+			for _, day := range days {
+				date := measures.Midnight(day.Day)
+				for _, slug := range family.slugs {
+					written.add(day.Project, EvalID(day.Project, slug), date, date)
+				}
+			}
+			if err := foldFiguresInTx(ctx, tx, builtBy, written.sets()...); err != nil {
+				return err
+			}
 		}
 		if then == nil {
 			return nil
