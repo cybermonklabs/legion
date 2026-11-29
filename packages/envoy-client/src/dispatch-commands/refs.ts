@@ -29,10 +29,8 @@ export function normalizeUUID(value: string): string | undefined {
 }
 
 export const askIdProblem = "ask must be a bare ask id or a dispatch://.../ask/<id> reference";
-/** The refusal of a `dispatch answer` ask that names no whole ask id, which `argumentProblems`
- *  gives before the call and `answerCommand` repeats where it is reached without that check. An
- *  answer settles an ask for a person, so no prefix, matched against asks the caller may never
- *  have read, stands for the ask it answers. */
+/** An answer names one whole ask id, never a prefix matched against unread asks. Commands keep
+ *  the check after argument validation to narrow and canonicalize the id for their reads. */
 export const answerAskIdProblem =
   "ask must be a whole ask id (uuid) or a dispatch://.../ask/<uuid> reference that holds the whole id: an answer names the one ask it answers";
 export const commentIdProblem =
@@ -42,9 +40,12 @@ export const messageIdProblem =
   "in_reply_to must be a full message id (uuid), a dispatch://KEY/message/<id> reference, or a block of one (dispatch://KEY/message/<id>#b-<block id>)";
 
 /** The ask id a bare id or dispatch://.../ask/<id> names; `argumentProblems` refused anything else. */
-export function askId(args: ToolArguments): string {
-  const ask = stringArg(args, "ask");
+export function askIdOf(ask: string): string {
   return ask.startsWith("dispatch://") ? (parseDispatchRef(ask)?.id ?? ask) : ask;
+}
+
+export function askId(args: ToolArguments): string {
+  return askIdOf(stringArg(args, "ask"));
 }
 
 /** The message uuid a bare id or dispatch://KEY/message/<id> names, or undefined for anything else. */

@@ -73,6 +73,19 @@ function question(): Record<string, unknown> {
 let stored: Record<string, unknown> = question();
 /** A rewording another writer makes right after the command's read, or null for none. */
 let editAfterRead: string | null = null;
+let refusal: { path: string; code: string; status: number } | undefined;
+let answerFault: "state" | "act" | undefined;
+let refuseMetadataAfterWrite = false;
+
+const DOCUMENT = {
+  id: "artifact-runbook",
+  project: "DSP",
+  issue_key: null,
+  slug: "runbook-md",
+  name: "runbook.md",
+  kind: "doc",
+  versions: [],
+};
 
 // Behind Dispatch's keyed layer: each 2xx to a write names the write's key back.
 const server = Bun.serve({
@@ -83,6 +96,28 @@ const server = Bun.serve({
     const body: unknown = text === "" ? undefined : JSON.parse(text);
     requests.push({ method: request.method, path: pathname, body });
     authorizations.push(request.headers.get("Authorization") ?? "");
+    if (refusal?.path === pathname) {
+      return Response.json(
+        { code: refusal.code, error: "The server refused this call" },
+        { status: refusal.status }
+      );
+    }
+    if (
+      pathname === "/api/v1/artifacts/artifact-runbook" ||
+      pathname === "/api/v1/artifacts/another-document" ||
+      pathname === "/api/v1/projects/DSP/artifacts/runbook-md"
+    ) {
+      if (refuseMetadataAfterWrite && stored.state === "answered") {
+        return Response.json(
+          { code: "NOT_FOUND", error: "Document no longer readable" },
+          { status: 404 }
+        );
+      }
+      return Response.json({
+        ...DOCUMENT,
+        id: pathname.endsWith("another-document") ? "another-document" : DOCUMENT.id,
+      });
+    }
     if (pathname === ASK_PATH && request.method === "GET") {
       const read = { ask: { ...stored }, replies: [], edits: [] };
       if (editAfterRead !== null) {
@@ -114,7 +149,11 @@ const server = Bun.serve({
           act: { session: "ses-1" },
         },
       };
-      return Response.json(stored);
+      const answered = { ...stored };
+      if (answerFault === "state") delete answered.state;
+      if (answerFault === "act")
+        answered.answer = { ...(stored.answer as object), act: "not-an-act" };
+      return Response.json(answered);
     }
     return Response.json({ error: `unexpected ${request.method} ${pathname}` }, { status: 500 });
   }),
@@ -129,6 +168,9 @@ beforeEach(() => {
   stored = question();
   editAfterRead = null;
   stateDir = makeDirectory();
+  refusal = undefined;
+  answerFault = undefined;
+  refuseMetadataAfterWrite = false;
   resetAdviceMemory();
 });
 
@@ -401,5 +443,80 @@ describe("dispatch answer", () => {
       expect(stdout, ask).toStartWith("dispatch answer was not called:");
       expect(requests, ask).toEqual([]);
     }
+  });
+  test("blank answer text with an option is sent as null", async () => {
+    const result = await run([
+      "answer",
+      "--ask",
+      ASK_ID,
+      "--option",
+      "Ship",
+      "--text",
+      " \u2003\n",
+    ]);
+    expect(result.code, result.stdout).toBe(0);
+    expect(posted()[0]?.body).toMatchObject({ selected: ["Ship"], text: null });
+  });
+
+  for (const fault of ["state", "act"] as const) {
+    test(`a successful write with a malformed ${fault} is reported as landed without its answer`, async () => {
+      answerFault = fault;
+      const result = await run(["answer", "--ask", ASK_ID, "--option", "Ship"]);
+      expect(result.code, result.stdout).toBe(0);
+      expect(result.stdout).toContain("ANSWER_LOST");
+      expect(result.stdout).not.toContain("Answered ask");
+      expect(posted()).toHaveLength(1);
+    });
+  }
+
+  for (const owner of ["issue", "document"] as const) {
+    for (const matches of [true, false]) {
+      test(`${owner} ask reference ${matches ? "answers its ask" : "refuses another owner's ask before POST"}`, async () => {
+        const reference =
+          owner === "issue"
+            ? `dispatch://${matches ? "DSP-1" : "DSP-2"}/ask/${ASK_ID}`
+            : `dispatch://DSP/artifact/runbook-md/ask/${ASK_ID}`;
+        if (owner === "document")
+          stored = {
+            ...question(),
+            issue_key: null,
+            artifact_id: matches ? DOCUMENT.id : "another-document",
+          };
+        const result = await run(["answer", "--ask", reference, "--option", "Ship"]);
+        expect(result.code, result.stdout).toBe(matches ? 0 : 2);
+        expect(posted()).toHaveLength(matches ? 1 : 0);
+        expect(stored.state).toBe(matches ? "answered" : "open");
+      });
+    }
+  }
+
+  test("document metadata cannot turn an already recorded answer into a failure", async () => {
+    stored = { ...question(), issue_key: null, artifact_id: DOCUMENT.id };
+    refuseMetadataAfterWrite = true;
+    const result = await run(["answer", "--ask", ASK_ID, "--option", "Ship"]);
+    expect(result.code, result.stdout).toBe(0);
+    expect(result.stdout).toStartWith(`Answered ask ${ASK_ID}`);
+    expect(stored.state).toBe("answered");
+    expect(posted()).toHaveLength(1);
+  });
+
+  for (const code of ["OAUTH_SCOPE_REQUIRED", "INVALID_ANSWER", "ASK_CLOSED", "ASK_RESOLVED"]) {
+    test(`an answer preserves the server's ${code} refusal`, async () => {
+      refusal = { path: ANSWER_PATH, code, status: code === "OAUTH_SCOPE_REQUIRED" ? 403 : 409 };
+      const result = await run(["answer", "--ask", ASK_ID, "--option", "Ship"]);
+      expect(result.code).toBe(1);
+      expect(result.stdout).toStartWith(`${code}:`);
+      expect(result.stdout).not.toContain("Answered ask");
+      expect(stored.state).toBe("open");
+      expect(posted()).toHaveLength(1);
+    });
+  }
+
+  test("a failed ask read never posts an answer", async () => {
+    refusal = { path: ASK_PATH, code: "ASK_NOT_FOUND", status: 404 };
+    const result = await run(["answer", "--ask", ASK_ID, "--option", "Ship"]);
+    expect(result.code).toBe(1);
+    expect(result.stdout).toContain("ASK_NOT_FOUND");
+    expect(posted()).toEqual([]);
   });
 });

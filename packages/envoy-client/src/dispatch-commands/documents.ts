@@ -305,12 +305,12 @@ export async function docReadCommand(
     return {
       text: `${listed.text}\n\n${trailer.join("\n")}`,
       details:
-        resolved.owner.kind === "project"
+        resolved.issue === undefined
           ? {
               project: resolved.artifact.project,
               document: documentLabel(resolved.artifact.project, resolved.artifact.slug),
             }
-          : { issue: resolved.issue?.key },
+          : { issue: resolved.issue.key },
     };
   }
   // A document made from a file (a plan first sent as a .txt, then as Markdown under its name,
@@ -326,12 +326,12 @@ export async function docReadCommand(
     return readUploadedFile(
       client,
       artifact,
-      resolved.owner.kind === "project"
+      resolved.issue === undefined
         ? {
             project: artifact.project,
             document: documentLabel(artifact.project, artifact.slug),
           }
-        : { issue: resolved.issue?.key },
+        : { issue: resolved.issue.key },
       version,
       resolved.owner.kind === "project" ? resolved.owner.project : resolved.owner.issue,
       shown,
@@ -367,12 +367,12 @@ export async function docReadCommand(
       ...(threads.length === 0 ? [] : ["Open anchored threads:", ...threads]),
     ].join("\n\n"),
     details:
-      resolved.owner.kind === "project"
+      resolved.issue === undefined
         ? {
             project: resolved.artifact.project,
             document: `${resolved.artifact.project}/${resolved.artifact.slug}`,
           }
-        : { issue: resolved.issue?.key },
+        : { issue: resolved.issue.key },
   };
 }
 
@@ -433,9 +433,9 @@ export async function requestApprovalCommand(context: CommandContext): Promise<D
         ...trailing,
       ].join("\n"),
       details: {
-        ...(resolved.owner.kind === "project"
+        ...(resolved.issue === undefined
           ? documentResultDetails(resolved.artifact)
-          : { issue: resolved.issue?.key }),
+          : { issue: resolved.issue.key }),
         artifact: resolved.artifact.id,
         version: result.version,
       },

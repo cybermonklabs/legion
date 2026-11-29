@@ -16,6 +16,7 @@ import {
 } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { uploadTypeFrom } from "@legion/contracts";
+import type { DispatchToolName } from "./dispatch-commands/table";
 import { hasErrnoCode, messageFor } from "./errors";
 
 /**
@@ -96,7 +97,7 @@ export interface AskgateOwner {
  *  an edit's reviewed text is its new body, and a delete, which carries no body, is reviewed as
  *  the call itself, since what the gate reviews is always the call's arguments. An answer records
  *  a person's answer in their name, its options and its text, so it is gated as a post is. */
-const ALWAYS_GATED: Record<string, true> = {
+const ALWAYS_GATED = {
   dispatch_ask: true,
   dispatch_message: true,
   dispatch_edit_ask: true,
@@ -108,7 +109,7 @@ const ALWAYS_GATED: Record<string, true> = {
   dispatch_delete_message: true,
   dispatch_doc_edit: true,
   dispatch_request_approval: true,
-};
+} satisfies Partial<Record<DispatchToolName, true>>;
 const MARKDOWN_PATH = /\.(md|markdown)$/i;
 
 /**
@@ -151,8 +152,8 @@ export function gatedWrite(
   args: Readonly<Record<string, unknown>>,
   cwd: string
 ): boolean {
-  // `=== true`, so a name on Object's prototype (`constructor`) is no gated tool.
-  if (ALWAYS_GATED[tool] === true) return true;
+  // Own keys only: a name on Object's prototype (constructor) is no gated tool.
+  if (Object.hasOwn(ALWAYS_GATED, tool)) return true;
   const { spec } = args;
   if (tool === "dispatch_issue") return spec !== undefined;
   if (tool === "dispatch_artifact") return uploadIsDocument(args, cwd);

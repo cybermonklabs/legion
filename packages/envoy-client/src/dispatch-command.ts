@@ -88,14 +88,22 @@ type FlagAction =
   | "dry-run"
   | "token-file";
 
-interface FlagEntry {
-  readonly field?: string;
-  readonly action: FlagAction;
+type GlobalFlagAction = "help" | "dry-run" | "token-file";
+type FieldAction = Exclude<FlagAction, GlobalFlagAction>;
+interface FlagDescription {
   readonly value?: string;
   readonly text: string;
-  /** A `PREFIXED_FLAGS` flag's prefix, and what an empty value fails to name. */
+  /** A PREFIXED_FLAGS flag's prefix, and what an empty value fails to name. */
   readonly prefix?: { readonly text: string; readonly names: string };
 }
+type GlobalFlag = {
+  [Action in GlobalFlagAction]: FlagDescription & {
+    readonly action: Action;
+    readonly field?: never;
+  };
+}[GlobalFlagAction];
+type FieldFlag = FlagDescription & { readonly action: FieldAction; readonly field: string };
+type FlagEntry = GlobalFlag | (FieldFlag & { readonly info: FieldInfo });
 
 /**
  * Flags no spec field is named for: each adds its value, behind `prefix`, to the array of text
@@ -387,9 +395,14 @@ function flagTable(
   fields: ReadonlyMap<string, FieldInfo>
 ): Map<string, FlagEntry> {
   const flags = new Map<string, FlagEntry>();
-  const add = (flag: string, entry: FlagEntry): void => {
+  const add = (flag: string, entry: GlobalFlag | FieldFlag): void => {
     if (flags.has(flag)) throw new Error(`${spec.name}: two fields claim the flag ${flag}`);
-    flags.set(flag, entry);
+    if (entry.field === undefined) flags.set(flag, entry);
+    else {
+      const info = fields.get(entry.field);
+      if (info === undefined) throw new Error(`${spec.name}: no field ${entry.field} for ${flag}`);
+      flags.set(flag, { ...entry, info });
+    }
   };
   for (const [field, info] of fields) {
     const name = flagName(field);
@@ -601,6 +614,14 @@ export function parseCommand(
       continue;
     }
     const { field, action } = entry;
+    const readValue = (): string | undefined => {
+      if (inline !== undefined) return inline;
+      const next = rest[index + 1];
+      // A value beginning with -- uses --flag=--value; a next flag means a missing value.
+      if (next === undefined || next.startsWith("--")) return undefined;
+      index++;
+      return next;
+    };
     if (action === "help" || action === "dry-run" || action === "true" || action === "false") {
       if (inline !== undefined) {
         problems.push(`${flag} takes no value`);
@@ -608,42 +629,29 @@ export function parseCommand(
       }
       if (action === "help") help = true;
       else if (action === "dry-run") dryRun = true;
-      else if (field !== undefined && claim(field, flag, false)) args[field] = action === "true";
+      else if (claim(field, flag, false)) args[field] = action === "true";
       continue;
     }
     if (action === "token-file") {
       // The path of the call's one credential, which no field holds: given once, naming a file,
       // which is read once the call resolves Dispatch (`dispatchTarget` in dispatch-config.ts).
-      const next = rest[index + 1];
-      let value = inline;
-      if (value === undefined && next !== undefined && !next.startsWith("--")) {
-        value = next;
-        index++;
-      }
+      const value = readValue();
       if (value === undefined) problems.push(`${flag} needs a value`);
       else if (tokenFile !== undefined) problems.push(`${flag} is given twice`);
       else if (value === "") problems.push(`${flag} needs the path of a file`);
       else tokenFile = value;
       continue;
     }
-    if (field === undefined) continue;
-    const info = surface.fields.get(field) as FieldInfo;
+    const { info } = entry;
     if (action === "clear") {
       if (inline !== undefined) problems.push(`${flag} takes no value`);
       else if (claim(field, flag, false)) args[field] = info.nullable ? null : [];
       continue;
     }
-    let value = inline;
+    const value = readValue();
     if (value === undefined) {
-      const next = rest[index + 1];
-      // A value that starts with `--` is written `--flag=--value`, so a typo'd next flag reads
-      // as this flag's missing value rather than as its text.
-      if (next === undefined || next.startsWith("--")) {
-        problems.push(`${flag} needs a value`);
-        continue;
-      }
-      value = next;
-      index++;
+      problems.push(`${flag} needs a value`);
+      continue;
     }
     switch (action) {
       case "set": {

@@ -1,17 +1,18 @@
 import type { AskWithTrees } from "@legion/contracts";
+import { goTrimSpace } from "@legion/contracts/go-blank";
 import { actorText } from "../actor-text";
-import { parseDispatchRef } from "../dispatch-owner";
 import { ToolInputError } from "../tool-input-errors";
+import { refuseAskOffRef } from "./asks";
 import {
   type CommandContext,
   type DispatchToolResult,
+  defined,
   optionalString,
   optionalStringArray,
   stringArg,
 } from "./context";
-import { resolveArtifact } from "./document-targets";
 import { dispatchAnswered, refusalWithCode } from "./failures";
-import { answerAskIdProblem, askId, normalizeUUID, refuseItemOffRef } from "./refs";
+import { answerAskIdProblem, askId, normalizeUUID } from "./refs";
 import { askOwnerDetails } from "./results";
 
 /** The reference `dispatch read --ref` reads `ask` by: the one the caller gave, else the ask's
@@ -36,9 +37,10 @@ function askReference(ask: AskWithTrees, given: string): string | undefined {
  */
 function approvalRefusal(ask: AskWithTrees): string {
   const approval = ask.approval;
-  const head = `ask ${ask.id} is an approval request`;
+  const head = `ask ${ask.id} is an approval request: its answer is a review of`;
+  const notAnAnswer = ", which dispatch answer does not record.";
   if (approval === undefined) {
-    return `${head}: its answer is a review of a document, which dispatch answer does not record. Review the document with dispatch review.`;
+    return `${head} a document${notAnAnswer} Review the document with dispatch review.`;
   }
   const document = ask.approval_artifact;
   let owner: string;
@@ -54,8 +56,8 @@ function approvalRefusal(ask: AskWithTrees): string {
     owner = `--project <KEY> --artifact ${approval.artifact_id}`;
   }
   return (
-    `${head}: its answer is a review of ${approval.name} at version ${approval.version}, which ` +
-    "dispatch answer does not record. Review the document instead, which answers the request: " +
+    `${head} ${approval.name} at version ${approval.version}${notAnAnswer} ` +
+    "Review the document instead, which answers the request: " +
     `dispatch review ${owner} --version ${approval.version} ` +
     "--verdict <approved|changes_requested> (changes_requested with --reason)."
   );
@@ -78,22 +80,19 @@ export async function answerCommand(context: CommandContext): Promise<DispatchTo
   const id = normalizeUUID(askId(args));
   if (id === undefined) throw new ToolInputError(input.tool, [answerAskIdProblem]);
   const { ask } = await client.getAsk(id);
-  const ref = given.startsWith("dispatch://") ? parseDispatchRef(given) : null;
-  if (ref !== null) {
-    await refuseItemOffRef(input.tool, "ask", ref, given, ask, async () => {
-      const document = await resolveArtifact(client, ref.owner, ref.artifact, { canonical: true });
-      return document.artifact.id;
-    });
-  }
+  await refuseAskOffRef(input.tool, client, given, ask);
   if (ask.kind === "approval") {
     throw new ToolInputError(input.tool, [approvalRefusal(ask)], { aboutAFlag: false });
   }
+  // Resolve display metadata before the write: a later failed read must not hide a kept answer.
+  const ownerDetails = await askOwnerDetails(client, ask);
+  const text = optionalString(args, "text");
   const read = ask.edited_at ?? null;
   let answered: AskWithTrees;
   try {
     answered = await client.answerAsk(id, {
       selected: optionalStringArray(args, "options") ?? [],
-      text: optionalString(args, "text") ?? null,
+      text: text === undefined || goTrimSpace(text) === "" ? null : text,
       expected_edited_at: read,
       actor,
     });
@@ -116,13 +115,13 @@ export async function answerCommand(context: CommandContext): Promise<DispatchTo
   const by =
     answer === null
       ? ""
-      : ` as ${actorText({ kind: "user", id: answer.user, ...(answer.act === undefined ? {} : { act: answer.act }) })}`;
+      : ` as ${actorText({ kind: "user", id: answer.user, ...defined("act", answer.act) })}`;
   return {
     text: [
       `Answered ask ${answered.id}${where}${by}.`,
       ...(selected.length === 0 ? [] : [`Selected: ${selected.join(", ")}`]),
       ...(answer?.text == null ? [] : [`Text: ${JSON.stringify(answer.text)}`]),
     ].join("\n"),
-    details: { ...(await askOwnerDetails(client, answered)), state: answered.state },
+    details: { ...ownerDetails, state: answered.state },
   };
 }

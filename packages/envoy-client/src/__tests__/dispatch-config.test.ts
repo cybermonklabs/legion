@@ -13,6 +13,7 @@ import {
 } from "../dispatch-config";
 import type { EnvoyHarness } from "../envoy-config";
 import {
+  sessionCommandDispatchSettings,
   sessionConfigFile,
   sessionDispatchSettings,
   sessionDispatchUrl,
@@ -697,11 +698,17 @@ function flagFile(): string {
  *  where one is given, flattened as `dispatchFor` flattens it, with the scheme the credential is
  *  presented under beside its secret. */
 async function commandDispatchFor(env: DispatchEnvironment, cwd: string, flag?: string) {
-  const { dispatch } = await sessionDispatchSettings(sessionConfigFile("command", env), env, {
-    cwd,
-    tokenFiles: true,
-    ...(flag === undefined ? {} : { tokenFileFlag: flag }),
-  });
+  const { dispatch } = await sessionCommandDispatchSettings(
+    sessionConfigFile("command", env),
+    env,
+    {
+      cwd,
+      credential:
+        flag === undefined
+          ? { kind: "session", session: undefined }
+          : { kind: "token-file", path: flag },
+    }
+  );
   if (!dispatch.enabled) return dispatch;
   const { credential, ...rest } = dispatch;
   return { ...rest, scheme: credential.scheme, token: credential.secret() };

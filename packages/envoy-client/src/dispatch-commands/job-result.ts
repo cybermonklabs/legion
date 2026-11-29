@@ -7,7 +7,11 @@
 
 import { sleep } from "@legion/contracts";
 import type { ParsedCommand } from "../dispatch-command";
-import { dispatchSettings, ownIdentityDispatch } from "../dispatch-config";
+import {
+  type CommandCredential,
+  commandDispatchSettings,
+  ownIdentityDispatch,
+} from "../dispatch-config";
 import { checkDispatchCall, dispatchServerUrls } from "../dispatch-execute";
 import {
   AirlockRefusedError,
@@ -24,7 +28,7 @@ import { messageFor } from "../errors";
 import { printable, printableJson, printableLine } from "../runner-log";
 import { ToolInputError } from "../tool-input-errors";
 import { OK, REFUSED, USAGE } from "./exit-codes";
-import { NO_FILE, tokenFileLine } from "./host-session";
+import { tokenFileLine } from "./host-session";
 import { specCheckResultCommand } from "./spec-check-results";
 
 /** What `jobResultCommand` reads of the command's `DispatchCliIo` (dispatch-cli.ts). */
@@ -88,8 +92,8 @@ function outcomeCode(error: unknown): string {
  * code named, and exit 1. No credential reaches what it prints: the proxy's and Dispatch's words
  * name none, and the placeholder is named by its variable.
  *
- * `tokenFileFlag`, the path `--token-file` names as the command opens it, is the one credential
- * of the call where it is given, as on every command (`tokenFileTarget` in dispatch-config.ts):
+ * A token-file credential names the path as the command opens it and is this call's one bearer
+ * where given, as on every command (tokenFileTarget in dispatch-config.ts):
  * the file's bearer goes to `DISPATCH_URL` in the placeholder's place, and Dispatch judges it.
  * Its dry run reads the file as the call does: one that gives no credential refuses the dry run
  * with the call's line and exit 2, and one that does is named on standard error with the server
@@ -109,12 +113,12 @@ export async function jobResultCommand(
   io: JobResultIo,
   print: (text: string) => void,
   refuse: (text: string, code: number, tool?: string) => number,
-  tokenFileFlag: string | undefined
+  credential: CommandCredential
 ): Promise<number> {
   const resolution =
-    tokenFileFlag === undefined
+    credential.kind === "session"
       ? ownIdentityDispatch(env)
-      : await dispatchSettings(env, NO_FILE, { tokenFileFlag });
+      : await commandDispatchSettings(env, null, credential);
   const checked = await checkDispatchCall({
     tool: parsed.tool,
     args: parsed.args,
@@ -129,17 +133,7 @@ export async function jobResultCommand(
       parsed.tool
     );
   }
-  if (parsed.dryRun) {
-    if (tokenFileFlag !== undefined) {
-      if (!resolution.enabled) {
-        return refuse(
-          `dispatch: ${printable(resolution.error ?? resolution.notice)}`,
-          USAGE,
-          parsed.tool
-        );
-      }
-      io.stderr(`${printable(tokenFileLine(tokenFileFlag, resolution.url))}\n`);
-    }
+  if (parsed.dryRun && credential.kind === "session") {
     print(printableJson(JSON.stringify(parsed.args, null, 2)));
     return OK;
   }
@@ -149,6 +143,13 @@ export async function jobResultCommand(
       USAGE,
       parsed.tool
     );
+  }
+  if (parsed.dryRun) {
+    if (credential.kind === "token-file") {
+      io.stderr(`${printable(tokenFileLine(credential.path, resolution.url))}\n`);
+    }
+    print(printableJson(JSON.stringify(parsed.args, null, 2)));
+    return OK;
   }
   // One bound, one signal (`ResultBound`): the timeout made here is the write client's deadline,
   // and every wait below ends at it too. The client's asks again under the key stop `reserveMs`

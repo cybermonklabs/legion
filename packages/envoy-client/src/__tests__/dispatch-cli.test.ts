@@ -3339,6 +3339,66 @@ describe("dispatch api", () => {
     ]);
   });
 
+  for (const fileState of ["valid", "missing", "blank"] as const) {
+    test(`an unhosted API dry run validates its ${fileState} token file without sending`, async () => {
+      const owner = fixtureSecret("owner");
+      const file = join(stateDir, `${fileState}-owner`);
+      if (fileState !== "missing")
+        writeFileSync(file, fileState === "blank" ? " \n" : `${owner}\n`);
+      const extra = {
+        DISPATCH_URL: `http://127.0.0.1:${dispatch.port}`,
+        DISPATCH_TOKEN_FILE: join(stateDir, "unreadable-default"),
+        DISPATCH_TOKEN_BROKER: "1",
+        AGENT_SECRETS_URL: `http://127.0.0.1:${broker.port}`,
+      };
+      const argv = ["api", "--path", "/api/v1/issues/DSP-1", `--token-file=${file}`];
+      const dry = await run([...argv, "--dry-run"], extra);
+      expect(dry.code, dry.stdout).toBe(fileState === "valid" ? 0 : 2);
+      expect(`${dry.stdout}${dry.stderr}`).not.toContain(owner);
+      if (fileState === "valid") {
+        expect(JSON.parse(dry.stdout)).toEqual({ path: "/api/v1/issues/DSP-1" });
+        expect(dry.stderr).toContain(`--token-file ${JSON.stringify(file)}`);
+      } else {
+        const real = await run(argv, extra);
+        expect(real.code).toBe(2);
+        expect(dry.stdout).toBe(real.stdout);
+        expect(dry.stdout).toContain(fileState === "missing" ? "ENOENT" : "is empty");
+        expect(dry.stderr).toBe("");
+      }
+      expect(asked).toEqual([]);
+      expect(trades).toEqual([]);
+    });
+  }
+
+  test("without a host an equals-form token file wins over every conflicting shell credential", async () => {
+    const owner = fixtureSecret("owner");
+    const tokenFile = join(stateDir, "owner-token");
+    writeFileSync(tokenFile, `${owner}\n`);
+    for (const competing of [
+      { DISPATCH_TOKEN_BROKER: "1", AGENT_SECRETS_URL: `http://127.0.0.1:${broker.port}` },
+      { DISPATCH_TOKEN_FILE: join(stateDir, "unreadable-default") },
+      {
+        DISPATCH_BROKER_TOKEN_FILE: join(stateDir, "unreadable-broker"),
+        DISPATCH_BROKER_DPOP_KEY_FILE: join(stateDir, "unreadable-key"),
+      },
+    ]) {
+      asked.length = 0;
+      const result = await run(
+        ["api", "--path", "/api/v1/issues/DSP-1", `--token-file=${tokenFile}`],
+        {
+          ...competing,
+          DISPATCH_URL: `http://127.0.0.1:${dispatch.port}`,
+        }
+      );
+      expect(result.code, result.stdout).toBe(0);
+      expect(`${result.stdout}${result.stderr}`).not.toContain(owner);
+      expect(asked).toEqual([
+        { method: "GET", path: "/api/v1/issues/DSP-1", authorization: `Bearer ${owner}` },
+      ]);
+      expect(trades).toEqual([]);
+    }
+  });
+
   // Two paths dispatch-api.test.ts's refusals hold no row of: an encoded dot segment in mixed
   // case, and a backslash after /api/v1.
   test("refuses a path outside /api/v1, naming it, exit 2, and sends nothing", async () => {

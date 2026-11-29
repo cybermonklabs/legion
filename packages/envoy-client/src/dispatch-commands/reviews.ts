@@ -1,6 +1,7 @@
 import type { ArtifactReview } from "@legion/contracts";
 import { actorText } from "../actor-text";
 import { commandLine } from "../dispatch-command";
+import { ToolInputError } from "../tool-input-errors";
 import {
   type CommandContext,
   type DispatchToolResult,
@@ -11,6 +12,12 @@ import {
 } from "./context";
 import { refusalWithCode } from "./failures";
 import { writeResultDetails } from "./results";
+
+function verdictArg(context: CommandContext): "approved" | "changes_requested" {
+  const value = stringArg(context.args, "verdict");
+  if (value === "approved" || value === "changes_requested") return value;
+  throw new ToolInputError(context.input.tool, ["verdict must be approved or changes_requested"]);
+}
 
 /**
  * `dispatch review`: approve one version of a document, or request changes on it, in the name of
@@ -34,7 +41,7 @@ export async function reviewCommand(context: CommandContext): Promise<DispatchTo
   let review: ArtifactReview;
   try {
     review = await client.reviewArtifact(artifact.id, numberArg(args, "version"), {
-      state: stringArg(args, "verdict") as "approved" | "changes_requested",
+      state: verdictArg(context),
       ...defined("reason", optionalString(args, "reason")),
     });
   } catch (error) {
@@ -44,9 +51,9 @@ export async function reviewCommand(context: CommandContext): Promise<DispatchTo
   }
   // The read that prints each document's approval names the owner as this call named it.
   const readOwner =
-    resolved.owner.kind === "project"
+    resolved.issue === undefined
       ? { project: resolved.owner.project }
-      : { issue: resolved.issue?.key };
+      : { issue: resolved.issue.key };
   const answered =
     review.ask_id === null
       ? []

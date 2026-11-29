@@ -217,32 +217,49 @@ export function lostDispatchUrlNotice(
  * read-only token and keep the session's shared client. A value either setting does not take
  * turns Dispatch off with an error naming the setting.
  *
- * `DISPATCH_BROKER_TOKEN_FILE` and `DISPATCH_BROKER_DPOP_KEY_FILE` are checked before every other
- * source (`tokenFilesTarget`): a broker token traded elsewhere and the key it is bound to, which
- * only the `dispatch` command takes (`options.tokenFiles`). Every other caller that finds either
- * set turns Dispatch off with an error that says so, rather than writing with another credential
- * beside them.
- *
- * `options.tokenFileFlag`, the `dispatch` command's `--token-file <path>`, is checked before all of
- * them (`tokenFileTarget`): the file's trimmed contents are the call's one bearer, and no other
- * credential setting is read at all.
+ * Broker token files are accepted only by commandDispatchSettings; plugins refuse them.
+ * That command-only entry also takes a token-file credential, ahead of every other source.
  */
 export async function dispatchSettings(
   env: DispatchEnvironment,
   config: EnvoyConfig,
-  options: {
-    readonly commands?: CommandMode | undefined;
-    /** The session a broker trade writes under (`BrokerSessionName`), for a caller that acts as
-     * one. Nothing else reads it: a bearer route resolves the same whatever it says. */
-    readonly session?: BrokerSessionName | undefined;
-    /** True for the `dispatch` command, the one caller that takes the token files. */
-    readonly tokenFiles?: boolean | undefined;
-    /** The path `--token-file` names, for the `dispatch` command alone: the one credential of its
-     * call (`tokenFileTarget`). No plugin passes it, so a plugin keeps the rules above. */
-    readonly tokenFileFlag?: string | undefined;
-  } = {}
+  options: PluginDispatchOptions = {}
 ): Promise<DispatchConfigResolution> {
-  const target = await dispatchTarget(env, config, options);
+  return resolveDispatchSettings(env, config, { kind: "plugin" }, options);
+}
+
+/** A plugin's settings never select command-only credentials. */
+type PluginDispatchOptions = {
+  readonly commands?: CommandMode | undefined;
+  readonly session?: BrokerSessionName | undefined;
+};
+
+/** The command resolves the token-file path against its cwd once, before selecting credentials. */
+export type CommandCredential =
+  | { readonly kind: "token-file"; readonly path: string }
+  | { readonly kind: "session"; readonly session: BrokerSessionName | undefined };
+
+/** Command-only resolution: plugins cannot opt out of forced broker routing. Null reads no file. */
+export async function commandDispatchSettings(
+  env: DispatchEnvironment,
+  config: EnvoyConfig | null,
+  credential: CommandCredential
+): Promise<DispatchConfigResolution> {
+  return resolveDispatchSettings(
+    env,
+    config,
+    credential,
+    credential.kind === "session" ? { session: credential.session } : {}
+  );
+}
+
+async function resolveDispatchSettings(
+  env: DispatchEnvironment,
+  config: EnvoyConfig | null,
+  credentialSource: { readonly kind: "plugin" } | CommandCredential,
+  options: PluginDispatchOptions
+): Promise<DispatchConfigResolution> {
+  const target = await dispatchTarget(env, config, credentialSource);
   if (!target.enabled) return target;
   const { url, urlSetting, source } = target;
   let credential: RequestCredential;
@@ -251,7 +268,7 @@ export async function dispatchSettings(
     else if (source.kind === "files") credential = fileTokenCredential(source, url);
     else {
       credential = bearerCredential(
-        source.kind === "variable"
+        source.kind === "variable" || source.kind === "flag"
           ? source.token
           : await fileBearer(source, url, "DISPATCH", env, options.commands)
       );
@@ -341,6 +358,7 @@ export function ownIdentityDispatch(env: DispatchEnvironment): DispatchConfigRes
 type TokenSource =
   | Exclude<BearerSource, { readonly kind: "none" }>
   | { readonly kind: "broker"; readonly read: ReadTrade | undefined }
+  | { readonly kind: "flag"; readonly token: string }
   | ({ readonly kind: "files" } & TokenFiles);
 
 /** Dispatch on, as `dispatchTarget` resolves it. */
@@ -465,21 +483,20 @@ function tokenFilesTarget(
  */
 async function tokenFileTarget(
   env: DispatchEnvironment,
-  config: ReadEnvoyConfig,
+  config: ReadEnvoyConfig | null,
   flag: string
 ): Promise<SectionOff | DispatchTarget> {
-  if (config.dispatch.enabled === false) {
+  if (config?.dispatch.enabled === false) {
     return offWithNotice(`${config.path} sets dispatch.enabled to false: Dispatch is off`);
   }
   const explicitUrl = nonEmpty(env.DISPATCH_URL);
   if (explicitUrl !== undefined && httpUrl(explicitUrl) === undefined) {
     return offWithError("DISPATCH_URL must be an http or https URL");
   }
-  const server = explicitUrl ?? config.dispatch.serverUrl;
+  const server = explicitUrl ?? config?.dispatch.serverUrl;
   if (server === undefined) {
-    // A command with no host reads no envoy.json, whose path is then empty.
     return offWithError(
-      `--token-file gives this call its credential, and nothing names the Dispatch server it goes to: set DISPATCH_URL${config.path === "" ? "" : `, or dispatch.serverUrl in ${config.path}`}`
+      `--token-file gives this call its credential, and nothing names the Dispatch server it goes to: set DISPATCH_URL${config === null ? "" : `, or dispatch.serverUrl in ${config.path}`}`
     );
   }
   let token: string;
@@ -491,9 +508,11 @@ async function tokenFileTarget(
   return {
     enabled: true,
     url: withoutTrailingSlashes(server),
-    urlSetting: explicitUrl === undefined ? `dispatch.serverUrl in ${config.path}` : "DISPATCH_URL",
-    // A bearer for whatever server resolved, as a variable's is: the server is the flag's own.
-    source: { kind: "variable", token },
+    urlSetting:
+      explicitUrl === undefined && config !== null
+        ? `dispatch.serverUrl in ${config.path}`
+        : "DISPATCH_URL",
+    source: { kind: "flag", token },
   };
 }
 
@@ -582,25 +601,29 @@ function readTradeSetting(env: DispatchEnvironment): ReadTrade | undefined | Sec
   return { asOf: cut };
 }
 
-/** Dispatch as `dispatchSettings` resolves it up to its token: its URL, the setting that URL was
- * read from (`urlSetting`: `DISPATCH_URL`, `dispatch.serverUrl in <file>`, or Dispatch's default),
- * and the token's source, or off saying why. The `dispatch` command's `--token-file` comes first
- * (`options.tokenFileFlag`), then the token files, for a caller that takes them
- * (`options.tokenFiles`). Reads a `DISPATCH_TOKEN_FILE` without holding the event loop, never runs
- * a `!` command. */
+const ENVIRONMENT_CONFIG: ReadEnvoyConfig = {
+  kind: "read",
+  path: "the environment",
+  dispatch: {},
+  envoy: {},
+  checkout: null,
+  missing: null,
+  warnings: [],
+};
+
+/** Command calls may select their own credential; plugin calls always keep deployment routing.
+ *  Reads a DISPATCH_TOKEN_FILE without holding the event loop, never runs a ! command. */
 async function dispatchTarget(
   env: DispatchEnvironment,
-  config: EnvoyConfig,
-  options: {
-    readonly tokenFiles?: boolean | undefined;
-    readonly tokenFileFlag?: string | undefined;
-  } = {}
+  config: EnvoyConfig | null,
+  credentialSource: { readonly kind: "plugin" } | CommandCredential = { kind: "plugin" }
 ): Promise<SectionOff | DispatchTarget> {
-  if (config.kind === "failed") return offWithError(config.error);
-  if (options.tokenFileFlag !== undefined) {
-    return await tokenFileTarget(env, config, options.tokenFileFlag);
-  }
-  const files = tokenFilesTarget(env, config, options.tokenFiles === true);
+  if (config?.kind === "failed") return offWithError(config.error);
+  if (credentialSource.kind === "token-file")
+    return tokenFileTarget(env, config, credentialSource.path);
+  // No file participates in an unhosted command. This label is not a missing-path sentinel.
+  config ??= ENVIRONMENT_CONFIG;
+  const files = tokenFilesTarget(env, config, credentialSource.kind === "session");
   if (files !== undefined) return files;
   const brokerOnly = brokerRouteForced(env);
   if (typeof brokerOnly !== "boolean") return brokerOnly;

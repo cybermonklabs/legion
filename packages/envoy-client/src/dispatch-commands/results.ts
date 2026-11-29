@@ -9,8 +9,7 @@ export function documentTopic(artifact: Artifact): OwnerTopic {
 }
 
 export function resolvedTopic(resolved: ResolvedArtifact): OwnerTopic {
-  if (resolved.owner.kind === "project") return documentTopic(resolved.artifact);
-  if (resolved.issue === undefined) throw new Error("issue document is missing its issue");
+  if (resolved.issue === undefined) return documentTopic(resolved.artifact);
   return issueTopic(resolved.issue.key);
 }
 
@@ -49,10 +48,9 @@ export function writeResultDetails(
   resolved: ResolvedArtifact,
   fields: Record<string, unknown>
 ): Record<string, unknown> {
-  if (resolved.owner.kind === "project") {
+  if (resolved.issue === undefined) {
     return { ...documentResultDetails(resolved.artifact), ...fields };
   }
-  if (resolved.issue === undefined) throw new Error("issue document is missing its issue");
   return { issue: resolved.issue.key, ...fields };
 }
 

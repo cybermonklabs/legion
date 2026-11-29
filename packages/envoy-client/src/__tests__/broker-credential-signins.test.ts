@@ -35,7 +35,11 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
 import { span } from "@legion/test-fixtures/wait";
 import { forgetBrokerClients } from "../broker-credential";
-import { type DispatchEnvironment, dispatchSettings } from "../dispatch-config";
+import {
+  commandDispatchSettings,
+  type DispatchEnvironment,
+  dispatchSettings,
+} from "../dispatch-config";
 import { DispatchClient, DispatchWriteUnsettledError } from "../dispatch-http";
 import { envoySettings } from "../envoy-settings";
 import { brokerStandIns } from "./broker-stand-ins";
@@ -629,7 +633,10 @@ test("a call --token-file gives its credential has no approve route where a pers
   const record = await signedIn(PERSON, { client_id: CLIENT_ID });
   const { env } = await signedInPod(broker.url, dispatch.url, issuer.url, [record]);
   const config = await noFile(env);
-  const signedInCall = await dispatchSettings(env, config, { tokenFiles: true });
+  const signedInCall = await commandDispatchSettings(env, config, {
+    kind: "session",
+    session: undefined,
+  });
   if (!signedInCall.enabled) throw new Error(`Dispatch is off: ${signedInCall.error}`);
   expect((await signedInCall.credential.approveRoute?.())?.proxyUrl).toBe(
     "http://proxy.example:3128"
@@ -639,9 +646,9 @@ test("a call --token-file gives its credential has no approve route where a pers
   const owner = fixtureSecret("owner");
   const tokenFile = path.join(tempDir(), "owner-token");
   writeFileSync(tokenFile, `${owner}\n`);
-  const ownerCall = await dispatchSettings(env, config, {
-    tokenFiles: true,
-    tokenFileFlag: tokenFile,
+  const ownerCall = await commandDispatchSettings(env, config, {
+    kind: "token-file",
+    path: tokenFile,
   });
   if (!ownerCall.enabled) throw new Error(`Dispatch is off: ${ownerCall.error}`);
   expect(ownerCall.url).toBe(dispatch.url);
@@ -650,4 +657,15 @@ test("a call --token-file gives its credential has no approve route where a pers
   expect(ownerCall.credential.secret()).toBe(owner);
   expect(broker.trades).toHaveLength(tradedBefore);
   expect(dispatch.asked).toHaveLength(0);
+  const after = await commandDispatchSettings(env, config, { kind: "session", session: undefined });
+  const plugin = await dispatchSettings(env, config);
+  for (const resolution of [after, plugin]) {
+    if (!resolution.enabled) throw new Error(`Dispatch is off: ${resolution.error}`);
+    expect(resolution.url).toBe(signedInCall.url);
+    expect(resolution.credential.scheme).toBe(signedInCall.credential.scheme);
+    expect(resolution.credential.secret()).toBe(signedInCall.credential.secret());
+    expect((await resolution.credential.approveRoute?.())?.proxyUrl).toBe(
+      "http://proxy.example:3128"
+    );
+  }
 });

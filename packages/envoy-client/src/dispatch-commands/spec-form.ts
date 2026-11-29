@@ -344,9 +344,9 @@ export async function specFormCommand(context: CommandContext): Promise<Dispatch
     throw refusalWithCode(error);
   }
   const documentOwnerDetails =
-    resolved.owner.kind === "project"
+    resolved.issue === undefined
       ? { project: resolved.owner.project }
-      : { issue: resolved.issue?.key };
+      : { issue: resolved.issue.key };
   if (terms) {
     return {
       text: termLines(form).join("\n"),

@@ -178,11 +178,17 @@ export type DryRunVerdict =
   | { readonly kind: "refused"; readonly refusal: Error }
   | { readonly kind: "passed"; readonly warning?: string };
 
-export interface ResolvedArtifact {
-  readonly owner: Owner;
-  readonly issue?: IssueDetails;
-  readonly artifact: Artifact;
-}
+export type ResolvedArtifact =
+  | {
+      readonly owner: Extract<Owner, { kind: "project" }>;
+      readonly issue?: never;
+      readonly artifact: Artifact;
+    }
+  | {
+      readonly owner: Extract<Owner, { kind: "issue" }>;
+      readonly issue: IssueDetails;
+      readonly artifact: Artifact;
+    };
 export interface OwnerResolution {
   readonly args: ToolArguments;
   readonly ref: ParsedDispatchRef | null;

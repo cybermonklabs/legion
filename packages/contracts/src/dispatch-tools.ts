@@ -110,20 +110,16 @@ const NAMED_DOCUMENT_OWNER_RULE =
 
 function documentOwnerValidation(
   requireArtifact: boolean,
-  alwaysRequireArtifact = false
+  alwaysRequireArtifact = false,
+  options: { readonly ref: boolean } = { ref: true }
 ): NonNullable<DispatchToolSpec["validation"]> {
   return {
     check: (value) => {
-      const input = value as {
-        readonly issue?: unknown;
-        readonly project?: unknown;
-        readonly artifact?: unknown;
-        readonly ref?: unknown;
-      };
-      const hasIssue = typeof input.issue === "string";
-      const hasProject = typeof input.project === "string";
-      const hasArtifact = typeof input.artifact === "string";
-      const hasRef = typeof input.ref === "string";
+      if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+      const hasIssue = "issue" in value && typeof value.issue === "string";
+      const hasProject = "project" in value && typeof value.project === "string";
+      const hasArtifact = "artifact" in value && typeof value.artifact === "string";
+      const hasRef = options.ref && "ref" in value && typeof value.ref === "string";
       return (
         (hasIssue !== hasProject || (!hasIssue && !hasProject && hasRef)) &&
         (!hasProject || !requireArtifact || hasArtifact) &&
@@ -1164,15 +1160,17 @@ const REVIEW_REASON_RULE =
 /** The rules of a review, its owner's and its reason's, each named only when the call breaks it:
  *  a review addresses an issue's document or a project's, as `dispatch doc-read` does
  *  (`DOCUMENT_OWNER_RULE`). */
-const reviewOwner = documentOwnerValidation(true);
+const reviewOwner = documentOwnerValidation(true, false, { ref: false });
+const REVIEW_RULE = `${DOCUMENT_OWNER_RULE} ${REVIEW_REASON_RULE}`;
 
 function reviewProblem(value: unknown): string | undefined {
-  const input = value as { readonly verdict?: unknown; readonly reason?: unknown };
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return REVIEW_RULE;
   return brokenParts([
     [reviewOwner.check(value), reviewOwner.message],
     [
-      input.verdict !== "changes_requested" ||
-        (typeof input.reason === "string" && goTrimSpace(input.reason) !== ""),
+      !("verdict" in value) ||
+        value.verdict !== "changes_requested" ||
+        ("reason" in value && typeof value.reason === "string" && goTrimSpace(value.reason) !== ""),
       REVIEW_REASON_RULE,
     ],
   ]);
@@ -1180,8 +1178,8 @@ function reviewProblem(value: unknown): string | undefined {
 
 const reviewValidation: NonNullable<DispatchToolSpec["validation"]> = {
   check: (value) => reviewProblem(value) === undefined,
-  message: `${DOCUMENT_OWNER_RULE} ${REVIEW_REASON_RULE}`,
-  refusal: (value) => reviewProblem(value) ?? REVIEW_REASON_RULE,
+  message: REVIEW_RULE,
+  refusal: (value) => reviewProblem(value) ?? REVIEW_RULE,
 };
 
 /** What an answer must give. Dispatch requires it of a question too (`answerTransition` in
@@ -1193,10 +1191,10 @@ const ANSWER_RULE =
 
 const answerValidation: NonNullable<DispatchToolSpec["validation"]> = {
   check: (value) => {
-    const input = value as { readonly options?: unknown; readonly text?: unknown };
+    if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
     return (
-      (Array.isArray(input.options) && input.options.length > 0) ||
-      (typeof input.text === "string" && goTrimSpace(input.text) !== "")
+      ("options" in value && Array.isArray(value.options) && value.options.length > 0) ||
+      ("text" in value && typeof value.text === "string" && goTrimSpace(value.text) !== "")
     );
   },
   message: ANSWER_RULE,
