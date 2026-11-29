@@ -39,10 +39,16 @@
 #     opens, its run starts at implementing on the one step `implementer:owner` of its one task
 #     `default`, and Legion gives that step to the owner, not to an implementer: the implementer's
 #     phases row of the step holds the claim of the issue's architect, an owner-step notice of the
-#     step is queued for it, and no start of an implementer's claim is launched or queued; `legion
-#     state` prints `planning: 4 issues — 2 a (on), 1 b (on), 1 c (on)`, and `legion state --json`
-#     shows on the fourth issue its assignment of `planning`, arm `c`, mode `on`, group
-#     `owner-alone`.
+#     step is queued for it, and no start of an implementer's claim is launched or queued. The
+#     owner opens its pull request on the issue's branch, which the GitHub stand-in then lists,
+#     writes the step's implement handoff record with `dispatch handoff-write` under its own
+#     session, and reports that step with complete_step at step 1 through the daemon's API (POST
+#     /legion/v1/steps/complete), naming the run its owner-step notice tells. Legion then gives the
+#     task of the retro to the owner, and the owner reports the retro with complete_step at step 0
+#     and a plan rating through the same route. Each report answers 200, and the issue reaches
+#     merging; `legion state` prints `planning: 4 issues — 2 a (on), 1 b (on), 1 c (on)`, and
+#     `legion state --json` shows on the fourth issue its assignment of `planning`, arm `c`, mode
+#     `on`, group `owner-alone`.
 #
 # Run it from a checkout on a Linux host with go, git, jj 0.38 or later (the daemon's boot refuses
 # to start without them), bun (after `bun install` at the checkout's root), awk and python3, as

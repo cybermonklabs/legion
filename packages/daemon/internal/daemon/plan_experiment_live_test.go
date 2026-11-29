@@ -6,7 +6,8 @@
 // owner doing the whole issue itself (plan owner-alone). The whole daemon records the group each
 // new issue is drawn into, the operator reads it with the real `legion state`, the owner of an
 // issue of a has its plan taken, the owner of an issue of b or of c is answered PLAN_NOT_TAKEN,
-// and the one step of an issue of c is given to its owner, not to an implementer.
+// and the one step of an issue of c is given to its owner, not to an implementer, and then its
+// retro, the owner reporting each with complete_step until the issue reaches merging.
 // scripts/e2e/experiment.sh builds this driver with `-tags e2e` and owns the nats-server and the
 // PostgreSQL it runs against.
 //
@@ -17,30 +18,40 @@
 // created and handed to Legion as the person's todo through Dispatch's API, as at the dashboard;
 // its owner writes its plan as the document plan.md with the real `dispatch artifact`
 // (packages/envoy-client/bin/dispatch.ts under bun), as its prompt tells it to, and gives it with
-// register_plan through the daemon's API, as its plugin does; and the operator reads the groups
-// with the `legion` this checkout builds.
+// register_plan through the daemon's API, as its plugin does; the owner of the issue of c writes
+// its step's handoff record with the real `dispatch handoff-write` under its own session and
+// reports its step and its retro with complete_step through the same API, as its plugin does; and
+// the operator reads the groups with the `legion` this checkout builds.
 //
-// What is stood in for lies outside the draw: GitHub's REST API (blockersGitHub), the Apps'
-// tokens (workflowTokenRecorder), Envoy's listener (unreachable, as the rig leaves it), and the
-// panes, which the package's fake runtime launches and nothing plays.
+// What is stood in for lies outside the draw: GitHub's REST API (blockersGitHub, and from the
+// third boot experimentGitHub, which also lists the pull request the owner of the issue of c opens
+// on its branch), the Apps' tokens (workflowTokenRecorder), Envoy's listener (unreachable, as the
+// rig leaves it), and the panes, which the package's fake runtime launches and nothing plays.
 package daemon
 
 import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
+	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -226,21 +237,31 @@ func (l *experimentLive) variantOnSteps() {
 	}
 }
 
-// ownerAlone: the daemon is stopped and booted a third time with the arm c in force, and a fourth
-// issue is handed to Legion. Its owner writes plan.md and gives it with register_plan twice, and
-// each send is answered 409 PLAN_NOT_TAKEN with the sentence of the group owner-alone; once its
-// gate opens, its run starts at implementing on the plan of the source default whose one task,
-// default, runs on the one step implementer:owner, and Legion gives that step to the owner, not to
-// an implementer (givenToTheOwner): the implementer's phases row of step 1 holds the claim of the
-// issue's architect, an owner-step notice of step 1 is queued for it, and the runtime launched or
-// the outbox queued no start of the issue's implementer's claim. `legion state` then counts the
+// ownerAlone: the daemon is stopped and booted a third time with the arm c in force, its GitHub
+// the rig's own with the open pull request of one branch beside it (experimentGitHub), and a
+// fourth issue is handed to Legion. Its owner writes plan.md and gives it with register_plan
+// twice, and each send is answered 409 PLAN_NOT_TAKEN with the sentence of the group owner-alone;
+// once its gate opens, its run starts at implementing on the plan of the source default whose one
+// task, default, runs on the one step implementer:owner, and Legion gives that step to the owner,
+// not to an implementer (givenToTheOwner): the implementer's phases row of step 1 holds the claim
+// of the issue's architect, an owner-step notice of step 1 is queued for it, and the runtime
+// launched or the outbox queued no start of the issue's implementer's claim. The owner opens its
+// pull request on the issue's branch, which GitHub then lists, writes the step's implement handoff
+// record under its own session, and reports that step with complete_step at step 1 through the
+// daemon's API (POST /legion/v1/steps/complete), naming the run its owner-step notice tells, its
+// commit and that record. Legion then gives the task of the retro to the owner the same way, and
+// the owner reports the retro with complete_step at step 0 and a plan rating through the same
+// route. Each report answers 200, and the issue reaches merging. `legion state` then counts the
 // issues of a and of b beside the one of c, each keeping the arm of its draw, and `legion state
 // --json` shows on the fourth issue its assignment of planning, the arm c at mode on with the
 // instant of its draw and the group the arm set, `owner-alone`. A daemon that runs the group as
-// default, or gives its step to an implementer's claim, fails this step.
+// default, or gives its step or its retro to an implementer's claim, fails this step, and so does
+// one that refuses either report, naming the status, the code and the error it answered.
 func (l *experimentLive) ownerAlone() {
+	opened := &openPull{}
+	l.r.github = experimentGitHub(l.t, l.r.github, opened)
 	l.reboot("c")
-	l.note("the daemon was stopped and booted a third time with the experiment planning at the arm c")
+	l.note("the daemon was stopped and booted a third time with the experiment planning at the arm c, its GitHub listing the open pull request of the fourth issue's branch once its owner opens it")
 	created := l.r.create(asSession, "Onboarding emails welcome newcomers", map[string]any{"labels": []string{"legion"}})
 	issue := experimentIssue{scratchIssue: created, grant: l.r.admit(created.Key)}
 	document := l.writePlan(issue.Key)
@@ -252,12 +273,35 @@ func (l *experimentLive) ownerAlone() {
 			issue.Key, ran, ownerAloneTasks)
 	}
 	l.note("its gate opened: %s runs at %s on the plan of the source %s, whose tasks are %q", issue.Key, ran.firstStep, ran.source, ran.tasks)
+	owner := l.r.architectToken(issue.Key)
 	work := l.r.readOwnersWork(issue.Key, ownerAloneStep)
-	if err := givenToTheOwner(issue.Key, work, l.r.architectToken(issue.Key), phase.Implementing); err != nil {
+	if err := givenToTheOwner(issue.Key, work, owner, phase.Implementing); err != nil {
 		l.t.Fatal(err)
 	}
 	l.note("Legion gave %s of %s to its owner: the implementer's phases row holds %s at entry %d, the owner-step notices queued tell %q, and no start of an implementer's claim was launched or queued",
 		placeWords(ownerAloneStep), issue.Key, work.claim, work.entry, work.told)
+	branch := claim.IssueBranch(issue.Key)
+	opened.open(branch, ownerAlonePull, ownerAloneHead)
+	l.note("the owner opened pull request #%d on %s at %s, which GitHub now lists open on that branch", ownerAlonePull, branch, ownerAloneHead)
+	written := l.writeHandoff(issue.Key)
+	l.reportOwnersRun(issue, ownerAloneStep, phase.Implementing, api.CompleteStepRequest{Summary: ownerAloneSummary, Commit: ownerAloneHead,
+		HandoffID: written.id, HandoffVersion: written.version})
+	if at := l.r.record(issue.Key).Phase; at != phase.Retro {
+		l.t.Fatalf("%s stands in %s after its owner reported %s; want retro, since its task runs no other step", issue.Key, at, placeWords(ownerAloneStep))
+	}
+	retro := l.r.readOwnersWork(issue.Key, ownerAloneRetro)
+	if err := givenToTheOwner(issue.Key, retro, owner, phase.Retro); err != nil {
+		l.t.Fatal(err)
+	}
+	l.note("Legion gave %s of %s to its owner: the implementer's phases row holds %s at entry %d, the owner-step notices queued tell %q, and no start of an implementer's claim was launched or queued",
+		placeWords(ownerAloneRetro), issue.Key, retro.claim, retro.entry, retro.told)
+	rating, reason := 4, "One step of the owner's own fit the whole of this work."
+	l.reportOwnersRun(issue, ownerAloneRetro, phase.Retro, api.CompleteStepRequest{Summary: "Rated the plan of one step.", Commit: ownerAloneHead,
+		PlanRating: &rating, PlanReason: &reason})
+	if at := l.r.record(issue.Key).Phase; at != phase.Merging {
+		l.t.Fatalf("%s stands in %s after its owner reported %s; want merging, which follows the retro of its one task", issue.Key, at, placeWords(ownerAloneRetro))
+	}
+	l.note("%s stands in %s once its owner reported its retro", issue.Key, phase.Merging)
 	const counted = "planning: 4 issues — 2 a (on), 1 b (on), 1 c (on)"
 	if state := l.legionState(); !slices.Contains(strings.Split(state, "\n"), counted) {
 		l.t.Fatalf("`legion state` after the third boot printed no line %q:\n%s", counted, state)
@@ -265,6 +309,92 @@ func (l *experimentLive) ownerAlone() {
 	l.note("`legion state` prints %q: the issues drawn before the third boot keep the arms a and b", counted)
 	shown := l.planningShown(l.stateJSON(), issue.Key, "c", config.PlanGroupOwnerAlone)
 	l.note("`legion state --json` shows %s in planning, arm %s, mode %s, group %s, drawn at %s", issue.Key, shown.Variant, shown.Mode, shown.Plan, shown.DrawnAt)
+}
+
+// The owner of the fourth issue works its step as an implementer works one: it stands on the
+// commit ownerAloneHead, which heads the pull request ownerAlonePull it opens on the issue's
+// branch, and its report of the step and the implement handoff record it writes both say
+// ownerAloneSummary.
+const (
+	ownerAloneHead    = "c0ffee0123456789abcdef0123456789abcdef04"
+	ownerAlonePull    = 4
+	ownerAloneSummary = "Built the onboarding email."
+)
+
+// writeHandoff writes the implement handoff record of key with the real `dispatch handoff-write`,
+// run as its owner's session runs it: the session admit registered for key's architect, the one
+// the daemon holds the record of the owner's report to (api's handoffRecord). It answers the record
+// the command reported (parseWritten); a session admit did not register fails the proof.
+func (l *experimentLive) writeHandoff(key string) handoffWritten {
+	l.t.Helper()
+	architect, ok := l.r.architects[key]
+	if !ok {
+		l.t.Fatalf("no architect of %s was launched and registered by admit", key)
+	}
+	file := filepath.Join(l.cliHome, "implement-"+key+".json")
+	body := fmt.Sprintf("{\"schemaVersion\": 1, \"phase\": \"implement\", \"issue\": %q, \"summary\": %q}\n", key, ownerAloneSummary)
+	if err := os.WriteFile(file, []byte(body), 0o600); err != nil {
+		l.t.Fatalf("write the implement handoff of %s: %v", key, err)
+	}
+	shell := cliShell{t: l.t, dir: l.cliHome, session: architect.session, base: l.r.baseURL, token: scratchAgentToken}
+	ran, code := shell.bun(nil, dispatchCLI(l.root), "handoff-write", "--issue", key, "--phase", "implement", "--body-file", file)
+	written := parseWritten(l.t, string(ran.stdout)+string(ran.stderr), code)
+	l.note("`dispatch handoff-write --issue %s --phase implement` as %s, its owner's session: %s", key, architect.session, written.line)
+	return written
+}
+
+// reportOwnersRun sends report as issue's owner reports its run of place, in the phase at, with
+// complete_step through the daemon's API (POST /legion/v1/steps/complete), as its plugin sends it:
+// under a fresh grant of the session admit registered for the issue's architect, and naming the
+// run the newest owner-step notice of that place tells (toldRun) by its place, 1 for step 1 and 0
+// for the retro, its task and its count of starts. Any answer but 200 fails the proof, naming the
+// status, the code and the error.
+func (l *experimentLive) reportOwnersRun(issue experimentIssue, place record.StepPlace, at phase.Phase, report api.CompleteStepRequest) {
+	l.t.Helper()
+	told := l.toldRun(issue.Key, place, at)
+	step, run := told.Place, told.Starts
+	report.GrantID, report.Issue, report.Step, report.Task, report.Run = issue.grant(), issue.Key, &step, told.Task, &run
+	status, body := l.r.d.request(http.MethodPost, "/legion/v1/steps/complete", report, false)
+	if status != http.StatusOK {
+		var failure api.Failure
+		if err := json.Unmarshal(body, &failure); err != nil {
+			l.t.Fatalf("complete_step on %s at step %d of task %s, run %d (%s), answered %d with a body that is no failure (%v): %s; want 200",
+				issue.Key, step, told.Task, run, placeWords(place), status, err, body)
+		}
+		l.t.Fatalf("complete_step on %s at step %d of task %s, run %d (%s), answered %d %s: %s; want 200, the owner's report taken",
+			issue.Key, step, told.Task, run, placeWords(place), status, failure.Code, failure.Error)
+	}
+	l.note("complete_step on %s at step %d of task %s, run %d (%s), %s, answered 200", issue.Key, step, told.Task, run, placeWords(place), reportWords(report))
+}
+
+// toldRun is the run of place of key's task, in the phase at, that the newest owner-step notice
+// queued on key tells (record.NoticeStep): the run the owner's report names, read from the
+// notices readOwnersWork reads (noticesOfKind). A key with no such notice fails the proof.
+func (l *experimentLive) toldRun(key string, place record.StepPlace, at phase.Phase) record.NoticeStep {
+	l.t.Helper()
+	var told *record.NoticeStep
+	for _, notice := range noticesOfKind(l.t, l.r.pool, key, record.OwnerStepNotice) {
+		if notice.OwnerStep != nil && notice.OwnerStep.StepPlace() == place && notice.Phase == at {
+			told = notice.OwnerStep
+		}
+	}
+	if told == nil {
+		l.t.Fatalf("no owner-step notice queued on %s tells %s", key, toldWords(place, at))
+	}
+	return *told
+}
+
+// reportWords is what an owner's report carries beside its run, as a note names it: its commit,
+// and its handoff record or its rating of the plan where it names one.
+func reportWords(report api.CompleteStepRequest) string {
+	words := "commit " + report.Commit
+	if report.HandoffID != "" {
+		words += fmt.Sprintf(", handoff record %s version %d", report.HandoffID, report.HandoffVersion)
+	}
+	if report.PlanRating != nil && report.PlanReason != nil {
+		words += fmt.Sprintf(", plan rating %d, %q", *report.PlanRating, *report.PlanReason)
+	}
+	return words
 }
 
 // writePlan writes ownersPlan as the document plan.md of key with the real `dispatch artifact`,
@@ -363,4 +493,68 @@ func (l *experimentLive) stateJSON() api.State {
 		l.t.Fatalf("decode `legion state --json`: %v", err)
 	}
 	return state
+}
+
+// openPull is the one pull request experimentGitHub lists open: the branch it is open on, its
+// number, the commit it heads and when it opened, and none while branch is empty. The step sets it
+// once its issue's owner opens the pull request, and the stand-in reads it on its server's own
+// goroutines, so a mutex holds it.
+type openPull struct {
+	mu     sync.Mutex
+	branch string
+	number int
+	head   string
+	at     time.Time
+}
+
+// open lists the pull request number, heading head, open on branch from now on.
+func (p *openPull) open(branch string, number int, head string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.branch, p.number, p.head, p.at = branch, number, head, time.Now().UTC()
+}
+
+// listing is GitHub's answer to request where request lists the open pull requests of the branch
+// p is open on, as GitHub answers GET /repos/<owner>/<name>/pulls?head=<owner>:<branch>&state=open
+// (githubrest's OpenPullRequestOn, which the owner's report of an implementer step reads, api's
+// openPullRequestRead), and false for every other request: another path, the listing of another
+// branch, and every listing before the pull request opens.
+func (p *openPull) listing(request *http.Request) (string, bool) {
+	rest, isRepository := strings.CutPrefix(request.URL.Path, "/repos/")
+	parts := strings.Split(rest, "/")
+	_, branch, _ := strings.Cut(request.URL.Query().Get("head"), ":")
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if request.Method != http.MethodGet || !isRepository || len(parts) != 3 || parts[2] != "pulls" || p.branch == "" || branch != p.branch {
+		return "", false
+	}
+	repository := parts[0] + "/" + parts[1]
+	return fmt.Sprintf(`[{"number":%d,"state":"open","html_url":"https://github.com/%s/pull/%d","head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main"},"updated_at":%q}]`,
+		p.number, repository, p.number, p.branch, p.head, repository, p.at.Format(time.RFC3339)), true
+}
+
+// experimentGitHub is GitHub's REST API as the third boot of the proof's daemon reads it: the
+// listing of the open pull request opened holds (openPull.listing), and every other request
+// forwarded to standIn, the rig's own stand-in (blockersGitHub), whose answer it is. So until the
+// fourth issue's owner opens its pull request the daemon reads GitHub as the two boots before it
+// did, and after that it reads the pull request on that issue's branch alone: the listing of any
+// other branch is still the stand-in's 404, and blockersGitHub serves every other proof of the rig
+// as before.
+func experimentGitHub(t *testing.T, standIn string, opened *openPull) string {
+	t.Helper()
+	target, err := url.Parse(standIn)
+	if err != nil {
+		t.Fatalf("parse the URL of the rig's GitHub stand-in %q: %v", standIn, err)
+	}
+	forward := httputil.NewSingleHostReverseProxy(target)
+	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		if listed, ok := opened.listing(r); ok {
+			_, _ = io.WriteString(w, listed)
+			return
+		}
+		// The stand-in sets its own content type, and the forward adds each header of its answer
+		// to this one's, so the header set here goes and the answer is the stand-in's alone.
+		w.Header().Del("Content-Type")
+		forward.ServeHTTP(w, r)
+	}})
 }
