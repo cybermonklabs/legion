@@ -918,7 +918,7 @@ func TestARoleClaimWritesTheServingPortOutOfTheClaimantsEntry(t *testing.T) {
 
 	recorder := httptest.NewRecorder()
 	// withRoleClaimDrain, because a claim that lands hands the role's kept lane to its new
-	// holder (runKeptRoleDrain), which needs the delivery configuration and a bus.
+	// holder (runTakenRoleDrain), which needs the delivery configuration and a bus.
 	deps := withRoleClaimDrain(t, &listenerDeps{client: setupPublishTestClient(t), registry: registry, sessions: sessions})
 	roleSetHandler(deps, "test-machine", logging.New("test")).ServeHTTP(recorder,
 		httptest.NewRequest(http.MethodPost, "/v1/roles/set", strings.NewReader(`{"session_id":"`+sessionID+`","role":"ported-claimant"}`)))
@@ -1743,7 +1743,7 @@ func TestRoleSetHandlerSoftClaimPredecessorInstance(t *testing.T) {
 		registry, sessions := setupSessionsTest(t, nil, nil)
 		logs := &bytes.Buffer{}
 		// withRoleClaimDrain, because a claim that lands hands the role's kept lane to its new
-		// holder (runKeptRoleDrain), which needs the delivery configuration and a bus.
+		// holder (runTakenRoleDrain), which needs the delivery configuration and a bus.
 		deps := withRoleClaimDrain(t, &listenerDeps{client: setupPublishTestClient(t), registry: registry, sessions: sessions})
 		handler := roleSetHandler(deps, "test-machine", logging.NewWithWriter("test", logs))
 		return registry, sessions, logs, func(body string) *httptest.ResponseRecorder {
@@ -2388,11 +2388,12 @@ func TestSubscribeHandlerFailsWhenSessionRegistryPutFails(t *testing.T) {
 
 // An interest write that loses its compare-and-set on every attempt is a 503 with Retry-After: 1,
 // not a 500: nothing was written, and the row holds the status and the header the listener
-// answers, not a client's reading of them. envoy-client (packages/envoy-client/src/transport.ts)
-// reads no Retry-After and sends a 500 again as it sends a 503, after the same fixed delay. The
-// interest writer (2af83d53fc, #2603) gives up with store.ErrInterestTopicsNotMerged, so the row
-// names the status and the header rather than the error's spelling. Its control: with that error
-// taken out of writeNATSError's case, the answer is a 500 with no Retry-After.
+// answers, not a client's reading of them. envoy-client's listener client
+// (packages/envoy-client/src/transport.ts) reads no Retry-After and sends a 500 again as it sends
+// a 503, after the same fixed delay. The interest writer (2af83d53fc, #2603) gives up with
+// store.ErrInterestTopicsNotMerged, so the row names the status and the header rather than the
+// error's spelling. Its control: with that error taken out of writeNATSError's case, the answer is
+// a 500 with no Retry-After.
 func TestAnInterestWriteThatGivesUpIsRetryable(t *testing.T) {
 	t.Parallel()
 	recorder := httptest.NewRecorder()
