@@ -462,11 +462,12 @@ func TestAStaleWriteCannotAssertAParentANewerEditReplaced(t *testing.T) {
 	}
 
 	// The writers' races and the read of the source tree run once the stale pass above has
-	// ended, beside each other: this build's writers on a database of their own, and the writers
-	// beside the release before on another, where that release is in the fleet from the start.
+	// ended, beside each other: this build's writers on the stale pass's database, whose held
+	// transactions end when this body returns, before any parallel subtest resumes, and the
+	// writers beside the release before on a database of their own, where that release is in the
+	// fleet from the start.
 	t.Run("this build's writers", func(t *testing.T) {
 		t.Parallel()
-		database, service := blockIndexService(t)
 		requireTheVersionWriteIsFenced(t, database, service, thisBuildRace)
 		requireTheUploadIsFenced(t, database, service, thisBuildRace)
 		requireTheTickIsFenced(t, database, service, thisBuildRace)

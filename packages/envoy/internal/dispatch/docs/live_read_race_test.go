@@ -373,7 +373,7 @@ func TestColdReadsRunBesideStoredWrites(t *testing.T) {
 // overlapping runs read until overlapsWanted runs have met a peer's update. A peer that keeps
 // typing brings that evidence at whatever speed the loaded machine allows, so no bound of the
 // test's own ends the runs. The loop ends with the test's failure once the test has failed, which
-// is how a peer whose send failed reports it (keystrokes, typeIntoDocument), and at the moment the
+// is how a peer whose send failed reports it (startTypist, typeIntoDocument), and at the moment the
 // shared wait gives up (testwait.Context), so a room that stopped taking the peer's updates fails
 // the subtest by name rather than in the binary's timeout panic, with the margin the shared wait
 // leaves for the subtest's peers to stop and their room to drain.
@@ -500,42 +500,15 @@ func (c *keystrokeCycle) next() func(*crdt.Transaction) {
 func typeIntoDocument(t *testing.T, service *Service, serverURL, artifactID string, gap time.Duration) crdt.ClientID {
 	t.Helper()
 	peer := connectPeer(t, serverURL, artifactID, "alice")
-	cycle := keystrokeCycle{fragment: peer.Doc.GetXmlFragment(fragmentName)}
-	stopped := make(chan struct{})
 	first := make(chan struct{})
+	var wrote sync.Once
 	// exited closes when the writing goroutine returns, which before the test ends it does only
 	// once a send failed.
-	exited := make(chan struct{})
-	var wrote sync.Once
-	var done sync.WaitGroup
-	typing := startTyping(artifactID)
-	done.Go(func() {
-		defer close(exited)
-		for {
-			select {
-			case <-stopped:
-				return
-			default:
-			}
-			update := docstest.Transact(peer.Doc, cycle.next())
-			if update == nil {
-				continue
-			}
-			if err := peer.Write(ygsync.EncodeUpdate(update)); err != nil {
-				t.Errorf("send peer update: %v", err)
-				return
-			}
-			wrote.Do(func() { close(first) })
-			keepUp(service, artifactID, peer.Doc, stopped)
-			time.Sleep(rand.N(gap))
-		}
-	})
-	// Registered after the peer's connection, so it runs first: the writing ends, then the peer
-	// leaves the room as every typing peer does (stopTyping), before the connection closes.
-	testcleanup.Add(t, func() {
-		close(stopped)
-		done.Wait()
-		stopTyping(t, service, artifactID, peer, typing)
+	exited := typeKeystrokes(t, service, artifactID, peer, func(stopped <-chan struct{}) bool {
+		wrote.Do(func() { close(first) })
+		keepUp(service, artifactID, peer.Doc, stopped)
+		time.Sleep(rand.N(gap))
+		return true
 	})
 	waitFor(t, 0, "the peer's first update", func() bool {
 		select {
@@ -580,11 +553,40 @@ func startTypist(t *testing.T, service *Service, serverURL, artifactID string) *
 	peer := connectPeer(t, serverURL, artifactID, "alice")
 	testwait.Receive(t, "the room's answer to the sync step 1 the peer sent as it connected", peer.Answers)
 	typist := &typingPeer{client: peer.Doc.ClientID()}
+	typeKeystrokes(t, service, artifactID, peer, func(stopped <-chan struct{}) bool {
+		if err := peer.Write(ygsync.EncodeSyncStep1(peer.Doc)); err != nil {
+			t.Errorf("ask the room for what follows the peer's keystroke: %v", err)
+			return false
+		}
+		select {
+		case <-peer.Answers:
+			typist.applied.Add(1)
+			return true
+		case <-peer.Ended:
+			t.Errorf("the peer's connection ended before the room answered its keystroke")
+			return false
+		case <-stopped:
+			return false
+		}
+	})
+	return typist
+}
+
+// typeKeystrokes has peer, connected to artifactID's room, write the document as a browser's
+// keystrokes do (keystrokeCycle) on a goroutine of its own, round after round until the test ends,
+// running afterSend after each keystroke it sends: afterSend gets the channel closed as the test
+// ends and answers false to stop the writing. A send that fails fails the test without ending it
+// and stops the writing. The writing ends as the test ends, before the peer leaves the room as
+// every typing peer does (stopTyping) and before its connection closes. It returns the channel
+// closed when the writing goroutine returns.
+func typeKeystrokes(t *testing.T, service *Service, artifactID string, peer *docstest.Peer, afterSend func(stopped <-chan struct{}) bool) <-chan struct{} {
+	t.Helper()
 	cycle := keystrokeCycle{fragment: peer.Doc.GetXmlFragment(fragmentName)}
 	stopped := make(chan struct{})
-	var done sync.WaitGroup
+	exited := make(chan struct{})
 	typing := startTyping(artifactID)
-	done.Go(func() {
+	go func() {
+		defer close(exited)
 		for {
 			select {
 			case <-stopped:
@@ -599,28 +601,22 @@ func startTypist(t *testing.T, service *Service, serverURL, artifactID string) *
 				t.Errorf("send the peer's keystroke: %v", err)
 				return
 			}
-			if err := peer.Write(ygsync.EncodeSyncStep1(peer.Doc)); err != nil {
-				t.Errorf("ask the room for what follows the peer's keystroke: %v", err)
-				return
-			}
-			select {
-			case <-peer.Answers:
-				typist.applied.Add(1)
-			case <-peer.Ended:
-				t.Errorf("the peer's connection ended before the room answered its keystroke")
-				return
-			case <-stopped:
+			if !afterSend(stopped) {
 				return
 			}
 		}
-	})
-	// Registered after the peer's connection, so it runs first.
+	}()
+	// Registered after the peer's connection, so it runs first: the writing ends, then the peer
+	// leaves the room as every typing peer does (stopTyping), before the connection closes. The
+	// writing goroutine returns at its next check of stopped, or once its send or its afterSend
+	// returns, which the room's answer or the peer's end ends, so its exit is a fact the shared wait
+	// waits for.
 	testcleanup.Add(t, func() {
 		close(stopped)
-		done.Wait()
+		testwait.Receive(t, "the typing peer's writing to stop once the test ended", exited)
 		stopTyping(t, service, artifactID, peer, typing)
 	})
-	return typist
+	return exited
 }
 
 // startTyping counts a peer that starts typing into artifactID's room (typists), for stopTyping.

@@ -14,6 +14,7 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -101,8 +102,9 @@ func TestRoomsTheAPIOpenedReleaseTheCapOnceIdle(t *testing.T) {
 
 // A document opened and left without an edit never armed a settlement, so its state holds no
 // timer, and it goes with its room even while another document's settlement timer sits between its
-// registration and its attachment, which the register holds as a nil entry. No room loads here, so
-// the service's rooms idle out after an hour (heldRoomIdleTimeout), past any run.
+// registration and its attachment, which the register holds as a nil entry. The service's rooms
+// idle out only after an hour (heldRoomIdleTimeout), past any run, so no sweep of ygo's can release
+// this state in place of the path the test proves.
 func TestAStateWithNoTimerIsReleasedWhileAnotherRoomArmsOne(t *testing.T) {
 	t.Parallel()
 	service, _ := newRoomReleaseServiceWith(t, 0, heldRoomIdleTimeout)
@@ -204,9 +206,9 @@ func TestAStateReleasedAsALookupFindsItTakesNoWrite(t *testing.T) {
 const releaseRoomCap = 100
 
 // newRoomReleaseService is a document service whose rooms idle out a second after their last
-// peer leaves rather than a minute, so a test can watch a hundred of them go. ygo's idle sweeper
-// evicts them on the wall clock (provider/websocket/idle_sweep.go), which no clock of the test's
-// reaches, so a test waits for the evictions themselves.
+// peer leaves rather than a minute, so a test can watch them go. ygo's idle sweeper evicts them on
+// the wall clock (provider/websocket/idle_sweep.go), which no clock of the test's reaches, so a
+// test waits for the evictions themselves.
 func newRoomReleaseService(t *testing.T) (*Service, *store.Store) {
 	t.Helper()
 	return newRoomReleaseServiceWith(t, 0, time.Second)
@@ -229,7 +231,7 @@ func newRoomReleaseServiceWith(t *testing.T, roomCap int, idle time.Duration) (*
 		RoomIdleTimeout: idle,
 	})
 	testcleanup.Add(t, func() {
-		if err := service.Shutdown(context.Background()); err != nil {
+		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
 	})
@@ -369,7 +371,8 @@ func dialDocument(t *testing.T, serverURL, id string) (*gws.Conn, error) {
 // whole admission of the socket, the room's load among it, comes before that answer. A refusal
 // names the status it answered.
 func dialDocumentWithin(ctx context.Context, serverURL, id string) (*gws.Conn, error) {
-	dialer := gws.Dialer{Proxy: http.ProxyFromEnvironment}
+	dialer := *gws.DefaultDialer
+	dialer.HandshakeTimeout = 0
 	connection, response, err := dialer.DialContext(ctx,
 		"ws"+strings.TrimPrefix(serverURL, "http")+"/ws/doc/"+id,
 		http.Header{"X-Dispatch-User": []string{"alice"}},

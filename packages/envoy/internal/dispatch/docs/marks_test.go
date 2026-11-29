@@ -146,25 +146,9 @@ func TestVerifyMarkWaitsForTheBrowserUpdate(t *testing.T) {
 		return arm
 	}
 
-	misses := make(chan struct{}, 1)
-	service.afterMarkMiss = func(string) {
-		select {
-		case misses <- struct{}{}:
-		default:
-		}
-	}
-
 	// A mark the browser writes after the call has looked and missed it is the call's answer,
 	// through the room update's wake, with the wait unfired.
-	type verified struct {
-		anchored Anchored
-		err      error
-	}
-	found := make(chan verified, 1)
-	go func() {
-		anchored, err := service.VerifyMark(context.Background(), artifactID, MarkComment, "b1")
-		found <- verified{anchored, err}
-	}()
+	misses, found := startVerifyMark(service, artifactID, "b1")
 	awaitArm("the mark the browser writes")
 	select {
 	case <-misses:
@@ -269,22 +253,7 @@ func TestVerifyMarkReadsTheDocumentAgainWhenItsWaitEnds(t *testing.T) {
 			t.Errorf("evict the warm room: %v", err)
 		}
 	}
-	misses := make(chan struct{}, 1)
-	service.afterMarkMiss = func(string) {
-		select {
-		case misses <- struct{}{}:
-		default:
-		}
-	}
-	type verified struct {
-		anchored Anchored
-		err      error
-	}
-	done := make(chan verified, 1)
-	go func() {
-		anchored, err := service.VerifyMark(context.Background(), artifactID, MarkComment, "b1")
-		done <- verified{anchored, err}
-	}()
+	misses, done := startVerifyMark(service, artifactID, "b1")
 	marks.AwaitArmedAt(t, "VerifyMark's wait for the browser's mark", marks.Now().Add(markWait))
 	select {
 	case <-misses:
@@ -304,6 +273,32 @@ func TestVerifyMarkReadsTheDocumentAgainWhenItsWaitEnds(t *testing.T) {
 	if got.err != nil || got.anchored.Quote != "brown" {
 		t.Fatalf("VerifyMark of a mark written into the room that replaced the subscribed one = %q, %v, want brown", got.anchored.Quote, got.err)
 	}
+}
+
+// verifiedMark is a VerifyMark call's answer.
+type verifiedMark struct {
+	anchored Anchored
+	err      error
+}
+
+// startVerifyMark has service report each look of VerifyMark's that misses its mark
+// (afterMarkMiss) and starts VerifyMark of the comment mark id in artifactID on a goroutine of its
+// own. It answers the channel a miss is sent on, which holds one and drops the rest while it is
+// full, and the channel the call's answer arrives on.
+func startVerifyMark(service *Service, artifactID, id string) (<-chan struct{}, <-chan verifiedMark) {
+	misses := make(chan struct{}, 1)
+	service.afterMarkMiss = func(string) {
+		select {
+		case misses <- struct{}{}:
+		default:
+		}
+	}
+	answered := make(chan verifiedMark, 1)
+	go func() {
+		anchored, err := service.VerifyMark(context.Background(), artifactID, MarkComment, id)
+		answered <- verifiedMark{anchored, err}
+	}()
+	return misses, answered
 }
 
 // Bob's browser comments on "quick brown", Alice's on "brown": the server reads each comment's own

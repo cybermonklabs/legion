@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -183,7 +184,7 @@ func TestFailingSettlementsWaitBehindOnWhicheverServiceRunsThePass(t *testing.T)
 // fails the shutdown, and with it the test. So the drain ends where the test gives up
 // (Deps.ShutdownDrainDeadline, testwait.GiveUpAt), not at production's ShutdownDrainBudget, a
 // span on the wall clock that a loaded machine can outlast; and the cleanup waits for Shutdown
-// through the shared wait (testwait.Returns), so a shutdown that never returns fails the test by
+// through the shared wait (docstest.Shutdown), so a shutdown that never returns fails the test by
 // name rather than holding the test binary to its timeout.
 func boundedResumptionService(t *testing.T) (*store.Store, *Service) {
 	t.Helper()
@@ -202,9 +203,7 @@ func boundedResumptionService(t *testing.T) (*store.Store, *Service) {
 		ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
 	})
 	testcleanup.Add(t, func() {
-		var err error
-		testwait.Returns(t, "the document service to shut down", func() { err = service.Shutdown(context.Background()) })
-		if err != nil {
+		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
 	})
@@ -232,9 +231,6 @@ func seedOwedDocuments(t *testing.T, service *Service, projectKey, slug string, 
 	issues, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
 		t.Fatalf("create the issues of the %s documents: %v", slug, err)
-	}
-	if len(issues) != count {
-		t.Fatalf("created %d issues for the %s documents, want %d", len(issues), slug, count)
 	}
 	rows, err = service.store.Pool.Query(ctx, `
 		with created as (
@@ -266,24 +262,27 @@ func seedOwedDocuments(t *testing.T, service *Service, projectKey, slug string, 
 	return ids
 }
 
-// closeTheIssuesOf closes the issue of each document of ids, as setIssueClosedHere closes one.
+// closeTheIssuesOf closes the issue of each document of ids in one statement, as writeIssueClosed
+// closes one, and hands service each close's notification as setIssueClosedHere does.
 func closeTheIssuesOf(t *testing.T, service *Service, ids []string) {
 	t.Helper()
 	rows, err := service.store.Pool.Query(context.Background(), `
-		select a.issue_key from unnest($1::uuid[]) as o(id) join artifacts a on a.id = o.id
+		update issues set closed_at = now()
+		where key in (select issue_key from artifacts where id = any($1::uuid[]))
+		returning key
 	`, ids)
 	if err != nil {
-		t.Fatalf("read the issues of the documents to close: %v", err)
+		t.Fatalf("close the issues of the documents: %v", err)
 	}
 	issues, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		t.Fatalf("read the issues of the documents to close: %v", err)
+		t.Fatalf("close the issues of the documents: %v", err)
 	}
 	if len(issues) != len(ids) {
-		t.Fatalf("read %d issues of the %d documents to close, want one each", len(issues), len(ids))
+		t.Fatalf("closed %d issues of the %d documents, want one each", len(issues), len(ids))
 	}
 	for _, issue := range issues {
-		setIssueClosedHere(t, service, issue, true)
+		service.issueOpenChanged(store.WithTransactionTracking(context.Background()), issue)
 	}
 }
 

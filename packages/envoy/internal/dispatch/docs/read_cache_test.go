@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"maps"
 	"reflect"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -18,11 +17,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -288,7 +289,7 @@ func TestAnUndecodableHistoryLoadsAsDocumentUnloadable(t *testing.T) {
 		t.Fatalf("load an over-cap history: %v, want ErrDocumentUnloadable", err)
 	}
 	service := coldFoldService(database)
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
 	if _, err := service.Text(context.Background(), artifactID); !errors.Is(err, ErrDocumentUnloadable) || errors.Is(err, ErrServiceUnavailable) {
 		t.Fatalf("read an over-cap history: %v, want ErrDocumentUnloadable and not ErrServiceUnavailable", err)
 	}
@@ -393,7 +394,7 @@ func newReadCacheServiceOn(t *testing.T, database *store.Store, persistence Vers
 		Clock:       serviceClock,
 	})
 	testcleanup.Add(t, func() {
-		if err := service.Shutdown(context.Background()); err != nil {
+		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 			t.Errorf("shutdown read-cache service: %v", err)
 		}
 	})
@@ -580,16 +581,8 @@ func TestCancelledColdReaderLeavesTheFoldForOtherReaders(t *testing.T) {
 // runtime is coldRead and which run one of that test's function literals. Other tests' cold
 // reads, which run beside this one, are not counted.
 func coldReadsWaitingOnAFold(test string) int {
-	buffer := make([]byte, 1<<20)
-	for {
-		if n := runtime.Stack(buffer, true); n < len(buffer) {
-			buffer = buffer[:n]
-			break
-		}
-		buffer = make([]byte, 2*len(buffer))
-	}
 	waiting := 0
-	for _, stack := range strings.Split(string(buffer), "\n\n") {
+	for _, stack := range goroutinetest.Traces() {
 		header, frames, _ := strings.Cut(stack, "\n")
 		if !strings.Contains(header, "[select") || !strings.Contains(frames, "docs."+test+".func") {
 			continue
