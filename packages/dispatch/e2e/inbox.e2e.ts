@@ -2008,7 +2008,7 @@ function edges(locator: Locator): Promise<{ bottom: number; top: number }> {
 // screenshots it takes are the design's record on the pull request.
 // SLOW(>=2s): two questions and a thread seeded, then the list, three opened items and the
 // keyboard.
-test("on a phone a row says who wrote and what, and an opened item keeps one line above it, steps to the next and the previous item, and keeps its question and box above the keyboard @phone @phone-only @pr", async ({
+test("on a phone a row says who wrote and what, and an opened item keeps one line above it, steps to the next and the previous item, and keeps its question and box above the keyboard @phone @phone-only", async ({
   browser,
 }, testInfo) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -2034,13 +2034,12 @@ test("on a phone a row says who wrote and what, and an opened item keeps one lin
     await expect(rows).toHaveCount(3);
 
     // A question's row names who asked on its first line, and shows the question; a thread's row
-    // shows the reply's writer and its words.
+    // names who replied under its subject.
     const askRow = inboxRow(page, ask.id);
     await expect(askRow).toContainText("e2e-session-title");
     await expect(askRow.locator("[data-inbox-row-text]")).toContainText(question);
-    await expect(inboxRow(page, thread).locator("[data-inbox-row-text]")).toContainText(
-      "Two hours from tonight, after the freeze lifts."
-    );
+    await expect(inboxRow(page, thread)).toContainText("Which window suits the replay?");
+    await expect(inboxRow(page, thread).locator("[data-inbox-row-text]")).toContainText("replied");
     await assertPageFits(page);
     await page.screenshot({ path: testInfo.outputPath("phone-inbox-list.png") });
 

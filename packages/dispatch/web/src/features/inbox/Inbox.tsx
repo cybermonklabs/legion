@@ -429,7 +429,7 @@ function AskShortRow({
  *  thread itself, when it was last written in, whose it is, and - in the Actions group - its
  *  Copy reference and the **Dismiss** that takes it out of the list, drawn while the reader's
  *  hand is on the row, always on the selected one, and always where no pointer hovers. On a
- *  phone the reply's writer and its first line follow, on at most two lines. */
+ *  phone the line under them names who replied: the thread's words are its subject, line one. */
 function ThreadShortRow({
   group: groupKey,
   marked,
@@ -472,11 +472,10 @@ function ThreadShortRow({
       section={section}
       selected={selected}
       text={
-        phone && thread.reply.first_line !== "" ? (
-          <p className="line-clamp-2 break-words">
-            <AgentName actor={thread.reply.author} className="font-semibold" kind="static" />
-            {": "}
-            {thread.reply.first_line}
+        phone ? (
+          <p className="truncate">
+            <AgentName actor={thread.reply.author} className="font-semibold" kind="static" />{" "}
+            replied
           </p>
         ) : undefined
       }
@@ -1962,8 +1961,7 @@ export function Inbox({
         presented.current.length > 0 && (at === -1 || at < presented.current.length - 1)
           ? () => paneSelection.step(1)
           : undefined,
-      previous:
-        presented.current.length > 0 && at !== 0 ? () => paneSelection.step(-1) : undefined,
+      previous: presented.current.length > 0 && at !== 0 ? () => paneSelection.step(-1) : undefined,
     };
     // The row's reading pane: the same one beside the list and in the reading view.
     const readingPane =

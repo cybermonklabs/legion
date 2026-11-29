@@ -431,9 +431,9 @@ Inbox page itself, since the page already shows everything the drawer would.
 
 ## On a phone
 
-On a phone each row says who wrote, what it is about and the first two lines of what they wrote:
-a question names who asked on its first line and shows the question under its issue or
-document, and a thread shows the reply's writer and its first line under its subject.
+On a phone each row says who wrote, what it is about and what they wrote: a question names who
+asked on its first line and shows the first two lines of the question under its issue or
+document, and a thread shows its subject and, under its issue, who replied.
 
 Tap a row to open it. One line stays at the top of the screen: **←** back to the list, the
 item's issue, document or agent on one line, the item's approval state where it has one, **‹**

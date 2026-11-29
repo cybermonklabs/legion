@@ -378,6 +378,12 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers("Inbox | ThreadCardRow | form | <div hidden={readingView}>", { reason: REASONS[13] }),
   ...answers("Inbox | ThreadCardRow | form | <div className>", { reason: REASONS[13] }),
   ...answers("InboxPage | Inbox | form | <section className>", { reason: REASONS[13] }),
+  ...answers("InboxPage | - | form | (itemOnPhone) ? …", { reason: REASONS[13] }),
+  ...answers("ReadingView | ReadingPane | conditional | if (phone)", { reason: REASONS[13] }),
+  ...answers("ReadingView | ReadingPane | early return | if (phone) return …", {
+    reason: REASONS[13],
+  }),
+  ...answers("ReadingView | ReadingPane | form | if (phone)", { reason: REASONS[13] }),
   ...answers("AppShell | InboxDrawer | form | open={inboxDrawerOpen}", { reason: REASONS[13] }),
   ...answers("Inbox | - | form | (columns) ? …", { reason: REASONS[13] }),
   ...answers("Inbox | - | form | if (keysOnShownRow && paneSelection.selectedNow.current === id)", {

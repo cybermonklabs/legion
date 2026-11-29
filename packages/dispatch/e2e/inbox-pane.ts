@@ -113,6 +113,7 @@ export async function headControls(page: Page): Promise<Locator> {
     return inboxPane(page).locator("header").first();
   }
   const more = readingView(page).getByRole("button", { exact: true, name: "More" });
+  // More opens only on a press, so no render changes its state while this reads it.
   if ((await more.getAttribute("aria-expanded")) !== "true") await more.click();
   await expect(more).toHaveAttribute("aria-expanded", "true");
   return readingView(page).locator("[data-inbox-more-menu] header");

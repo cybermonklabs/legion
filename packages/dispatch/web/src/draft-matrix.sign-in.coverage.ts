@@ -73,7 +73,7 @@ export const coverage: readonly CoverageEntry[] = [
   ),
   ...answers("AppShell | InboxDrawer | form | <div className>", { reason: REASONS[4] }),
   ...answers("AppShell | MarginColumn | form | <div className>", { reason: REASONS[4] }),
-  ...answers("AppShell | - | form | (isCompactViewport && !issueFrame) ? …", {
+  ...answers("AppShell | - | form | (isCompactViewport && !issueFrame && !inboxItemOnPhone) ? …", {
     reason: REASONS[4],
   }),
   ...answers("AppShell | - | form | ((isCompactViewport || issueFrame) && navigationOpen) ? …", {
