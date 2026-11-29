@@ -14,9 +14,14 @@ module workflow {
   // (faults/, drop.qnt) names the fixture of its fault test, so that its runs start there.
   const FOCUS: str
   // The reduction of the setups of PLANS: Legion handles each event to quiescence. While one of
-  // Legion's own actions is enabled, no agent, environment or owner action fires. Each setup of
-  // SETUPS names its own reduction.
+  // Legion's moves outside REDUCE_OUTSIDE is enabled, no other move fires: of an agent, the
+  // environment, the owner, or Legion in REDUCE_OUTSIDE. Each setup of SETUPS names its own reduction,
+  // with the same REDUCE_OUTSIDE.
   const REDUCE: bool
+  // The moves of Legion, by name, that an act of an agent, the environment or the owner may come before
+  // in a reduced run: plan_form.qnt's REDUCE_ALL (none, `all`) or REDUCE_CHAINS_UNCODED (`chains+uncoded`;
+  // README.md, "Reductions"). Every other move of Legion runs to quiescence.
+  const REDUCE_OUTSIDE: Set[str]
   const K: int
   const CI_FAILS: int
   const CLEANUPS: int
@@ -329,8 +334,12 @@ module workflow {
       .with("notices", w.notices.union(Set((t, kind))))
   }
 
-  // An agent's, the environment's or the owner's act waits while Legion can react.
-  pure def othersMayAct(w) = not(w.info.reduce) or legionMoves(w) == Set()
+  // The moves of `moves` that run to quiescence in a reduced run: those not in REDUCE_OUTSIDE.
+  pure def inScope(moves: Set[(str, Args)]): Set[(str, Args)] = moves.filter(m => not(REDUCE_OUTSIDE.contains(m._1)))
+  // In a reduced run, an agent's, the environment's or the owner's act waits while Legion can make a move
+  // outside REDUCE_OUTSIDE. Legion's own actions carry no such guard: `step` offers one in REDUCE_OUTSIDE
+  // only then (`enabledWork`), and a test fires them in an order that `step` allows.
+  pure def othersMayAct(w) = not(w.info.reduce) or inScope(legionMoves(w)) == Set()
 
   // R7, R8, R10, R24: start and pin the joined prerequisite head.
   pure def canStartTask(w, t) = w.phase.get(t) == Wait and
@@ -958,17 +967,21 @@ module workflow {
   // R1 (README.md, "Reductions"); DROP = "reduction-r1" turns it off, for its witness (gen/deadends.py).
   pure def ciPassOnly(w: WorkflowState, t: int): bool = actionOn("reduction-r1") and
     (w.info.bounds.ciFails == 0 or not(w.info.bounds.ciTasks.contains(t)))
-  // With the reduction, the other actions are offered only when Legion has nothing to do, and such an early CI
-  // pass only when nothing else can happen, so this set is empty exactly when no action at all is enabled.
+  // With the reduction, Legion's moves outside REDUCE_OUTSIDE are offered alone while one is enabled, its moves in
+  // REDUCE_OUTSIDE and the other actors' acts together only when none is, and such an early CI pass only when
+  // nothing else can happen, so this set is empty exactly when no action at all is enabled.
   pure def enabledWork(w: WorkflowState): Set[(str, Args)] = {
     if (w.closed) Set() else {
       val legion = legionMoves(w)
       if (not(w.info.reduce)) legion.union(otherMoves(w))
-      else if (legion != Set()) legion
       else {
-        val moves = otherMoves(w)
-        val early = moves.filter(m => m._1 == "ciReport" and w.phase.get(m._2.id) == Run and ciPassOnly(w, m._2.id))
-        if (moves != early) moves.exclude(early) else moves
+        val first = inScope(legion)
+        if (first != Set()) first
+        else {
+          val moves = legion.union(otherMoves(w))
+          val early = moves.filter(m => m._1 == "ciReport" and w.phase.get(m._2.id) == Run and ciPassOnly(w, m._2.id))
+          if (moves != early) moves.exclude(early) else moves
+        }
       }
     }
   }

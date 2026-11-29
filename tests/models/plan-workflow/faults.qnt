@@ -1,15 +1,16 @@
 // One dropped predicate, unchanged smoke bounds: the instance that each fault test of
-// faults_test.qnt runs. Tests select plans explicitly. REDUCED binds workflow.qnt's REDUCE;
-// faults_test.qnt runs each fault both ways.
+// faults_test.qnt runs. Tests select plans explicitly. REDUCED binds workflow.qnt's REDUCE, with
+// every move of Legion in its scope (`all`: REDUCE_ALL); faults_test.qnt runs each fault both ways.
 module fault_basis {
   const POLICY: str
   const FAULT: str
   const REDUCED: bool
   const CI_FAILURES: int
+  import plan_form.REDUCE_ALL from "./plan_form"
   import examples.examplePlans from "./examples"
   import workflow(PLANS = examplePlans, TEXTS = Set(POLICY), SETUPS = List(), DROP = FAULT, FOCUS = "",
-    REDUCE = REDUCED, K = 1, CI_FAILS = CI_FAILURES, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1,
-    VERSIONS = 1, DEFECTS = 1, WITNESS_FLAGS = true) as wf from "./workflow"
+    REDUCE = REDUCED, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = CI_FAILURES, CLEANUPS = 1,
+    MERGE_REFUSALS = 1, STOPS = 1, VERSIONS = 1, DEFECTS = 1, WITNESS_FLAGS = true) as wf from "./workflow"
   invariant completion = wf::completion
 
   // Forward the instantiated definitions: re-exports can resolve the unbound module.

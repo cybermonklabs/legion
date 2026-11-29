@@ -121,8 +121,8 @@ module examples {
   }
   // One failed report per step, and one stop and one later version of the owner (finding 7).
   pure val restartOnce: Bounds = noBounds.with("k", 1).with("stops", 1).with("versions", 1)
-  // A fixture: Legion's own actions run to quiescence before an agent, the environment or the owner
-  // acts (workflow.qnt, `othersMayAct`), as in the reduced half of faults_test.qnt, which runs each
+  // A fixture: the moves of Legion outside the module's REDUCE_OUTSIDE run to quiescence before any
+  // other move (workflow.qnt, `othersMayAct`), as in the reduced half of faults_test.qnt, which runs each
   // fault test reduced and unreduced; `stopped-by-owner` runs every interleaving. Its name is what a
   // fault's patch sets FOCUS to (drop.qnt; the fault's `fixture` in gen/faults.ts).
   pure def fixture(name: str, p: Plan, text: str, bounds: Bounds, twins: Set[str]): Setup =

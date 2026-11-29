@@ -31,8 +31,8 @@ The exhaustive stage runs TLC, which needs Java: it runs in the `formal-models` 
 
 | R4's depth | Manifest | Module | What it checks |
 | --- | --- | --- | --- |
-| CI, exhaustive, on each pull request | `depths.ci.exhaustive` | `plan_workflow.qnt`, module `plan_workflow` | both texts; the setups of `examples.qnt` (`FIXTURES` and `WITNESSES`), each with its own bounds; and the corpus plan INFRA-1232 normal (three tasks, five steps) with one failed report for each step and no other act of the environment or the owner. Legion's own actions run to quiescence (`REDUCE`). R4's CI bound asks for every plan of at least that size and of one level of parts with one failure for each step; how the model reaches it is open (see "Depths") |
-| Deeper exhaustive, on `main` at a set time | `depths.deep.exhaustive` | `deep.qnt`, module `deep` | as CI, with one refused merge for each task and one defect on INFRA-1232 normal; each TLC run within the manifest's `timeout` (see "Depths") |
+| CI, exhaustive, on each pull request | `depths.ci.exhaustive` | `plan_workflow.qnt`, module `plan_workflow` | both texts; the setups of `examples.qnt` (`FIXTURES` and `WITNESSES`), each with its own bounds; and the corpus plan INFRA-1232 normal (three tasks, five steps) with one failed report for each step and no other act of the environment or the owner. Every move of Legion runs to quiescence (`REDUCE` with the scope `all`, see "Reductions"). R4's CI bound asks for every plan of at least that size and of one level of parts with one failure for each step; how the model reaches it is open (see "Depths") |
+| Deeper exhaustive, on `main` at a set time | `depths.deep.exhaustive` | `deep.qnt`, module `deep` | as CI, with one refused merge for each task and one defect on INFRA-1232 normal, and only the daemon's one-transaction chains and the moves with no daemon code yet run to quiescence (the scope `chains+uncoded`, which the daemon's future code must keep, see "Reductions"); each TLC run within the manifest's `timeout` (see "Depths") |
 | Simulator, twelve tasks and three levels of parts | `depths.deep.simulate` | `sim_deep.qnt`, module `sim_deep` | every interleaving, every bound 1: the example plans of `examples.qnt`, every corpus plan and the 20 plans of `plans/sim12.qnt` (each with twelve tasks of steps and 24 steps, under sub-owners in up to three levels; a seeded sample: Quint typechecks the plans of a module at each start, and the 200 plans an earlier sample held cost about five minutes of each start in the pod), with the setups; seed and samples in the manifest |
 
 `depths.ci.simulate` runs Quint's simulator on the same module as `depths.ci.exhaustive`, `plan_workflow`: the runner
@@ -51,7 +51,7 @@ in build Jobs, with the runner at c159825d0, the whole `ci` run took 1,552 s wit
 | `examples.qnt` | Hand-written plans: the root spec's two examples, the default steps, nested plans, the first model's small cases, and the setups `FIXTURES` (the fixture each planted fault runs from, and the two of finding 7) and `WITNESSES`. |
 | `drop.qnt` | `DROP` and `FOCUS`, the two values a fault's patch changes. |
 | `plan_workflow.qnt`, `deep.qnt`, `sim_deep.qnt` | The three main modules, each alone in its file (`quint verify` writes every module of its file into one string). |
-| `workflow_test.qnt`, `faults_test.qnt` | `quint test`: the plan form, each witness and each finding by fixed actions, and each planted fault by fixed actions, unreduced and reduced. |
+| `workflow_test.qnt`, `faults_test.qnt` | `quint test`: the plan form, each witness and each finding by fixed actions, and each planted fault by fixed actions, unreduced and reduced; and an act that the reduction's two scopes tell apart (`reduceScopeTest`). |
 | `faults/*.patch` | One planted fault for each rule, refusal and action that a witness needs, written by `gen/faults.ts`. |
 | `corpus/` | The corpus of real plans, with its own README. |
 | `plans/` | Generated plan families (`gen/families.ts`). |
@@ -286,25 +286,43 @@ R3 asks the README to say, for each such fault, whether a property is missing or
 
 ## Reductions
 
-- **Legion before the next act (`REDUCE`).** Legion is one state machine. It applies its rules at each event and each
-  time a step starts or ends (root spec, "A fix beside a step"). With `REDUCE`, `step` fires one of Legion's own enabled
-  actions (`startTask`, `acquire`, `settle`, `rejoin`, `tellAttested`, `confirm`, `lastDone`, `startFix`, `runFix`,
-  `afterFix`, `ciNotice`, `nextChange`, `close`) while any is enabled, and an act of an agent, the environment or the
-  owner only when none is; every choice among Legion's own actions stays. It leaves out an agent's report, a CI result,
-  GitHub's answer or an owner's stop that lands between two of Legion's reactions to one event. `plan_workflow` and
-  `deep` use it on their plans, each setup says whether it does (`reduce`: the fixtures do, the witness setups do not),
-  and `sim_deep` runs every interleaving of its plans.
-  Witness: each planted fault and each finding reaches its violation by fixed actions in both the reduced and the
-  unreduced model (`faults_test.qnt`, `workflow_test.qnt`); two faults (`fix-step-order`, `no-open-fix`) need, reduced, a
-  plan where the agent is busy with its own fix or another task (`reviewByImplementer`, `sharedImplementer`).
+- **Legion before the next act (`REDUCE`, `REDUCE_OUTSIDE`).** Legion is one state machine. It applies its rules at
+  each event and each time a step starts or ends (root spec, "A fix beside a step"). With `REDUCE`, `step` fires one of
+  Legion's enabled moves outside `REDUCE_OUTSIDE` while any is enabled, and every other enabled move only when none is:
+  an act of an agent, the environment or the owner, and a move of Legion in `REDUCE_OUTSIDE`; every choice among the
+  moves offered stays. It leaves out an agent's report, a CI result, GitHub's answer or an owner's stop that lands
+  between two of Legion's reactions to one event. `plan_form.qnt` names the two scopes by the moves they leave out, so
+  that a new move of Legion runs to quiescence in both until a decision moves it out:
+  - `all` (`REDUCE_ALL`, the empty set): every move of Legion runs to quiescence, `startTask`, `acquire`, `settle`,
+    `rejoin`, `tellAttested`, `confirm`, `lastDone`, `startFix`, `runFix`, `afterFix`, `ciNotice`, `nextChange` and
+    `close`. The `ci` run (`plan_workflow`) checks this reading, and so do the tests and the modules that `gen/` writes.
+  - `chains+uncoded` (`REDUCE_CHAINS_UNCODED`: `acquire`, `lastDone`, `ciNotice` and `close`): an act of an agent, the
+    environment or the owner may come before these four moves of Legion. The nine others run to quiescence:
+    `startTask`, `settle`, `rejoin`, `tellAttested`, `confirm`, `startFix`, `runFix`, `afterFix` and `nextChange`, the
+    two chains that one transaction of today's daemon makes and the moves with no daemon code yet (below). The deeper
+    run (`deep`) checks this reading, by the decision of the issue's architect
+    (dispatch://INFRA-6542/comment/9a789687-641b-4be4-8c0e-72478d9927b4).
+
+  `plan_workflow` and `deep` use the reduction on their plans, each setup says whether it does (`reduce`: the fixtures
+  do, the witness setups do not) and takes its module's scope, and `sim_deep` runs every interleaving of its plans (its
+  fixtures read `all`). In both scopes the early CI pass of R1 (below) comes only when nothing else can happen.
+  Witness: each planted fault and each finding reaches its violation by fixed actions in both the reduced (`all`) and
+  the unreduced model (`faults_test.qnt`, `workflow_test.qnt`); two faults (`fix-step-order`, `no-open-fix`) need,
+  reduced, a plan where the agent is busy with its own fix or another task (`reviewByImplementer`,
+  `sharedImplementer`). `reduceScopeTest` (`workflow_test.qnt`) shows the two scopes apart: an agent's pass while
+  Legion's one enabled move is `acquire`, which `chains+uncoded` allows and `all` refuses.
   **What it assumes of an implementation:** each reaction of Legion to one event commits as one transaction, so that no
-  agent, CI, GitHub or owner act lands between two of its moves. Today's daemon does that for two chains only:
-  `startTask` with its first step made ready, and `settle` with its outcome and the retro's start. It makes the others
-  in later transactions (a step's start reaching its agent, a dependent task's start after its need is done, every
-  notice's delivery) or not at all yet (`rejoin`, `tellAttested`, `confirm`, `startFix`, `runFix`, `afterFix`,
+  agent, CI, GitHub or owner act lands between two of its moves of the scope. Today's daemon does that for two chains
+  only: `startTask` with its first step made ready, and `settle` with its outcome and the retro's start. It makes the
+  others in later transactions (a step's start reaching its agent, a dependent task's start after its need is done,
+  every notice's delivery) or not at all yet (`rejoin`, `tellAttested`, `confirm`, `startFix`, `runFix`, `afterFix`,
   `nextChange`): dispatch://INFRA-6542/artifact/daemon-moves-md lists each move with its daemon function. A result
-  under `REDUCE` holds for an implementation that keeps this assumption; REPORT.md gives the measurement of `REDUCE`
-  narrowed to those two chains.
+  under `all` (the `ci` run) holds for an implementation that commits every reaction as one transaction. A result under
+  `chains+uncoded` (the deeper run) assumes only the two chains of today's daemon, and of the moves it has no code for
+  yet, the requirement below. REPORT.md gives the measurement of `REDUCE` narrowed to those two chains.
+  **What it requires of the daemon's future code:** each of `rejoin`, `tellAttested`, `confirm`, `startFix`, `runFix`,
+  `afterFix` and `nextChange` must commit in one transaction with the reaction that starts it. If the code commits one
+  of them in a later transaction, the deeper run's reading changes: that move joins `REDUCE_CHAINS_UNCODED`.
 - **A CI pass that no CI failure can follow lands at the task's last step (R1).** With `REDUCE`, a CI pass for a task
   whose bounds give it no CI failure (`ciPassOnly`: `ciFails` is 0, or `ciTasks` does not name the task) is not offered
   while the task runs, unless nothing else can happen; the step that brings the task to its last group may set the pass
@@ -362,13 +380,13 @@ replaced it (see "Properties"), when it was a TLC run of its own.
 - **`deep`.** dispatch://INFRA-6551's runner refuses a manifest whose `deep` TLC bounds add up to more than 350 minutes:
   each Quint model counts its `timeout` once for each of its TLC runs. At `deep` this model's two stages run different
   modules (the simulator needs the large plans that TLC cannot hold), so the runner counts 71 TLC runs, and beside the
-  other models of the manifest this model's `timeout` at `deep` is 240 s. Measured on INFRA-1232 normal with the
-  setups, hold run and `terminates`: with one refused merge and one defect, 68 s and 123 s (153,773 distinct states),
-  the bound of `deep.qnt`; with one refused merge alone, 40 s and 73 s; with one cleanup, 132 s and 260 s; with one
-  cleanup and one refused merge, 107 s and 261 s; with one cleanup, one refused merge and one defect, 202 s and 543 s;
-  with one failed CI result, more than 20 minutes for the hold run; INFRA-1232 normal and INFRA-4681 normal together,
-  314 s and 748 s. A stop and a later version on INFRA-1232 normal take 145 s (approved, 640,764 states) and 407 s
-  (variant, 1,826,745 states) for the hold run alone.
+  other models of the manifest this model's `timeout` at `deep` is 240 s. Measured with the scope `all`, before `deep.qnt`
+  read `chains+uncoded`, on INFRA-1232 normal with the setups, hold run and `terminates`: with one refused merge and one
+  defect, 68 s and 123 s (153,773 distinct states), the bound of `deep.qnt`; with one refused merge alone, 40 s and
+  73 s; with one cleanup, 132 s and 260 s; with one cleanup and one refused merge, 107 s and 261 s; with one cleanup, one
+  refused merge and one defect, 202 s and 543 s; with one failed CI result, more than 20 minutes for the hold run;
+  INFRA-1232 normal and INFRA-4681 normal together, 314 s and 748 s. A stop and a later version on INFRA-1232 normal
+  take 145 s (approved, 640,764 states) and 407 s (variant, 1,826,745 states) for the hold run alone.
 - **The corpus.** INFRA-1232 normal is at `ci`; every other plan is in the deeper run's simulator (`sim_deep.qnt`). Each
   plan's own exhaustive check, its time and the plans it does not fit are in REPORT.md.
 

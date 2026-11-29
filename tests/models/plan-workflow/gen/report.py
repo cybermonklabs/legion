@@ -42,9 +42,10 @@ def module_name(name):
 
 def workflow_import(plans, text, drop='', witness_flags='false'):
     """The lines of a generated module that import `workflow` for one text, with no setup."""
-    return [f'  import workflow(PLANS = {plans}, TEXTS = Set("{text}"), SETUPS = [], DROP = "{drop}", FOCUS = "",',
-            '    REDUCE = true, K = 1, CI_FAILS = 0, CLEANUPS = 0, MERGE_REFUSALS = 0, STOPS = 0, VERSIONS = 0,',
-            f'    DEFECTS = 0, WITNESS_FLAGS = {witness_flags}) as wf from "./workflow"']
+    return ['  import plan_form.REDUCE_ALL from "./plan_form"',
+            f'  import workflow(PLANS = {plans}, TEXTS = Set("{text}"), SETUPS = [], DROP = "{drop}", FOCUS = "",',
+            '    REDUCE = true, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 0, CLEANUPS = 0, MERGE_REFUSALS = 0,',
+            f'    STOPS = 0, VERSIONS = 0, DEFECTS = 0, WITNESS_FLAGS = {witness_flags}) as wf from "./workflow"']
 
 
 def plan_entry():

@@ -25,20 +25,27 @@ module workflow_test {
   import plan_form.attestingStep from "./plan_form"
   import plan_form.Review from "./plan_form"
   import plan_form.Other from "./plan_form"
+  import plan_form.REDUCE_ALL from "./plan_form"
+  import plan_form.REDUCE_CHAINS_UNCODED from "./plan_form"
   import examples.* from "./examples"
   import workflow(PLANS = examplePlans, TEXTS = Set("approved"), SETUPS = List(), DROP = "", FOCUS = "", REDUCE = false,
-    K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1, VERSIONS = 1,
+    REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1, VERSIONS = 1,
     DEFECTS = 1, WITNESS_FLAGS = true) as w from "./workflow"
   import workflow(PLANS = examplePlans, TEXTS = Set("variant"), SETUPS = List(), DROP = "", FOCUS = "", REDUCE = false,
-    K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1, VERSIONS = 1,
+    REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1, VERSIONS = 1,
     DEFECTS = 1, WITNESS_FLAGS = true) as v from "./workflow"
-  // The same texts under the reduction: Legion's own actions run to quiescence first.
+  // The same texts under the reduction, with the scope `all`: every move of Legion runs to quiescence first.
   import workflow(PLANS = examplePlans, TEXTS = Set("approved"), SETUPS = List(), DROP = "", FOCUS = "", REDUCE = true,
-    K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1, VERSIONS = 1,
+    REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1, VERSIONS = 1,
     DEFECTS = 1, WITNESS_FLAGS = true) as wr from "./workflow"
   import workflow(PLANS = examplePlans, TEXTS = Set("variant"), SETUPS = List(), DROP = "", FOCUS = "", REDUCE = true,
-    K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1, VERSIONS = 1,
+    REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1, VERSIONS = 1,
     DEFECTS = 1, WITNESS_FLAGS = true) as vr from "./workflow"
+  // The approved text under the deeper run's reading of the reduction (deep.qnt): the moves of
+  // REDUCE_CHAINS_UNCODED do not run to quiescence first, and every other move of Legion does.
+  import workflow(PLANS = examplePlans, TEXTS = Set("approved"), SETUPS = List(), DROP = "", FOCUS = "", REDUCE = true,
+    REDUCE_OUTSIDE = REDUCE_CHAINS_UNCODED, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1,
+    VERSIONS = 1, DEFECTS = 1, WITNESS_FLAGS = true) as wc from "./workflow"
 
   pure def accepts(p) = w::accepts(p, "approved")
   pure val cycleTest = assert(refusals(plainCycle, "approved") == Set("cycle") and accepts(shared))
@@ -214,6 +221,17 @@ module workflow_test {
     .then(w::reportFailure(2, Set(0), -1)).expect(not(w::canSettle(w::state, 0)))
     .then(w::reportFailure(3, Set(0), -1)).then(w::settle(0))
     .expect(w::didJoinedReturn and w::state.pos.get(0) == 1 and w::viol == Set())
+
+  // The two scopes of the reduction (README.md, "Reductions"), by the same moves on both instances: on
+  // plan multitarget, step 0 is active and step 1 ready, and Legion's one move is acquire(1). Under
+  // `chains+uncoded` (wc, the deeper run's) the agent of step 0 passes before it; under `all` (wr, the
+  // ci run's) Legion acquires first, and the agent's pass is refused.
+  run reduceScopeTest = all { wc::initPlan(multitarget), wr::initPlan(multitarget) }
+    .then(all { wc::startTask(0), wr::startTask(0) }).then(all { wc::startTask(1), wr::startTask(1) })
+    .then(all { wc::acquire(0), wr::acquire(0) })
+    .expect(wc::state == wr::state and wr::legionMoves(wr::state) == Set(("acquire", wr::arg(1))))
+    .then(all { wc::pass(0, true), wr::pass(0, true).fail() })
+    .expect(wc::state.sst.get(0) == wc::Reported and wc::canAcquire(wc::state, 1) and wc::viol == Set())
 
   // Each finding below runs on the unreduced and on the reduced instance by the same
   // actions: every enabled Legion action fires before an agent's, the environment's or

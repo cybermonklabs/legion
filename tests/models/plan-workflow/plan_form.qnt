@@ -18,11 +18,21 @@ module plan_form {
     stops: int, versions: int, defects: int
   }
   // A setup of the model: its name (workflow.qnt, `FOCUS`; "" for a plan of `PLANS`), a plan, the
-  // text that runs it, its bounds and whether Legion's own actions run to quiescence first
-  // (workflow.qnt, `othersMayAct`). `twins` names each property whose twin (workflow.qnt,
-  // `onFixtures`) reads this setup: a fixture of examples.qnt `FIXTURES` names them, a plan of
-  // `PLANS` and a setup of `WITNESSES` none.
+  // text that runs it, its bounds and whether Legion's moves run to quiescence first, all but those of
+  // the module's `REDUCE_OUTSIDE` (workflow.qnt, `othersMayAct`). `twins` names each property whose
+  // twin (workflow.qnt, `onFixtures`) reads this setup: a fixture of examples.qnt `FIXTURES` names them,
+  // a plan of `PLANS` and a setup of `WITNESSES` none.
   type Setup = { name: str, plan: Plan, text: str, bounds: Bounds, reduce: bool, twins: Set[str] }
+  // The two scopes of the reduction (workflow.qnt, `REDUCE_OUTSIDE`; README.md, "Reductions"): the moves
+  // of Legion, by name, that an act of an agent, the environment or the owner may come before; every
+  // other move of Legion runs to quiescence first. `all`, the reading of the ci run, of sim_deep.qnt's
+  // fixtures, of the tests and of gen/'s modules: none, so every move of Legion runs to quiescence.
+  pure val REDUCE_ALL: Set[str] = Set()
+  // `chains+uncoded`, the reading of the deeper run (deep.qnt): only the two chains that one transaction
+  // of today's daemon makes (`startTask` with its first step made ready, `settle` with its outcome and the
+  // retro's start) and the moves with no daemon code yet run to quiescence; another actor's act may come
+  // before Legion's other moves (dispatch://INFRA-6542/comment/9a789687-641b-4be4-8c0e-72478d9927b4).
+  pure val REDUCE_CHAINS_UNCODED: Set[str] = Set("acquire", "lastDone", "ciNotice", "close")
   // The role `Test` by a name that `quint test` does not take for a test, which ends in `Test`:
   // each corpus/*.qnt is a test file and imports the roles by name.
   pure val Tester: Role = Test
