@@ -319,16 +319,13 @@ func (w *workflowRuntime) climbMergeState(ctx context.Context, issue string) *re
 // ends the follow on its end line once the record no longer holds the pull request open at that
 // head.
 func (w *workflowRuntime) followOnBase(issue string, pr record.PullRequest) {
-	repository, err := ghrepo.Parse("the pull request's repository", pr.Repo)
-	if err == nil && pr.Base == "" {
-		err = fmt.Errorf("neither the record nor GitHub names a base of pull request #%d", pr.Number)
-	}
+	repository, err := w.baseRepository(pr)
 	if err != nil {
 		w.log.Warn("github: hand a head GitHub answers unknown for to the reads of its base; nothing reads it again until its next event",
 			"issue", issue, "head", pr.HeadSHA, "error", err)
 		return
 	}
-	w.queueBaseRead(w.repositories.serving(repository), pr.Base, map[string]string{issue: pr.HeadSHA}, false)
+	w.queueBaseRead(repository, pr.Base, map[string]string{issue: pr.HeadSHA}, false)
 }
 
 // readOnceOnBase puts pr, the open pull request the record holds for issue, in the batch of the
@@ -336,16 +333,25 @@ func (w *workflowRuntime) followOnBase(issue string, pr record.PullRequest) {
 // merging (queueBaseMergeStates): the start read of an issue in merging was to be its one read,
 // and it failed (startReadFailed). Like followOnBase it reads no record of its own.
 func (w *workflowRuntime) readOnceOnBase(issue string, pr record.PullRequest) {
-	repository, err := ghrepo.Parse("the pull request's repository", pr.Repo)
-	if err == nil && pr.Base == "" {
-		err = fmt.Errorf("neither the record nor GitHub names a base of pull request #%d", pr.Number)
-	}
+	repository, err := w.baseRepository(pr)
 	if err != nil {
 		w.log.Warn("github: hand the one read of a merging head whose start read failed to the reads of its base; nothing reads it again until its next event",
 			"issue", issue, "head", pr.HeadSHA, "error", err)
 		return
 	}
-	w.queueBaseReads(w.repositories.serving(repository), pr.Base, []workflow.BaseRead{{Issue: issue, Once: true}}, nil, true)
+	w.queueBaseReads(repository, pr.Base, []workflow.BaseRead{{Issue: issue, Once: true}}, nil, true)
+}
+
+// baseRepository returns the serving repository for a pull request with a named base.
+func (w *workflowRuntime) baseRepository(pr record.PullRequest) (ghrepo.Repository, error) {
+	repository, err := ghrepo.Parse("the pull request's repository", pr.Repo)
+	if err != nil {
+		return ghrepo.Repository{}, err
+	}
+	if pr.Base == "" {
+		return ghrepo.Repository{}, fmt.Errorf("neither the record nor GitHub names a base of pull request #%d", pr.Number)
+	}
+	return w.repositories.serving(repository), nil
 }
 
 // followed is pr, the record's pull request as a read of GitHub took it up, as the reads of its

@@ -533,9 +533,6 @@ func captureOnMain(at phase.Phase, status string) func(*testing.T, *store.Pool) 
 	}
 }
 
-// basePushOntoMain is a push onto main, the base CAPTURE-1's pull request sits on (captureOnMain).
-var basePushOntoMain = intake.BasePush{Repo: "acme/widgets", Branch: "main", After: "main-moved"}
-
 // forever answers unknown on every read.
 func forever(int32) pullAnswer { return unknownPull }
 
@@ -622,7 +619,7 @@ func TestABasePushOrAStartReadReadsAMergingHeadOnce(t *testing.T) {
 		trigger   func(t *testing.T, rig *readRig)
 	}{
 		{name: "a base push", why: "a base push reads a merging head once", trigger: func(t *testing.T, rig *readRig) {
-			applyFact(t, rig.pool, "github", "base-push", basePushOntoMain, rig.w.handlers...)
+			pushOntoMain(t, rig.pool, rig.w, "main-moved")
 		}},
 		{name: "the start read", why: "the start read of a merging head is its one read", trigger: func(_ *testing.T, rig *readRig) {
 			rig.w.readIssuesAtStart(context.Background())
@@ -674,7 +671,7 @@ func TestABasePushOrAStartReadOfAMergingHeadThatAnswersIncompleteBlockedReadsItO
 		{name: "a base push", why: "a base push reads a merging head once", reads: 1, mergeability: record.MergeabilityUnknown,
 			answer: func(int32) pullAnswer { return null },
 			trigger: func(t *testing.T, rig *readRig) {
-				applyFact(t, rig.pool, "github", "base-push", basePushOntoMain, rig.w.handlers...)
+				pushOntoMain(t, rig.pool, rig.w, "main-moved")
 			}},
 		{name: "the start read", why: "the start read of a merging head is its one read, with the whole answer's", reads: 2, mergeability: record.MergeabilityMergeable,
 			answer: func(read int32) pullAnswer {
@@ -792,13 +789,12 @@ func TestAClimbOrAFollowOutranksOneReadOfTheSameIssue(t *testing.T) {
 	// read is held releases it before the stand-in of GitHub closes, which waits for that read.
 	heldFirst := func(answer func(read int32) pullAnswer) (func(int32) pullAnswer, func()) {
 		held := make(chan struct{})
-		var released sync.Once
 		return func(read int32) pullAnswer {
 			if read == 1 {
 				<-held
 			}
 			return answer(read)
-		}, func() { released.Do(func() { close(held) }) }
+		}, sync.OnceFunc(func() { close(held) })
 	}
 
 	for _, onceFirst := range []bool{true, false} {

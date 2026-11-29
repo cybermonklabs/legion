@@ -747,7 +747,7 @@ func (w *workflowRuntime) nextPlace(place baseOwed, head string, at time.Time, a
 // its climb or its ladder as any place does, until a query of the batch is answered.
 func (w *workflowRuntime) missed(key, issue string, place baseOwed, after time.Duration, alone, queryFailed bool) {
 	if place.once && !queryFailed {
-		w.log.Warn(onceMissedLine, "issue", issue, "head", place.head)
+		w.log.Warn(onceMissedLine, "issue", issue)
 		w.leaveBase(key, issue, place.asked)
 		return
 	}

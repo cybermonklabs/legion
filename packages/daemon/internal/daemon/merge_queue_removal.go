@@ -284,7 +284,7 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 		return wait.Errorf("%s waits for its %s's launch %d, which is %s, to register its session: a publish now would reach an earlier launch's session or none",
 			m.what, m.role, launch.Generation, launch.State)
 	}
-	if m.end != nil && launch.Generation != 0 && launch.Generation <= m.toldThrough {
+	if m.end != nil && launch.Generation <= m.toldThrough {
 		if err := r.endUndelivered(ctx, row, m.end); err != nil {
 			return err
 		}

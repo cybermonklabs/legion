@@ -83,9 +83,13 @@ func (r *outbox) mergeForwardMessage(ctx context.Context, row record.OutboxRow, 
 	}
 	attributes := []any{"row", row.ID, "issue", row.Issue, "role", payload.Role, "step", payload.Step, "head", payload.Head}
 	var end func(context.Context, bool, uint64) error
+	var toldThrough uint64
 	if payload.Step == record.MergeForwardAsk {
 		end = func(ctx context.Context, delivered bool, told uint64) error {
 			return r.endMergeForwardAsk(ctx, row, payload, token, delivered, told, attributes)
+		}
+		if payload.SentLaunch > 0 {
+			toldThrough = payload.SentLaunch - 1
 		}
 	}
 	if left != "" {
@@ -94,10 +98,6 @@ func (r *outbox) mergeForwardMessage(ctx context.Context, row record.OutboxRow, 
 		}
 		r.log.Info("outbox merge-forward message finished undelivered: the workflow no longer delivers it", append(attributes, "why", left)...)
 		return nil
-	}
-	var toldThrough uint64
-	if payload.Step == record.MergeForwardAsk && payload.SentLaunch > 0 {
-		toldThrough = payload.SentLaunch - 1
 	}
 	return r.deliverHeld(ctx, row, heldMessage{issue: *issue, token: token, role: payload.Role,
 		what: fmt.Sprintf("the merge-forward %s of %s", payload.Step, row.Issue), message: payload.Message(row.Issue, *pr),

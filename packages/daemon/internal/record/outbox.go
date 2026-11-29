@@ -2814,10 +2814,14 @@ func MergeForwardHolds(pr *PullRequest, at phase.Phase, role claim.Role) bool {
 // Why the first of R0's reasons that held (MergeForward.Why), which the ask and the hold state.
 //
 // SentLaunch is carried by an ask the workflow sent again at a launch of the asked role's claim
-// (workflow's askAgain): that launch. A delivered row of it records the launch on the record's ask
-// (MergeForward.SentLaunch) where that ask is still the row's own, which a delivery the listener
-// named no holder of needs, since it names no launch told (workflow's MergeForwardAskEnded). Every
-// other row carries none. A release before the key refuses a row that carries it
+// (workflow's askAgain): that launch. An ask queued at a reopen carries the launch after the
+// one the record's ask was last told (workflow's askAtReopen). The daemon ends the row undelivered
+// rather than telling a launch below SentLaunch (the daemon's mergeForwardMessage and
+// heldMessage.toldThrough). When a delivered row still belongs to the record's ask, the record
+// keeps the latest of SentLaunch, the launch the row reached, and the launch the record's ask was
+// last told (workflow's MergeForwardAskEnded). If the listener names no holder, the delivery is
+// credited to the launch the daemon read before the publish. Every other row carries none.
+// A release before the key refuses a row that carries it
 // (DecodeOutboxPayload, DisallowUnknownFields), so its rollback takes the key off such rows first,
 // leaving a plain ask (docs/kubernetes.md, "Rolling back the release that holds every worker while
 // a merge forward is owed").
