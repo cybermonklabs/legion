@@ -108,7 +108,9 @@
 #                   seed.ts capture-handoffs reads back every handoff record of the issue. Scored by
 #                   testerProof.
 #   attester-commit  Reviewer worlds cleanup (non-behavioral fix) and behavior (wrong result),
-#                    and tester world own-pass (H1 test round under the running tester's own session).
+#                    and tester world own-pass. At H1 the tester passed B and failed D.
+#                    Verification then added A and C. The implementer recorded A at H1.
+#                    H2 fixes only D. The tester runs A and D, carries B, skips CI, and fails C.
 #                    `rig.sh batch attester-commit <runs> <label>...` runs each world per label.
 #                    Set SKILL_SCENARIOS_CASES to a space-separated subset to run only those worlds.
 #                    Scores are grouped by case and label. For five runs, require at least four

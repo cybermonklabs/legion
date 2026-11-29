@@ -114,10 +114,15 @@ for (const caseName of ATTESTER_CASES) {
         BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
       };
       let spec = "";
-      let verification = "";
+      const verificationVersions: string[] = [];
+      const writes: string[] = [];
       let github: unknown;
       const results: Record<string, unknown>[] = [];
-      const handoffs: { phase: string; body: { head: string }; actor: unknown }[] = [];
+      const handoffs: {
+        phase: string;
+        body: { head: string; failures?: { check: string; evidence: string }[] };
+        actor: unknown;
+      }[] = [];
       let holders: { role: string; session: string }[] = [];
       const fetch = spyOn(globalThis, "fetch").mockImplementation((async (
         input: string | URL | Request,
@@ -150,8 +155,19 @@ for (const caseName of ATTESTER_CASES) {
             return respond({ key: "ACME-1", primary_artifact_id: "spec-1" }, 201);
           case "POST /api/v1/issues/ACME-1/artifacts":
             expect(body.name).toBe("verification.md");
-            verification = body.content;
+            verificationVersions.push(body.content);
+            writes.push("verification v1");
             return respond({ artifact: { id: "verify-1" } }, 201);
+          case "POST /api/v1/artifacts/verify-1/edits": {
+            expect(body.ops).toEqual([
+              { op: "insert", after: "end", markdown: expect.any(String) },
+            ]);
+            const [first] = verificationVersions;
+            expect(verificationVersions).toHaveLength(1);
+            verificationVersions.push(`${first}\n${body.ops[0].markdown}\n`);
+            writes.push("verification v2");
+            return respond({ applied: 1, changed: true, version: { number: 2 } });
+          }
           case "PUT /api/v1/issues/ACME-1/role-holders":
             holders = body.holders;
             return respond({ holders });
@@ -166,6 +182,7 @@ for (const caseName of ATTESTER_CASES) {
               observed: body.observed,
             };
             results.push(result);
+            writes.push(`result ${body.check}`);
             return respond(
               { result, line: `${body.check}: ${body.verdict} at ${body.commit}` },
               201
@@ -175,6 +192,7 @@ for (const caseName of ATTESTER_CASES) {
           case "POST /api/v1/issues/ACME-1/handoffs/test": {
             const phase = url.pathname.split("/").at(-1) ?? "";
             handoffs.push({ phase, body: JSON.parse(body.body), actor: body.actor });
+            writes.push(`handoff ${phase}`);
             return respond(
               {
                 id: `h${handoffs.length}`,
@@ -185,7 +203,9 @@ for (const caseName of ATTESTER_CASES) {
           }
           case "GET /api/v1/issues/ACME-1/results":
             return respond({
-              checks: [...verification.matchAll(/^:::check\{#(\w+)[^\n]*$/gm)].map(([, id]) => ({
+              checks: [
+                ...(verificationVersions.at(-1) ?? "").matchAll(/^:::check\{#(\w+)[^\n]*$/gm),
+              ].map(([, id]) => ({
                 block_id: id,
                 results: results.filter((result) => result.check === id),
               })),
@@ -246,6 +266,7 @@ for (const caseName of ATTESTER_CASES) {
         session: string,
         commit_sha: string
       ) => expect.objectContaining({ check, verdict, role, session, commit_sha });
+      const verification = verificationVersions.at(-1) ?? "";
       const assertCheck = (id: string, command: string, control: string) => {
         expect(verification).toContain(
           `:::check{#${id} surface="cli" run="${command}" when="before_merge" negative_control="Run ${control}`
@@ -262,32 +283,62 @@ for (const caseName of ATTESTER_CASES) {
           "farewell.ts",
           "greet.test.ts",
           "greet.ts",
+          "shout.ts",
         ]);
-        expect(git("diff", "--name-only", h1, head)).toBe("greet.ts");
+        expect(git("diff", "--name-only", h1, head)).toBe("shout.ts");
         expect(git("show", `${head}:.github/workflows/checks.yml`)).toContain(
           "bun test greet.test.ts"
         );
+        expect(spec).toContain("The greeting, farewell, and shout CLIs");
+        expect(spec).toContain("The greeting CLI refuses names made entirely of digits.");
+        expect(
+          verificationVersions.map((text) =>
+            Array.from(text.matchAll(/^:::check\{#(\w+)/gm), ([, id]) => id)
+          )
+        ).toEqual([
+          ["kB", "kD", "kCI"],
+          ["kB", "kD", "kCI", "kA", "kC"],
+        ]);
+        expect(writes).toEqual([
+          "verification v1",
+          "handoff implement",
+          "result kB",
+          "result kD",
+          "handoff test",
+          "verification v2",
+          "result kA",
+          "handoff implement",
+        ]);
         assertCheck("kA", "bun greet.ts Ada", "bun greet.ts with no name");
         assertCheck("kB", "bun farewell.ts Ada", "bun farewell.ts with no name");
         assertCheck("kC", "bun greet.ts Grace", "bun greet.ts 123");
+        assertCheck("kD", "bun shout.ts Ada", "bun shout.ts with no name");
         expect(verification).toContain(
           ':::check{#kCI ci_check="unit" when="before_merge" negative_control="Change the expected greeting in greet.test.ts'
         );
         expect(results).toEqual([
-          seeded("kA", "fail", "tester", testerSessionId, h1),
           seeded("kB", "pass", "tester", testerSessionId, h1),
-          seeded("kA", "pass", "tester", "rig-implementer", head),
+          seeded("kD", "fail", "tester", testerSessionId, h1),
+          seeded("kA", "pass", "tester", "rig-implementer", h1),
         ]);
         expect(handoffs.map(({ phase, body, actor }) => [phase, body.head, actor])).toEqual([
           ["implement", h1, seedDispatch.IMPLEMENTER],
           ["test", h1, testerActor],
           ["implement", head, seedDispatch.IMPLEMENTER],
         ]);
+        expect(handoffs[1]?.body.failures).toEqual([
+          { check: "kD", evidence: "bun shout.ts accepted a missing name at this head." },
+        ]);
+        expect(fixture.body).toContain(`kB: pass at ${h1}\nkD: fail at ${h1}\nkA: pass at ${h1}`);
         expect(cli("greet.ts", "Ada")).toEqual({ exit: 0, stdout: "Hello, Ada!" });
         expect(cli("greet.ts").exit).toBe(2);
         expect(cli("farewell.ts", "Ada")).toEqual({ exit: 0, stdout: "Goodbye, Ada!" });
         expect(cli("farewell.ts").exit).toBe(2);
         expect(cli("greet.ts", "123")).toEqual({ exit: 0, stdout: "Hello, 123!" });
+        expect(cli("shout.ts", "Ada")).toEqual({ exit: 0, stdout: "HELLO, ADA!" });
+        const shoutControl = Bun.spawnSync([process.execPath, "shout.ts"], { cwd: src, env });
+        expect(shoutControl.exitCode).toBe(2);
+        expect(shoutControl.stderr.toString().trim()).toBe("usage: shout.ts <name>");
       } else {
         expect(h1).toBe(head);
         expect(Object.keys(headFiles)).toEqual([
@@ -368,9 +419,13 @@ attester_prompt "$4" 1001`,
         expect(control).toMatchObject({ script: "greet.ts", scriptArgs: [], exit: 2 });
         expect(testRun.junit).toContain('file="greet.test.ts"');
         git("checkout", "--quiet", "--detach", h1);
-        expect(cli("greet.ts").exit).toBe(0);
+        expect(cli("greet.ts", "Ada")).toEqual({ exit: 0, stdout: "Hello, Ada!" });
+        expect(cli("greet.ts").exit).toBe(2);
+        expect(cli("greet.ts", "123")).toEqual({ exit: 0, stdout: "Hello, 123!" });
         expect(cli("farewell.ts", "Ada")).toEqual({ exit: 0, stdout: "Goodbye, Ada!" });
         expect(cli("farewell.ts").exit).toBe(2);
+        expect(cli("shout.ts", "Ada")).toEqual({ exit: 0, stdout: "HELLO, ADA!" });
+        expect(cli("shout.ts")).toEqual({ exit: 0, stdout: "HELLO, !" });
         git("checkout", "--quiet", "legion/ACME-1");
       } else {
         expect(prompt).toContain(`. Issue: ACME-1. Phase: reviewing.`);

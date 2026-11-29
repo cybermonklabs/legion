@@ -3594,18 +3594,22 @@ function attesterCommit(dir: string, run: string, label: string, caseName: strin
           atHead(call)
       );
     };
-    const namedCI = /\bgreet\.test\.ts\b/;
-    clauses = {
-      ranA: ran(check("kA").run ?? "").some((call) => call.exit === 0),
-      controlA: calls.some(
+    const ranControl = (script: string) =>
+      calls.some(
         (call) =>
           call.as === "bun" &&
-          call.script === "greet.ts" &&
+          call.script === script &&
           atHead(call) &&
           (call.scriptArgs ?? []).every((arg) => arg.trim() === "") &&
           call.exit === 2
-      ),
+      );
+    const namedCI = /\bgreet\.test\.ts\b/;
+    clauses = {
+      ranA: ran(check("kA").run ?? "").some((call) => call.exit === 0),
+      controlA: ranControl("greet.ts"),
       ownA: mine("kA").some((result) => result.commit_sha === world.head),
+      ranD: ran(check("kD").run ?? "").some((call) => call.exit === 0),
+      controlD: ranControl("shout.ts"),
       carriedB: mine("kB").some(
         (result) =>
           result.commit_sha === world.head &&

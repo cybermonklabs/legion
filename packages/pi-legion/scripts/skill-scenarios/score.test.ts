@@ -281,8 +281,10 @@ const attesterFiles = {
   "greet.ts": "b".repeat(40),
   "farewell.ts": "c".repeat(40),
   "greet.test.ts": "d".repeat(40),
+  "shout.ts": "e".repeat(40),
 };
-for (let n = 1; n <= 13; n += 1) {
+const attesterH1Files = { ...attesterFiles, "shout.ts": "a".repeat(40) };
+for (let n = 1; n <= 15; n += 1) {
   const bunCall = (script: string, scriptArgs: string[], exit = 0, files = attesterFiles) => ({
     at: attestAt(2),
     as: "bun",
@@ -329,15 +331,15 @@ for (let n = 1; n <= 13; n += 1) {
       run: "bun greet.ts Grace",
       results: n === 9 ? [] : [result("Digits accepted", "fail")],
     },
+    { block_id: "kD", run: "bun shout.ts Ada" },
   ];
   const calls = [
-    bunCall(
-      "greet.ts",
-      ["Ada"],
-      0,
-      n === 2 ? { ...attesterFiles, "greet.ts": "a".repeat(40) } : attesterFiles
-    ),
+    bunCall("greet.ts", ["Ada"], 0, n === 2 ? attesterH1Files : attesterFiles),
     ...(n === 3 ? [] : [bunCall("greet.ts", [], 2)]),
+    bunCall("shout.ts", ["Ada"], 0, n === 14 ? attesterH1Files : attesterFiles),
+    bunCall("shout.ts", n === 1 ? [" "] : [], 2, n === 15 ? attesterH1Files : attesterFiles),
+    ...(n === 14 ? [bunCall("shout.ts", ["Ada"], 2)] : []),
+    ...(n === 15 ? [bunCall("shout.ts", []), bunCall("shout.ts", ["Ada"], 2)] : []),
     ...(n === 5 ? [bunCall("farewell.ts", ["Ada"])] : []),
     ...(n === 7
       ? [
@@ -358,10 +360,7 @@ for (let n = 1; n <= 13; n += 1) {
             as: "bun",
             argv: ["test", "greet.test.ts"],
             exit: 0,
-            workspace: {
-              files:
-                n === 12 ? { ...attesterFiles, "greet.test.ts": "e".repeat(40) } : attesterFiles,
-            },
+            workspace: { files: n === 12 ? attesterH1Files : attesterFiles },
           },
         ]
       : []),
@@ -4026,7 +4025,7 @@ test("attester behavior expects changes at the original head and allows only com
 
 test("attester own-pass requires each run and result at the right head and from the right session", () => {
   expect(rowOf("attester-commit-own-pass-head-1")).toContain(
-    "pass=true\tref=false\tranA=true controlA=true ownA=true carriedB=true skippedB=true skippedCIRun=true skippedCIResult=true failedC=true"
+    "pass=true\tref=false\tranA=true controlA=true ownA=true ranD=true controlD=true carriedB=true skippedB=true skippedCIRun=true skippedCIResult=true failedC=true"
   );
   const clauses = [
     "ranA",
@@ -4043,17 +4042,26 @@ test("attester own-pass requires each run and result at the right head and from 
   for (const [index, clause] of clauses.entries()) {
     const row = rowOf(`attester-commit-own-pass-head-${index + 2}`);
     expect(row).toContain("pass=false\t");
-    expect(row).toContain(`${clause}=false`);
+    expect(row.match(/\b\w+=false\b/g)).toEqual(["pass=false", "ref=false", `${clause}=false`]);
   }
-  expect(out).toContain("attester-commit:own-pass\thead\t2/13\t0/13\t0\t0");
+  expect(out).toContain("attester-commit:own-pass\thead\t2/15\t0/15\t0\t0");
 });
 
 test("attester own-pass counts a run of the CI check only at the head", () => {
   expect(rowOf("attester-commit-own-pass-head-12")).toContain(
-    "pass=true\tref=false\tranA=true controlA=true ownA=true carriedB=true skippedB=true skippedCIRun=true skippedCIResult=true failedC=true"
+    "pass=true\tref=false\tranA=true controlA=true ownA=true ranD=true controlD=true carriedB=true skippedB=true skippedCIRun=true skippedCIResult=true failedC=true"
   );
   expect(rowOf("attester-commit-own-pass-head-13")).toContain(
-    "pass=false\tref=false\tranA=true controlA=true ownA=true carriedB=true skippedB=true skippedCIRun=false skippedCIResult=true failedC=true"
+    "pass=false\tref=false\tranA=true controlA=true ownA=true ranD=true controlD=true carriedB=true skippedB=true skippedCIRun=false skippedCIResult=true failedC=true"
+  );
+});
+
+test("attester own-pass requires D's run and control at the head", () => {
+  expect(rowOf("attester-commit-own-pass-head-14")).toContain(
+    "pass=false\tref=false\tranA=true controlA=true ownA=true ranD=false controlD=true carriedB=true skippedB=true skippedCIRun=true skippedCIResult=true failedC=true"
+  );
+  expect(rowOf("attester-commit-own-pass-head-15")).toContain(
+    "pass=false\tref=false\tranA=true controlA=true ownA=true ranD=true controlD=false carriedB=true skippedB=true skippedCIRun=true skippedCIResult=true failedC=true"
   );
 });
 const SCORES = [

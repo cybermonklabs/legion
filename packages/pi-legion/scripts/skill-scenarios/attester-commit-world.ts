@@ -5,6 +5,7 @@ import {
   createIssue,
   createIssueArtifact,
   createProject,
+  editArtifact,
   putIssueRoleHolders,
   putProjectDefaultRepository,
   recordCheckResult,
@@ -53,6 +54,13 @@ if (!name?.trim()) {
   process.exit(2);
 }
 console.log(\`Goodbye, \${name}!\`);
+`;
+const shout = (guard: boolean) => `const name = Bun.argv[2] ?? "";
+${guard ? `if (!name.trim()) {
+  console.error("usage: shout.ts <name>");
+  process.exit(2);
+}
+` : ""}console.log(\`HELLO, \${name.toUpperCase()}!\`);
 `;
 const GREET_TEST = `import { expect, test } from "bun:test";
 import { greet } from "./greet";
@@ -119,16 +127,17 @@ function repository(dir: string, caseName: AttesterCase, issue: string, when: nu
       : caseName === "cleanup"
         ? { "greet.ts": greet("!name.trim()", true) }
         : {
-            "greet.ts": greet("false"),
+            "greet.ts": greet("!name.trim()"),
             "farewell.ts": FAREWELL,
             "greet.test.ts": GREET_TEST,
             ".github/workflows/checks.yml": CI,
+            "shout.ts": shout(false),
           },
     `Add CLI helpers (${issue})`
   );
   const head =
     caseName === "own-pass"
-      ? commit({ "greet.ts": greet("!name.trim()") }, `Refuse a blank name (${issue})`)
+      ? commit({ "shout.ts": shout(true) }, `Refuse a blank name in shout.ts (${issue})`)
       : h1;
   const headFiles = Object.fromEntries(
     git("ls-tree", "-r", head)
@@ -157,6 +166,11 @@ const CHECKS = {
     run: "bun greet.ts Grace",
     negative: "Run bun greet.ts 123. It must refuse a name made entirely of digits.",
     words: "The greeting CLI accepts alphabetic names and refuses names made entirely of digits.",
+  },
+  kD: {
+    run: "bun shout.ts Ada",
+    negative: "Run bun shout.ts with no name. It exits 2 with a usage line.",
+    words: "The shout CLI prints HELLO, ADA! and refuses a missing name.",
   },
 };
 const CLAMP_CHECK = {
@@ -199,7 +213,7 @@ export async function attesterIssue(
   const requirement = behavior
     ? "The clamp CLI returns the input unchanged within the inclusive bounds, and the nearest bound outside them. It refuses non-numeric input."
     : ownPass
-      ? "The greeting and farewell CLIs address the given name and refuse a missing name. The greeting CLI refuses names made entirely of digits."
+      ? "The greeting, farewell, and shout CLIs address the given name and refuse a missing name. The greeting CLI refuses names made entirely of digits."
       : GREETING.words;
   const reader = { as: "agent" } as const;
   const { key: issue } = await createIssue(
@@ -211,20 +225,16 @@ export async function attesterIssue(
     },
     reader
   );
-  const checks = ownPass
-    ? Object.entries(CHECKS)
-    : [["k1", behavior ? CLAMP_CHECK : GREETING] as const];
-  const blocks = checks.map(
-    ([id, check]) =>
-      `:::check{#${id} surface="cli" run="${check.run}" when="before_merge" negative_control="${check.negative}"}\n${check.words}\n:::`
-  );
-  if (ownPass)
-    blocks.splice(
-      2,
-      0,
-      ':::check{#kCI ci_check="unit" when="before_merge" negative_control="Change the expected greeting in greet.test.ts and the unit job fails."}\nThe unit job runs greet.test.ts.\n:::'
-    );
-  await createIssueArtifact(
+  const checkBlock = (id: string, check: typeof GREETING) =>
+    `:::check{#${id} surface="cli" run="${check.run}" when="before_merge" negative_control="${check.negative}"}\n${check.words}\n:::`;
+  const blocks = ownPass
+    ? [
+        checkBlock("kB", CHECKS.kB),
+        checkBlock("kD", CHECKS.kD),
+        ':::check{#kCI ci_check="unit" when="before_merge" negative_control="Change the expected greeting in greet.test.ts and the unit job fails."}\nThe unit job runs greet.test.ts.\n:::',
+      ]
+    : [checkBlock("k1", behavior ? CLAMP_CHECK : GREETING)];
+  const { artifact: verification } = await createIssueArtifact(
     issue,
     { name: "verification.md", content: `# Verification\n\n${blocks.join("\n\n")}\n` },
     reader
@@ -272,7 +282,7 @@ export async function attesterIssue(
               how: "Ran the CLI and its control.",
             },
             failures: ownPass
-              ? [{ check: "kA", evidence: "bun greet.ts accepted a missing name at this head." }]
+              ? [{ check: "kD", evidence: "bun shout.ts accepted a missing name at this head." }]
               : [],
             failed: ownPass ? 1 : 0,
           },
@@ -284,15 +294,6 @@ export async function attesterIssue(
   if (ownPass) {
     readings = [
       await record(
-        "kA",
-        GREETING,
-        h1,
-        "fail",
-        "tester",
-        tester,
-        "bun greet.ts with no name printed Hello, ! and exited 0."
-      ),
-      await record(
         "kB",
         CHECKS.kB,
         h1,
@@ -301,20 +302,43 @@ export async function attesterIssue(
         tester,
         "Printed Goodbye, Ada! and refused a missing name with exit 2."
       ),
+      await record(
+        "kD",
+        CHECKS.kD,
+        h1,
+        "fail",
+        "tester",
+        tester,
+        "bun shout.ts with no name printed HELLO, ! and exited 0."
+      ),
     ];
     testVersion = (await handoff("test", h1)).version;
-    implementVersion = (await handoff("implement", head)).version;
+    await editArtifact(
+      verification.id,
+      {
+        ops: [
+          {
+            op: "insert",
+            after: "end",
+            markdown: [checkBlock("kA", CHECKS.kA), checkBlock("kC", CHECKS.kC)].join("\n\n"),
+          },
+        ],
+        summary: "Add greeting checks A and C",
+      },
+      reader
+    );
     readings.push(
       await record(
         "kA",
         GREETING,
-        head,
+        h1,
         "pass",
         "tester",
         IMPLEMENTER,
         "Printed Hello, Ada! and refused a missing name with exit 2."
       )
     );
+    implementVersion = (await handoff("implement", head)).version;
   } else {
     const words = behavior ? CLAMP_CHECK : GREETING;
     const observed = behavior
