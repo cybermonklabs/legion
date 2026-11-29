@@ -163,17 +163,17 @@ type Deps struct {
 	// update after a close it never hears of gives a margin past any run, so whether the update is
 	// stored is not decided by how long a loaded machine takes between the close and the update.
 	CloseMargin time.Duration
+	// Logger is where the service writes its lines; nil means each line goes to the handler
+	// slog.Default() has when the line is written. It also reaches the store New builds (not a
+	// Persistence the caller hands, which keeps its builder's), the ygo server's lines
+	// (Server.Logger) and the lease lines of the service's duty loops.
+	Logger *slog.Logger
 	// Request is the request store (api.Deps.Store), whose statements run as dispatch_app under the
 	// viewer the context carries: the document socket's admission reads its room on it under the
 	// person's viewer, and so does each recheck on an access change or a heartbeat (plan D1, D11).
 	// Store stays the system store.
 	// INFRA-6168 scaffold: work step 7 reads the socket's admission and recheck on it.
 	Request *store.Store
-	// Logger is where the service writes its lines; nil means each line goes to the handler
-	// slog.Default() has when the line is written. It also reaches the store New builds (not a
-	// Persistence the caller hands, which keeps its builder's), the ygo server's lines
-	// (Server.Logger) and the lease lines of the service's duty loops.
-	Logger *slog.Logger
 }
 
 // VersionedStore is Dispatch's transactional extension of ygo's durable room

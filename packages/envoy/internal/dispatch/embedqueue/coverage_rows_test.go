@@ -264,9 +264,11 @@ func TestCoverageReadsTheSameRowsAtTwiceTheCorpus(t *testing.T) {
 
 // coverageReadUnkeyedTables are the tables the report may read with no index condition: the base
 // rows and the delta rows, which it reads whole (the delta rows up to coverageDeltaBound + 1), and
-// the two tables of one row. Every other table it reads grows with the corpus and is read through
-// an index condition.
-var coverageReadUnkeyedTables = []string{"search_coverage_project_counts", "search_coverage_project_deltas", "search_coverage_project_filled", "route_roster"}
+// the tables of one row: the fill's mark, the listener's answer, and session_projects_filled, the
+// mark of the session projects' fill that the session count's viewer rule reads
+// (access.SessionClause). Every other table it reads grows with the corpus and is read through an
+// index condition.
+var coverageReadUnkeyedTables = []string{"search_coverage_project_counts", "search_coverage_project_deltas", "search_coverage_project_filled", "route_roster", "session_projects_filled"}
 
 // indexTables is every index of the database's public schema, with the table it is on.
 func indexTables(t *testing.T, database *store.Store) map[string]string {
