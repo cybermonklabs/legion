@@ -177,7 +177,6 @@ var readsWithoutAViewer = map[string]string{
 	"CurrentItemBlockText": nodeDetail,
 	"DocumentIsCited":      noNode,
 	"DocumentsOwedWindows": serverWork,
-	"DriftedExcerpts":      serverWork,
 	"ExcerptsMoved":        serverWork + " - a write's read phase works out which of its document's excerpts the update it queues moves",
 	"HeldTargets":          serverWork + " - a write's read phase reads the edges of the source its reconciliation replaces",
 	"IssueAncestors": "every caller is a rule of a write - a reparent's cycle refusal, an issue event's ancestors, the near-copy " +
