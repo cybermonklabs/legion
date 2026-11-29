@@ -1183,6 +1183,63 @@ test("on a closed issue, leaving the blocked-by editor hands the focus to the fi
   }
 });
 
+// The editor's Save and Cancel are held while its save is out, never disabled, so the reader's
+// own save keeps the focus in the editor until it lands, and the editor hands that focus back to
+// the row's control as it closes (the rows above). A focus on the page's body as the save lands
+// says only that a control went, not who took it: here the reader moved to the parent's link
+// while the save was out, and another session cleared the parent, which took the link away. The
+// editor closing as the save lands leaves that focus on the body, as every page of Dispatch
+// leaves a loss no act of the reader's caused, rather than taking it for the save's own.
+test("a blocked-by save that lands after a live update took away the control the reader moved to leaves the focus on the body", async () => {
+  const user = userEvent.setup();
+  const { getIssue, patchIssue, restore } = stubIssueApi();
+  getIssue.mockResolvedValue({ ...issue, parent: "CORE-2" });
+  const saving = Promise.withResolvers<Issue>();
+  patchIssue.mockImplementationOnce(() => saving.promise);
+  const { queryClient, unmount } = renderDetails();
+
+  try {
+    await user.click(
+      await screen.findByRole("button", { name: blockedByControlName("CORE-1", 0) })
+    );
+    await user.click(await screen.findByLabelText("Issues CORE-1 waits on"));
+    await user.paste("CORE-3");
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
+    expect(
+      screen.getByLabelText("Issues CORE-1 waits on"),
+      "the save left the editor's box without the focus"
+    ).toHaveFocus();
+
+    const parentLink = await within(detailsRow(PROPERTY_LABELS.parent)).findByRole("link", {
+      name: "CORE-2",
+    });
+    act(() => parentLink.focus());
+    drawIssue(getIssue, queryClient, { ...issue, parent: null });
+    await waitFor(() => expect(parentLink).not.toBeInTheDocument());
+    expect(document.activeElement, "the parent's link went with the focus elsewhere").toBe(
+      document.body
+    );
+
+    await act(async () => {
+      saving.resolve(narrowIssue({ ...issue, blocked_by: ["CORE-3"] }));
+      await saving.promise;
+    });
+    await waitFor(() =>
+      expect(screen.queryByLabelText("Issues CORE-1 waits on")).not.toBeInTheDocument()
+    );
+    await settleFocus();
+    expect(
+      document.activeElement,
+      "the save landing took the focus off the page's body a live update had left it on"
+    ).toBe(document.body);
+  } finally {
+    saving.resolve(narrowIssue({ ...issue, blocked_by: ["CORE-3"] }));
+    unmount();
+    restore();
+  }
+});
+
 // Each refusal of a blocked-by list is a sentence in the page's words, with the key the refusal
 // is about inside it as the reader's own text: a key Dispatch knows no issue for, the issue
 // itself, and a list longer than an issue waits on.

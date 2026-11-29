@@ -6,6 +6,7 @@ import type { ReactNode } from "react";
 import { Link, MemoryRouter, useLocation } from "react-router-dom";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -574,6 +575,98 @@ test("a removal that lands after the reader moved to another document leaves the
     view.unmount();
     listArtifacts.mockRestore();
     deleteArtifact.mockRestore();
+  }
+});
+
+// The submit is held while its correction is out (`aria-disabled`) and the Title box stays
+// enabled, so a correction keeps the focus in the form until it lands. The reader's own press
+// takes the form away then, and the form hands that focus back to Correct title as it closes.
+test("a correction that lands with the focus still in its form gives the focus back to Correct title", async () => {
+  const user = userEvent.setup();
+  let stored = document();
+  const listArtifacts = spyOn(api, "listArtifacts").mockImplementation(() =>
+    Promise.resolve([stored])
+  );
+  const held = heldAnswers();
+  const renameArtifact = spyOn(api, "renameArtifact").mockImplementation((_id, input) =>
+    held.answer(() => {
+      stored = { ...stored, name: input.name };
+      return stored;
+    })
+  );
+  const view = renderPage(documentPath);
+
+  try {
+    await screen.findByRole("heading", { name: "Lauch notes" });
+    await user.click(screen.getByRole("button", { name: "Correct title" }));
+    await saveTitle(user, "Launch notes");
+    await waitFor(() => expect(renameArtifact).toHaveBeenCalledTimes(1));
+    expect(
+      screen.getByRole("form", { name: "Correct title" }).contains(window.document.activeElement),
+      "the correction going out took the focus out of the form"
+    ).toBe(true);
+
+    await held.give();
+    expect(await screen.findByRole("heading", { name: "Launch notes" })).not.toBeNull();
+    expect(screen.queryByRole("form", { name: "Correct title" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Correct title" })).toHaveFocus();
+  } finally {
+    view.unmount();
+    listArtifacts.mockRestore();
+    renameArtifact.mockRestore();
+  }
+});
+
+// A focus on the page's body as a correction lands says only that a control went, not who took
+// it. Here the reader moved to the link of the issue's other document while the correction was
+// out, and that document was then removed in another session, which took its link away: the
+// issue's document list, read again as the live feed has the page read it, leaves it out. The
+// form closing as the correction lands leaves that focus on the body, as every page of Dispatch
+// leaves a loss no act of the reader's caused, rather than giving it to Correct title.
+test("a correction that lands after a live update took away the control the reader moved to leaves the focus on the body", async () => {
+  const user = userEvent.setup();
+  let stored: Artifact[] = [document(), releaseNotes];
+  const listArtifacts = spyOn(api, "listArtifacts").mockImplementation(() =>
+    Promise.resolve(stored)
+  );
+  const held = heldAnswers();
+  const renameArtifact = spyOn(api, "renameArtifact").mockImplementation((_id, input) =>
+    held.answer(() => {
+      const renamed = document({ name: input.name });
+      stored = stored.map((each) => (each.id === renamed.id ? renamed : each));
+      return renamed;
+    })
+  );
+  const view = renderPage(documentPath);
+
+  try {
+    await screen.findByRole("heading", { name: "Lauch notes" });
+    await user.click(screen.getByRole("button", { name: "Correct title" }));
+    await saveTitle(user, "Launch notes");
+    await waitFor(() => expect(renameArtifact).toHaveBeenCalledTimes(1));
+
+    const other = screen.getByRole("link", { name: "Release notes" });
+    act(() => other.focus());
+    stored = [document()];
+    await act(() => view.queryClient.refetchQueries({ queryKey: ["artifacts", "CORE-1"] }));
+    expect(other, "the list read again still draws the document removed").not.toBeInTheDocument();
+    expect(
+      window.document.activeElement,
+      "the other document's link went with the focus elsewhere"
+    ).toBe(window.document.body);
+
+    await held.give();
+    expect(await screen.findByRole("heading", { name: "Launch notes" })).not.toBeNull();
+    expect(screen.queryByRole("form", { name: "Correct title" })).toBeNull();
+    await afterFrameAndTasks();
+    expect(
+      window.document.activeElement,
+      "the correction landing took the focus off the page's body a live update had left it on"
+    ).toBe(window.document.body);
+  } finally {
+    view.unmount();
+    listArtifacts.mockRestore();
+    renameArtifact.mockRestore();
   }
 });
 

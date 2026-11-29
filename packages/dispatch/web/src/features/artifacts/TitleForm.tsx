@@ -1,8 +1,8 @@
 import { type FormEvent, type ReactNode, useEffect, useRef } from "react";
 
 import { RefusableButton } from "../../components/RefusableButton";
+import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { dangerText, inputClasses, linkHoverText, linkText } from "../../theme/classes";
-import { focusOnDocument } from "../shell/roving";
 
 /**
  * The strip one title control holds, in both its states: closed it shows `idle`, the single
@@ -15,11 +15,15 @@ import { focusOnDocument } from "../shell/roving";
  * why no press is taken at all, which the submit says (`RefusableButton`). `children` is what the
  * host holds in the strip beside the control, in either state.
  *
- * Only a change of `open` moves the focus. Opening puts it in the Title box, so a keyboard reader
- * types at once. Closing gives it back to `idle`, the control that opened the form - the strip's
- * first button - when the focus went with the form, which leaves it on the document, or is still
- * in the strip; a reader who has gone elsewhere on the page keeps their place, and a form drawn
- * open takes no focus.
+ * Opening the form puts the focus in the Title box, so a keyboard reader types at once; a form
+ * drawn open takes no focus. Closing it gives the focus back to `idle`, the control that opened
+ * the form - the strip's first button - only where the focus was inside the form as it left
+ * (`useFocusHandOff`). The reader's own act closes it: Cancel, a submit the host writes nothing
+ * for, or a write of theirs that lands. While that write is out the submit is held
+ * (`aria-disabled`) and the Title box stays enabled, so the focus stays in the form until it
+ * lands unless the reader moves it. A focus that has left the form by then stays where it is:
+ * one the reader moved elsewhere on the page, and one on the page's body that a live update left
+ * there after taking away the control the reader moved to, which no act of theirs caused.
  */
 export function TitleForm({
   busyLabel,
@@ -59,18 +63,13 @@ export function TitleForm({
 }): ReactNode {
   const strip = useRef<HTMLDivElement>(null);
   const titleBox = useRef<HTMLInputElement>(null);
+  // `idle` is read once the close is drawn, which is when it is on the page again.
+  const formLeft = useFocusHandOff(() => strip.current?.querySelector("button"));
   const wasOpen = useRef(open);
   useEffect(() => {
     if (open === wasOpen.current) return;
     wasOpen.current = open;
-    if (open) {
-      titleBox.current?.focus();
-      return;
-    }
-    const node = strip.current;
-    if (node !== null && (focusOnDocument() || node.contains(document.activeElement))) {
-      node.querySelector("button")?.focus();
-    }
+    if (open) titleBox.current?.focus();
   }, [open]);
 
   return (
@@ -83,6 +82,7 @@ export function TitleForm({
           aria-label={formLabel}
           className="flex w-full min-w-0 flex-wrap items-center gap-2"
           onSubmit={onSubmit}
+          ref={formLeft}
         >
           <label className="block min-w-48 flex-1">
             <span className="sr-only">Title</span>

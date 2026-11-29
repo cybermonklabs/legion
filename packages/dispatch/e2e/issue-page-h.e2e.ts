@@ -58,6 +58,7 @@ import {
   TWENTY_LABELS,
   UNPINNED_COMMENT,
 } from "./issue-page-h";
+import { onBody } from "./keyboard-issue";
 import { expect, type Locator, type Page, type Request, test } from "./test";
 import { assertWhole } from "./unclipped";
 
@@ -1805,6 +1806,87 @@ test.describe("the shared controls of Details keep the focus while their write l
       await issue.releaseReads();
       await expectFocusKept(page, row, issue, "once the new read is drawn");
     });
+  });
+});
+
+// The blocked-by editor's Save and Cancel are held while its save is out, never disabled, so the
+// save keeps the focus in the editor until it lands, and the editor hands that focus back to the
+// row's control as it closes (the two rows above). A focus on the page's body as it lands says
+// only that a control went, not who took it. Here the reader moves to ONE's parent's link while
+// the save is out, and the parent is then cleared in Dispatch: the page reads ONE again through
+// its live feed, the link goes, and the focus falls to the body, where the save landing leaves
+// it, scrolling nothing. On main the editor took any focus on the body as it closed for the
+// save's own and moved it to the row's Edit. The body is read again two frames later, so a late
+// move fails the row too.
+// SLOW(>=2s): `seedDetailsIssue`'s issues and documents, one load of ONE, and a save held open
+// across a write made in Dispatch, which the page reads through its live feed.
+test("a blocked-by save that lands after a live update took away the control the reader moved to leaves the focus on the body", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  await phase(browser, seedDetailsIssue, async (page, seeded) => {
+    const { one, parent, three, two } = seeded.keys;
+    await gotoIssue(page, `/issues/${one}/conversation`);
+    await openDetails(page);
+    const row = detailsRow(page, PROPERTY_LABELS.blocked_by);
+    await row.getByRole("button", { name: blockedByControlName(one, 1) }).focus();
+    await page.keyboard.press("Enter");
+    const box = row.getByLabel(`Issues ${one} waits on`, { exact: true });
+    await expect(box).toBeFocused();
+    await expect(box).toHaveValue(three);
+    await page.keyboard.press("End");
+    await page.keyboard.type(` ${two}`);
+    const issue = await holdIssue(page, one, true);
+    // The box's Enter sends the list, and the focus stays in the box as the save goes out.
+    await page.keyboard.press("Enter");
+    await issue.writeOut;
+
+    // While the save is out the reader moves to the parent's link, and the parent is cleared.
+    const parentLink = detailsRow(page, PROPERTY_LABELS.parent).getByRole("link", {
+      exact: true,
+      name: parent,
+    });
+    await parentLink.focus();
+    await expect(parentLink).toBeFocused();
+    await patchIssue(one, { parent: null });
+    await expect(parentLink).toHaveCount(0);
+    await expect
+      .poll(() => onBody(page), "the parent's link went and the focus did not fall to the body")
+      .toBe(true);
+    // Every box that scrolls - its scroll size past its client size on an axis whose overflow is
+    // not visible - held as it stands now, so its offsets are read again from the same element.
+    const boxes = await page.evaluateHandle(() =>
+      Array.from(document.querySelectorAll("*")).filter((element) => {
+        const style = getComputedStyle(element);
+        return (
+          (element.scrollHeight > element.clientHeight && style.overflowY !== "visible") ||
+          (element.scrollWidth > element.clientWidth && style.overflowX !== "visible")
+        );
+      })
+    );
+    const offsets = () =>
+      page.evaluate(
+        (scrolling) => ({
+          boxes: scrolling.map((box) => [box.scrollTop, box.scrollLeft]),
+          window: [window.scrollX, window.scrollY],
+        }),
+        boxes
+      );
+    const before = await offsets();
+
+    issue.releaseWrite();
+    await issue.landed;
+    // The save's answer is drawn as it lands: the editor closes, and ONE waits on TWO too.
+    await expect(box, "the save landed and its editor is still open").toHaveCount(0);
+    await expect(row.getByRole("link", { exact: true, name: two })).toBeVisible();
+    await expect
+      .poll(() => onBody(page), "the focus stayed on the page's body as the save landed")
+      .toBe(true);
+    await nextFrames(page);
+    expect(await onBody(page), "the focus left the page's body a frame after the save landed").toBe(
+      true
+    );
+    expect(await offsets(), "the page or a box in it scrolled as the save landed").toEqual(before);
   });
 });
 
