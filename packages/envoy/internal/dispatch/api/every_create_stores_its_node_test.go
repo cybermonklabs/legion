@@ -2,19 +2,20 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestEveryCreateStoresItsNode holds every write route to leaving no row of a project-owned kind
@@ -254,7 +255,9 @@ func askBlockEdit(block, question string) postCall {
 
 // settledAskBlocks settles at once every document a write left owing its settlement, which the
 // rig's settle window would leave for an hour, and answers the ask each of blocks opened, by block
-// id, once every one of them has opened. A block whose ask never opens fails the test by name.
+// id, once every one of them has opened. Its wait for those asks has one bound, the test binary's
+// deadline (testwait.Until): a block whose ask never opens fails the test by name, with the blocks
+// still missing an ask at the last read.
 func settledAskBlocks(t *testing.T, rig *storeWriterRig, blocks []string) map[string]string {
 	t.Helper()
 	ctx := context.Background()
@@ -274,7 +277,7 @@ func settledAskBlocks(t *testing.T, rig *storeWriterRig, blocks []string) map[st
 		documents.SettleNow(document)
 	}
 	opened := make(map[string]string, len(blocks))
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+	testwait.Until(t, fmt.Sprintf("the settlements of the %d documents owing one %v to open an ask for each of the blocks %v (the blocks still missing an ask)", len(owed), owed, blocks), func() ([]string, bool) {
 		rows, err := rig.database.Pool.Query(ctx, `select block_id, id::text from asks where block_id = any($1)`, blocks)
 		if err != nil {
 			t.Fatalf("read the asks of the new ask blocks: %v", err)
@@ -286,19 +289,15 @@ func settledAskBlocks(t *testing.T, rig *storeWriterRig, blocks []string) map[st
 		}); err != nil {
 			t.Fatalf("read the asks of the new ask blocks: %v", err)
 		}
-		if len(opened) == len(blocks) {
-			return opened
-		}
-		if time.Now().After(deadline) {
-			var missing []string
-			for _, block := range blocks {
-				if _, open := opened[block]; !open {
-					missing = append(missing, block)
-				}
+		var missing []string
+		for _, block := range blocks {
+			if _, open := opened[block]; !open {
+				missing = append(missing, block)
 			}
-			t.Fatalf("settling the %d documents owing a settlement opened no ask for the blocks %v", len(owed), missing)
 		}
-	}
+		return missing, len(missing) == 0
+	})
+	return opened
 }
 
 // postCalls is how every POST route that declares a write class is called. The creates make one
