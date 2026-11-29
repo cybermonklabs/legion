@@ -1558,27 +1558,47 @@ func (m *sessionRelays) forgetRepositoryGap(sessionID string) {
 // is acknowledged (acknowledgeWithheld) or given back (giveBackWithheld) by the relay loop, which
 // decides which.
 func (m *sessionRelays) edgeWithholds(sessionID string, msg bus.SessionMessage) frameVerdict {
-	if m.repositories == nil {
+	if m.repositories != nil {
+		projects, admitted := m.delivery.admissions.of(sessionID)
+		if !admitted {
+			return frameHolds()
+		}
+		return edgeFrameVerdict(m.repositories, sessionID, projects, msg.Subject, msg.Data)
+	}
+	if m.delivery == nil || m.delivery.privateProjects == nil {
 		return framePasses()
 	}
-	projects, admitted := m.delivery.admissions.of(sessionID)
+	admission, admitted := m.delivery.admissions.admission(sessionID)
 	if !admitted {
-		return frameHolds()
+		// A frame of a session this replica has not admitted reaches here only while
+		// limited-members limits no one: privateVerdict, before this, holds every other.
+		return framePasses()
 	}
-	return edgeFrameVerdict(m.repositories, sessionID, projects, msg.Subject, msg.Data)
+	projects, limited := m.delivery.privateProjects.limitedProjects(admission.person, admission.projects)
+	if !limited {
+		return framePasses()
+	}
+	return limitedFrameVerdict(m.delivery.privateProjects, sessionID, projects, msg.Subject, msg.Data)
 }
 
-// acknowledgeWithheld acknowledges msg, a frame the edge withholds from sessionID for
-// reason, undelivered, counts it and logs it: the consumer holds it no longer, and nothing else is
-// ever sent for it.
+// acknowledgeWithheld acknowledges msg, a frame the edge or limited-member rule withholds from
+// sessionID for reason, undelivered, counts it at the edge and logs it: the consumer holds it no
+// longer, and nothing else is ever sent for it.
 func (m *sessionRelays) acknowledgeWithheld(sessionID string, msg bus.SessionMessage, reason string) {
-	m.repositories.withheld.Inc([2]string{"reason", reason})
+	if m.repositories != nil {
+		m.repositories.withheld.Inc([2]string{"reason", reason})
+	}
 	if err := msg.Ack(); err != nil {
 		m.logger.Warn("edge listener could not acknowledge a frame it withholds; the consumer delivers it again",
 			slog.String("session_id", sessionID), slog.String("subject", msg.Subject), slog.String("error", err.Error()))
 		return
 	}
-	m.logger.Info("edge listener withheld a frame from a session",
+	if m.repositories != nil {
+		m.logger.Info("edge listener withheld a frame from a session",
+			slog.String("session_id", sessionID), slog.String("subject", msg.Subject), slog.String("reason", reason))
+		return
+	}
+	m.logger.Info("listener withheld a frame from a limited member's session",
 		slog.String("session_id", sessionID), slog.String("subject", msg.Subject), slog.String("reason", reason))
 }
 
@@ -1658,10 +1678,17 @@ const (
 // consumer filters on, so a bucket change or a registration that no longer gives the session a
 // project stops that project's frames at once:
 //
-//   - while the view is current but not current for persons (a limited-members value that is no
-//     record, on a view that has seen no valid one), every frame of a session whose token names a
-//     person, and of one this replica has not admitted, is held, and a session whose token names
-//     no person is served as usual;
+//   - while limited-members may hold someone to the projects the person sees (limitsAnyone: its
+//     last valid value names at least one person, or the key holds a value that is no record and
+//     the view has no valid value of it), every frame of a session this replica has not admitted,
+//     public or private, is held: the relay cannot tell the session's person until it registers
+//     here (R2, D9); with no limited-members key, or a valid value that names nobody, such a
+//     session's public frames pass as on every listener;
+//   - while the limited-members key holds a value that is no record and the view has no valid
+//     value of it, every frame of an admitted session whose token names a person is held, and a
+//     session whose token names no person is served as usual;
+//   - while the view has failed closed, every frame of an admitted session whose person the last
+//     valid limited-members value names is held;
 //   - a frame in no private form passes;
 //   - a frame in the private form of a project P is held while the view has failed closed, and
 //     while this replica holds no admission of the session (after its restart, until the session
@@ -1674,11 +1701,22 @@ const (
 // A held frame is weighed again when the consumer delivers it again, so it is relayed once the
 // view is confirmed again, or the session registers here.
 func (m *sessionRelays) privateVerdict(sessionID, subject string) privateFrameVerdict {
+	if m.delivery == nil {
+		return privateFramePass
+	}
 	view := m.delivery.privateProjects
 	admission, admitted := m.delivery.admissions.admission(sessionID)
-	current := view.current()
-	if current && !view.currentForPersons() && (!admitted || admission.person != "") {
+	if !admitted && view.limitsAnyone() {
 		return privateFrameHold
+	}
+	if admitted && admission.person != "" && view.limitedMembersForged() {
+		return privateFrameHold
+	}
+	current := view.current()
+	if !current && admitted && admission.person != "" {
+		if _, limited := view.limited(admission.person); limited {
+			return privateFrameHold
+		}
 	}
 	project := privateProjectOf(subject)
 	switch {

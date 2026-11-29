@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/config"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/envconf"
 	"github.com/sjawhar/envoy/internal/ghrename"
@@ -947,7 +948,7 @@ func webhookRoutes(cfg *webhook.WebhookConfig, refused *metrics.Counter, view *p
 	}
 	if slack := cfg.Slack; slack != nil {
 		routes = append(routes, webhookRoute{"/webhook/slack", func(publisher webhook.Publisher, _ *cistore.Store) http.Handler {
-			events := webhook.SlackHandler(slack.Secret, publisher, bodies)
+			events := webhook.SlackHandler(slack.Secret, publisher, bodies, view.slackChannel)
 			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if refuseUnconfirmed(w, view, nil) {
 					return
@@ -957,6 +958,19 @@ func webhookRoutes(cfg *webhook.WebhookConfig, refused *metrics.Counter, view *p
 		}})
 	}
 	return routes
+}
+
+// webhookPublisher wraps the webhook routes' rename publisher alongside the bus client so a Slack
+// event of a private project's channel can store its envelope on the project's private subject
+// (PublishStoredAs) while keeping item.Topic public, and GitHub events still publish through the
+// rename publisher.
+type webhookPublisher struct {
+	webhook.Publisher
+	client *bus.Client
+}
+
+func (p webhookPublisher) PublishStoredAs(ctx context.Context, subject string, item contracts.Envelope, msgID string) error {
+	return p.client.PublishStoredAs(ctx, subject, item, msgID)
 }
 
 // newHTTPServer is the listener's HTTP server over handler. Every route reads its header and body
@@ -1339,6 +1353,7 @@ func runListener(credentialWait time.Duration) {
 	}
 	// Serve /v1/* on the listener port for local plugin registration.
 	apiAuthConfig.requests = newListenerRequests(met)
+	apiAuthConfig.privateProjects = privateProjects
 	registerIssuerGauge(met, apiAuthConfig)
 	apiAuthConfig.route = v1Gate.route
 	v1Handler := v1API(apiAuthConfig, v1Gate)
@@ -1458,7 +1473,7 @@ func runListener(credentialWait time.Duration) {
 	// carries the configured pairs, which the start-up line above names; a listener with no GitHub
 	// route configures none and publishes exactly what the client publishes.
 	publisher := ghrename.Publishing(client, renames, logger)
-	openWebhooks(webhookGate, hooks, publisher, ciStore)
+	openWebhooks(webhookGate, hooks, webhookPublisher{Publisher: publisher, client: client}, ciStore)
 	logger.Info("envoy-listener webhooks open (NATS connected)")
 
 	// The registry and its cache watcher log through the listener's own handler, so its role-restore

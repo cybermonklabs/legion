@@ -141,6 +141,28 @@ func frameAnswerUnknownVerdict() frameVerdict {
 //     subject writes, so a frame whose envelope names another project's event under a header of
 //     the token's project is withheld.
 func edgeFrameVerdict(repositories *edgeRepositories, sessionID string, projects []string, subject string, data []byte) frameVerdict {
+	return frameVerdictFor(repositories, nil, false, sessionID, projects, subject, data)
+}
+
+// limitedFrameVerdict is the per-session frame rule for a limited member's session held to
+// projects (E of D9 of dispatch://INFRA-6179): dispatchFrameWithheld with E, a GitHub frame passes
+// with no repository reader, a Slack frame passes only for a channel a project of E names in view,
+// a private-form frame unwraps its private.<P>. prefix only for P in E, and every other frame
+// follows edgeFrameVerdict.
+func limitedFrameVerdict(view *privateProjects, sessionID string, projects []string, subject string, data []byte) frameVerdict {
+	return frameVerdictFor(nil, view, true, sessionID, projects, subject, data)
+}
+
+func frameVerdictFor(repositories *edgeRepositories, view *privateProjects, limited bool, sessionID string, projects []string, subject string, data []byte) frameVerdict {
+	var privProject string
+	if limited {
+		if p, inner, isPrivate := contracts.SplitPrivate(subject); isPrivate {
+			if !slices.Contains(projects, p) {
+				return frameDrops(withheldProjectNotHeld)
+			}
+			privProject, subject = p, inner
+		}
+	}
 	topic, named, err := exactFrameTopic(data)
 	if err != nil {
 		return frameKeyWithheld(err)
@@ -159,10 +181,30 @@ func edgeFrameVerdict(repositories *edgeRepositories, sessionID string, projects
 		if named && !strings.HasPrefix(topic, contracts.GithubTopicPrefix) {
 			return frameDrops(withheldProjectNotHeld)
 		}
+		if limited {
+			return framePasses()
+		}
 		if repositories == nil {
 			return frameAnswerUnknownVerdict()
 		}
 		return repositories.relayVerdict(projects, subject, data)
+	}
+	if limited && strings.HasPrefix(subject, slackTopicPrefix) {
+		channel, ok := slackSubjectChannel(subject)
+		if !ok {
+			return frameDrops(withheldProjectNotHeld)
+		}
+		slackProject, ok := view.slackChannelProject(channel)
+		if !ok || !slices.Contains(projects, slackProject) || (privProject != "" && slackProject != privProject) {
+			return frameDrops(withheldProjectNotHeld)
+		}
+		if named {
+			topicChannel, ok := slackSubjectChannel(topic)
+			if !ok || topicChannel != channel {
+				return frameDrops(withheldProjectNotHeld)
+			}
+		}
+		return framePasses()
 	}
 	if strings.HasPrefix(subject, contracts.AgentTopicPrefix) {
 		if !ownFrameAgentSubject(sessionID, projects, subject) {

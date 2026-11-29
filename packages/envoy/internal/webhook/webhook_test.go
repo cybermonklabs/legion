@@ -109,7 +109,7 @@ func TestAWebhookDeliveryStillInProcessIsNotLoggedAsAFailedPublish(t *testing.T)
 			return req
 		}},
 		{"slack", func(p Publisher) http.Handler {
-			return SlackHandler(secret, p, NewBodyBudget(DefaultBodyBudget, nil))
+			return SlackHandler(secret, p, NewBodyBudget(DefaultBodyBudget, nil), NoSlackChannelProject)
 		}, func() *http.Request {
 			req := httptest.NewRequest(http.MethodPost, "/webhook/slack", bytes.NewReader(slackEvent))
 			ts := strconv.FormatInt(time.Now().Unix(), 10)

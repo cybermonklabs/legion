@@ -202,6 +202,12 @@ func (m LimitedMembers) Projects(person string) (projects []string, limited bool
 	return projects, limited
 }
 
+// NamesAnyone reports whether the value names at least one limited member. The zero
+// LimitedMembers names none.
+func (m LimitedMembers) NamesAnyone() bool {
+	return len(m.members) > 0
+}
+
 func (m LimitedMembers) check() error {
 	for person, projects := range m.members {
 		if !isPerson(person) {

@@ -230,6 +230,20 @@ func (v *privateProjects) currentForPersons() bool {
 	return v.currentLocked() && !(held && limited.value == nil)
 }
 
+// limitedMembersForged reports whether the limited-members key holds a value that is no record and
+// the view has seen no valid value of that key (S6 of dispatch://INFRA-6179): the relay then holds
+// every frame to a session whose token names a person, or that this replica has not admitted, until
+// a valid value arrives.
+func (v *privateProjects) limitedMembersForged() bool {
+	if v == nil {
+		return false
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	limited, held := v.values.Get(privatebucket.LimitedMembersKey)
+	return held && limited.value == nil
+}
+
 // private reports whether project is closing or private: its key holds a value, valid or not.
 func (v *privateProjects) private(project string) bool {
 	if v == nil || project == privatebucket.LimitedMembersKey {
@@ -307,21 +321,120 @@ func (v *privateProjects) limited(person string) (projects []string, limited boo
 	return value.Projects(person)
 }
 
-// slackChannelProject is the closing or private project whose last valid value names Slack
-// channel, the first by key when two do (which Dispatch's writes refuse, D4).
-func (v *privateProjects) slackChannelProject(channel string) (project string, ok bool) {
+// limitsAnyone reports whether the limited-members key may hold any person to the projects the
+// person sees: its last valid value names at least one person, or the key holds a value that is
+// no record and the view has no valid value of that key (limitedMembersForged). An absent key and
+// a valid value that names nobody limit no one. While it is true the relay cannot tell an
+// unadmitted session's person, so it holds every frame of such a session (privateVerdict).
+func (v *privateProjects) limitsAnyone() bool {
 	if v == nil {
-		return "", false
+		return false
 	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	for key, held := range v.values.All() {
-		value, valid := held.value.(privatebucket.Project)
-		if valid && (!ok || key < project) && slices.Contains(value.SlackChannels(), channel) {
-			project, ok = key, true
+	held, present := v.values.Get(privatebucket.LimitedMembersKey)
+	if !present {
+		return false
+	}
+	if held.value == nil {
+		return true
+	}
+	value, ok := held.value.(privatebucket.LimitedMembers)
+	return ok && value.NamesAnyone()
+}
+
+// limitedProjects is the projects a limited member's session is held to (E of D9 of
+// dispatch://INFRA-6179), and whether person is a limited member at all: every project the last
+// valid limited-members value names for person, keeping each closing or private one only where the
+// session's token lists it and that project's last valid value names person.
+func (v *privateProjects) limitedProjects(person string, tokenProjects []string) (projects []string, limited bool) {
+	if v == nil || person == "" {
+		return nil, false
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	held, _ := v.values.Get(privatebucket.LimitedMembersKey)
+	lm, ok := held.value.(privatebucket.LimitedMembers)
+	if !ok {
+		return nil, false
+	}
+	seen, isLimited := lm.Projects(person)
+	if !isLimited {
+		return nil, false
+	}
+	allowed := make([]string, 0, len(seen))
+	for _, project := range seen {
+		projHeld, isPriv := v.values.Get(project)
+		if !isPriv {
+			allowed = append(allowed, project)
+			continue
+		}
+		val, valid := projHeld.value.(privatebucket.Project)
+		if valid && slices.Contains(tokenProjects, project) && val.Sees(person) {
+			allowed = append(allowed, project)
 		}
 	}
-	return project, ok
+	return allowed, true
+}
+
+// slackChannelProject is the closing or private project whose last valid value names Slack
+// channel, the first by key when two do (which Dispatch's writes refuse, D4), logged at ERROR.
+func (v *privateProjects) slackChannelProject(channel string) (project string, ok bool) {
+	if v == nil || channel == "" {
+		return "", false
+	}
+	v.mu.Lock()
+	matches := v.slackChannelProjectsLocked(channel)
+	v.mu.Unlock()
+	return v.pickSlackChannelProject(channel, matches)
+}
+
+// slackChannel is slackChannelProject in the signature webhook.SlackHandler takes, failing closed
+// with an error when the view is not current (for example, if it failed closed while the request
+// body was read).
+func (v *privateProjects) slackChannel(channel string) (project string, ok bool, err error) {
+	if v == nil {
+		return "", false, nil
+	}
+	v.mu.Lock()
+	if !v.currentLocked() {
+		v.mu.Unlock()
+		return "", false, errors.New(privateProjectsUnconfirmedError)
+	}
+	if channel == "" {
+		v.mu.Unlock()
+		return "", false, nil
+	}
+	matches := v.slackChannelProjectsLocked(channel)
+	v.mu.Unlock()
+	project, ok = v.pickSlackChannelProject(channel, matches)
+	return project, ok, nil
+}
+
+func (v *privateProjects) slackChannelProjectsLocked(channel string) []string {
+	var matches []string
+	for key, held := range v.values.All() {
+		value, valid := held.value.(privatebucket.Project)
+		if valid && slices.Contains(value.SlackChannels(), channel) {
+			matches = append(matches, key)
+		}
+	}
+	return matches
+}
+
+func (v *privateProjects) pickSlackChannelProject(channel string, matches []string) (string, bool) {
+	if len(matches) == 0 {
+		return "", false
+	}
+	slices.Sort(matches)
+	if len(matches) > 1 && v.logger != nil {
+		v.logger.Error("private projects: more than one project names the same Slack channel; taking the first by key",
+			slog.String("bucket", privatebucket.Bucket),
+			slog.String("channel", channel),
+			slog.String("project", matches[0]),
+			slog.Any("projects", matches))
+	}
+	return matches[0], true
 }
 
 // onChange has f called with each change the view applies (privateProjectsChange), in order,

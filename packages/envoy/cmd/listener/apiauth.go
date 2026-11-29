@@ -81,6 +81,11 @@ type listenerAPIAuth struct {
 	// listener serves, empty on every other listener. Non-empty, /v1 admits a broker token alone,
 	// and only one EdgeAdmits admits (project_scope.go).
 	edgeProjects []string
+	// privateProjects is the listener's view of envoy_private_projects (private_projects.go): when
+	// a verified broker token's person is in limited-members, apiAuth marks the request held to E
+	// (withLimitedHold, D9 of dispatch://INFRA-6179). nil is an all-public listener with no limited
+	// members.
+	privateProjects *privateProjects
 	// allowedHosts is ENVOY_ALLOWED_HOSTS, the names an open /v1 serves beside loopback.
 	allowedHosts []string
 	// logger takes every refusal and every warned admission; apiAuth refuses an auth without one.
@@ -450,6 +455,8 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 					return
 				}
 				ctx = withEdgeHold(ctx, auth.logger)
+			} else if projects, limited := auth.privateProjects.limitedProjects(caller.Person, caller.Projects); limited {
+				ctx = withLimitedHold(ctx, projects, auth.privateProjects, auth.logger)
 			}
 			if spend != nil {
 				w = &proofReleasingWriter{ResponseWriter: w, r: r, spend: spend, logger: auth.logger}

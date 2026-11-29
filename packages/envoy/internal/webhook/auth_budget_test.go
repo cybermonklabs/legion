@@ -30,7 +30,7 @@ var routes = []route{
 	{
 		name: "slack",
 		handler: func(secret string, publisher Publisher, bodies *BodyBudget) http.Handler {
-			return SlackHandler(secret, publisher, bodies)
+			return SlackHandler(secret, publisher, bodies, NoSlackChannelProject)
 		},
 		request: func(secret string, body io.Reader, size int) *http.Request {
 			data, signed := readSigned(body, secret != "")

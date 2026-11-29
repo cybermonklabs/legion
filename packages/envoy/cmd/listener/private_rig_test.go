@@ -194,9 +194,9 @@ func newPrivateRig(t *testing.T, options privateRigOptions) *privateRig {
 	rig.webhookGate = newStartingGate("webhook", logger, rig.view.answeredCh())
 	hooks := webhookRoutes(&webhook.WebhookConfig{Slack: &webhook.SlackWebhook{Secret: webhookSecret}, BodyBudget: webhook.DefaultBodyBudget},
 		metrics.New().NewCounter(webhookBodyRefusedMetric, "test"), rig.view)
-	openWebhooks(rig.webhookGate, hooks, rig.harness.client, nil)
+	openWebhooks(rig.webhookGate, hooks, webhookPublisher{Publisher: rig.harness.client, client: rig.harness.client}, nil)
 	handler := http.NewServeMux()
-	v1 := v1API(listenerAPIAuth{brokers: listenerBrokerTokens(t, rig.broker), logger: logger, route: rig.v1Gate.route}, rig.v1Gate)
+	v1 := v1API(listenerAPIAuth{brokers: listenerBrokerTokens(t, rig.broker), privateProjects: rig.view, logger: logger, route: rig.v1Gate.route}, rig.v1Gate)
 	handler.Handle("/v1", v1)
 	handler.Handle("/v1/", v1)
 	for _, hook := range hooks {
@@ -410,10 +410,21 @@ func (r *privateRig) post(t *testing.T, token, path string, fields map[string]an
 // slackEvent posts a signed message event of channel to the Slack route; it returns its dedupe key.
 func (r *privateRig) slackEvent(t *testing.T, channel, text string) (*httptest.ResponseRecorder, string) {
 	t.Helper()
+	return r.slackThreadEvent(t, channel, "", text)
+}
+
+// slackThreadEvent posts a signed message event of channel, with thread_ts when threadTS is
+// non-empty, to the Slack route; it returns its dedupe key.
+func (r *privateRig) slackThreadEvent(t *testing.T, channel, threadTS, text string) (*httptest.ResponseRecorder, string) {
+	t.Helper()
 	eventID := "Ev" + strconv.FormatInt(time.Now().UnixNano(), 36)
+	event := map[string]any{"type": "message", "channel": channel, "user": "U0RIG", "text": text, "ts": "1700000000.000200"}
+	if threadTS != "" {
+		event["thread_ts"] = threadTS
+	}
 	body, err := json.Marshal(map[string]any{
 		"type": "event_callback", "event_id": eventID, "team_id": privateRigSlackTeam,
-		"event": map[string]any{"type": "message", "channel": channel, "user": "U0RIG", "text": text, "ts": "1700000000.000100"},
+		"event": event,
 	})
 	if err != nil {
 		t.Fatalf("encode a Slack event: %v", err)
