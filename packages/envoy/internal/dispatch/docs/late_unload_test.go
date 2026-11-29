@@ -674,6 +674,11 @@ func TestARoomALateSettlementLoadedIsRetiredAsTheTimersRetryOfThatSettlementEnds
 		}
 		select {
 		case <-socketEnded:
+			return nil
+		default:
+		}
+		select {
+		case <-socketEnded:
 		case <-waits.Done():
 			t.Error("the departing browser's socket never ended while the retry waited for it")
 		}

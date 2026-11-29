@@ -38,11 +38,15 @@ func connectPeer(t *testing.T, serverURL, artifactID, login string) *docstest.Pe
 }
 
 // socketDeadline is the shared wait's give-up for a socket read, or zero under -timeout 0.
+// It reports a give-up that has already passed with t.Errorf.
 // A gorilla connection cannot read again after a timeout, so this deadline ends the read
 // rather than polling it.
 func socketDeadline(t *testing.T) time.Time {
 	t.Helper()
-	deadline, _ := testwait.GiveUpAt(t)
+	deadline, bounded := testwait.GiveUpAt(t)
+	if bounded && !time.Now().Before(deadline) {
+		t.Errorf("the shared wait's give-up for the socket read has passed")
+	}
 	return deadline
 }
 
