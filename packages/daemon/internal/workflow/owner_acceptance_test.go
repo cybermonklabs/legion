@@ -366,9 +366,9 @@ func failOwner(t *testing.T, pool *pgxpool.Pool, engine *Engine, n int) (starts 
 	return starts, died
 }
 
-// acceptingChild is LEGION-209 standing at its acceptance under LEGION-208, its own architect's
+// failedOwnerChild is LEGION-209 standing at its acceptance under LEGION-208, its own architect's
 // claim failed with session: "" for a claim whose session no store holds.
-func acceptingChild(t *testing.T, pool *pgxpool.Pool, session string) {
+func failedOwnerChild(t *testing.T, pool *pgxpool.Pool, session string) {
 	t.Helper()
 	stepRoot(t, pool, phase.Implementing)
 	stepChild(t, pool, "LEGION-209", phase.Accepting, nil)
@@ -397,7 +397,7 @@ func TestAChildsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T)
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
-			acceptingChild(t, pool, tc.session)
+			failedOwnerChild(t, pool, tc.session)
 			engine := stepEngine(nil)
 			for n := 1; n <= 4; n++ {
 				starts, died := failOwner(t, pool, engine, n)
@@ -467,7 +467,7 @@ func TestTheArchitectAboveStopsAnOwnerThatFailsAtEachStart(t *testing.T) {
 	t.Run("the stop of the child's task", func(t *testing.T) {
 		t.Parallel()
 		pool := migratedPool(t)
-		acceptingChild(t, pool, "ses")
+		failedOwnerChild(t, pool, "ses")
 		acceptingChildPlan(t, pool)
 		engine := stepEngine(nil)
 		for n := 1; n <= 4; n++ {
@@ -489,7 +489,7 @@ func TestTheArchitectAboveStopsAnOwnerThatFailsAtEachStart(t *testing.T) {
 	t.Run("the backlog write where the group runs the default steps", func(t *testing.T) {
 		t.Parallel()
 		pool := migratedPool(t)
-		acceptingChild(t, pool, "ses")
+		failedOwnerChild(t, pool, "ses")
 		acceptingChildPlan(t, pool)
 		drawnInto(t, pool, "LEGION-209", "planning", "b", "default")
 		engine := stepEngine(nil)

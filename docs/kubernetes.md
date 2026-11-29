@@ -2880,32 +2880,26 @@ It also adds `step_starts.owner_notice_ended_at`, null on every row it finds: th
 
 The release before this one decodes an outbox payload strictly (`record.DecodeOutboxPayload`, `DisallowUnknownFields`), and its list of notice kinds has no `owner-step`.
 It refuses a queued `owner-step` row at every attempt, and that row retries for ever on its issue's lane.
-So a rollback deletes those rows of the project that rolls back while that project's daemon is stopped:
+So a rollback deletes those rows of the project that rolls back while that project's daemon is stopped.
+Stop the daemon of the project that rolls back, then run the statement below in one `psql` session (`psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1`), with `<PROJECT>` the key of that project.
+It deletes the queued `owner-step` rows of that project and no row of another project:
 
-1. Stop the daemon of the project that rolls back.
+```sql
+delete from outbox where kind = 'notice' and payload->>'kind' = 'owner-step' and split_part(issue, '-', 1) = '<PROJECT>';
+```
 
-2. Run the statement below in one `psql` session, with `<PROJECT>` the key of that project.
-   It deletes the queued `owner-step` rows of that project and no row of another project:
+Where every daemon of the database rolls back, stop each of them and run the way back in the header of `20261128211638_step_owner_told.up.sql` too, the same way.
+A daemon of this release reads and writes the three columns, so the drop waits until none runs:
 
-   ```sql
-   delete from outbox where kind = 'notice' and payload->>'kind' = 'owner-step' and split_part(issue, '-', 1) = '<PROJECT>';
-   ```
+```sql
+begin;
+alter table step_starts drop column if exists owner_told_launch, drop column if exists owner_told_session, drop column if exists owner_notice_ended_at;
+delete from schema_version where version = 20261128211638;
+commit;
+```
 
-3. Where every daemon of the database rolls back, stop each of them and run the way back in the header of `20261128211638_step_owner_told.up.sql` too.
-   A daemon of this release reads and writes the three columns, so the drop waits until none runs:
-
-   ```sh
-   psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1 <<'SQL'
-   begin;
-   alter table step_starts drop column if exists owner_told_launch, drop column if exists owner_told_session, drop column if exists owner_notice_ended_at;
-   delete from schema_version where version = 20261128211638;
-   commit;
-   SQL
-   ```
-
-   Where a daemon of another project stays on this release, leave the columns and the version row as they are: the release before names none of the three columns, and its inserts take their defaults.
-
-4. Start the release before.
+Where a daemon of another project stays on this release, leave the columns and the version row as they are: the release before names none of the three columns, and its inserts take their defaults.
+Then start the release before.
 
 The rollback loses two things:
 
