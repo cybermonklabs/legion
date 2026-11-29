@@ -686,7 +686,9 @@ func TestSlackChannelsNeedTheDaemonsControllerEnrolledWithTheBroker(t *testing.T
 // A channel belongs to one project: the loader refuses a channel named twice, in one project or in
 // two, and an id that is not a Slack channel's, which would make a subject no mention is published
 // under. Such an id is named as written only where it has a key's shape, and by its number
-// otherwise.
+// otherwise. A channel named twice is named as written only where it holds no token's run in any
+// case, and by the two entries otherwise: a channel id is capitals and digits, and an id such as
+// C00000000 holds a run of hex digits.
 func TestLoadRefusesProjectSlackChannels(t *testing.T) {
 	for _, tc := range []struct{ name, projects, want string }{
 		{
@@ -711,14 +713,25 @@ func TestLoadRefusesProjectSlackChannels(t *testing.T) {
 		},
 		{
 			name:     "twice in one project",
-			projects: "projects:\n  DEMO: { slack_channels: [C00000000, C00000000] }\n",
-			want:     `projects.DEMO.slack_channels names "C00000000" twice`,
+			projects: "projects:\n  DEMO: { slack_channels: [C0ABCXYZ, C0ABCXYZ] }\n",
+			want:     `projects.DEMO.slack_channels names "C0ABCXYZ" twice`,
 		},
 		{
 			name: "in two projects",
+			projects: "projects:\n  DEMO: { slack_channels: [C0ABCXYZ] }\n" +
+				"  OTHER: { slack_channels: [C00000001, C0ABCXYZ] }\n",
+			want: `projects.OTHER.slack_channels names "C0ABCXYZ", which projects.DEMO.slack_channels already names: a channel's mentions reach one project's controller`,
+		},
+		{
+			name:     "twice in one project, holding a token's run",
+			projects: "projects:\n  DEMO: { slack_channels: [C00000001, C00000000, C00000000] }\n",
+			want:     `projects.DEMO.slack_channels entry 3 names the channel entry 2 names: a channel is named once`,
+		},
+		{
+			name: "in two projects, holding a token's run",
 			projects: "projects:\n  DEMO: { slack_channels: [C00000000] }\n" +
 				"  OTHER: { slack_channels: [C00000001, C00000000] }\n",
-			want: `projects.OTHER.slack_channels names "C00000000", which projects.DEMO.slack_channels already names: a channel's mentions reach one project's controller`,
+			want: `projects.OTHER.slack_channels entry 2 names the channel projects.DEMO.slack_channels entry 1 names: a channel's mentions reach one project's controller`,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
