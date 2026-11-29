@@ -616,6 +616,15 @@ check "it ends green" "$(is "$status" 0)"
 check "the row names the warning as its cause" \
   "$(contains "$out" "^$removed_ref run=45500000100 acquisition=10 processing=50 latency=60 cause: ##\[warning\]the API budget is spent")"
 
+echo "case: report: slow row with a timeout"
+# The act reads refs under `timeout --verbose 30`, which says so in the log when a read hangs.
+one_cancel 50
+job_log "$work/act.one-cancel" "timeout: sending signal TERM to command 'git'" > "$work/logs.body"
+run_report "$since"
+check "it ends green" "$(is "$status" 0)"
+check "the row names the timeout as its cause" \
+  "$(contains "$out" "^$removed_ref run=45500000100 acquisition=10 processing=50 latency=60 cause: timeout: sending signal TERM to command 'git'\$")"
+
 echo "case: report: slow row without a cause"
 one_cancel 50
 run_report "$since"

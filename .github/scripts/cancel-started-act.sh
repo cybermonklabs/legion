@@ -125,11 +125,13 @@ removal_act() {
   remote=${GITHUB_SERVER_URL:-https://github.com}/$GITHUB_REPOSITORY.git
   base=${REMOVED_REF#gh-readonly-queue/}
   base=${base%/pr-*}
-  first=$(gh_read timeout 30 git ls-remote "$remote" "refs/heads/$REMOVED_REF" "refs/heads/$base") ||
+  # `timeout --verbose` writes a line naming the timeout when a read hangs past 30 s, which is the
+  # cause the report prints for a slow cancel; a plain `timeout` ends the read with no word at all.
+  first=$(gh_read timeout --verbose 30 git ls-remote "$remote" "refs/heads/$REMOVED_REF" "refs/heads/$base") ||
     read_refused "the first read of refs/heads/$REMOVED_REF and refs/heads/$base from $remote"
   # Two reads, so a branch the queue deletes and makes again within seconds is not read as gone.
   sleep 10
-  second=$(gh_read timeout 30 git ls-remote "$remote" "refs/heads/$REMOVED_REF" "refs/heads/$base") ||
+  second=$(gh_read timeout --verbose 30 git ls-remote "$remote" "refs/heads/$REMOVED_REF" "refs/heads/$base") ||
     read_refused "the second read of refs/heads/$REMOVED_REF and refs/heads/$base from $remote"
   tip=$(base_tip "$second" "$base")
   # With no base tip there is nothing to compare with: merge-group-cancels.sh says UNKNOWN for it.
