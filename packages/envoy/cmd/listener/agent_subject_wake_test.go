@@ -358,12 +358,14 @@ func exceptionEventID(data []byte) string {
 
 // processRig is what a rig of listener processes built from this tree shares: a NATS server of
 // its own (uri), a bus client of the test's own (publisher), a reader of every answer the
-// listeners' durables' subscribers send the server (acks), and a JetStream reader of every wake
-// report the stream stores (readWakes).
+// listeners' durables' subscribers send the server (acks), a view of the session consumers the
+// listeners relay (consumers), and a JetStream reader of every wake report the stream stores
+// (readWakes).
 type processRig struct {
 	uri       string
 	publisher *bus.Client
 	acks      *ackWatch
+	consumers *bus.SessionConsumers
 
 	wakeMu sync.Mutex
 	// wakeSeq is the stream sequence of the last message on bus.LegionWakeTopic the wake reader
@@ -443,7 +445,7 @@ func startAloneRig(t *testing.T) *aloneRig {
 	t.Helper()
 	_, uri := testnats.Start(t)
 	binary := aloneListenerBinary(t)
-	rig := &aloneRig{processRig: processRig{uri: uri, acks: watchAcks(t, uri)}}
+	rig := &aloneRig{processRig: processRig{uri: uri, acks: watchAcks(t, uri), consumers: observeConsumers(t, uri)}}
 	rig.a, rig.b = startAloneListener(t, binary, uri, "A", aloneMachineA), startAloneListener(t, binary, uri, "B", aloneMachineB)
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -543,6 +545,23 @@ func (r *processRig) requireAcknowledged(t *testing.T, listener *aloneListener, 
 	if answer := r.acks.answer(t, listener.durable, seq, delivered); !answer.acknowledged() {
 		t.Fatalf("listener %s sent %s, want an acknowledgement", listener.name, answer)
 	}
+}
+
+// noneThroughMarkerOnceAcked proves that standIn, the stand-in of sessionID's plugin, receives no
+// further frame of the messages stored on the session's agent subject through stream sequence
+// seq. It first waits until the session's own consumer holds nothing for an acknowledgement, with
+// every message through seq acknowledged (awaitAcked), and only then publishes a marker on that
+// subject and requires the marker as standIn's next frame (noneThroughPublishedMarker). A copy
+// the listener sends late, on a timer, would reach standIn after the marker's frame: the
+// consumer's redelivery of a frame its ack wait ended (bus.SessionConsumerAckWait), and the
+// relay's send again from the ack floor after its receipt wait, its pause, its retry or a nak's
+// delay (relayReceiptWait, relayPauseFirst, relayRetryFirst, relayNakDelay). Neither sends a
+// message the consumer holds acknowledged, and a copy the relay sent before then reaches standIn
+// ahead of the marker's frame: it sends one session's frames in the order it reads them.
+func (r *processRig) noneThroughMarkerOnceAcked(t *testing.T, standIn *sessionStandIn, sessionID string, seq uint64, summary string) relayedFrame {
+	t.Helper()
+	awaitAcked(t, r.consumers, sessionID, seq)
+	return standIn.noneThroughPublishedMarker(t, r.publisher, contracts.LegacyAgentSubject(sessionID), summary)
 }
 
 // awaitOutput waits until each listener's output holds every line the listener wrote before this
@@ -844,7 +863,7 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 		standIn := startSessionStandIn(t, rig.uri, sessionID, answerDone)
 		postListener(t, rig.a.port, "/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-2"))
 		requireFrames(t, standIn.receive(t, 1), item)
-		standIn.noneThroughPublishedMarker(t, rig.publisher, contracts.LegacyAgentSubject(sessionID), "a marker after "+item.EventID)
+		rig.noneThroughMarkerOnceAcked(t, standIn, sessionID, seq, "a marker after "+item.EventID)
 	}
 
 	t.Run("a: a session that stopped cleanly wakes once after the wait", func(t *testing.T) {
@@ -949,7 +968,7 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 		requireWakes(t, rig.storedWakes(t, sessionID), 0)
 		rig.awaitOutput(t)
 		rig.requireQuiet(t, item)
-		standIn.noneThroughPublishedMarker(t, rig.publisher, contracts.LegacyAgentSubject(sessionID), "a marker after "+item.EventID)
+		rig.noneThroughMarkerOnceAcked(t, standIn, sessionID, seq, "a marker after "+item.EventID)
 	})
 
 	// Row f: each session has a record, so each listener acknowledges each message at its first
@@ -994,7 +1013,7 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 			requireWakes(t, rig.storedWakes(t, row.sessionID), 0)
 			rig.requireQuiet(t, row.item)
 		}
-		standIn.noneThroughPublishedMarker(t, rig.publisher, contracts.LegacyAgentSubject(live), "a marker after "+rows[0].item.EventID)
+		rig.noneThroughMarkerOnceAcked(t, standIn, live, rows[0].seq, "a marker after "+rows[0].item.EventID)
 	})
 
 	// Row i: the send route reports the wake at once, off its answer, and logs that it published
@@ -1061,7 +1080,7 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 		standIn := startSessionStandIn(t, rig.uri, sessionID, answerDone)
 		postListener(t, rig.a.port, "/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-2"))
 		requireFrames(t, standIn.receive(t, 1), item)
-		marker := standIn.noneThroughPublishedMarker(t, rig.publisher, subject, "a marker after "+item.EventID)
+		marker := rig.noneThroughMarkerOnceAcked(t, standIn, sessionID, seq, "a marker after "+item.EventID)
 		// A's durable delivers the marker too. Once A has answered it, every line A wrote for the
 		// message is in its output: the handler took the message twice, and no more.
 		rig.requireAcknowledged(t, rig.a, marker.seq, 1)

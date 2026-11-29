@@ -592,6 +592,9 @@ func TestUnplaceableDeferralsStopAtTheirCap(t *testing.T) {
 		if got := counterValue(t, body, deliveredSeries("wake_reported")); got != 1 {
 			t.Fatalf("%s = %d, want 1:\n%s", deliveredSeries("wake_reported"), got, body)
 		}
+		// The durable holds the message acknowledged with nothing pending, so its ack wait sends
+		// no delivery again, and only then is the exception lane read up to the marker.
+		awaitDurableState(t, harness.client, run.consumer, 0, run.seq)
 		requireNoException(t, run)
 	})
 

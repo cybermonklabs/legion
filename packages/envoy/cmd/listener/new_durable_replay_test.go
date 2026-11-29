@@ -52,7 +52,7 @@ func startReplayRig(t *testing.T) *replayRig {
 		t.Fatalf("connect the publisher and create the stream: %v", err)
 	}
 	t.Cleanup(publisher.Close)
-	rig := &replayRig{processRig: processRig{uri: uri, publisher: publisher, acks: watchAcks(t, uri)}, binary: aloneListenerBinary(t)}
+	rig := &replayRig{processRig: processRig{uri: uri, publisher: publisher, acks: watchAcks(t, uri), consumers: observeConsumers(t, uri)}, binary: aloneListenerBinary(t)}
 	rig.readWakes(t)
 	return rig
 }
@@ -187,12 +187,16 @@ func deliverPolicyName(policy natsgo.DeliverPolicy) string {
 // no session, the relay copies the frame to the role's kept lane in place of sending it, and the
 // kept lane's walk forwards that copy to the holder (takeOverFrame), which stores it on the
 // holder's subject again, at a later stream sequence. The row takes either path: it reads the
-// holder's first frame, which must carry the role message, and then stores a marker on the
-// holder's subject and requires the marker as the next frame. That is one delivery before the
-// marker, not exactly once: the hand-over is at least once. The relay copies the frame and then
-// acknowledges it, two steps, so a listener that stops between them, or an acknowledgement that
-// fails, leaves the frame to be copied again, and the holder then receives a second frame of the
-// same event.
+// holder's first frame, which must carry the role message; on the kept lane's path it waits for
+// the walk's line, which says the lane's cursor is past the copy, so no walk after a pause and no
+// sweep forwards it again; it waits until the holder's own consumer holds that frame and every
+// message before it acknowledged, so neither the consumer's redelivery once its ack wait ends nor
+// the relay's send again from the ack floor can come; and only then it stores a marker on the
+// holder's subject and requires the marker as the next frame. The hand-over is at least once:
+// the relay copies the frame and then acknowledges it, two steps, so a listener that stops
+// between them, or an acknowledgement that fails, leaves the frame to be copied again, and the
+// holder then receives a second frame of the same event, which this row, whose listener does
+// neither, reads before the marker and fails on.
 // The listener's durable delivers the marker too. It delivers in stream order, and the listener
 // answers each delivery before it takes the next, having logged its "listener received" and
 // stored any wake report of it first. So once the row has read the listener's answer to the
@@ -262,16 +266,22 @@ func TestANewListenerDurableDoesNotReplayTheStream(t *testing.T) {
 		}
 		relayed := frame.seq == staleRoleSeq
 		if !relayed {
-			// The kept lane's walk logs its forward once the stream has stored it, so the holder
-			// can receive the forward before the line is written.
+			// The kept lane's walk logs its forward once the stream has stored it and the lane's
+			// cursor has moved past the copy (walkKeptRole writes the line only once that confirm
+			// landed), so the holder can receive the forward before the line is written, and once
+			// the line is in, no later walk forwards the copy again: neither one after a failed
+			// walk's pause nor the sweep's.
 			testwait.Until(t, "the new listener's line that its kept lane forwarded "+staleRole.EventID, func() (int, bool) {
 				kept := keptForwards(listener.listenerProcess, staleRole.EventID)
 				return kept, kept > 0
 			})
 		}
 		// The relay sends the holder's frames in stream order, so a second frame of the role
-		// message stored before the marker reaches the holder before the marker's.
-		marker := holder.noneThroughPublishedMarker(t, rig.publisher, contracts.LegacyAgentSubject(replayHolder), "a marker after "+staleRole.EventID)
+		// message stored before the marker reaches the holder before the marker's, and the
+		// holder's consumer holds the role message and any forward of it acknowledged first, so
+		// no copy the listener sends late on a timer comes after the marker's frame
+		// (noneThroughMarkerOnceAcked).
+		marker := rig.noneThroughMarkerOnceAcked(t, holder, replayHolder, frame.seq, "a marker after "+staleRole.EventID)
 		// The listener's durable delivers the marker after any message stored before it that the
 		// durable delivers at all, and the holder is live, so the listener acknowledges it at once.
 		// Once that answer is read, so is any answer to a message stored before the start, and the
