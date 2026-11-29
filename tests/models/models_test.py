@@ -317,6 +317,71 @@ class QuintExhaustiveTest(unittest.TestCase):
                           ('reached', '', 'PASS')])
 
 
+class SampledSearchTest(unittest.TestCase):
+    """A sampled search that finds no trace decides nothing that TLC checks.
+
+    Plan decision 10 (dispatch://INFRA-6551/artifact/legion-plan-md): the simulator here finds no
+    trace of the expected violation, of the witness or of the planted fault, as when the shortest
+    trace is longer than the simulated steps, and TLC finds each one.
+    """
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        work = Path(scratch.name)
+        tools = {'QUINT': '/test/quint', 'QUINT_VERSION': '0.35.0', 'QUINT_EVALUATOR_VERSION': '0.8.0',
+                 'APALACHE_VERSION': '0.62.4', 'JAVA_HOME': '/test/jre'}
+        self.runner = models.Runner(work, work, tools, SimpleNamespace(depth='ci'), java=True)
+        self.props = [{'kind': 'hold', 'name': 'first'}, {'kind': 'violate', 'name': 'expected'},
+                      {'kind': 'witness', 'name': 'reached'}]
+        self.model = {'id': 'example', 'dir': 'example', 'quint': {'main': 'model.qnt', 'module': 'example'},
+                      'faults': [{'name': 'planted', 'violates': 'first'}]}
+        self.simulate = {'seed': '0x51a7', 'samples': 100, 'steps': 12}
+        self.exhaustive = {'workers': 1, 'heap': '2G'}
+
+    def checker(self, args, cwd, env, timeout=None, split_stderr=False):
+        tlc = 'verify' in args
+        flags = args[args.index('--main') + 2:]
+        if '--no-invariant' in flags:
+            if tlc:
+                return models.Output('Error: Invariant q_noObservation0 is violated.\n'
+                                     '[observed] Observed reached (1ms).\n', 1)
+            return models.Output('[not observed] No trace reached reached (5ms).\n', 1)
+        names = {flag.partition('=')[2] for flag in flags if flag.startswith('--invariant=')}
+        if '--invariants' in flags:
+            names.update(flags[flags.index('--invariants') + 1:])
+        faulted = 'fault' in Path(cwd).parts
+        if tlc and ('expected' in names or (faulted and 'first' in names)):
+            return models.Output(QuintVerdictTest.tlc_bad, 1)
+        return models.Output(QuintVerdictTest.tlc_ok if tlc else QuintVerdictTest.ok)
+
+    def run_quint(self, stages, depth):
+        fault_tree = nullcontext(self.runner.work / 'fault')
+        with patch.object(models, 'capture', side_effect=self.checker), \
+                patch.object(self.runner, 'tree', return_value=fault_tree), redirect_stdout(io.StringIO()):
+            self.runner.quint(self.model, self.props, stages, depth, self.runner.work)
+        rows = {}
+        for result in self.runner.results:
+            rows.setdefault((result.property, result.fault), []).append(result.verdict.status)
+        return rows, [result.line() for result in self.runner.results]
+
+    def test_tlc_decides_what_the_simulator_did_not_find(self):
+        rows, lines = self.run_quint(('simulate', 'exhaustive'),
+                                     {'simulate': self.simulate, 'exhaustive': self.exhaustive})
+        failing = {status for statuses in rows.values() for status in statuses} & {'FAIL', 'NORESULT', 'NOTRUN'}
+        self.assertEqual(failing, set(), lines)
+        for key in (('first', ''), ('expected', ''), ('reached', ''), ('first', 'planted')):
+            with self.subTest(property=key[0], fault=key[1]):
+                self.assertIn('PASS', rows.get(key, []), lines)
+
+    def test_a_sampled_search_alone_passes_nothing_it_did_not_find(self):
+        rows, lines = self.run_quint(('simulate',), {'simulate': self.simulate})
+        for key in (('expected', ''), ('reached', ''), ('first', 'planted')):
+            with self.subTest(property=key[0], fault=key[1]):
+                self.assertTrue(rows.get(key), lines)
+                self.assertNotIn('PASS', rows[key], lines)
+
+
 class TlcRunCountTest(unittest.TestCase):
     def test_fixture_run_count_depends_on_stages(self):
         fixture = next(m for m in models.load_manifest(models.ROOT)['models'] if m['id'] == 'fixture')
