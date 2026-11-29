@@ -19,15 +19,15 @@ func StepRole(alias string) string {
 
 // PlaceRole is the subquery of the role of the claim that works the place the task of the
 // generation of alias, a row of issues, stands at: at a step, the architect where its key is owner
-// and its role otherwise; at the retro, the architect where the task's last step of the type
-// implementation is of the key owner, and the implementer otherwise, a task with no such step
-// among them; "" otherwise. It is the rule of record.PlaceWorker (Worker.ClaimRole), which the
-// workflow's walk reads (Walk.PlaceRole) and a test holds this to.
+// and its role otherwise; at the retro, the same of the task's last step of the type
+// implementation, and the architect where it has none; "" otherwise. It is the rule of
+// record.PlaceWorker (Worker.ClaimRole), which the workflow's walk reads (Walk.PlaceRole) and a
+// test holds this to.
 func PlaceRole(alias string) string {
 	return `coalesce((select case t.running_kind ` +
 		`when 'step' then (select case when s.agent_key = 'owner' then 'architect' else s.role end from plan_steps s ` +
 		`where s.issue = t.issue and s.generation = t.generation and s.task = t.task and s.position = t.position) ` +
-		`when 'retro' then coalesce((select case when s.agent_key = 'owner' then 'architect' else 'implementer' end from plan_steps s ` +
-		`where s.issue = t.issue and s.generation = t.generation and s.task = t.task and s.type = 'implementation' order by s.position desc limit 1), 'implementer') ` +
+		`when 'retro' then coalesce((select case when s.agent_key = 'owner' then 'architect' else s.role end from plan_steps s ` +
+		`where s.issue = t.issue and s.generation = t.generation and s.task = t.task and s.type = 'implementation' order by s.position desc limit 1), 'architect') ` +
 		`end from plan_tasks t where t.issue = ` + alias + `.key and t.generation = ` + alias + `.generation and t.running_kind in ('step', 'retro')), '')`
 }

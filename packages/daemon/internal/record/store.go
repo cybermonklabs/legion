@@ -3491,6 +3491,20 @@ func (s *Postgres) OwnerStepPending(ctx context.Context, tx pgx.Tx, issue string
 	return pending, nil
 }
 
+// DropOwnerSteps deletes every owner-step of the run step names that issue's outbox still holds and
+// no runner has leased (a row whose lease_token is set may be publishing, and its finish settles
+// it): the close of an issue whose retro's owner-step reached no session tells the retro after the
+// close in its place (workflow's tellOwnersRetroAgain), so the owner is told once.
+func (s *Postgres) DropOwnerSteps(ctx context.Context, tx pgx.Tx, issue string, step NoticeStep) error {
+	if _, err := tx.Exec(ctx, `delete from outbox where kind = $1 and issue = $2 and payload->>'kind' = $3
+		and payload->'ownerStep'->>'task' = $4 and payload->'ownerStep'->>'kind' = $5
+		and (payload->'ownerStep'->>'place')::int = $6 and (payload->'ownerStep'->>'starts')::bigint = $7 and lease_token = ''`,
+		string(OutboxKindNotice), issue, string(OwnerStepNotice), step.Task, step.Kind, step.Place, step.Starts); err != nil {
+		return fmt.Errorf("drop the queued owner-steps of %s's %s/%s/%d run %d: %w", issue, step.Task, step.Kind, step.Place, step.Starts, err)
+	}
+	return nil
+}
+
 func (s *Postgres) PersonHandoverPending(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {
 	var pending bool
 	if err := tx.QueryRow(ctx, "select exists (select 1 from outbox where kind = $1 and issue = $2 and payload->>'kind' = $3)",

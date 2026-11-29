@@ -92,15 +92,18 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 		}
 		return intake.Result{}, e.readyWorkerTask(ctx, tx, *issue, fact, token)
 	}
+	// An issue out of the workflow, or in a tree that lingers, gets no catch-up of its tree, but the
+	// retro after its close can be its owner's (owedOwnersStep), and a session the told mark says
+	// was not told that retro's owner-step is told it here, past the early return.
 	if claim.IsTreeRoot(issue.Key, issue.Tree) {
 		if issue.Lingers() || record.OutOfWorkflow(issue.Status) {
-			return intake.Result{}, nil
+			return intake.Result{}, e.tellOwedAfterCatchUp(ctx, tx, *issue, fact.Launch, toldByCatchUp)
 		}
 	} else {
 		// A child's own record does not say whether its tree lingers: the close arms the linger on
 		// the root alone (record.TreeLingers).
 		if !record.InWorkflow(*issue) {
-			return intake.Result{}, nil
+			return intake.Result{}, e.tellOwedAfterCatchUp(ctx, tx, *issue, fact.Launch, toldByCatchUp)
 		}
 		if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 			return intake.Result{}, err

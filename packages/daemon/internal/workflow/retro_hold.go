@@ -44,10 +44,11 @@ func (e *Engine) retroHeld(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 // (intake.HeldParentRetroStarts). A notice of the issues beneath it or of its open Dispatch
 // children ends with the sentence on a write the daemon has not taken yet and that write's rules
 // word for word (endChildWords), as the pr-merged notice does (waitingForTree); a resting root is
-// a tree of its own, which no status write of this architect ends. It names the retro and the
-// implementer whose work the hold keeps, as the held notice of any hold names the phase it is from
-// (HeldNotice).
-func retroHeldNotice(parent string, held acceptanceHold, movedBack bool) record.Notice {
+// a tree of its own, which no status write of this architect ends. It names the retro and the role
+// of the retro's agent, whose work the hold keeps (Walk.RoleAt of the retro: the role of the task's
+// last step of the type implementation, the implementer for the owner's), which its caller reads on
+// the walk in hand, as the held notice of any hold names the phase it is from (HeldNotice).
+func retroHeldNotice(parent string, role claim.Role, held acceptanceHold, movedBack bool) record.Notice {
 	texts := acceptanceHolds[held.code]
 	entered := "%[1]s passed its last step"
 	if movedBack {
@@ -57,7 +58,7 @@ func retroHeldNotice(parent string, held acceptanceHold, movedBack bool) record.
 	if texts.childRules {
 		reason += " " + endChildWords
 	}
-	return record.Notice{Kind: "retro-held", Role: phase.RoleFor(phase.Retro), Phase: phase.Retro, Reason: reason}
+	return record.Notice{Kind: "retro-held", Role: role, Phase: phase.Retro, Reason: reason}
 }
 
 // tellRetroHeld tells the owner of parent, held before its retro on w, the walk of its run, what
@@ -111,7 +112,7 @@ func (e *Engine) tellRetroHeld(ctx context.Context, tx pgx.Tx, parent record.Iss
 			return err
 		}
 	}
-	return e.notice(ctx, tx, parent.Key, retroHeldNotice(parent.Key, held, movedBack))
+	return e.notice(ctx, tx, parent.Key, retroHeldNotice(parent.Key, w.RoleAt(record.TaskPlace{Kind: record.PlaceRetro}), held, movedBack))
 }
 
 // heldParentWait is why parent, held before its retro (record.HoldForChildren), still waits,
@@ -223,10 +224,12 @@ func (e *Engine) releaseHeldParents(ctx context.Context, tx pgx.Tx, written []st
 // The hold is cleared and parent stands in its retro, where its task already stands ({retro 0},
 // moveTask at the hold). The retro's Dispatch status is queued through Engine.status, since the
 // hold wrote none and the record still holds the status of the last step (PhaseStatus(held) is
-// empty). The implementer is started with the task the pass into the retro would have started it
-// with (transition): the report of the step the task passed last, its handoff, or the verdict of
-// a role of the deployment, which writes none, as the hold kept them on that step's phases row,
-// and the pull request. Its start raises its entry and the count of starts of
+// empty). The retro's agent is started (Walk.RoleAt of the retro: the role of the agent that does
+// it), or, where the retro is the owner's, the owner is told with an owner-step notice
+// (start, startOwnersStep), with the task the pass into the retro would have started it with
+// (transition): the report of the step the task passed last, its handoff, or the verdict of a
+// role of the deployment, which writes none, as the hold kept them on that step's phases row, and
+// the pull request. Its start raises its entry and the count of starts of
 // the retro's place (start, which writes the retro's step), not restart, which raises neither,
 // since this retro never ran. The act is children_done, which the log line names: no row of the
 // table moves a held issue.
@@ -263,9 +266,10 @@ func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Is
 	}
 	// The report of the task's last step is on the row of that step's role at that step's own place,
 	// whatever runs it: one of Legion's roles or a role the deployment or the issue's plan defines,
-	// whose phase (step) names no role of its own. The task stands at its retro, the implementer's
-	// place 0, so the engine's row of the implementer where the task stands is the retro's own, which
-	// no start has raised yet: a last step of the implementer's would give the retro no report.
+	// whose phase (step) names no role of its own. The task stands at its retro, place 0 of the
+	// role of the retro's agent, so the engine's row of that role where the task stands is the
+	// retro's own, which no start has raised yet: a last step of that role's would give the retro no
+	// report.
 	rows, err := e.store.Phases(ctx, tx, parent.Key)
 	if err != nil {
 		return false, err
@@ -297,7 +301,7 @@ func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Is
 	if err := e.endPendingOn(ctx, tx, parent.Key, movedAccepted(parent.Key, phase.Retro)); err != nil {
 		return false, err
 	}
-	role := phase.RoleFor(phase.Retro)
+	role := w.RoleAt(w.Place)
 	if err := e.clearHandoff(ctx, tx, parent, w, role); err != nil {
 		return false, err
 	}

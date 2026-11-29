@@ -1223,6 +1223,26 @@ func stepCommitStays(fact intake.HandoffComplete, row record.PhaseRow) string {
 	return ""
 }
 
+// completionOf is the phase a completion of role on issue is of, and whether it is current: the
+// work of the place issue's task stands at now. For a run with plan rows it is current exactly
+// where the task runs at its place now (record.RunsAt: it runs, and issue stands in the phase that
+// place derives) and role is the role that works the place (Walk.RoleAt: a step's role, a role the
+// deployment defines at step among them, and at the retro the role of the agent that does it,
+// record.PlaceWorker); otherwise it is of the phase role left in the task (record.PhaseLeftBy: the
+// retro, for the retro's agent once the issue stands past it, whichever role it is, and
+// phase.LeftBy for every other). A run with no plan rows judges by the phase alone (phase.Of), as
+// it always did.
+func completionOf(issue record.Issue, w Walk, role claim.Role) (phase.Phase, bool) {
+	if !w.Stored {
+		reported := phase.Of(role, issue.Phase)
+		return reported, reported == issue.Phase
+	}
+	if record.RunsAt(issue, w.State, w.Place, w.Steps) && role == w.RoleAt(w.Place) {
+		return issue.Phase, true
+	}
+	return record.PhaseLeftBy(role, issue.Phase, w.Task, w.Steps), false
+}
+
 // ownersOwnReport says whether fact, a completion on issue, is the owner's report of a step of its
 // own: its claim is the owner's (record.OwnerClaim), the issue's own architect, from which alone
 // the route complete_step takes a report and applies it with the step it names
@@ -1241,10 +1261,10 @@ func ownersOwnReport(issue record.Issue, fact intake.HandoffComplete) bool {
 // claim that is not the owner's is refused NOT_THE_OWNER, as the route refuses it before this
 // lock. The owner's report (ownersOwnReport), which the route applies with the step it names, is
 // current exactly where that step runs and its agent is the owner (ownerStepRefusal), read here,
-// in the fact's own transaction, whatever the route read before it. Every other completion is of
-// the phase its role works or left (phase.Of), and current only where that is the issue's and, at
-// step, its role is the running step's (Issue.StepIsOf): two steps of roles the deployment defines
-// both run as step, and the other's report is of a step the task has left.
+// in the fact's own transaction, whatever the route read before it. Every other completion is
+// judged by completionOf: of the phase its role works where the task runs at its place and the
+// role works it (a role the deployment defines at the running step alone, and at the retro the
+// role of the retro's agent), and of the phase that role left in the task otherwise.
 func judgedReport(issue record.Issue, w Walk, fact intake.HandoffComplete) (phase.Phase, bool, *intake.Refusal) {
 	owners := ownersOwnReport(issue, fact)
 	if fact.Step != 0 && !owners {
@@ -1257,8 +1277,8 @@ func judgedReport(issue record.Issue, w Walk, fact intake.HandoffComplete) (phas
 		}
 		return issue.Phase, true, nil
 	}
-	reported := phase.Of(fact.Role, issue.Phase)
-	return reported, reported == issue.Phase && issue.StepIsOf(fact.Role), nil
+	reported, current := completionOf(issue, w, fact.Role)
+	return reported, current, nil
 }
 
 // ownerStepRefusal is the refusal of the owner's report of step (from 1, and 0 for the retro) of
@@ -1625,7 +1645,15 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	if claim.IsTreeArchitect(fact.Role, issue.Key, issue.Tree) {
 		died := record.Notice{Kind: "worker-died", Role: fact.Role, Phase: issue.Phase, Reason: deathReason(fact, false)}
 		if issue.Phase == phase.Done {
-			return intake.Result{}, e.notice(ctx, tx, issue.Key, died)
+			// A done root whose retro after its close is its owner's keeps that owner's claim
+			// for it, so its failure starts it again and tells the controller, as at a step of its
+			// own in the workflow.
+			if _, _, _, owns, err := e.ownersRetroAfterClose(ctx, tx, *issue); err != nil || !owns {
+				if err != nil {
+					return intake.Result{}, err
+				}
+				return intake.Result{}, e.notice(ctx, tx, issue.Key, died)
+			}
 		}
 		// A root's own architect is the owner of the root's acceptance as a child's is of the
 		// child's, so its failure there starts it again at once, each time, and the controller is
@@ -1640,10 +1668,14 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 		return intake.Result{}, e.noticeWithController(ctx, tx, issue.Key, died)
 	}
 	if fact.Role == claim.RoleArchitect {
+		// A child out of the workflow tells nobody, unless the retro after its close is its
+		// owner's, whose claim the close kept: that owner is started again and the architect
+		// above told, as at a step of its own in the workflow (restartFailedOwner).
 		if !record.InWorkflow(*issue) {
-			return intake.Result{}, nil
-		}
-		if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
+			if _, _, _, owns, err := e.ownersRetroAfterClose(ctx, tx, *issue); err != nil || !owns {
+				return intake.Result{}, err
+			}
+		} else if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 			return intake.Result{}, err
 		}
 		failed := record.Notice{Kind: "worker-died", Role: fact.Role, Phase: issue.Phase, Failure: noticeFailure(fact)}

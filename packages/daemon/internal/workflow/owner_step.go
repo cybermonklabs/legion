@@ -82,20 +82,22 @@ func ownersAcceptance(w Walk, issue record.Issue) (standing, bool) {
 
 // tellOwner queues the one notice owner-step of step, a step or a retro the owner of issue's task
 // does (standing.owner), to the owner (record.OwnerStepNotice): the step's role ("" for the retro,
-// which is no step of the plan), the phase the issue stands in, task, the text the owner is told
+// which is no step of the plan), the phase the issue stands in (the retro's for the retro, which a
+// closed issue's retro after its close no longer stands in), task, the text the owner is told
 // to work, and the run it tells — the step's place and starts, the count of starts that began its
 // run, as its caller read it (record.Notice.OwnerStep) — which the daemon's executor holds the
 // notice to, so a notice of a run that ended is never delivered. It is the one writer of the
 // notice. The start of every run of the owner's tells through it (startStep), and so do the retry
-// of the owner's step, which starts no run (retellOwnersStep), and the telling again of a step no
-// turn heard (tellOwedStep).
+// of the owner's step, which starts no run (retellOwnersStep), the telling again of a step no
+// turn heard (tellOwedStep), and the close of an issue whose retro's owner-step reached no session
+// (tellOwnersRetroAgain).
 func (e *Engine) tellOwner(ctx context.Context, tx pgx.Tx, issue record.Issue, step standing, starts int64, task string) error {
-	role := claim.Role(step.role)
+	role, at := claim.Role(step.role), issue.Phase
 	if step.place.Kind == record.PlaceRetro {
-		role = ""
+		role, at = "", phase.Retro
 	}
 	run := stepRun(step.place, starts)
-	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: record.OwnerStepNotice, Role: role, Phase: issue.Phase,
+	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: record.OwnerStepNotice, Role: role, Phase: at,
 		Reason: task, OwnerStep: &run})
 }
 
@@ -150,23 +152,39 @@ type owedStep struct {
 // second would only repeat it. An owner-step of another run holds back nothing: the executor
 // finishes it undelivered when it runs.
 //
+// An issue out of the workflow stands at no step, but the retro after its close can be the
+// owner's (ownersRetroAfterClose): that retro is owed, at the retro's place on the walk of the run
+// that owes it, with that run's count of starts and the retro's task after the close, until the run
+// ends by the owner's rated report or by its bound (retroBoundEnded). So every path that tells an
+// owner's step tells that retro through here too, past its own reading of an issue out of the
+// workflow.
+//
 // The run is read again after the queue is: under READ COMMITTED, the finish of a queued
 // owner-step can commit between the two reads, and the run the first read returned then lacks
 // the end of its notice that finish wrote, so the owner would be told again at once.
 func (e *Engine) owedOwnersStep(ctx context.Context, tx pgx.Tx, issue record.Issue) (owedStep, bool, error) {
-	if !record.InWorkflow(issue) {
-		return owedStep{}, false, nil
-	}
-	w, err := e.walk(ctx, tx, issue)
-	if err != nil {
-		return owedStep{}, false, err
-	}
-	step, ok := ownersStep(w, issue)
-	if !ok {
-		return owedStep{}, false, nil
+	var stood record.Issue
+	var w Walk
+	var step standing
+	if record.InWorkflow(issue) {
+		var err error
+		if w, err = e.walk(ctx, tx, issue); err != nil {
+			return owedStep{}, false, err
+		}
+		var ok bool
+		if step, ok = ownersStep(w, issue); !ok {
+			return owedStep{}, false, nil
+		}
+		stood = issue
+	} else {
+		var ok bool
+		var err error
+		if stood, w, step, ok, err = e.ownersRetroAfterClose(ctx, tx, issue); err != nil || !ok {
+			return owedStep{}, false, err
+		}
 	}
 	isOpen := func(run record.IssueStepRun) bool {
-		return run.Place == step.place && run.Run == record.RunOpen && run.Generation == issue.Generation
+		return run.Place == step.place && run.Run == record.RunOpen && run.Generation == stood.Generation
 	}
 	runs, err := e.store.StepRuns(ctx, tx, []string{issue.Key})
 	if err != nil {
@@ -187,11 +205,47 @@ func (e *Engine) owedOwnersStep(ctx context.Context, tx pgx.Tx, issue record.Iss
 	if open < 0 {
 		return owedStep{}, false, nil
 	}
-	task, err := e.owedTask(ctx, tx, issue, w, step)
+	var task string
+	if record.InWorkflow(issue) {
+		task, err = e.owedTask(ctx, tx, issue, w, step)
+	} else {
+		var pr *record.PullRequest
+		if pr, err = e.store.PullRequestRow(ctx, tx, issue.Key); err == nil {
+			task, err = e.retroAfterCloseTaskOn(ctx, tx, issue, stood, w, pr, true)
+		}
+	}
 	if err != nil {
 		return owedStep{}, false, err
 	}
 	return owedStep{step: step, run: runs[open], task: task}, true, nil
+}
+
+// ownersRetroAfterClose is the retro after the close of issue, an issue out of the workflow, where
+// its agent is the owner: the issue's open retro after its close (record.Store.OpenRetroOfIssue)
+// whose agent, the claim its close kept, is the owner's claim (record.OwnerClaim). It answers the
+// issue as it stood in that retro (retroStood), the walk of the run that owes it and the retro's
+// step there (retroStep), marked the owner's; ok is false where the issue has no open retro after
+// its close, where another agent's claim does it, and where the walk of its run holds no retro.
+func (e *Engine) ownersRetroAfterClose(ctx context.Context, tx pgx.Tx, issue record.Issue) (record.Issue, Walk, standing, bool, error) {
+	open, err := e.store.OpenRetroOfIssue(ctx, tx, issue.Key)
+	if err != nil || open == nil {
+		return record.Issue{}, Walk{}, standing{}, false, err
+	}
+	owner, err := record.OwnerClaim(issue)
+	if err != nil || open.Agent != owner {
+		return record.Issue{}, Walk{}, standing{}, false, nil
+	}
+	stood := retroStood(issue, open.Generation)
+	w, err := e.walk(ctx, tx, stood)
+	if err != nil {
+		return record.Issue{}, Walk{}, standing{}, false, err
+	}
+	step, ok := retroStep(w, stood)
+	if !ok {
+		return record.Issue{}, Walk{}, standing{}, false, nil
+	}
+	step.owner = true
+	return stood, w, step, true, nil
 }
 
 // owedTask is the task the owner of issue is told when its step, standing on w, is told again: the
@@ -466,9 +520,13 @@ const (
 // issue out of the workflow; the controller a root by its backlog write. Either leaves the issue at
 // no step of the owner's, so a later failure starts nothing. A caller reads noStartOfItsOwn first:
 // a failure whose cause starts nothing by itself is not restarted.
+//
+// An issue out of the workflow whose retro after its close is its owner's (ownersRetroAfterClose)
+// gets the start of that retro instead (restartRetroOwner), its tree lingering or not: the close
+// kept the owner's claim for it, and the retro ends at its bound should nobody report it.
 func (e *Engine) restartFailedOwner(ctx context.Context, tx pgx.Tx, issue record.Issue) (ownerRestart, error) {
 	if !record.InWorkflow(issue) {
-		return ownerLeft, nil
+		return e.restartRetroOwner(ctx, tx, issue)
 	}
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 		return ownerLeft, err
@@ -501,17 +559,66 @@ func (e *Engine) restartFailedOwner(ctx context.Context, tx pgx.Tx, issue record
 	return ownerRestarted, nil
 }
 
+// restartRetroOwner starts again the owner of the retro after the close of issue, an issue out of
+// the workflow (ownersRetroAfterClose), whose claim failed, and answers what it did. The start is
+// the start of the retro after the close (record.SuperviseRequest.RetroRun), of the owner's claim,
+// which the outbox fences on the run's open retro and its agent (internal/daemon's retroHolds) and
+// which only launches the claim: it carries no task, and the launch's ready tells the retro's
+// owner-step to a session that was not told it (claimReady, tellOwedAfterCatchUp), so that
+// owner-step is the one delivery of the retro. Never the plain start of an issue's own architect
+// (childArchitectStart), which the outbox finishes without acting on an issue out of the workflow.
+// A start of that retro of the owner's claim already queued stands for it.
+func (e *Engine) restartRetroOwner(ctx context.Context, tx pgx.Tx, issue record.Issue) (ownerRestart, error) {
+	stood, _, _, ok, err := e.ownersRetroAfterClose(ctx, tx, issue)
+	if err != nil || !ok {
+		return ownerLeft, err
+	}
+	owner, err := record.OwnerClaim(issue)
+	if err != nil {
+		return ownerLeft, nil
+	}
+	run, err := e.store.RoleRun(ctx, tx, owner, issue.Key, claim.RoleArchitect, issue.Generation)
+	if err != nil {
+		return ownerLeft, err
+	}
+	if slices.ContainsFunc(run.Queued, func(queued record.QueuedSupervise) bool {
+		return queued.Request.Op == "start" && queued.Request.RetroRun == stood.Generation
+	}) {
+		return ownerStartQueued, nil
+	}
+	if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleArchitect, Claim: owner,
+		Generation: issue.Generation, RetroRun: stood.Generation}); err != nil {
+		return ownerLeft, err
+	}
+	e.logOnCommit(ctx, "workflow: the owner of a retro after a close whose claim failed starts again", "issue", issue.Key, "tree", issue.Tree,
+		"run", stood.Generation)
+	return ownerRestarted, nil
+}
+
 // ownersStepWords is the step of the owner's issue stands at, as a worker-died about its owner
 // names it (childRestartReason, rootRestartSentence): its acceptance in accepting, its retro in
-// the retro, and its own step at any other step.
+// the retro, its retro after its close on a done issue, and its own step at any other step.
 func ownersStepWords(issue record.Issue) string {
 	switch issue.Phase {
 	case phase.Accepting:
 		return "its acceptance"
 	case phase.Retro:
 		return "its retro"
+	case phase.Done:
+		return "its retro after its close"
 	}
 	return "its own step"
+}
+
+// ownerStopWords is the sentence of how the owner of issue's step that fails at each start is
+// stopped, as a worker-died about it says (childRestartReason, rootRestartSentence), stopper being
+// the sentence of what the reader does: on a done issue the retro after its close ends at its bound
+// should nobody report it (RetroAfterCloseBound), and nothing else stops it.
+func ownerStopWords(issue record.Issue, stopper string) string {
+	if issue.Phase == phase.Done {
+		return fmt.Sprintf("The retro ends at its bound, %d hours after it started, should nobody report it.", int(RetroAfterCloseBound.Hours()))
+	}
+	return stopper
 }
 
 // childRestartReason is the reason of the worker-died that tells the architect above a child of
@@ -519,8 +626,9 @@ func ownersStepWords(issue record.Issue) string {
 func childRestartReason(issue record.Issue, restart ownerRestart) string {
 	switch restart {
 	case ownerRestarted:
-		return fmt.Sprintf("%s's own architect failed at %s, which only it is told: the daemon starts it again now, and its notices come to you until it runs again. "+
-			"To stop it, stop its task with stop_task, or, where stop_task answers PLAN_NOT_TAKEN, move %s to backlog", issue.Key, ownersStepWords(issue), issue.Key)
+		stop := ownerStopWords(issue, fmt.Sprintf("To stop it, stop its task with stop_task, or, where stop_task answers PLAN_NOT_TAKEN, move %s to backlog", issue.Key))
+		return fmt.Sprintf("%s's own architect failed at %s, which only it is told: the daemon starts it again now, and its notices come to you until it runs again. %s",
+			issue.Key, ownersStepWords(issue), stop)
 	case ownerStartQueued:
 		return fmt.Sprintf("%s's own architect failed at %s, which only it is told: a start of it is queued already, and its notices come to you until it runs again",
 			issue.Key, ownersStepWords(issue))
@@ -535,13 +643,14 @@ func childRestartReason(issue record.Issue, restart ownerRestart) string {
 // queued (claimFailed), and "" where it did neither. The controller stops a failing owner of a
 // root by the root's backlog write alone: stop_task is the architect's.
 func rootRestartSentence(issue record.Issue, restart ownerRestart) string {
+	stop := ownerStopWords(issue, fmt.Sprintf("To stop it, move %s to backlog.", issue.Key))
 	switch restart {
 	case ownerRestarted:
-		return fmt.Sprintf(" It is the owner of %s's step at %s, which only it is told, so the daemon starts it again now. To stop it, move %s to backlog.",
-			issue.Key, ownersStepWords(issue), issue.Key)
+		return fmt.Sprintf(" It is the owner of %s's step at %s, which only it is told, so the daemon starts it again now. %s",
+			issue.Key, ownersStepWords(issue), stop)
 	case ownerStartQueued:
-		return fmt.Sprintf(" It is the owner of %s's step at %s, which only it is told, and a start of it is queued already. To stop it, move %s to backlog.",
-			issue.Key, ownersStepWords(issue), issue.Key)
+		return fmt.Sprintf(" It is the owner of %s's step at %s, which only it is told, and a start of it is queued already. %s",
+			issue.Key, ownersStepWords(issue), stop)
 	default:
 		return ""
 	}
@@ -664,18 +773,29 @@ func (e *Engine) restartOwnersRun(ctx context.Context, tx pgx.Tx, issue record.I
 // (record.Store.ForgetOwnerStepTold), at the failure of the owner's claim (claimFailed). The
 // launch that follows a failure, the daemon's restart (restartFailedOwner) or the operator's
 // retry, is then told the step once at its ready, whatever session it resumes: the failed process
-// may have died before it read the notice. An issue at no step of its owner's clears nothing.
+// may have died before it read the notice. An issue at no step of its owner's clears nothing; an
+// issue out of the workflow clears the mark of the retro after its close where the owner does it
+// (ownersRetroAfterClose).
 func (e *Engine) forgetOwnerTold(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-	if !record.InWorkflow(issue) || issue.Hold != nil {
+	var step standing
+	switch {
+	case !record.InWorkflow(issue):
+		var ok bool
+		var err error
+		if _, _, step, ok, err = e.ownersRetroAfterClose(ctx, tx, issue); err != nil || !ok {
+			return err
+		}
+	case issue.Hold != nil:
 		return nil
-	}
-	w, err := e.walk(ctx, tx, issue)
-	if err != nil {
-		return err
-	}
-	step, ok := ownersStep(w, issue)
-	if !ok {
-		return nil
+	default:
+		w, err := e.walk(ctx, tx, issue)
+		if err != nil {
+			return err
+		}
+		var ok bool
+		if step, ok = ownersStep(w, issue); !ok {
+			return nil
+		}
 	}
 	start, err := e.store.StepStarts(ctx, tx, issue.Key, step.place)
 	if err != nil {

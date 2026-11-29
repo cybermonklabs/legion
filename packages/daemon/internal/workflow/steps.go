@@ -393,8 +393,9 @@ func (e *Engine) upgradedStart(ctx context.Context, tx pgx.Tx, issue record.Issu
 		return "", time.Time{}, err
 	}
 	if at == phase.Merging {
-		// The retro's completion is recorded on the row of the role that works the retro.
-		retro, err := e.phaseRowOn(ctx, tx, issue, w, phase.RoleFor(phase.Retro))
+		// The retro's completion is recorded on the row of the role that works the retro (Walk.RoleAt
+		// of the retro: the role of the agent that does it, record.PlaceWorker).
+		retro, err := e.phaseRowOn(ctx, tx, issue, w, w.RoleAt(record.TaskPlace{Kind: record.PlaceRetro}))
 		if err != nil {
 			return "", time.Time{}, err
 		}

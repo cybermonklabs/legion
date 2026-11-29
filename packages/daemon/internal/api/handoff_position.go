@@ -75,7 +75,7 @@ func (p completionPosition) run(role claim.Role, entry int64, works bool) comple
 	row := record.CompletionRow(p.rows, role, entry, works, p.task, p.at, p.steps)
 	run := completingRun{row: row, otherStepsEntry: record.OtherStepsEntry(p.rows, row), served: record.ServedClaim(p.rows, role, entry)}
 	if record.StandsTwice(role, p.steps) {
-		run.place = record.RunPlace(row, p.at, p.steps)
+		run.place = record.RunPlace(row, p.task, p.at, p.steps)
 	}
 	return run
 }

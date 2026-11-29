@@ -64,19 +64,24 @@ func LingerAfterRetrosEventID(root string, generation uint64, ended time.Time) s
 	return fmt.Sprintf("%s:retros-ended:%s", LingerEventID(root, generation), ended.UTC().Format(time.RFC3339Nano))
 }
 
-// retroAgentRole is the role whose agent does issue's retro after its close: the one place that
-// chooses it, so the close, the start and the claim the close keeps all name the same agent. It is
-// the role that works the retro phase (phase.RoleFor), the implementer.
-func (e *Engine) retroAgentRole(issue record.Issue) claim.Role {
-	return phase.RoleFor(phase.Retro)
+// retroAgentRole is the role whose agent does the retro after a close of the run whose walk is w:
+// the one place that chooses it, so the close, the start and the claim the close keeps all name the
+// same agent. It is the role of the retro's place on the walk of the run that owes the retro, never
+// on the issue as it stands at the close, by the one rule of who works a place of a task
+// (Walk.RoleAt of the retro, record.PlaceWorker): the role of the task's last step of the type
+// implementation, the implementer on today's steps and where the owner does the retro, on whose
+// phases row the owner's retro is recorded.
+func (e *Engine) retroAgentRole(w Walk) claim.Role {
+	return w.RoleAt(record.TaskPlace{Kind: record.PlaceRetro})
 }
 
 // retroAgent is the claim token of the agent of the retro of w, the walk of stood's run
 // (retroStood), whose role is role (retroAgentRole): the agent of the retro's place on the walk
 // (stepToken), the one rule a start of the retro inside the workflow takes too (placeToken). On a
-// walk with plan rows that is the agent of the task's last implementation step (Walk.stepAt), so a
-// key's agent that ran that step does the retro in the claim it ran it in; a walk with no plan rows
-// names the role's own token.
+// walk with plan rows that is the agent of the task's last implementation step
+// (record.PlaceWorker), so a key's agent that ran that step does the retro in the claim it ran it
+// in, and the owner's claim (record.OwnerClaim) where the owner does the retro; a walk with no plan
+// rows names the role's own token.
 func (e *Engine) retroAgent(stood record.Issue, w Walk, role claim.Role) (claim.Token, error) {
 	return e.stepToken(stood, w, record.TaskPlace{Kind: record.PlaceRetro}, role)
 }
@@ -95,25 +100,30 @@ const (
 	// turn, its step row and its claim.
 	retroCloseRunning
 	// retroCloseQueued: the issue stands in its retro whose start is queued and not delivered; the
-	// task goes out with no phase on the step row the move into retro started.
+	// task goes out with no phase on the step row the move into retro started. For a retro the
+	// owner does, its owner-step reached no session yet (the told mark is empty).
 	retroCloseQueued
 )
 
 // retroClosePlan is what a close does for the retro of the issue's run: kind, the run (its
-// generation), the role and the claim token of the retro's agent (retroAgentRole), the phase
-// entry of a retro running at the close (0 for every other kind), and when the retro's step row
-// started, for a retro already running or queued (the bound counts from it).
+// generation), the role and the claim token of the retro's agent (retroAgentRole), whether that
+// agent is the owner (Walk.OwnerAt of the retro), the phase entry of a retro running at the close
+// (0 for every other kind), and when the retro's step row started and its count of starts, for a
+// retro already running or queued (the bound counts from the start).
 type retroClosePlan struct {
 	kind       retroCloseKind
 	run        uint64
 	role       claim.Role
 	agent      claim.Token
+	owner      bool
 	entry      int64
 	retroStart time.Time
+	starts     int64
 }
 
 // handsTask is whether the close hands the retro's agent the task of the retro plan names: a retro
-// owed, or one whose start was queued and not delivered. A running retro's turn goes on.
+// owed, or one whose start was queued and not delivered, or whose owner-step reached nobody. A
+// running retro's turn goes on.
 func (p retroClosePlan) handsTask() bool {
 	return p.kind == retroCloseOwed || p.kind == retroCloseQueued
 }
@@ -128,9 +138,15 @@ func (p retroClosePlan) handsTask() bool {
 // open. An issue in its retro (not held for its children, whose retro has not started) has that
 // retro, and the close keeps it rather than owing another: running, or queued and not yet
 // delivered, as a start of the agent queued for the retro phase's work says (queuedStartActs: a
-// start queued for news alone brings it none). Its bound counts from the start of the retro's row
-// that runs now, which, in a run whose work went back from an earlier retro, is later than the
-// run's first retro start.
+// start queued for news alone brings it none), or, for a retro the owner does, as its told mark
+// says (ownersRetroUntold). Its bound counts from the start of the retro's row that runs now,
+// which, in a run whose work went back from an earlier retro, is later than the run's first retro
+// start.
+//
+// The retro's role, its agent and whether that agent is the owner are read on the walk of the run
+// that owes the retro (retroStood), never on the issue as it stands at the close: an issue set
+// back to todo whose next run registered a plan and never started closes owing the retro of the
+// run before, whose agent that run's plan names.
 func (e *Engine) retroAtClose(ctx context.Context, tx pgx.Tx, issue record.Issue, status string) (retroClosePlan, error) {
 	if status != record.DoneStatus || !recordsSteps(issue) {
 		return retroClosePlan{}, nil
@@ -142,23 +158,24 @@ func (e *Engine) retroAtClose(ctx context.Context, tx pgx.Tx, issue record.Issue
 	if newest.RetroHad() && (newest.Generation != issue.Generation || issue.Phase != phase.Retro) {
 		return retroClosePlan{}, nil
 	}
-	role := e.retroAgentRole(issue)
 	stood := retroStood(issue, newest.Generation)
 	w, err := e.walk(ctx, tx, stood)
 	if err != nil {
 		return retroClosePlan{}, err
 	}
+	role := e.retroAgentRole(w)
 	agent, err := e.retroAgent(stood, w, role)
 	if err != nil {
 		return retroClosePlan{}, err
 	}
-	plan := retroClosePlan{run: newest.Generation, role: role, agent: agent}
+	plan := retroClosePlan{run: newest.Generation, role: role, agent: agent, owner: w.OwnerAt(record.TaskPlace{Kind: record.PlaceRetro})}
 	if !newest.RetroHad() {
 		plan.kind = retroCloseOwed
 		return plan, nil
 	}
 	plan.retroStart = *newest.RetroStartedAt
-	if step, ok := retroStep(w, issue); ok {
+	step, recorded := retroStep(w, issue)
+	if recorded {
 		latest, err := e.store.StepStarts(ctx, tx, issue.Key, step.place)
 		if err != nil {
 			return retroClosePlan{}, err
@@ -166,14 +183,26 @@ func (e *Engine) retroAtClose(ctx context.Context, tx pgx.Tx, issue record.Issue
 		if !latest.StartedAt.IsZero() {
 			plan.retroStart = latest.StartedAt
 		}
+		plan.starts = latest.Starts
 	}
-	run, err := e.store.RoleRun(ctx, tx, agent, issue.Key, role, issue.Generation)
-	if err != nil {
-		return retroClosePlan{}, err
-	}
-	if queuedStartActs(run, 0, phase.Retro) {
-		plan.kind = retroCloseQueued
-		return plan, nil
+	if plan.owner {
+		untold, err := e.ownersRetroUntold(ctx, tx, issue, step, recorded)
+		if err != nil {
+			return retroClosePlan{}, err
+		}
+		if untold {
+			plan.kind = retroCloseQueued
+			return plan, nil
+		}
+	} else {
+		run, err := e.store.RoleRun(ctx, tx, agent, issue.Key, role, issue.Generation)
+		if err != nil {
+			return retroClosePlan{}, err
+		}
+		if queuedStartActs(run, 0, phase.Retro) {
+			plan.kind = retroCloseQueued
+			return plan, nil
+		}
 	}
 	row, err := e.phaseRowOn(ctx, tx, stood, w, role)
 	if err != nil {
@@ -181,6 +210,20 @@ func (e *Engine) retroAtClose(ctx context.Context, tx pgx.Tx, issue record.Issue
 	}
 	plan.kind, plan.entry = retroCloseRunning, row.Entry
 	return plan, nil
+}
+
+// ownersRetroUntold says whether the owner-step of the retro the owner of issue does, step on the
+// walk of its run (recorded false where the walk records no steps), reached no session of the
+// owner yet: the told mark of its run is empty (record.Store.OwnerStepTold), which the outbox
+// writes as the listener takes the notice. A queued owner-step and one that finished undelivered
+// reached nobody, and the close tells the retro again as the retro after the close
+// (openRetroAfterClose); one that reached a session is that session's turn, which goes on.
+func (e *Engine) ownersRetroUntold(ctx context.Context, tx pgx.Tx, issue record.Issue, step standing, recorded bool) (bool, error) {
+	if !recorded {
+		return true, nil
+	}
+	told, err := e.store.OwnerStepTold(ctx, tx, issue.Key, step.place)
+	return told == (record.OwnerTold{}), err
 }
 
 // openRetroAfterClose opens the retro plan names on issue's run, in the close's transaction and
@@ -202,16 +245,31 @@ func (e *Engine) retroAtClose(ctx context.Context, tx pgx.Tx, issue record.Issue
 // of its own for the retro rather than resume the key's. A running retro gets no task: its turn
 // goes on, and its completion is taken on its entry. The walk of the run is read for a retro handed
 // its task alone, whose step row and task stand on it.
+//
+// A retro the owner does (plan.owner) is told only as an owner-step, never as a worker's start
+// task: the owner's claim is the issue's own architect, told its steps by notices (tellOwner),
+// with the retro's task id, its place and its run's count of starts, as every owner's step is, so
+// the owner reports it with complete_step from those fields. A retro owed tells it from the start
+// of its step row (startStep, the one place a run of the owner's is told), and a retro whose
+// owner-step reached no session yet drops the run's queued owner-step and tells the retro after the
+// close in its place (tellOwnersRetroAgain), so the owner hears it once, with the task of the closed
+// issue.
 func (e *Engine) openRetroAfterClose(ctx context.Context, tx pgx.Tx, issue record.Issue, plan retroClosePlan, pr *record.PullRequest) error {
 	if plan.kind == retroCloseNone {
 		return nil
 	}
 	stood := retroStood(issue, plan.run)
 	var w Walk
+	var ownersTask string
 	if plan.handsTask() {
 		var err error
 		if w, err = e.walk(ctx, tx, stood); err != nil {
 			return err
+		}
+		if plan.owner {
+			if ownersTask, err = e.retroAfterCloseTaskOn(ctx, tx, issue, stood, w, pr, true); err != nil {
+				return err
+			}
 		}
 	}
 	retroStart := plan.retroStart
@@ -221,9 +279,11 @@ func (e *Engine) openRetroAfterClose(ctx context.Context, tx pgx.Tx, issue recor
 			return fmt.Errorf("open the retro after the close of %s run %d: the walk of its run holds no retro", issue.Key, plan.run)
 		}
 		// retroStep reads the place it names rather than where the task stands (standingStep), so
-		// the step is no owner's step to tell (standing.owner) and the start queues no owner-step:
-		// the agent's task goes out by the start this ends with.
-		if err := e.startStep(ctx, tx, stood, step, plan.agent, ""); err != nil {
+		// the step is no owner's step to tell (standing.owner) unless the owner does the retro: a
+		// worker's task goes out by the start this ends with, and the owner's by the owner-step the
+		// start of its step row tells.
+		step.owner = plan.owner
+		if err := e.startStep(ctx, tx, stood, step, plan.agent, ownersTask); err != nil {
 			return err
 		}
 		// The step's start marked the run's retro started at the moment the step row holds
@@ -245,9 +305,15 @@ func (e *Engine) openRetroAfterClose(ctx context.Context, tx pgx.Tx, issue recor
 		return err
 	}
 	e.logOnCommit(ctx, "workflow: the retro after the close opened", "issue", issue.Key, "run", plan.run, "agent", plan.agent,
-		"bound", bound, "running", plan.kind == retroCloseRunning)
+		"bound", bound, "running", plan.kind == retroCloseRunning, "owner", plan.owner)
 	if !plan.handsTask() {
 		return nil
+	}
+	if plan.owner {
+		if plan.kind != retroCloseQueued {
+			return nil
+		}
+		return e.tellOwnersRetroAgain(ctx, tx, issue, stood, w, plan.starts, ownersTask)
 	}
 	rw := retroWalk(w)
 	at, err := e.standingPart(ctx, tx, stood, rw)
@@ -263,7 +329,43 @@ func (e *Engine) openRetroAfterClose(ctx context.Context, tx pgx.Tx, issue recor
 		return err
 	}
 	return e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: plan.role, Claim: to.claim,
-		Generation: issue.Generation, RetroRun: plan.run, Task: retroAfterCloseTask(stood, at, pr, topic), Agent: to.agent})
+		Generation: issue.Generation, RetroRun: plan.run, Task: retroAfterCloseTask(stood, at, pr, topic, false), Agent: to.agent})
+}
+
+// tellOwnersRetroAgain tells the owner of issue, closed with the retro of stood's run open, that
+// retro as the retro after the close: the run's queued owner-step, which named the retro of an
+// issue still in the workflow, is dropped (record.Store.DropOwnerSteps), and one owner-step of the
+// same run, its count of starts starts, is queued with task, the retro's task after the close
+// (retroAfterCloseTaskOn), through the one writer of the notice (tellOwner), in the close's
+// transaction.
+func (e *Engine) tellOwnersRetroAgain(ctx context.Context, tx pgx.Tx, issue, stood record.Issue, w Walk, starts int64, task string) error {
+	step, ok := retroStep(w, stood)
+	if !ok {
+		return fmt.Errorf("tell the retro after the close of %s run %d: the walk of its run holds no retro", issue.Key, stood.Generation)
+	}
+	step.owner = true
+	if err := e.store.DropOwnerSteps(ctx, tx, issue.Key, stepRun(step.place, starts)); err != nil {
+		return err
+	}
+	return e.tellOwner(ctx, tx, stood, step, starts, task)
+}
+
+// retroAfterCloseTaskOn is the task of the retro after the close of issue, stood being issue as it
+// stood in the retro of the run that owes it (retroStood) and w that run's walk: the standing of
+// the retro on that walk (retroWalk, standingPart), pr, the issue's pull request row (nil for
+// none), and the topic of its tree root's architect (rootArchitectTopic), composed by
+// retroAfterCloseTask, owner saying whether the owner does the retro and reports it with
+// complete_step.
+func (e *Engine) retroAfterCloseTaskOn(ctx context.Context, tx pgx.Tx, issue, stood record.Issue, w Walk, pr *record.PullRequest, owner bool) (string, error) {
+	at, err := e.standingPart(ctx, tx, stood, retroWalk(w))
+	if err != nil {
+		return "", err
+	}
+	topic, err := rootArchitectTopic(issue)
+	if err != nil {
+		return "", err
+	}
+	return retroAfterCloseTask(stood, at, pr, topic, owner), nil
 }
 
 // taskPullRequest is issue's pull request row, nil for none, where plan hands the retro's agent its
@@ -333,15 +435,21 @@ func findingsClause(topic string) string {
 // run with plan rows its task and its `Steps:` line), the pull request where the issue has one,
 // then what R2 says: the issue is closed, the retro moves it nowhere and the retro skill's steps
 // that move work back do not apply, and where a finding goes (findingsClause, the root architect's
-// topic), then how the retro is reported. The start that carries it names no phase.
-func retroAfterCloseTask(stood record.Issue, at Standing, pr *record.PullRequest, topic string) string {
+// topic), then how the retro is reported: by a worker with handoff_complete, and by the owner
+// (owner) with complete_step, step 0, from the run its owner-step names. A worker's start that
+// carries it names no phase, and the owner is told it by an owner-step.
+func retroAfterCloseTask(stood record.Issue, at Standing, pr *record.PullRequest, topic string, owner bool) string {
 	text := taskOpening(stood, at) + at.lines
 	if pr != nil && pr.Number != 0 {
 		text += fmt.Sprintf(" %s: #%d.", pullRequestLabel, pr.Number)
 	}
 	text += " This issue is closed: the retro moves it nowhere, and the retro skill's steps that move work back do not apply to it." +
-		findingsClause(topic) +
-		" Report the retro with the legion tool's handoff_complete, with plan_rating and plan_reason, and no verdict."
+		findingsClause(topic)
+	if owner {
+		text += " Report the retro with the legion tool's complete_step, step 0, with the task and the run its owner-step names, plan_rating and plan_reason, and no verdict."
+	} else {
+		text += " Report the retro with the legion tool's handoff_complete, with plan_rating and plan_reason, and no verdict."
+	}
 	return text + at.owners
 }
 
@@ -544,9 +652,10 @@ func (e *Engine) finishRetroAfterClose(ctx context.Context, tx pgx.Tx, issue rec
 // stopIssueAfterRetro stops what the retro after issue's close kept of issue, once ended ended it
 // by its report or its bound, root being the tree's root. The retro's agent is done with the
 // issue, so its claim is closed (retired, its session kept), by its token (record.RunRetro.Agent,
-// which can be a key's agent), unless it is the claim of the worker on the step of the role of the
-// issue's open production check, the claim the check's close stops (closeCheck). The pod goes with
-// an IssueSuspend, unless the check is still open: its close writes the suspension.
+// which can be a key's agent or the owner's), under the role that claim holds (retroClaimRole),
+// unless it is the claim of the worker on the step of the role of the issue's open production
+// check, the claim the check's close stops (closeCheck). The pod goes with an IssueSuspend, unless
+// the check is still open: its close writes the suspension.
 func (e *Engine) stopIssueAfterRetro(ctx context.Context, tx pgx.Tx, issue, root record.Issue, ended record.RunRetro) error {
 	check, err := e.store.ProductionCheck(ctx, tx, issue.Key)
 	if err != nil {
@@ -563,7 +672,11 @@ func (e *Engine) stopIssueAfterRetro(ctx context.Context, tx pgx.Tx, issue, root
 	}
 	reason := fmt.Sprintf("the retro after %s's close ended %s", issue.Key, ended.Outcome)
 	if ended.Agent != "" && !checks {
-		if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "issue_close", Tree: issue.Tree, Role: e.retroAgentRole(issue),
+		role, err := e.retroClaimRole(ctx, tx, issue, ended.Generation)
+		if err != nil {
+			return err
+		}
+		if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "issue_close", Tree: issue.Tree, Role: role,
 			Claim: ended.Agent, Generation: issue.Generation, Reason: reason}); err != nil {
 			return err
 		}
@@ -572,6 +685,21 @@ func (e *Engine) stopIssueAfterRetro(ctx context.Context, tx pgx.Tx, issue, root
 		return nil
 	}
 	return e.enqueue(ctx, tx, issue.Key, record.IssueSuspend{Tree: issue.Tree, Generation: issue.Generation, TreeGeneration: root.Generation})
+}
+
+// retroClaimRole is the role of the claim of the agent of the retro after the close of issue's run
+// (retroStood), read on that run's walk (record.Worker.ClaimRole of the retro's place): the
+// architect where the owner does the retro, whose claim keeps its role, and the role of the retro's
+// agent otherwise (retroAgentRole).
+func (e *Engine) retroClaimRole(ctx context.Context, tx pgx.Tx, issue record.Issue, run uint64) (claim.Role, error) {
+	w, err := e.walk(ctx, tx, retroStood(issue, run))
+	if err != nil {
+		return "", err
+	}
+	if w.OwnerAt(record.TaskPlace{Kind: record.PlaceRetro}) {
+		return claim.RoleArchitect, nil
+	}
+	return e.retroAgentRole(w), nil
 }
 
 // stopTreeAfterRetro stops what root's tree kept for its retros after a close, once one of them

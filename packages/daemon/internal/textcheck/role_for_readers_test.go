@@ -65,15 +65,17 @@ type roleForReader struct {
 // plan.Supported holds every task to an implementer step with each tester, reviewer and acceptance
 // step after it, and record.StoredPlan.Running, which reads the step, the retro or the merge a
 // running task stands at, and answers an error for a task that stands at no act), or reads the
-// retro's own phase (retroHeldNotice and Engine.StartHeldRetro, which run only for a parent held
-// before its retro for the issues beneath it, and Engine.retroAgentRole, which names the agent of
-// the retro after a close by the retro's phase alone, the implementer, never the architect, even
-// for an issue that closes at admitted), or answers RoleFor's role for every phase but step to the
-// readers this list holds (record.Issue.RoleAt), or reads the phase a held issue's retry restores
-// only past the refusal of a plan's own hold, which is the one hold an issue at admitted takes
-// (Engine.retryOrEscalate, for the retry of a named claim), or reads the roles of the retro and
-// the merge alone, the places that stand after every step, and gives a task at no act, as at
-// admitted, its role's first place (record's rolePlace), or never reads admitted at all because a
+// retro's role (Engine.tellRetroHeld and Engine.StartHeldRetro, which run only for a parent held
+// before its retro for the issues beneath it, and Engine.retroAgentRole, which names the role of
+// the agent of the retro after a close by the retro's place on the walk of the run that owes it,
+// Walk.RoleAt of the retro, never the architect, even for an issue that closes at admitted), or a
+// current completion's role at the place its task runs at (completionOf, which reads the phase alone
+// only on a run with no plan rows, as phase.Of does), or answers RoleFor's role for every phase but
+// step to the readers this list holds (record.Issue.RoleAt), or reads the phase a held issue's retry
+// restores only past the refusal of a plan's own hold, which is the one hold an issue at admitted
+// takes (Engine.retryOrEscalate, for the retry of a named claim), or reads the role of the merge
+// alone, the place that stands after every step, and gives a task at no act, as at admitted, its
+// role's first place (record's rolePlace), or never reads admitted at all because a
 // check before it refuses that phase, which is what each named test holds it to. A parent's wait
 // on its open children (awaiting_children.go, dispatch://INFRA-3320) is of the last kind: each of
 // its readers runs only past record.OpenChildHolds, which refuses admitted, or on the start a hold
@@ -135,9 +137,9 @@ var roleForReaders = map[roleForSite]roleForReader{
 	// merge forward is asked (classify.MergeForwardStands: admitted stands on no task's line).
 	{file: "internal/record/outbox.go", fn: "MergeForwardOwedAt"}: {calls: 1, tests: []string{
 		"TestAMergeForwardAtTheImplementationStepAsksItsAgentAlone", "TestAnAskAtTheImplementationStepIsAskedAgainOnceTheTaskMovesOn"}},
-	// The retro's role and the merge's, each compared with the role whose place it reads; a task at
-	// no act reads the role's first place.
-	{file: "internal/record/phase_rows.go", fn: "rolePlace"}: {calls: 2, tests: []string{
+	// The merge's role, compared with the role whose place it reads (the retro's is the role its
+	// agent runs as, record.PlaceWorker); a task at no act reads the role's first place.
+	{file: "internal/record/phase_rows.go", fn: "rolePlace"}: {calls: 1, tests: []string{
 		"TestPhaseRowAtIsTheRowOfARolesStepWhereTheTaskStands", "TestTwoCompletionsOfOneRoleInOnePassAreTwoFacts"}},
 	{file: "internal/record/plan.go", fn: "StoredPlan.Running"}: {calls: 1, tests: []string{
 		"TestALaterVersionChangesTheTextOfARunningTaskAlone", "TestRunningNamesTheRoleOfEachRunningActAndRefusesAPlaceNoRoleWorks"}},
@@ -178,10 +180,16 @@ var roleForReaders = map[roleForSite]roleForReader{
 	// The requester's role, twice, and the roles of the two earlier places that run as step.
 	{file: "internal/workflow/engine.go", fn: "backwardRefusal"}: {calls: 4, tests: []string{
 		"TestArchitectUnchangedByABackwardMoveFromAdmitted", "TestABackwardMoveToStepNamesWhichStep", "TestADeploymentRoleMovesItsTaskBack"}},
+	// The role that works the place a running task stands at, which a current completion names,
+	// and, on a run with no plan rows, the phase alone (phase.Of).
+	{file: "internal/workflow/engine.go", fn: "completionOf"}: {calls: 1, tests: []string{
+		"TestArchitectUnchangedByAWorkersCompletionAtAdmitted", "TestTheRetroRunsAsTheRoleOfItsAgent",
+		"TestALateReportIsTakenAfterAnEventAndRefusedAfterAStop"}},
 	{file: "internal/workflow/gate.go", fn: "Engine.tellGateMoved"}: {calls: 1, tests: []string{
 		"TestEveryPhaseHolderAndTheRootArchitectAreToldTheGateClosedAndOpened", "TestTheWorkflowsOtherReadersNameTheRunningDeploymentRole"}},
-	// The retro's role, the merge's, and the role a step's role runs as.
-	{file: "internal/workflow/line.go", fn: "Walk.RoleAt"}: {calls: 3, tests: []string{"TestADeploymentRoleOfAnyTypeStartsAndReports"}},
+	// The merge's role and the role a step's role runs as; the retro's is its agent's
+	// (record.PlaceWorker), which reads no RoleFor.
+	{file: "internal/workflow/line.go", fn: "Walk.RoleAt"}: {calls: 2, tests: []string{"TestADeploymentRoleOfAnyTypeStartsAndReports", "TestTheRetroRunsAsTheRoleOfItsAgent"}},
 	// The role whose step a move ends (Engine.transition, Engine.arrive, Engine.holdBeforeRetro and
 	// endOfTransition read it), read by the place on a task with plan rows and by the phase on an
 	// issue with none.
@@ -193,10 +201,15 @@ var roleForReaders = map[roleForSite]roleForReader{
 		"TestStopTaskHoldsTheIssueAndStopsTheStep", "TestAStopReachesTheDeploymentRoleThatRuns"}},
 	{file: "internal/workflow/plan_stop.go", fn: "StoppedStepRole"}: {calls: 1, tests: []string{
 		"TestStopTaskHoldsTheIssueAndStopsTheStep", "TestAStopReachesTheDeploymentRoleThatRuns"}},
+	// The role of the retro's agent on the walk of the run that owes the retro after a close
+	// (Walk.RoleAt of the retro), which is never the architect.
 	{file: "internal/workflow/retro.go", fn: "Engine.retroAgentRole"}: {calls: 1, tests: []string{"TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro"}},
 	{file: "internal/workflow/retro_hold.go", fn: "Engine.StartHeldRetro"}: {calls: 1, tests: []string{
-		"TestAParentWithNoAcceptanceIsHeldBeforeItsRetro", "TestAHeldRetroAfterADeploymentStepGetsItsReport"}},
-	{file: "internal/workflow/retro_hold.go", fn: "retroHeldNotice"}: {calls: 1, tests: []string{"TestAParentWithNoAcceptanceIsHeldBeforeItsRetro"}},
+		"TestAParentWithNoAcceptanceIsHeldBeforeItsRetro", "TestAHeldRetroAfterADeploymentStepGetsItsReport", "TestTheRetroRunsAsTheRoleOfItsAgent"}},
+	// The role of the retro's agent the retro-held notice names (Walk.RoleAt of the retro), read only
+	// for a parent held before its retro.
+	{file: "internal/workflow/retro_hold.go", fn: "Engine.tellRetroHeld"}: {calls: 1, tests: []string{
+		"TestAParentWithNoAcceptanceIsHeldBeforeItsRetro", "TestARetroHeldNoticeNamesTheRoleOfTheRetrosAgent"}},
 	{file: "internal/workflow/review.go", fn: "Engine.tellChecks"}: {calls: 1, tests: []string{
 		"TestASettlementMovesNothingAndTellsTheThreeRoles", "TestTheWorkflowsOtherReadersNameTheRunningDeploymentRole"}},
 	{file: "internal/workflow/standing.go", fn: "reportsBefore"}: {calls: 1, tests: []string{"TestATaskNamesItsWorkingCopyItsStepAndTheReportsBeforeIt"}},
