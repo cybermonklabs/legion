@@ -794,6 +794,74 @@ test("row 14: a press on Conversation before its read answers draws no row, and 
   expect(rowsOf(view).length, "the whole tree's rows were never drawn").toBe(PAGE_COMMENTS.length);
 });
 
+/** Whether a build is of the Spec view's own tree: its read's nodes, with Conversation's threads
+ *  as context (`useIssueTree`'s `viewTreeReads`). */
+function specViewTree([reads]: Parameters<typeof issueTreeModule.buildIssueTree>): boolean {
+  const ids = new Set(reads.tree?.nodes?.map(({ id }) => id));
+  return (SPEC_VIEW.nodes ?? []).every(({ id }) => ids.has(id)) && ids.has("head-0");
+}
+
+// The pressed view's own tree, after rows 5 and 3. While the rest is built, a press on Spec,
+// whose read answers before the rest is built: Spec's own tree, from its answer with the outline's
+// as context, is built in a task of its own once the rest is built, asked for at the slices'
+// priority, and the whole tree's publication builds no tree; Spec draws from the whole tree, as
+// before. The control puts the view tree's build back into the publication (`useIssueTree`'s
+// `sliceRest` asking for the publication at once after the last slice): the publication's task
+// builds Spec's tree as it draws Spec, and the case fails.
+test("the pressed view's own tree: a press on Spec while the rest is built builds Spec's tree in a task of its own, and the whole tree's publication builds none", async () => {
+  slowBuild(20);
+  const { view } = await conversationPrefix();
+  const from = posted.mock.calls.length;
+  press(await control(view, "spec"));
+  await answer("spec", SPEC_VIEW);
+  // Each task run from here: the trees it built, and whether it was the whole tree's publication.
+  const runs: {
+    readonly built: Parameters<typeof issueTreeModule.buildIssueTree>[];
+    readonly published: boolean;
+  }[] = [];
+  for (let ran = 0; ran < 400 && !wholeHeld(); ran += 1) {
+    const before = { built: builds.mock.calls.length, published: publications() };
+    if (!(await tasks.runNext())) break;
+    runs.push({
+      built: builds.mock.calls.slice(before.built),
+      published: publications() > before.published,
+    });
+  }
+  expect(wholeHeld(), "the whole tree was never published").toBe(true);
+  const publication = runs.findIndex(({ published }) => published);
+  const own = runs.findIndex(({ built }) => built.some(specViewTree));
+  expect(publication, "the whole tree's publication was not measured").toBeGreaterThanOrEqual(0);
+  expect(
+    own,
+    "no task built Spec's own tree by the whole tree's publication"
+  ).toBeGreaterThanOrEqual(0);
+  expect(runs[own]?.built.length, "the task that built Spec's tree built another tree too").toBe(1);
+  expect(
+    own,
+    "Spec's tree was not built in a task before the whole tree's publication"
+  ).toBeLessThan(publication);
+  expect(runs[publication]?.built.length, "the whole tree's publication built a tree").toBe(0);
+  // The tasks asked for since the press: Spec's tree once, after the last slice of the rest, at
+  // the slices' priority.
+  const asked = posted.mock.calls.slice(from).map(([callback, options]) => ({
+    name: callback.name,
+    priority: options?.priority,
+  }));
+  const names = asked.map(({ name }) => name);
+  expect(
+    asked.filter(({ name }) => name === "viewTree").map(({ priority }) => priority),
+    "Spec's tree was not asked for once, at the slices' user-visible priority"
+  ).toEqual(["user-visible"]);
+  expect(
+    names.indexOf("viewTree"),
+    "Spec's tree was asked for before the rest was built"
+  ).toBeGreaterThan(names.lastIndexOf("chunk"));
+  await tasks.runAll();
+  await waitFor(() =>
+    expect(view.container.querySelector(SPEC_ROW), "Spec drew no statement").not.toBeNull()
+  );
+});
+
 /** The node id of the outline's row that holds the focus, or `no row`. */
 function focusedRowId(): string {
   return document.activeElement?.closest<HTMLElement>(OUTLINE_ROW)?.dataset.nodeId ?? "no row";

@@ -439,10 +439,13 @@ function latestOf(rendered: IssueTreeReads, latest: IssueTreeReads): IssueTreeRe
  *  its first screen's prefix may be built first (`outline-first-screen.ts`), and the priority
  *  the rest of the tree is built at after it, read as each chunk is asked for - the
  *  background's, but while a filter's view, which draws from the whole tree, is on the stage or a
- *  press waits to draw it, at once after input and paint (`user-visible`). */
+ *  press waits to draw it, at once after input and paint (`user-visible`). `view` is that view's
+ *  answer where the page holds it, read as the rest's last slice ends: the view's own tree is
+ *  built from it in a task of its own then, so the whole tree's publication builds none for it. */
 interface FirstScreenAsk {
   readonly outline: FirstScreenOutline | undefined;
   readonly priority: () => TaskPriority;
+  readonly view: () => TreeAnswer | undefined;
 }
 
 /** Build from the latest cache inputs in a task of its own, walk the built tree for the addresses
@@ -456,12 +459,15 @@ interface FirstScreenAsk {
  *  walks only the first screen's prefix (`startFirstScreen`), the next publishes it
  *  (`firstScreen`), and the rest of the tree is built and walked after it in slices, each ending
  *  once `SLICE_MS` is spent and starting no step that would pass `SLICE_LIMIT_MS`, at the priority
- *  `ask` names as each is asked for; the whole tree is published last in a task of its own, which
- *  the page measures (`FIRST_SCREEN_PUBLICATION`). While the prefix stands, the load's end waits
- *  for the rows still to come (`holdRowsToCome`). A read that changes what the tree is built from
- *  calls the slices off, and the build starts again from the prefix's task; the keys changing - a
- *  press on Graph, which reads Graph's answer - calls them off too, and the build begun stays
- *  held, to be taken up where it stood (`firstScreens`).
+ *  `ask` names as each is asked for. Where `ask` then names a filter's view whose answer is held,
+ *  that view's own tree (`viewTreeReads`) is built in a task of its own after the last slice, at
+ *  the same priority, so the whole tree's publication draws the view from a tree built already;
+ *  the whole tree is published last in a task of its own, which the page measures
+ *  (`FIRST_SCREEN_PUBLICATION`). While the prefix stands, the load's end waits for the rows still
+ *  to come (`holdRowsToCome`). A read that changes what the tree is built from calls the slices
+ *  off, and the build starts again from the prefix's task; the keys changing - a press on Graph,
+ *  which reads Graph's answer - calls them off too, and the build begun stays held, to be taken up
+ *  where it stood (`firstScreens`).
  *
  *  A standalone slot (`standalone`, no tree owner above it) builds in its layout effect instead,
  *  in the commit that receives a read: from its mount where it mounted on an answer already held
@@ -573,6 +579,23 @@ function useBuiltTree(
         }
         if (left) {
           slicing = { cancel: askForTask(chunk, ask.current.priority()), reads: target };
+          return;
+        }
+        // The view a press waits to draw, or the stage draws, from the whole tree: its own tree,
+        // from its answer with the outline's as context, in a task of its own, so the whole
+        // tree's publication draws it from a tree built already. The view is read again as the
+        // task runs, since a press may have turned another on meanwhile.
+        const answer = ask.current.view();
+        if (answer !== undefined && cachedBuiltTree(viewTreeReads(target, answer)) === undefined) {
+          slicing = {
+            cancel: askForTask(function viewTree() {
+              const shown = ask.current.view();
+              if (shown !== undefined) builtTree(viewTreeReads(target, shown));
+              slicing = undefined;
+              publishWhole(target, built);
+            }, ask.current.priority()),
+            reads: target,
+          };
           return;
         }
         slicing = undefined;
@@ -751,10 +774,12 @@ export function useIssueTree(issue: IssueDetails, warmMount = false): IssueTreeV
   const address =
     route === undefined ? undefined : issueAddress(route, search, hash, primarySpec(issue)?.slug);
   const press = useViewPress();
+  const client = useQueryClient();
   const filterOn = address !== undefined && isFilter(address.preset);
   const firstScreenAsk = useRef<FirstScreenAsk>({
     outline: undefined,
     priority: () => "background",
+    view: () => undefined,
   });
   firstScreenAsk.current = {
     outline:
@@ -773,10 +798,18 @@ export function useIssueTree(issue: IssueDetails, warmMount = false): IssueTreeV
         ? "user-visible"
         : "background";
     },
+    // The answer of the filter's view a press waits to draw, or else the stage draws, where that
+    // view has a tree of its own (`TREE_FILTERS`) and the page holds its answer.
+    view: () => {
+      const shown = press?.pending() ?? (filterOn ? address?.preset : undefined);
+      const filter = TREE_FILTERS.find((one) => one === shown);
+      return filter === undefined
+        ? undefined
+        : client.getQueryData<TreeAnswer>(viewQuery(key, filter).queryKey);
+    },
   };
   const opening = useRef(entry);
   const prepareWarm = useRef(warmMount && read.answer !== undefined).current;
-  const client = useQueryClient();
   const inputs = useMemo(() => treeInputKeys(key, read.queryKey), [key, read.queryKey]);
   const inputHashes = useMemo(
     () => new Set(Object.values(inputs).map((queryKey) => hashKey(queryKey))),
@@ -1092,10 +1125,7 @@ export function useIssueTree(issue: IssueDetails, warmMount = false): IssueTreeV
         // Inspecting props must not build another view.
         enumerable: false,
         get: () => {
-          tree ??= builtTree({
-            ...drawn.sources,
-            tree: viewWithContext(answer, drawn.sources.tree),
-          });
+          tree ??= builtTree(viewTreeReads(drawn.sources, answer));
           return tree;
         },
       });
@@ -1184,14 +1214,14 @@ function useOpeningViewTree(
   }>();
   useLayoutEffect(() => {
     if (!layout || filter === undefined || answer === undefined) return;
-    const root = builtTree({ ...sources, tree: viewWithContext(answer, sources.tree) });
+    const root = builtTree(viewTreeReads(sources, answer));
     setHeld((prev) => (prev?.filter === filter && prev.root === root ? prev : { filter, root }));
   }, [answer, filter, layout, sources]);
   useEffect(() => {
     if (layout || filter === undefined || answer === undefined) return;
     let cancelPublish: (() => void) | undefined;
     const cancelBuild = askForTask(() => {
-      const root = builtTree({ ...sources, tree: viewWithContext(answer, sources.tree) });
+      const root = builtTree(viewTreeReads(sources, answer));
       cancelPublish = askForTask(() =>
         flushSync(() =>
           setHeld((prev) =>
@@ -1206,6 +1236,14 @@ function useOpeningViewTree(
     };
   }, [answer, filter, layout, sources]);
   return answer !== undefined && held?.filter === filter ? held?.root : undefined;
+}
+
+/** The reads the tree of a filter's view is built from: the view's answer `answer`, with the
+ *  outline's answer of `outline` as context (`viewWithContext`), and the outline's other reads.
+ *  The same reads each time for the same reads of the outline and the same answer, so a tree
+ *  built from them once is the tree every reader of the view is handed (`builtTree`). */
+function viewTreeReads(outline: IssueTreeReads, answer: TreeAnswer): IssueTreeReads {
+  return { ...outline, tree: viewWithContext(answer, outline.tree) };
 }
 
 // Preserve the merged answer's identity so adding names does not re-merge the same two reads.
