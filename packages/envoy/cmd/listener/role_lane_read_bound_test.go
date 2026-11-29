@@ -109,9 +109,7 @@ func TestTheRoleLaneBoundsItsClaimReadAndItsHoldersSessionReadEachOnItsOwn(t *te
 	clk.Advance(sessionDelay)
 
 	testwait.Receive(t, "the role lane's delivery to return once both reads answered", delivered)
-	if !cfg.roleForwards.wait(testwait.Context(t)) {
-		t.Fatalf("%d role forwards were still outstanding when the test's waits gave up", cfg.roleForwards.outstanding())
-	}
+	cfg.roleForwards.settled(t)
 	select {
 	case subject := <-forwards:
 		if want := contracts.LegacyAgentSubject(holder); subject != want {

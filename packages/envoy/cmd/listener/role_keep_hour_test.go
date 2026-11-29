@@ -1352,13 +1352,19 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 			last = rig.keep(role, listenerCopy(role, "", fmt.Sprintf("ended copy %d", i)))
 			events[last.item.EventID] = true
 		}
-		// More copies than one walk reads: the pass's handover walks the lane again for the copies
-		// past each walk's bound, and the passes after it find nothing left to end.
+		// More copies than one walk reads, and both listeners pass over the lane together: each
+		// pass's handover walks the lane again for the copies past its walk's bound, so a walk can
+		// reach its bound while the other listener's walk runs too, and their walks race for the
+		// lane's cursor and take each other's claims over, since every claim reads older than
+		// bus.KeptRoleClaimWindow once the clock is past the copies' hour. The passes after them
+		// find nothing left to end. The clock is moved on from the real time, so every copy stays
+		// past its hour however long the row takes, and the row holds no clock.
+		rig.driveClocks()
 		rig.moveClock(time.Hour + time.Minute)
-		rig.sweep()
+		rig.sweepTogether()
 		rig.waitReported(role, hourDropLine, copies)
 		rig.waitPassed(role, last.sequence)
-		rig.sweep()
+		rig.sweepTogether()
 
 		if dropped := rig.count(hourExpired); dropped != copies {
 			t.Fatalf("envoy_role_kept_expired_total rose by %d, want %d", dropped, copies)
@@ -2660,6 +2666,16 @@ func TestAKeptCopyWakesItsRoleUntilTaken(t *testing.T) {
 				}
 			}
 		}
+		// The route's two reports go out on its reporter's goroutines (wakeReporter.report), and
+		// publishWakeReport sends a report again after an attempt that failed: an attempt the stream
+		// stored but did not acknowledge within wakeReportAttempt is stored a second time. A report
+		// holds its slot of the reporter until publishWakeReport has returned, so once the reporter
+		// holds no slot, that retry can no longer come, and the count below is every report the
+		// route's keeps raised.
+		testwait.Until(t, "the route's wake reporter to hold no slot, so that no keep's report can be sent again", func() (int, bool) {
+			held := len(first.route.wakes.slots)
+			return held, held == 0
+		})
 		for role, want := range map[string]int{routed: 1, taken: 1, laned: 0, outbox: 0} {
 			if got := rig.keepWakes(role); len(got) != want {
 				t.Fatalf("role %s has %d wake reports no sweep raised, want %d: %v", role, len(got), want, got)

@@ -220,9 +220,7 @@ func (r *roleActRig) deliver(t *testing.T, role, key string) contracts.Envelope 
 	t.Helper()
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, key)
 	coreNATSDeliveryHandler(r.cfg)(&natsgo.Msg{Data: marshalListenerEnvelope(t, item)})
-	if !r.cfg.roleForwards.wait(testwait.Context(t)) {
-		t.Fatalf("%d role forwards were still outstanding when the test's waits gave up", r.cfg.roleForwards.outstanding())
-	}
+	r.cfg.roleForwards.settled(t)
 	return item
 }
 

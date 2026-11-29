@@ -4143,14 +4143,12 @@ func wireTestRoleForwarder(t *testing.T, cfg listenerDeliveryHandlerConfig) list
 	return wireRoleForwarder(cfg)
 }
 
-// settled waits until every forward the forwarder holds has been reported, within 20 s: a test
-// reads what a forward did after it, since the forwarder publishes and reports off the handler.
+// settled waits until every forward the forwarder holds has been reported: a test reads what a
+// forward did after it, since the forwarder publishes and reports off the handler.
 func (f *roleForwarder) settled(t *testing.T) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	if !f.wait(ctx) {
-		t.Fatalf("%d role forwards were still outstanding after 20s", f.outstanding())
+	if !f.wait(testwait.Context(t)) {
+		t.Fatalf("%d role forwards were still outstanding when the shared wait gave up", f.outstanding())
 	}
 }
 

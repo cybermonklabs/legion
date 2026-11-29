@@ -454,9 +454,7 @@ func TestADispatchDeliverysKeptCopyEndsWithANoticeToDispatch(t *testing.T) {
 // hold that forward, so the copy may have reached the session that held the role then.
 func (r *hourRig) writeForwardClaim(role string, seq uint64) {
 	r.t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	current, err := r.client().ReadKeptRoleCursor(ctx, role)
+	current, err := r.client().ReadKeptRoleCursor(r.ctx, role)
 	if err != nil {
 		r.t.Fatalf("read role %s's drain cursor: %v", role, err)
 	}
@@ -464,7 +462,7 @@ func (r *hourRig) writeForwardClaim(role string, seq uint64) {
 	if err != nil {
 		r.t.Fatalf("encode the forward's claim: %v", err)
 	}
-	if _, err := r.client().PublishCursorAt(ctx, bus.KeptRoleCursorSubject(role), body, current.Sequence); err != nil {
+	if _, err := r.client().PublishCursorAt(r.ctx, bus.KeptRoleCursorSubject(role), body, current.Sequence); err != nil {
 		r.t.Fatalf("write the forward's claim of the copy at %d: %v", seq, err)
 	}
 }
