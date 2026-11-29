@@ -31,11 +31,12 @@ STATE_JSON is a saved body of `GET /legion/v1/state`. It maps each claim token t
 the agent of a key on that role's step), each of those a claim with `token` and `session`. The
 token is read from the claim, never composed from the issue and the role: two claims of one issue
 can hold one role, and a token ends in its agent's name, which need not be the role of its
-step. A state from a daemon below contract 222 names no `token`, and a claim there is mapped by
-`locator.claim` while it holds a process, and otherwise reported as unknown. The project
-controller's own claim, `legion-<project token>-controller`, maps to `controllerLocator.sessionId`
-(`daemon.project` is the project token): its wake takes no token and never waits, but the session
-it starts reads its context like any other.
+step. A state served below the contract of the daemon API's `stranded-token` entry, by a daemon
+from before that entry or to a caller that asks at an earlier contract, names no `token`, and a
+claim there is mapped by `locator.claim` while it holds a process, and otherwise reported as
+unknown. The project controller's own claim, `legion-<project token>-controller`, maps to
+`controllerLocator.sessionId` (`daemon.project` is the project token): its wake takes no token and
+never waits, but the session it starts reads its context like any other.
 
 What counts where, and why the two differ:
 

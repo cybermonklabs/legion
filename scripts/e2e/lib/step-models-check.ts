@@ -11,7 +11,8 @@ import { dirname, isAbsolute, resolve } from "node:path";
 //     --daemon-log <file> --agents <file> [--lower-one]
 //
 // Each `--steps` file is what `dispatch steps --issue <KEY>` printed, in `--issue` order. The
-// `--agents` file gives each claim its harness, its transcript and its setModel, and a claim that
+// `--agents` file gives each claim its harness, its transcript and its setModel, the model of the
+// role its name ends in, with a number after it for a second agent of one role, and a claim that
 // runs steps of other roles, a keyed agent, its setModelByRole (agentsOf).
 
 /** The two harnesses an agents file names: Oh My Pi and Claude Code. */
@@ -368,21 +369,33 @@ interface Agent {
   harness: Harness;
   transcript: string;
   /**
-   * The model the settings give the claim's role, the role its name ends in, with a number after
-   * it for a second agent of one role (`…-implementer-2`).
+   * The model the settings give each role whose steps the claim runs, by the role a step record
+   * names: the claim's setModel under its own role, the role its name ends in, with a number after
+   * it for a second agent of one role (`…-implementer-2`), and each role of its setModelByRole, as
+   * a keyed agent of `implementer:a tester:a` runs the tester's step in the implementer's claim. A
+   * role the claim's setModelByRole names takes that model, its own role too.
    */
-  setModel: string;
-  /**
-   * The model the settings give each other role whose steps the claim runs, as a keyed agent of
-   * `implementer:a tester:a` runs the tester's step in the implementer's claim. Empty where the
-   * file gives none.
-   */
-  setModelByRole: Map<string, string>;
+  models: Map<string, string>;
 }
 
 /**
+ * A claim token of an issue's agent, `legion-<project>-<issue project>-<number>-<name>`. None of
+ * the parts before the name holds a `-`, so the name, the role of the agent's first step with a
+ * number after it for a second agent of one role, is everything after the fourth one, and may hold
+ * a `-` of its own (the daemon's `claim.Token.Cut`).
+ */
+const CLAIM_NAME = /^legion-[^-]+-[^-]+-[^-]+-(.+)$/;
+
+/**
+ * The name of a second or later agent of one role: the role, a `-` and the agent's number, from 2
+ * (the daemon's `claim.NumberedAgentName`), such as `implementer-2`.
+ */
+const NUMBERED_AGENT = /^(.+)-(?:[2-9]|[1-9][0-9]+)$/;
+
+/**
  * The agents file. A relative transcript path is read from the file's own directory. A claim's
- * setModelByRole, where it gives one, is an object from a role to the model of that role.
+ * setModelByRole, where it gives one, is an object from a role to the model of that role. Each
+ * claim is a claim token of an issue's agent (CLAIM_NAME), whose name its setModel is the model of.
  */
 function agentsOf(path: string): Map<string, Agent> {
   const text = readText(path, "the agents file");
@@ -403,6 +416,12 @@ function agentsOf(path: string): Map<string, Agent> {
         `the agents file ${path} does not give ${claim} a harness of omp or claude, a transcript and a setModel`,
       ]);
     }
+    const name = CLAIM_NAME.exec(claim)?.[1];
+    if (name === undefined) {
+      throw new Unknown([
+        `the agents file ${path} names ${claim}, which is no claim token of an issue's agent, legion-<project>-<issue>-<name>`,
+      ]);
+    }
     const byRole = agent.setModelByRole === undefined ? {} : object(agent.setModelByRole);
     if (
       byRole === null ||
@@ -412,13 +431,25 @@ function agentsOf(path: string): Map<string, Agent> {
         `the agents file ${path} gives ${claim} a setModelByRole that is no object of roles and models`,
       ]);
     }
+    // The roles of the steps the claim runs in its own role: the role its name ends in, the name
+    // with the number of a second agent of one role cut off (`implementer-2` runs the steps of the
+    // implementer), and for the architect the owner's acceptance too, a step of the role
+    // `acceptance` that the tree's architect works (`plan.RunsAs` and `phase.RoleFor` in
+    // packages/daemon). A name that ends in such a number is a role of its own where no role is the
+    // name before the number (`claim.NumberedAgentRole`), so the whole name stays one of them.
+    const numberedRole = NUMBERED_AGENT.exec(name)?.[1];
+    const ownRoles = numberedRole === undefined ? [name] : [name, numberedRole];
+    if (name === "architect") ownRoles.push("acceptance");
+    const setModel = agent.setModel;
     agents.set(claim, {
       harness: agent.harness,
       transcript: isAbsolute(agent.transcript)
         ? agent.transcript
         : resolve(dirname(path), agent.transcript),
-      setModel: agent.setModel,
-      setModelByRole: new Map(Object.entries(byRole) as Array<[string, string]>),
+      models: new Map([
+        ...ownRoles.map((role): [string, string] => [role, setModel]),
+        ...(Object.entries(byRole) as Array<[string, string]>),
+      ]),
     });
   }
   if (agents.size === 0) throw new Unknown([`the agents file ${path} names no claim`]);
@@ -713,14 +744,19 @@ type Verdict = "PASS" | "FAIL" | "UNKNOWN";
 
 /**
  * The four things a taken step must show, on the counts `--lower-one` may have lowered. Its set
- * model is held to the model the settings give the step's own role: that role's model in the
- * agent's setModelByRole, else the agent's setModel.
+ * model is held to the model the settings give the step's own role, as the agents file gives it to
+ * the step's claim (Agent.models). Where the file gives that claim no model of the step's role, the
+ * set model is held to none, and the step is UNKNOWN unless another of the four fails it: the
+ * model of the claim's own role is not the model of the role of a keyed agent's other step.
  */
 function judge(comparison: string, taken: Judged, window: Window, lowerOne: boolean): string[] {
   const { step, agent } = taken;
   const faults: string[] = [];
-  const settings = agent.setModelByRole.get(step.role) ?? agent.setModel;
-  if (step.setModel !== settings) {
+  const unknowns: string[] = [];
+  const settings = agent.models.get(step.role);
+  if (settings === undefined) {
+    unknowns.push(`the agents file gives ${step.agent} no model of the role ${step.role}`);
+  } else if (step.setModel !== settings) {
     faults.push(
       `its set model is ${step.setModel ?? "-"}, and the settings give its role ${settings}`
     );
@@ -743,14 +779,19 @@ function judge(comparison: string, taken: Judged, window: Window, lowerOne: bool
   }
   // Each line of a taken step names its harness, so a pass shows each harness it covered.
   const head = `${comparison}: harness ${agent.harness}: ${stepName(step)}`;
-  if (faults.length > 0) return faults.map((fault) => `FAIL: ${head}: ${fault}`);
+  if (faults.length > 0 || unknowns.length > 0) {
+    return [
+      ...faults.map((fault) => `FAIL: ${head}: ${fault}`),
+      ...unknowns.map((reason) => `UNKNOWN: ${head}: ${reason}`),
+    ];
+  }
   return [`PASS: ${head}: ${countsText(answers ?? [])}`];
 }
 
 /**
  * One comparison. For each harness, it takes the first step that `takes` accepts on its end read,
  * in `--issue` order and then in printed order. It holds that step to the four things. A harness
- * with no such step is UNKNOWN.
+ * with no such step is UNKNOWN, and so is one whose step is UNKNOWN and fails nothing.
  */
 function compare(
   comparison: string,
@@ -773,6 +814,7 @@ function compare(
     lines.push(...judge(comparison, taken, taken.window, lowerOne));
   }
   const failed = lines.some((line) => line.startsWith("FAIL: "));
+  if (lines.some((line) => line.startsWith("UNKNOWN: "))) unknown = true;
   return { lines, verdict: failed ? "FAIL" : unknown ? "UNKNOWN" : "PASS" };
 }
 

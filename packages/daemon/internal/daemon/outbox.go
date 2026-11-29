@@ -3563,12 +3563,13 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				return fmt.Errorf("start %s of %s: %w", payload.Role, issue.Key, held.RuleHoldError())
 			}
 		}
-		// The step this start is for, as the fences above read it, goes with the acts that make
-		// the claim ready for it and record its agent (stepStanding). The first of them to pass
-		// under the machine's lock judges it again there and commits the start, since a move or a
-		// later entry can commit between that read and that lock; a later act judges nothing
+		// The work this start is for, as the fences above read it, goes with the acts that make
+		// the claim ready for it and record its agent (stepStanding): the step of a phase entry, or
+		// the look of the issue's production check. The first of them to pass under the machine's
+		// lock judges it again there and commits the start, since a move, a later entry, a report or
+		// the look's bound can commit between that read and that lock; a later act judges nothing
 		// (supervise.Standing).
-		standing := r.stepStanding(ctx, row, payload)
+		standing := r.stepStanding(ctx, row, payload, token)
 		// The agent this start is a run of (startAgent), one value for every act of the start that
 		// reads it: the one that makes the claim ready for the step, the record of the agent on a
 		// running claim, and the decision that brings the claim back.
@@ -3586,16 +3587,18 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		work := supervise.StartWork{Phase: payload.Phase, Generation: payload.Generation, BringsBack: payload.BringsBack(), Agent: agent,
 			LeaveSession: payload.LeaveSession}
 		// The claim is readied for the start before anything brings it back (prepareClaimForStep):
-		// it takes the role of the step the start is for where it holds another, and its process
-		// stops where its session is another agent's or one the start leaves, so the steps of one
-		// key, one claim, can follow one another across roles and agents. A step the issue left
-		// after the fences above read it and before the first of those acts is no step to ready a
-		// claim for: the machine refuses it under its lock, and the row finishes without acting,
-		// since the start of the step the issue stands in now readies the claim for that one.
+		// it takes the role of the step or the production check's look the start is for where it
+		// holds another, and its process stops where its session is another agent's or one the
+		// start leaves, so the steps of one key, one claim, can follow one another across roles and
+		// agents. A step the issue left, or a look that ended, after the fences above read it and
+		// before the first of those acts is no work to ready a claim for: the machine refuses it
+		// under its lock, and the row finishes without acting, since the start of the step the
+		// issue stands in now readies the claim for that one, and the check answers a look that
+		// ended.
 		if found {
 			if err := r.prepareClaimForStep(standing, machine, row, issue, token, payload, work); errors.Is(err, supervise.ErrStepLeft) {
-				r.log.Info("outbox start serves a step its issue left before its claim was readied for it; finished without acting", "row", row.ID,
-					"issue", issue.Key, "phase", payload.Phase, "entry", payload.Entry, "role", payload.Role, "claim", token, "agent", agent)
+				r.log.Info("outbox start serves a step its issue left, or a look that ended, before its claim was readied for it; finished without acting", "row", row.ID,
+					"issue", issue.Key, "phase", payload.Phase, "entry", payload.Entry, "look", payload.CheckLook, "role", payload.Role, "claim", token, "agent", agent)
 				return nil
 			} else if err != nil {
 				return err
@@ -3706,15 +3709,16 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// A claim that runs a process and records no agent of its session — one a release before
 		// that record started — takes this start's agent, whose task goes to that process, so a
 		// later start of another agent starts that one in a new session (prepareClaimForStep)
-		// rather than in this one (supervise.Machine.TakeSessionFor). It is asked with the step's
-		// standing: a running claim of the step's role whose session records no agent is neither
-		// suspended nor given a role above (prepareClaimForStep), so this is the start's first act
-		// to judge it, and a move or a later entry that committed since the fences above leaves the
-		// claim recording no agent, and the start finishes here without acting: its task would be
-		// refused at its delivery in any case.
+		// rather than in this one (supervise.Machine.TakeSessionFor). It is asked with the start's
+		// standing (stepStanding): a running claim of the role of the start's step or look whose
+		// session records no agent is neither suspended nor given a role above
+		// (prepareClaimForStep), so this is the start's first act to judge it, and a move or a later
+		// entry, or the end of the look, that committed since the fences above leaves the claim
+		// recording no agent, and the start finishes here without acting: a step's task would be
+		// refused at its delivery in any case, and the check answers a look that ended.
 		if err := machine.TakeSessionFor(standing, agent); errors.Is(err, supervise.ErrStepLeft) {
-			r.log.Info("outbox start serves a step its issue left before the running claim took its agent; finished without acting", "row", row.ID,
-				"issue", issue.Key, "phase", payload.Phase, "entry", payload.Entry, "role", payload.Role, "claim", token, "agent", agent)
+			r.log.Info("outbox start serves a step its issue left, or a look that ended, before the running claim took its agent; finished without acting", "row", row.ID,
+				"issue", issue.Key, "phase", payload.Phase, "entry", payload.Entry, "look", payload.CheckLook, "role", payload.Role, "claim", token, "agent", agent)
 			return nil
 		} else if err != nil {
 			return fmt.Errorf("record the agent of the session of claim %s: %w", token, err)
@@ -3944,8 +3948,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			if err := r.settleKept(ctx, row, payload, gave); err != nil {
 				return err
 			}
+			running := machine.Claim()
 			if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("start-running:%s:%d", token, row.ID),
-				intake.ClaimReady{Issue: issue.Key, Role: payload.Role, Launch: machine.Claim().Generation, Paced: true}, r.handlers...); err != nil {
+				intake.ClaimReady{Issue: issue.Key, Role: payload.Role, Claim: running.Token, Launch: running.Generation, Paced: true}, r.handlers...); err != nil {
 				return fmt.Errorf("tell the running architect of %s its issues: %w", issue.Key, err)
 			}
 		}
@@ -5742,25 +5747,34 @@ func (r *outbox) checkLookHolds(ctx context.Context, row record.OutboxRow, paylo
 	if err != nil {
 		return nil, err
 	}
-	var why string
-	switch {
-	case check == nil:
-		why = "the issue has no production check"
-	case record.InWorkflow(issue):
-		why = fmt.Sprintf("the issue runs again (%s, %s)", issue.Phase, issue.Status)
-	case !check.Open():
-		why = fmt.Sprintf("the check closed as %s", check.Outcome)
-	case !check.NamedBy(payload.CheckOpenedAt):
-		why = fmt.Sprintf("the check it names was replaced by the one opened %s", check.OpenedAt.UTC().Format(time.RFC3339))
-	case check.Looks != payload.CheckLook:
-		why = fmt.Sprintf("the check is at look %d", check.Looks)
-	case !check.LookOpen:
-		why = "the look has ended"
-	default:
+	why := lookEnded(issue, check, payload)
+	if why == "" {
 		return check, nil
 	}
 	r.log.Info("production check start finishes without acting", "row", row.ID, "issue", row.Issue, "look", payload.CheckLook, "why", why)
 	return nil, nil
+}
+
+// lookEnded is why the look a check start row (payload) names is no longer one to start in issue,
+// whose production check is check (nil for none), and "" while it is: the one judgment of it, which
+// the outbox's run of the row logs from (checkLookHolds) and the judgment again under a machine's
+// lock reads (lookStands), so neither can hold a look the other ends.
+func lookEnded(issue record.Issue, check *record.ProductionCheck, payload record.SuperviseRequest) string {
+	switch {
+	case check == nil:
+		return "the issue has no production check"
+	case record.InWorkflow(issue):
+		return fmt.Sprintf("the issue runs again (%s, %s)", issue.Phase, issue.Status)
+	case !check.Open():
+		return fmt.Sprintf("the check closed as %s", check.Outcome)
+	case !check.NamedBy(payload.CheckOpenedAt):
+		return fmt.Sprintf("the check it names was replaced by the one opened %s", check.OpenedAt.UTC().Format(time.RFC3339))
+	case check.Looks != payload.CheckLook:
+		return fmt.Sprintf("the check is at look %d", check.Looks)
+	case !check.LookOpen:
+		return "the look has ended"
+	}
+	return ""
 }
 
 // checkLookHeld is a check start that met a hold of the check's own role: a suspension of the

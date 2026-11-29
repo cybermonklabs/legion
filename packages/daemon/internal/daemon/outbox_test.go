@@ -2653,7 +2653,7 @@ func TestTerminalReplayAppliesPersistedReadyFactOnce(t *testing.T) {
 	if err := restarted.replayTerminal(context.Background(), []supervise.Claim{persisted}, bootTimeout); err != nil {
 		t.Fatalf("repeat replay persisted ready claim: %v", err)
 	}
-	if got := handler.facts(); len(got) != 1 || got[0] != (intake.ClaimReady{Issue: persisted.Issue, Role: persisted.Role, Launch: persisted.Generation}) {
+	if got := handler.facts(); len(got) != 1 || got[0] != (intake.ClaimReady{Issue: persisted.Issue, Role: persisted.Role, Claim: persisted.Token, Launch: persisted.Generation}) {
 		t.Fatalf("ready facts = %#v, want exactly one replayed ClaimReady", got)
 	}
 }

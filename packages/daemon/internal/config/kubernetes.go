@@ -20,8 +20,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/util/validation"
 
-	"github.com/sjawhar/envoy/natsurl"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -741,20 +739,17 @@ func isASCII(s string) bool {
 // strings.ToLower folds `İ` (U+0130) to `i` and the Kelvin sign (U+212A) to `k`, so the lower-cased
 // name would pass while the value kept, as written, is one no node's resolver resolves; and an
 // HTTP client maps `ſ` (U+017F) or a full-width `ｌｏｃａｌｈｏｓｔ` to localhost (UTS-46) where no
-// ASCII comparison does. It quotes the host only when u holds no user name or password and no "@"
-// past its host: url.Parse splits the userinfo at the authority's last "@", so a password holding
-// a bare "@" (`http://user:p@ssword`) leaves its tail as the host, and a credential holding a "/",
-// "?" or "#" written as the user leaves its head there. Such a URL is named by key alone, as
-// refuseNonASCIIValue names a value written whole.
+// ASCII comparison does. It names the host by its key alone, never as written: a host that is no
+// ASCII name fits no grammar of the key, and url.Parse splits the userinfo at the authority's last
+// "@", so a password holding a bare "@" (`http://user:p@ssword`) leaves its tail as the host, and a
+// credential holding a "/", "?" or "#" written as the user leaves its head there; a token pasted
+// beside a character that is not ASCII is printed by no escape either. refuseNonASCIIValue names a
+// value written whole the same way.
 func refuseNonASCIIHost(key string, u *url.URL) error {
-	host := u.Hostname()
-	if isASCII(host) {
+	if isASCII(u.Hostname()) {
 		return nil
 	}
-	if u.User != nil || natsurl.UserinfoPastHost(u) {
-		return fmt.Errorf("%s must be an IP address or an ASCII DNS name; it holds a character that is not ASCII", key)
-	}
-	return fmt.Errorf("%s must be an IP address or an ASCII DNS name; got %+q", key, host)
+	return fmt.Errorf("%s must be an IP address or an ASCII DNS name; it holds a character that is not ASCII", key)
 }
 
 // refuseNonASCIIValue is refuseNonASCIIHost for value, a host as the operator wrote it whole
@@ -1017,7 +1012,9 @@ const defaultServiceAccount = "default"
 // runtime.kubernetes.pod.service_account, or defaultServiceAccount where the file sets none, since
 // the bucket's grant to that account would reach every issue pod of the deployment. Nor may it be
 // pod.ControllerServiceAccount, the controller's own account where the file names one, since the
-// grant would then reach the controller's pod.
+// grant would then reach the controller's pod. An account such a refusal names is quoted only
+// where it holds no token's run (tokenShaped): a ServiceAccount's name is lower-case, and a
+// lower-case token, such as a hex key, fits it.
 func readCacheBucket(fields map[string]*yaml.Node, key string, pod PodConfig) (bucket, account string, err error) {
 	podAccount := pod.ServiceAccount
 	if bucket, err = optionalString(fields["bucket"], key+".bucket"); err != nil {
@@ -1035,6 +1032,10 @@ func readCacheBucket(fields map[string]*yaml.Node, key string, pod PodConfig) (b
 	if err := serviceAccountName(key+".service_account", account); err != nil {
 		return "", "", err
 	}
+	named := " " + strconv.Quote(account)
+	if tokenShaped(account) {
+		named = ""
+	}
 	switch {
 	case bucket == "" && account == "":
 		return "", "", nil
@@ -1045,12 +1046,12 @@ func readCacheBucket(fields map[string]*yaml.Node, key string, pod PodConfig) (b
 	case !workspace.ValidBucketName(bucket):
 		return "", "", fmt.Errorf("%s must be a Cloud Storage bucket's name: 3 to 222 lowercase letters, digits, dashes, underscores and dots, beginning and ending with a letter or a digit, with 1 to 63 of them between two dots", wordNamed(key+".bucket", bucket))
 	case podAccount != "" && account == podAccount:
-		return "", "", fmt.Errorf("%s.service_account %q must differ from %s.service_account, the account the issue pods run as: the bucket's grant to it would reach every issue pod", key, account, podKey)
+		return "", "", fmt.Errorf("%s.service_account%s must differ from %s.service_account, the account the issue pods run as: the bucket's grant to it would reach every issue pod", key, named, podKey)
 	case podAccount == "" && account == defaultServiceAccount:
 		return "", "", fmt.Errorf("%s.service_account %q must differ from the account the issue pods run as, the namespace's %s while %s.service_account is unset: the bucket's grant to it would reach every issue pod",
 			key, account, defaultServiceAccount, podKey)
 	case pod.ControllerServiceAccount != "" && account == pod.ControllerServiceAccount:
-		return "", "", fmt.Errorf("%s.service_account %q must differ from %s.controller_service_account, the account the controller's pod runs as: the bucket's grant to it would reach the controller's pod", key, account, podKey)
+		return "", "", fmt.Errorf("%s.service_account%s must differ from %s.controller_service_account, the account the controller's pod runs as: the bucket's grant to it would reach the controller's pod", key, named, podKey)
 	}
 	return bucket, account, nil
 }
@@ -1168,10 +1169,15 @@ func readSandbox(value *yaml.Node, storageClass string) (SandboxConfig, error) {
 			return SandboxConfig{}, err
 		}
 		for index, issue := range named {
+			earlier := slices.Index(settled.CanaryIssues, issue)
 			switch {
 			case !claim.IsIssueKey(issue):
 				return SandboxConfig{}, fmt.Errorf("%s is not an issue key, such as LEGION-208", entryNamed(key, index, issue))
-			case slices.Contains(settled.CanaryIssues, issue):
+			case earlier >= 0 && tokenShapedInAnyCase(issue):
+				// An issue key takes capitals and no bound on its length, so an upper-case token
+				// with a "-" and a number after it fits it: such an entry is named by its place.
+				return SandboxConfig{}, fmt.Errorf("%s entry %d names the issue entry %d names: an issue is named once", key, index+1, earlier+1)
+			case earlier >= 0:
 				return SandboxConfig{}, fmt.Errorf("%s names %s twice", key, issue)
 			}
 			settled.CanaryIssues = append(settled.CanaryIssues, issue)
@@ -1697,7 +1703,7 @@ func readPodEnv(value *yaml.Node) (map[string]string, error) {
 				key, i/2+1, podKey)
 		}
 		if name == runtime.SpendAttributesVariable {
-			if why := runtime.SpendAttributesRefusal(text); why != "" {
+			if why := spendAttributesRefusal(text); why != "" {
 				return nil, fmt.Errorf("%s sets %s to %s: %s", key, name, spendAttributesRule, why)
 			}
 		}
@@ -1791,7 +1797,12 @@ func readPodVolumes(value *yaml.Node) ([]corev1.Volume, error) {
 			}); other >= 0 {
 				// The kubelet mounts a PersistentVolume once per pod, from whichever of the two volume
 				// specs it reads last, so one volume's read_only would silently decide the other's.
-				return nil, fmt.Errorf("%s.persistent_volume_claim.name %s is the claim of %s[%d] too: mount the one volume at each path (volume_mounts takes sub_path) instead of naming the claim twice", field, claim.ClaimName, key, other)
+				claimNamed := " " + claim.ClaimName
+				if tokenShaped(claim.ClaimName) {
+					// A claim's name is lower-case, and a lower-case token fits it.
+					claimNamed = ""
+				}
+				return nil, fmt.Errorf("%s.persistent_volume_claim.name%s is the claim of %s[%d] too: mount the one volume at each path (volume_mounts takes sub_path) instead of naming the claim twice", field, claimNamed, key, other)
 			}
 		}
 		volumes = append(volumes, volume)
@@ -2152,6 +2163,11 @@ func readPodMounts(value *yaml.Node, volumes []corev1.Volume) ([]corev1.VolumeMo
 			return nil, fmt.Errorf("%s.mount_path must be a clean absolute path", field)
 		}
 		if earlier, taken := mountedBy[mount.MountPath]; taken {
+			// A clean absolute path is the key's one grammar, which "/" and a token fit, so the
+			// path is named only where it has a path's shape (pathShape).
+			if !pathShape(mount.MountPath) {
+				return nil, fmt.Errorf("%s.mount_path is also %s's", field, earlier)
+			}
 			return nil, fmt.Errorf("%s.mount_path %s is also %s's", field, mount.MountPath, earlier)
 		}
 		mountedBy[mount.MountPath] = field
@@ -2232,7 +2248,14 @@ func requestsUnderLimits(prefix string, settled Reservation) error {
 	} {
 		request, limit := resource.MustParse(bound.request), resource.MustParse(bound.limit)
 		if request.Cmp(limit) > 0 {
-			return fmt.Errorf("%s.%s %s exceeds %s %s", prefix, bound.requestKey, bound.request, bound.limitKey, bound.limit)
+			// A quantity of many digits holds a token's run, which a refusal never prints.
+			named := func(quantity string) string {
+				if tokenShapedInAnyCase(quantity) {
+					return ""
+				}
+				return " " + quantity
+			}
+			return fmt.Errorf("%s.%s%s exceeds %s%s", prefix, bound.requestKey, named(bound.request), bound.limitKey, named(bound.limit))
 		}
 	}
 	return nil
@@ -2386,6 +2409,11 @@ func readSessionDatabase(value *yaml.Node) (ompsessions.Database, error) {
 		return ompsessions.Database{}, fmt.Errorf("%s.impersonate_service_account must be a Google service account's email, such as <name>@<project>.iam.gserviceaccount.com", sessionDatabaseKey)
 	}
 	if database.User != login {
+		// The login is the account's email, which holds no bound on its name, so it is quoted only
+		// where it holds no token's run.
+		if tokenShaped(login) {
+			return ompsessions.Database{}, fmt.Errorf("%s.user must be Cloud SQL's IAM login for the service account impersonate_service_account names, its email without .gserviceaccount.com", sessionDatabaseKey)
+		}
 		return ompsessions.Database{}, fmt.Errorf("%s.user must be %q: Cloud SQL's IAM login for the service account impersonate_service_account names is its email without .gserviceaccount.com", sessionDatabaseKey, login)
 	}
 	return database, nil
@@ -2685,6 +2713,11 @@ func checkPodReachable(cfg Config) error {
 		}
 		// By its scheme and host alone: the refusal is about the host, and the URL's userinfo is
 		// where these keys take a credential, which `legion stop` prints this error with.
+		// The scheme and the port are named only where neither holds a token's run: url.Parse
+		// takes any scheme of letters, digits, "+", "-" and ".", and a port of any digits.
+		if !keyShape(parsed.Scheme) || tokenShaped(parsed.Port()) {
+			return fmt.Errorf("%s %s; name the host pods reach it at when runtime is kubernetes", address.key, why)
+		}
 		named := (&url.URL{Scheme: parsed.Scheme, Host: parsed.Host}).String()
 		return fmt.Errorf("%s %s %s; name the host pods reach it at when runtime is kubernetes", address.key, named, why)
 	}

@@ -54,8 +54,9 @@
 --   PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1 <<'SQL'
 --   begin;
 --   update outbox set payload = payload - 'claim'
---   where kind in ('supervise', 'issue_bundle', 'update_ask', 'hook_prompt', 'merge_forward', 'controller_notice') and payload ? 'claim';
+--   where kind in ('supervise', 'issue_bundle', 'update_ask', 'hook_prompt', 'merge_forward', 'phase_ended', 'controller_notice') and payload ? 'claim';
 --   update outbox set payload = payload - 'refusedPod' - 'leaveSession' where kind = 'supervise' and (payload ? 'refusedPod' or payload ? 'leaveSession');
+--   update outbox set payload = payload - 'oneAgent' where kind = 'merge_forward' and payload ? 'oneAgent';
 --   update claims set role = coalesce((select p.role from plan_steps p where p.issue = claims.issue and p.agent = substring(claims.token from '^legion-[^-]+-[^-]+-[0-9]+-(.+)$') and claims.token ~ '-(?:[2-9]|[1-9][0-9]+)$' order by p.generation, p.task, p.position limit 1), substring(token from '^legion-[^-]+-[^-]+-[0-9]+-(.+)$'))
 --   where role <> coalesce((select p.role from plan_steps p where p.issue = claims.issue and p.agent = substring(claims.token from '^legion-[^-]+-[^-]+-[0-9]+-(.+)$') and claims.token ~ '-(?:[2-9]|[1-9][0-9]+)$' order by p.generation, p.task, p.position limit 1), substring(token from '^legion-[^-]+-[^-]+-[0-9]+-(.+)$')) and substring(token from '^legion-[^-]+-[^-]+-[0-9]+-(.+)$') is distinct from (left(role, 32 - length(substring(token from '-(?:[2-9]|[1-9][0-9]+)$'))) || substring(token from '-(?:[2-9]|[1-9][0-9]+)$'));
 --   alter table plan_steps drop column if exists agent;
@@ -81,16 +82,17 @@
 --
 -- The update of the outbox is owed to the release before, not to the roll forward. This release
 -- names the claim a row acts on where the row's producer holds it: a supervise request, a release's
--- workspace check, an update round's ask, a hook's prompt and a merge forward's message each carry
--- the key claim (record.SuperviseRequest.Claim, IssueWorkspaceCheck.Claim, UpdateAsk.Claim,
--- HookPrompt.Claim and MergeForwardMessage.Claim), and so does a controller notice of a kind that
--- stands per claim, the provider-errors notice (ControllerNotice.Claim). The release before knows
--- no such key and decodes an outbox payload strictly (record.DecodeOutboxPayload,
--- DisallowUnknownFields), so a row still queued with it would fail its decode at every attempt and
--- retry until the roll forward. The update takes the key off each such row, and the release before
--- then acts on the claim of the row's role, as it did, and keys a notice by its issue and role.
--- Only the top-level key of those six kinds goes: a notice's update round names claims of its own
--- under the same key, which that release reads.
+-- workspace check, an update round's ask, a hook's prompt, a merge forward's message and the
+-- message that tells a worker the admission pass stopped that its phase ended each carry the key
+-- claim (record.SuperviseRequest.Claim, IssueWorkspaceCheck.Claim, UpdateAsk.Claim,
+-- HookPrompt.Claim, MergeForwardMessage.Claim and PhaseEnded.Claim), and so does a controller
+-- notice of a kind that stands per claim, the provider-errors notice (ControllerNotice.Claim). The
+-- release before knows no such key and decodes an outbox payload strictly
+-- (record.DecodeOutboxPayload, DisallowUnknownFields), so a row still queued with it would fail its
+-- decode at every attempt and retry until the roll forward. The update takes the key off each such
+-- row, and the release before then acts on the claim of the row's role, as it did, and keys a
+-- notice by its issue and role. Only the top-level key of those seven kinds goes: a notice's update
+-- round names claims of its own under the same key, which that release reads.
 --
 -- The update of a queued start's `refusedPod` and `leaveSession` is owed to the release before as
 -- well. This release marks a start a refused launch queues with the pod whose refusal queued it
@@ -98,6 +100,14 @@
 -- the session to leave (record.SuperviseRequest.LeaveSession), keys that release does not know and
 -- decodes strictly as it decodes `claim`, so the update takes them off each queued supervise row
 -- that carries them.
+--
+-- The update of a queued merge-forward review's `oneAgent` is owed to the release before as well.
+-- This release marks a review whose reviewer's agent works the step of the worker the review would
+-- tell beside the architect (record.MergeForwardMessage.OneAgent), and that review tells the
+-- architect alone; the release before knows no such key and decodes it strictly as it decodes
+-- `claim`, so the update takes it off each queued merge-forward row that carries it. That release
+-- then delivers the review as it writes one, telling the worker of the phase beside the architect:
+-- with each claim back in the role its token names, that worker's claim is not the reviewer's.
 --
 -- The update of claims is owed to the release before too. This release moves a claim to the role of
 -- the step its key works (supervise.Machine.Rerole writes claims.role), and the release before
