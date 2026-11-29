@@ -60,24 +60,7 @@ func (w *Watcher) servable() error {
 // refuses every read. Callers bound ctx, whose error it returns when ctx ends first: a bucket can
 // be unreachable.
 func (w *Watcher) WaitComplete(ctx context.Context) error {
-	for {
-		w.mu.RLock()
-		err, stopped, servable, changed := w.err, w.stopped, w.servable(), w.completeChanged
-		w.mu.RUnlock()
-		switch {
-		case err != nil:
-			return err
-		case servable == nil:
-			return nil
-		case stopped:
-			return fmt.Errorf("%s watcher stopped before a read of its bucket completed", w.name)
-		}
-		select {
-		case <-changed:
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
+	return w.waitFor(ctx, func() bool { return w.servable() == nil })
 }
 
 // WaitFollowing blocks until the copy follows its bucket (Following), and then returns nil: a caller
@@ -87,14 +70,23 @@ func (w *Watcher) WaitComplete(ctx context.Context) error {
 // as WaitComplete does, on the current watcher's terminal error (Err) and on a stop, and with ctx's
 // error when ctx ends first.
 func (w *Watcher) WaitFollowing(ctx context.Context) error {
+	return w.waitFor(ctx, func() bool { return w.following })
+}
+
+// waitFor is WaitComplete's and WaitFollowing's wait: it blocks until ready, read under mu, holds,
+// and then returns nil. Each reading takes ready together with the current watcher's terminal error
+// (Err), the stop and the channel wakeComplete closes, under mu, so no wake-up between the reading
+// and the wait is lost. The error is read first, then ready, then the stop, after which the watcher
+// arms nothing; ctx's error is returned when ctx ends first.
+func (w *Watcher) waitFor(ctx context.Context, ready func() bool) error {
 	for {
 		w.mu.RLock()
-		err, stopped, following, changed := w.err, w.stopped, w.following, w.completeChanged
+		err, stopped, done, changed := w.err, w.stopped, ready(), w.completeChanged
 		w.mu.RUnlock()
 		switch {
 		case err != nil:
 			return err
-		case following:
+		case done:
 			return nil
 		case stopped:
 			return fmt.Errorf("%s watcher stopped before a read of its bucket completed", w.name)
@@ -107,10 +99,10 @@ func (w *Watcher) WaitFollowing(ctx context.Context) error {
 	}
 }
 
-// wakeComplete wakes every WaitComplete waiter, which then reads the state the caller changed.
-// The caller holds mu for writing, so a waiter that took the channel before this reading of the
-// state is woken, and one that takes it after reads the new state with the channel that replaces
-// the closed one.
+// wakeComplete wakes every waiter of WaitComplete and WaitFollowing (waitFor), which then reads the
+// state the caller changed. The caller holds mu for writing, so a waiter that took the channel
+// before this reading of the state is woken, and one that takes it after reads the new state with
+// the channel that replaces the closed one.
 func (w *Watcher) wakeComplete() {
 	close(w.completeChanged)
 	w.completeChanged = make(chan struct{})
@@ -153,8 +145,8 @@ func (w *Watcher) Disconnected() {
 // re-read backoff that retired its read while the re-read waits (retire) needs one too once its
 // connection is closed: nats.go never opens a closed connection again, so the re-read would only
 // meet it, and no subscription is left whose end would record the close. Only such a watcher has no
-// subscription and no error while a re-read is armed, so the listener's caches, which have no
-// backoff, read as before. A stopped watcher needs nothing.
+// subscription and no error while a re-read is armed, so a watcher with no backoff, the listener's
+// caches among them, needs a read only in the first case. A stopped watcher needs nothing.
 func (w *Watcher) NeedsRead() bool {
 	w.mu.RLock()
 	defer w.mu.RUnlock()

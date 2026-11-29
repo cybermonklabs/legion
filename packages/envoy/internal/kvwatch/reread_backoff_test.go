@@ -21,8 +21,10 @@ var backoff = kvwatch.Backoff{First: 3 * time.Second, Max: 12 * time.Second}
 // A re-read that meets its watcher's connection closed ends the watcher. A watcher with a re-read
 // backoff keeps no subscription while the re-read waits, so no subscription's end tells it of the
 // close, and every later re-read would meet the same connection, which nats.go never opens again.
-// So the end is recorded (Err), no re-read is armed again, and a Rewatch on another connection reads
-// the bucket.
+// So NeedsRead says it needs a read once the connection is closed, before the re-read meets it (a
+// caller that repairs on NeedsRead, cistore.VerifyWatch's listing, makes it again at once), the
+// end is recorded (Err), no re-read is armed again, and a Rewatch on another connection reads the
+// bucket.
 func TestARereadThatMeetsItsConnectionClosedEndsTheWatcher(t *testing.T) {
 	uri := testnats.URL(t)
 	conn, kv := bucket(t, uri)
@@ -30,16 +32,24 @@ func TestARereadThatMeetsItsConnectionClosedEndsTheWatcher(t *testing.T) {
 	handle := scripted(kv, stallsAfter(0))
 	timers := &pending{}
 	now := newClock()
-	w := kvwatch.New("test cache", handle.handle(), newSeen(), kvwatch.WithAfterFunc(timers.afterFunc()), kvwatch.WithNow(now.Now),
-		kvwatch.WithStreamProbeInterval(0), kvwatch.WithRereadBackoff(backoff))
+	w := kvwatch.New("test cache", handle.handle(), newSeen(), kvwatch.WithAfterFunc(timers.afterFunc()),
+		kvwatch.WithScanIdleAfterFunc(timers.idleFunc()), kvwatch.WithNow(now.Now), kvwatch.WithStreamProbeInterval(0),
+		kvwatch.WithRereadBackoff(backoff))
 	t.Cleanup(w.Stop)
 	w.Start()
-	eventually(t, "the read's scan idle wait", func() bool { return len(timers.armed(kvwatch.BackoffScanIdleTimeout)) > 0 })
-	now.advance(kvwatch.BackoffScanIdleTimeout)
-	timers.last(t, kvwatch.BackoffScanIdleTimeout).fire()
+	eventually(t, "the read's scan idle wait", func() bool { return len(timers.idleWaits()) > 0 })
+	idle := timers.lastIdle(t)
+	now.advance(idle.delay)
+	idle.fire()
 	eventually(t, "the re-read of the timed-out scan to be armed", func() bool { return len(timers.armed(backoff.Wait(0))) > 0 })
+	if w.NeedsRead() {
+		t.Fatal("the watcher needs a read while its re-read is armed and its connection is open")
+	}
 
 	conn.Close()
+	if !w.NeedsRead() {
+		t.Fatal("the retired watcher whose connection closed does not need a read; its re-read would only meet the closed connection")
+	}
 	timers.last(t, backoff.Wait(0)).fire()
 	if err := w.Err(); err == nil || !strings.Contains(err.Error(), "connection closed") {
 		t.Fatalf("once its re-read met its connection closed, the watcher's Err is %v, want its end", err)
@@ -104,9 +114,9 @@ func TestARereadBackoffDoublesToItsCapAndStartsAgainOnceAReadCompletes(t *testin
 	into := newSeen()
 	arm := &armed{}
 	now := newClock()
-	// No wait of the backoff is the scan idle timeout, which the fake AfterFunc tells idle waits by.
-	w := kvwatch.New("test cache", handle.handle(), into, kvwatch.WithAfterFunc(arm.afterFunc()), kvwatch.WithNow(now.Now),
-		kvwatch.WithStreamProbeInterval(0), kvwatch.WithRereadBackoff(kvwatch.Backoff{First: 3 * time.Second, Max: 12 * time.Second}))
+	w := kvwatch.New("test cache", handle.handle(), into, kvwatch.WithAfterFunc(arm.afterFunc()), kvwatch.WithScanIdleAfterFunc(arm.idleFunc()),
+		kvwatch.WithNow(now.Now), kvwatch.WithStreamProbeInterval(0),
+		kvwatch.WithRereadBackoff(kvwatch.Backoff{First: 3 * time.Second, Max: 12 * time.Second}))
 	t.Cleanup(w.Stop)
 	idles := func() int {
 		arm.mu.Lock()

@@ -83,9 +83,9 @@ func WithAfterFunc(after AfterFunc) Option {
 }
 
 // WithScanIdleAfterFunc sets how the watcher arms a read's scan idle wait, in place of the AfterFunc
-// that arms its other waits (WithAfterFunc), so a test tells that wait from the others by what armed
-// it and not by its duration, which a re-read's wait can share: cistore.VerifyWatch's second re-read
-// waits 10 s, ScanIdleTimeout.
+// that arms its other waits (WithAfterFunc). It is how a test finds that wait: a fake takes the idle
+// waits through this hook and every other wait through WithAfterFunc, so it tells them apart by what
+// armed them, never by their duration or their order, which the other waits can share.
 func WithScanIdleAfterFunc(after AfterFunc) Option {
 	return func(w *Watcher) { w.idleAfter = after }
 }

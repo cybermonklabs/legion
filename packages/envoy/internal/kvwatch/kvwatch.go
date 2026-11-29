@@ -163,14 +163,14 @@ type Watcher struct {
 	stopped    bool
 	err        error
 	// completeChanged is closed, and replaced with an open channel, at every change that can end a
-	// wait (WaitComplete): a read that completed, a terminal error recorded, and the stop. A change
-	// that leaves a blocked waiter's reading as it was - a replacement watcher installed, whose
-	// copy is no more servable than before - wakes nobody, since such a waiter has already read
-	// err == nil, not stopped and a copy it cannot serve. A waiter takes the state and this channel
-	// together under mu, so a change made after that reading is already a wake-up it will see, and
-	// reads the state again on every wake-up, since being servable is not one-way. New makes it,
-	// and every replacement is made under mu, so it is never nil and no waiter blocks on a nil
-	// channel.
+	// wait (waitFor: WaitComplete, WaitFollowing): a read that completed, a terminal error recorded,
+	// and the stop. A change that leaves a blocked waiter's reading as it was - a replacement
+	// watcher installed, whose copy is no more servable than before - wakes nobody, since such a
+	// waiter has already read err == nil, not stopped and a copy it cannot serve. A waiter takes
+	// the state and this channel together under mu, so a change made after that reading is already
+	// a wake-up it will see, and reads the state again on every wake-up, since being servable is
+	// not one-way. New makes it, and every replacement is made under mu, so it is never nil and no
+	// waiter blocks on a nil channel.
 	completeChanged chan struct{}
 	// repairTimer is the armed wait left by a stop nobody asked for, and is the marker that such a
 	// stop is outstanding and not yet reported: a repair that worked, and an ordered Stop, clear

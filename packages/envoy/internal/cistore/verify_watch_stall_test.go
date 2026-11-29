@@ -19,7 +19,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
-	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -169,7 +168,7 @@ func (w *watchCount) count() int { return int(w.asked.Load()) }
 func TestAStalledVerifyReadMakesNoConsumerUntilItsReread(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
-	putStalledRequest(t, openVerifyingStore(t, conn))
+	writeVerifyRequest(t, openVerifyingStore(t, conn), stalledRequestSHA)
 	creates := testnats.FollowConsumerCreates(t, conn, "KV_"+bus.CIStateBucket)
 	verifyFilter := ".$KV." + bus.CIStateBucket + "." + verifyRequestKeys
 
@@ -178,12 +177,7 @@ func TestAStalledVerifyReadMakesNoConsumerUntilItsReread(t *testing.T) {
 	base := dispatchWriter(t, relayed).store.kv()
 	watches := &watchCount{KeyValue: base.WatchHandle()}
 	handle := bus.NewKeyValue(base.Legacy(), watches, base.Streams())
-	requests := NewVerifyWatch(logging.New("writer"))
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		requests.End(ctx)
-	})
+	requests := newVerifyWatch(t)
 
 	// followed says a listing found the copy following: a read completed, so the relay let a record
 	// through and no read stalled, and the count below would say nothing.
@@ -236,18 +230,10 @@ func TestAStalledVerifyReadMakesNoConsumerUntilItsReread(t *testing.T) {
 	}
 }
 
-// stalledRequestSHA is the head of the verify request putStalledRequest writes.
+// stalledRequestSHA is the head of the verify request the stall tests write (writeVerifyRequest),
+// so a read's scan has a record to wait for, one its server never sends on through
+// droppingDeliveries.
 var stalledRequestSHA = strings.Repeat("a", 40)
-
-// putStalledRequest writes a verify request through s, as the listener's summary loop does
-// (Store.requestVerify), so a read's scan has a record to wait for, one its server never sends on
-// through droppingDeliveries.
-func putStalledRequest(t *testing.T, s *Store) {
-	t.Helper()
-	if _, err := s.requestVerify(t.Context(), State{Owner: "stalled", Repo: "reads", Number: "1", SHA: stalledRequestSHA}, 1); err != nil {
-		t.Fatalf("write a verify request: %v", err)
-	}
-}
 
 // A connection that closes while a re-read waits is found by the next listing: the watcher retired
 // the read it is to re-read, so no subscription's end records the close, and its re-read, which
@@ -258,18 +244,13 @@ func putStalledRequest(t *testing.T, s *Store) {
 func TestAListingRepairsAWatchWhoseConnectionClosedWhileItsRereadWaited(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
-	putStalledRequest(t, openVerifyingStore(t, conn))
+	writeVerifyRequest(t, openVerifyingStore(t, conn), stalledRequestSHA)
 	relayed := testnats.Connect(t, droppingDeliveries(t, testnats.URL(t)))
 	t.Cleanup(relayed.Close)
 	waits := &fakeWaits{}
 	clock := &fakeClock{now: time.Unix(1_800_000_000, 0)}
-	requests := NewVerifyWatch(logging.New("writer"))
+	requests := newVerifyWatch(t)
 	requests.options = append(waits.options(), kvwatch.WithNow(clock.Now), kvwatch.WithStreamProbeInterval(0))
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		requests.End(ctx)
-	})
 
 	stalled, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()

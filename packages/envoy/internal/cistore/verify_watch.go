@@ -90,10 +90,12 @@ type verifyEntry struct {
 	created time.Time
 }
 
-// verifyRereads is the backoff of every walk of the bucket whole the watch makes again: each re-read
-// the watcher arms (kvwatch.WithRereadBackoff) and each attempt of a listing to make the watcher
-// again (repair). The n-th since the last read that completed, or since a listing last found the
-// copy following, waits verifyRereads.Wait(n): 5 s, doubled at each, never more than 2 minutes.
+// verifyRereads is the backoff of every walk of the bucket whole the watch makes again. Each re-read
+// the watcher arms (kvwatch.WithRereadBackoff) waits verifyRereads.Wait(n), the n-th counted from 0
+// since the last read that completed. A listing's attempts to make the watcher again (repair) are
+// spaced by it: the first is made at once, and each later one waits the backoff's next wait after
+// the attempt before it, Wait(0) after the first, Wait(1) after the second, and so on, until a
+// listing finds the copy following. Its waits are 5 s, doubled at each, never more than 2 minutes.
 var verifyRereads = kvwatch.Backoff{First: 5 * time.Second, Max: 2 * time.Minute}
 
 // verifyStaleBound is how long reads of the bucket's stream may fail without a break before the
@@ -146,11 +148,14 @@ func decodeVerifyRequest(entry kvwatch.Entry) (verifyEntry, bool, error) {
 // list answers every request the copy holds, oldest first, each carrying the identity of the stream
 // it was read in, within ctx. kv is the writer's handle, on the connection its process holds now:
 // the first listing makes the watcher on it, and a listing that finds the watcher ended, or its
-// copy in need of a read that nothing will begin (kvwatch.Watcher.NeedsRead), makes it again on
-// kv's connection (repair). A listing then waits, within ctx, until the copy follows its bucket
+// copy in need of a read that nothing will complete (kvwatch.Watcher.NeedsRead: no read under way
+// or armed, or a re-read armed that would only meet a closed connection), makes it again on kv's
+// connection (repair). A listing then waits, within ctx, until the copy follows its bucket
 // (kvwatch.Watcher.WaitFollowing): the watcher's first read, or the read a repair or a re-read
 // began, so a listing right after one answers once that read completes rather than at once with an
-// error. It answers an error when ctx ends while the copy does not follow its bucket.
+// error. It answers an error when ctx ends first, when the backoff holds a repair back, when the
+// watcher has ended, and when the copy stopped following again before the listing read it under
+// v.mu, the lock every cache hook takes.
 //
 // It forgets each request the bucket stored longer ago than its stream's MaxAge: the bucket expires
 // such a record with no delete marker, so no record would take it out of the copy, and every listing
@@ -171,6 +176,9 @@ func (v *VerifyWatch) list(ctx context.Context, kv bus.KeyValue) ([]contracts.CI
 	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
+	if !watcher.Following() {
+		return nil, errVerifyWatchDown
+	}
 	v.repairs, v.repairAt = 0, time.Time{}
 	now := v.clock()
 	stream := v.stream.UnixNano()
@@ -237,9 +245,9 @@ func (v *VerifyWatch) watcherOn(kv bus.KeyValue) (*kvwatch.Watcher, error) {
 
 // drop takes the request of key out of the copy where the copy holds it at exactly revision:
 // DoneVerifying has deleted it there, or found it gone. A request gone with no delete marker -- a
-// purge of its key, or its record expired -- brings the watcher no record that would take it out,
-// and every listing would answer it again until a read of the whole set. A newer request the copy
-// already holds stays; one the watcher has still to deliver comes after this.
+// purge of its key -- brings the watcher no record that would take it out, and every listing would
+// answer it again until a read of the whole set. A newer request the copy already holds stays; one
+// the watcher has still to deliver comes after this.
 func (v *VerifyWatch) drop(key string, revision uint64) {
 	v.mu.Lock()
 	defer v.mu.Unlock()

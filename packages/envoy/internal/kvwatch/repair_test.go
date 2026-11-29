@@ -17,10 +17,10 @@ import (
 // all. Each callback is kept, not just the last, because a real one can still run after a later
 // stop has armed its own: time.Timer.Stop does not wait for a callback already started. A test
 // that counts or fires its waits turns the stream probe off (kvwatch.WithStreamProbeInterval(0)),
-// whose waits it would otherwise record among them. A read's scan idle wait, armed for
-// kvwatch.ScanIdleTimeout or, with a re-read backoff, kvwatch.BackoffScanIdleTimeout, is kept apart
-// (idles), since every read arms one: waits, asked and fireIt count and fire the others, and
-// fireIdle fires the last idle wait.
+// whose waits it would otherwise record among them. A read's scan idle wait comes through its own
+// hook (idleFunc, kvwatch.WithScanIdleAfterFunc) and is kept apart (idles), since every read arms
+// one: waits, asked and fireIt count and fire the others, and fireIdle fires the last idle wait. A
+// watcher armed through an armed takes both hooks.
 type armed struct {
 	mu    sync.Mutex
 	delay time.Duration
@@ -33,12 +33,18 @@ func (a *armed) afterFunc() kvwatch.AfterFunc {
 	return func(d time.Duration, f func()) kvwatch.Timer {
 		a.mu.Lock()
 		defer a.mu.Unlock()
-		if d == kvwatch.ScanIdleTimeout || d == kvwatch.BackoffScanIdleTimeout {
-			a.idles = append(a.idles, f)
-			return (*armedTimer)(a)
-		}
 		a.delay = d
 		a.fires = append(a.fires, f)
+		return (*armedTimer)(a)
+	}
+}
+
+// idleFunc is the AfterFunc WithScanIdleAfterFunc takes.
+func (a *armed) idleFunc() kvwatch.AfterFunc {
+	return func(_ time.Duration, f func()) kvwatch.Timer {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		a.idles = append(a.idles, f)
 		return (*armedTimer)(a)
 	}
 }
@@ -159,7 +165,8 @@ func TestAWatcherRepairedAfterItsConsumerWentLogsOneWarn(t *testing.T) {
 	arm := &armed{}
 	logger, records := jsonLogger(t)
 	w := kvwatch.New("test cache", kv, into,
-		kvwatch.WithLogger(logger), kvwatch.WithAfterFunc(arm.afterFunc()), kvwatch.WithStreamProbeInterval(0))
+		kvwatch.WithLogger(logger), kvwatch.WithAfterFunc(arm.afterFunc()), kvwatch.WithScanIdleAfterFunc(arm.idleFunc()),
+		kvwatch.WithStreamProbeInterval(0))
 	w.Start()
 	eventually(t, "the first scan", w.Ready)
 
@@ -192,7 +199,8 @@ func TestAWatcherWhoseBucketIsGoneReportsOnlyWhenItsWaitPasses(t *testing.T) {
 	arm := &armed{}
 	logger, records := jsonLogger(t)
 	w := kvwatch.New("test cache", kv, newSeen(),
-		kvwatch.WithLogger(logger), kvwatch.WithAfterFunc(arm.afterFunc()), kvwatch.WithStreamProbeInterval(0))
+		kvwatch.WithLogger(logger), kvwatch.WithAfterFunc(arm.afterFunc()), kvwatch.WithScanIdleAfterFunc(arm.idleFunc()),
+		kvwatch.WithStreamProbeInterval(0))
 	w.Start()
 	eventually(t, "the first scan", w.Ready)
 
@@ -236,7 +244,8 @@ func TestAWatcherNothingRepairsLogsWhenItsMinutePasses(t *testing.T) {
 	arm := &armed{}
 	logger, records := jsonLogger(t)
 	w := kvwatch.New("test cache", kv, newSeen(),
-		kvwatch.WithLogger(logger), kvwatch.WithAfterFunc(arm.afterFunc()), kvwatch.WithStreamProbeInterval(0))
+		kvwatch.WithLogger(logger), kvwatch.WithAfterFunc(arm.afterFunc()), kvwatch.WithScanIdleAfterFunc(arm.idleFunc()),
+		kvwatch.WithStreamProbeInterval(0))
 	w.Start()
 	eventually(t, "the first scan", w.Ready)
 
@@ -272,7 +281,8 @@ func TestAWaitARepairClearedReportsNotTheNextStop(t *testing.T) {
 	arm := &armed{}
 	logger, records := jsonLogger(t)
 	w := kvwatch.New("test cache", kv, newSeen(),
-		kvwatch.WithLogger(logger), kvwatch.WithAfterFunc(arm.afterFunc()), kvwatch.WithStreamProbeInterval(0))
+		kvwatch.WithLogger(logger), kvwatch.WithAfterFunc(arm.afterFunc()), kvwatch.WithScanIdleAfterFunc(arm.idleFunc()),
+		kvwatch.WithStreamProbeInterval(0))
 	w.Start()
 	eventually(t, "the first scan", w.Ready)
 
@@ -316,7 +326,8 @@ func TestAWatcherStoppedOnPurposeLogsNeither(t *testing.T) {
 	arm := &armed{}
 	logger, records := jsonLogger(t)
 	w := kvwatch.New("test cache", kv, newSeen(),
-		kvwatch.WithLogger(logger), kvwatch.WithAfterFunc(arm.afterFunc()), kvwatch.WithStreamProbeInterval(0))
+		kvwatch.WithLogger(logger), kvwatch.WithAfterFunc(arm.afterFunc()), kvwatch.WithScanIdleAfterFunc(arm.idleFunc()),
+		kvwatch.WithStreamProbeInterval(0))
 	w.Start()
 	eventually(t, "the first scan", w.Ready)
 

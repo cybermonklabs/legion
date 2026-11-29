@@ -14,7 +14,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
-	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -165,13 +164,8 @@ func TestARereadLoopOverStalledScansBacksOff(t *testing.T) {
 	stalled := &stalledScans{KeyValue: base.WatchHandle()}
 	waits := &fakeWaits{}
 	clock := &fakeClock{now: time.Unix(1_800_000_000, 0)}
-	requests := NewVerifyWatch(logging.New("writer"))
+	requests := newVerifyWatch(t)
 	requests.options = append(waits.options(), kvwatch.WithNow(clock.Now), kvwatch.WithStreamProbeInterval(0))
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		requests.End(ctx)
-	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
@@ -199,21 +193,20 @@ func TestARereadLoopOverStalledScansBacksOff(t *testing.T) {
 
 // A watcher that ended is made again by a listing on the writer's connection: the first attempt at
 // once, each later one after the backoff (5 s, then 10 s, then 20 s), a listing between attempts
-// refused with when the next is due. Once a listing has found the copy following again, the backoff
-// starts again: the next end is made again at once, and the attempt after it 5 s later, not at the
-// backoff's next wait.
+// refused with when the next is due. The listing that makes it again on a live connection waits,
+// within its bound, for the read it began, and lists the request once that read follows the bucket,
+// rather than answering at once with an error. Once a listing has found the copy following again,
+// the backoff starts again: the next end is made again at once, and the attempt after it 5 s later,
+// not at the backoff's next wait.
 func TestAListingMakesAnEndedWatchAgainAtOnceThenByTheBackoff(t *testing.T) {
 	url := testnats.URL(t)
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
-	openVerifyingStore(t, conn)
-	requests := NewVerifyWatch(logging.New("writer"))
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		requests.End(ctx)
-	})
-	start := time.Unix(1_800_000_000, 0)
+	st := writeVerifyRequest(t, openVerifyingStore(t, conn), strings.Repeat("b", 40))
+	requests := newVerifyWatch(t)
+	// The listing's clock starts now, so the request the bucket stored is younger than its MaxAge
+	// throughout, and no listing forgets it.
+	start := time.Now()
 	now := start
 	requests.now = func() time.Time { return now }
 	// on is a writer's handle on a connection of its own, which the test closes to end the watcher
@@ -263,10 +256,14 @@ func TestAListingMakesAnEndedWatchAgainAtOnceThenByTheBackoff(t *testing.T) {
 
 	second, secondKV := on()
 	now = start.Add(35 * time.Second)
-	// The listing that makes the watcher again waits for the read it began, and answers once that
-	// read follows the bucket.
-	if err := listOn(secondKV); err != nil {
-		t.Fatalf("the listing that made the watcher again on a live connection: %v", err)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	listed, err := requests.list(ctx, secondKV)
+	if err != nil {
+		t.Fatalf("the listing that made the watcher again on a live connection answered %v; want it to wait for the read it began and list the request", err)
+	}
+	if len(listed) != 1 || listed[0].Head.SHA != st.SHA {
+		t.Fatalf("the listing that made the watcher again on a live connection answered %+v, want the one request the bucket holds", listed)
 	}
 	ended(second)
 	expect(secondKV, 36*time.Second, attempted)
