@@ -282,9 +282,10 @@ jobs:
       # gives: Playwright's
       # Node runner reads `@legion/contracts` out of a build this checkout has to make before the
       # config loads, and the entries Dispatch imports are all it needs. `build:dispatch` bundles
-      # those five and so compiles no module outside the set this job's filter lists. It is the
-      # job's one contracts build: the browser steps below run `e2e:multiprocess:run`, not
-      # `e2e:multiprocess`, whose build:contracts would make it again
+      # fourteen, the package, the twelve subpaths `packages/dispatch/web/vite.config.ts#alias`
+      # aliases and ./legion-api, and so compiles no module outside the set this job's filter
+      # lists. It is the job's one contracts build: the browser steps below run
+      # `e2e:multiprocess:run`, not `e2e:multiprocess`, whose build:contracts would make it again
       # (packages/dispatch/package.json).
       - name: Build contracts for dispatch e2e
         run: bun run build:dispatch
