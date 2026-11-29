@@ -38,18 +38,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-)
-
-// The plan routes' own refusals.
-const (
-	codeGoingPlanNotFound   = "GOING_PLAN_NOT_FOUND"
-	codeGoingPlanNotWaiting = "GOING_PLAN_NOT_WAITING"
-	codeGoingPlanValues     = "GOING_PLAN_VALUES"
-	codeGoingPlanInput      = "GOING_PLAN_INPUT"
-	// codeGoingPlanChanged refuses an approval of a plan that changed after the page that sends
-	// it read it (goingPlanApproveInput.Version).
-	codeGoingPlanChanged = "GOING_PLAN_CHANGED"
 )
 
 // goingPlanMostRows is the most changes one plan holds.
@@ -1273,7 +1263,7 @@ type goingOwnRun struct {
 func (s *server) readOwnGoingRun(w http.ResponseWriter, r *http.Request, login string) (goingOwnRun, bool) {
 	id, err := uuid.Parse(r.PathValue("id"))
 	if err != nil {
-		writeGoingRunNotFound(w)
+		writeGoingRunNotFound(w, r)
 		return goingOwnRun{}, false
 	}
 	run := goingOwnRun{id: id.String()}
@@ -1290,11 +1280,11 @@ func (s *server) readOwnGoingRun(w http.ResponseWriter, r *http.Request, login s
 		}
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
-		writeGoingRunNotFound(w)
+		writeGoingRunNotFound(w, r)
 		return goingOwnRun{}, false
 	}
 	if err != nil {
-		s.writeHandlerError(w, fmt.Errorf("read the run: %w", err))
+		s.writeHandlerError(w, r, fmt.Errorf("read the run: %w", err))
 		return goingOwnRun{}, false
 	}
 	return run, true
@@ -1315,11 +1305,11 @@ func (s *server) planRoute(w http.ResponseWriter, r *http.Request) (string, goin
 	}
 	plan, err := readGoingPlan(r.Context(), s.deps.Store.Pool, run.id, 0)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return "", goingOwnRun{}, nil, false
 	}
 	if plan == nil {
-		writeError(w, codeGoingPlanNotFound, http.StatusNotFound, "this run has proposed no plan")
+		writeError(w, r, apicode.GoingPlanNotFound, "this run has proposed no plan")
 		return "", goingOwnRun{}, nil, false
 	}
 	return login, run, plan, true
@@ -1347,7 +1337,7 @@ func (s *server) getGoingPlan(w http.ResponseWriter, r *http.Request) {
 	if run.state == "waiting" {
 		doer, err := s.goingBarDoer(r, run.id)
 		if err != nil {
-			s.writeAuthenticationError(w, err)
+			s.writeAuthenticationError(w, r, err)
 			return
 		}
 		for index, row := range plan.rows {
@@ -1369,7 +1359,7 @@ func (s *server) getGoingPlan(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			if err := s.storeRowShown(r.Context(), run.id, plan.plan, row.row, now); err != nil {
-				s.writeHandlerError(w, err)
+				s.writeHandlerError(w, r, err)
 				return
 			}
 			plan.rows[index].shown = now
@@ -1474,41 +1464,41 @@ func (s *server) approveGoingPlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if run.withdrawnBy == goingRunWithdrawnByOther {
-		writeGoingRunWithdrawn(w)
+		writeGoingRunWithdrawn(w, r)
 		return
 	}
 	var input goingPlanApproveInput
 	if err := decodeJSON(r, &input); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
-	if !s.planAnswerable(w, run, plan, input.Plan) {
+	if !s.planAnswerable(w, r, run, plan, input.Plan) {
 		return
 	}
 	if input.Version != nil && *input.Version != plan.answer(run.id, run.mode).Version {
-		writeError(w, codeGoingPlanChanged, http.StatusConflict,
+		writeError(w, r, apicode.GoingPlanChanged,
 			"This plan changed after this page read it. Read it again before you approve it.")
 		return
 	}
 	grant, err := s.goingGrantOf(r)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	doer, err := s.goingBarDoer(r, run.id)
 	if err != nil {
-		s.writeAuthenticationError(w, err)
+		s.writeAuthenticationError(w, r, err)
 		return
 	}
 	ticks := map[int]goingPlanTick{}
 	for _, tick := range input.Rows {
 		at := slices.IndexFunc(plan.rows, func(row goingPlanRowStored) bool { return row.row == tick.Row })
 		if at < 0 || plan.rows[at].state != "waiting" {
-			writeError(w, codeGoingPlanValues, http.StatusBadRequest, fmt.Sprintf("row %d is no row of plan %d that waits", tick.Row, plan.plan))
+			writeError(w, r, apicode.GoingPlanValues, fmt.Sprintf("row %d is no row of plan %d that waits", tick.Row, plan.plan))
 			return
 		}
 		if tick.Tick == nil {
-			writeError(w, codeGoingPlanInput, http.StatusBadRequest, fmt.Sprintf("row %d names no tick: true runs it, false leaves it out", tick.Row))
+			writeError(w, r, apicode.GoingPlanInput, fmt.Sprintf("row %d names no tick: true runs it, false leaves it out", tick.Row))
 			return
 		}
 		ticks[tick.Row] = tick
@@ -1525,7 +1515,7 @@ func (s *server) approveGoingPlan(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if !slices.ContainsFunc(plan.rows, func(row goingPlanRowStored) bool { return row.state == "waiting" && !unticked[row.row] }) {
-		writeError(w, codeGoingPlanInput, http.StatusBadRequest, goingApprovesNothing)
+		writeError(w, r, apicode.GoingPlanInput, goingApprovesNothing)
 		return
 	}
 	var approvals []goingRowAnswer
@@ -1542,7 +1532,7 @@ func (s *server) approveGoingPlan(w http.ResponseWriter, r *http.Request) {
 		}
 		arguments, err := goingRowArguments(row.arguments)
 		if err != nil {
-			s.writeHandlerError(w, err)
+			s.writeHandlerError(w, r, err)
 			return
 		}
 		edited := ticks[row.row].Values
@@ -1564,22 +1554,22 @@ func (s *server) approveGoingPlan(w http.ResponseWriter, r *http.Request) {
 		var refused GoingArgumentError
 		switch {
 		case errors.As(err, &refused):
-			writeError(w, codeGoingPlanValues, http.StatusBadRequest, fmt.Sprintf("%s: %s", goingRowLabel(row), refused.Reason))
+			writeError(w, r, apicode.GoingPlanValues, fmt.Sprintf("%s: %s", goingRowLabel(row), refused.Reason))
 			return
 		case err != nil:
-			s.writeGoingPlanReadError(w, goingRowLabel(row), err)
+			s.writeGoingPlanReadError(w, r, goingRowLabel(row), err)
 			return
 		case now.Deleted:
 			// Nothing edits or deletes a post its author deleted, and its row shows no words of it:
 			// the person unticks it to approve the rest.
-			writeError(w, codePostDeleted, http.StatusConflict, fmt.Sprintf(
+			writeError(w, r, apicode.PostDeleted, fmt.Sprintf(
 				"%s: this %s was deleted after the plan read it, so the change cannot run. Untick it to approve the rest.",
 				goingRowLabel(row), goingPostTools[row.tool]))
 			return
 		}
 		encoded, err := json.Marshal(arguments)
 		if err != nil {
-			s.writeHandlerError(w, err)
+			s.writeHandlerError(w, r, err)
 			return
 		}
 		// An edit of a value reads the fields the plan showed; one that names another field
@@ -1661,37 +1651,34 @@ func (a goingRowAnswer) store(ctx context.Context, tx pgx.Tx, run string, plan i
 // writeGoingPlanReadError answers a read of a row's item that the person may not make, or that
 // failed: a route's refusal as that route answered it, naming the row as the page names it
 // (label, goingRowLabel), and anything else as the server's own failure.
-func (s *server) writeGoingPlanReadError(w http.ResponseWriter, label string, err error) {
+func (s *server) writeGoingPlanReadError(w http.ResponseWriter, r *http.Request, label string, err error) {
 	var refused goingRefusal
 	if errors.As(err, &refused) {
-		writeError(w, refused.Code, refused.Status, fmt.Sprintf("%s: %s", label, refused.Message))
+		WriteJSON(w, refused.Status, goingRefusalBody{Code: refused.Code, Error: fmt.Sprintf("%s: %s", label, refused.Message)})
 		return
 	}
-	s.writeHandlerError(w, err)
+	s.writeHandlerError(w, r, err)
 }
 
 // planAnswerable writes the refusal of an answer to plan number of run, and reports whether it may
 // be answered: the run waits for its person, and number is its latest plan, which waits.
-func (s *server) planAnswerable(w http.ResponseWriter, run goingOwnRun, plan *goingPlanStored, number int) bool {
+func (s *server) planAnswerable(w http.ResponseWriter, r *http.Request, run goingOwnRun, plan *goingPlanStored, number int) bool {
 	switch {
 	case number != plan.plan:
-		writeError(w, codeGoingPlanNotCurrent, http.StatusConflict,
+		writeError(w, r, apicode.GoingPlanNotCurrent,
 			fmt.Sprintf("plan %d is not this run's latest plan, which is plan %d", number, plan.plan))
 		return false
 	case run.state != "waiting" || plan.state != "waiting":
-		writeError(w, codeGoingPlanNotWaiting, http.StatusConflict,
+		writeError(w, r, apicode.GoingPlanNotWaiting,
 			fmt.Sprintf("plan %d does not wait for an answer: the run is %s and the plan %s", plan.plan, run.state, plan.state))
 		return false
 	}
 	return true
 }
 
-// codeGoingPlanNotCurrent refuses an answer to a plan that is not its run's latest.
-const codeGoingPlanNotCurrent = "GOING_PLAN_NOT_CURRENT"
-
 // errGoingPlanMoved is an answer whose run or plan no longer waits once its transaction holds the
 // run: another answer came first.
-var errGoingPlanMoved = errorf(http.StatusConflict, codeGoingPlanNotWaiting, "the plan was answered meanwhile, and no longer waits")
+var errGoingPlanMoved = errorf(apicode.GoingPlanNotWaiting, "the plan was answered meanwhile, and no longer waits")
 
 // answerGoingPlan answers plan of run in one transaction: it holds the run's row, which must still
 // wait with plan its latest, waiting plan, runs write, sets the plan's state from its rows, and
@@ -1768,12 +1755,12 @@ func goingPersonStep(ctx context.Context, tx pgx.Tx, run string, step agentwire.
 // stands.
 func (s *server) writePlanAnswered(w http.ResponseWriter, r *http.Request, run goingOwnRun, err error) {
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	plan, err := readGoingPlan(r.Context(), s.deps.Store.Pool, run.id, 0)
 	if err != nil || plan == nil {
-		s.writeHandlerError(w, errors.Join(errors.New("read the plan answered"), err))
+		s.writeHandlerError(w, r, errors.Join(errors.New("read the plan answered"), err))
 		return
 	}
 	WriteJSON(w, http.StatusOK, plan.answer(run.id, run.mode))
@@ -1793,25 +1780,25 @@ func (s *server) reviseGoingPlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if run.withdrawnBy == goingRunWithdrawnByOther {
-		writeGoingRunWithdrawn(w)
+		writeGoingRunWithdrawn(w, r)
 		return
 	}
 	var input goingPlanReviseInput
 	if err := decodeJSON(r, &input); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	words := strings.TrimSpace(input.Words)
 	if words == "" || len([]rune(words)) > goingReviseMostRunes {
-		writeError(w, codeGoingPlanInput, http.StatusBadRequest, fmt.Sprintf("words say what to change in 1 to %d characters", goingReviseMostRunes))
+		writeError(w, r, apicode.GoingPlanInput, fmt.Sprintf("words say what to change in 1 to %d characters", goingReviseMostRunes))
 		return
 	}
-	if !s.planAnswerable(w, run, plan, input.Plan) {
+	if !s.planAnswerable(w, r, run, plan, input.Plan) {
 		return
 	}
 	grant, err := s.goingGrantOf(r)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	err = s.answerGoingPlan(r.Context(), run.id, plan.plan, func(ctx context.Context, tx pgx.Tx) (bool, error) {
@@ -1840,10 +1827,10 @@ func (s *server) rejectGoingPlan(w http.ResponseWriter, r *http.Request) {
 	}
 	var input goingPlanRejectInput
 	if err := decodeJSON(r, &input); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
-	if !s.planAnswerable(w, run, plan, input.Plan) {
+	if !s.planAnswerable(w, r, run, plan, input.Plan) {
 		return
 	}
 	err := s.answerGoingPlan(r.Context(), run.id, plan.plan, func(ctx context.Context, tx pgx.Tx) (bool, error) {

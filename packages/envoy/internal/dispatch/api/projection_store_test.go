@@ -927,7 +927,7 @@ func requireEveryWriteIsOnTheStorePath(t *testing.T, sources *projectionSources)
 // the node of a row that is there already, so none of the others can make that row for it.
 var commentsRowWriters = []string{
 	"packages/envoy/internal/dispatch/api/comment_create.go#api.queueCommentRow",
-	"packages/envoy/internal/dispatch/api/comment_delivery.go#api.*server.replyComment",
+	"packages/envoy/internal/dispatch/api/comment_delivery.go#api.*server.answerCommentDelivery",
 	"packages/envoy/cmd/dispatch-seed/write_items.go#main.*seedRun.writeComments",
 	"packages/envoy/internal/dispatch/refs/comment_nodes.go#refs.CommentWrite.Queue",
 	"packages/envoy/going/eval/write.go#eval.*seedWriter.writeComment",

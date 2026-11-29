@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/pglisten"
@@ -492,8 +493,8 @@ func TestTheAgentWireCalls(t *testing.T) {
 		}
 		rig.queued(t, "dave", goingRunShape, "dave's 20th run")
 		var refusal *apiError
-		if err := admit(); !errors.As(err, &refusal) || refusal.status != http.StatusTooManyRequests || refusal.code != codeGoingRunQueueFull {
-			t.Fatalf("dave's 21st run was answered %v, want 429 %s", err, codeGoingRunQueueFull)
+		if err := admit(); !errors.As(err, &refusal) || refusal.code != apicode.GoingRunQueueFull || refusal.code.V1Status() != http.StatusTooManyRequests {
+			t.Fatalf("dave's 21st run was answered %v, want 429 %s", err, apicode.GoingRunQueueFull.V1Name())
 		}
 	})
 

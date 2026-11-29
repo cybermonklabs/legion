@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -24,10 +25,10 @@ import (
 //
 // The claim and the issue's status are separate, because humans may use the status to keep track
 // of work. So claiming an issue never moves its status, and the only thing that creates a claim is
-// POST /api/v1/issues/{key}/claim (the `dispatch claim` command). Messages, comments, asks,
-// labels, links, priority, route and component writes, and every read, leave the claim alone;
-// closing an issue is the one status move that touches it, clearing it because the work is
-// over.
+// POST /api/v1/issues/{key}/claim (the `dispatch claim` command) or PUT
+// /api/v2/issues/{key}/claim. Messages, comments, asks, labels, links, priority, route and
+// component writes, and every read, leave the claim alone; closing an issue is the one status move
+// that touches it, clearing it because the work is over.
 //
 // The claimant is the request's own actor, the same identity every other write carries: a
 // human's login from their signed cookie (a body that names a session is ignored for a cookie
@@ -37,9 +38,9 @@ import (
 // trustworthy is that `dispatch claim` fills `actor` from the host's own runtime, so no model
 // chooses it, and that the request has no second parameter for claiming on someone's behalf.
 // A member the body does not declare is ignored on a request off the network, as on every route
-// (decodeJSON), and refused on one the command bar sends in-process (judgeUndeclaredMembers); an
-// ignored member claims nothing on anyone's behalf: the claimant still comes from the request's
-// actor.
+// (decodeJSON, and readJSON under /api/v2), and refused on one the command bar sends in-process
+// (judgeUndeclaredMembers); an ignored member claims nothing on anyone's behalf: the claimant
+// still comes from the request's actor.
 //
 // Which writes a holder blocks is claimBlockedBy's alone, and what it asks about the holder is
 // judgeClaim, a test of that session's registry record and never of any list's membership: a
@@ -61,7 +62,7 @@ import (
 // reads the holder and takes the liveness snapshot with nothing held, then claimWrite locks
 // the row, re-reads it, and decides with claimBlockedBy under that lock; a holder that
 // changed in between sends the write around the cycle once more. claimCycle is that pair and
-// the answer both routes make of it.
+// the answer the claim and the release routes of both versions make of it.
 
 // claimHolder names a holder in one phrase for an error message: a human by login, a session
 // by its id and the title it is running under. It is not the dashboard's label (which shows
@@ -143,8 +144,9 @@ func (c *claimConflict) Error() string {
 	)
 }
 
-// issueClaimedError is the 409 body POST and DELETE /api/v1/issues/{key}/claim answer a request
-// the issue's claim refused: ISSUE_CLAIMED, and the CLAIM_CONTENDED a bounded cycle ends on.
+// issueClaimedError is the 409 body POST and DELETE /api/v1/issues/{key}/claim, and PUT and DELETE
+// /api/v2/issues/{key}/claim, answer a request the issue's claim refused: ISSUE_CLAIMED, and the
+// CLAIM_CONTENDED a bounded cycle ends on.
 type issueClaimedError struct {
 	Claim *model.IssueClaim `json:"claim"`
 	Code  string            `json:"code"`
@@ -154,22 +156,24 @@ type issueClaimedError struct {
 // writeClaimError answers a claim refusal: the 409 ISSUE_CLAIMED body carries the claim
 // itself, as does 409 CLAIM_HOLDER_CHANGED, and every other failure follows the usual handler
 // mapping.
-func (s *server) writeClaimError(w http.ResponseWriter, err error) {
+func (s *server) writeClaimError(w http.ResponseWriter, r *http.Request, err error) {
 	var conflict *claimConflict
 	if errors.As(err, &conflict) {
-		WriteJSON(w, http.StatusConflict, issueClaimedError{
+		code, status := refusalPair(r, apicode.IssueClaimed)
+		WriteJSON(w, status, issueClaimedError{
 			Claim: &conflict.claim,
-			Code:  "ISSUE_CLAIMED",
+			Code:  code,
 			Error: conflict.Error(),
 		})
 		return
 	}
 	var changed *claimHolderChanged
 	if errors.As(err, &changed) {
-		WriteJSON(w, http.StatusConflict, issueClaimedError{Claim: changed.claim, Code: codeClaimHolderChanged, Error: changed.Error()})
+		code, status := refusalPair(r, apicode.ClaimHolderChanged)
+		WriteJSON(w, status, issueClaimedError{Claim: changed.claim, Code: code, Error: changed.Error()})
 		return
 	}
-	s.writeHandlerError(w, err)
+	s.writeHandlerError(w, r, err)
 }
 
 // codeClaimHolderChanged is the refusal of a claim write made on a condition about the holder
@@ -226,7 +230,7 @@ var errHolderUnjudged = errors.New("claim holder was not covered by the liveness
 // which a holder of any other kind never produces, so no read is made for a human's claim.
 func (s *server) fetchHolderLiveness(ctx context.Context, holder model.IssueClaim) (holderLiveness, error) {
 	if s.deps.Envoy == nil {
-		return holderLiveness{}, errorf(http.StatusServiceUnavailable, "ENVOY_UNAVAILABLE",
+		return holderLiveness{}, errorf(apicode.EnvoyUnavailable,
 			"ENVOY_URL is not configured, so Dispatch cannot tell whether %s is still working", claimHolder(holder.Actor, ""))
 	}
 	session, err := s.deps.Envoy.Session(ctx, holder.Actor.ID)
@@ -235,7 +239,7 @@ func (s *server) fetchHolderLiveness(ctx context.Context, holder model.IssueClai
 	}
 	if err != nil {
 		if errors.Is(err, envoy.ErrUnavailable) {
-			return holderLiveness{}, errorf(http.StatusServiceUnavailable, "ENVOY_UNAVAILABLE", "%s", err.Error())
+			return holderLiveness{}, errorf(apicode.EnvoyUnavailable, "%s", err.Error())
 		}
 		return holderLiveness{}, err
 	}
@@ -249,8 +253,9 @@ func (s *server) fetchHolderLiveness(ctx context.Context, holder model.IssueClai
 // credential (server.callerHoldsScope, model.ScopePerson), never from the kind of the actor the
 // write records: that actor is the session a bearer acts for, so reading it would refuse a
 // person's own token what the same person's browser is allowed. forcible is whether the route
-// has that force at all, so a refusal offers only what its caller can use —
-// POST /api/v1/issues/{key}/claim has one, DELETE has none.
+// has that force at all, so a refusal offers only what its caller can use — the claim, POST
+// /api/v1/issues/{key}/claim and PUT /api/v2/issues/{key}/claim, has one, the release (DELETE in
+// either version) none.
 type personRule struct {
 	override bool
 	forcible bool
@@ -743,7 +748,7 @@ func (s *server) claimCycle(
 		return
 	}
 	if err != nil {
-		s.writeClaimError(w, err)
+		s.writeClaimError(w, r, err)
 		return
 	}
 	// The zero event is a request that wrote nothing (claimApplied).
@@ -755,7 +760,8 @@ func (s *server) claimCycle(
 		ClaimChanged: changed, PreviousClaim: applied.previous})
 }
 
-// claimIssueInput is the body of POST /api/v1/issues/{key}/claim.
+// claimIssueInput is the body of POST /api/v1/issues/{key}/claim and of PUT
+// /api/v2/issues/{key}/claim (claimIssueV2).
 type claimIssueInput struct {
 	Actor *model.Actor `json:"actor"`
 	Force bool         `json:"force"`
@@ -768,12 +774,22 @@ type claimIssueInput struct {
 func (s *server) claimIssue(w http.ResponseWriter, r *http.Request) {
 	var input claimIssueInput
 	if err := decodeJSON(r, &input); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
+	s.claimIssueAs(w, r, input)
+}
+
+// claimIssueAs is the claim both versions make of the body each has read: POST
+// /api/v1/issues/{key}/claim and PUT /api/v2/issues/{key}/claim. A claim its holder sends again
+// keeps the claim as it stands and writes nothing, which is the no-op rule of the /api/v2 PUT
+// (dispatch://INFRA-4071/spec R8: a claim's holder is the caller who set it). The command bar's
+// in-process condition (goingConditionOf) is read here, so it is decided whichever version's
+// request carries it; only the bar's own in-process requests carry one.
+func (s *server) claimIssueAs(w http.ResponseWriter, r *http.Request, input claimIssueInput) {
 	condition := goingConditionOf(r)
 	if refusal := condition.writeBackRefusal(condition.ExpectUnclaimed, "expectation that nobody holds the issue"); refusal != nil {
-		s.writeHandlerError(w, refusal)
+		s.writeHandlerError(w, r, refusal)
 		return
 	}
 	actor, ok := s.requireActor(w, r, input.Actor)
@@ -790,7 +806,7 @@ func (s *server) claimIssue(w http.ResponseWriter, r *http.Request) {
 	rule := personRule{override: input.Force, forcible: true}
 	s.claimCycle(w, r, key, actor, rule, func(before model.Issue, judged judgement) (claimChange, error) {
 		if before.ClosedAt != nil {
-			return claimChange{}, errorf(http.StatusConflict, "ISSUE_CLOSED", "issue is closed")
+			return claimChange{}, errorf(apicode.IssueClosed, "issue is closed")
 		}
 		if condition.ExpectUnclaimed && before.Claim != nil {
 			return claimChange{}, &claimHolderChanged{key: key, claim: before.Claim}
@@ -829,7 +845,7 @@ func (s *server) claimIssue(w http.ResponseWriter, r *http.Request) {
 func (s *server) answerContendedClaim(w http.ResponseWriter, r *http.Request, key string) {
 	current, err := s.readIssueClaim(r.Context(), key)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	message := "the claim on " + key + " changed twice while this request ran, so nothing was applied; read the issue and try again"
@@ -837,9 +853,10 @@ func (s *server) answerContendedClaim(w http.ResponseWriter, r *http.Request, ke
 		message = claimHolder(current.Actor, "") + " holds the claim on " + key +
 			" as of this read; it changed twice while this request ran, so nothing was applied — read the issue and try again"
 	}
-	WriteJSON(w, http.StatusConflict, issueClaimedError{
+	code, status := refusalPair(r, apicode.ClaimContended)
+	WriteJSON(w, status, issueClaimedError{
 		Claim: current,
-		Code:  "CLAIM_CONTENDED",
+		Code:  code,
 		Error: message,
 	})
 }
@@ -853,26 +870,33 @@ func (s *server) answerContendedClaim(w http.ResponseWriter, r *http.Request, ke
 func (s *server) releaseIssueClaim(w http.ResponseWriter, r *http.Request) {
 	actor, human, err := s.optionalActor(r)
 	if err != nil {
-		s.writeAuthenticationError(w, err)
+		s.writeAuthenticationError(w, r, err)
 		return
 	}
 	if !human {
 		// A bearer names its own session in the body, as it does on every other write.
 		var input actorInput
 		if err := decodeJSON(r, &input); err != nil {
-			s.writeHandlerError(w, err)
+			s.writeHandlerError(w, r, err)
 			return
 		}
 		actor, err = bearerSessionActor(r, actor, input.Actor)
 		if err != nil {
-			s.writeHandlerError(w, err)
+			s.writeHandlerError(w, r, err)
 			return
 		}
 	}
+	s.releaseIssueClaimAs(w, r, actor)
+}
+
+// releaseIssueClaimAs is the release both versions make for actor, the caller each has resolved:
+// DELETE /api/v1/issues/{key}/claim and DELETE /api/v2/issues/{key}/claim. It reads the command
+// bar's in-process condition (goingConditionOf) as claimIssueAs does.
+func (s *server) releaseIssueClaimAs(w http.ResponseWriter, r *http.Request, actor model.Actor) {
 	condition := goingConditionOf(r)
 	expected := condition.ExpectHolder
 	if refusal := condition.writeBackRefusal(expected != nil && expected.Kind != "" && expected.ID != "", "holder it expects to hold the claim"); refusal != nil {
-		s.writeHandlerError(w, refusal)
+		s.writeHandlerError(w, r, refusal)
 		return
 	}
 	key := r.PathValue("key")

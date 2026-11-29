@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/going/agent/agenttest"
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -1073,7 +1074,7 @@ func TestAChangeNamesTheIssueAnEarlierCreateMakes(t *testing.T) {
 			return answered("The create failed.")
 		})
 		rig.hooks.set(t, http.MethodPost, "/api/v1/issues", func(w http.ResponseWriter, _ *http.Request, _ http.Handler) {
-			writeError(w, "CREATE_REFUSED", http.StatusConflict, "the create is refused for this test")
+			WriteJSON(w, http.StatusConflict, errorBody{Code: "CREATE_REFUSED", Error: "the create is refused for this test"})
 		})
 		var sent atomic.Int32
 		rig.hooks.set(t, http.MethodPatch, "/api/v1/issues/"+child, func(w http.ResponseWriter, r *http.Request, inner http.Handler) {
@@ -1215,11 +1216,11 @@ func TestAChangeNamesTheIssueAnEarlierCreateMakes(t *testing.T) {
 			said := decodeBody[errorBody](t, refused)
 			facts := append([]string{"issue update " + child + ": ", `"parent"`, strconv.Quote(edit.parent)}, edit.shown...)
 			unnamed := slices.DeleteFunc(facts, func(fact string) bool { return strings.Contains(said.Error, fact) })
-			if refused.Code != http.StatusBadRequest || said.Code != codeGoingPlanValues || len(unnamed) > 0 ||
+			if refused.Code != http.StatusBadRequest || said.Code != apicode.GoingPlanValues.V1Name() || len(unnamed) > 0 ||
 				goingRowNumbered.MatchString(said.Error) || goingChangeNumbered.MatchString(said.Error) || strings.Contains(said.Error, "needs") {
 				t.Errorf("an approval setting parent to %s answered %d %+v, want 400 %s naming the row, the argument, the value and %v as the page does, "+
 					"no row or change by number, and no needs, which an approval cannot send; it does not name %v",
-					edit.parent, refused.Code, said, codeGoingPlanValues, edit.shown, unnamed)
+					edit.parent, refused.Code, said, apicode.GoingPlanValues.V1Name(), edit.shown, unnamed)
 			}
 		}
 		if plan := rig.plan(t, run); plan.State != "waiting" || !slices.Equal(rowStates(plan), []string{"waiting", "waiting", "waiting"}) {
@@ -1445,9 +1446,9 @@ func TestARowWhoseItemCannotBeReadAgainIsNotWritten(t *testing.T) {
 	rig.loop.stop()
 	rig.answer(t, run, "approve", map[string]any{"plan": 1})
 	var reads atomic.Int32
-	rig.hooks.set(t, http.MethodGet, "/api/v1/issues/"+issue, func(w http.ResponseWriter, _ *http.Request, _ http.Handler) {
+	rig.hooks.set(t, http.MethodGet, "/api/v1/issues/"+issue, func(w http.ResponseWriter, r *http.Request, _ http.Handler) {
 		reads.Add(1)
-		writeError(w, codeInternal, http.StatusInternalServerError, "the issue could not be read")
+		writeError(w, r, apicode.InternalError, "the issue could not be read")
 	})
 	rig.loop.start(rig.goingAgentRig)
 	rig.ended(t, run, time.Minute)
@@ -1500,8 +1501,8 @@ func TestARowWhoseRouteCrashedFailsAndIsReadAgainBeforeItsRetry(t *testing.T) {
 	_, err := rig.call(call)
 	requireAgentCode(t, err, agentwire.CodeCallPanicked, "the call whose route panicked")
 	if row := rig.plan(t, run).Rows[0]; row.State != "failed" || row.Result == nil || row.Result.Status != http.StatusInternalServerError ||
-		row.Result.Code != codeGoingRouteFailed || row.Result.Message != goingRouteFailedText {
-		t.Fatalf("the row is %s with %+v, want it failed, 500 %s, saying %q", row.State, row.Result, codeGoingRouteFailed, goingRouteFailedText)
+		row.Result.Code != apicode.GoingRouteFailed.V1Name() || row.Result.Message != goingRouteFailedText {
+		t.Fatalf("the row is %s with %+v, want it failed, 500 %s, saying %q", row.State, row.Result, apicode.GoingRouteFailed.V1Name(), goingRouteFailedText)
 	}
 	if title := rig.title(t, issue); title != "Crashed on" {
 		t.Fatalf("the issue is titled %q after its route panicked, want its title kept", title)
@@ -1556,10 +1557,10 @@ func TestARowWhoseRouteCrashedPartwaySaysWhatWasWritten(t *testing.T) {
 	_, err := rig.call(call)
 	requireAgentCode(t, err, agentwire.CodeCallPanicked, "the call whose close panicked")
 	if row := rig.plan(t, run).Rows[0]; row.State != "failed" || row.Result == nil || row.Result.Status != http.StatusInternalServerError ||
-		row.Result.Code != codeGoingRouteFailed || !strings.HasPrefix(row.Result.Message, "this change failed in the server partway: ") ||
+		row.Result.Code != apicode.GoingRouteFailed.V1Name() || !strings.HasPrefix(row.Result.Message, "this change failed in the server partway: ") ||
 		!strings.Contains(row.Result.Message, "reason") || !strings.Contains(row.Result.Message, issue) {
 		t.Fatalf("the row is %s with %+v, want it failed, 500 %s, saying the reason on %s was written and the rest was not",
-			row.State, row.Result, codeGoingRouteFailed, issue)
+			row.State, row.Result, apicode.GoingRouteFailed.V1Name(), issue)
 	}
 	if reasons, status := rig.goingReasonsOn(t, issue, reason), rig.issueRead(t, issue).Status; reasons != 1 || status == "done" {
 		t.Fatalf("after the panic %s holds %d reasons and status %s, want the reason posted and the issue open", issue, reasons, status)
@@ -1756,8 +1757,8 @@ func TestAnApprovalThatLeavesOutEveryRowIsRefused(t *testing.T) {
 		{{"row": 0, "tick": false}}, // row 1 needs row 0, so it is left out too
 	} {
 		refused := dispatchRequest(t, rig.mux, http.MethodPost, "/api/v1/going/runs/"+run+"/plan/approve", map[string]any{"plan": 1, "rows": rows}, "alice")
-		if refused.Code != http.StatusBadRequest || responseCode(t, refused) != codeGoingPlanInput || !strings.Contains(refused.Body.String(), "reject the plan") {
-			t.Fatalf("an approval of %v answered %d %s, want 400 %s saying to reject the plan", rows, refused.Code, refused.Body.String(), codeGoingPlanInput)
+		if refused.Code != http.StatusBadRequest || responseCode(t, refused) != apicode.GoingPlanInput.V1Name() || !strings.Contains(refused.Body.String(), "reject the plan") {
+			t.Fatalf("an approval of %v answered %d %s, want 400 %s saying to reject the plan", rows, refused.Code, refused.Body.String(), apicode.GoingPlanInput.V1Name())
 		}
 	}
 	if plan := rig.plan(t, run); plan.State != "waiting" || !slices.Equal(rowStates(plan), []string{"waiting", "waiting"}) || plan.Version != shown.Version {
@@ -1804,8 +1805,8 @@ func TestAnApprovalOfAPlanAnotherPageReadSinceIsRefused(t *testing.T) {
 	}
 	refused := dispatchRequest(t, rig.mux, http.MethodPost, "/api/v1/going/runs/"+run+"/plan/approve",
 		map[string]any{"plan": 1, "version": older.Version}, "alice")
-	if refused.Code != http.StatusConflict || responseCode(t, refused) != codeGoingPlanChanged {
-		t.Fatalf("the first page's approval answered %d %s, want 409 %s", refused.Code, refused.Body.String(), codeGoingPlanChanged)
+	if refused.Code != http.StatusConflict || responseCode(t, refused) != apicode.GoingPlanChanged.V1Name() {
+		t.Fatalf("the first page's approval answered %d %s, want 409 %s", refused.Code, refused.Body.String(), apicode.GoingPlanChanged.V1Name())
 	}
 	if plan := rig.plan(t, run); plan.State != "waiting" || plan.Rows[0].State != "waiting" || plan.Version != newer.Version || rig.title(t, issue) != "Bob's" {
 		t.Fatalf("after the refusal the plan is %s with its row %s (version %s) and the title %q, want nothing written",
@@ -1898,9 +1899,9 @@ func TestTheInboxNamesTheVersionOfEachWaitingPlan(t *testing.T) {
 	}
 	refused := dispatchRequest(t, rig.mux, http.MethodPost, "/api/v1/going/runs/"+run+"/plan/approve",
 		map[string]any{"plan": shown.Plan, "version": shown.Version}, "alice")
-	if refused.Code != http.StatusConflict || responseCode(t, refused) != codeGoingPlanChanged || rig.title(t, issue) != "Bob's" {
+	if refused.Code != http.StatusConflict || responseCode(t, refused) != apicode.GoingPlanChanged.V1Name() || rig.title(t, issue) != "Bob's" {
 		t.Fatalf("the approval naming the Inbox's earlier version answered %d %s and left the title %q, want 409 %s and nothing written",
-			refused.Code, refused.Body.String(), rig.title(t, issue), codeGoingPlanChanged)
+			refused.Code, refused.Body.String(), rig.title(t, issue), apicode.GoingPlanChanged.V1Name())
 	}
 	rig.answer(t, run, "approve", map[string]any{"plan": shown.Plan, "version": inbox(t).Version})
 	if record := rig.ended(t, run, time.Minute); record.state != "done" || rig.title(t, issue) != "Ours" {

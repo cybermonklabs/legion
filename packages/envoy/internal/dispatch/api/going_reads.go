@@ -355,10 +355,11 @@ func decodeGoingArguments(arguments json.RawMessage, value any) error {
 }
 
 // goingReadError is err as a read answers it: a refusal the route would have answered with a 4xx
-// is told to the model, in the route's own words; anything else is a failed store read.
+// is told to the model, in the route's own words; anything else is a failed store read. The reads
+// are the bar's own, which answer as /api/v1 answers, so the status is the code's there.
 func goingReadError(err error) error {
 	var refused *apiError
-	if errors.As(err, &refused) && refused.status >= 400 && refused.status < 500 {
+	if errors.As(err, &refused) && refused.code.V1Status() >= 400 && refused.code.V1Status() < 500 {
 		return going.Refuse("%s", refused.message)
 	}
 	return err
@@ -419,7 +420,7 @@ func (g *goingReadRun) readRoster(ctx context.Context, arguments json.RawMessage
 			going.FieldOpenAsks: row.OpenAsks, going.FieldLastActivity: row.LastActivity,
 		}
 		// Where the session's last activity is, where it has one: the issue and the type of
-		// its newest event (agentRows).
+		// its newest event (agentRowsOf).
 		if row.LastActivityType != nil {
 			session["last_activity_issue"], session["last_activity_type"] = row.LastActivityIssue, *row.LastActivityType
 		}
@@ -592,7 +593,7 @@ func (s *server) goingRoster(ctx context.Context) ([]agentResponse, goingRosterF
 			return nil, goingRosterFrame{}, err
 		}
 		if roster.answered {
-			rows, err := s.agentRows(ctx, roster.sessions, 0)
+			rows, err := s.agentRowsOf(ctx, roster.sessions, 0)
 			if err != nil {
 				return nil, goingRosterFrame{}, err
 			}

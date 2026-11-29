@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/going/agent/agenttest"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -61,7 +62,7 @@ func TestGoingUndoEveryRowStatesItsUndo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mutating := mutatingRoutes((&server{}).routes())
+	mutating := mutatingRoutes((&server{}).routes(), apiV1)
 	rows, stated := 0, 0
 	for _, action := range catalogue.Actions() {
 		want, listed := goingUndoKinds[action.Action]
@@ -329,7 +330,7 @@ func TestUndoOfOneRun(t *testing.T) {
 			if released.Add(1) == 1 {
 				// The release commits, and its answer is lost: the route answers 503 in its place.
 				inner.ServeHTTP(httptest.NewRecorder(), r)
-				writeError(w, "SERVICE_UNAVAILABLE", http.StatusServiceUnavailable, "the release committed and its answer was lost")
+				WriteJSON(w, http.StatusServiceUnavailable, errorBody{Code: "SERVICE_UNAVAILABLE", Error: "the release committed and its answer was lost"})
 				return
 			}
 			inner.ServeHTTP(w, r)
@@ -1825,8 +1826,8 @@ func TestAProvenSessionsChangeWaitsAndIsUndoneUnlessItChangedSince(t *testing.T)
 	t.Run("a DELETE the route refuses for want of the person scope is told as it answered, the change standing", func(t *testing.T) {
 		project := rig.provenSessionsProject(t, "PSSCOPE", false)
 		run := rig.ran(t, "turn the proven sessions of "+project+" on", asked(project, "on"))
-		rig.hooks.set(t, http.MethodDelete, endpoint(project), func(w http.ResponseWriter, _ *http.Request, _ http.Handler) {
-			writeError(w, "OAUTH_SCOPE_REQUIRED", http.StatusForbidden, "this request's credential does not hold the person scope, which this route requires")
+		rig.hooks.set(t, http.MethodDelete, endpoint(project), func(w http.ResponseWriter, r *http.Request, _ http.Handler) {
+			writeError(w, r, apicode.OAuthScopeRequired, "this request's credential does not hold the person scope, which this route requires")
 		})
 		line := rig.undone(t, run, "dispatch_project_update")[0]
 		if line.Outcome.OK || line.Outcome.Status != http.StatusForbidden || line.Outcome.Code != "OAUTH_SCOPE_REQUIRED" || len(line.Fields) != 1 || line.Fields[0].OK {

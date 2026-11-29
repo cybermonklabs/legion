@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/going/agent"
 	"github.com/sjawhar/envoy/going/agent/agenttest"
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -526,8 +527,8 @@ func TestARunKeepsItsBoundsAndItsRecord(t *testing.T) {
 			{http.MethodPost, "/api/v1/going/runs/" + run + "/stop"},
 		} {
 			response := dispatchRequest(t, rig.mux, read.method, read.path, nil, "bob")
-			if response.Code != http.StatusNotFound || decodeBody[refusalAnswer](t, response).Code != codeGoingRunNotFound {
-				t.Errorf("%s %s as bob answered %d %s, want 404 %s", read.method, read.path, response.Code, response.Body.String(), codeGoingRunNotFound)
+			if response.Code != http.StatusNotFound || decodeBody[refusalAnswer](t, response).Code != apicode.GoingRunNotFound.V1Name() {
+				t.Errorf("%s %s as bob answered %d %s, want 404 %s", read.method, read.path, response.Code, response.Body.String(), apicode.GoingRunNotFound.V1Name())
 			}
 		}
 		if response := dispatchRequest(t, rig.mux, http.MethodPost, "/api/v1/going/runs", map[string]any{"words": "and then?", "continues": run}, "bob"); response.Code != http.StatusNotFound {

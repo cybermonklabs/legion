@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -48,7 +49,7 @@ func (s *server) getGoingSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	settings, err := s.readGoingSettings(r.Context(), caller.ID)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, settings)
@@ -64,18 +65,18 @@ func (s *server) putGoingSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	var input goingSettingsInput
 	if err := decodeJSON(r, &input); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if input.Mode != goingModeAsk && input.Mode != goingModeAutoReview {
-		writeError(w, "INVALID_STATE", http.StatusBadRequest, "mode is required: ask or auto_review")
+		writeError(w, r, apicode.InvalidState, "mode is required: ask or auto_review")
 		return
 	}
 	if _, err := s.deps.Store.Pool.Exec(r.Context(), `
 		insert into user_going_settings (login, mode, updated_at) values ($1, $2, now())
 		on conflict (login) do update set mode = excluded.mode, updated_at = excluded.updated_at
 	`, model.CanonicalLogin(caller.ID), input.Mode); err != nil {
-		s.writeHandlerError(w, fmt.Errorf("write the command bar settings: %w", err))
+		s.writeHandlerError(w, r, fmt.Errorf("write the command bar settings: %w", err))
 		return
 	}
 	WriteJSON(w, http.StatusOK, goingSettings{Mode: input.Mode})

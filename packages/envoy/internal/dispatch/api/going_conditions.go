@@ -33,12 +33,9 @@ import (
 	"encoding/json"
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
-
-// codeGoingConditionMissing is a write back that carries no condition its route decides: the
-// server's own failure, answered before anything is written.
-const codeGoingConditionMissing = "GOING_CONDITION_MISSING"
 
 // goingConditionKey carries a goingCondition on the context of the request it conditions.
 type goingConditionKey struct{}
@@ -130,7 +127,7 @@ func (c goingCondition) writeBackRefusal(decided bool, lacks string) error {
 	if !c.WriteBack || decided {
 		return nil
 	}
-	return errorf(http.StatusInternalServerError, codeGoingConditionMissing,
+	return errorf(apicode.GoingConditionMissing,
 		"this write back carries no %s to decide it by, so nothing was written", lacks)
 }
 

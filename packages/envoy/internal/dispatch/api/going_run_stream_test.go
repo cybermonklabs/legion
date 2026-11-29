@@ -18,6 +18,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -291,8 +292,8 @@ func TestTheRunStreamResumes(t *testing.T) {
 			}
 			open = append(open, stream)
 		}
-		if status, code, _ := openGoingRunStream(t, server, run, "alice", ""); status != http.StatusTooManyRequests || code != codeGoingRunReadersFull {
-			t.Fatalf("the fifth reader of the run answered %d %s, want 429 %s", status, code, codeGoingRunReadersFull)
+		if status, code, _ := openGoingRunStream(t, server, run, "alice", ""); status != http.StatusTooManyRequests || code != apicode.GoingRunReadersFull.V1Name() {
+			t.Fatalf("the fifth reader of the run answered %d %s, want 429 %s", status, code, apicode.GoingRunReadersFull.V1Name())
 		}
 		open[0].close()
 		goingEventually(t, "a reader admitted once one closed", func() bool {

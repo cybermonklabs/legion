@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net/http"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 // The weeks a project-activity read spans: projectActivityWeeksDefault when the caller names
@@ -68,7 +70,7 @@ func (s *server) getProjectActivity(w http.ResponseWriter, r *http.Request) {
 	}
 	project := r.PathValue("key")
 	if !projectKeyPattern.MatchString(project) {
-		writeError(w, "INVALID_PROJECT", http.StatusBadRequest, projectKeyProblem("key", project))
+		writeError(w, r, apicode.InvalidProject, projectKeyProblem("key", project))
 		return
 	}
 	weeks, present, valid := parseQueryInt(r.URL.Query(), "weeks", 1, projectActivityWeeksMax)
@@ -76,12 +78,12 @@ func (s *server) getProjectActivity(w http.ResponseWriter, r *http.Request) {
 	case !present:
 		weeks = projectActivityWeeksDefault
 	case !valid:
-		writeError(w, "INVALID_QUERY", http.StatusBadRequest, fmt.Sprintf("weeks must be an integer from 1 to %d", projectActivityWeeksMax))
+		writeError(w, r, apicode.InvalidQuery, fmt.Sprintf("weeks must be an integer from 1 to %d", projectActivityWeeksMax))
 		return
 	}
 	activity, err := s.projectActivity(r.Context(), s.deps.Store.Pool, project, weeks)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, activity)

@@ -10,6 +10,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -126,45 +127,61 @@ func (s *server) agentLastActivity(ctx context.Context, sessionIDs []string) (ma
 // pick (dispatch://INFRA-392).
 //
 // `limit` answers the newest seen sessions alone, as many as it names, and reads the open asks
-// and the last activity of those alone (agentRows); the command bar's roster read sends it, so
+// and the last activity of those alone (agentRowsOf); the command bar's roster read sends it, so
 // a run's read of a roster of any size loads no more rows than it answers.
 func (s *server) listAgents(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	rows, ok := s.agentRows(w, r)
+	if !ok {
 		return
 	}
-	limit, err := parseAgentListLimit(r.URL.Query())
-	if err != nil {
-		s.writeHandlerError(w, err)
-		return
+	WriteJSON(w, http.StatusOK, rows)
+}
+
+// agentRows is the list both versions of the agents route answer (listAgents says how it is
+// read), newest heartbeat first, then by session id, or the refusal it writes and false. Only
+// /api/v1 reads `limit` as the newest sessions it keeps (parseAgentListLimit): /api/v2's `limit`
+// is the size of the page listAgentsV2 cuts from the whole list.
+func (s *server) agentRows(w http.ResponseWriter, r *http.Request) ([]agentResponse, bool) {
+	if !s.requireAuthenticated(w, r) {
+		return nil, false
+	}
+	limit := 0
+	if requestAPIVersion(r) != apiV2 {
+		var err error
+		if limit, err = parseAgentListLimit(r.URL.Query()); err != nil {
+			s.writeHandlerError(w, r, err)
+			return nil, false
+		}
 	}
 	if s.deps.Envoy == nil {
-		writeError(w, "ENVOY_UNAVAILABLE", http.StatusServiceUnavailable, "ENVOY_URL is not configured")
-		return
+		writeError(w, r, apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
+		return nil, false
 	}
 
 	roster, err := s.agentRoster(r.Context())
 	if err != nil {
-		s.writeHandlerError(w, err)
-		return
+		s.writeHandlerError(w, r, err)
+		return nil, false
 	}
 	if !roster.answered {
 		// The roster's reason is the one every process reads, stored on the row beside the
 		// answer, so a refill one process met answers ENVOY_REFILLING here too, with the
 		// Retry-After the listener sent, never the unreachable listener dispatch://INFRA-261
-		// forbids (listIssues refuses a judged filter the same way).
+		// forbids (readIssueListing, the issue list of both versions, refuses a judged filter the
+		// same way).
 		if roster.reason == model.RouteReasonRefilling {
-			writeEnvoyRefilling(w, roster.retryAfter)
-			return
+			writeEnvoyRefilling(w, r, roster.retryAfter)
+			return nil, false
 		}
-		s.writeEnvoyError(w, roster.err)
-		return
+		s.writeEnvoyError(w, r, roster.err)
+		return nil, false
 	}
-	rows, err := s.agentRows(r.Context(), roster.sessions, limit)
+	rows, err := s.agentRowsOf(r.Context(), roster.sessions, limit)
 	if err != nil {
-		s.writeHandlerError(w, err)
-		return
+		s.writeHandlerError(w, r, err)
+		return nil, false
 	}
-	WriteJSON(w, http.StatusOK, rows)
+	return rows, true
 }
 
 // agentRoster is the roster the agents list and the going run's roster read serve: the stored
@@ -185,13 +202,13 @@ func (s *server) agentRoster(ctx context.Context) (routeRoster, error) {
 	return roster, nil
 }
 
-// agentRows is the agents list's rows for the listed sessions: newest seen first, at most limit
+// agentRowsOf is the agents list's rows for the listed sessions: newest seen first, at most limit
 // of them (every one for a limit of 0), each with its open asks and its last activity, when and
 // where it is, the machine standing in for a host a listener left out. Only the sessions it
 // answers are looked up, so a limit bounds the rows its two reads load as it bounds the rows it
-// answers. GET /api/v1/agents and the going run's roster read (going_reads.go) answer through it
-// alike.
-func (s *server) agentRows(ctx context.Context, listed []envoy.Session, limit int) ([]agentResponse, error) {
+// answers. Both versions of the agents list (agentRows) and the going run's roster read
+// (going_reads.go) answer through it alike.
+func (s *server) agentRowsOf(ctx context.Context, listed []envoy.Session, limit int) ([]agentResponse, error) {
 	sessions := newestSessions(listed, limit)
 	if len(sessions) == 0 {
 		// Nothing to look up: both aggregates would bind an empty id list and return no rows.
@@ -234,7 +251,7 @@ const agentListLimitMost = math.MaxInt32
 func parseAgentListLimit(query url.Values) (int, error) {
 	limit, present, valid := parseQueryInt(query, "limit", 1, agentListLimitMost)
 	if present && !valid {
-		return 0, errorf(http.StatusBadRequest, "INVALID_QUERY", "limit must be one integer from 1 to %d", agentListLimitMost)
+		return 0, errorf(apicode.InvalidQuery, "limit must be one integer from 1 to %d", agentListLimitMost)
 	}
 	return limit, nil
 }

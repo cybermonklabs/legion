@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -168,14 +169,9 @@ func (a *recordedAnswer) response(request *http.Request) *http.Response {
 	}
 }
 
-// The refusals of a run's routes that read the run the path names, and of the answer run's
-// request body.
-const (
-	codeGoingRunNotFound = "GOING_RUN_NOT_FOUND"
-	codeGoingInput       = "GOING_INPUT"
-)
-
-func writeGoingRunNotFound(w http.ResponseWriter) {
-	writeError(w, codeGoingRunNotFound, http.StatusNotFound,
+// writeGoingRunNotFound is the refusal of a run's route whose path names no run of the caller's
+// own, 404 GOING_RUN_NOT_FOUND.
+func writeGoingRunNotFound(w http.ResponseWriter, r *http.Request) {
+	writeError(w, r, apicode.GoingRunNotFound,
 		"no command-bar run of that id is yours within the last seven days")
 }

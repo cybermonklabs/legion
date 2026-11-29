@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -22,7 +23,7 @@ func (s *server) getArchitectureTree(w http.ResponseWriter, r *http.Request) {
 	}
 	tree, err := architectureTree(r.Context(), s.deps.Store.Pool, r.PathValue("key"))
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	// Each component's prose and each Not architectural row's reason are registered with the
@@ -67,7 +68,7 @@ func architectureTree(ctx context.Context, q queryer, project string) (model.Arc
 		return model.ArchitectureTree{}, err
 	}
 	if len(tree.Sources) == 0 {
-		return model.ArchitectureTree{}, errorf(http.StatusNotFound, "SOURCE_NOT_FOUND", "no architecture source configured for %s", project)
+		return model.ArchitectureTree{}, errorf(apicode.SourceNotFound, "no architecture source configured for %s", project)
 	}
 	components, byID, err := loadTreeComponents(ctx, q, project)
 	if err != nil {

@@ -210,7 +210,7 @@ var goingEventType = regexp.MustCompile(`^[a-z_]+(\.[a-z_]+)+$`)
 // a reverse undoes through routes of the table.
 func TestEveryWriteToolNamesItsUndoKindClassAndEvent(t *testing.T) {
 	t.Parallel()
-	mutating := mutatingRoutes((&server{}).routes())
+	mutating := mutatingRoutes((&server{}).routes(), apiV1)
 	specs := make(map[string]contracts.DispatchTool, len(contracts.DispatchTools))
 	for _, spec := range contracts.DispatchTools {
 		specs[spec.Name] = spec

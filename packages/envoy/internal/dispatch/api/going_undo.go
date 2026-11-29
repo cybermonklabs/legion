@@ -48,6 +48,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -151,7 +152,7 @@ func (s *server) undoGoingRun(w http.ResponseWriter, r *http.Request) {
 	}
 	id, err := uuid.Parse(r.PathValue("id"))
 	if err != nil {
-		writeGoingRunNotFound(w)
+		writeGoingRunNotFound(w, r)
 		return
 	}
 	s.walkGoingUndo(w, r, caller, id.String())
@@ -183,25 +184,25 @@ func (s *server) replayGoingUndo(w http.ResponseWriter, r *http.Request, point g
 func (s *server) walkGoingUndo(w http.ResponseWriter, r *http.Request, caller model.Actor, run string) {
 	listed, err := s.goingRunInHistory(r.Context(), run, caller.ID)
 	if err != nil {
-		s.writeHandlerError(w, fmt.Errorf("read the going run: %w", err))
+		s.writeHandlerError(w, r, fmt.Errorf("read the going run: %w", err))
 		return
 	}
 	if !listed {
-		writeGoingRunNotFound(w)
+		writeGoingRunNotFound(w, r)
 		return
 	}
 	actor, human, err := s.optionalActor(r)
 	if err != nil {
-		s.writeAuthenticationError(w, err)
+		s.writeAuthenticationError(w, r, err)
 		return
 	}
 	writes, err := s.goingLandedWrites(r.Context(), run)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if err := s.bindGoingUndoRecovery(r.Context(), run); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	doer := s.goingDoer(goingBarCaller(actor, human, run), s.deps.RequestOrigin.Public(r))
@@ -983,7 +984,7 @@ func goingFailed(err error) goingWriteOutcome {
 		return refusal.outcome()
 	}
 	slog.Error("dispatch: a command-bar undo failed", "error", err)
-	return goingWriteOutcome{Status: http.StatusInternalServerError, Code: codeInternal, Message: "internal server error"}
+	return goingWriteOutcome{Status: http.StatusInternalServerError, Code: apicode.InternalError.V1Name(), Message: "internal server error"}
 }
 
 // goingChanged is the outcome of an undo that kept, whole or for some fields, what another writer
@@ -1101,7 +1102,7 @@ func (u goingUndoer) issueFields(line goingUndoLine, undone goingUndone) goingUn
 		return body, goingCondition{Expect: expect}
 	}
 	return u.writeBack(line, undone, read, goingIssuePatchRoute, map[string]string{"key": undone.target}, restoreOf, conditionOf,
-		[]string{"ISSUE_CHANGED", codeAdvancesRevision})
+		[]string{"ISSUE_CHANGED", apicode.AdvancesRevision.V1Name()})
 }
 
 // rankRestore is how a write back puts an issue at the place it held: between the two neighbours

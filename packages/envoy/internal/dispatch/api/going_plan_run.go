@@ -48,6 +48,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 // goingRowNotApproved is the refusal of a write that names no approved row of its run's plan.
@@ -616,21 +617,19 @@ func (a *AgentListener) recordRow(ctx context.Context, request agentwire.CallReq
 	_ = a.refreshPlanState(ctx, request.Run, request.Row.Plan)
 }
 
-// codeGoingRouteFailed is the code a row is kept failed with, status 500, where its call panicked
-// in the server - its route, or the server's own code around it - and goingRouteFailedText the
-// words its person reads where nothing of the call is known to have landed: a next try of its key
-// then reads the row's item again before it writes, as every try that finds nothing of its key
-// landed does (rowGate).
-const (
-	codeGoingRouteFailed = "GOING_ROUTE_FAILED"
-	goingRouteFailedText = "this change failed in the server, and nothing of it is known to have been written"
-)
+// goingRouteFailedText is the words a row's person reads where its call panicked in the server -
+// its route, or the server's own code around it - and nothing of the call is known to have landed,
+// the row kept failed with 500 GOING_ROUTE_FAILED (recordRowPanicked): a next try of its key then
+// reads the row's item again before it writes, as every try that finds nothing of its key landed
+// does (rowGate).
+const goingRouteFailedText = "this change failed in the server, and nothing of it is known to have been written"
 
 // recordRowPanicked keeps on request's row that its call panicked: failed, as a refusal its route
-// answered is kept (recordRow), with status 500, codeGoingRouteFailed and the words of what of the
-// call landed before the panic (goingPanickedText), read off the landings of its key; specs are the
-// requests the call sends, nil where it panicked before it had them. The panic itself is answered
-// and logged with its stack by runCall.
+// answered is kept (recordRow), with 500 GOING_ROUTE_FAILED and the words of what of the call
+// landed before the panic (goingPanickedText), read off the landings of its key; specs are the
+// requests the call sends, nil where it panicked before it had them. The answer kept is the one
+// writeError writes with no request, as /api/v1 answers, which every route the bar calls answers
+// as. The panic itself is answered and logged with its stack by runCall.
 func (a *AgentListener) recordRowPanicked(ctx context.Context, request agentwire.CallRequest, specs []goingSend) {
 	text := goingRouteFailedText
 	landed, err := a.s.goingCallLandings(ctx, goingCallKey{run: request.Run, step: request.Step, call: request.Call})
@@ -640,8 +639,9 @@ func (a *AgentListener) recordRowPanicked(ctx context.Context, request agentwire
 	} else {
 		text = goingPanickedText(specs, landed)
 	}
-	body, _ := json.Marshal(errorBody{Code: codeGoingRouteFailed, Error: text})
-	a.recordRow(ctx, request, agentwire.CallAnswer{Status: http.StatusInternalServerError, Body: body, ContentType: "application/json"}, nil)
+	answer := &errorAnswer{header: http.Header{}}
+	writeError(answer, nil, apicode.GoingRouteFailed, text)
+	a.recordRow(ctx, request, agentwire.CallAnswer{Status: answer.status, Body: answer.body.Bytes(), ContentType: "application/json"}, nil)
 }
 
 // goingPanickedText is what the row of a call that panicked tells its person, from the requests of

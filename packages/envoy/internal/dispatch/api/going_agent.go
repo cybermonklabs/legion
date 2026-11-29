@@ -31,7 +31,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
-	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -45,6 +44,7 @@ import (
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -87,9 +87,6 @@ const (
 // pass goingHistoryLimit, so no claim can answer them. It is the agent's own reason for the same
 // bound (agent.ReasonHistoryTooLarge).
 const goingRunHistoryTooLarge = "HISTORY_TOO_LARGE: the last 8 model turns of this run, each with its tool results, pass 2 MiB, which no model call can be given"
-
-// codeGoingRunQueueFull refuses a new run of a person who has goingQueuedPerPerson runs queued.
-const codeGoingRunQueueFull = "GOING_RUN_QUEUE_FULL"
 
 // GoingRunSignal wakes every claim and renew this process holds waiting: cmd/dispatch registers
 // Notify on its listener hub for GoingRunsChannel, and Wake for each LISTEN the hub makes, so a
@@ -839,7 +836,7 @@ func admitGoingRun(ctx context.Context, tx pgx.Tx, login string) error {
 		return fmt.Errorf("count %s's queued runs: %w", login, err)
 	}
 	if queued >= goingQueuedPerPerson {
-		return errorf(http.StatusTooManyRequests, codeGoingRunQueueFull,
+		return errorf(apicode.GoingRunQueueFull,
 			"%d of your runs already wait in the queue, the most one person may have; this run was not started: wait for one to start, or stop one", queued)
 	}
 	return nil

@@ -412,7 +412,7 @@ func TestAMessageIsARowOfAPlan(t *testing.T) {
 			// the call is answered from what its landing recorded, before that attempt.
 			rig.hooks.set(t, http.MethodPost, "/api/v1/agents/"+session+"/messages", func(w http.ResponseWriter, r *http.Request, inner http.Handler) {
 				inner.ServeHTTP(httptest.NewRecorder(), r)
-				writeError(w, "SERVICE_UNAVAILABLE", http.StatusServiceUnavailable, "the send committed and its answer was lost")
+				WriteJSON(w, http.StatusServiceUnavailable, errorBody{Code: "SERVICE_UNAVAILABLE", Error: "the send committed and its answer was lost"})
 			})
 		}
 		run, _ := rig.planned(t, "tell the two sessions their answers were lost", "",

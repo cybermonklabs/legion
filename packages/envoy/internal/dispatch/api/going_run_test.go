@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/goingtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -399,8 +400,8 @@ func TestGoingCancelOfAnotherCallersRunIsNotFound(t *testing.T) {
 		if response.Code != http.StatusNotFound {
 			t.Fatalf("%s: status=%d body=%s, want 404", name, response.Code, response.Body.String())
 		}
-		if refusal := decodeBody[refusalAnswer](t, response); refusal.Code != codeGoingRequestNotFound {
-			t.Fatalf("%s: code=%q, want %s", name, refusal.Code, codeGoingRequestNotFound)
+		if refusal := decodeBody[refusalAnswer](t, response); refusal.Code != apicode.GoingRequestNotFound.V1Name() {
+			t.Fatalf("%s: code=%q, want %s", name, refusal.Code, apicode.GoingRequestNotFound.V1Name())
 		}
 	}
 	var cancelled *time.Time

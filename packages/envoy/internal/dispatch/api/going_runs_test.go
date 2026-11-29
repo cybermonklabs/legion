@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/going/agent"
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -254,8 +255,8 @@ func TestGoingRunsRecordTheLineOnTopTheyWereStartedFrom(t *testing.T) {
 	}
 
 	response := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/going/runs", map[string]any{"words": "close DEMO-12", "line": "maybe"}, "alice")
-	if response.Code != http.StatusBadRequest || decodeBody[refusalAnswer](t, response).Code != codeGoingInput {
-		t.Errorf("a run on the line maybe answered %d %s, want 400 %s", response.Code, response.Body.String(), codeGoingInput)
+	if response.Code != http.StatusBadRequest || decodeBody[refusalAnswer](t, response).Code != apicode.GoingInput.V1Name() {
+		t.Errorf("a run on the line maybe answered %d %s, want 400 %s", response.Code, response.Body.String(), apicode.GoingInput.V1Name())
 	}
 	if got := rig.list(t, "alice", ""); got.Total != len(runs) {
 		t.Errorf("after the refused start alice has %d conversations, want %d: it started nothing", got.Total, len(runs))

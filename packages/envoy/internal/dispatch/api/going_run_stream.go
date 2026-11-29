@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/going/agent"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -53,16 +54,6 @@ const (
 	// goingRunStreamBatch is the most frames one read of a stream answers; a stream behind by more
 	// reads again at once.
 	goingRunStreamBatch = 256
-)
-
-// The run routes' own refusals.
-const (
-	// codeGoingRunReadersFull refuses a stream past goingReadersPerRun or goingReadersPerPerson.
-	codeGoingRunReadersFull = "GOING_RUN_READERS_FULL"
-	// codeGoingRunNotLatest refuses a follow-up of a run a later run of its conversation follows.
-	codeGoingRunNotLatest = "GOING_RUN_NOT_LATEST"
-	// codeGoingRunNotEnded refuses a follow-up of a run that is queued, works or waits.
-	codeGoingRunNotEnded = "GOING_RUN_NOT_ENDED"
 )
 
 // goingFrameKeepalive is the frame a stream that was idle for goingRunStreamIdle writes before it
@@ -204,7 +195,7 @@ type goingRunInput struct {
 func (s *server) createGoingRun(w http.ResponseWriter, r *http.Request) {
 	grant, err := s.goingGrantOf(r)
 	if err != nil {
-		s.writeAuthenticationError(w, err)
+		s.writeAuthenticationError(w, r, err)
 		return
 	}
 	// Past the grant, the credential is a person's: one that does not act as its person (a token
@@ -214,30 +205,30 @@ func (s *server) createGoingRun(w http.ResponseWriter, r *http.Request) {
 	}
 	var input goingRunInput
 	if err := decodeJSON(r, &input); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	words := strings.TrimSpace(input.Words)
 	if words == "" {
-		writeError(w, codeGoingInput, http.StatusBadRequest, "words is required: what the run is to do")
+		writeError(w, r, apicode.GoingInput, "words is required: what the run is to do")
 		return
 	}
 	if length := itemblocks.Units16(words); length > contracts.GoingWordsMax {
-		capExceeded(w, "words", length, contracts.GoingWordsMax)
+		capExceeded(w, r, "words", length, contracts.GoingWordsMax)
 		return
 	}
 	chip, refused := goingContextFrom(input.Context)
 	if refused != nil {
-		s.writeHandlerError(w, refused)
+		s.writeHandlerError(w, r, refused)
 		return
 	}
 	level := input.Level
 	switch {
 	case input.Kind != "" && input.Kind != agentwire.RunNewIssue:
-		writeError(w, codeGoingInput, http.StatusBadRequest, fmt.Sprintf("kind %q is not %s: leave it out for a run of the words", input.Kind, agentwire.RunNewIssue))
+		writeError(w, r, apicode.GoingInput, fmt.Sprintf("kind %q is not %s: leave it out for a run of the words", input.Kind, agentwire.RunNewIssue))
 		return
 	case input.Kind == agentwire.RunNewIssue && level != "" && level != goingNewIssueLevel:
-		writeError(w, codeGoingInput, http.StatusBadRequest, fmt.Sprintf("a new-issue run is Fast, not %s", level))
+		writeError(w, r, apicode.GoingInput, fmt.Sprintf("a new-issue run is Fast, not %s", level))
 		return
 	case input.Kind == agentwire.RunNewIssue:
 		level = goingNewIssueLevel
@@ -245,7 +236,7 @@ func (s *server) createGoingRun(w http.ResponseWriter, r *http.Request) {
 		level = "standard"
 	}
 	if _, known := agent.Levels[level]; !known {
-		writeError(w, codeGoingInput, http.StatusBadRequest, fmt.Sprintf("level %q is none of fast, standard and deep", level))
+		writeError(w, r, apicode.GoingInput, fmt.Sprintf("level %q is none of fast, standard and deep", level))
 		return
 	}
 	mode := input.Mode
@@ -253,19 +244,19 @@ func (s *server) createGoingRun(w http.ResponseWriter, r *http.Request) {
 	case "":
 		settings, err := s.readGoingSettings(r.Context(), grant.login)
 		if err != nil {
-			s.writeHandlerError(w, err)
+			s.writeHandlerError(w, r, err)
 			return
 		}
 		mode = settings.Mode
 	case goingModeAsk, goingModeAutoReview:
 	default:
-		writeError(w, codeGoingInput, http.StatusBadRequest, fmt.Sprintf("mode %q is neither ask nor auto_review", mode))
+		writeError(w, r, apicode.GoingInput, fmt.Sprintf("mode %q is neither ask nor auto_review", mode))
 		return
 	}
 	switch input.Line {
 	case "", goingLineAsk, goingLineDo, goingLineFile:
 	default:
-		writeError(w, codeGoingInput, http.StatusBadRequest, fmt.Sprintf("line %q is none of ask, do and file: leave it out for a run not started from the line on top", input.Line))
+		writeError(w, r, apicode.GoingInput, fmt.Sprintf("line %q is none of ask, do and file: leave it out for a run not started from the line on top", input.Line))
 		return
 	}
 	run := goingNewRun{id: uuid.NewString(), login: grant.login, words: words, chip: chip, kind: input.Kind, level: level, mode: mode, line: input.Line}
@@ -274,7 +265,7 @@ func (s *server) createGoingRun(w http.ResponseWriter, r *http.Request) {
 	if continues := strings.TrimSpace(input.Continues); continues != "" {
 		parsed, err := uuid.Parse(continues)
 		if err != nil {
-			writeGoingRunNotFound(w)
+			writeGoingRunNotFound(w, r)
 			return
 		}
 		follows = parsed.String()
@@ -283,12 +274,12 @@ func (s *server) createGoingRun(w http.ResponseWriter, r *http.Request) {
 
 	tx, err := s.begin(r.Context())
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	defer func() { _ = tx.Rollback(r.Context()) }()
 	if err := admitGoingRun(r.Context(), tx, grant.login); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if run.continues != nil {
@@ -304,37 +295,37 @@ func (s *server) createGoingRun(w http.ResponseWriter, r *http.Request) {
 			follows, grant.login, goingRunsKept.Seconds()).Scan(&run.conversation, &state, &newest)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
-			writeGoingRunNotFound(w)
+			writeGoingRunNotFound(w, r)
 			return
 		case err != nil:
-			s.writeHandlerError(w, fmt.Errorf("read the run this one follows: %w", err))
+			s.writeHandlerError(w, r, fmt.Errorf("read the run this one follows: %w", err))
 			return
 		case !newest:
-			writeError(w, codeGoingRunNotLatest, http.StatusConflict,
+			writeError(w, r, apicode.GoingRunNotLatest,
 				"a later run of this conversation follows that run: continue the conversation from its newest run")
 			return
 		case !goingRunEnded(state):
-			writeError(w, codeGoingRunNotEnded, http.StatusConflict,
+			writeError(w, r, apicode.GoingRunNotEnded,
 				fmt.Sprintf("that run is %s: stop it, or answer its plan, before you follow it up", state))
 			return
 		}
 	}
 	started, err := insertGoingRun(r.Context(), tx, run)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if err := recordGoingGrant(r.Context(), tx, run.id, grant); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	// Delivered when the transaction commits, so no claim reads the queue before the run is in it.
 	if _, err := tx.Exec(r.Context(), `select pg_notify($1, $2)`, GoingRunsChannel, "ready"); err != nil {
-		s.writeHandlerError(w, fmt.Errorf("announce the run: %w", err))
+		s.writeHandlerError(w, r, fmt.Errorf("announce the run: %w", err))
 		return
 	}
 	if err := tx.Commit(r.Context()); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	WriteJSON(w, http.StatusCreated, started)
@@ -362,7 +353,7 @@ func (s *server) readCallersGoingRun(w http.ResponseWriter, r *http.Request) (go
 	login := model.CanonicalLogin(caller.ID)
 	id, err := uuid.Parse(r.PathValue("id"))
 	if err != nil {
-		writeGoingRunNotFound(w)
+		writeGoingRunNotFound(w, r)
 		return goingRun{}, "", false
 	}
 	run, err := readGoingRun(r.Context(), s.deps.Store.Pool, id.String(), login)
@@ -372,11 +363,11 @@ func (s *server) readCallersGoingRun(w http.ResponseWriter, r *http.Request) (go
 		}
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
-		writeGoingRunNotFound(w)
+		writeGoingRunNotFound(w, r)
 		return goingRun{}, "", false
 	}
 	if err != nil {
-		s.writeHandlerError(w, fmt.Errorf("read the run: %w", err))
+		s.writeHandlerError(w, r, fmt.Errorf("read the run: %w", err))
 		return goingRun{}, "", false
 	}
 	return run, login, true
@@ -402,16 +393,16 @@ func (s *server) stopMyGoingRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := s.stopGoingRun(r.Context(), run.ID, goingStoppedByPerson); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	stopped, err := readGoingRun(r.Context(), s.deps.Store.Pool, run.ID, login)
 	if errors.Is(err, pgx.ErrNoRows) {
-		writeGoingRunNotFound(w)
+		writeGoingRunNotFound(w, r)
 		return
 	}
 	if err != nil {
-		s.writeHandlerError(w, fmt.Errorf("read the run stopped: %w", err))
+		s.writeHandlerError(w, r, fmt.Errorf("read the run stopped: %w", err))
 		return
 	}
 	WriteJSON(w, http.StatusOK, stopped)
@@ -498,7 +489,7 @@ func (s *server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	release, refusal := s.goingReaders.admit(run.ID, login)
 	if refusal != "" {
-		writeError(w, codeGoingRunReadersFull, http.StatusTooManyRequests, refusal)
+		writeError(w, r, apicode.GoingRunReadersFull, refusal)
 		return
 	}
 	defer release()
@@ -633,7 +624,7 @@ func (s *server) listMyGoingPlans(w http.ResponseWriter, r *http.Request) {
 	}
 	limit, offset, err := parseMyAnswersPage(r)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	rows, err := s.deps.Store.Pool.Query(r.Context(), `
@@ -647,7 +638,7 @@ func (s *server) listMyGoingPlans(w http.ResponseWriter, r *http.Request) {
 		limit $3 offset $4
 	`, model.CanonicalLogin(caller.ID), goingRunsKept.Seconds(), limit, offset, goingModeAsk)
 	if err != nil {
-		s.writeHandlerError(w, fmt.Errorf("list my waiting plans: %w", err))
+		s.writeHandlerError(w, r, fmt.Errorf("list my waiting plans: %w", err))
 		return
 	}
 	type listed struct {
@@ -663,7 +654,7 @@ func (s *server) listMyGoingPlans(w http.ResponseWriter, r *http.Request) {
 		return one, err
 	})
 	if err != nil {
-		s.writeHandlerError(w, fmt.Errorf("list my waiting plans: %w", err))
+		s.writeHandlerError(w, r, fmt.Errorf("list my waiting plans: %w", err))
 		return
 	}
 	keys := make([]goingPlanKey, 0, len(plans))
@@ -672,7 +663,7 @@ func (s *server) listMyGoingPlans(w http.ResponseWriter, r *http.Request) {
 	}
 	planRows, err := readGoingPlanRows(r.Context(), s.deps.Store.Pool, keys)
 	if err != nil {
-		s.writeHandlerError(w, fmt.Errorf("list my waiting plans: %w", err))
+		s.writeHandlerError(w, r, fmt.Errorf("list my waiting plans: %w", err))
 		return
 	}
 	page := goingWaitingPlansPage{Rows: make([]goingWaitingPlan, 0, len(plans)), Limit: limit, Offset: offset}

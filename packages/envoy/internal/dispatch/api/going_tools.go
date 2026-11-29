@@ -55,6 +55,11 @@ type goingToolRoute struct {
 	// UndoRoutes are the rows of the table an undo of this row's write writes through, none for
 	// a write that is not undone (goingWriteTool.Undo).
 	UndoRoutes []string
+	// Body is the fixed part of the body a call of this row sends beside the tool's arguments:
+	// the state a /api/v2 state route moves to, such as {"state": "resolved"} on PUT
+	// /api/v2/asks/{id}/state. No member of it is an argument of the tool, which
+	// buildGoingCatalogue holds the table to.
+	Body map[string]any
 }
 
 // goingIDGuard is the type of goingAnID.

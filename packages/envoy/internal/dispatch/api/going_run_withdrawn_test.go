@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/going/agent/agenttest"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -319,8 +320,8 @@ func TestARunThatReadAPostSinceDeletedIsWithdrawn(t *testing.T) {
 			}
 			for verb, answer := range map[string]any{"approve": map[string]any{"plan": 1}, "revise": map[string]any{"plan": 1, "words": "Say it again."}} {
 				response := dispatchRequest(t, rig.mux, http.MethodPost, "/api/v1/going/runs/"+run+"/plan/"+verb, answer, "alice")
-				if refusal := decodeBody[refusalAnswer](t, response); response.Code != http.StatusConflict || refusal.Code != codeGoingRunWithdrawn {
-					t.Fatalf("the %s of the withdrawn run's plan answered %d %s, want 409 %s", verb, response.Code, refusal.Code, codeGoingRunWithdrawn)
+				if refusal := decodeBody[refusalAnswer](t, response); response.Code != http.StatusConflict || refusal.Code != apicode.GoingRunWithdrawn.V1Name() {
+					t.Fatalf("the %s of the withdrawn run's plan answered %d %s, want 409 %s", verb, response.Code, refusal.Code, apicode.GoingRunWithdrawn.V1Name())
 				}
 			}
 			if stored := rig.count(t, `select count(*) from going_run_events where run_id = $1::uuid and data::text like '%' || $2 || '%'`, run, c.word); stored == 0 {
@@ -627,8 +628,8 @@ func TestARunWithdrawnOnlyByItsOwnDeleteShowsItsPlan(t *testing.T) {
 			}
 
 			approval := dispatchRequest(t, rig.mux, http.MethodPost, "/api/v1/going/runs/"+run+"/plan/approve", map[string]any{"plan": 1}, "alice")
-			if refusal := decodeBody[refusalAnswer](t, approval); approval.Code != http.StatusConflict || refusal.Code != codeGoingPlanNotWaiting {
-				t.Fatalf("an approval of the plan answered %d %s, want 409 %s, as for any ended run", approval.Code, refusal.Code, codeGoingPlanNotWaiting)
+			if refusal := decodeBody[refusalAnswer](t, approval); approval.Code != http.StatusConflict || refusal.Code != apicode.GoingPlanNotWaiting.V1Name() {
+				t.Fatalf("an approval of the plan answered %d %s, want 409 %s, as for any ended run", approval.Code, refusal.Code, apicode.GoingPlanNotWaiting.V1Name())
 			}
 			if plans := dispatchRequest(t, rig.mux, http.MethodGet, "/api/v1/me/going-plans", nil, "alice").Body.String(); strings.Contains(plans, run) {
 				t.Fatalf("the Inbox lists %s, which holds the run", plans)

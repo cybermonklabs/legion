@@ -42,6 +42,7 @@ import (
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 // goingRunWithdrawnReason is the stop reason of a withdrawn run: the one its record reads with,
@@ -81,14 +82,11 @@ func (w goingRunWithdrawer) frame() []byte {
 	return goingRunWithdrawnFrame
 }
 
-// codeGoingRunWithdrawn refuses an approval or a revision of the plan of a withdrawn run.
-const codeGoingRunWithdrawn = "GOING_RUN_WITHDRAWN"
-
 // writeGoingRunWithdrawn refuses an approval or a revision of a withdrawn run's plan, 409
 // GOING_RUN_WITHDRAWN, with nothing written: the plan's changes may quote the deleted post, and a
 // revision would ask the run's model for more of what it read.
-func writeGoingRunWithdrawn(w http.ResponseWriter) {
-	writeError(w, codeGoingRunWithdrawn, http.StatusConflict,
+func writeGoingRunWithdrawn(w http.ResponseWriter, r *http.Request) {
+	writeError(w, r, apicode.GoingRunWithdrawn,
 		"This run read a comment or an issue message that was deleted. Its plan cannot be approved or revised. Ask again in a new run.")
 }
 

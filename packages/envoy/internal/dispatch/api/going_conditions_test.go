@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -496,8 +497,8 @@ func TestGoingWriteBackWithoutItsConditionIsRefusedWithNothingWritten(t *testing
 		t.Run(tc.name, func(t *testing.T) {
 			before := goingConditionState(t, rig, f)
 			status, answer := goingConditioned(t, rig.mux, "alice", goingConditionWrites[tc.write](t, rig.mux, f), tc.condition)
-			if status != http.StatusInternalServerError || goingAnswerCode(t, answer) != codeGoingConditionMissing {
-				t.Fatalf("the %s marked as a write back carrying %+v answered %d %s, want 500 %s", tc.write, tc.condition, status, answer, codeGoingConditionMissing)
+			if status != http.StatusInternalServerError || goingAnswerCode(t, answer) != apicode.GoingConditionMissing.V1Name() {
+				t.Fatalf("the %s marked as a write back carrying %+v answered %d %s, want 500 %s", tc.write, tc.condition, status, answer, apicode.GoingConditionMissing.V1Name())
 			}
 			if after := goingConditionState(t, rig, f); after != before {
 				t.Fatalf("the refused write back left %s, want what stood before it: %s", after, before)

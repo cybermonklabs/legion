@@ -24,6 +24,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -57,13 +58,23 @@ func goingRefusalOf(response *http.Response, body []byte) goingRefusal {
 	}
 }
 
+// goingRefusalBody is the body a goingRefusal is answered with where no route wrote one, and where
+// a route of the bar's own answers a route's refusal in words of its own (writeGoingPlanReadError):
+// errorBody's members, under the code the refusal carries. That code is the one the route answered,
+// or one of the going writes' own, and the bar's routes answer under /api/v1 alone, so the body
+// carries it as it is rather than rendering a declared code (writeError).
+type goingRefusalBody struct {
+	Code  string `json:"code"`
+	Error string `json:"error"`
+}
+
 // goingRefusalHeaders are the headers of a refusal that say more than its body: the scope a
 // credential lacks (RFC 6750) and when to come back.
 var goingRefusalHeaders = []string{"WWW-Authenticate", "Retry-After"}
 
 // write answers the refusal: the route's own answer, byte for byte, where a route wrote one, and
-// the shared error shape for one of the going writes' own; either carries the headers of the
-// route's answer that say more than its body.
+// the shared error shape (goingRefusalBody) for one of the going writes' own; either carries the
+// headers of the route's answer that say more than its body.
 func (e goingRefusal) write(w http.ResponseWriter) {
 	for _, name := range goingRefusalHeaders {
 		if value := e.header.Get(name); value != "" {
@@ -71,7 +82,7 @@ func (e goingRefusal) write(w http.ResponseWriter) {
 		}
 	}
 	if e.body == nil {
-		writeError(w, e.Code, e.Status, e.Message)
+		WriteJSON(w, e.Status, goingRefusalBody{Code: e.Code, Error: e.Message})
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -1001,7 +1012,7 @@ func (o goingObserver) uploadedOver(ctx context.Context, prepared goingPrepared,
 		text, token, err := o.documentValue(ctx, artifact.ID)
 		var refused goingRefusal
 		switch {
-		case errors.As(err, &refused) && refused.Code == codeDocSchema:
+		case errors.As(err, &refused) && refused.Code == apicode.DocSchema.V1Name():
 		case err != nil:
 			return observed, err
 		default:

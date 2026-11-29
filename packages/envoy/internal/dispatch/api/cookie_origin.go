@@ -3,8 +3,10 @@ package api
 import (
 	"net/http"
 	"net/url"
+	"path"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 )
@@ -79,7 +81,7 @@ func EnforceCookieOrigin(origin RequestOrigin, next http.Handler) http.Handler {
 			return
 		}
 		if origin.AtFormer(req) {
-			WriteJSON(w, http.StatusForbidden, map[string]string{"error": "invalid request origin"})
+			refuseOrigin(w, req)
 			return
 		}
 		if docSocket {
@@ -94,8 +96,21 @@ func EnforceCookieOrigin(origin RequestOrigin, next http.Handler) http.Handler {
 			next.ServeHTTP(w, req)
 			return
 		}
-		WriteJSON(w, http.StatusForbidden, map[string]string{"error": "invalid request origin"})
+		refuseOrigin(w, req)
 	})
+}
+
+// refuseOrigin answers a request the origin check refuses, 403 ORIGIN_REFUSED: under the name and
+// status /api/v2 gives it on a path under /api/v2, and under /api/v1's on any other path, the
+// /auth routes and the dashboard's among them, as the router's own refusals are answered (routes'
+// writeAPIRefusal). The check runs in front of every route's mount, so no version is on the
+// request yet, and the path decides it.
+func refuseOrigin(w http.ResponseWriter, req *http.Request) {
+	version := apiV1
+	if served := path.Clean("/" + req.URL.Path); served == "/api/v2" || strings.HasPrefix(served, "/api/v2/") {
+		version = apiV2
+	}
+	writeVersionedError(w, version, apicode.OriginRefused, 0, "invalid request origin")
 }
 
 // unsafeMethod reports whether a request of method changes something, which is what the origin

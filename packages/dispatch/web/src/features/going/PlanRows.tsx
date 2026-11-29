@@ -466,8 +466,12 @@ function LabelsEditor({
   }, []);
   return (
     <span data-testid="going-plan-labels-editor" ref={holder}>
+      {/* The plan's row edits the labels the plan writes, and holds no link of the issue's: no
+          label is taken for the issue's own `repo:` label here, and the server keeps that label
+          when the plan's change sends it back (main's #4274 rule in IssueLabels). */}
       <IssueLabels
         disabled={false}
+        externalLinks={[]}
         labels={labels}
         onSave={async (next) => onEdit(next)}
         project={project}

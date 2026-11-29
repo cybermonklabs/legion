@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -60,10 +61,6 @@ const (
 	daemonRoleHolderPublisher
 )
 
-// codeRoleHolderForbidden refuses a role-holder publication whose writer is no daemon's
-// (daemonRoleHolderPublisher).
-const codeRoleHolderForbidden = "ROLE_HOLDER_FORBIDDEN"
-
 // refuseNonDaemon is the gate register mounts every route that states DaemonWrites behind
 // (routeHandler): it answers every caller that is not the Legion daemon 403 with the route's code
 // (requireIssueDaemon, requireRoleHolderPublisher), naming the session that writes the route, and
@@ -115,7 +112,7 @@ func (s *server) requireIssueDaemon(w http.ResponseWriter, r *http.Request, supp
 	if s.isIssueDaemon(r, actor, key) {
 		return true
 	}
-	writeError(w, codeStepWriter, http.StatusForbidden, fmt.Sprintf(
+	writeError(w, r, apicode.StepWriter, fmt.Sprintf(
 		"only a Legion daemon writes %s of %s: the session %s, on a credential that acts for no person or on the daemon's own broker token, which holds %s and proves that session, or the session legion-daemon:<P> of another project's daemon whose broker token holds %s, names P and proves that session",
 		record, key, legionDaemonSessionOf(key), model.ScopeLegionStatus, model.ScopeLegionStatus))
 	return false
@@ -129,7 +126,7 @@ func (s *server) requireIssueDaemon(w http.ResponseWriter, r *http.Request, supp
 func (s *server) requireRoleHolderPublisher(w http.ResponseWriter, r *http.Request, supplied *model.Actor) bool {
 	writer, err := s.requestWriter(r, supplied)
 	if err != nil {
-		s.writeAuthenticationError(w, err)
+		s.writeAuthenticationError(w, r, err)
 		return false
 	}
 	key := r.PathValue("key")
@@ -138,7 +135,7 @@ func (s *server) requireRoleHolderPublisher(w http.ResponseWriter, r *http.Reque
 		if s.roleHolderDaemonProven(r, writer, key) {
 			return true
 		}
-		writeError(w, codeRoleHolderForbidden, http.StatusForbidden, fmt.Sprintf(
+		writeError(w, r, apicode.RoleHolderForbidden, fmt.Sprintf(
 			"only a Legion daemon's own broker token publishes the roles of %s. It holds the %s scope, and it proves session %s, or it proves session legion-daemon:<P> and names project P.",
 			key, model.ScopeLegionStatus, daemon))
 		return false
@@ -146,7 +143,7 @@ func (s *server) requireRoleHolderPublisher(w http.ResponseWriter, r *http.Reque
 	if s.isIssueDaemon(r, writer.actor, key) {
 		return true
 	}
-	writeError(w, codeRoleHolderForbidden, http.StatusForbidden, fmt.Sprintf(
+	writeError(w, r, apicode.RoleHolderForbidden, fmt.Sprintf(
 		"only a Legion daemon names the sessions that hold the roles of %s: the daemon of project %s, as session %s on a credential that acts for no person or on its own broker token, which holds %s and proves that session, or another project's daemon, as session legion-daemon:<P> with a broker token that holds %s, names P and proves that session.",
 		key, legionProjectOf(key), daemon, model.ScopeLegionStatus, model.ScopeLegionStatus))
 	return false

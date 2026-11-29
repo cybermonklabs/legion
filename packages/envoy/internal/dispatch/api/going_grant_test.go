@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -421,8 +422,8 @@ func TestTheGrantResolvesAsTheRequestWould(t *testing.T) {
 				run := rig.run(t, "alice")
 				err := rig.grant(t, rig.cookies, run, refused.request)
 				var refusal *apiError
-				if !errors.As(err, &refusal) || refusal.status != http.StatusForbidden || refusal.code != codeRunNeedsPersonCredential {
-					t.Fatalf("the start under %s was answered %v, want 403 %s", refused.name, err, codeRunNeedsPersonCredential)
+				if !errors.As(err, &refusal) || refusal.code != apicode.RunNeedsPersonCredential || refusal.code.V1Status() != http.StatusForbidden {
+					t.Fatalf("the start under %s was answered %v, want 403 %s", refused.name, err, apicode.RunNeedsPersonCredential.V1Name())
 				}
 				var grants int
 				if err := rig.database.Pool.QueryRow(ctx, `select count(*) from going_run_grants where run_id = $1::uuid`, run).Scan(&grants); err != nil || grants != 0 {

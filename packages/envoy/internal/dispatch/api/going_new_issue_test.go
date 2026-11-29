@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/going/agent/agenttest"
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 // TestTheNewIssueLineFilesAtOnce: Enter on the line File as a new issue starts a Fast run that
@@ -227,8 +228,8 @@ func TestTheNewIssueLineFilesAtOnce(t *testing.T) {
 	t.Run("a new-issue run at a level but Fast is refused", func(t *testing.T) {
 		response := dispatchRequest(t, rig.mux, http.MethodPost, "/api/v1/going/runs",
 			map[string]any{"words": "file it", "kind": agentwire.RunNewIssue, "level": "deep"}, "alice")
-		if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), codeGoingInput) {
-			t.Errorf("a deep new-issue run answered %d %s, want 400 %s", response.Code, response.Body.String(), codeGoingInput)
+		if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), apicode.GoingInput.V1Name()) {
+			t.Errorf("a deep new-issue run answered %d %s, want 400 %s", response.Code, response.Body.String(), apicode.GoingInput.V1Name())
 		}
 	})
 }

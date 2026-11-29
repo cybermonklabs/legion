@@ -12,20 +12,25 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // TestADaemonRouteRefusesAPersonAheadOfItsHandler: each route of the table whose declaration
 // states DaemonWrites, read from the table so a route that states it later is held here too, is
 // built into the chain register mounts it behind (routeHandler) with its handler replaced by a
-// stand-in, so only the gate can refuse. Its person's calls - a browser sign-in, a personal token
-// holding person that names its own session or the daemon's, a personal token holding no scope
-// that names the daemon's session, a broker token acting for its person, and a broker token
-// holding person that proves the daemon's session - are each answered 403 with the code the
-// declaration's gate names (daemonWrite.code), naming the daemon's session, and the stand-in does
-// not run; the daemon's calls run it once. The personal token holding no scope is refused for the
-// owner it names alone, and the broker token proving the daemon's session for holding person
-// alone (isIssueDaemon).
+// stand-in, so only the gate can refuse. The table holds such a route at each version that serves
+// it, and the walk holds both: a /api/v1 route file's, and a /api/v2 row's, whose gate sits inside
+// its decoder. That decoder judges a JSON body's form alone - a JSON content type, one value of
+// the row's type within its bound - and leaves a member the body lacks to the handler, so it takes
+// every body the walk sends and the gate is what answers the call. Its person's calls - a browser
+// sign-in, a personal token holding person that names its own session or the daemon's, a personal
+// token holding no scope that names the daemon's session, a broker token acting for its person,
+// and a broker token holding person that proves the daemon's session - are each answered 403 with
+// the code the declaration's gate names (daemonWrite.code), naming the daemon's session, and the
+// stand-in does not run; the daemon's calls run it once. The personal token holding no scope is
+// refused for the owner it names alone, and the broker token proving the daemon's session for
+// holding person alone (isIssueDaemon).
 // That holds with DISPATCH_LEGION_STATUS_SCOPE off, where the daemon writes with the shared token
 // naming its session or with its own broker token, and on, where it writes with its own broker
 // token, which holds legion-status and proves its session.
@@ -105,15 +110,15 @@ func TestADaemonRouteRefusesAPersonAheadOfItsHandler(t *testing.T) {
 				}})
 			}
 
-			walked := 0
+			walked := map[apiVersion]int{}
 			for _, route := range rig.served.routes() {
 				if route.DaemonWrites == nil {
 					continue
 				}
-				walked++
+				walked[route.Version]++
 				name := route.Method + " " + route.Pattern
 				key := issue
-				if strings.HasPrefix(route.Pattern, "/api/v1/projects/{key}") {
+				if strings.HasPrefix(strings.TrimPrefix(route.Pattern, versionPrefix(route.Version)), "/projects/{key}") {
 					key = brokerTestProject
 				}
 				path := strings.NewReplacer("{key}", key, "{id}", uuid.NewString()).Replace(route.Pattern)
@@ -127,7 +132,7 @@ func TestADaemonRouteRefusesAPersonAheadOfItsHandler(t *testing.T) {
 				}
 				// On a mux of its own, as register mounts it, so the path's values reach the gate.
 				mux := http.NewServeMux()
-				mux.HandleFunc(name, rig.served.routeHandler(route, keyedRoute{}))
+				mux.HandleFunc(name, rig.served.routeHandler(route))
 				serve := func(request *http.Request) *httptest.ResponseRecorder {
 					response := httptest.NewRecorder()
 					mux.ServeHTTP(response, request)
@@ -160,8 +165,10 @@ func TestADaemonRouteRefusesAPersonAheadOfItsHandler(t *testing.T) {
 					}
 				})
 			}
-			if walked == 0 {
-				t.Fatal("no route of the table states DaemonWrites, so the walk held no gate")
+			for _, version := range []apiVersion{apiV1, apiV2} {
+				if walked[version] == 0 {
+					t.Fatalf("no route %s serves states DaemonWrites, so the walk held no gate there", versionPrefix(version))
+				}
 			}
 		})
 	}
@@ -172,7 +179,7 @@ func TestADaemonRouteRefusesAPersonAheadOfItsHandler(t *testing.T) {
 // it, so a caller reads the refusal it read before.
 func (write daemonWrite) code() string {
 	if write.Check == daemonRoleHolderPublisher {
-		return codeRoleHolderForbidden
+		return apicode.RoleHolderForbidden.V1Name()
 	}
 	return codeStepWriter
 }

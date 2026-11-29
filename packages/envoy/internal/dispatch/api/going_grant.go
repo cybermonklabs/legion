@@ -16,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -33,13 +34,6 @@ const (
 	// (identity.HeaderIdentity).
 	goingGrantHeader = "header"
 )
-
-// codeRunNeedsPersonCredential refuses the start or the approval of a run under a credential that
-// is no person's own: a broker-issued token, whose DPoP proof serves one request alone, the
-// deployment's shared token and a pod's service-account token, which name no person. It is a 403,
-// as a read-only token's refusal and a missing scope are: the credential resolved, and it cannot
-// do this.
-const codeRunNeedsPersonCredential = "RUN_NEEDS_PERSON_CREDENTIAL"
 
 // Why a run's grant no longer names its person (goingGrantEnded.Reason): the reason its run stops
 // with.
@@ -145,9 +139,12 @@ func (s *server) goingGrantOf(r *http.Request) (goingGrant, error) {
 }
 
 // errRunNeedsPersonCredential is the refusal of a run's start or approval under a credential that
-// is no person's own.
+// is no person's own: a broker-issued token, whose DPoP proof serves one request alone, the
+// deployment's shared token and a pod's service-account token, which name no person. It is a 403,
+// as a read-only token's refusal and a missing scope are: the credential resolved, and it cannot
+// do this.
 func errRunNeedsPersonCredential() *apiError {
-	return errorf(http.StatusForbidden, codeRunNeedsPersonCredential,
+	return errorf(apicode.RunNeedsPersonCredential,
 		"a run acts with a person's own sign-in or personal agent token, and this request's credential is neither: "+
 			"a broker-issued token, the deployment's shared token and a service-account token start and approve no run")
 }

@@ -434,14 +434,14 @@ func (s *server) listMyGoingRuns(w http.ResponseWriter, r *http.Request) {
 	}
 	limit, offset, err := parseMyAnswersPage(r)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	query := r.URL.Query()
 	filter := goingRunFilter{Issue: strings.TrimSpace(query.Get("issue")), Q: strings.TrimSpace(query.Get("q"))}
 	conversations, total, err := s.listGoingConversations(r.Context(), model.CanonicalLogin(caller.ID), filter, limit, offset)
 	if err != nil {
-		s.writeHandlerError(w, fmt.Errorf("list my going conversations: %w", err))
+		s.writeHandlerError(w, r, fmt.Errorf("list my going conversations: %w", err))
 		return
 	}
 	WriteJSON(w, http.StatusOK, goingConversationsPage{Rows: conversations, Total: total, Limit: limit, Offset: offset})
