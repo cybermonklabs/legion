@@ -101,29 +101,33 @@ func lastProjectRank(ctx context.Context, q queryer, project, issueKey string) (
 
 // newIssueRank is the rank a create gives its new issue in project: directly below parent and
 // above the issue that followed it, since the board order is the delivery order and a child's
-// work goes with its parent's; or after the project's last issue when parent is empty or is no
-// issue of project. The create holds the project's rank allocation lock, which every rank write
-// of the project takes, so neither neighbour moves before it commits.
+// work goes with its parent's; or after the project's last issue when parent is empty. parent is
+// an issue of project, and no write moves an issue to another project (project_scope.go). One
+// statement reads both neighbours, because it runs in the create's xid window, whose statements
+// TestXidWindowsUnderTheParentStatusRule counts. The create holds the project's rank allocation
+// lock, which every rank write of the project takes, so neither neighbour moves before it commits.
 func newIssueRank(ctx context.Context, q queryer, project, parent string) (string, error) {
-	if parent != "" {
-		var parentRank string
-		err := q.QueryRow(ctx, `select rank from issues where key = $1 and project_key = $2`, parent, project).Scan(&parentRank)
-		if err == nil {
-			next, err := nextProjectRank(ctx, q, project, parent, parentRank, "")
-			if err != nil {
-				return "", err
-			}
-			return rank.Between(parentRank, next), nil
-		}
-		if !errors.Is(err, pgx.ErrNoRows) {
+	if parent == "" {
+		last, err := lastProjectRank(ctx, q, project, "")
+		if err != nil {
 			return "", err
 		}
+		return rank.Between(last, ""), nil
 	}
-	last, err := lastProjectRank(ctx, q, project, "")
-	if err != nil {
-		return "", err
+	var parentRank, next string
+	if err := q.QueryRow(ctx, `
+		select p.rank, coalesce((
+			select n.rank from issues n
+			where n.project_key = p.project_key and n.key != p.key and n.rank > p.rank
+			order by n.rank
+			limit 1
+		), '')
+		from issues p
+		where p.key = $1 and p.project_key = $2
+	`, parent, project).Scan(&parentRank, &next); err != nil {
+		return "", fmt.Errorf("read the rank of parent %s and of the issue after it: %w", parent, err)
 	}
-	return rank.Between(last, ""), nil
+	return rank.Between(parentRank, next), nil
 }
 
 // rankBoundary reads a rank neighbour the PATCH already locked under this same trimmed key
