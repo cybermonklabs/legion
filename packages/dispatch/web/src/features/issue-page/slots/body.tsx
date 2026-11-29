@@ -99,6 +99,26 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
     key,
     address.target?.kind === "node" ? address.target.id : undefined
   );
+  // The read id of the node Graph's address zooms to, as the tree last held it: the page's own
+  // delete names the node it took by its read id, and the tree the zoom is read against no longer
+  // holds that node once the delete has taken it out of the drawing. A zoom the address moves to
+  // another node is read from the tree again before it is asked about.
+  const zoomRead = useRef<{ readonly id: string; readonly read: string | undefined } | undefined>(
+    undefined
+  );
+  const zoomNode = zoomed?.at(-1);
+  if (address.zoom !== undefined && zoomNode !== undefined) {
+    zoomRead.current = { id: address.zoom, read: zoomNode.readId };
+  }
+  // The zoom's own node taken out of the drawing by the page's delete, the node itself or one of
+  // the subtree it took: no page holds it either, so the zoom reads no next page for it, and
+  // Graph's address of the issue, with no zoom, replaces the address.
+  const cutZoom = useCutByPage(
+    key,
+    address.zoom !== undefined && zoomRead.current?.id === address.zoom
+      ? zoomRead.current.read
+      : undefined
+  );
   // An address that names a node no page of the outline read yet holds - its own node, or the
   // node Graph's address zooms to - reads the read's next pages until one brings it, or none is
   // left (R15), and lands on it then as on a node the first page held: until the reading ends,
@@ -110,7 +130,7 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
     !cutNode &&
     address.document === undefined &&
     ((address.target !== undefined && addressed.reveal === undefined) ||
-      (address.zoom !== undefined && zoomed === undefined));
+      (address.zoom !== undefined && zoomed === undefined && !cutZoom));
   const pages = useReadUntilHeld(issue, unloaded);
   const pagesHeld = !pages.reading && !pages.refused;
   const fallback = useAddressFallback({
@@ -245,8 +265,10 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
     <NoTooltips>
       {opened === undefined ? null : <Navigate replace to={opened} />}
       {/* Beside the outline, which stays drawn: the address less the `?node=` of a node the page's
-          own delete took out (`cutNode`), as Graph's address leaves a node no read holds. */}
-      {cutNode ? (
+          own delete took out (`cutNode`), as Graph's address leaves a node no read holds, and
+          less the zoom where that node is the one it zooms to (`cutZoom`, `keptZoom` undefined
+          for a zoom the tree draws no row of). */}
+      {cutNode || cutZoom ? (
         <Navigate
           replace
           to={viewPath(key, { keepsNode: false, preset: address.preset }, keptZoom, search, hash)}

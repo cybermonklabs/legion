@@ -1527,6 +1527,46 @@ test("a delete of the node the address names reads no next page for it and leave
   expect(rowOf(view, STATEMENT_3), "the deleted row is drawn again").toBeNull();
 });
 
+// R3 and the Design's "Delete": Graph's address zoomed to the node the reader deletes reads no
+// next page for it either. The press takes the node out of the drawing, and no page holds a node
+// the page's own delete took, so the zoom asks for none, and Graph's address of the issue, with
+// no zoom, replaces the address, as the address of a node no read holds is replaced. The live
+// feed is up, as on the page.
+test("a delete of the node Graph's address zooms to reads no next page and leaves the zoom", async () => {
+  const user = userEvent.setup();
+  const after = renamed(deleted.tree_after.body) as unknown as TreeAnswer;
+  const taken = Promise.withResolvers<void>();
+  const queries: TreeReads["queries"][number][] = [];
+  spyOn(api, "getIssueTree").mockImplementation(async (_key, query = {}) => {
+    queries.push(query);
+    if (query.cursor !== undefined) return NEVER;
+    if (query.view !== undefined) return viewOf(converted, query.view);
+    const read =
+      queries.filter(isOutline).length > 1 ? await taken.promise.then(() => after) : converted;
+    return { ...read, cursor: "<cursor:next>", remaining: 1 };
+  });
+  const sent = answerNodeRoutes({
+    deletes: [deleted.dry_run, { ...deleted.taken, returned: () => taken.resolve() }],
+  });
+  const client = signedIn();
+  liveFeedOn(client);
+  const { address, view } = drawWithAddress(
+    `/issues/${KEY}/graph/${encodeURIComponent(rowId(STATEMENT_3))}`,
+    client
+  );
+  const dialog = await confirmDialog(view, user);
+  await user.click(confirmButton(dialog));
+  await waitFor(() => expect(rowOf(view, STATEMENT_3)).toBeNull());
+  await waitFor(() => expect(sent.deletes).toHaveLength(2));
+  await waitInAct(50);
+  expect(
+    queries.flatMap((query) => (query.cursor === undefined ? [] : [query.cursor])),
+    "a next page was read for the deleted node"
+  ).toEqual([]);
+  expect(address(), "the address still zooms to the deleted node").toBe(`/issues/${KEY}/graph`);
+  expect(rowOf(view, STATEMENT_3), "the deleted row is drawn again").toBeNull();
+});
+
 // ---------------------------------------------------------------------------------------------
 // The keys of the moves in a row's editor (R4, R10): the outline with a live room, as
 // `IssueTree.test.tsx`'s `editLive` draws it.
