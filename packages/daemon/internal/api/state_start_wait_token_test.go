@@ -1,8 +1,11 @@
 package api
 
 import (
+	"encoding/json"
 	"slices"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
 // startWaitTokenDropped is the `dropped` of the band of startWaitTokenContract's entry, the line it
@@ -32,5 +35,31 @@ func TestACallerBelowTheStartWaitTokenEntryIsToldOfItsBand(t *testing.T) {
 	wantNarrowings(t, narrowings, below, want)
 	if got := droppedAt(t, entryNumber(startWaitTokenContract)); got != startWaitTokenDropped {
 		t.Errorf("the band at the start-wait token's entry drops %q, want %q", got, startWaitTokenDropped)
+	}
+}
+
+// `legion state` decodes the whole state the daemon serves into State, with no plugin contract
+// header. A daemon below the start-wait token's entry, such as the release before it after a
+// rollback, serves each start of an issue's `startWaitsForPod` as its role alone, so a bare role
+// decodes as the start of that role with no token, and the object this release serves still
+// decodes as its role and its token.
+func TestAStateWhoseStartsAreBareRolesDecodes(t *testing.T) {
+	token, err := claim.NewToken(testProject, "LEGION-240", claim.RoleTester)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := json.Marshal(map[string]any{"issues": map[string]any{"LEGION-240": map[string]any{
+		"startWaitsForPod": []any{claim.RoleImplementer, map[string]any{"role": claim.RoleTester, "token": token}},
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var state State
+	if err := json.Unmarshal(body, &state); err != nil {
+		t.Fatalf("decode a state whose startWaitsForPod holds a bare role: %v", err)
+	}
+	want := []StartWaitView{{Role: claim.RoleImplementer}, {Role: claim.RoleTester, Token: token}}
+	if got := state.Issues["LEGION-240"].StartWaitsForPod; !slices.Equal(got, want) {
+		t.Errorf("the starts decode as %+v, want %+v", got, want)
 	}
 }

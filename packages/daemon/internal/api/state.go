@@ -1565,6 +1565,24 @@ func (v StartWaitView) MarshalJSON() ([]byte, error) {
 	return json.Marshal(wire(v))
 }
 
+// UnmarshalJSON reads an entry in either shape a daemon serves it: the object of its role and its
+// token, and the role alone, read as the start of that role with no token. A daemon below
+// startWaitTokenContract, such as the release before it after a rollback, serves the role alone,
+// and `legion state` decodes that daemon's whole state into State, so an entry read only as an
+// object would fail the whole decode.
+func (v *StartWaitView) UnmarshalJSON(data []byte) error {
+	if len(data) > 0 && data[0] == '"' {
+		var role claim.Role
+		if err := json.Unmarshal(data, &role); err != nil {
+			return err
+		}
+		*v = StartWaitView{Role: role}
+		return nil
+	}
+	type wire StartWaitView
+	return json.Unmarshal(data, (*wire)(v))
+}
+
 // PhaseView is one phase worker's claim, the handoff of its current phase — the commit its
 // completion reported, the Dispatch handoff record it named — and the three counts the phase
 // carries: the passes it has made through its stretch of the workflow, which every backward move

@@ -1135,9 +1135,15 @@ const legionIssue = z.object({
    * starts (the start-wait token's contract entry). Two claims of one issue can hold one role
    * (`record.WorkerClaim`), so the role alone would name a second agent of the role, such as
    * `implementer-2`, as the role's own agent. Absent for an issue no start waits on. No plugin
-   * code reads an entry (`LEGION_ANSWER_READS`), so both keys are optional. */
+   * code reads an entry (`LEGION_ANSWER_READS`), so both keys are optional. An entry is also
+   * taken as the bare role of its start: a daemon below the start-wait token's entry, such as the
+   * release before it after a rollback, serves each start as its role alone, each role once (the
+   * daemon's `withoutStartWaitTokens`), and an entry read only as an object would refuse that
+   * daemon's whole state. */
   startWaitsForPod: z
-    .array(z.object({ role: stepRole.optional(), token: nonEmptyString.optional() }))
+    .array(
+      z.union([stepRole, z.object({ role: stepRole.optional(), token: nonEmptyString.optional() })])
+    )
     .optional(),
   /** The standing hold of the issue's pod (contract 246, `legionPodHold`): present only while a
    * hold of the idle rule stands on that pod, and absent for a pod the rule has not held, one it

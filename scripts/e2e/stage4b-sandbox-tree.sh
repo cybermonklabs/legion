@@ -1867,8 +1867,9 @@ pod_end_observed() {
     claim_moved_or_held "$1" "$2" "$3"
 }
 # relaunch_ends CLAIM UID... prints one line for each UID, a relaunch of CLAIM the driver ended:
-# when the driver's end (its `kill-role` of CLAIM's role, or its `delete-pod`, on the relaunch's
-# pod between its launch and its death; driver_action), the relaunch's registration (the first
+# when the driver's end (its `kill-role` of CLAIM's agent, the whole name the token ends in, which
+# is the role for a role's first agent, or its `delete-pod`, on the relaunch's pod between its
+# launch and its death; driver_action), the relaunch's registration (the first
 # `api: claim registered` of CLAIM between its `supervise: launched` and its `supervise: process
 # died`) and its death fell, in seconds after its launch, and whether the daemon charged the death
 # as one with work outstanding
@@ -1889,9 +1890,9 @@ relaunch_ends() {
     def since($t): . - $t | . * 100 | round / 100 | tostring;
     ($log | split("\n") | map(fromjson? // empty | select(.claim == $c) | . + {t: (.time | secs)})) as $lines
     | ($lines | map(select(.msg == "supervise: launched") | .t)) as $launches
-    | ($c | split("-") | last) as $role
+    | (($c | capture("^legion-[a-z0-9]+-[a-z][a-z0-9]*-[0-9]+-(?<agent>[a-z][a-z0-9-]*)$") | .agent) // "") as $agent
     | [$actions | split("\n")[] | split(" ")
-        | select((.[0] == "kill-role" and length == 4 and .[3] == $role) or (.[0] == "delete-pod" and length == 3))
+        | select((.[0] == "kill-role" and length == 4 and .[3] == $agent) or (.[0] == "delete-pod" and length == 3))
         | {uid: .[1], at: .[2], t: (.[2] | secs)}] as $ends_issued
     | [$ARGS.positional[] as $u
         | ($lines | map(select(.msg == "supervise: launched" and .incarnation == $u)) | first) as $launch
@@ -1969,11 +1970,13 @@ hold_end_charged() {
 # pod_watch_verdict WATCH ACTIONS DAEMONLOG prints every pod of the run the node ended (Evicted, or
 # a container OOMKilled), and every claim process the daemon found dead (`supervise: process died`)
 # that no driver action ended, and exits 1 when there is any. The daemon names the dead process by
-# its claim, whose last word is its agent's name, here the role the agent is named for, since this
-# run gives no plan and keys no step, and its incarnation, `<pod uid>/<generation>`; the driver
-# records an action by pod uid (driver_action). A `kill-role` ended one role, so it accounts
-# for a death of that role, of any generation, in its pod and no other role's; a `delete-pod` or
-# `close` ended the whole pod, so it accounts for a death of any role in it. A record line in any
+# its claim, whose token ends in its agent's name after the issue's key, read whole, as
+# `implementer-2` from `…-implementer-2`; here it is the role the agent is named for, since this
+# run gives no plan and keys no step. It names the process by its incarnation too,
+# `<pod uid>/<generation>`; the driver records an action by pod uid (driver_action). A `kill-role`
+# ended the agent of one role, so it accounts for a death of that agent, of any generation, in its
+# pod and no other agent's; a `delete-pod` or `close` ended the whole pod, so it accounts for a
+# death of any role in it. A record line in any
 # other form is named and accounts for nothing, so the verdict never judges against a record it
 # cannot read.
 # A pod the daemon suspended, released or closed ends without either, so it needs no match. A
@@ -2005,8 +2008,9 @@ pod_watch_verdict() {
         | "\($p.metadata.name) uid \($p.metadata.uid): \($podReason) \([$terms[] | "\(.reason) exit \(.exitCode)"] | join(", "))" ]
       + $unreadable
       + [ $died[]
-          | .incarnation as $i | ($i | split("/")[0]) as $pod | ((.claim // "") | split("-") | last) as $role
-          | select(any($driver[]; .uid == $pod and (.kind != "kill-role" or .role == $role)) | not)
+          | .incarnation as $i | ($i | split("/")[0]) as $pod
+          | (((.claim // "") | capture("^legion-[a-z0-9]+-[a-z][a-z0-9]*-[0-9]+-(?<agent>[a-z][a-z0-9-]*)$") | .agent) // "") as $agent
+          | select(any($driver[]; .uid == $pod and (.kind != "kill-role" or .role == $agent)) | not)
           | select(($retired | index($i)) == null)
           | "incarnation \($i) of \(.claim // "no claim") died with no driver action: observed \(.observed), \((.detail // "") | .[0:200])" ]
       | unique as $bad
@@ -2033,14 +2037,15 @@ never_scheduled_deaths() {
 # sibling_death_line ACTIONS prints a synthetic `supervise: process died` line, pod-watch-verdict's
 # control that a `kill-role` accounts only for the role it killed: the death of another role in
 # the pod of the record's last kill whose pod no `delete-pod` or `close` also ended. It prints nothing
-# when the record holds no such kill.
+# when the record holds no such kill. Its claim has a token's shape, `legion-e2e-control-1-<role>`,
+# so the verdict reads the other role from it as it reads the agent of a real claim.
 sibling_death_line() {
   jq -R -s -c 'split("\n") | map(select(. != "") | split(" ")) as $a
     | [ $a[] | select(.[0] == "kill-role" and length == 4) | . as $k
         | select(any($a[]; .[1] == $k[1] and (.[0] == "delete-pod" or .[0] == "close")) | not) ]
     | last // empty
     | (if .[3] == "architect" then "planner" else "architect" end) as $sibling
-    | {msg: "supervise: process died", claim: "legion-e2e-control-\($sibling)", incarnation: "\(.[1])/1",
+    | {msg: "supervise: process died", claim: "legion-e2e-control-1-\($sibling)", incarnation: "\(.[1])/1",
        observed: "gone", detail: "synthetic: the \($sibling) of the pod whose \(.[3]) the driver killed"}' "$1"
 }
 # watch_raw FILE KIND PATH writes every watch event of the API collection PATH (with its query) to

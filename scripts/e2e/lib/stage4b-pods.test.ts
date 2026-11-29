@@ -958,14 +958,15 @@ pod_shape_verdict "$work/pod-watch-wrong-shape.json" | sed 's/^/control /'`);
 });
 
 // The pod-watch-verdict checkpoint's matching (pod_watch_verdict, never_scheduled_deaths): the
-// daemon names a dead process by its claim, whose last word is its agent's name, here the role the
-// agent is named for, since no step of this run is keyed, and its incarnation,
-// `<pod uid>/<generation>`; the driver records an action by pod uid, with the role for a kill
-// (driver_action). A `kill-role` accounts for a death of the role it killed, any generation, in
-// its pod and no other role's; a `delete-pod` or `close` for a death of any role in its pod. Neither
-// accounts for another pod, a pod whose uid it is a prefix of included; a death whose pod the
-// scheduler never placed is accounted for by that pod's own conditions; and a record line in any
-// other form is named.
+// daemon names a dead process by its claim, whose agent's name is read as the token's whole name
+// after the issue's number, so `…-1-implementer-2` names `implementer-2` (not the last word, `2`);
+// here it is the role the agent is named for, since no step of this run is keyed. It names the
+// process by its incarnation too, `<pod uid>/<generation>`; the driver records an action by pod
+// uid, with the role for a kill (driver_action). A `kill-role` accounts for a death of the role it
+// killed, any generation, in its pod and no other role's; a `delete-pod` or `close` for a death of
+// any role in its pod. Neither accounts for another pod, a pod whose uid it is a prefix of
+// included; a death whose pod the scheduler never placed is accounted for by that pod's own
+// conditions; and a record line in any other form is named.
 describe("the pod-watch-verdict checkpoint's matching", () => {
   const scheduled = (uid: string) => ({
     kind: "Pod",
@@ -1128,7 +1129,7 @@ sibling_death_line ${JSON.stringify(join(evidence, "driver-actions.txt"))}`);
     expect(out.exitCode).toBe(0);
     expect(JSON.parse(out.out)).toMatchObject({
       msg: "supervise: process died",
-      claim: "legion-e2e-control-planner",
+      claim: "legion-e2e-control-1-planner",
       incarnation: "uid-b/1",
     });
   });
