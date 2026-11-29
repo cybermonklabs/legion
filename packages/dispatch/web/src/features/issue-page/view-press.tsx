@@ -134,6 +134,7 @@ function pagePress(queryClient: QueryClient): PagePress {
         holding = false;
         letGo += 1;
         flushSync(tell);
+        performance.mark(HOLD_LET_GO_MARK);
       }, "background");
     },
     holding: () => holding,
@@ -162,6 +163,7 @@ function pagePress(queryClient: QueryClient): PagePress {
       release?.();
       release = undefined;
       holding = true;
+      performance.mark(HOLD_BEGUN_MARK);
       setPending(to);
       let leaving = false;
       // The view pressed, in the task after the one that took the view left off the page.
@@ -260,3 +262,11 @@ const NO_SUBSCRIPTION = () => () => {};
 const NO_PENDING = () => undefined;
 const NOT_LEFT = () => false;
 const NONE = () => 0;
+
+/** The marks the page sets as a press begins to hold what readers beside the view work out
+ *  (`useHeldWhilePressed`), in the press's own task, and as it lets that go, in the task that
+ *  draws it again (`ViewPress.drawn`): the window in which the load rows read the boxes of the
+ *  header and the stage, from a press that holds to the frame that paints what it let go
+ *  (`e2e/issue-page-load.e2e.ts`, Row 5). */
+export const HOLD_BEGUN_MARK = "view-press-hold";
+export const HOLD_LET_GO_MARK = "view-press-hold-let-go";

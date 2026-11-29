@@ -5,9 +5,9 @@ import { Profiler } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { api } from "../../api/client";
-import type { IssueDecisions } from "../../api/types";
+import type { Ask, IssueDecisions } from "../../api/types";
 import { issueDecisionsQuery } from "../doc/spec-marks";
-import { DESKTOP_WIDTH, stubViewport } from "../margin/margin-fixture";
+import { DESKTOP_WIDTH, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
 import {
   decision,
   decisionsRead,
@@ -36,9 +36,13 @@ import type { TreeAnswer } from "./tree-read/tree-read";
  * count that answer makes comes after, in the task that lets the hold go. While the count is held
  * behind a read that answered, it is never shown as final: it takes the "+" of a count with more
  * to read (decision 583, amended). With no press nothing is held, and the count changes in the
- * commit of the answer, as it did. Each commit of the page is read as React makes it
- * (`Profiler`'s `onRender`), so a case sees each commit apart, though `act` runs them before it
- * returns.
+ * commit of the answer, as it did. At 760 px and below, where the header's properties line wraps,
+ * a read that would change the count's box - its digits past two, the agents' turn in its place,
+ * no count at all - draws the count as today in its own commit, since the hold's later change
+ * would wrap the line anew and move the view pressed under it. Each commit of the page is read as
+ * React makes it (`Profiler`'s `onRender`), so a case sees each commit apart, though `act` runs
+ * them before it returns. The cases are the rows of the plan's table "The count held while a
+ * press waits" (plan v69), each named above its case.
  */
 
 /** A statement of the Spec view, a row of the outline, and the header's properties line. */
@@ -64,6 +68,31 @@ function waitingDecision(block: string, statement: string) {
   return decision(block, { links: [shaped(specRef(statement))] });
 }
 
+/** An open ask of the issue that waits on an agent: where nothing waits on the reader, the line
+ *  draws the agents' turn in the count's place. */
+const AGENTS_ASK: Ask = {
+  anchor: null,
+  answer: null,
+  artifact_id: null,
+  asked_of: null,
+  asked_of_at: null,
+  asked_of_by: null,
+  author: { id: "alice", kind: "user" },
+  block_id: null,
+  created_at: "2026-11-05T00:00:00Z",
+  edited_at: null,
+  id: "ask-agents",
+  issue_key: KEY,
+  kind: "question",
+  multiple: false,
+  opened_event_id: 1,
+  options: [],
+  question: "Which build serves it?",
+  state: "open",
+  urgency: "med",
+  waiting_on: "agent",
+};
+
 /** What one commit drew: the header's count, and how many rows of Spec. */
 interface Commit {
   readonly count: string;
@@ -81,6 +110,8 @@ let specReads: ((answer: TreeAnswer) => void)[] = [];
  *  holds them (`holdOutline`). */
 let outlineReads: ((answer: TreeAnswer) => void)[] = [];
 let holdOutline = false;
+/** The width the page is drawn at (`drawPage`), which says how a press on Spec is made. */
+let width = DESKTOP_WIDTH;
 
 /** What the header's properties line draws for the count now: its words, the place it holds
  *  while the count's reads are out, or none. */
@@ -126,10 +157,14 @@ afterEach(() => {
   for (const stub of stubs.reverse()) stub.mockRestore();
 });
 
-/** The page's root at Conversation's address at 1440 px, each of its commits noted, and its
- *  client. */
-function drawPage(): { readonly client: QueryClient; readonly view: RenderResult } {
-  restoreViewport = stubViewport(DESKTOP_WIDTH);
+/** The page's root at Conversation's address at `at` px, 1440 unless given, each of its commits
+ *  noted, and its client. */
+function drawPage(at = DESKTOP_WIDTH): {
+  readonly client: QueryClient;
+  readonly view: RenderResult;
+} {
+  width = at;
+  restoreViewport = stubViewport(at);
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
@@ -161,11 +196,24 @@ function countReads(count: string): Promise<void> {
   });
 }
 
-/** The press on Spec's control of the view row, at 1440 px. */
+/** The press on Spec: from 1280 px up its control of the view row, and below that its item in
+ *  the one control's menu, opened first. */
 async function pressSpec(view: RenderResult): Promise<void> {
-  const toolbar = await view.findByRole("toolbar", { name: CONTROL_LABELS.presets });
-  const button = within(toolbar).getByRole("button", { name: PRESET_NAMES.spec });
-  act(() => button.click());
+  if (width === DESKTOP_WIDTH) {
+    const toolbar = await view.findByRole("toolbar", { name: CONTROL_LABELS.presets });
+    const button = within(toolbar).getByRole("button", { name: PRESET_NAMES.spec });
+    act(() => button.click());
+    return;
+  }
+  const presets = await view.findByTestId("issue-presets");
+  const chooser = presets.querySelector<HTMLElement>('button[aria-haspopup="menu"]');
+  if (chooser === null) throw new Error("the row drew no one control");
+  act(() => chooser.click());
+  const item = [...presets.querySelectorAll<HTMLElement>('[role="menuitemradio"]')].find(
+    (each) => each.querySelector("span[id]")?.textContent === PRESET_NAMES.spec
+  );
+  if (item === undefined) throw new Error("the menu holds no Spec");
+  act(() => item.click());
 }
 
 /** Answers the Spec view's read the press sent, and waits until Spec's rows are drawn, running
@@ -192,6 +240,74 @@ function beforeSpecDrew(from: number): { readonly before: string[]; readonly dre
   };
 }
 
+/** Holds every animation frame asked for until `run`, which runs them as one frame and then the
+ *  task each of them asked for with `setTimeout`: the frame clock, so a case says when the page
+ *  has painted. */
+function holdFrames(): { readonly restore: () => void; readonly run: () => Promise<void> } {
+  const held = new Map<number, FrameRequestCallback>();
+  let next = 0;
+  const frames = spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
+    next += 1;
+    held.set(next, callback);
+    return next;
+  });
+  const cancels = spyOn(window, "cancelAnimationFrame").mockImplementation((id) => {
+    held.delete(id);
+  });
+  return {
+    restore: () => {
+      frames.mockRestore();
+      cancels.mockRestore();
+    },
+    run: async () => {
+      const callbacks = [...held.values()];
+      held.clear();
+      await act(async () => {
+        for (const callback of callbacks) callback(performance.now());
+        const timers = Promise.withResolvers<void>();
+        setTimeout(timers.resolve, 0);
+        await timers.promise;
+      });
+    },
+  };
+}
+
+/** One task of the page's that ran (`tasksByHand`): the priority it was asked for at, and the
+ *  header's count before and after it. */
+interface RanTask {
+  readonly after: string;
+  readonly before: string;
+  readonly priority: string;
+}
+
+/** Each task of the page's asked for from now on, as it runs (`RanTask`), in the order they ran:
+ *  the task clock `tasksByHand` holds, read by priority and by what each task drew. */
+function watchTasks(): RanTask[] {
+  const ran: RanTask[] = [];
+  const scheduler: unknown = Reflect.get(globalThis, "scheduler");
+  if (typeof scheduler !== "object" || scheduler === null || !("postTask" in scheduler)) {
+    throw new Error("no task clock stands");
+  }
+  const postTask = scheduler.postTask as (
+    callback: () => unknown,
+    options?: { priority?: string; signal?: AbortSignal }
+  ) => Promise<unknown>;
+  Object.defineProperty(globalThis, "scheduler", {
+    configurable: true,
+    value: {
+      postTask: (callback: () => unknown, options?: { priority?: string; signal?: AbortSignal }) =>
+        postTask((): unknown => {
+          const before = countDrawn();
+          const answer = callback();
+          ran.push({ after: countDrawn(), before, priority: options?.priority ?? "user-visible" });
+          return answer;
+        }, options),
+    },
+  });
+  return ran;
+}
+
+// Row 1: a read of the count's inputs that answers while a press waits leaves the count it drew.
 test("a read of the count that answers while a press waits on its view draws the view first, and the count after", async () => {
   const decisions = Promise.withResolvers<IssueDecisions>();
   stubs.push(spyOn(api, "getIssueDecisions").mockImplementation(() => decisions.promise));
@@ -217,6 +333,45 @@ test("a read of the count that answers while a press waits on its view draws the
   await countReads("Waiting on you (1)");
 });
 
+// Row 2: once the view pressed has drawn and the frame that holds it is painted, the held inputs
+// are let go in one task asked for at background priority, and the count draws what it draws
+// today. Until that frame is painted no task lets them go, however many run.
+test("once the view pressed has drawn and painted, its held count is let go in one background task", async () => {
+  const decisions = Promise.withResolvers<IssueDecisions>();
+  stubs.push(spyOn(api, "getIssueDecisions").mockImplementation(() => decisions.promise));
+  const { view } = drawPage();
+  await countReads("held place");
+  await pressSpec(view);
+  await act(async () => decisions.resolve(decisionsRead([waitingDecision("asked", "r1")])));
+  await tasks.runAll();
+  expect(countDrawn(), "the decisions' answer drew the count before Spec drew").toBe("held place");
+
+  const frames = holdFrames();
+  try {
+    const ran = watchTasks();
+    await answerSpec(view);
+    await tasks.runAll();
+    expect(countDrawn(), "the count was let go before the frame that holds Spec was painted").toBe(
+      "held place"
+    );
+    expect(
+      ran.filter((task) => task.before !== task.after),
+      "a task before the paint changed the count"
+    ).toEqual([]);
+
+    await frames.run();
+    await tasks.runAll();
+    expect(
+      ran.filter((task) => task.before !== task.after),
+      "the count was not let go in one task at background priority once Spec was painted"
+    ).toEqual([{ after: "Waiting on you (1)", before: "held place", priority: "background" }]);
+  } finally {
+    frames.restore();
+  }
+  expect(countDrawn(), "the count let go is not today's").toBe("Waiting on you (1)");
+});
+
+// Row 4 (with the case after it, for the tree read):
 // Decision 583, amended: no count that may be low is shown as final. A count drawn final as the
 // press is made, held while a read it is worked out from answers with another decision that
 // waits, takes the "+" of a count with more to read until the hold is let go.
@@ -264,6 +419,7 @@ test("a count held behind a read that answered while the press waits takes its +
   await countReads("Waiting on you (2)");
 });
 
+// Row 4, for the tree read:
 // Decision 583, amended, as the tree read brings it: while the tree read is out every agent's
 // decision is marked, and the count takes "+". Held while that read answers, the count keeps its
 // "+" until the hold is let go, and is never drawn final from the reads it was held at.
@@ -299,6 +455,7 @@ test("a count with its + held while the tree read answers keeps its + until the 
   await countReads("Waiting on you (1)");
 });
 
+// Row 3:
 // The control: with no press nothing is held, and the count changes in the commit of the
 // decisions' answer, before any task of the page runs.
 test("with no press, the count changes in the commit of the decisions' answer", async () => {
@@ -323,4 +480,89 @@ test("with no press, the count changes in the commit of the decisions' answer", 
     expect(view.container.querySelector(OUTLINE_ROW), "Conversation drew no row").not.toBeNull();
   });
   expect(countDrawn(), "the count after the page's tasks").toBe("Waiting on you (1)");
+});
+
+/**
+ * What the count draws in the commit of each of two answers of the decisions read while a press
+ * on Spec waits, at `at` px: the first with one more decision waiting on the reader than the
+ * count drew as the press was made, which keeps the count's box, and the second with none, so
+ * that the agents' turn takes the count's place (`AGENTS_ASK`). Each is read in its answer's own
+ * commit, before any task of the page runs. The view pressed is then drawn and the hold let go.
+ */
+async function countsWhileBoxChanges(
+  at: number
+): Promise<{ readonly sameBox: string; readonly otherBox: string; readonly otherDrawn: string[] }> {
+  const answers = [
+    Promise.withResolvers<IssueDecisions>(),
+    Promise.withResolvers<IssueDecisions>(),
+  ] as const;
+  let reads = 0;
+  stubs.push(
+    spyOn(api, "getIssue").mockResolvedValue({
+      ...issueDetails(),
+      open_asks: [{ ...AGENTS_ASK, last_reply: null }],
+    }),
+    spyOn(api, "getIssueDecisions").mockImplementation(() => {
+      reads += 1;
+      const held = answers[reads - 2];
+      return held === undefined
+        ? Promise.resolve(decisionsRead([waitingDecision("asked", "r1")]))
+        : held.promise;
+    })
+  );
+  const { client, view } = drawPage(at);
+  await countReads("Waiting on you (1)");
+  await pressSpec(view);
+  const readAgain = () =>
+    act(async () => {
+      void client.invalidateQueries({ queryKey: issueDecisionsQuery(KEY, true).queryKey });
+    });
+
+  await readAgain();
+  await act(async () =>
+    answers[0].resolve(
+      decisionsRead([waitingDecision("asked", "r1"), waitingDecision("also-asked", "r2")])
+    )
+  );
+  const sameBox = countDrawn();
+  await readAgain();
+  const from = commits.length;
+  await act(async () => answers[1].resolve(decisionsRead([])));
+  const otherBox = countDrawn();
+  const otherDrawn = commits.slice(from).map((commit) => commit.count);
+  await answerSpec(view);
+  await countReads("Waiting on agents (1)");
+  return { otherBox, otherDrawn, sameBox };
+}
+
+// Row 5: at 760 px and below, where the header's properties line wraps, a count the hold would
+// change later in a way that wraps the line anew - here the agents' turn taking its place - is
+// drawn as today, in the commit of the read that changes it, so its change cannot move the view
+// pressed once that view is drawn. A change that keeps the count's box stays held, with its "+",
+// and at 1440 px, where the line does not wrap, the hold keeps both.
+test("at 760 px and below, a read that changes the count's box while a press waits draws the count as today, in its own commit", async () => {
+  const phone = await countsWhileBoxChanges(PHONE_WIDTH);
+  expect(phone.sameBox, "a read that keeps the count's box was not held at 390 px").toBe(
+    "Waiting on you (1+)"
+  );
+  expect(
+    phone.otherDrawn,
+    "the read that puts the agents' turn in the count's place did not draw it in its own commit at 390 px"
+  ).toContain("Waiting on agents (1)");
+  expect(phone.otherBox, "the count after that read, before any task, at 390 px").toBe(
+    "Waiting on agents (1)"
+  );
+
+  cleanup();
+  restoreViewport();
+  commits = [];
+  specReads = [];
+  const desktop = await countsWhileBoxChanges(DESKTOP_WIDTH);
+  expect(desktop.sameBox, "a read that keeps the count's box was not held at 1440 px").toBe(
+    "Waiting on you (1+)"
+  );
+  expect(
+    desktop.otherBox,
+    "the read that puts the agents' turn in the count's place was not held at 1440 px"
+  ).toBe("Waiting on you (1+)");
 });

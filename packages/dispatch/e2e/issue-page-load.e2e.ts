@@ -5,7 +5,7 @@
  *  live socket's events and the edit notices of the seed's documents decide */
 
 import { setTimeout as sleep } from "node:timers/promises";
-import type { BrowserContext, Request } from "@playwright/test";
+import type { BrowserContext, Page, Request } from "@playwright/test";
 
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import type { Preset } from "../web/src/features/issue-page/page-words";
@@ -39,6 +39,7 @@ import {
   INDENT_TITLE,
   LAYOUT_SHIFT,
   LOAD_ACTS,
+  LOAD_ROW_SELECTOR,
   LOAD_VIEWS,
   LOADS,
   loadCpuRate,
@@ -59,6 +60,7 @@ import { typefaceAddress } from "./issue-page-typeface";
 import {
   ANSWER_GROUP,
   actReading,
+  BOX_GROUPS,
   boxesMoved,
   firstScreenOf,
   firstScreenPaint,
@@ -103,6 +105,192 @@ function printShifts(
       );
     }
   }
+}
+
+/** What the page marks as a press begins to hold the header's count, and as it lets that go
+ *  (`HOLD_BEGUN_MARK` and `HOLD_LET_GO_MARK` of `web/src/features/issue-page/view-press.tsx`, which
+ *  this file does not import: its module draws, and the rows' side runs no React). */
+const HOLD_BEGUN_MARK = "view-press-hold";
+const HOLD_LET_GO_MARK = "view-press-hold-let-go";
+
+/** The boxes Row 5 reads while a press holds the header's count: the header's controls and its
+ *  band, as Row 1's recorder reads them (`BOX_GROUPS`), and the stage's rows in the viewport. */
+const HOLD_BOX_GROUPS = {
+  "header's band": BOX_GROUPS["header's band"],
+  "header's controls": BOX_GROUPS["header's controls"],
+  "stage's rows": [LOAD_ROW_SELECTOR],
+} as const satisfies Readonly<Record<string, readonly string[]>>;
+
+/** One box the hold's recorder kept, rounded to whole pixels, at the recorder's frame (`frame`,
+ *  the result's frame being 0) where the element was first drawn in the window or its box
+ *  changed: its size and its place in the viewport (`at`) and in the document (`in`), the page's
+ *  scroll added, so a scroll of the page is told from a move of the box. */
+interface HoldBox {
+  readonly at: string;
+  readonly frame: number;
+  readonly group: string;
+  readonly id: number;
+  readonly in: string;
+  readonly label: string;
+  readonly size: string;
+  /** The page's time at the frame's callback. */
+  readonly time: number;
+}
+
+/** The hold's recorder in the page (`watchHoldBoxes`). */
+interface HoldRecorder {
+  readonly boxes: HoldBox[];
+  done: boolean;
+  readonly started: number;
+  stopped: boolean;
+}
+
+/**
+ * Starts Row 5's recorder of the header's and the stage's boxes for a press, the step armed under
+ * `index`, as Row 1's frame recorder keeps them (`load-instruments.ts`' `recordBoxes`): for each
+ * frame, each element of `HOLD_BOX_GROUPS` whose box differs from the last it had, a row of the
+ * stage only once it has stood in the viewport. Started just before the press, it reads nothing
+ * until the frame that shows the press's result (`__loadInstruments.shown`, whose frame callback
+ * runs before this one's in each frame), so the reader's own act - the view the press left taken
+ * off, the view pressed drawn, a menu closed - is no part of it. It reads each frame's boxes in a
+ * task the frame's callback posts, which runs once the frame is painted, as the instruments stamp
+ * a frame shown: so it reads the layout that frame painted and puts no work before its paint, and
+ * the act's reading, which runs to the time the result's frame is shown, pays nothing for it. From
+ * the result's frame it runs until the press's hold is let go (`HOLD_LET_GO_MARK`), through the
+ * frame that paints what it let go and one frame more, and then stops itself (`done`);
+ * `holdMoves` stops it where the press held nothing.
+ */
+async function watchHoldBoxes(page: Page, index: number): Promise<void> {
+  await page.evaluate(
+    ({ act, groups, letGo, stage }) => {
+      const ids = new WeakMap<Element, number>();
+      let lastId = 0;
+      const lastBoxes = new WeakMap<Element, string>();
+      const seen = new WeakSet<Element>();
+      const recorder: HoldRecorder = {
+        boxes: [],
+        done: false,
+        started: performance.now(),
+        stopped: false,
+      };
+      Reflect.set(window, "__holdBoxes", recorder);
+      let frame = -1;
+      let after = 0;
+      const read = () => {
+        if (recorder.stopped) return;
+        const time = performance.now();
+        for (const [group, selectors] of Object.entries(groups)) {
+          for (const element of document.querySelectorAll(selectors.join(", "))) {
+            const rect = element.getBoundingClientRect();
+            if (rect.width === 0 && rect.height === 0) continue;
+            if (group === stage && !seen.has(element)) {
+              if (rect.bottom <= 0 || rect.top >= window.innerHeight) continue;
+              seen.add(element);
+            }
+            const size = `${Math.round(rect.width)}x${Math.round(rect.height)}`;
+            const at = `(${Math.round(rect.x)}, ${Math.round(rect.y)})`;
+            const place = `(${Math.round(rect.x + window.scrollX)}, ${Math.round(rect.y + window.scrollY)})`;
+            const kept = `${size} ${at} ${place}`;
+            if (lastBoxes.get(element) === kept) continue;
+            lastBoxes.set(element, kept);
+            let id = ids.get(element);
+            if (id === undefined) {
+              lastId += 1;
+              id = lastId;
+              ids.set(element, id);
+            }
+            // The script reads the DOM in the page itself: the element's words are its own, as
+            // the page drew it in this frame, and no Playwright probe of a state still to come.
+            const words = (element.textContent ?? "").replace(/\s+/g, " ").trim();
+            const label =
+              element.getAttribute("aria-label") ??
+              (words.slice(0, 48) || element.tagName.toLowerCase());
+            recorder.boxes.push({ at, frame, group, id, in: place, label, size, time });
+          }
+        }
+        const letGoAt = performance
+          .getEntriesByName(letGo, "mark")
+          .find((mark) => mark.startTime > recorder.started)?.startTime;
+        if (letGoAt !== undefined && time > letGoAt) after += 1;
+        if (after >= 2) {
+          recorder.done = true;
+          recorder.stopped = true;
+        }
+      };
+      const painted = new MessageChannel();
+      painted.port1.onmessage = read;
+      const tick = () => {
+        if (recorder.stopped) return;
+        requestAnimationFrame(tick);
+        if (frame < 0 && window.__loadInstruments?.shown(act) !== true) return;
+        frame += 1;
+        painted.port2.postMessage(null);
+      };
+      requestAnimationFrame(tick);
+    },
+    { act: index, groups: HOLD_BOX_GROUPS, letGo: HOLD_LET_GO_MARK, stage: "stage's rows" }
+  );
+}
+
+/**
+ * What the recorder Row 5 started before a press (`watchHoldBoxes`) read, once the press's result
+ * shows: where the press held the header's count (`HOLD_BEGUN_MARK`), each box of the header or
+ * the stage that moved after the frame that showed the result, up to the frame that paints what
+ * the hold let go and one frame after it, in words; none where the press held nothing, and the
+ * recorder stopped. A box moved where its size changed, or where its place changed both in the
+ * viewport and in the document: a box the page's scroll carries keeps its place in the document,
+ * and one stuck to the viewport's top keeps its place there, so a scroll moves neither.
+ */
+async function holdMoves(
+  page: Page
+): Promise<{ readonly boxes: number; readonly held: boolean; readonly moves: readonly string[] }> {
+  // The press's handler set the mark in the press's own task, before the result this act waited
+  // for, so the one read below sees every mark that press can set.
+  const held = await page.evaluate(
+    ({ begun }) => {
+      const recorder = Reflect.get(window, "__holdBoxes") as HoldRecorder | undefined;
+      return (
+        recorder !== undefined &&
+        performance
+          .getEntriesByName(begun, "mark")
+          .some((mark) => mark.startTime >= recorder.started)
+      );
+    },
+    { begun: HOLD_BEGUN_MARK }
+  );
+  if (held) {
+    await page.waitForFunction(
+      () => (Reflect.get(window, "__holdBoxes") as HoldRecorder | undefined)?.done === true,
+      null,
+      { timeout: 30_000 }
+    );
+  }
+  // The recorder stopped itself after the frame that painted what the hold let go (`done`), or
+  // the press held nothing to wait for, so this one read holds every box of the window.
+  const boxes = await page.evaluate(() => {
+    const recorder = Reflect.get(window, "__holdBoxes") as HoldRecorder | undefined;
+    if (recorder === undefined) return [];
+    recorder.stopped = true;
+    // A later press that starts no recorder of its own reads none of this one's boxes.
+    Reflect.deleteProperty(window, "__holdBoxes");
+    return recorder.boxes;
+  });
+  if (!held) return { boxes: boxes.length, held, moves: [] };
+  const first = boxes[0]?.time ?? 0;
+  const last = new Map<number, HoldBox>();
+  const moves: string[] = [];
+  for (const kept of boxes) {
+    const before = last.get(kept.id);
+    last.set(kept.id, kept);
+    if (before === undefined) continue;
+    if (before.size === kept.size && (before.at === kept.at || before.in === kept.in)) continue;
+    moves.push(
+      `${kept.group} "${kept.label}" changed its box ${Math.round(kept.time - first)} ms after ` +
+        `the result's frame (frame ${kept.frame}), from ${before.size} at ${before.at} ` +
+        `(${before.in} in the document) to ${kept.size} at ${kept.at} (${kept.in} in the document)`
+    );
+  }
+  return { boxes: boxes.length, held, moves };
 }
 
 /**
@@ -428,6 +616,13 @@ test(AFTER_LOAD_TITLE, async ({ browser, loadSeeds }, testInfo) => {
     // Each act is made once the page has gone quiet again after the one before it.
     const settle = () => waitForLoadEnd(page, requests);
     const measured: number[] = [];
+    // Each press on a view, with what Row 5's recorder read of it (`holdMoves`).
+    const holds: {
+      readonly act: string;
+      readonly boxes: number;
+      readonly held: boolean;
+      readonly moves: readonly string[];
+    }[] = [];
     let next = 0;
     for (const act of acts) {
       if (act.paging !== undefined) {
@@ -447,13 +642,25 @@ test(AFTER_LOAD_TITLE, async ({ browser, loadSeeds }, testInfo) => {
         }
       }
       // This load has just gone quiet. Waiting for quiet again here would wait out the very
-      // work the first act must overlap as soon as its imports send a request.
+      // work the first act must overlap as soon as its imports send a request. A press on a view
+      // starts the recorder of the header's and the stage's boxes once the page is quiet, just
+      // before the press (`watchHoldBoxes`).
+      const watches = act.kind === "view" && measured.length > 0;
+      // The press's own step, which the recorder reads the result of: a view's last step.
+      const pressAt = next + act.steps.length - 1;
       const made = await makeSteps(
         page,
         next,
         act.steps,
         "now",
-        measured.length === 0 ? undefined : settle
+        measured.length === 0
+          ? undefined
+          : watches
+            ? async () => {
+                await settle();
+                await watchHoldBoxes(page, pressAt);
+              }
+            : settle
       );
       if (measured.length === 0) {
         const firstAt = (await recordOf(page)).acts[next]?.event?.timeStamp;
@@ -466,10 +673,11 @@ test(AFTER_LOAD_TITLE, async ({ browser, loadSeeds }, testInfo) => {
         }
       }
       measured.push(made.last);
+      if (watches) holds.push({ act: act.name, ...(await holdMoves(page)) });
       next = (await makeSteps(page, made.next, act.after, "now")).next;
     }
     await waitForLoadEnd(page, requests);
-    return { measured, record: await recordOf(page) };
+    return { holds, measured, record: await recordOf(page) };
   };
   const loads: NonNullable<Awaited<ReturnType<typeof read>>>[] = [];
   for (let run = 1; run <= LOADS; run += 1) {
@@ -508,6 +716,25 @@ test(AFTER_LOAD_TITLE, async ({ browser, loadSeeds }, testInfo) => {
         return index === -1 ? [] : [{ index, record: load.record }];
       })
     );
+  }
+  // The header and the stage hold their boxes from a press's result to the frame that paints
+  // what its hold let go (R3, rule 2 of the hold: the count's change after the view pressed has
+  // drawn moves nothing), in every press that held; a press whose reads had all answered held
+  // nothing, and the recorder read none of its boxes.
+  for (const [at, load] of loads.entries()) {
+    for (const hold of load.holds) {
+      printReading(
+        `after-load.hold-boxes rate=${rate} load=${at + 1} act="${hold.act}" held=${hold.held} ` +
+          `boxes=${hold.boxes} moves=${hold.moves.length}`
+      );
+    }
+    expect
+      .soft(
+        load.holds.flatMap((hold) => hold.moves.map((move) => `${hold.act}: ${move}`)),
+        `load ${at + 1} of ${LOADS}: boxes of the header or the stage that changed after a ` +
+          "press's result, up to the frame that paints what its hold let go"
+      )
+      .toEqual([]);
   }
   holdTasks(
     "after-load",

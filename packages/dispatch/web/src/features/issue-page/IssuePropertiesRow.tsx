@@ -3,7 +3,13 @@ import { type ReactNode, useLayoutEffect, useMemo, useRef, useState } from "reac
 import { useLocation, useNavigate } from "react-router-dom";
 
 import { issueCoverageQuery, projectsQuery, whoAmIQuery } from "../../api/queries";
-import type { Artifact, IssueChild, IssueDetails } from "../../api/types";
+import type {
+  Artifact,
+  IssueChild,
+  IssueCoverage,
+  IssueDecisions,
+  IssueDetails,
+} from "../../api/types";
 import { approvalPillClassName } from "../../components/Pill";
 import {
   bgTransparent,
@@ -30,17 +36,19 @@ import { UnreachableRouteMarker } from "../issue/RouteReach";
 import type { IssuePriorityWrite } from "../issue/useIssuePriority";
 import { issueStatuses, openIssueStatuses, statusLabel } from "../project/board-model";
 import { EVENT_FRESH } from "../refs/reference-target";
+import { useMediaQuery } from "../shell/useDialog";
 import { APPROVAL_CHIP } from "./approval-chip-box";
+import { HEADER_SCROLLS_QUERY } from "./identity-block";
 import { presetPath } from "./issue-address";
 import { statusGlyph, statusTone } from "./issue-status";
 import { authorText, PROPERTY_LABELS, pageChrome } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
 import { StatusGlyph } from "./StatusGlyph";
 import { nodeIdOf as issueNodeIdOf } from "./tree-drafts";
-import { useReadUnloadedPages, useTreeRead } from "./tree-read/tree-read";
+import { type TreeAnswer, useReadUnloadedPages, useTreeRead } from "./tree-read/tree-read";
 import type { IssueHeaderWrites } from "./useIssueHeaderWrites";
 import { useHeldWhilePressed } from "./view-press";
-import { type WaitingPress, waitingOnReader } from "./waiting";
+import { type WaitingOnReader, type WaitingPress, waitingOnReader } from "./waiting";
 
 /**
  * The header's one properties line (the prototype's `#hdr-props`): the status, the priority,
@@ -103,7 +111,7 @@ export function IssuePropertiesRow({
   // control slid 160 px right when the tree read answered). The tree read is not waited on here:
   // while it is out, the count is drawn with its "+" (`waiting.mayWait`, decision 583 (1)), in the
   // place the slot held.
-  const reads = {
+  const reads: CountReads = {
     counted: !viewerRead.isPending && !decisions.isPending && !coverage.isPending,
     covered: coverage.data,
     decided: decisions.data,
@@ -117,32 +125,51 @@ export function IssuePropertiesRow({
   // dispatch://INFRA-5939/comment/58823816-4624-44ab-90b0-cf7cd63bff7f). The count's box holds its
   // place throughout (`WaitingSlot`, `countHeldGlyphs`).
   const held = useHeldWhilePressed(reads);
-  const { counted, covered, decided, tree, viewer } = held;
   // A count held behind a read that answered while the press waits may be low, so it is not shown
   // as final: it takes the "+" of a count with more to read until the hold is let go (decision
   // 583, amended, as the architect's condition on load cut 2 asks).
   const behind =
     held !== reads &&
-    (Object.keys(reads) as (keyof typeof reads)[]).some((read) => held[read] !== reads[read]);
+    (Object.keys(reads) as (keyof CountReads)[]).some((read) => held[read] !== reads[read]);
   const nodeIdOf = useMemo(() => issueNodeIdOf(issue), [issue]);
-  const statements = useMemo(
-    () => new Set((covered?.requirements ?? []).map((one) => nodeIdOf(one.ref))),
-    [covered, nodeIdOf]
+  const heldWaiting = useWaitingOnReader(issue, nodeIdOf, held);
+  // The detail carries waiting_on on every open ask; a response without it cannot say whose
+  // turn it is, so the indicator stays off rather than shown wrong.
+  const knowsWhoseTurn = openAsks.every((ask) => ask.waiting_on !== undefined);
+  const agentsTurn = openAsks.length - waitingOnHuman(openAsks).length;
+  // At 760 px and below the line wraps over the screen's width (the header scrolls away there,
+  // `HEADER_SCROLLS_QUERY`), so a count whose box changes - its digits past two, the agents' turn
+  // in its place, nothing in its place (`countBox`) - can wrap the line anew, and the header's
+  // height with it, moving the view under it. Where the hold would let go a count of another box
+  // than it holds, it is let go at once there, in the commit of the read that changes it, and the
+  // count is drawn as today until the press's hold ends: so the change comes before the view
+  // pressed is drawn, and moves no row of it (rule 2; row 5 of the plan's "The count held while a
+  // press waits", load cut 2). To know that, the count of the reads as they stand is worked out
+  // in that commit, as today, wherever the held count is behind them at that width. From 761 px
+  // up the hold keeps the count as it is: the load rows read the line there at 1440 px, where it
+  // stands on one line with room for a count of another box.
+  const wraps = useMediaQuery(HEADER_SCROLLS_QUERY);
+  const letGoAtOnce = useRef(false);
+  if (held === reads) letGoAtOnce.current = false;
+  const liveWaiting = useWaitingOnReader(
+    issue,
+    nodeIdOf,
+    behind && (wraps || letGoAtOnce.current) ? reads : undefined
   );
-  const waiting = useMemo(
-    () =>
-      waitingOnReader(
-        issue,
-        viewer,
-        decided,
-        (reference) => statements.has(nodeIdOf(reference)),
-        tree
-      ),
-    [issue, viewer, decided, statements, nodeIdOf, tree]
-  );
+  const agentsDrawn = agentsTurn > 0 && knowsWhoseTurn;
+  if (
+    liveWaiting !== undefined &&
+    countBox(reads.counted, liveWaiting, agentsDrawn) !==
+      countBox(held.counted, heldWaiting, agentsDrawn)
+  ) {
+    letGoAtOnce.current = true;
+  }
+  const live = letGoAtOnce.current ? liveWaiting : undefined;
+  const waiting = live ?? heldWaiting;
+  const counted = live === undefined ? held.counted : reads.counted;
   // Whether the count takes "+": while a decision that may wait is marked (`waiting.mayWait`),
   // and while it is held behind a read that answered (`behind`).
-  const more = waiting.mayWait > 0 || behind;
+  const more = waiting.mayWait > 0 || (behind && live === undefined);
   // A decision whose Change may stand on a page the tree read has not loaded is left out of the
   // count until that page is read (`waiting.ts`): the header reads the next pages and then the
   // older comment pages once the stage's view has drawn (`useTellViewDrawn`), until each such
@@ -154,10 +181,6 @@ export function IssuePropertiesRow({
   // place as those reads and the tree read answer (decision 583 (1), amended;
   // dispatch://INFRA-5939/comment/4dd365f7-6a58-4cca-ac93-b64298f71d02).
   const heldGlyphs = countHeldGlyphs(waiting.total, more);
-  // The detail carries waiting_on on every open ask; a response without it cannot say whose
-  // turn it is, so the indicator stays off rather than shown wrong.
-  const knowsWhoseTurn = openAsks.every((ask) => ask.waiting_on !== undefined);
-  const agentsTurn = openAsks.length - waitingOnHuman(openAsks).length;
   // The one shared read of the projects, under the key the shell's sidebar and the search
   // palette already hold, kept fresh by the feed's events as the count's reads are
   // (`EVENT_FRESH`), so a header mounted again does not send it a second time. Only a root of the
@@ -399,6 +422,75 @@ const HELD_COUNT_DIGITS = 2;
 export function countHeldGlyphs(total: number, plus: boolean): string {
   const digits = Math.max(0, HELD_COUNT_DIGITS - String(total).length);
   return `${"0".repeat(digits)}${plus ? "" : "+"}`;
+}
+
+/** What the count of what waits on the reader is worked out from (`IssuePropertiesRow`), as a
+ *  press holds it (`useHeldWhilePressed`): whether its reads have settled, the coverage, the
+ *  decisions, the tree read's answer and the reader's login. */
+interface CountReads {
+  readonly counted: boolean;
+  readonly covered: IssueCoverage | undefined;
+  readonly decided: IssueDecisions | undefined;
+  readonly tree: TreeAnswer | undefined;
+  readonly viewer: string | undefined;
+}
+
+/** The count of what waits on the reader worked out from `reads` (`waitingOnReader`), once for
+ *  each set of them, and none where no reads are given. */
+function useWaitingOnReader(
+  issue: IssueDetails,
+  nodeIdOf: (reference: string) => string | undefined,
+  reads: CountReads
+): WaitingOnReader;
+function useWaitingOnReader(
+  issue: IssueDetails,
+  nodeIdOf: (reference: string) => string | undefined,
+  reads: CountReads | undefined
+): WaitingOnReader | undefined;
+function useWaitingOnReader(
+  issue: IssueDetails,
+  nodeIdOf: (reference: string) => string | undefined,
+  reads: CountReads | undefined
+): WaitingOnReader | undefined {
+  const given = reads !== undefined;
+  const covered = reads?.covered;
+  const decided = reads?.decided;
+  const tree = reads?.tree;
+  const viewer = reads?.viewer;
+  const statements = useMemo(
+    () =>
+      given ? new Set((covered?.requirements ?? []).map((one) => nodeIdOf(one.ref))) : undefined,
+    [covered, given, nodeIdOf]
+  );
+  return useMemo(
+    () =>
+      statements === undefined
+        ? undefined
+        : waitingOnReader(
+            issue,
+            viewer,
+            decided,
+            (reference) => statements.has(nodeIdOf(reference)),
+            tree
+          ),
+    [decided, issue, nodeIdOf, statements, tree, viewer]
+  );
+}
+
+/**
+ * All of the count that decides where the properties line wraps: whether the line draws the
+ * count, or the place held for it while its reads are out, which is as wide (`WaitingSlot`), and
+ * then how many digits its box holds - two, or the count's own where it has more
+ * (`countHeldGlyphs`); the agents' turn in its place (`agentsTurn`, whether the line draws it
+ * where nothing waits on the reader); or nothing. Two counts of one box lay the line out alike:
+ * the "+" changes nothing of it, since the box holds the "+"'s place whether it draws one or not.
+ */
+function countBox(counted: boolean, waiting: WaitingOnReader, agentsTurn: boolean): string {
+  if (!counted) return `a count of ${HELD_COUNT_DIGITS} digits`;
+  if (waiting.total + waiting.mayWait > 0) {
+    return `a count of ${Math.max(HELD_COUNT_DIGITS, String(waiting.total).length)} digits`;
+  }
+  return agentsTurn ? "the agents' turn" : "nothing";
 }
 
 /** How many segments the bar draws one child each before it is one bar instead: past this the
