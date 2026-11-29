@@ -29,7 +29,9 @@ type xidPoll struct {
 // untraced, so it never waits for one of the pool's. operation runs on its caller's goroutine with
 // idle Ps beside it (runWithIdlePs) and the collector held off (runWithoutCollector). Measures run
 // one at a time (xidMeasuring), each in a test that runs alone in the process: a Measure in a
-// parallel test, or in a subtest of one, fails before it measures (requireMeasuredAlone).
+// parallel test, or in a subtest of one, fails before it measures (requireMeasuredAlone). A test
+// that judges no window, only the statements its operation ran, records them with Record, which
+// claims none of this.
 //
 // A run that sets XidRequireGapsEnv and cannot judge gaps fails here, naming why
 // (xidUnjudgedGapsProblem, as RequireXidGapJudgment fails), instead of judging the window's shape
@@ -196,6 +198,50 @@ func (x *XidTracer) Measure(t testing.TB, pool *store.Pool, operation func()) *X
 		}
 	}
 	return analyzeXidWindows(statements, polls, finished.Sub(started), reading)
+}
+
+// Record runs operation while it records every statement the traced pool's backends run, and
+// answers the transactions operation's marked context ran (MarkXid), read off those statements
+// alone: a committed one whose own statements show it wrote (XidStatement.Wrote) is a window
+// from that statement on, any other committed one is Unsighted, and one that rolled back or was
+// still open when operation returned is Unjudged. It is for a test that reads which statements a
+// transaction ran, in what order and in which round trips, and judges no window's time; it claims
+// nothing of the process. Unlike Measure it does not require its test to run alone, polls no
+// pg_stat_activity, changes neither GOMAXPROCS nor the collector, takes no execution trace, and
+// its statements lock no thread, read no thread's clocks and hold no memory (beginRecordOnly). So
+// it runs in a parallel test, and Records on different tracers may run at once.
+//
+// Its report judges no gap and names no rig problem of one (xidReportOf): AssertXidWindows and
+// Err judge a Measure's report, not a Record's. A transaction that wrote only through a trigger
+// shows no write of its own and is Unsighted, where a Measure's poller may see it hold an xid.
+//
+// A tracer records one capture at a time: a Record on a tracer that already records, through
+// another Record or a Measure, fails before it records. A Measure must not start on a tracer
+// while a Record runs on it either; a Measure runs alone in the process, so no test that keeps
+// that rule meets one.
+func (x *XidTracer) Record(t testing.TB, operation func()) *XidReport {
+	t.Helper()
+	x.mu.Lock()
+	busy := x.recording.Load() || x.recordOnly.Load()
+	if !busy {
+		x.spans = nil
+		x.recordOnly.Store(true)
+	}
+	x.mu.Unlock()
+	if busy {
+		t.Fatal("XID RIG PROBLEM (not a finding about the code): Record started on a tracer that is already recording, through another Record or a Measure; a tracer records one capture at a time")
+	}
+	// The capture ends however operation leaves: a t.Fatalf inside it exits through the deferred
+	// call alone, and a tracer left recording would go on recording every statement of its pool.
+	endCapture := sync.OnceFunc(func() { x.recordOnly.Store(false) })
+	defer endCapture()
+	started := time.Now()
+	operation()
+	finished := time.Now()
+	// A statement still in flight when the capture ends is left out, and its transaction
+	// unjudged, as in a Measure (doneStatements).
+	endCapture()
+	return xidReportOf(x.doneStatements(), nil, finished.Sub(started), nil, false)
 }
 
 // doneStatements takes the capture's spans and answers the statements of those done by now: end

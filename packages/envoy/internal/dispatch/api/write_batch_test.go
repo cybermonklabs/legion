@@ -81,9 +81,12 @@ func requireOneWriteBatch(t *testing.T, report *storetest.XidReport, writes ...s
 // never for the time this process takes to be scheduled between two statements. A route joined to
 // a document ledger (an anchored comment, an accepted suggestion, whose document operations queue
 // their writes beside the route's) and a route that writes without one (a message, whose insert,
-// references, event and stamp run as a batch of their own) are both held to it.
+// references, event and stamp run as a batch of their own) are both held to it. The tracer only
+// records the requests' statements (XidTracer.Record) and judges no window's time, which claims
+// nothing of the process, so the test runs beside the others; its subtests run in turn, since they
+// share the fixture's one tracer and its one spec.
 func TestWritePhaseSendsItsStatementsAsOneBatch(t *testing.T) {
-	// Not parallel: the xid rig measures only in a test that runs alone in the process.
+	t.Parallel()
 	f := newXidFixture(t, testServerOptions{}, "")
 	measure := func(t *testing.T, want int, request func(http.Handler) *httptest.ResponseRecorder) *storetest.XidReport {
 		t.Helper()
@@ -91,7 +94,7 @@ func TestWritePhaseSendsItsStatementsAsOneBatch(t *testing.T) {
 			f.handler.ServeHTTP(w, r.WithContext(storetest.MarkXid(r.Context())))
 		})
 		var response *httptest.ResponseRecorder
-		report := f.tracer.Measure(t, f.database.Pool, func() { response = request(marked) })
+		report := f.tracer.Record(t, func() { response = request(marked) })
 		if response.Code != want {
 			t.Fatalf("the measured request answered %d, want %d: %s", response.Code, want, response.Body.String())
 		}
