@@ -46,10 +46,9 @@ import (
 // The names the Sandbox runtime puts on the controller's pod and in its launcher's private
 // directory, written out because they are package sandbox's own (manifest.go's gvisor and
 // computeClassKey, names.go's labelSandbox and bootTokenKey, drift.go's podShapeAnnotation,
-// podkind.go's --microvm), or the loader's defaults for a microvm block that names no
-// runtime_class and no default_memory, as this test's does (internal/config): a test of what the
-// daemon renders reads them off the pod the fake cluster made, as an operator reads them off the
-// cluster.
+// podkind.go's --microvm), or the runtime_class and default_memory a microvm block that names
+// neither key loads to (internal/config), which this test's block names: a test of what the daemon
+// renders reads them off the pod the fake cluster made, as an operator reads them off the cluster.
 const (
 	controllerSandboxComputeKey    = "cloud.google.com/compute-class"
 	controllerSandboxLabel         = "legion.dev/sandbox"
@@ -114,7 +113,7 @@ func (s controllerSandboxSetting) microVM() bool { return s.sandbox.Type == conf
 // reads, and the sandbox renders what it is given, so a block built by hand carries them too.
 func controllerSandboxBlock() *config.MicroVMConfig {
 	return &config.MicroVMConfig{ComputeClass: controllerSandboxComputeClass, StorageClass: controllerSandboxDiskClass,
-		RuntimeClass: "microvm", DefaultMemory: 256}
+		RuntimeClass: controllerSandboxMicroVMClass, DefaultMemory: controllerSandboxDefaultMemory}
 }
 
 // controllerSandboxScheduling is the operator's scheduling in both settings, as
@@ -152,9 +151,9 @@ type controllerSandboxPlacement struct {
 // placement is the controller's pod a daemon on s renders: under microvm, the microvm
 // RuntimeClass, the operator's selector with the block's ComputeClass in place of Scale-Out, the
 // operator's other toleration and the class's, Scale-Out's dropped, the label, the flag, and the
-// recorded runtime class, guest memory and compute class (the block names no runtime class and no
-// guest memory, so the shape records the runtime's defaults, names no metadata endpoint, and the
-// controller's shape records no disk class); under gvisor, the pod as the operator's scheduling is
+// recorded runtime class, guest memory and compute class (the shape records the block's own
+// runtime class and guest memory, names no metadata endpoint, and the controller's shape records no
+// disk class); under gvisor, the pod as the operator's scheduling is
 // written, with none of those.
 func (s controllerSandboxSetting) placement() controllerSandboxPlacement {
 	dedicated := controllerSandboxToleration("dedicated", "legion")
