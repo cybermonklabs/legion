@@ -416,7 +416,7 @@ test("a box the fit moves on to the count's line draws no chip it hides when it 
     });
     expect(
       await countReadings(),
-      "the labels should take no more readings after the first second"
+      "the labels took another reading in the second after their readings held still"
     ).toBe(readings);
     const first = JSON.stringify(samples[0]);
     const changed = samples.find((sample) => JSON.stringify(sample) !== first);

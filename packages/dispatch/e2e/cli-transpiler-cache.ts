@@ -3,9 +3,9 @@
  *
  *  Each row starts the command as a fresh `bun` process under a HOME of its own. Bun keeps its
  *  runtime transpiler cache under HOME unless `BUN_RUNTIME_TRANSPILER_CACHE_PATH` names another
- *  directory, so each start compiled the command's modules again and wrote them into its row's
- *  HOME. The cache holds the compiled output of each source file over 4 KB and its source map,
- *  addressed by the file's content, and no runtime state
+ *  directory, so without that variable each start compiles the command's modules again and
+ *  writes them into its row's HOME. The cache holds the compiled output of each source file over
+ *  4 KB and its source map, addressed by the file's content, and no runtime state
  *  (https://bun.com/docs/runtime/environment-variables#runtime-transpiler-caching): a file whose
  *  source changes gets a new entry, and a start reads nothing another start wrote but that
  *  compiled code. So one directory serves the whole run, and each start still reads its
@@ -15,8 +15,8 @@
  *  directory and publishes it in `cliTranspilerCacheVariable`, which every worker inherits, and
  *  hands Playwright the function below that removes the directory and the variable when the run
  *  ends. Where the variable is unset - a run of the stubbed layer alone, or a caller outside the
- *  runner - the command gets no cache path, and Bun keeps the cache under the row's HOME as it did
- *  before. `e2e/__tests__/cli-transpiler-cache.test.ts` starts a command twice through one such
+ *  runner - the command gets no cache path, and Bun keeps the cache under the row's HOME, its
+ *  default. `e2e/__tests__/cli-transpiler-cache.test.ts` starts a command twice through one such
  *  directory. */
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";

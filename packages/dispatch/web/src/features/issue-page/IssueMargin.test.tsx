@@ -4978,7 +4978,7 @@ test("Add lists the same entries while Details is closed as once it is open agai
   }
 });
 
-/** The issue of the two cases below: a value for every property Add lists but the assignee, so
+/** The issue of the three cases below: a value for every property Add lists but the assignee, so
  *  Add's one entry is Assignee. */
 const assigneeOnly: IssueDetails = {
   ...advancesOnly,

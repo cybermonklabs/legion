@@ -4,11 +4,12 @@ import userEvent from "@testing-library/user-event";
 import { copyText } from "./clipboard";
 
 // Where the clipboard refuses, `copyText` copies through a temporary text box that takes the
-// page's selection and, in a browser, the focus, and then leaves the page, which drops the focus
-// to the body. The clipboard answers after a wait. A reader who acts in that wait - a press in a
-// field, and words typed there - has put the focus and the caret where they want them, and a late
-// fallback would take both and leave the rest of their words nowhere. Here the clipboard's
-// refusal is held until the reader has typed, as a slow clipboard holds it.
+// page's selection and, in a browser, the focus, and gives both back as it ends. The clipboard
+// answers after a wait. A reader who acts in that wait - a press in a field, and words typed
+// there - has put the focus and the caret where they want them; a late fallback would blur their
+// field and focus it again, which ends what its focus holds open, so a refusal then copies nothing
+// and answers false. Here the clipboard's refusal is held until the reader has typed, as a slow
+// clipboard holds it.
 test("a reader who moves to a field before the clipboard refuses keeps the focus, the caret and the words typed there", async () => {
   const user = userEvent.setup();
   const originalClipboard = navigator.clipboard;

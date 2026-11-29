@@ -128,10 +128,15 @@ test("a sub-frame's navigation, a frame not yet created and a request that is no
     const traffic = watch(page);
     const pending = request("http://127.0.0.1/api/v1/issues/LAY-3");
     emit("request", pending);
-    const embedded = request("http://127.0.0.1/embedded", true);
+    // The frame inside the page that the embedded document loads into, which commits it.
+    const subFrame = { url: () => "http://127.0.0.1/embedded" };
+    const embedded = {
+      ...request("http://127.0.0.1/embedded", true),
+      frame: () => subFrame,
+    } as unknown as Request;
     const unborn = request("http://127.0.0.1/new-frame", true);
     for (const other of [
-      { ...embedded, frame: () => ({}) } as unknown as Request,
+      embedded,
       {
         ...unborn,
         frame: () => {
@@ -141,6 +146,7 @@ test("a sub-frame's navigation, a frame not yet created and a request that is no
       request("http://127.0.0.1/assets/index.js"),
     ]) {
       emit("request", other);
+      if (other === embedded) emit("framenavigated", subFrame as unknown as Frame);
       emit("requestfinished", other);
     }
     const kept = traffic.quietFor(0);
