@@ -763,8 +763,9 @@ func leftPhase(issue record.Issue, at phase.Phase, lingers bool) string {
 // claim record.WorkerClaim gives the implementer's step (workerClaim), not a topic spelled from
 // the role. Where that claim is another agent's, the notice names its topic for the architect to
 // tell. Where it is the owner's (record.OwnerClaim), as on an issue of the group owner-alone, the
-// architect told is that owner, who does the implementer's step itself, so the notice tells it to
-// open the pull request from the branch itself and names no topic, which would be its own. It says
+// notice says that the step is its owner's, names the owner's topic, and says that the owner opens
+// the pull request from the branch itself: true for the owner, who reads it as a rule, and for an
+// architect above it, which reads it when the owner's claim does not hold its role. It says
 // what to do. It tells nothing when the issue has left implementing, its implementer's handoff is
 // another commit, or an open or merged pull request is recorded: the read asked GitHub before the
 // record changed, or the merge told the architect (merged) and a completion moves the issue on it.
@@ -785,10 +786,12 @@ func (e *Engine) pullRequestMissing(ctx context.Context, tx pgx.Tx, fact intake.
 	if err != nil {
 		return intake.Result{}, err
 	}
-	open := fmt.Sprintf("Tell its implementer (envoy_publish to `%s%s`) to open the pull request from %s", notify.RoleTopicPrefix, worker, fact.Branch)
 	// An issue whose key makes no claim token has no owner, so its implementer's step is no owner's.
+	var open string
 	if owner, ownerErr := record.OwnerClaim(*issue); ownerErr == nil && worker == owner {
-		open = fmt.Sprintf("Open the pull request from %s yourself, since its implementer's step is yours", fact.Branch)
+		open = fmt.Sprintf("Its implementer's step is its owner's (`%s%s`): that architect opens the pull request from %s itself", notify.RoleTopicPrefix, owner, fact.Branch)
+	} else {
+		open = fmt.Sprintf("Tell its implementer (envoy_publish to `%s%s`) to open the pull request from %s", notify.RoleTopicPrefix, worker, fact.Branch)
 	}
 	return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect,
 		Reason: fmt.Sprintf("%s's implementer completed at %s, and GitHub shows no open pull request on %s %s, so %s stays in implementing. "+

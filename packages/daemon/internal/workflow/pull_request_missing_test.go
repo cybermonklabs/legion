@@ -60,9 +60,11 @@ func TestAMissingPullRequestIsToldOnlyWhileTheCompletionWaitsForOne(t *testing.T
 // `…-checker`, which the implementer's row names on its step, the notice names that claim's topic,
 // and not a topic spelled from the role, which reaches the implementer's own claim. Where it is the
 // owner's, as on an issue of the group owner-alone whose owner reported its step 1 while no pull
-// request is recorded, the architect told is that owner, so the notice tells it to open the pull
-// request from the branch itself and names no envoy_publish, which would go to its own claim. The
-// fault the second row catches is a notice that has the owner tell itself through its own topic.
+// request is recorded, the notice says the step is the owner's, names the owner's topic, and says
+// that the owner opens the pull request from the branch itself, which is true for the owner and for
+// an architect above it that reads the notice while the owner's claim does not hold its role; it
+// asks nobody to tell an implementer. The fault the second row catches is a notice that has the
+// owner tell itself through its own topic.
 func TestAMissingPullRequestNamesTheTopicOfTheImplementersStepWorker(t *testing.T) {
 	t.Parallel()
 	const keyed = "legion-legion-legion-208-checker"
@@ -100,8 +102,8 @@ func TestAMissingPullRequestNamesTheTopicOfTheImplementersStepWorker(t *testing.
 				}
 				return engine, stepHead
 			},
-			want:    "Open the pull request from legion/LEGION-208 yourself",
-			wantNot: "envoy_publish",
+			want:    "Its implementer's step is its owner's (`notifications.role.legion-legion-legion-208-architect`): that architect opens the pull request from legion/LEGION-208 itself",
+			wantNot: "Tell its implementer",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

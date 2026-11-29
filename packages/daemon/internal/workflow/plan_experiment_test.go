@@ -1,8 +1,6 @@
 package workflow
 
 import (
-	"context"
-	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -760,25 +758,11 @@ func TestTheGroupOwnerAloneRunsOneStepOfItsOwner(t *testing.T) {
 		// its own, and the App of that role, the architect's where it acts as none.
 		slotActs := func(t *testing.T, point string) (claim.Role, bool, appauth.AppRole) {
 			t.Helper()
-			var issue *record.Issue
-			var steps []record.PlanStep
-			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-				var err error
-				if issue, err = engine.store.Issue(ctx, tx, key); err != nil || issue == nil {
-					return fmt.Errorf("read %s: %v (recorded %t)", key, err, issue != nil)
-				}
-				stored, err := engine.store.Plan(ctx, tx, key, issue.Generation)
-				if err != nil || stored == nil {
-					return fmt.Errorf("read the plan of %s: %v (stored %t)", key, err, stored != nil)
-				}
-				task, err := stored.Task()
-				if err != nil {
-					return err
-				}
-				steps = stored.Steps[task.Task]
-				return nil
-			})
-			role, acts := record.OwnerActsAs(*issue, steps)
+			issue, w := issueOf(t, pool, engine, key), walkOf(t, pool, engine, key)
+			if !w.Stored {
+				t.Fatalf("%s %s's run stores no plan", point, key)
+			}
+			role, acts := record.OwnerActsAs(issue, w.Steps)
 			appOf := role
 			if !acts {
 				appOf = claim.RoleArchitect

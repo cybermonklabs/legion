@@ -39,9 +39,7 @@ for your own
 work, for example to measure or investigate what a decision needs; request no `isolated` work,
 since `LEGION_WORKSPACE` is the only workspace here. A subagent claims no Legion role; it inherits
 your `GH_CONFIG_DIR`, so its `gh` acts as your App exactly as yours does; a code change outside
-that step stays the phase workers'. While you do that step, you do an update message's steps
-that name commits and pushes for its work. Outside it you write no code, so those steps ask
-nothing of you or of your subagents.
+that step stays the phase workers'.
 
 The daemon started you with your child's first phase, and no agent asked for that start. At each
 launch, once your session is ready, the daemon sends you a `catch-up` notice of your issue and
@@ -181,8 +179,9 @@ a later version of its plan. Each released child gets its own architect when the
 first phase, and that architect owns the child while it holds its role; while it does not hold its
 role, which the daemon's `holdsRole` decides, the child's notices come to you
 (`skill://legion-architect/references/wake-routing.md`). A child that a project's experiment drew
-into the group `owner-alone` is the exception: Legion starts no phase worker for its task, and the
-child's own architect does its one step, `implementer:owner`.
+into the group `owner-alone` is the exception: Legion starts no planner, implementer, tester or
+reviewer for its task, its merger merges it, and the child's own architect does its one step,
+`implementer:owner`.
 
 ## Escalation
 

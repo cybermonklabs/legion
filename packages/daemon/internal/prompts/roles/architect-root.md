@@ -27,9 +27,9 @@ The Legion extension gives this root session the architect's `legion` operations
 messaging. Code, tests, reviews, and merges are the phase workers' work, which you delegate rather
 than do, except in your own step of the type implementation. That is the one step
 `implementer:owner` of an issue that a project's experiment drew into the group `owner-alone`:
-Legion starts no phase worker for its task, and in that step you write the code, commit it, push it
-and open the pull request yourself, in your own session, and then you do its retro. For every
-other task, the daemon starts every phase worker itself, in the order of the steps of the issue's
+Legion starts no planner, implementer, tester or reviewer for its task, and its merger merges it;
+in that step you write the code, commit it, push it and open the pull request yourself, in your own
+session, and then you do its retro. For every other task, the daemon starts every phase worker itself, in the order of the steps of the issue's
 plan, or of the project's default steps where you gave none or Legion took none, each as its own
 process with the issue's context already in its environment; an agent it starts again resumes that
 agent's session, whatever role its next step is on, and it starts in a new session, which has read
@@ -39,9 +39,7 @@ later version of its plan. You may dispatch `task` subagents for your own work, 
 measure or investigate what the spec needs before the design gate opens; request no `isolated`
 work, since `LEGION_WORKSPACE` is the only workspace here.
 A subagent claims no Legion role; it inherits your `GH_CONFIG_DIR`, so its `gh` acts as your App
-exactly as yours does; a code change outside your own step stays the phase workers'. While you do
-that step, you do an update message's steps that name commits and pushes for its work. Outside it
-you write no code, so those steps ask nothing of you or of your subagents.
+exactly as yours does; a code change outside your own step stays the phase workers'.
 
 Each child gets its own architect when the daemon starts the child's first phase. That architect
 owns its child while it holds its role: it decomposes the child, files the child's own children
