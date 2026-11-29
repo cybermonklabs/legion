@@ -1608,7 +1608,9 @@ const skeletonSmallPage = 2
 // through its cursor and held to R8 (walkSkeletonPages), and the read with no view ends a page at the
 // node limit, far below the bound of bytes. Bob's read with no view, followed through its cursor,
 // answers on each page with a cursor remaining the nodes he may see after it, alice's lens never
-// among them, and alice's read of the same issue counts her lens.
+// among them, and alice's read of the same issue counts her lens. Each walk is held to the same read
+// in one page on a second test server over the same store at the default node limit
+// (requireSkeletonUnpaged), so no node is skipped or moved across a page boundary.
 func requireSmallPages(t *testing.T) {
 	t.Helper()
 	handler, database, _ := newTestServer(t, testServerOptions{issueTreePageSize: skeletonSmallPage})
@@ -1625,14 +1627,17 @@ func requireSmallPages(t *testing.T) {
 	label := func(filter, login string) string {
 		return fmt.Sprintf("%s at a node limit of %d, filter %s, as %s", issue.Key, skeletonSmallPage, filter, login)
 	}
+	whole, _, _ := newTestServer(t, testServerOptions{store: database, settle: time.Hour})
 	read := map[string][]skeletonPage{}
 	for _, filter := range skeletonFilters {
 		pages := walkSkeletonPages(t, label(filter.name, "alice"), skeletonHandlerFetch(handler, "alice"), path+filter.query, skeletonSmallPage)
+		requireSkeletonUnpaged(t, label(filter.name, "alice"), skeletonHandlerFetch(whole, "alice"), path+filter.query, pages)
 		if filter.query == "" {
 			read["alice"] = pages
 		}
 	}
 	read["bob"] = walkSkeletonPages(t, label("no-view", "bob"), skeletonHandlerFetch(handler, "bob"), path, skeletonSmallPage)
+	requireSkeletonUnpaged(t, label("no-view", "bob"), skeletonHandlerFetch(whole, "bob"), path, read["bob"])
 	nodeEnded := false
 	for _, page := range read["alice"] {
 		if page.Cursor != nil && len(page.Nodes) == skeletonSmallPage && page.bytes < issueTreePageBytes {
@@ -1656,6 +1661,55 @@ func requireSmallPages(t *testing.T) {
 	if alice, bob := len(skeletonNodes(read["alice"])), len(skeletonNodes(read["bob"])); alice <= bob {
 		t.Errorf("alice's read of %s holds %d nodes and bob's %d, want alice's to count her lens too", issue.Key, alice, bob)
 	}
+}
+
+// requireSkeletonUnpaged holds pages, the walk of target through its cursor at a smaller node limit,
+// to the read of target in one page that fetch answers on a server over the same store at the default
+// node limit: the nodes the pages answer, the context nodes aside, are the unpaged read's nodes, in
+// its order, so no node is skipped, answered twice or moved across a page boundary. It fails naming
+// the read, the two counts, the first place the two orders part and the node each answers there.
+func requireSkeletonUnpaged(t *testing.T, label string, fetch skeletonFetch, target string, pages []skeletonPage) {
+	t.Helper()
+	status, body, err := fetch(target)
+	if err != nil || status != http.StatusOK {
+		t.Errorf("%s: the unpaged read GET %s answered %d: %v %.2000s", label, target, status, err, body)
+		return
+	}
+	var unpaged model.IssueTreeRead
+	if err := json.Unmarshal(body, &unpaged); err != nil {
+		t.Errorf("%s: decode the unpaged read GET %s: %v", label, target, err)
+		return
+	}
+	if unpaged.Cursor != nil {
+		t.Errorf("%s: the unpaged read GET %s answers a cursor at the default node limit", label, target)
+		return
+	}
+	addresses := func(nodes []model.IssueTreeNode) []string {
+		var held []string
+		for _, node := range nodes {
+			if node.Role != treeRoleContext {
+				held = append(held, node.Kind+":"+node.ID)
+			}
+		}
+		return held
+	}
+	paged, want := addresses(skeletonNodes(pages)), addresses(unpaged.Nodes)
+	if slices.Equal(paged, want) {
+		return
+	}
+	at := 0
+	for at < min(len(paged), len(want)) && paged[at] == want[at] {
+		at++
+	}
+	pagedAt, wantAt := "no node", "no node"
+	if at < len(paged) {
+		pagedAt = paged[at]
+	}
+	if at < len(want) {
+		wantAt = want[at]
+	}
+	t.Errorf("%s: the pages answer %d nodes and the read in one page %d, and the two orders part at node %d: the pages answer %s there, the read in one page %s",
+		label, len(paged), len(want), at+1, pagedAt, wantAt)
 }
 
 // ───── the test ────────────────────────────────────────────────────────────

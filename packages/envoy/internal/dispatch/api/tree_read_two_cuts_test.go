@@ -35,6 +35,16 @@ const twoCutsNodeLimit = 2
 // twoCutsPageBound is the most pages the replay follows one read through at twoCutsNodeLimit.
 const twoCutsPageBound = 5_000
 
+// twoCutsStates and twoCutsFirstPages are the states of the store the replay holds and the reads of
+// the route at its default node limit it makes, as c-tree-read-bound's words count them: the 46 states
+// of TestTheHeadProjectionAnswersAsTheWalk (the 34 its after reads, the 8 releaseBefore reads, two for
+// each of its four writes of the release before, and the 4 it reads with requireAsWalk alone), and in
+// each state the 7 read forms of twoCutsForms as each of 2 readers, 644 first pages.
+const (
+	twoCutsStates     = 46
+	twoCutsFirstPages = 644
+)
+
 // twoCutsReplay is the replay of TestTheTwoCutsAnswerAsTheUncutWalk: the second server, over the
 // same store, whose node limit is twoCutsNodeLimit, made at the first state, and how many states,
 // reads at the default node limit and pages at twoCutsNodeLimit it held.
@@ -65,6 +75,10 @@ func TestTheTwoCutsAnswerAsTheUncutWalk(t *testing.T) {
 		"each the answer the un-cut walk answers at the same cut, byte for byte", replay.states, replay.reads, replay.pages, twoCutsNodeLimit)
 	if replay.reads == 0 || replay.pages == 0 {
 		t.Errorf("the replay read %d reads and %d pages, want both", replay.reads, replay.pages)
+	}
+	if replay.states != twoCutsStates || replay.reads != twoCutsFirstPages {
+		t.Errorf("c-tree-read-bound: the replay held %d states of the store and %d reads of the route at its default node limit, want the %d states and %d first pages the check's words name",
+			replay.states, replay.reads, twoCutsStates, twoCutsFirstPages)
 	}
 }
 
