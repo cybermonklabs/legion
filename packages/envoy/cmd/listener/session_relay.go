@@ -1355,8 +1355,9 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 	// (handOver). One whose pull itself ended (endedByPull), lost with its connection or failed,
 	// keeps the pull and its frames, since the run can still lose its session before its next
 	// restart starts a pull (relayRun.lost, sessionRelays.relay); one that ended for any other
-	// reason of its own - the stream's identity unread, a frame it could not publish, a message
-	// too large to relay that it could not acknowledge - leaves them where they are.
+	// reason of its own - a pause, the session having answered no frame within the receipt wait,
+	// the stream's identity unread, a frame it could not publish, a message too large to relay
+	// that it could not acknowledge - leaves them where they are.
 	endedByPull := false
 	defer func() {
 		if ctx.Err() == nil {
