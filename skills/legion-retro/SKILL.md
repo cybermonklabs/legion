@@ -25,7 +25,7 @@ send the command and its output to the architect's topic on your `Legion address
 
 ## A defect you find
 
-A defect you find in the change goes to the issue's next change: call `report_defect` with `issue`, `head` (step 1's) and `defect`, what is wrong with a file and line or a command and its output.
+A defect you find in the change goes to the issue's next change: call `report_defect` with `issue`, `head` (step 1's) and `defect`: what is wrong, with a file and line or a command and its output.
 Then finish and complete: no `request_backward_move` for it, no wait for an answer.
 Other returns stay: a check with no pass at the head, a news task whose approved version makes the work stale, another text's goal check, and an ancestor's take-back your architect asks for.
 Their `reason` names each defect you found; none goes to `report_defect`.
