@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
@@ -648,9 +649,9 @@ func TestAResultsTokenOfAnotherProjectIsRefused(t *testing.T) {
 	rig := newCIJobRig(t)
 	other, _ := rig.issueOf(t, "OTHER", "example-org/other-repo")
 	response := rig.post(t, other, rig.jobToken(nil), jobResultOf("c1", "pass"))
-	if code, _ := refusalOf(t, response); response.Code != http.StatusForbidden || code != codeProjectScope {
+	if code, _ := refusalOf(t, response); response.Code != http.StatusForbidden || code != apicode.ProjectScope.V1Name() {
 		t.Fatalf("a result for %s under a token of %s: status=%d body=%s, want 403 %s",
-			other, ciJobProject, response.Code, response.Body.String(), codeProjectScope)
+			other, ciJobProject, response.Code, response.Body.String(), apicode.ProjectScope.V1Name())
 	}
 	if held := rig.stored(t); held != 0 {
 		t.Fatalf("the refused result left %d results, want none", held)

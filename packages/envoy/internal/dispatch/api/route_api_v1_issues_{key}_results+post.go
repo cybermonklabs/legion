@@ -12,6 +12,7 @@ var _ = declareRoute(routeDecl{
 	Handler:      (*server).recordCheckResult,
 	WriteClass:   scopeProject,
 	ResultsScope: true,
+	Successor:    successorIs(http.MethodPost, "/issues/{key}/results"),
 	Shape: routeShape{
 		Status: http.StatusCreated, Response: checkResultRecorded{}, Request: checkResultInput{},
 	},
