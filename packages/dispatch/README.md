@@ -92,18 +92,22 @@ harness as `127.0.0.1:<port>`, never `localhost`: under that flag the router
 refuses any other `Host`. The server process has no caller Home or XDG
 directory and receives no inherited `DISPATCH_*`, `ENVOY_*` or `NATS_*`
 variable, so neither a shell setting nor `~/.config/legion/envoy.json` /
-`~/.local/share/dispatch` can redirect it. There are two ways in from outside.
-One is the broker switch below: a URL in `DISPATCH_E2E_AGENT_SECRETS_URL`, with the token
-of a ServiceAccount that broker lists in
-`DISPATCH_E2E_AGENT_SECRETS_ACCOUNT_TOKEN_FILE`, points the server's credential
+`~/.local/share/dispatch` can redirect it. Use the harness's own inputs to change
+the server's settings. A URL in `DISPATCH_E2E_AGENT_SECRETS_URL` and the
+token of a ServiceAccount that broker lists in
+`DISPATCH_E2E_AGENT_SECRETS_ACCOUNT_TOKEN_FILE` point the server's credential
 requests at a broker the caller runs, as the secrets broker's docs rig
 (`docs/site/media/broker/rig.sh`) does with the token its local issuer
-(`packages/envoy/cmd/dev-oidc-issuer`) keeps. The other is
-`DISPATCH_E2E_NATS_URLS`: a NATS address there reaches the server as its
+(`packages/envoy/cmd/dev-oidc-issuer`) keeps.
+
+`DISPATCH_E2E_NATS_URLS` is a NATS address that reaches the server as its
 `NATS_URLS` in place of `DISPATCH_NATS_DISABLED=1`, which turns the events
 publisher on for a driver that proves what a delivery writes. It is the rig's
 own variable because a shell's `NATS_URLS` is the Envoy listener's, and a server
 that took it would publish test notifications where real sessions receive them.
+
+The Members test starts a separate stack and sets `DISPATCH_E2E_ADMINS` on that stack alone.
+`run-server.sh` passes those emails as `DISPATCH_ADMINS`. The shared stack uses no admins.
 
 `DATABASE_URL` is a one-stack run's input unless it names a Postgres of its own
 (stacks, below), and must name an isolated
