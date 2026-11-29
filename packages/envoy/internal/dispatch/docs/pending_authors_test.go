@@ -502,6 +502,9 @@ func TestAnAuthorAnotherProcessLandedIsListedOnce(t *testing.T) {
 func TestALoadNeverWaitsForTheDocumentLock(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
+	// Each socket write of the service ends at the test's give-up, not at ygo's ten seconds of
+	// the wall clock, so a reader a loaded machine is slow to write to keeps its socket.
+	service.srv.PeerWriteTimeout = socketGiveUp(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	writeThroughLedger(t, service, artifactID, model.Actor{Kind: "session", ID: "writer-session"}, "Writer's paragraph.\n", withoutVersion)
@@ -666,10 +669,12 @@ func TestAnUploadOnOneProcessClearsTheAuthorItReadFromTheStore(t *testing.T) {
 // transaction of its own (appendCreditedTo, AppendUpdatesWithCredit), which stores the updates it
 // is handed as given, so roomAppendBatchUpdates, the cap on the run a room's own queued updates
 // land in (batchRunLocked), is not on their path. Each append notes the document to the compaction
-// queue, which folds its rows once compactMinRows of them are older than compactTail: no row here
-// grows that old, and the runs are longer than that count all the same. The run folded before the
-// break and the run held one by one after it are each one longer than compactMinRows: the fewest
-// appends that make both runs longer than it.
+// queue, which folds its rows once compactMinRows of them are older than compactTail. No verdict
+// here depends on whether it does: with compactTail at zero and the queue's waits at a nanosecond,
+// the queue folded the document's rows twice during the appends and the test passed. The runs are
+// longer than that count all the same. The run folded before the break and the run held one by one
+// after it are each one longer than compactMinRows: the fewest appends that make both runs longer
+// than it.
 func TestARoomsHeldUpdatesStayBoundedAcrossManyAppendsAndAnUpload(t *testing.T) {
 	t.Parallel()
 	// appends/2 is the run folded before the uncredited append and appends-appends/2-1 the run held
@@ -679,6 +684,7 @@ func TestARoomsHeldUpdatesStayBoundedAcrossManyAppendsAndAnUpload(t *testing.T) 
 	artifactID := createDocument(t, database, "# First")
 	taskA, _ := newTestServiceInstance(t, database)
 	taskB, _ := newTestServiceInstance(t, database)
+	holdRoomsResident(t, taskA)
 	seedServiceText(t, taskA, artifactID, "First.\n\nSecond.\n")
 	if err := taskA.warmLiveDocument(context.Background(), artifactID); err != nil {
 		t.Fatalf("load task A's room: %v", err)
@@ -689,9 +695,9 @@ func TestARoomsHeldUpdatesStayBoundedAcrossManyAppendsAndAnUpload(t *testing.T) 
 		t.Fatal("task A's room lists no record of the updates it holds")
 	}
 	hold := &instance.hold
-	// The appends below reach the store directly, which touches no room, so the room is kept
-	// resident past ygo's idle timeout by reading it after every append, and must stay the
-	// instance the hold is of.
+	// holdRoomsResident keeps task A's room resident through the appends below, however slowly they
+	// run. Each append reaches the store directly and touches no room, so after each one the room is
+	// read to check that it is still the instance whose record hold is.
 	keepResident := func() {
 		t.Helper()
 		if err := taskA.warmLiveDocument(context.Background(), artifactID); err != nil {

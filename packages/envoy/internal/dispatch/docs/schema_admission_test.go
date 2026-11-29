@@ -23,6 +23,7 @@ import (
 	ygsync "github.com/reearth/ygo/sync"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -248,6 +249,9 @@ func newAdmissionService(t *testing.T, database *store.Store) *Service {
 	deps := testServiceDeps(database)
 	giveUp := clock.DeadlineAt(testwait.GiveUpAt(t))
 	deps.PeerWriteDeadline, deps.CloseFrameDeadline = giveUp, giveUp
+	// The service runs on a fake clock that nothing moves, so Shutdown's drain budget never ends
+	// a run a loaded machine runs slowly.
+	deps.Clock = clocktest.New(time.Now())
 	service := New(deps)
 	service.SetFormGate(formKept)
 	shutDownAtTheEnd(t, service)
@@ -284,7 +288,11 @@ func newAdmissionServer(t *testing.T, future bool) (*Service, string, *httptest.
 	}
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
-	seeding := New(testServiceDeps(database))
+	// The seeding service runs on a fake clock that nothing moves too, so the drain budget of the
+	// shutdown below never ends a run a loaded machine runs slowly.
+	seedingDeps := testServiceDeps(database)
+	seedingDeps.Clock = clocktest.New(time.Now())
+	seeding := New(seedingDeps)
 	seedServiceText(t, seeding, artifactID, markdown)
 	if err := docstest.Shutdown(t, testwait.Context(t), seeding); err != nil {
 		t.Fatalf("shutdown the seeding document service: %v", err)

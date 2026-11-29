@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -159,7 +160,9 @@ type loadThread struct {
 func newLoadAgent(t *testing.T) (*loadAgent, time.Time) {
 	t.Helper()
 	start := time.Now()
-	service, artifactID := newTestService(t)
+	// The service runs on a fake clock that nothing moves, so the cold read's bound never ends a
+	// run a loaded machine runs slowly.
+	service, artifactID := newTestServiceOnClock(t, nil, clocktest.New(time.Now()))
 	// No timer settles the room: measureRoom runs its settlement.
 	service.settle = time.Hour
 	holdRoomsResident(t, service)

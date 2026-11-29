@@ -71,6 +71,9 @@ func TestDeletingADeeplyNestedLiveTreeNeedsNoStackPerLevel(t *testing.T) {
 		})
 		artifactID := createDocument(t, database, "# First")
 		service := newTestServiceOn(t, database)
+		// Each socket write of the service ends at the test's give-up, not at ygo's ten seconds of
+		// the wall clock, so a reader a loaded machine is slow to write to keeps its socket.
+		service.srv.PeerWriteTimeout = socketGiveUp(t)
 		service.settle = time.Hour
 		seedServiceText(t, service, artifactID, "before")
 		httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))

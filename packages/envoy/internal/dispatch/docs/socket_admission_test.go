@@ -19,6 +19,8 @@ import (
 
 	"github.com/reearth/ygo/persistence"
 
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -180,7 +182,12 @@ func TestASocketNamingADocumentByAnotherSpellingOfItsIdIsRefused(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "Shared.")
-	service, server := newTestServiceInstance(t, database)
+	// The service runs on a fake clock that nothing moves, so Shutdown's drain budget never ends
+	// a run a loaded machine runs slowly.
+	service, server := newTestServiceInstanceOnClock(t, database, nil, clocktest.New(time.Now()))
+	// Each socket write of the service ends at the test's give-up, not at ygo's ten seconds of
+	// the wall clock, so a reader a loaded machine is slow to write to keeps its socket.
+	service.srv.PeerWriteTimeout = socketGiveUp(t)
 	seedServiceText(t, service, artifactID, "Shared.")
 	waitForLandedAppends(t, service, artifactID)
 	stored := storedMarkdown(t, database, artifactID)
@@ -218,6 +225,9 @@ func TestAWarmSocketOpenRendersNothingAndAColdOpenRendersOnce(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	service, server := newTestServiceInstance(t, database)
+	// Both of the service's socket bounds, the refused socket's close and ygo's write deadline,
+	// end where the test's waits do, so a loaded machine slow to write fails nothing.
+	service.srv.CloseFrameTimeout, service.srv.PeerWriteTimeout = socketGiveUp(t), socketGiveUp(t)
 	artifactID := createDocuments(t, database, 1)[0]
 	var renders atomic.Int64
 	service.admissionRendered = func(room string) {
@@ -267,6 +277,9 @@ func TestAPreloadOvertakenByTheRoomsLoadIsReleasedWhileItsSocketStaysOpen(t *tes
 	t.Parallel()
 	database := storetest.Open(t)
 	service, server := newTestServiceInstance(t, database)
+	// Each socket write of the service ends at the test's give-up, not at ygo's ten seconds of
+	// the wall clock, so a reader a loaded machine is slow to write to keeps its socket.
+	service.srv.PeerWriteTimeout = socketGiveUp(t)
 	artifactID := createDocuments(t, database, 1)[0]
 	// The first admission of this room holds here, where it has read and rendered the document and
 	// has not yet offered either to the room's load (admitDocument). Every admission after it goes
@@ -322,6 +335,9 @@ func TestAnIssueClosedWhileASocketLoadsAdmitsItReadOnly(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	service, server := newTestServiceInstance(t, database)
+	// Each socket write of the service ends at the test's give-up, not at ygo's ten seconds of
+	// the wall clock, so a reader a loaded machine is slow to write to keeps its socket.
+	service.srv.PeerWriteTimeout = socketGiveUp(t)
 	artifactID := createDocuments(t, database, 1)[0]
 	var closed atomic.Bool
 	service.afterSocketIssueRead = func(room string) {
@@ -414,6 +430,9 @@ func cappedService(t *testing.T, rooms, connections int) (*Service, *httptest.Se
 		MaxLiveRooms:      rooms,
 		MaxDocConnections: connections,
 		RoomIdleTimeout:   heldRoomIdleTimeout,
+		// Each socket write of the service ends at the test's give-up, not at ygo's ten seconds of
+		// the wall clock, so a reader a loaded machine is slow to write to keeps its socket.
+		PeerWriteDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
 	})
 	shutDownAtTheEnd(t, service)
 	return service, newTestServer(t, service)
@@ -604,6 +623,9 @@ func TestAPreloadOfferedAfterAnEarlierRoomsLateUnloadIsNotKeptWhileTheRoomIsLoad
 	t.Parallel()
 	database := storetest.Open(t)
 	service, server := newTestServiceInstance(t, database)
+	// Each socket write of the service ends at the test's give-up, not at ygo's ten seconds of
+	// the wall clock, so a reader a loaded machine is slow to write to keeps its socket.
+	service.srv.PeerWriteTimeout = socketGiveUp(t)
 	artifactID := createDocuments(t, database, 1)[0]
 	admitSocket(t, server.URL, artifactID, "the socket that loads the first room").Close()
 
@@ -692,6 +714,9 @@ func TestAPreloadOfferedWhileTheRoomLoadsIsReleasedAtThatLoad(t *testing.T) {
 		Identity:    headerIdentity(database),
 		Origins:     testOrigins,
 		Settle:      time.Hour,
+		// Each socket write of the service ends at the test's give-up, not at ygo's ten seconds of
+		// the wall clock, so a reader a loaded machine is slow to write to keeps its socket.
+		PeerWriteDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
 	})
 	shutDownAtTheEnd(t, service)
 	server := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))

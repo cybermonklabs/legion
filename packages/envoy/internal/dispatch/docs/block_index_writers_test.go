@@ -9,10 +9,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -206,7 +208,9 @@ func TestTheIndexPassesAreStoreWritersAndNoRepairExists(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	database, service := blockIndexService(t)
+	// The service runs on a fake clock that nothing moves, so the cold read's bound never ends a
+	// run a loaded machine runs slowly.
+	database, service := blockIndexServiceOnClock(t, clocktest.New(time.Now()))
 	// The bound this service's writes are held to, and a bullet list one item past it: one block
 	// for the list and one for each item's paragraph, so items+1 blocks against the bound, as
 	// deferredItems is against deferBlockIndexBlocks.
