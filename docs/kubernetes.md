@@ -170,9 +170,10 @@ It carries:
   A role cannot install it in its pod either:
   the pod's `/usr/local/bin` and `/opt` are read-only, and `apt-get` cannot take dpkg's lock;
 
-- `xz`, `unxz` and `lzma` from Debian trixie's `xz-utils` (`lzma` being the alternatives system's link to `xz`), and `bzip2`, `pigz` and `unpigz` from its `bzip2` and `pigz`, at `/usr/bin`:
-  a repository the workers work reads tar members through `bzip2 -dc`, `xz --format=xz -dc` and `xz --format=lzma -dc` in its binary-scan tests, and its farm-shipping script compresses and reads its tarball with `pigz` and stops with `no pigz` where `command -v pigz` finds nothing, so without the three, tests its CI passes fail in a pod.
-  No package runner in the image reaches any of the three, and `busybox`, which installs no applet links, puts no `xz` or `bzip2` on `PATH`.
+- `xz`, `unxz` and `lzma` from Debian trixie's `xz-utils` (`lzma` being the alternatives system's link to `xz`), `bzip2`, `pigz` and `unpigz` from its `bzip2` and `pigz`, and `zstd` and `unzstd` from its `zstd`, at `/usr/bin`:
+  a repository the workers work reads tar members through `bzip2 -dc`, `xz --format=xz -dc` and `xz --format=lzma -dc` in its binary-scan tests, which read zstd members through `zstd -dc` too, and its farm-shipping script compresses and reads its tarball with `pigz` and stops with `no pigz` where `command -v pigz` finds nothing, so without the four, tests its CI passes fail in a pod.
+  The image's `libzstd1` is the zstd library alone, with no `zstd` command.
+  No package runner in the image reaches any of the four, and `busybox`, which installs no applet links, puts no `xz` or `bzip2` on `PATH`.
   A role cannot install them in its pod either:
   the pod's `/usr/local/bin` and `/opt` are read-only, and `apt-get` cannot take dpkg's lock;
 
@@ -325,7 +326,7 @@ the CodeGraph CLI, the CodeGraph plugin, TypeScript and the two npm language ser
 ### The tools a role's own work needs
 
 The image carries the five clients above
-— `psql`, `redis-cli`, `sqlite3`, `nc` and `dig` — the PostgreSQL 18 server with `pgvector` and `/usr/local/bin/legion-testpg` ("A test database in the pod" below, where the roles container's launcher starts it), `unzip`, `xz`, `bzip2`, `pigz`, `yq`, `gcloud`, `bq`, `az`, `mise`, `tmux`, `busybox` and WebKit's host libraries (the list above), and for everything the image does not carry the one documented step is the pinned form of the three package runners it already has:
+— `psql`, `redis-cli`, `sqlite3`, `nc` and `dig` — the PostgreSQL 18 server with `pgvector` and `/usr/local/bin/legion-testpg` ("A test database in the pod" below, where the roles container's launcher starts it), `unzip`, `xz`, `bzip2`, `pigz`, `zstd`, `yq`, `gcloud`, `bq`, `az`, `mise`, `tmux`, `busybox` and WebKit's host libraries (the list above), and for everything the image does not carry the one documented step is the pinned form of the three package runners it already has:
 `uvx`, `bunx` and `go run`, plus `uv run --with` where what a role needs is a library rather than a command.
 The two answer different halves of the question.
 The image answers the tools a role may not arrange for itself
@@ -783,6 +784,8 @@ Trixie's commands are these:
 
 - `pigz --version`
 
+- `zstd --version`
+
 - `bzip2 --version`, its first line alone
 
 - `chromium --version`
@@ -841,6 +844,7 @@ docker run --rm --entrypoint sh ghcr.io/cybermonklabs/legion-worker@sha256:… -
   xz --version &&
   bzip2 --version &&
   pigz --version &&
+  zstd --version &&
   tmux -V &&
   busybox --help >/dev/null &&
   ssh-keygen -t ed25519 -N "" -f /tmp/k &&
