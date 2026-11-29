@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
 // textEngine is stepEngine whose runtime places an issue's working copy at /work/<KEY>
@@ -561,7 +560,10 @@ func TestALaterVersionChangesTheTextOfARunningTaskAlone(t *testing.T) {
 // tasks are sent with "Text one".
 func TestAHeldStartTakesTheNewTaskTextAndKeepsTheDaemonsLastLine(t *testing.T) {
 	t.Parallel()
-	const oldText, newText = "\nText one\n", "\nText two\n"
+	const one, two = "Text one", "Text two"
+	const oldText, newText = "\n" + one + "\n", "\n" + two + "\n"
+	const merged = " These Dispatch children of " + cwParent + " merged during the wait: " + cwChild + " (pull request #43)."
+
 	for _, tc := range []struct {
 		name      string
 		role      claim.Role
@@ -574,18 +576,12 @@ func TestAHeldStartTakesTheNewTaskTextAndKeepsTheDaemonsLastLine(t *testing.T) {
 		{
 			name: "parent testing resume", role: claim.RoleTester, parent: true, wantAfter: " " + baseMergeRun,
 			compose: func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, _ string) string {
-				var work string
-				onStored(t, pool, engine, key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-					var err error
-					work, err = engine.ResumeTask(ctx, tx, issue)
-					return err
-				})
-				return work
+				return phaseResumeTask(t, pool, engine, key)
 			},
 		},
 		{
 			name: "parent returning from awaiting_children", role: claim.RoleImplementer, parent: true,
-			wantAfter: " These Dispatch children of " + cwParent + " merged during the wait: " + cwChild + " (pull request #43).",
+			wantAfter: merged,
 			compose: func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, start string) string {
 				stepChild(t, pool, cwChild, phase.Done, nil)
 				seedChildPR(t, pool, record.PullRequestMerged)
@@ -599,10 +595,10 @@ func TestAHeldStartTakesTheNewTaskTextAndKeepsTheDaemonsLastLine(t *testing.T) {
 				return work
 			},
 		},
-		{name: "reviewer with a round", role: claim.RoleReviewer, wantAfter: reviewround.Sentences("", 1)},
+		{name: "reviewer with a round", role: claim.RoleReviewer, wantAfter: reviewedPartOf("none") + reviewEntryPartOf(1)},
 		{
 			name: "parent back into testing after its pull request merged", role: claim.RoleTester, parent: true,
-			wantAfter: " These Dispatch children of " + cwParent + " merged during the wait: " + cwChild + " (pull request #43). " + baseMergeRun,
+			wantAfter: merged + " " + baseMergeRun,
 			compose: func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, _ string) string {
 				stepChild(t, pool, cwChild, phase.Done, nil)
 				seedChildPR(t, pool, record.PullRequestMerged)
@@ -612,8 +608,9 @@ func TestAHeldStartTakesTheNewTaskTextAndKeepsTheDaemonsLastLine(t *testing.T) {
 					if err != nil {
 						return err
 					}
-					// The hold reads the stored start before decorations (entryWork), not
-					// the task sent to the tester with its base-merge sentence.
+					// The hold keeps the task the tester was given for its entry, before decorations
+					// (entryWork, record.PhaseRow.Given), not the task sent to the tester with its
+					// base-merge sentence.
 					start, ok := row.GivenFor(issue.Generation)
 					if !ok {
 						return fmt.Errorf("%s has no composed testing task for entry %d", issue.Key, row.Entry)
@@ -638,7 +635,7 @@ func TestAHeldStartTakesTheNewTaskTextAndKeepsTheDaemonsLastLine(t *testing.T) {
 			key, gen := root.Key, root.Generation
 			apply := applyFacts(t, pool, engine)
 			mustTake(t, "version 1", apply(planID(key, gen, 1),
-				ownersPlan(t, key, gen, 1, givenTask(t, "Text one", "implementer", "tester", "reviewer"))))
+				ownersPlan(t, key, gen, 1, givenTask(t, one, "implementer", "tester", "reviewer"))))
 			if tc.parent {
 				mirrorChild(t, pool, cwChild, key, "done", 1)
 			}
@@ -666,7 +663,7 @@ func TestAHeldStartTakesTheNewTaskTextAndKeepsTheDaemonsLastLine(t *testing.T) {
 				t.Error("HoldsTaskText rejects the start's owner text")
 			}
 			want := strings.Replace(start, oldText, newText, 1)
-			if got := WithTaskText(start, "Text two"); got != want {
+			if got := WithTaskText(start, two); got != want {
 				t.Errorf("WithTaskText = %q,\nwant %q", got, want)
 			}
 		})

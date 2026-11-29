@@ -96,14 +96,13 @@ func addDoneChildForParentTesting(r *ownerStepsRig) {
 	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the Dispatch mirror to hold "+child.Key+" as a done child of "+r.key, func() bool {
 		var done bool
 		if err := store.Transact(t.Context(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			has, err := r.records.HasDispatchChildren(ctx, tx, r.cfg.Project, r.key)
-			if err != nil || !has {
+			children, err := r.records.DispatchChildren(ctx, tx, r.cfg.Project, []string{r.key})
+			if err != nil {
 				return err
 			}
-			children, err := r.records.DispatchChildren(ctx, tx, r.cfg.Project, []string{r.key})
 			rows := children[r.key]
 			done = len(rows) == 1 && rows[0].Key == child.Key && rows[0].Status == "done"
-			return err
+			return nil
 		}); err != nil {
 			t.Fatalf("read the Dispatch mirror of %s's children: %v", r.key, err)
 		}
@@ -115,8 +114,7 @@ func addDoneChildForParentTesting(r *ownerStepsRig) {
 // after the closing fence. The task text in this test has no backticks, so the fence has three.
 func holdsParentTestingBaseMerge(t *testing.T, where, task string) {
 	t.Helper()
-	last := strings.LastIndexByte(task, '\n')
-	if last < 0 || task[last+1:] != " "+parentTestingBaseMergeRun || !strings.HasSuffix(task[:last], "\n```") {
+	if !strings.HasSuffix(task, "\n```\n "+parentTestingBaseMergeRun) {
 		t.Fatalf("the %s tester's start task = %q, want it to end with the closing fence and %q", where, task, " "+parentTestingBaseMergeRun)
 	}
 }
