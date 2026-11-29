@@ -17,7 +17,7 @@ import {
   resolveAsk,
 } from "./api";
 import { expectHosted } from "./ask-blocks-rows";
-import { type Drawn, holds, holdsAt, hostWidth } from "./ask-header-reader";
+import { type Drawn, holds, holdsAt, hostWidth, readAtHostWidth } from "./ask-header-reader";
 import {
   ANSWERED_BLOCK,
   ASK_BODY_BESIDE,
@@ -62,8 +62,10 @@ import { asUser } from "./users";
  * its own width, to 960 px: a header at a tablet's width has the phone's boxes.
  *
  * One row holds the margin card at the widths the margin column draws it at alone, from its own
- * width at a 1280 px window up, to one line with the label and the copy control on it, for an
- * agent asker with its role control and the widest times a card says in its short form.
+ * width at a 1280 px window up, for an agent asker with its role control and the widest times a
+ * card says in its short form: one line with the label and the copy control on it, and the one
+ * exception - the margin card's header is two lines while a reader changes an answer
+ * ("Answered"), with the label and the copy control on the first line.
  *
  * The sweeps read at that 16 px default. Two rows read again at a reader's own 20 px one, set
  * through Chromium's `Page.setFontSizes` and so run under `chromium` alone, where every `rem` is
@@ -306,12 +308,12 @@ test("the margin card's header holds its layout from 216 px to its widest, whoev
  *  the label and the copy control all on the line of the first. */
 const ONE_LINE_CARD: Drawn = { ...CARD_HEADER, lines: [[0, 1, 1]] };
 
-/** The ages the margin's long-time row seeds its asks at, each anchored in its own words: just
- *  now, and backdated to two-digit minutes and hours, one day and the month before, the widest a
- *  time says in its first hour, its first day, its first month and its first year. A margin
- *  card's body is under 32rem, where the time says its short form - "just now", "45m ago", "23h
- *  ago", "1d ago" and "1mo ago" - and at 32rem and wider the long form says "just now", "45
- *  minutes ago", "23 hours ago", "yesterday" and "last month". */
+/** The ages the margin's long-time row seeds its open asks at, each anchored in its own words:
+ *  just now, and backdated to two-digit minutes and hours, one day and the month before, the
+ *  widest a time says in its first hour, its first day, its first month and its first year. A
+ *  margin card's body is under 32rem, where the time says its short form - "just now", "45m
+ *  ago", "23h ago", "1d ago" and "1mo ago" - and at 32rem and wider the long form says "just
+ *  now", "45 minutes ago", "23 hours ago", "yesterday" and "last month". */
 const AGES = [
   { age: "just now", interval: null, quote: "cold start" },
   { age: "45 minutes ago", interval: "45 minutes", quote: "replays the ledger" },
@@ -320,9 +322,25 @@ const AGES = [
   { age: "40 days ago", interval: "40 days", quote: "The owner signs" },
 ] as const;
 
-// SLOW(>=2s): five asks seeded and four backdated, the issue page loaded once at 1280 px, and five
-// headers swept from the margin's own width.
-test("the margin card's header is one line with its label and copy control from its width at a 1280 px window up, for an agent asker with its role control asked just now, 45 minutes, 23 hours, 25 hours and 40 days ago", async ({
+/**
+ * The margin card's header from its width at a 1280 px window up, at the 16 px default font, for
+ * an agent asker drawn as the card's role control (˅) beside its live link, with each label the
+ * margin card's header can draw. Those are two (`askStateLabel` through `CardAskHeader`): "Open"
+ * on an open ask, whoever's turn it is, and "Answered" on an answered ask while its answerer
+ * changes the answer through the card's own Change answer. A body draws its card, and so this
+ * header, only while its ask is open or its answer is being changed (`useAskAnswerForm`'s
+ * `completed`), and the server closes no answered ask any other way (`closeAskTx`), so every
+ * other label - "Resolved", "Withdrawn", "Retracted", "Declined", "Closed" - is drawn on a
+ * record (`AskCompletionCard`) or a decision block's own header and never here.
+ *
+ * With "Open" the header is one line at every width. The one exception: the margin card's
+ * header is two lines while a reader changes an answer ("Answered"), with the label and the copy
+ * control on the first line. "Answered" is 66.9 px to "Open"'s 40.1 at a 1280 px window, and the
+ * 27 px it takes leave the time no room beside the asker's name, so the time stands under it.
+ */
+// SLOW(>=2s): six asks seeded, four backdated and one answered, the issue page loaded once at
+// 1280 px, and six headers swept from the margin's own width.
+test("the margin card's header from its width at a 1280 px window up, for an agent asker with its role control, is one line with its label and copy control on an open ask asked just now, 45 minutes, 23 hours, 25 hours and 40 days ago, and two lines with them on the first while a reader changes an answer", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -344,6 +362,13 @@ test("the margin card's header is one line with its label and copy control from 
     const { ask } = await getAsk(id);
     asks.push({ age, ask });
   }
+  // Answered by alice, the reader, so the card offers her Change answer.
+  const answered = await createAsk(
+    issue.key,
+    { anchor: { artifact: "spec", quote: "The mirror" }, question: "Which mirror?" },
+    asker
+  );
+  await answerAsk(answered.id, { expected_edited_at: null, selected: [], text: "The left one." });
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
@@ -354,8 +379,8 @@ test("the margin card's header is one line with its label and copy control from 
     await page.goto(`/issues/${issue.key}`);
     await page.getByRole("tab", { name: "Spec" }).click();
     await expectRootFont(page, DEFAULT_FONT);
-    for (const { age, ask } of asks) {
-      const header = marginCard(page, ask.id).locator("[data-ask-header]").first();
+    /** What every header this row reads draws whatever its label, and the width of its body. */
+    const drawn = async (header: Locator, createdAt: string, what: string): Promise<number> => {
       // The asker is the session, drawn as the card's role control (˅) beside its live link.
       await expect(header.locator("[data-ask-card-asked] button[aria-expanded]")).toBeVisible();
       await expect(
@@ -364,29 +389,56 @@ test("the margin card's header is one line with its label and copy control from 
       // Under 32rem of body the time says its short form; its instant is the ask's. Each is a
       // check of its own, so a layout that says the long form still reports its sweep.
       const time = header.locator("[data-ask-card-asked] time");
-      await expect.soft(time).toHaveAttribute("datetime", ask.created_at);
+      await expect.soft(time).toHaveAttribute("datetime", createdAt);
       await expect
         .soft(time)
-        .toHaveText(relativeTimeLabel(new Date(ask.created_at), now, "short") ?? "", {
+        .toHaveText(relativeTimeLabel(new Date(createdAt), now, "short") ?? "", {
           useInnerText: true,
         });
       // The margin's body stands between the width under which who asked and when take a line
       // of their own (`ASK_BODY_STACKED`) and the width from which the end stands beside the
       // words (`ASK_BODY_BESIDE`): the one-line side of the first, under the words.
       const own = await hostWidth(header, CARD_HEADER);
-      expect(own, `asked ${age}: the margin card's body is under 32rem`).toBeLessThan(
-        ASK_BODY_BESIDE
-      );
-      expect(own, `asked ${age}: the margin card's body is 20rem or wider`).toBeGreaterThanOrEqual(
+      expect(own, `${what}: the margin card's body is under 32rem`).toBeLessThan(ASK_BODY_BESIDE);
+      expect(own, `${what}: the margin card's body is 20rem or wider`).toBeGreaterThanOrEqual(
         ASK_BODY_STACKED
       );
-      await holds(
-        header,
-        ONE_LINE_CARD,
-        `the margin card asked ${age}, from its ${Math.floor(own)} px`,
-        Math.floor(own)
-      );
+      return Math.floor(own);
+    };
+
+    for (const { age, ask } of asks) {
+      const header = marginCard(page, ask.id).locator("[data-ask-header]").first();
+      await expect(header.locator("[data-ask-state-label]")).toHaveText("Open");
+      const own = await drawn(header, ask.created_at, `asked ${age}`);
+      await holds(header, ONE_LINE_CARD, `the margin card asked ${age}, from its ${own} px`, own);
     }
+
+    const header = await changing(marginCard(page, answered.id));
+    await expect(header.locator("[data-ask-state-label]")).toHaveText("Answered");
+    const what = "the margin card while its answer changes";
+    const own = await drawn(header, answered.created_at, what);
+    // At the card's own width: two lines. The first holds the kind, the asker's name, the label
+    // and the copy control - the kind is the row's first part, whose line the reader holds the
+    // copy control to, so an empty list of failures says the control is there - and the second
+    // holds the time, under the name. The kind stands centred on both lines, and the reader
+    // counts lines a part spans as one, so the lines are read from what each field draws.
+    const reading = await readAtHostWidth(header, CARD_HEADER);
+    expect(reading.failures, `${what}, at its ${own} px`).toEqual([]);
+    expect(reading.lines, `${what}: the lines it draws`).toBeLessThanOrEqual(2);
+    const span = (name: string) => {
+      const drawnSpan = reading.fields[name]?.span;
+      if (drawnSpan == null) throw new Error(`${what}: the header draws no ${name}`);
+      return drawnSpan;
+    };
+    const shares = (a: string, b: string) =>
+      Math.min(span(a).bottom, span(b).bottom) - Math.max(span(a).top, span(b).top) > 1;
+    expect(shares("label", "copy"), `${what}: the label is on the copy control's line`).toBe(true);
+    expect(shares("asker", "copy"), `${what}: the asker's name is on the first line`).toBe(true);
+    expect(span("time").top, `${what}: the time is under the asker's name`).toBeGreaterThanOrEqual(
+      span("asker").bottom - 1
+    );
+    // From there up, two lines at most, the copy control on the first (`CARD_LINES`).
+    await holds(header, CARD_HEADER, `${what}, from its ${own} px`, own);
   } finally {
     await alice.close();
   }

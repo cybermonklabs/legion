@@ -76,9 +76,11 @@ export const ASK_BODY_STACKED = 20 * DEFAULT_FONT;
  *
  *  From `ASK_BODY_STACKED` it is one line where its parts fit, the asker's name cut first, and
  *  two where even the name's floor leaves the time no room beside it, which moves under the name.
- *  The desktop's boxes do that only with the wider "Answered" label, up to about 344 px of body;
- *  a phone's 44 px touch boxes up to about 364 px (392 with "Answered"), and beside the words,
- *  where the time says its long form, from `ASK_BODY_BESIDE` to about 532 px (568).
+ *  The desktop's boxes do that only with the wider "Answered" label, up to about 344 px of body:
+ *  the margin card's header is two lines while a reader changes an answer ("Answered"), with the
+ *  label and the copy control on the first line. A phone's 44 px touch boxes do it up to about
+ *  364 px (392 with "Answered"), and beside the words, where the time says its long form, from
+ *  `ASK_BODY_BESIDE` to about 532 px (568).
  *
  *  That is what every sweep of a card measured, on `chromium` and `iphone` and at the 16 px and
  *  20 px default fonts. The counts are the reader's (`readHeader`): a part opens a line only
