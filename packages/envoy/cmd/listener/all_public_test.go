@@ -81,7 +81,7 @@ func TestAnAllPublicListenerIsUnchanged(t *testing.T) {
 			namedToken := rig.namedToken(allPublicNamed, "named@example.com", allPublicProject)
 
 			t.Run("starting_gate", func(t *testing.T) {
-				notice := rig.post(t, senderToken, "/v1/messages/publish", allPublicPublish("notifications.legion.pub.PUB-1", "before the view answered"))
+				notice := rig.post(t, senderToken, "/v1/messages/publish", publishFields(allPublicSender, "notifications.legion.pub.PUB-1", "before the view answered"))
 				requireServiceStarting(t, notice, "a publish of a Legion notice of "+allPublicProject+" before the view's first answer")
 				slack, _ := rig.slackEvent(t, allPublicChannel, "before the view answered")
 				requireServiceStarting(t, slack, "a Slack event before the view's first answer")
@@ -110,7 +110,7 @@ func TestAnAllPublicListenerIsUnchanged(t *testing.T) {
 				}
 				t.Logf("the view's first answer: %s after %s (%v)", state, took, err)
 
-				notice = rig.post(t, senderToken, "/v1/messages/publish", allPublicPublish("notifications.legion.pub.PUB-1", "after the view answered"))
+				notice = rig.post(t, senderToken, "/v1/messages/publish", publishFields(allPublicSender, "notifications.legion.pub.PUB-1", "after the view answered"))
 				requireStatus(t, notice, http.StatusOK, "a publish of a Legion notice of "+allPublicProject+" after the view's first answer")
 				slack, _ = rig.slackEvent(t, allPublicChannel, "after the view answered")
 				requireStatus(t, slack, http.StatusOK, "a Slack event after the view's first answer")
@@ -132,25 +132,25 @@ func TestAnAllPublicListenerIsUnchanged(t *testing.T) {
 					{"a state-lane publish", "notifications.legion.pub.state", "notifications.legion.pub.state"},
 				} {
 					before := rig.lastSeq(t)
-					answer := rig.post(t, senderToken, "/v1/messages/publish", allPublicPublish(publish.topic, publish.what))
+					answer := rig.post(t, senderToken, "/v1/messages/publish", publishFields(allPublicSender, publish.topic, publish.what))
 					requireStatus(t, answer, http.StatusOK, publish.what)
 					requireStoredOnce(t, rig, before, publish.what, eventOf(t, answer), publish.stored)
 				}
 
 				before := rig.lastSeq(t)
-				send := rig.post(t, senderToken, "/v1/messages/send", allPublicSend(allPublicHolder, "a send"))
+				send := rig.post(t, senderToken, "/v1/messages/send", sendFields(allPublicSender, allPublicHolder, "a send", ""))
 				requireStatus(t, send, http.StatusOK, "a send to "+allPublicHolder)
 				requireStoredOnce(t, rig, before, "a send", eventOf(t, send), "notifications.agent.ses_pub_holder")
 
 				before = rig.lastSeq(t)
-				kept := rig.post(t, senderToken, "/v1/messages/publish", allPublicPublish("notifications.role."+allPublicUnheldRole, "a role message nobody holds"))
+				kept := rig.post(t, senderToken, "/v1/messages/publish", publishFields(allPublicSender, "notifications.role."+allPublicUnheldRole, "a role message nobody holds"))
 				requireStatus(t, kept, http.StatusAccepted, "a role message to "+allPublicUnheldRole+", which no session holds")
 				requireStoredOnce(t, rig, before, "the kept copy of a role message nobody holds", eventOf(t, kept),
 					"notifications.envoy.kept.role.legion-pub-pub-2-architect")
 				requireWakeStoredOnce(t, rig, before, "a role wake", `"kind":"role_message","role":"legion-pub-pub-2-architect"`, "notifications.legion.wake")
 
 				before = rig.lastSeq(t)
-				gone := rig.post(t, senderToken, "/v1/messages/send", allPublicSend(allPublicGone, "a send to a session with no record"))
+				gone := rig.post(t, senderToken, "/v1/messages/send", sendFields(allPublicSender, allPublicGone, "a send to a session with no record", ""))
 				requireStatus(t, gone, http.StatusNotFound, "a send to "+allPublicGone+", which has no record")
 				requireWakeStoredOnce(t, rig, before, "an agent wake", `"kind":"agent_message","session":"ses_pub_gone"`, "notifications.legion.wake")
 
@@ -187,7 +187,7 @@ func TestAnAllPublicListenerIsUnchanged(t *testing.T) {
 					{"a team publish", "notifications.team.pub-alpha", "notifications.team.pub-alpha", follower},
 					{"a role message", "notifications.role." + allPublicHeldRole, "notifications.agent.ses_pub_holder", holder},
 				} {
-					answer := rig.post(t, senderToken, "/v1/messages/publish", allPublicPublish(frame.topic, frame.what+" relayed"))
+					answer := rig.post(t, senderToken, "/v1/messages/publish", publishFields(allPublicSender, frame.topic, frame.what+" relayed"))
 					requireStatus(t, answer, http.StatusOK, frame.what)
 					requireEnvoySubject(t, frame.session, frame.what, eventOf(t, answer), frame.stored)
 				}
@@ -198,7 +198,7 @@ func TestAnAllPublicListenerIsUnchanged(t *testing.T) {
 					t.Fatalf("store an issue event of %s: %v", allPublicProject, err)
 				}
 				requireEnvoySubject(t, follower, "an issue event", issue.EventID, "notifications.dispatch.issue.PUB.PUB-1.comment.created")
-				send := rig.post(t, senderToken, "/v1/messages/send", allPublicSend(allPublicHolder, "a send relayed"))
+				send := rig.post(t, senderToken, "/v1/messages/send", sendFields(allPublicSender, allPublicHolder, "a send relayed", ""))
 				requireStatus(t, send, http.StatusOK, "a send to "+allPublicHolder)
 				requireEnvoySubject(t, holder, "a send", eventOf(t, send), "notifications.agent.ses_pub_holder")
 
@@ -215,23 +215,21 @@ func TestAnAllPublicListenerIsUnchanged(t *testing.T) {
 				if state := rig.viewState(); state != hub.first {
 					t.Fatalf("the view is %s with its clock moved past %s, want %s still", state, privatebucket.FailClosedAfter, hub.first)
 				}
-				withProject := allPublicSend(allPublicHolder, "a send naming its project")
-				withProject["project"] = allPublicProject
-				named := allPublicSend(allPublicHolder, "a send from a token held to one project")
-				named["source_session"] = allPublicNamed
+				withProject := sendFields(allPublicSender, allPublicHolder, "a send naming its project", allPublicProject)
+				named := sendFields(allPublicNamed, allPublicHolder, "a send from a token held to one project", "")
 				for _, request := range []struct {
 					what   string
 					answer func() *httptest.ResponseRecorder
 					status int
 				}{
 					{"a team publish", func() *httptest.ResponseRecorder {
-						return rig.post(t, senderToken, "/v1/messages/publish", allPublicPublish("notifications.team.pub-alpha", "past the bound"))
+						return rig.post(t, senderToken, "/v1/messages/publish", publishFields(allPublicSender, "notifications.team.pub-alpha", "past the bound"))
 					}, http.StatusOK},
 					{"a publish of a Legion notice of " + allPublicProject, func() *httptest.ResponseRecorder {
-						return rig.post(t, senderToken, "/v1/messages/publish", allPublicPublish("notifications.legion.pub.PUB-1", "past the bound"))
+						return rig.post(t, senderToken, "/v1/messages/publish", publishFields(allPublicSender, "notifications.legion.pub.PUB-1", "past the bound"))
 					}, http.StatusOK},
 					{"a role message", func() *httptest.ResponseRecorder {
-						return rig.post(t, senderToken, "/v1/messages/publish", allPublicPublish("notifications.role."+allPublicHeldRole, "past the bound"))
+						return rig.post(t, senderToken, "/v1/messages/publish", publishFields(allPublicSender, "notifications.role."+allPublicHeldRole, "past the bound"))
 					}, http.StatusOK},
 					{"a send naming " + allPublicProject, func() *httptest.ResponseRecorder {
 						return rig.post(t, senderToken, "/v1/messages/send", withProject)
@@ -274,16 +272,6 @@ func TestAnAllPublicListenerIsUnchanged(t *testing.T) {
 			}
 		})
 	}
-}
-
-// allPublicPublish is the body of a publish of message to topic by the sender session.
-func allPublicPublish(topic, message string) map[string]any {
-	return map[string]any{"topic": topic, "source": "agent", "source_session": allPublicSender, "message": message}
-}
-
-// allPublicSend is the body of a send of message to target by the sender session.
-func allPublicSend(target, message string) map[string]any {
-	return map[string]any{"target_session": target, "source": "agent", "source_session": allPublicSender, "message": message}
 }
 
 // eventOf is the event id a publish's or a send's answer names.

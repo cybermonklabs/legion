@@ -136,7 +136,7 @@ func TestAPublishForwardStoredPastItsFenceIsAnsweredByWhatItsWithdrawalFinds(t *
 				if err != nil {
 					continue
 				}
-				if item := frame.envelope(); item.EventID == eventID && isWithdrawnFrame(item, stored.MsgID, role) {
+				if item := frame.envelope(); item.EventID == eventID && isWithdrawnFrame(item, stored.MsgID, stored.Subject) {
 					marks++
 				}
 			}
@@ -223,7 +223,7 @@ func TestALateForwardWhoseHolderStillHoldsTheRoleIsNotWithdrawn(t *testing.T) {
 			break
 		}
 		next = stored.Sequence + 1
-		if frame, err := readRoleFrame(stored.Data); err == nil && isWithdrawnFrame(frame.envelope(), stored.MsgID, role) {
+		if frame, err := readRoleFrame(stored.Data); err == nil && isWithdrawnFrame(frame.envelope(), stored.MsgID, stored.Subject) {
 			t.Fatalf("the kept lane holds a withdrawal mark of a forward whose holder still holds the role")
 		}
 	}

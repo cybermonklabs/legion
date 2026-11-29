@@ -145,8 +145,9 @@ func dispatchFieldRefusal(r *http.Request, dispatchPrincipal, field string) stri
 // means, acting on it only for a released claim of their own. The wake costs the sender one
 // (senderCharge). Before the wake the route asks whether the bus would refuse the keep before it
 // sent anything, because the deployed stream, as the listener's client last read its subjects,
-// does not capture the role's kept lane (keptLaneRefusal), and answers such a refusal the not-sent
-// 503 recorded subject_not_deployed, with no wake reported and nothing kept or charged.
+// does not capture the role's kept lane in the form the keep stores it in, the send's project's
+// or else the role's own (keptLaneRefusal), and answers such a refusal the not-sent 503 recorded
+// subject_not_deployed, with no wake reported and nothing kept or charged.
 func handOffOrKeepRoleSend(ctx context.Context, w http.ResponseWriter, d *listenerDeps, record *requestRecord, charge *senderCharge, item *contracts.Envelope, sender requestSender, request listenerwire.SendRequest, target, holder, project string) {
 	live := false
 	if holder != "" {
@@ -171,7 +172,7 @@ func handOffOrKeepRoleSend(ctx context.Context, w http.ResponseWriter, d *listen
 			return
 		}
 	}
-	if refusal := keptLaneRefusal(*d.delivery, item.Role); refusal != nil {
+	if refusal := keptLaneRefusal(*d.delivery, item.Role, project); refusal != nil {
 		record.refuseBusUnavailable(w, refusal)
 		return
 	}

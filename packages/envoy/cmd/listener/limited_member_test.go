@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -16,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/privatebucket"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const (
@@ -36,9 +34,9 @@ const (
 	limitedOtherRole = "legion-other-other-3-reviewer"
 )
 
-// TestLimitedMemberListenerIsolation holds every row of plan section 5 for a limited member's
-// session (D6, D9, W11 of dispatch://INFRA-6179): the person in limited-members with PUB and PRIV,
-// the token listing PUB only (no private project).
+// TestLimitedMemberListenerIsolation holds every row for a limited member's session (D6, D9 of
+// dispatch://INFRA-6179): the person in limited-members with PUB and PRIV, the token listing PUB
+// only (no private project).
 func TestLimitedMemberListenerIsolation(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t, privateRigOptions{grant: listenerPrivateGrant, bucket: true, roleLane: true})
@@ -87,11 +85,6 @@ func TestLimitedMemberListenerIsolation(t *testing.T) {
 		}
 	}
 
-	storeDispatch := func(t *testing.T, subject string, item contracts.Envelope) uint64 {
-		t.Helper()
-		return storeAsDispatch(t, rig, subject, item)
-	}
-
 	storeGithub := func(t *testing.T, owner, repo, kind string) contracts.Envelope {
 		t.Helper()
 		subject := contracts.GithubRepositoryPrefix(owner, repo) + "." + kind
@@ -128,39 +121,21 @@ func TestLimitedMemberListenerIsolation(t *testing.T) {
 
 	t.Run("seen_project_frames", func(t *testing.T) {
 		item := dispatchComment(t, limitedPub, 1, "comment on PUB")
-		storeDispatch(t, item.Topic, item)
+		storeAsDispatch(t, rig, item.Topic, item)
 		requireEnvoySubject(t, limited, "PUB dispatch event", item.EventID, item.Topic)
 	})
 
 	t.Run("own_inbox", func(t *testing.T) {
-		recorder := rig.post(t, senderToken, "/v1/messages/send", map[string]any{
-			"target_session": limitedSession,
-			"source":         "agent",
-			"source_session": senderSession,
-			"message":        "direct inbox message",
-		})
+		recorder := rig.post(t, senderToken, "/v1/messages/send", sendFields(senderSession, limitedSession, "direct inbox message", ""))
 		requireStatus(t, recorder, http.StatusOK, "send to limited session's inbox")
-		var answer listenerwire.SendResponse
-		if err := json.Unmarshal(recorder.Body.Bytes(), &answer); err != nil {
-			t.Fatalf("decode send answer: %v", err)
-		}
-		requireEnvoySubject(t, limited, "own inbox message", answer.Envelope.EventID, contracts.LegacyAgentSubject(limitedSession))
+		requireEnvoySubject(t, limited, "own inbox message", eventOf(t, recorder), contracts.LegacyAgentSubject(limitedSession))
 	})
 
 	t.Run("own_roles", func(t *testing.T) {
 		rig.claim(t, limitedToken, limitedSession, limitedPubRole, "")
-		recorder := rig.post(t, senderToken, "/v1/messages/publish", map[string]any{
-			"topic":          contracts.RoleTopicPrefix + limitedPub + "." + limitedPubRole,
-			"source":         "agent",
-			"source_session": senderSession,
-			"message":        "message for PUB role",
-		})
+		recorder := rig.post(t, senderToken, "/v1/messages/publish", publishFields(senderSession, contracts.RoleTopicPrefix+limitedPub+"."+limitedPubRole, "message for PUB role"))
 		requireStatus(t, recorder, http.StatusOK, "publish to limited member's PUB role")
-		var answer listenerwire.PublishResponse
-		if err := json.Unmarshal(recorder.Body.Bytes(), &answer); err != nil {
-			t.Fatalf("decode publish answer: %v", err)
-		}
-		limited.awaitFrame(t, answer.Envelope.EventID)
+		limited.awaitFrame(t, eventOf(t, recorder))
 	})
 
 	t.Run("github_events", func(t *testing.T) {
@@ -189,9 +164,9 @@ func TestLimitedMemberListenerIsolation(t *testing.T) {
 
 	t.Run("other_project_withheld", func(t *testing.T) {
 		other := dispatchComment(t, limitedOther, 2, "comment on OTHER")
-		storeDispatch(t, other.Topic, other)
+		storeAsDispatch(t, rig, other.Topic, other)
 		sentinel := dispatchComment(t, limitedPub, 1, "PUB sentinel after OTHER")
-		storeDispatch(t, sentinel.Topic, sentinel)
+		storeAsDispatch(t, rig, sentinel.Topic, sentinel)
 
 		wide.awaitFrame(t, sentinel.EventID)
 		wide.requireNoFrame(t, other.EventID, gateQuiet)
@@ -202,12 +177,12 @@ func TestLimitedMemberListenerIsolation(t *testing.T) {
 		// it once the session registers here again, once.
 		rig.deps.consumers.admissions.prune(time.Now().Add(time.Hour), func(sessionID string) bool { return sessionID == limitedSession })
 		unadmitted := dispatchComment(t, limitedPub, 1, "PUB event to the limited session this replica has not admitted")
-		storeDispatch(t, unadmitted.Topic, unadmitted)
+		storeAsDispatch(t, rig, unadmitted.Topic, unadmitted)
 		limited.requireNoFrame(t, unadmitted.EventID, gateQuiet)
 		rig.register(t, limitedToken, limitedSession, pubTopic, exactGH, wildGH)
 		requireEnvoySubject(t, limited, "held PUB event once the session registers again", unadmitted.EventID, unadmitted.Topic)
 		after := dispatchComment(t, limitedPub, 1, "PUB sentinel after the limited session registers again")
-		storeDispatch(t, after.Topic, after)
+		storeAsDispatch(t, rig, after.Topic, after)
 		limited.awaitFrame(t, after.EventID)
 		if took := limited.framesOf(unadmitted.EventID, 0); took != 1 {
 			t.Fatalf("session %s took %d frames of the PUB event held while unadmitted, want 1", limitedSession, took)
@@ -217,11 +192,11 @@ func TestLimitedMemberListenerIsolation(t *testing.T) {
 	t.Run("unlisted_private_project", func(t *testing.T) {
 		witness := rig.startSession(t, witnessToken, privWitness, "notifications.dispatch.issue.PRIV.PRIV-2.>")
 		priv := dispatchComment(t, limitedPriv, 2, "comment on PRIV")
-		storeDispatch(t, contracts.PrivateSubject(limitedPriv, priv.Topic), priv)
+		storeAsDispatch(t, rig, contracts.PrivateSubject(limitedPriv, priv.Topic), priv)
 		pubCopyPriv := dispatchComment(t, limitedPriv, 2, "public-subject event of PRIV")
-		storeDispatch(t, pubCopyPriv.Topic, pubCopyPriv)
+		storeAsDispatch(t, rig, pubCopyPriv.Topic, pubCopyPriv)
 		sentinel := dispatchComment(t, limitedPub, 1, "PUB sentinel after PRIV")
-		storeDispatch(t, sentinel.Topic, sentinel)
+		storeAsDispatch(t, rig, sentinel.Topic, sentinel)
 
 		witness.awaitFrame(t, priv.EventID)
 		wide.awaitFrame(t, sentinel.EventID)
@@ -274,7 +249,7 @@ func TestLimitedMemberListenerIsolation(t *testing.T) {
 		testwait.Eventually(t, "the view to fail closed", func() bool { return !rig.view.current() })
 
 		ev := dispatchComment(t, limitedPub, 10, "PUB event while failed closed")
-		seq := storeDispatch(t, ev.Topic, ev)
+		seq := storeAsDispatch(t, rig, ev.Topic, ev)
 
 		// Full member still receives public frames in S4.
 		requireEnvoySubject(t, full, "PUB event to full member in S4", ev.EventID, ev.Topic)
@@ -299,7 +274,7 @@ func TestLimitedMemberListenerIsolation(t *testing.T) {
 
 		// While still a full member, OTHER's frame arrives.
 		before := dispatchComment(t, limitedOther, 11, "OTHER before becoming limited")
-		storeDispatch(t, before.Topic, before)
+		storeAsDispatch(t, rig, before.Topic, before)
 		requireEnvoySubject(t, turning, "OTHER frame while still full member", before.EventID, before.Topic)
 
 		// Put limited-members naming limitedTurning with PUB only: the next OTHER frame is withheld at once.
@@ -310,22 +285,21 @@ func TestLimitedMemberListenerIsolation(t *testing.T) {
 		rig.awaitApplied(t, rev)
 
 		after := dispatchComment(t, limitedOther, 11, "OTHER after becoming limited")
-		storeDispatch(t, after.Topic, after)
+		storeAsDispatch(t, rig, after.Topic, after)
 		sentinel := dispatchComment(t, limitedPub, 11, "PUB sentinel after becoming limited")
-		storeDispatch(t, sentinel.Topic, sentinel)
+		storeAsDispatch(t, rig, sentinel.Topic, sentinel)
 
 		turning.awaitFrame(t, sentinel.EventID)
 		turning.requireNoFrame(t, after.EventID, gateQuiet)
 	})
 
 	t.Run("forged_limited_members_value", func(t *testing.T) {
-		forged := `{"type":"io.nats.jetstream.api.v1.stream_info_response","error":{"code":503,"err_code":10039,"description":"jetstream not enabled for account"}}`
-		rig.awaitApplied(t, rig.forgeValue(t, privatebucket.LimitedMembersKey, []byte(forged)))
+		rig.awaitApplied(t, rig.forgeValue(t, privatebucket.LimitedMembersKey, []byte(forgedValue)))
 
 		other := dispatchComment(t, limitedOther, 12, "OTHER after forged limited-members")
-		storeDispatch(t, other.Topic, other)
+		storeAsDispatch(t, rig, other.Topic, other)
 		pub := dispatchComment(t, limitedPub, 12, "PUB after forged limited-members")
-		storeDispatch(t, pub.Topic, pub)
+		storeAsDispatch(t, rig, pub.Topic, pub)
 
 		wide.awaitFrame(t, pub.EventID)
 		wide.requireNoFrame(t, other.EventID, gateQuiet)
@@ -333,8 +307,7 @@ func TestLimitedMemberListenerIsolation(t *testing.T) {
 
 	t.Run("forged_limited_members_on_new_listener", func(t *testing.T) {
 		fresh := newPrivateRig(t, privateRigOptions{grant: listenerPrivateGrant, bucket: true, roleLane: true})
-		forged := `{"type":"io.nats.jetstream.api.v1.stream_info_response","error":{"code":503,"err_code":10039,"description":"jetstream not enabled for account"}}`
-		fresh.forgeValue(t, privatebucket.LimitedMembersKey, []byte(forged))
+		fresh.forgeValue(t, privatebucket.LimitedMembersKey, []byte(forgedValue))
 		fresh.startView(t)
 		fresh.awaitCurrent(t)
 

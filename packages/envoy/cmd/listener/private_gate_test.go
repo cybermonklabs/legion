@@ -149,7 +149,7 @@ func TestListenerDeliversPrivatePrefixOnlyToAllowedTokens(t *testing.T) {
 	senderToken := rig.token(gateSender, gateMember, gatePrivate, gatePublic)
 	publish := func(t *testing.T, topic, message string) string {
 		t.Helper()
-		answer := rig.post(t, senderToken, "/v1/messages/publish", gatePublish(topic, message))
+		answer := rig.post(t, senderToken, "/v1/messages/publish", publishFields(gateSender, topic, message))
 		requireStatus(t, answer, http.StatusOK, "a publish to "+topic)
 		return eventOf(t, answer)
 	}
@@ -296,14 +296,14 @@ func TestListenerDeliversPrivatePrefixOnlyToAllowedTokens(t *testing.T) {
 			rig.register(t, rig.token(target.session, target.person, target.project), target.session)
 		}
 		for _, target := range []string{gateTargetPub, gateTargetOutsider} {
-			answer := rig.post(t, senderToken, "/v1/messages/send", gateSend(target, "a send naming PRIV to a session that does not see PRIV"))
+			answer := rig.post(t, senderToken, "/v1/messages/send", sendFields(gateSender, target, "a send naming PRIV to a session that does not see PRIV", gatePrivate))
 			requireStatus(t, answer, http.StatusForbidden, "a send naming PRIV to "+target)
 			var refusal listenerwire.EdgeRefusal
 			if err := json.Unmarshal(answer.Body.Bytes(), &refusal); err != nil || refusal.Reason != edgeSessionNotInProject {
 				t.Fatalf("the send naming PRIV to %s was refused %s (%v), want reason %s", target, answer.Body.String(), err, edgeSessionNotInProject)
 			}
 		}
-		requireStatus(t, rig.post(t, senderToken, "/v1/messages/send", gateSend(gateTarget, "a send naming PRIV to a session that sees PRIV")),
+		requireStatus(t, rig.post(t, senderToken, "/v1/messages/send", sendFields(gateSender, gateTarget, "a send naming PRIV to a session that sees PRIV", gatePrivate)),
 			http.StatusOK, "a send naming PRIV to "+gateTarget)
 
 		entry, err := rig.harness.sessions.Get(gateTarget)
@@ -380,7 +380,7 @@ func TestListenerDeliversPrivatePrefixOnlyToAllowedTokens(t *testing.T) {
 		rig.register(t, rig.namedToken(gateLostHolder, gateMember, gatePublic), gateLostHolder)
 
 		before := rig.lastSeq(t)
-		answer := rig.post(t, senderToken, "/v1/messages/publish", gatePublish(roleTopic, "a role message of PRIV whose holder no longer sees PRIV"))
+		answer := rig.post(t, senderToken, "/v1/messages/publish", publishFields(gateSender, roleTopic, "a role message of PRIV whose holder no longer sees PRIV"))
 		requireStatus(t, answer, http.StatusAccepted, "a role message of PRIV whose holder no longer sees PRIV")
 		event := eventOf(t, answer)
 		keptSubject := contracts.PrivateSubject(gatePrivate, bus.KeptRoleSubject(gateKeptRole))
@@ -424,7 +424,7 @@ func TestListenerDeliversPrivatePrefixOnlyToAllowedTokens(t *testing.T) {
 		rig.claim(t, nakToken, gateNakHolder, gateLostRole, "")
 		before = rig.lastSeq(t)
 		lostTopic := contracts.RoleTopicPrefix + gateLostRole
-		forwarded := rig.post(t, senderToken, "/v1/messages/publish", gatePublish(lostTopic, "a role message of PRIV its holder refuses until it no longer sees PRIV"))
+		forwarded := rig.post(t, senderToken, "/v1/messages/publish", publishFields(gateSender, lostTopic, "a role message of PRIV its holder refuses until it no longer sees PRIV"))
 		requireStatus(t, forwarded, http.StatusOK, "a role message of PRIV to a holder that sees PRIV")
 		lostEvent := eventOf(t, forwarded)
 		requireForwardStored(t, rig, before, "the forward to the holder that sees PRIV", lostEvent, agentIn(gatePrivate, gateNakHolder), lostTopic)
@@ -453,7 +453,7 @@ func TestListenerDeliversPrivatePrefixOnlyToAllowedTokens(t *testing.T) {
 		rig.clock.advance(privatebucket.FailClosedAfter + time.Second)
 		testwait.Eventually(t, "the view to fail closed", func() bool { return !rig.view.current() })
 
-		refused := rig.post(t, senderToken, "/v1/messages/publish", gatePublish(gateNotice, "a publish of PRIV with the view failed closed"))
+		refused := rig.post(t, senderToken, "/v1/messages/publish", publishFields(gateSender, gateNotice, "a publish of PRIV with the view failed closed"))
 		requireStatus(t, refused, http.StatusServiceUnavailable, "a publish of PRIV with the view failed closed")
 		if code := answerCode(refused); code != privateProjectsUnconfirmedCode {
 			t.Fatalf("a publish of PRIV with the view failed closed answered code %q, want %q", code, privateProjectsUnconfirmedCode)
@@ -491,8 +491,7 @@ func TestListenerDeliversPrivatePrefixOnlyToAllowedTokens(t *testing.T) {
 	t.Run("forged_project_value", func(t *testing.T) {
 		outsider := rig.startSession(t, rig.token(gateForgedOutsider, gateOutsider, gatePrivate), gateForgedOutsider, gateTopic(1))
 		pub := rig.startSession(t, rig.token(gateForgedPub, gateMember, gatePublic), gateForgedPub, gateTopic(1))
-		forged := `{"type":"io.nats.jetstream.api.v1.stream_info_response","error":{"code":503,"err_code":10039,"description":"jetstream not enabled for account"}}`
-		rig.awaitApplied(t, rig.forgeValue(t, gatePrivate, []byte(forged)))
+		rig.awaitApplied(t, rig.forgeValue(t, gatePrivate, []byte(forgedValue)))
 		requirePrivateFilter(t, rig, gateAllowed, gateTopic(1))
 		event := storeEvent(t, 1, "an event of PRIV once a forged value stands on PRIV's key")
 		allowed.awaitFrame(t, event)
@@ -518,16 +517,6 @@ func TestListenerDeliversPrivatePrefixOnlyToAllowedTokens(t *testing.T) {
 		requireNoPrivateFilter(t, rig, gateNewMember)
 		requireNoPrivateFilter(t, rig, gateNewService)
 	})
-}
-
-// gatePublish is the body of a publish of message to topic by the gate's sender session.
-func gatePublish(topic, message string) map[string]any {
-	return map[string]any{"topic": topic, "source": "agent", "source_session": gateSender, "message": message}
-}
-
-// gateSend is the body of a send of message to target by the gate's sender session, naming PRIV.
-func gateSend(target, message string) map[string]any {
-	return map[string]any{"target_session": target, "source": "agent", "source_session": gateSender, "message": message, "project": gatePrivate}
 }
 
 // hasPrivateFilter reports whether a consumer's filters hold a subject in a private form.

@@ -140,14 +140,15 @@ func seeingHolder(view *privateProjects, project string, resolved roles.Resoluti
 // (edgeRoleRefusal), and so is a claim that presented no broker token. A claim the view cannot
 // decide yet is 503 private_projects_unconfirmed (writeUnconfirmed): one of a closing or private
 // project's role while the view has failed closed, and any claim by a token that names a person
-// while the view is current but not for persons (a limited-members value that is no record, on a
-// view that has seen no valid one; S6). Every other claim is answered nothing here.
+// while the view is current and the limited-members key holds a value that is no record, on a
+// view that has seen no valid one (limitedMembersForged; S6). Every other claim is answered
+// nothing here.
 func privateRoleRefusal(w http.ResponseWriter, r *http.Request, view *privateProjects, role string) bool {
 	caller, _ := brokerCaller(r)
 	project, _, _ := contracts.CanonicalRole(role)
 	private := project != contracts.NoProject && view.private(project)
 	current := view.current()
-	if (private && !current) || (current && caller.Person != "" && !view.currentForPersons()) {
+	if (private && !current) || (current && caller.Person != "" && view.limitedMembersForged()) {
 		writeUnconfirmed(w, nil)
 		return true
 	}

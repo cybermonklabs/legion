@@ -99,7 +99,6 @@ type privateRigOptions struct {
 // reads what the stream stored.
 type privateRig struct {
 	*relayRig
-	server      *testnats.Server
 	adminURL    string
 	admin       *natsgo.Conn
 	adminJS     natsgo.JetStreamContext
@@ -110,7 +109,6 @@ type privateRig struct {
 	handler     http.Handler
 	v1Gate      *startingGate
 	webhookGate *startingGate
-	lane        *bus.Client
 	viewStarted bool
 }
 
@@ -132,8 +130,8 @@ func newPrivateRig(t *testing.T, options privateRigOptions) *privateRig {
 	if options.grant == listenerPrivateGrant {
 		grant = listenerPrivateEntries(grant)
 	}
-	server, uri := testnats.StartConfig(t, privateRigConfig(grant), []string{"-js"}, false)
-	rig := &privateRig{server: server, adminURL: privateRigUser(t, uri, "admin"), clock: &edgeClock{}}
+	_, uri := testnats.StartConfig(t, privateRigConfig(grant), []string{"-js"}, false)
+	rig := &privateRig{adminURL: privateRigUser(t, uri, "admin"), clock: &edgeClock{}}
 	rig.admin = testnats.Connect(t, rig.adminURL)
 	t.Cleanup(rig.admin.Close)
 	js, err := rig.admin.JetStream(testnats.MaxWait(t))
@@ -182,7 +180,6 @@ func newPrivateRig(t *testing.T, options privateRigOptions) *privateRig {
 			t.Fatalf("open the role lane as the listener's user: %v", err)
 		}
 		t.Cleanup(lane.Close)
-		rig.lane = lane
 	}
 
 	// The listener's /v1 and Slack routes as main mounts them: each behind its starting gate,
@@ -406,6 +403,25 @@ func (r *privateRig) post(t *testing.T, token, path string, fields map[string]an
 	}
 	return r.call(t, http.MethodPost, token, path, string(body))
 }
+
+// publishFields is the body of a publish of message to topic by the agent session sender.
+func publishFields(sender, topic, message string) map[string]any {
+	return map[string]any{"topic": topic, "source": "agent", "source_session": sender, "message": message}
+}
+
+// sendFields is the body of a send of message to target by the agent session sender, naming
+// project when it is not empty.
+func sendFields(sender, target, message, project string) map[string]any {
+	body := map[string]any{"target_session": target, "source": "agent", "source_session": sender, "message": message}
+	if project != "" {
+		body["project"] = project
+	}
+	return body
+}
+
+// forgedValue is a value no encoder made, written to a key of the bucket as it is (forgeValue): a
+// JetStream API answer, which privatebucket.Decode refuses as no record of any key.
+const forgedValue = `{"type":"io.nats.jetstream.api.v1.stream_info_response","error":{"code":503,"err_code":10039,"description":"jetstream not enabled for account"}}`
 
 // slackEvent posts a signed message event of channel to the Slack route; it returns its dedupe key.
 func (r *privateRig) slackEvent(t *testing.T, channel, text string) (*httptest.ResponseRecorder, string) {
@@ -652,11 +668,14 @@ func (r *privateRig) lastSeq(t *testing.T) uint64 {
 	return info.State.LastSeq
 }
 
-// storedSince is each message the stream holds past sequence after, with the subject it was stored on.
+// storedSince is each message the stream holds past sequence after, up to its last sequence when
+// the read begins, with the subject it was stored on. A message stored after that is a later
+// read's.
 func (r *privateRig) storedSince(t *testing.T, after uint64) []privateRigStored {
 	t.Helper()
 	var stored []privateRigStored
-	for seq := after + 1; seq <= r.lastSeq(t); seq++ {
+	last := r.lastSeq(t)
+	for seq := after + 1; seq <= last; seq++ {
 		message, err := r.adminJS.GetMsg(bus.Stream, seq)
 		if err != nil {
 			if errors.Is(err, natsgo.ErrMsgNotFound) {

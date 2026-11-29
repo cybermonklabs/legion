@@ -263,7 +263,7 @@ func movedAloneDeliveries(t *testing.T, listener *listenerProcess, js natsgo.Jet
 		{"a role message", contracts.RoleTopicPrefix + allPublicHeldRole, "notifications.agent." + allPublicHolder, holder},
 	} {
 		before := stream.lastSeq(t)
-		answer := movedAlonePost(t, listener, "/v1/messages/publish", allPublicPublish(publish.topic, publish.what))
+		answer := movedAlonePost(t, listener, "/v1/messages/publish", publishFields(allPublicSender, publish.topic, publish.what))
 		requireStatus(t, answer, http.StatusOK, publish.what)
 		requireStoredOnce(t, stream, before, publish.what, eventOf(t, answer), publish.stored)
 		requireEnvoySubject(t, publish.session, publish.what, eventOf(t, answer), publish.stored)
@@ -292,19 +292,19 @@ func movedAloneDeliveries(t *testing.T, listener *listenerProcess, js natsgo.Jet
 	requireEnvoySubject(t, holder, "the role lane's forward", role.EventID, "notifications.agent."+allPublicHolder)
 
 	before = stream.lastSeq(t)
-	send := movedAlonePost(t, listener, "/v1/messages/send", allPublicSend(allPublicHolder, "a send"))
+	send := movedAlonePost(t, listener, "/v1/messages/send", sendFields(allPublicSender, allPublicHolder, "a send", ""))
 	requireStatus(t, send, http.StatusOK, "a send to "+allPublicHolder)
 	requireStoredOnce(t, stream, before, "a send", eventOf(t, send), "notifications.agent."+allPublicHolder)
 	requireEnvoySubject(t, holder, "a send", eventOf(t, send), "notifications.agent."+allPublicHolder)
 
 	before = stream.lastSeq(t)
-	kept := movedAlonePost(t, listener, "/v1/messages/publish", allPublicPublish(contracts.RoleTopicPrefix+allPublicUnheldRole, "a role message nobody holds"))
+	kept := movedAlonePost(t, listener, "/v1/messages/publish", publishFields(allPublicSender, contracts.RoleTopicPrefix+allPublicUnheldRole, "a role message nobody holds"))
 	requireStatus(t, kept, http.StatusAccepted, "a role message to "+allPublicUnheldRole+", which no session holds")
 	requireStoredOnce(t, stream, before, "the kept copy of a role message nobody holds", eventOf(t, kept), "notifications.envoy.kept.role."+allPublicUnheldRole)
 	requireWakeStoredOnce(t, stream, before, "a role wake", `"kind":"role_message","role":"`+allPublicUnheldRole+`"`, "notifications.legion.wake")
 
 	before = stream.lastSeq(t)
-	gone := movedAlonePost(t, listener, "/v1/messages/send", allPublicSend(allPublicGone, "a send to a session with no record"))
+	gone := movedAlonePost(t, listener, "/v1/messages/send", sendFields(allPublicSender, allPublicGone, "a send to a session with no record", ""))
 	requireStatus(t, gone, http.StatusNotFound, "a send to "+allPublicGone+", which has no record")
 	requireWakeStoredOnce(t, stream, before, "an agent wake", `"kind":"agent_message","session":"`+allPublicGone+`"`, "notifications.legion.wake")
 
