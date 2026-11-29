@@ -931,12 +931,6 @@ func (s *Store) ClaimByBootTokenHash(ctx context.Context, hash []byte) (supervis
 	return s.claimWhere(ctx, "c.boot_token_hash = $1", hash)
 }
 
-// ClaimByToken is token's claim as the store holds it, and whether it holds one: the one claim a
-// request a role's shim answers goes over (the sandbox runtime's runningRoleConn), read alone.
-func (s *Store) ClaimByToken(ctx context.Context, token claim.Token) (supervise.Claim, bool, error) {
-	return s.claimWhere(ctx, "c.token = $1", string(token))
-}
-
 // ReadClaim is the claim of token with its pending delivery, read as Claims reads each claim at a
 // daemon start (claimSelect, scanClaim), and false with no error where no row holds token: the
 // read a machine makes after a claim write the store refused, to build itself again over the row

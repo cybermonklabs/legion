@@ -124,7 +124,7 @@ func TestAProjectReleaseIsRefusedWhileAPauseHoldsTheProject(t *testing.T) {
 		if release, found, err := st.ReadProjectRelease(ctx, "legion"); err != nil || found {
 			t.Fatalf("%s, the refused release left the record %+v (%v), want none", when, release, err)
 		}
-		if c, ok, err := st.ClaimByToken(ctx, token); err != nil || !ok || c.State != supervise.StateSuspended || c.SuspendedBy != supervise.SuspendedByReleased {
+		if c, ok, err := st.ReadClaim(ctx, token); err != nil || !ok || c.State != supervise.StateSuspended || c.SuspendedBy != supervise.SuspendedByReleased {
 			t.Fatalf("%s, the claim the pause stopped is stored %s by %q (%t, %v), want it as the pause left it", when, c.State, c.SuspendedBy, ok, err)
 		}
 	}
@@ -495,7 +495,7 @@ func TestProjectReleaseHoldsTheClaimOfAControllerWhosePodItLeaves(t *testing.T) 
 		line.Ended != api.ReleasedClaimEnd(supervise.SuspendedByOperator) || line.BootStarts {
 		t.Fatalf("the claim lines are %+v, want the controller's ended operator, which the next boot does not start", release.Result.Claims)
 	}
-	stored, ok, err := records.ClaimByToken(context.Background(), controller)
+	stored, ok, err := records.ReadClaim(context.Background(), controller)
 	if err != nil || !ok || stored.State != supervise.StateSuspended || stored.SuspendedBy != supervise.SuspendedByOperator {
 		t.Fatalf("the controller's claim is stored %s by %q (%t, %v), want suspended by an operator", stored.State, stored.SuspendedBy, ok, err)
 	}

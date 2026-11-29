@@ -1244,7 +1244,7 @@ func (r *Runtime) WorkspaceWork(ctx context.Context, issue string, role claim.Ro
 // runningRoleConn finds role's process for a read its shim answers in the issue's workspace
 // (ReadUnpushed, WorkspaceWork), and makes the one rule for such a request (runningProcessConn)
 // of it. It answers the connection to that role's shim and the role's claim, read from the store
-// with that one claim read alone (Store.ClaimByToken). A claim with no locator is a refusal, and
+// with that one claim read alone (Store.ReadClaim). A claim with no locator is a refusal, and
 // so is each refusal of the rule. Every refusal opens with "read <issue>'s workspace: ", and a
 // claim with no locator holds "no role process to read it".
 func (r *Runtime) runningRoleConn(ctx context.Context, issue string, role claim.Role) (runtime.Conn, claim.Token, error) {
@@ -1252,7 +1252,7 @@ func (r *Runtime) runningRoleConn(ctx context.Context, issue string, role claim.
 	if err != nil {
 		return nil, "", fmt.Errorf("read %s's workspace: %w", issue, err)
 	}
-	c, found, err := r.store.ClaimByToken(ctx, token)
+	c, found, err := r.store.ReadClaim(ctx, token)
 	if err != nil {
 		return nil, "", fmt.Errorf("read %s's workspace: %w", issue, err)
 	}

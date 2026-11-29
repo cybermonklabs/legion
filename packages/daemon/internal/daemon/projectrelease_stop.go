@@ -182,7 +182,7 @@ func (r *projectReleaser) awaitSettled(ctx context.Context, tokens []claim.Token
 // storedSettled is whether c, which its machine holds settled as a stop byOperator asks, is stored
 // settled too (stopSettled), and how the two stand when it is not.
 func (r *projectReleaser) storedSettled(ctx context.Context, c supervise.Claim, byOperator bool) (string, bool) {
-	row, found, err := r.store.ClaimByToken(ctx, c.Token)
+	row, found, err := r.store.ReadClaim(ctx, c.Token)
 	if err == nil && found && stopSettled(row, byOperator) {
 		return "", true
 	}

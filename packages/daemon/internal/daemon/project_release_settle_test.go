@@ -307,7 +307,7 @@ func TestProjectReleaseSettlesThePodsReplacementRecordsByTheirActs(t *testing.T)
 				t.Errorf("the stopped claim's line is %+v, want it ended operator, which the next boot does not start: the release holds each claim of a pod it leaves for an operator",
 					ended)
 			}
-			stored, ok, err := records.ClaimByToken(context.Background(), token)
+			stored, ok, err := records.ReadClaim(context.Background(), token)
 			if err != nil || !ok || stored.State != supervise.StateSuspended || stored.SuspendedBy != supervise.SuspendedByOperator {
 				t.Errorf("the stopped claim is stored %s by %q (%t, %v), want suspended by an operator", stored.State, stored.SuspendedBy, ok, err)
 			}

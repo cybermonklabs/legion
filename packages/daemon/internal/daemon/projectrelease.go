@@ -134,7 +134,7 @@ type projectReleaseStore interface {
 	FinishProjectRelease(ctx context.Context, id int64, result json.RawMessage, at time.Time) error
 	ReadProjectRelease(ctx context.Context, project string) (store.ProjectRelease, bool, error)
 	ProjectReleaseStopSet(ctx context.Context, project string) ([]store.ProjectReleaseClaim, error)
-	ClaimByToken(ctx context.Context, token claim.Token) (supervise.Claim, bool, error)
+	ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error)
 	Claims(ctx context.Context) ([]supervise.Claim, error)
 	ClaimActivity(ctx context.Context, token claim.Token, generation uint64) (supervise.ActivityReport, bool, error)
 	ClaimHolds(ctx context.Context, project string, token claim.Token) ([]supervise.Hold, error)
