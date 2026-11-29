@@ -175,6 +175,30 @@ func TestSummaryNamesEachUnknownClassValueAndUnclassifiedPath(t *testing.T) {
 	}
 }
 
+func TestSummaryCapsTheCensusNamesSoTheTableStays(t *testing.T) {
+	c := cleanCensus()
+	for i := range 30000 {
+		c.Unclassified = append(c.Unclassified, fmt.Sprintf("dir/unclassified-%05d.txt", i))
+	}
+	c.Unknown = map[string][]string{"shel": {}}
+	for i := range 500 {
+		c.Unknown["shel"] = append(c.Unknown["shel"], fmt.Sprintf("s%03d.sh", i))
+	}
+	summary := Markdown(Report{Census: c, Rows: []run.Row{ranRow(census.Ryl, 1, 0, 0)}}, SummaryLimit)
+	if lineHolding(summary, "| ryl |") == "" {
+		t.Fatal("the tool table is missing from the summary of a census with 30,000 paths with no class")
+	}
+	if !strings.Contains(summary, "`dir/unclassified-00019.txt`") || strings.Contains(summary, "`dir/unclassified-00020.txt`") {
+		t.Fatal("the summary does not name exactly the first 20 paths with no class")
+	}
+	if lineHolding(summary, "29980 more paths have no quality-class") == "" {
+		t.Fatal("the summary does not say how many more paths have no class")
+	}
+	if line := lineHolding(summary, "`shel`"); !strings.Contains(line, "`s019.sh`") || strings.Contains(line, "`s020.sh`") || !strings.Contains(line, "and 480 more") {
+		t.Fatalf("the unknown value's line %q does not name 20 paths and the count of the rest", line)
+	}
+}
+
 func TestFailedIsTrueForAnUnknownClassValue(t *testing.T) {
 	r := Report{Census: cleanCensus(), Rows: []run.Row{ranRow(census.Ryl, 3, 0, 0)}}
 	if Failed(r) {

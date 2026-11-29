@@ -24,6 +24,10 @@ const Schema = "legion-quality-report/v1"
 // SummaryLimit is the most bytes GitHub keeps of one step's job summary.
 const SummaryLimit = 1_000_000
 
+// censusNames is the most paths with no class, and the most paths of one unknown class value, the
+// summary names.
+const censusNames = 20
+
 // Report is one run of the report over a pull request.
 type Report struct {
 	Schema         string // Schema
@@ -168,15 +172,25 @@ func summaryLines(r Report) []line {
 		"Census: "+r.Census.Line()+".", "")
 	rows := ordered(r.Rows)
 	var notes []string
-	for _, p := range r.Census.Unclassified {
+	// At most censusNames paths of each kind are named, so a census with thousands of paths with
+	// no class, as a tree with no .gitattributes has, still leaves room for the table.
+	for _, p := range r.Census.Unclassified[:min(len(r.Census.Unclassified), censusNames)] {
 		notes = append(notes, "- The path "+code(p)+" has no quality-class.")
 	}
+	if more := len(r.Census.Unclassified) - censusNames; more > 0 {
+		notes = append(notes, fmt.Sprintf("- %d more paths have no quality-class; `quality census` lists them all.", more))
+	}
 	for _, value := range slices.Sorted(maps.Keys(r.Census.Unknown)) {
+		all := r.Census.Unknown[value]
 		var paths []string
-		for _, p := range r.Census.Unknown[value] {
+		for _, p := range all[:min(len(all), censusNames)] {
 			paths = append(paths, code(p))
 		}
-		notes = append(notes, "- The quality-class "+code(value)+", which no class of the table is, is on "+strings.Join(paths, ", ")+".")
+		line := "- The quality-class " + code(value) + ", which no class of the table is, is on " + strings.Join(paths, ", ")
+		if more := len(all) - censusNames; more > 0 {
+			line += fmt.Sprintf(" and %d more", more)
+		}
+		notes = append(notes, line+".")
 	}
 	for _, n := range r.Notes {
 		notes = append(notes, "- "+text(n))
