@@ -641,13 +641,14 @@ func expectsReplyAnswer(requested json.RawMessage, answered contracts.ExpectsRep
 // cache hit makes no read, a sender with no row is answered nats.ErrKeyNotFound, and an interest
 // read's answer about the record (interestReadAnswered) is no failed read either, so the line is
 // never one a healthy bus writes per message; a record that does not decode is left to the
-// registry's own line.
-func senderStamp(ctx context.Context, registry *store.Registry, sessions *session.SessionRegistry, sourceSession string) *contracts.EnvelopeSender {
+// registry's own line. The window runs on clk, the route's clock (listenerDeps.clk): the real
+// clock in production.
+func senderStamp(ctx context.Context, clk clock.Clock, registry *store.Registry, sessions *session.SessionRegistry, sourceSession string) *contracts.EnvelopeSender {
 	if sourceSession == "" {
 		return nil
 	}
 	sender := &contracts.EnvelopeSender{SessionID: sourceSession}
-	readCtx, cancel := context.WithTimeout(ctx, senderStampReadTimeout)
+	readCtx, cancel := clock.WithShownTimeout(clk, ctx, senderStampReadTimeout)
 	defer cancel()
 	var unansweredInterest, titleErr error
 	interest, interestErr := registry.Get(readCtx, sourceSession)
@@ -911,7 +912,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		// Every bus read and the publish below share one deadline derived from the caller's own, so
 		// a bus this listener cannot reach is answered as a named 503 inside the caller's attempt
 		// rather than left to that caller's timeout.
-		ctx, cancel := context.WithTimeout(r.Context(), sendRequestBudget)
+		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), sendRequestBudget)
 		defer cancel()
 		var body listenerwire.MessageBody
 		var targetSession string
@@ -1073,7 +1074,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		} else {
 			connected <- hasEntry
 		}
-		item.Sender = senderStamp(ctx, d.registry, d.sessions, item.SourceSession)
+		item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, item.SourceSession)
 		state, lastSeen := sessionStateConnected, target.UpdatedAt
 		if !hasEntry {
 			lastSeen = known.LastSeen
@@ -1219,7 +1220,7 @@ func deleteSessionHandler(d *listenerDeps, logger *logging.Logger) http.HandlerF
 			}
 			conditions.NotRegisteredAfter = millis
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), sendRequestBudget)
+		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), sendRequestBudget)
 		defer cancel()
 		// Whether the delete removes an entry is read before it runs: Delete is idempotent and
 		// EntryDeleted counts a key that was already absent, so neither answer tells a stop from
@@ -1408,6 +1409,10 @@ var publisherLanes = []struct{ prefix, publisher string }{
 func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		arrived := time.Now()
+		// The topic publish's budget and the role send's first resolution count from arrival on
+		// the route's clock; the role send's delivery window (publishDeliveryWindow) counts from
+		// arrived on the machine's, as the forwards it bounds do.
+		budgetArrived := d.clk().Now()
 		record := &requestRecord{logger: logger, line: "listener publish", laneKey: "topic"}
 		if r.Method != http.MethodPost {
 			record.refuse(w, http.StatusMethodNotAllowed, outcomeInvalidRequest, "method not allowed")
@@ -1572,7 +1577,7 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			// route's give-up (roleSend.noHolder) rather than to the envelope, which travels on to
 			// the holder and back in this route's own answer. No flag at all means keep, so every
 			// publisher that sets none is unchanged.
-			sendToRole(ctx, w, edgeScopeOf(r, nil), record, d, item, senderOf(r, item), request, role, arrived, warnings)
+			sendToRole(ctx, w, edgeScopeOf(r, nil), record, d, item, senderOf(r, item), request, role, budgetArrived, warnings)
 			return
 		}
 		// The counts are of the moment the message is published, and are read from memory alone
@@ -1584,9 +1589,11 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		// The sender stamp's read and the publish take this one deadline, derived from the
 		// caller's own context, so this route too answers a bus it cannot reach rather than
 		// spending the caller's attempt.
-		ctx, cancel := context.WithDeadline(r.Context(), arrived.Add(sendRequestBudget))
+		budget, cancelBudget := d.clk().WithDeadline(r.Context(), budgetArrived.Add(sendRequestBudget))
+		defer cancelBudget()
+		ctx, cancel := clock.WithShownDeadline(budget)
 		defer cancel()
-		item.Sender = senderStamp(ctx, d.registry, d.sessions, item.SourceSession)
+		item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, item.SourceSession)
 		duplicate, err := publishHeld(ctx, d.client, d.client.PublishAckWithin, record, senderOf(r, item), &item)
 		if err != nil {
 			record.refuseBusUnavailable(w, err)
@@ -1623,13 +1630,13 @@ const sessionInterestReadTimeout = 1 * time.Second
 // session's info, its topics the empty list, so the caller can still show the session and name
 // what the read answered. Every other error is a read that did not answer and is returned alone:
 // a caller answers it as the bus-unavailable 503 and never as a row.
-func sessionInfoFor(ctx context.Context, registry *store.Registry, entry session.ListEntry) (listenerwire.SessionInfo, error) {
+func sessionInfoFor(ctx context.Context, clk clock.Clock, registry *store.Registry, entry session.ListEntry) (listenerwire.SessionInfo, error) {
 	held, err := registry.RolesHeldBy(entry.SessionID)
 	if err != nil {
 		return listenerwire.SessionInfo{}, err
 	}
 	info := sessionInfoWith(entry, held)
-	readCtx, cancel := context.WithTimeout(ctx, sessionInterestReadTimeout)
+	readCtx, cancel := clock.WithShownTimeout(clk, ctx, sessionInterestReadTimeout)
 	defer cancel()
 	interest, err := registry.Get(readCtx, entry.SessionID)
 	switch {
@@ -2014,7 +2021,7 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 		}
 		switch r.URL.Query().Get("view") {
 		case sessionRegistrationView:
-			ctx, cancel := context.WithTimeout(r.Context(), sendRequestBudget)
+			ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), sendRequestBudget)
 			defer cancel()
 			writeSessionRegistration(ctx, w, r, d, sessionID)
 			return
@@ -2028,7 +2035,7 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 		if includes(r, string(session.Unresponsive)) {
 			accept = notGone
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), sendRequestBudget)
+		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), sendRequestBudget)
 		defer cancel()
 		entry, state, err := liveSessionEntry(ctx, d.clk(), d.sessions, sessionID, roleHolderReadTimeout, accept, d.sessions.Refresh)
 		// At the edge a session of none of the token's projects is answered as one no listener
@@ -2074,7 +2081,7 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 			if writeUnshownSession(ctx, w, scope, d.sessions, sessionID, entry) {
 				return
 			}
-			info, err := sessionInfoFor(ctx, d.registry, session.ListEntry{SessionID: sessionID, SessionEntry: entry, State: state})
+			info, err := sessionInfoFor(ctx, d.clk(), d.registry, session.ListEntry{SessionID: sessionID, SessionEntry: entry, State: state})
 			info.Roles = scope.roles(info.Roles)
 			info.Topics = scope.topics(sessionID, info.Topics)
 			switch {
@@ -2917,7 +2924,7 @@ func roleGetHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			return
 		}
 		role, _ := d.registry.ReadRole(name, roles.Valid)
-		ctx, cancel := context.WithTimeout(r.Context(), sendRequestBudget)
+		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), sendRequestBudget)
 		defer cancel()
 		scope := edgeScopeOf(r, nil)
 		result, err := roles.ResolveHolder(ctx, d.registry, roleHolderSessions{d.sessions, d.clk()}, role)
@@ -4124,7 +4131,7 @@ func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logg
 		// write does, and store work that did not answer is the bus-unavailable 503. The
 		// consumer's filter update after it runs on the same context, as a registration's
 		// consumer calls do, since the client waits for it too.
-		ctx, cancel := context.WithTimeout(r.Context(), sendRequestBudget)
+		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), sendRequestBudget)
 		defer cancel()
 		// The role claims released are the ones this process holds, never the whole session's:
 		// a session id names no process, and a second process that resumed this one's id hands
