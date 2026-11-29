@@ -1,6 +1,5 @@
 import {
   type CSSProperties,
-  createContext,
   type ReactNode,
   type RefObject,
   useCallback,
@@ -16,6 +15,7 @@ import { hearPresses } from "../features/issue-page/focus-keeper";
 import { PANEL_ATTRIBUTE } from "../features/shell/keymap";
 import { inputMethodKey } from "../lib/input-method-key";
 import { CLIPPING_OVERFLOW, firstFocusableIn, focusableIn } from "./focus-place";
+import { EnclosingPanel, type HoldPanel } from "./panel-nesting";
 
 /** The panel's widest, before the 8 px margin it keeps from each viewport edge. */
 const PANEL_WIDTH = 256;
@@ -32,14 +32,6 @@ const PANEL_WIDTH = 256;
  * press outside a panel closes it, so nothing it covers is left under it for long.
  */
 const PANEL_LAYER = 300;
-
-/** Counts `panel`, opened from inside the panel that hands this out, as part of that panel for
- *  as long as it stands open, and of every panel around that one. Answers what stops counting it. */
-type HoldPanel = (panel: HTMLElement) => () => void;
-
-/** What the panel a panel is opened inside hands its content: a filter panel's multi-selects,
- *  the search bar's Project and Status lists. Null outside every panel. */
-const EnclosingPanel = createContext<HoldPanel | null>(null);
 
 /** A Tab stop of the panel's own on either side of it, drawn nowhere and pressed by nothing. */
 const EDGE: CSSProperties = {

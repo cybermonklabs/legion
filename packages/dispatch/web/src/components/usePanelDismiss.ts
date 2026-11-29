@@ -1,4 +1,13 @@
-import { type RefObject, useEffect } from "react";
+import {
+  createElement,
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useEffect,
+  useState,
+} from "react";
+
+import { EnclosingPanel, type HoldPanel } from "./panel-nesting";
 
 export interface PanelDismissOptions {
   /** Closing the panel, which is the host's state: the hook never holds `open` of its own. */
@@ -12,10 +21,18 @@ export interface PanelDismissOptions {
 }
 
 /**
- * How a small popover panel - the context ring's and the message box's question mark - is
- * dismissed: Escape closes it wherever the focus is and puts the focus back on its trigger, and
- * a pointer press outside both the panel and its trigger closes it too. While the panel stands
- * open Escape is the panel's, not the view's behind it, so the handler stops the event there.
+ * How a small popover panel - the context ring's and the message box's question mark, and a phone
+ * reading view's More - is dismissed: Escape closes it wherever the focus is and puts the focus
+ * back on its trigger, and a pointer press outside both the panel and its trigger closes it too.
+ * While the panel stands open Escape is the panel's, not the view's behind it, so the handler
+ * stops the event there.
+ *
+ * A panel opened from a control inside it - the shared list of a Snooze among More's controls -
+ * is portalled to the body (`AnchoredPanel`), outside this panel's element, and a press there is
+ * no press outside this panel: the reader picking a value is still in the panel they picked it
+ * from. The hook answers what counts such a panel (`HoldPanel`), which the host hands the
+ * controls that open one (`HoldsPanels`). Escape in that panel is that panel's own, which stops
+ * it before it reaches this one.
  *
  * The listeners are only attached while `open`, so a closed panel costs nothing.
  */
@@ -24,7 +41,18 @@ export function usePanelDismiss({
   open,
   panelRef,
   triggerRef,
-}: PanelDismissOptions): void {
+}: PanelDismissOptions): HoldPanel {
+  // The panels opened from inside this one that stand open now, each counted by `hold`.
+  const [inner] = useState(() => new Set<HTMLElement>());
+  const hold = useCallback<HoldPanel>(
+    (panel) => {
+      inner.add(panel);
+      return () => {
+        inner.delete(panel);
+      };
+    },
+    [inner]
+  );
   useEffect(() => {
     if (!open) return;
     const closeOnEscape = (event: KeyboardEvent) => {
@@ -39,6 +67,7 @@ export function usePanelDismiss({
       const target = event.target;
       if (!(target instanceof Node)) return;
       if (triggerRef.current?.contains(target) || panelRef.current?.contains(target)) return;
+      for (const held of inner) if (held.contains(target)) return;
       onOpenChange(false);
     };
     document.addEventListener("keydown", closeOnEscape);
@@ -47,5 +76,18 @@ export function usePanelDismiss({
       document.removeEventListener("keydown", closeOnEscape);
       document.removeEventListener("pointerdown", closeOnOutsidePointerDown);
     };
-  }, [onOpenChange, open, panelRef, triggerRef]);
+  }, [inner, onOpenChange, open, panelRef, triggerRef]);
+  return hold;
+}
+
+/** Counts every panel opened from inside `children` (`AnchoredPanel`) as part of the popover
+ *  whose `usePanelDismiss` handed out `hold`, for as long as it stands open. */
+export function HoldsPanels({
+  children,
+  hold,
+}: {
+  children: ReactNode;
+  hold: HoldPanel;
+}): ReactNode {
+  return createElement(EnclosingPanel.Provider, { value: hold }, children);
 }

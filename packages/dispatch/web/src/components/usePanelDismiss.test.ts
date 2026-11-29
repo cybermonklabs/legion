@@ -52,3 +52,38 @@ test("an Escape that ends an IME composition leaves the open panel open", () => 
     panel.remove();
   }
 });
+
+// A panel opened from a control inside the popover - a Snooze's shared list among a phone reading
+// view's More controls - is portalled to the body, outside the popover's element. While the hook
+// counts it, a press in it is no press outside the popover, which stays open; once it has gone, a
+// press where it stood closes the popover as any press outside does.
+test("a press in a panel opened from inside the popover leaves it open, and once that panel has gone a press there closes it", () => {
+  const trigger = document.createElement("button");
+  const panel = document.createElement("div");
+  const list = document.createElement("div");
+  const option = document.createElement("button");
+  list.append(option);
+  document.body.append(trigger, panel, list);
+  const changes: boolean[] = [];
+  const view = renderHook(() =>
+    usePanelDismiss({
+      onOpenChange: (open) => changes.push(open),
+      open: true,
+      panelRef: { current: panel },
+      triggerRef: { current: trigger },
+    })
+  );
+  try {
+    const release = view.result.current(list);
+    option.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    expect(changes, "a press in the panel opened from inside closed the popover").toEqual([]);
+    release();
+    option.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    expect(changes).toEqual([false]);
+  } finally {
+    view.unmount();
+    trigger.remove();
+    panel.remove();
+    list.remove();
+  }
+});

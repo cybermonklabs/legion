@@ -1,12 +1,17 @@
 import { createContext, type ReactNode, useContext } from "react";
 import { createPortal } from "react-dom";
 
+import type { HoldPanel } from "../../components/panel-nesting";
+import { HoldsPanels } from "../../components/usePanelDismiss";
+
 /** Where a phone's reading view draws parts of the open item (`PhoneReadingView`): the item's
  *  marks in its strip, and the More panel that holds the head's controls. Each element is null
  *  until the view has drawn it. */
 export interface ReadingViewSlots {
   /** Closes More, for a control of the head that moves the reader in the item under it. */
   readonly closeMenu: () => void;
+  /** Counts a panel a control of More opens as part of More (`usePanelDismiss`). */
+  readonly holdPanels: HoldPanel;
   readonly mark: HTMLElement | null;
   readonly menu: HTMLElement | null;
 }
@@ -29,8 +34,9 @@ export function StripMark({ children }: { children: ReactNode }): ReactNode {
  * The open item's head (`ReadingPaneHead`, `ThreadPaneHead`): its controls, on one line that
  * wraps. Inside a phone's reading view the controls go into the view's More panel, and `mark` (an
  * approval's state) into its strip (`StripMark`), so the item's own words start under the strip.
- * Everywhere else the head stands where the pane draws it, and `mark` is not drawn: the
- * controls carry the same state.
+ * A panel a control there opens - a Snooze's list - is More's while it stands open
+ * (`HoldsPanels`). Everywhere else the head stands where the pane draws it, and `mark` is not
+ * drawn: the controls carry the same state.
  */
 export function PaneHead({ children, mark }: { children: ReactNode; mark?: ReactNode }): ReactNode {
   const slots = useContext(ReadingViewSlotsContext);
@@ -42,7 +48,9 @@ export function PaneHead({ children, mark }: { children: ReactNode; mark?: React
       {slots.menu === null
         ? null
         : createPortal(
-            <header className="flex flex-wrap items-center gap-x-3 gap-y-2">{children}</header>,
+            <HoldsPanels hold={slots.holdPanels}>
+              <header className="flex flex-wrap items-center gap-x-3 gap-y-2">{children}</header>
+            </HoldsPanels>,
             slots.menu
           )}
       <StripMark>{mark}</StripMark>
