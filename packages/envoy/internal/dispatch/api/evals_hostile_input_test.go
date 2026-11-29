@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/evals"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -458,8 +459,8 @@ func TestAFirstRegistrationIntoAnUnloadableEvalsMdIsRefusedAsTheDocumentIs(t *te
 		}
 		t.Logf("%s's first registration into an unloadable %s: status %d, body %.300s; room failures %d, resident %t, versions %d, readings %d",
 			write.slug, evals.DocumentSlug, response.Code, response.Body.String(), counters.RoomFailures, resident, versions, readings)
-		if response.Code != http.StatusConflict || refusal.Code != codeDocumentUnloadable {
-			t.Errorf("%s: status %d, body %.300s; want 409 %s", write.slug, response.Code, response.Body.String(), codeDocumentUnloadable)
+		if response.Code != http.StatusConflict || refusal.Code != apicode.DocumentUnloadable.V1Name() {
+			t.Errorf("%s: status %d, body %.300s; want 409 %s", write.slug, response.Code, response.Body.String(), apicode.DocumentUnloadable.V1Name())
 		}
 		if counters.RoomFailures != 1 || resident || versions != 0 || readings != 0 {
 			t.Errorf("%s: the room failed %d times, resident %t, and the eval holds %d versions and %d readings; want one failure, no resident room, no version and no reading",

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/evals"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
@@ -714,8 +715,8 @@ func TestAnAnswerThatCannotBeEncodedIsAnInternalRefusal(t *testing.T) {
 		response := httptest.NewRecorder()
 		WriteJSON(response, http.StatusCreated, body)
 		var refusal evalRefusal
-		if response.Code != http.StatusInternalServerError || json.Unmarshal(response.Body.Bytes(), &refusal) != nil || refusal.Code != codeInternal {
-			t.Errorf("%s: status %d, body %q; want 500 %s", name, response.Code, response.Body.String(), codeInternal)
+		if response.Code != http.StatusInternalServerError || json.Unmarshal(response.Body.Bytes(), &refusal) != nil || refusal.Code != apicode.InternalError.V1Name() {
+			t.Errorf("%s: status %d, body %q; want 500 %s", name, response.Code, response.Body.String(), apicode.InternalError.V1Name())
 		}
 	}
 	response := httptest.NewRecorder()

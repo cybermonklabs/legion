@@ -17,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/evals"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -30,8 +31,8 @@ const defaultDeliveryWindow = 7 * 24 * time.Hour
 // maxDeliveryWindow bounds how wide [from, to) may be: CONTRACT.md measures 28 days of this
 // population at roughly 3,500 pull requests, so three times that backfill window is generous
 // headroom for a real dashboard query while still refusing the unbounded "from the epoch" request
-// an authenticated-but-careless caller (any agent session; GET /api/v1/delivery/timeline is
-// authAny) could otherwise send against the shared pool.
+// an authenticated-but-careless caller (any agent session; GET /api/v1/delivery/timeline and GET
+// /api/v2/delivery/timeline are authAny) could otherwise send against the shared pool.
 const maxDeliveryWindow = 3 * 28 * 24 * time.Hour
 
 // The timeline's facets, by the query parameter that selects each and the facet_counts key that
@@ -133,13 +134,6 @@ func parseRFC3339(name, text string) (time.Time, error) {
 	}
 	return parsed, nil
 }
-
-// deliveryNotConfiguredCode and deliveryNotConfiguredMessage are the one refusal a Dispatch with
-// no delivery-on project gives, from this route and from the live hub's worker alike.
-const (
-	deliveryNotConfiguredCode    = "DELIVERY_NOT_CONFIGURED"
-	deliveryNotConfiguredMessage = "delivery is not configured: no project has delivery on; turn it on through PUT /api/v1/projects/{key}/settings/delivery"
-)
 
 // parseOptionalWindow is a record route's [from, to) window (parseWindow).
 func parseOptionalWindow(query url.Values) (from, to *time.Time, err error) {
@@ -244,10 +238,10 @@ func (s *server) deliveryRules(w http.ResponseWriter, r *http.Request) (*deliver
 	rules, err := readDeliveryRules(r.Context(), s.deps.Store.Pool)
 	if err != nil {
 		if errors.Is(err, delivery.ErrNoSettings) {
-			writeError(w, deliveryNotConfiguredCode, http.StatusNotFound, deliveryNotConfiguredMessage)
+			writeError(w, r, apicode.DeliveryNotConfigured, deliveryNotConfigured(requestAPIVersion(r)))
 			return nil, false
 		}
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return nil, false
 	}
 	return rules, true
@@ -310,15 +304,24 @@ func (s *server) deliveryEvals(ctx context.Context, slugs []string) (map[string]
 	return s.registry().DeployRepoEvals(ctx, slugs)
 }
 
-// getDeliveryTimeline answers GET /api/v1/delivery/timeline: merges, deploys, pipeline failures
-// and waiting-to-deploy PRs within [from, to) and the given facets and search, computed from
+// deliveryNotConfigured is the refusal of a delivery read of a Dispatch with no delivery-on
+// project, from the routes and from the live hub's worker alike, naming the write of the version
+// that answers: PUT <version>/projects/{key}/settings/delivery. The live socket, which no version
+// serves, names /api/v2's, the version that outlives /api/v1.
+func deliveryNotConfigured(version apiVersion) string {
+	return "delivery is not configured: no project has delivery on; turn it on through PUT " + versionPrefix(version) + "/projects/{key}/settings/delivery"
+}
+
+// getDeliveryTimeline answers GET /api/v1/delivery/timeline and GET /api/v2/delivery/timeline, one
+// row served in both versions (OfINFRA979): merges, deploys, pipeline failures and
+// waiting-to-deploy PRs within [from, to) and the given facets and search, computed from
 // stored facts at request time (deployed_status, root_failing_job, the Parent agent and session
 // labels, the issue facts and every count are never stored -- "the server computes every
 // measure from stored facts on request"), and the measures of that same window and selection, so a
-// page showing both reads the population once. GET /api/v1/delivery/measures is the measures
-// alone, for another window. The answer is readDeliveryPopulation's read and
-// deliveryTimelineCompute's compute, the two halves the live hub calls too, so a live page's
-// snapshot is this body.
+// page showing both reads the population once. GET /api/v1/delivery/measures and GET
+// /api/v2/delivery/measures are the measures alone, for another window. The answer is
+// readDeliveryPopulation's read and deliveryTimelineCompute's compute, the two halves the live hub
+// calls too, so a live page's snapshot is this body.
 func (s *server) getDeliveryTimeline(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -326,7 +329,7 @@ func (s *server) getDeliveryTimeline(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	from, to, err := parseDeliveryWindowQuery(query)
 	if err != nil {
-		writeError(w, "INVALID_QUERY", http.StatusBadRequest, err.Error())
+		writeError(w, r, apicode.InvalidQuery, err.Error())
 		return
 	}
 	rules, ok := s.deliveryRules(w, r)
@@ -335,16 +338,17 @@ func (s *server) getDeliveryTimeline(w http.ResponseWriter, r *http.Request) {
 	}
 	population, err := s.readDeliveryPopulation(r.Context(), rules, from, to, query, true)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, deliveryTimelineCompute(rules, population, from, to, time.Now().UTC()))
 }
 
-// deliveryTimelineCompute is GET /api/v1/delivery/timeline's body (deliveryTimelineWithMeasures)
-// for [from, to) from a population read for that window or narrowed to it, each source
-// repository's runs judged by its own rule of rules: the timeline (deliveryTimelineOf) and the
-// window's measures beside it. It reads nothing; now is only the measures' computed_at.
+// deliveryTimelineCompute is the body of GET /api/v1/delivery/timeline and GET
+// /api/v2/delivery/timeline (deliveryTimelineWithMeasures) for [from, to) from a population read
+// for that window or narrowed to it, each source repository's runs judged by its own rule of
+// rules: the timeline (deliveryTimelineOf) and the window's measures beside it. It reads nothing;
+// now is only the measures' computed_at.
 func deliveryTimelineCompute(rules *delivery.SourceRules, pop deliveryPopulation, from, to, now time.Time) deliveryTimelineWithMeasures {
 	derived := pop.derive(rules)
 	return deliveryTimelineWithMeasures{
@@ -988,18 +992,19 @@ func nextUTCMidnight(t time.Time) time.Time {
 	return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC).AddDate(0, 0, 1)
 }
 
-// getDeliveryRun answers GET /api/v1/delivery/runs/{id}: one run of a source repository of a
-// delivery-on project (readDeliveryRules) with every job it ran (readDeliveryRun,
-// deliveryRunDetail), for the drill-down's job lists. A run of a repository no such source reads
-// is no run of it, as the timeline lists none; its 404 names the repositories the sources read, or
-// says they read none, where every source is an events one.
+// getDeliveryRun answers GET /api/v1/delivery/runs/{id} and GET /api/v2/deploy-runs/{id}: one run
+// of a source repository of a delivery-on project (readDeliveryRules) with every job it ran
+// (readDeliveryRun, deliveryRunDetail), for the drill-down's job lists. A run of a repository no
+// such source reads is no run of it, as the timeline lists none; its 404 names the repositories the
+// sources read, or says they read none, where every source is an events one: NOT_FOUND on /api/v1
+// and DEPLOY_RUN_NOT_FOUND on /api/v2 (apicode.DeployRunNotFound).
 func (s *server) getDeliveryRun(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
 	runID, err := parseDeliveryRunID(r.PathValue("id"))
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	rules, ok := s.deliveryRules(w, r)
@@ -1012,14 +1017,14 @@ func (s *server) getDeliveryRun(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	pool := s.deps.Store.Pool
-	run, err := readDeliveryRun(ctx, pool, repos, runID)
+	run, err := readDeliveryRun(ctx, pool, repos, runID, apicode.DeployRunNotFound)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	detail, err := deliveryRunDetail(ctx, pool, run)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, detail)
@@ -1029,21 +1034,24 @@ func (s *server) getDeliveryRun(w http.ResponseWriter, r *http.Request) {
 func parseDeliveryRunID(value string) (int64, error) {
 	runID, err := strconv.ParseInt(value, 10, 64)
 	if err != nil || runID < 1 {
-		return 0, errorf(http.StatusBadRequest, "RUN_ID_INPUT", "run id must be a positive integer")
+		return 0, errorf(apicode.RunIDInput, "run id must be a positive integer")
 	}
 	return runID, nil
 }
 
 // readDeliveryRun reads run runID of the first of repos (by name) that holds one, or answers 404
-// NOT_FOUND where none of repos holds such a run: a run id is one repository's.
-func readDeliveryRun(ctx context.Context, pool *store.Pool, repos []string, runID int64) (delivery.DeliveryRun, error) {
+// missing where none of repos holds such a run: a run id is one repository's. missing is the code
+// of the route that reads it: apicode.DeployRunNotFound for the deployment's run, which /api/v2
+// names DEPLOY_RUN_NOT_FOUND, and apicode.NotFound for a project's (getProjectDeployRun), a row
+// of the INFRA-979 tree, which keeps /api/v1's answer at both paths.
+func readDeliveryRun(ctx context.Context, pool *store.Pool, repos []string, runID int64, missing apicode.Code) (delivery.DeliveryRun, error) {
 	run, err := delivery.ScanRun(pool.QueryRow(ctx, `select `+delivery.RunColumns+` from delivery_runs where repo = any($1) and run_id = $2 order by repo limit 1`, repos, runID))
 	if errors.Is(err, pgx.ErrNoRows) {
 		of := " of " + strings.Join(repos, " or ")
 		if len(repos) == 0 {
 			of = ": no deploy source of a delivery-on project reads a repository"
 		}
-		return delivery.DeliveryRun{}, errorf(http.StatusNotFound, "NOT_FOUND", "no run %d%s", runID, of)
+		return delivery.DeliveryRun{}, errorf(missing, "no run %d%s", runID, of)
 	}
 	return run, err
 }

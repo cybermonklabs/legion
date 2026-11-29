@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/evals"
 )
@@ -162,26 +163,26 @@ func (s *server) getProjectTimeline(w http.ResponseWriter, r *http.Request) {
 	}
 	project := strings.TrimSpace(r.PathValue("key"))
 	if !projectKeyPattern.MatchString(project) {
-		writeError(w, "INVALID_PROJECT", http.StatusBadRequest, projectKeyProblem("project", project))
+		writeError(w, r, apicode.InvalidProject, projectKeyProblem("project", project))
 		return
 	}
 	query := r.URL.Query()
 	limit, offset, err := parseProjectTimelinePage(query, projectTimelinePageMax)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	from, to, err := parseDeliveryWindow(query)
 	if err != nil {
-		writeError(w, "INVALID_QUERY", http.StatusBadRequest, err.Error())
+		writeError(w, r, apicode.InvalidQuery, err.Error())
 		return
 	}
 	read, err := s.readProjectTimeline(r.Context(), project, from, to, query, limit, offset)
 	switch {
 	case errors.Is(err, delivery.ErrNoSettings):
-		writeError(w, deliveryNotConfiguredCode, http.StatusNotFound, deliveryNotConfiguredMessage)
+		writeError(w, r, apicode.DeliveryNotConfigured, deliveryNotConfigured(requestAPIVersion(r)))
 	case err != nil:
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 	default:
 		WriteJSON(w, http.StatusOK, read.body)
 	}
@@ -330,7 +331,7 @@ func projectTimelinePage(timeline delivery.DeliveryTimelineResponse, runs map[in
 // always starts at the newest row. A query the route refuses is refused here, by the route's own
 // reading of it (parseProjectTimelinePage), before the view is held.
 func parseProjectTimelineLiveView(spec *deliveryLiveSpec, view DeliveryLiveView) *LiveError {
-	project, refusal := readLiveProject(view, "a project-timeline view", "INVALID_PROJECT")
+	project, refusal := readLiveProject(view, "a project-timeline view", apicode.InvalidProject.V1Name())
 	if refusal != nil {
 		return refusal
 	}
@@ -341,12 +342,12 @@ func parseProjectTimelineLiveView(spec *deliveryLiveSpec, view DeliveryLiveView)
 	if _, _, err := parseProjectTimelinePage(spec.query, projectTimelineViewMax); err != nil {
 		var refused *apiError
 		if errors.As(err, &refused) {
-			return invalidLiveView(refused.code, refused.message)
+			return invalidLiveView(refused.code.V1Name(), refused.message)
 		}
-		return invalidLiveView("INVALID_QUERY", err.Error())
+		return invalidLiveView(apicode.InvalidQuery.V1Name(), err.Error())
 	}
 	if spec.query.Has("offset") {
-		return invalidLiveView("INVALID_QUERY", "a project-timeline view holds its rows from the newest and grows by its limit, so it names no offset")
+		return invalidLiveView(apicode.InvalidQuery.V1Name(), "a project-timeline view holds its rows from the newest and grows by its limit, so it names no offset")
 	}
 	spec.project = project
 	spec.key = deliveryLiveProjectTimeline + "|" + project + "|" + named + "|" + spec.query.Encode()

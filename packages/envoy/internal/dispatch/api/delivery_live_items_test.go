@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/evals"
@@ -162,8 +163,8 @@ func TestTheItemsViewAnswersTheItemsRoutesBody(t *testing.T) {
 	rig.hub.Subscribe(conn, subscribeFrame("new", itemsLiveView("INFRA", "pr-size", DeliveryLiveWindow{Preset: new(7)}, "")))
 	routed := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/projects/INFRA/evals/pr-size/items", nil, "alice")
 	answer := decodeBody[refusalAnswer](t, routed)
-	if routed.Code != http.StatusNotFound || answer.Code != codeEvalNotFound {
-		t.Fatalf("GET the items of pr-size: status %d, body %s; want 404 %s", routed.Code, routed.Body.String(), codeEvalNotFound)
+	if routed.Code != http.StatusNotFound || answer.Code != apicode.EvalNotFound.V1Name() {
+		t.Fatalf("GET the items of pr-size: status %d, body %s; want 404 %s", routed.Code, routed.Body.String(), apicode.EvalNotFound.V1Name())
 	}
 	if refusal := conn.refusal(t, "new", answer.Code); refusal.Message != answer.Error {
 		t.Errorf("the refusal's message = %q, want the route's %q", refusal.Message, answer.Error)

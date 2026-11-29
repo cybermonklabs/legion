@@ -387,11 +387,12 @@ export const DISPATCH_APPROVE_ONLY_TOKEN = "APPROVE_ONLY_TOKEN";
 /**
  * The code of the `403` for a request by a read-only token that carries a cut (the broker's
  * `as_of`: the past time the token reads at) to a read that holds no past answer: `GET /ws/live`,
- * and each read route that does not answer `as_of` except `GET /api/v1/whoami`. A route that
- * answers `as_of` answers such a token as of its cut, whatever `as_of` the request sends, and
- * `GET /api/v1/whoami` names the cut. Dispatch refuses the request before the route's handler
- * runs, and names the cut, rather than answer it with the present. On a route outside the read
- * class the same token is refused `DISPATCH_READ_ONLY_TOKEN`.
+ * and each read route that does not answer `as_of` except `GET /api/v1/whoami` and `GET
+ * /api/v2/me`. A route that answers `as_of` answers such a token as of its cut, whatever `as_of`
+ * the request sends, and `GET /api/v1/whoami` and `GET /api/v2/me` name the cut. No `/api/v2`
+ * route answers `as_of`. Dispatch refuses the request before the route's handler runs, and names
+ * the cut, rather than answer it with the present. On a route outside the read class the same
+ * token is refused `DISPATCH_READ_ONLY_TOKEN`.
  */
 export const DISPATCH_AS_OF_TOKEN_NOT_SERVED = "AS_OF_TOKEN_NOT_SERVED";
 
@@ -815,7 +816,11 @@ export function parseAsOfAbsent(header: string | null | undefined): string[] {
  * `DOCUMENT_SCHEMA_CLOSE_REASON`, before any sync, so a browser editor never receives a tree it
  * would normalize and write back. It is in the private 4000-4999 range beside Hocuspocus's own 4401
  * and 4403, and the dashboard reads it as the document's repair state, never as a dropped
- * connection to retry. Generated into Go as `contracts.DocumentSchemaCloseCode`.
+ * connection to retry: it drops its copy of the document and reads the document again before it
+ * connects again. The websocket also closes with this code, with the reason "the document was
+ * rebuilt after this page loaded it", a read-write browser whose update hands back the history a
+ * rebuild of the document replaced, which needs that same fresh copy; a change to how the
+ * dashboard reads this code keeps that. Generated into Go as `contracts.DocumentSchemaCloseCode`.
  */
 export const DOCUMENT_SCHEMA_CLOSE_CODE = 4409;
 

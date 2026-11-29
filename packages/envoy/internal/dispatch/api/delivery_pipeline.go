@@ -9,18 +9,20 @@ import (
 	"slices"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/evals"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// deliveryPipelineResponse is GET /api/v1/delivery/pipeline: the Pipeline page's seven UTC days
-// ending on `at`, the PR-checks workflow's run timing with its slowest and recently failing jobs,
-// the deploy workflow's staging end-to-end, staging deploy and production deploy jobs (the first
-// two null when the settings name none), the merge-to-production and open-to-merge lead times per
-// merge day, the targets of the delivery evals (deliveryTargets) and whether each lead-time card
-// meets its eval's (status), and the timeline's freshness.
+// deliveryPipelineResponse is GET /api/v1/delivery/pipeline and GET /api/v2/delivery/pipeline,
+// one row served in both versions (OfINFRA979): the Pipeline page's seven UTC days ending on
+// `at`, the PR-checks workflow's run timing with its slowest and recently failing jobs, the deploy
+// workflow's staging end-to-end, staging deploy and production deploy jobs (the first two null
+// when the settings name none), the merge-to-production and open-to-merge lead times per merge
+// day, the targets of the delivery evals (deliveryTargets) and whether each lead-time card meets
+// its eval's (status), and the timeline's freshness.
 // Mirrors packages/contracts/src/dispatch-api.ts's DeliveryPipelineResponse exactly. It lives here
 // beside deliveryMeasuresResponse, since the measures package imports delivery.
 type deliveryPipelineResponse struct {
@@ -62,27 +64,27 @@ type deliveryPipelinePRChecks struct {
 	FailingJobs       []measures.FailingJob `json:"failing_jobs"`
 }
 
-// getDeliveryPipeline answers GET /api/v1/delivery/pipeline, computed from stored facts on
-// request. Its clock is `at` (RFC3339, default now; parsePipelineAt): the seven shown days end on
-// at's UTC day, and the failing-jobs table looks back 24 hours from at, so a test or a screenshot
-// pins "today" to a fixture's day. A query naming at more than once is refused
-// (repeatedQueryKey), since it would be answered its first value's day. Runs are read by start
-// over the whole of the shown days, today included past at. The PR checks are the pull_request
-// runs; the deploy jobs are read from the push runs on main (decision 6); the lead times are every
-// population pull request merged in the shown days, before any facet, since the Pipeline page
-// follows neither the timeline's window nor its facets.
+// getDeliveryPipeline answers GET /api/v1/delivery/pipeline and GET /api/v2/delivery/pipeline,
+// computed from stored facts on request. Its clock is `at` (RFC3339, default now;
+// parsePipelineAt): the seven shown days end on at's UTC day, and the failing-jobs table looks
+// back 24 hours from at, so a test or a screenshot pins "today" to a fixture's day. A query naming
+// at more than once is refused (repeatedQueryKey), since it would be answered its first value's
+// day. Runs are read by start over the whole of the shown days, today included past at. The PR
+// checks are the pull_request runs; the deploy jobs are read from the push runs on main (decision
+// 6); the lead times are every population pull request merged in the shown days, before any facet,
+// since the Pipeline page follows neither the timeline's window nor its facets.
 func (s *server) getDeliveryPipeline(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
 	query := r.URL.Query()
 	if err := repeatedQueryKey(query, deliveryPipelineOneValueKeys); err != nil {
-		writeError(w, "INVALID_QUERY", http.StatusBadRequest, err.Error())
+		writeError(w, r, apicode.InvalidQuery, err.Error())
 		return
 	}
 	at, err := parsePipelineAt(query, time.Now().UTC())
 	if err != nil {
-		writeError(w, "INVALID_QUERY", http.StatusBadRequest, err.Error())
+		writeError(w, r, apicode.InvalidQuery, err.Error())
 		return
 	}
 	rules, ok := s.deliveryRules(w, r)
@@ -91,7 +93,7 @@ func (s *server) getDeliveryPipeline(w http.ResponseWriter, r *http.Request) {
 	}
 	population, err := s.readPipelinePopulation(r.Context(), rules, at)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, deliveryPipelineCompute(rules, population, at, time.Now().UTC()))
@@ -226,17 +228,18 @@ func pipelineJobsBesideRollups(rules *delivery.SourceRules, checks delivery.Runs
 	return jobs
 }
 
-// deliveryPipelineCompute is GET /api/v1/delivery/pipeline's body as of at, from a population read
-// for at or narrowed to it, each source repository's runs judged by its own rule of rules. It reads
-// nothing; now is only computed_at. The PR checks, the deploy cards and the lead times build each
-// shown day's rows into day parts and fold them with the folds the CI and delivery evals read
-// stored parts with (measures.PRChecksTimings, DeployJobsOf and LeadTimes), the slowest jobs ranked by
-// pr-ci's min_n through the ranking pr-ci's items sorted by median read (measures.FoldSlowestJobs),
-// and each lead-time card judged by its eval's target over the shown days' figures
-// (deliveryVerdict); the failing-jobs table is read from the run jobs themselves, each run's
-// without its repository's roll-up job (measures.FailingJobs, pipelineJobsBesideRollups). A card
-// no source's rule names is null, and the production deploy card, which every github_workflow
-// source names, is empty where no source reads a repository.
+// deliveryPipelineCompute is the body of GET /api/v1/delivery/pipeline and GET
+// /api/v2/delivery/pipeline as of at, from a population read for at or narrowed to it, each source
+// repository's runs judged by its own rule of rules. It reads nothing; now is only computed_at. The
+// PR checks, the deploy cards and the lead times build each shown day's rows into day parts and
+// fold them with the folds the CI and delivery evals read stored parts with
+// (measures.PRChecksTimings, DeployJobsOf and LeadTimes), the slowest jobs ranked by pr-ci's min_n
+// through the ranking pr-ci's items sorted by median read (measures.FoldSlowestJobs), and each
+// lead-time card judged by its eval's target over the shown days' figures (deliveryVerdict); the
+// failing-jobs table is read from the run jobs themselves, each run's without its repository's
+// roll-up job (measures.FailingJobs, pipelineJobsBesideRollups). A card no source's rule names is
+// null, and the production deploy card, which every github_workflow source names, is empty where
+// no source reads a repository.
 func deliveryPipelineCompute(rules *delivery.SourceRules, pop pipelinePopulation, at, now time.Time) deliveryPipelineResponse {
 	days := measures.ShownDays(at)
 	minN := evals.PipelineMinN(pop.deployRepoEvals[evals.SlugPRCI])

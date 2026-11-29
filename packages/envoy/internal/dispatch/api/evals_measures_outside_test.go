@@ -27,12 +27,16 @@ var measureTypes = []reflect.Type{
 // measureRoutesUntilTheRoot are the routes outside the evals that answer a measure and keep
 // answering it for the open tabs of the old Delivery and Pipeline pages, until the root's pull
 // request removes them (dispatch://INFRA-2918/artifact/plan-md, decision 1). Each is named here
-// by its row, so a new route that answers a measure is no exception, and a row the root's pull
-// request removes, or that stops answering a measure, is taken off the list.
+// by its row, at each version that serves it (rows of the INFRA-979 tree, at /api/v1 and /api/v2),
+// so a new route that answers a measure is no exception, and a row the root's pull request
+// removes, or that stops answering a measure, is taken off the list.
 var measureRoutesUntilTheRoot = []string{
 	"GET /api/v1/delivery/measures",
 	"GET /api/v1/delivery/pipeline",
 	"GET /api/v1/delivery/timeline",
+	"GET /api/v2/delivery/measures",
+	"GET /api/v2/delivery/pipeline",
+	"GET /api/v2/delivery/timeline",
 }
 
 // measureViewsUntilTheRoot are the hub's view kinds that answer a measure, for the same pages and
@@ -40,9 +44,9 @@ var measureRoutesUntilTheRoot = []string{
 var measureViewsUntilTheRoot = []string{deliveryLiveMeasures, deliveryLivePipeline, deliveryLiveTimeline}
 
 // isEvalRoute is whether pattern is one of the eval routes, whose answers are the measures: the
-// project's evals and everything under them, and the cross-project read.
+// project's evals and everything under them, and the cross-project read, at either version.
 func isEvalRoute(pattern string) bool {
-	for _, root := range []string{"/api/v1/evals", "/api/v1/projects/{key}/evals"} {
+	for _, root := range []string{"/api/v1/evals", "/api/v1/projects/{key}/evals", "/api/v2/evals", "/api/v2/projects/{key}/evals"} {
 		if pattern == root || strings.HasPrefix(pattern, root+"/") {
 			return true
 		}

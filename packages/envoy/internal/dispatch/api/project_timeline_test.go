@@ -628,11 +628,15 @@ func TestTheProjectTimelineAnswersNoMeasures(t *testing.T) {
 		}
 	}
 	walk(deliveryLiveKinds[deliveryLiveProjectTimeline].body, "project-timeline", map[reflect.Type]bool{})
-	timeline, declared := declaredRoute("GET /api/v1/projects/{key}/timeline")
-	if !declared {
-		t.Fatal("GET /api/v1/projects/{key}/timeline is not declared")
+	// The route is a row of the INFRA-979 tree, served in both versions by one declaration.
+	index := slices.IndexFunc((&server{}).routeRows(), func(row routeRow) bool {
+		return row.Method == http.MethodGet && row.Pattern == "/projects/{key}/timeline"
+	})
+	if index < 0 {
+		t.Fatal("GET /api/v2/projects/{key}/timeline is no row of the table")
 	}
-	walk(reflect.TypeOf(timeline.Shape.Response), "GET /api/v1/projects/{key}/timeline", map[reflect.Type]bool{})
+	timeline := (&server{}).routeRows()[index]
+	walk(reflect.TypeOf(timeline.Shape.Response), "GET /api/v2/projects/{key}/timeline", map[reflect.Type]bool{})
 
 	rig := newHubRig(t, nil)
 	from, to := timelineRig(t, rig.handler, rig.database)

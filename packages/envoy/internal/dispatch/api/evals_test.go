@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
@@ -237,8 +238,8 @@ func TestTheEvalRoutesRefuseWithStableCodes(t *testing.T) {
 		{name: "a kind no eval has", method: http.MethodGet, path: "/api/v1/projects/EVL/evals?kind=weather", status: 400, code: "INVALID_QUERY", names: "weather"},
 		{name: "a project no row holds", method: http.MethodGet, path: "/api/v1/projects/NONE/evals", status: 404, code: "PROJECT_NOT_FOUND"},
 		{name: "a project filter no row holds", method: http.MethodGet, path: "/api/v1/evals?project=EVL&project=NONE", status: 404, code: "PROJECT_NOT_FOUND", names: "NONE"},
-		{name: "an unknown slug's versions", method: http.MethodGet, path: "/api/v1/projects/EVL/evals/no-such-eval", status: 404, code: codeEvalNotFound},
-		{name: "an unknown slug's items", method: http.MethodGet, path: "/api/v1/projects/EVL/evals/no-such-eval/items", status: 404, code: codeEvalNotFound},
+		{name: "an unknown slug's versions", method: http.MethodGet, path: "/api/v1/projects/EVL/evals/no-such-eval", status: 404, code: apicode.EvalNotFound.V1Name()},
+		{name: "an unknown slug's items", method: http.MethodGet, path: "/api/v1/projects/EVL/evals/no-such-eval/items", status: 404, code: apicode.EvalNotFound.V1Name()},
 		{name: "a sort no table has", method: http.MethodGet, path: "/api/v1/projects/EVL/evals/pr-ci/items?sort=fastest", status: 400, code: "INVALID_QUERY", names: "fastest"},
 		{name: "a list read with the old scope", method: http.MethodGet, path: "/api/v1/projects/EVL/evals?scope=roots", status: 400, code: "INVALID_QUERY", names: `"scope"`},
 		{name: "a list read naming a project", method: http.MethodGet, path: "/api/v1/projects/EVL/evals?project=EVL", status: 400, code: "INVALID_QUERY", names: `"project"`},
@@ -256,7 +257,7 @@ func TestTheEvalRoutesRefuseWithStableCodes(t *testing.T) {
 		{name: "an eval's items with two rows", method: http.MethodGet, path: "/api/v1/projects/EVL/evals/pr-ci/items?row_kind=job&row=a&row=b", status: 400, code: "INVALID_QUERY", names: `"row"`},
 		{name: "a readings write with a window", method: http.MethodPost, path: readings + "?from=2026-11-01T00:00:00Z", body: map[string]any{"readings": []any{good}}, key: "r-query", status: 400, code: "INVALID_QUERY", names: `"from"`},
 		{name: "a readings write naming its session twice", method: http.MethodPost, path: readings + "?session=s-1&session=s-2", body: map[string]any{"readings": []any{good}}, key: "r-sessions", status: 400, code: "INVALID_QUERY", names: `"session"`},
-		{name: "a readings write with no Idempotency-Key", method: http.MethodPost, path: readings, body: map[string]any{"readings": []any{good}}, status: 400, code: codeIdempotencyKeyRequired},
+		{name: "a readings write with no Idempotency-Key", method: http.MethodPost, path: readings, body: map[string]any{"readings": []any{good}}, status: 400, code: apicode.IdempotencyKeyRequired.V1Name()},
 		{name: "a reading carrying recorded_by", method: http.MethodPost, path: readings, body: map[string]any{"readings": []any{withKey(map[string]any{"recorded_by": map[string]any{"kind": "user", "id": "mallory"}})}}, key: "r-by", status: 400, code: evals.CodeFieldServerSet, names: "recorded_by", rows: []int{0}},
 		{name: "a reading carrying recorded_at", method: http.MethodPost, path: readings, body: map[string]any{"readings": []any{withKey(map[string]any{"recorded_at": at.Format(time.RFC3339)})}}, key: "r-at", status: 400, code: evals.CodeFieldServerSet, names: "recorded_at", rows: []int{0}},
 		{name: "a batch whose second row has no value", method: http.MethodPost, path: readings, body: map[string]any{"readings": []any{good, map[string]any{"series": "minutes", "row_kind": "sample", "measured_at": at.Format(time.RFC3339)}}}, key: "r-row", status: 400, code: evals.CodeValueOrReason, rows: []int{1}},
@@ -275,8 +276,8 @@ func TestTheEvalRoutesRefuseWithStableCodes(t *testing.T) {
 		{name: "a readings write naming its readings in another case", method: http.MethodPost, path: readings, body: map[string]any{"Readings": []any{good}}, key: "r-case-readings", status: 400, code: "INVALID_JSON", names: `"Readings"`},
 		{name: "a reading naming its series in another case", method: http.MethodPost, path: readings, body: map[string]any{"readings": []any{withKey(map[string]any{"Series": "hours"})}}, key: "r-case-series", status: 400, code: evals.CodeReadingInvalid, names: `"Series"`, rows: []int{0}},
 		{name: "a reading's link naming its rel in another case", method: http.MethodPost, path: readings, body: map[string]any{"readings": []any{withKey(map[string]any{"links": []any{map[string]any{"Rel": "via", "href": "https://example.com/run"}}})}}, key: "r-case-rel", status: 400, code: evals.CodeReadingInvalid, names: "links[0].Rel", rows: []int{0}},
-		{name: "a PUT of a reading", method: http.MethodPut, path: readings + "/5d4a3b2c-1e0f-4a9b-8c7d-6e5f4a3b2c1d", body: good, status: 405, code: codeReadingAppendOnly},
-		{name: "a DELETE of a reading", method: http.MethodDelete, path: readings + "/5d4a3b2c-1e0f-4a9b-8c7d-6e5f4a3b2c1d", status: 405, code: codeReadingAppendOnly},
+		{name: "a PUT of a reading", method: http.MethodPut, path: readings + "/5d4a3b2c-1e0f-4a9b-8c7d-6e5f4a3b2c1d", body: good, status: 405, code: apicode.ReadingAppendOnly.V1Name()},
+		{name: "a DELETE of a reading", method: http.MethodDelete, path: readings + "/5d4a3b2c-1e0f-4a9b-8c7d-6e5f4a3b2c1d", status: 405, code: apicode.ReadingAppendOnly.V1Name()},
 		{name: "a register write of more series than an eval holds", method: http.MethodPost, path: "/api/v1/projects/EVL/evals", body: map[string]any{"slug": "review-time", "series": manySeries}, key: "g-series-limit", status: 400, code: evals.CodeSeriesLimit, names: seriesLimit},
 		{name: "a readings write of more new series than an eval holds", method: http.MethodPost, path: readings, body: map[string]any{"readings": manyReadings}, key: "r-series-limit", status: 400, code: evals.CodeSeriesLimit, names: seriesLimit, rows: []int{evals.MaxEvalSeries}},
 	}
@@ -774,8 +775,8 @@ func TestAProjectScopedCredentialWritesNoPrivateProjectsEval(t *testing.T) {
 		{"/api/v1/projects/OTH/evals", map[string]any{"slug": "scoped-hits", "name": "Scoped hits"}},
 	} {
 		refused := send(http.MethodPost, write.path, write.body, "scoped-"+strings.ReplaceAll(strings.Trim(write.path, "/"), "/", "-"))
-		if refusal := decodeBody[evalRefusal](t, refused); refused.Code != http.StatusForbidden || refusal.Code != codeProjectScope {
-			t.Fatalf("POST %s: status %d, body %s, want 403 %s", write.path, refused.Code, refused.Body.String(), codeProjectScope)
+		if refusal := decodeBody[evalRefusal](t, refused); refused.Code != http.StatusForbidden || refusal.Code != apicode.ProjectScope.V1Name() {
+			t.Fatalf("POST %s: status %d, body %s, want 403 %s", write.path, refused.Code, refused.Body.String(), apicode.ProjectScope.V1Name())
 		}
 	}
 	stored := countRows(t, rig.database, `select count(*) from eval_versions where eval_id = 'OTH/scoped-hits'`)
@@ -785,7 +786,7 @@ func TestAProjectScopedCredentialWritesNoPrivateProjectsEval(t *testing.T) {
 		t.Fatalf("the refused writes stored %d versions and %d readings, and the write to %s answered %d %s; want none, none, 201",
 			stored, readings, brokerTestProject, own.Code, own.Body.String())
 	}
-	t.Logf("both writes to OTH refused %s, storing nothing; the same readings write to %s answered %d", codeProjectScope, brokerTestProject, own.Code)
+	t.Logf("both writes to OTH refused %s, storing nothing; the same readings write to %s answered %d", apicode.ProjectScope.V1Name(), brokerTestProject, own.Code)
 }
 
 // goldenLegionWindow is what this package reads of one of legion/metrics' golden files: the

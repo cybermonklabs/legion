@@ -63,6 +63,13 @@ func TestEveryCreateStoresItsNode(t *testing.T) {
 			posts = append(posts, route.Method+" "+route.Pattern)
 		}
 	}
+	// A row of the INFRA-979 tree is served at /api/v1 from its row file (OfINFRA979), not from a
+	// route file, so its POST is called at its /api/v1 path as a route file's is.
+	for _, row := range (&server{}).routeRows() {
+		if row.OfINFRA979 && row.Method == http.MethodPost && row.Scope != "" {
+			posts = append(posts, row.Method+" "+versionPrefix(apiV1)+row.Pattern)
+		}
+	}
 	slices.Sort(posts)
 	if len(posts) == 0 {
 		t.Fatal("no POST route declares a write class, so the test calls nothing")

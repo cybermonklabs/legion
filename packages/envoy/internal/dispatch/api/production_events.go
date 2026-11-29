@@ -37,21 +37,11 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/evals"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prodevents"
-)
-
-const (
-	// codeProductionEventDeployForbidden refuses a deploy posted by a person's credential: a
-	// deploy is a system's event.
-	codeProductionEventDeployForbidden = "PRODUCTION_EVENT_DEPLOY_FORBIDDEN"
-	// codeProductionEventStateForbidden refuses a state write by any caller but a person and, for
-	// a reject or a re-count, the project's controller.
-	codeProductionEventStateForbidden = "PRODUCTION_EVENT_STATE_FORBIDDEN"
-	// codeProductionEventNotFound is a state write naming a row the project does not hold.
-	codeProductionEventNotFound = "PRODUCTION_EVENT_NOT_FOUND"
 )
 
 // productionEventsQueryKeys is the query keys the list read takes, read from its shape's query
@@ -140,17 +130,17 @@ func (s *server) listProductionEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	query, err := parseProductionEventsQuery(r.URL.Query())
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	query.Project = r.PathValue("key")
 	if _, err := s.loadProject(r.Context(), s.deps.Store.Pool, query.Project); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	events, total, err := prodevents.List(r.Context(), s.deps.Store.Pool, query)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, productionEventList{Items: events, Total: total, Limit: query.Limit, Offset: query.Offset})
@@ -206,7 +196,7 @@ func (s *server) postProductionEvent(w http.ResponseWriter, r *http.Request) {
 	}
 	var input productionEventInput
 	if err := decodeJSON(r, &input); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	// Asked before any write opens a transaction, as the retract route asks it: a cookie caller's
@@ -214,11 +204,11 @@ func (s *server) postProductionEvent(w http.ResponseWriter, r *http.Request) {
 	person := s.callerHoldsScope(r, model.ScopePerson)
 	event, err := input.event(person)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if event.Kind == prodevents.KindDeploy && person {
-		writeError(w, codeProductionEventDeployForbidden, http.StatusForbidden,
+		writeError(w, r, apicode.ProductionEventDeployForbidden,
 			"a deploy is a system's event, posted with an agent or service token; a person's credential (the person scope) posts a failure, the drill-down's flag")
 		return
 	}
@@ -226,7 +216,7 @@ func (s *server) postProductionEvent(w http.ResponseWriter, r *http.Request) {
 	var ok bool
 	if person {
 		if actor, ok = s.actingPerson(w, r); ok {
-			actor, ok = actSessionFromBody(w, actor, input.Actor)
+			actor, ok = actSessionFromBody(w, r, actor, input.Actor)
 		}
 	} else {
 		actor, ok = s.requireActor(w, r, input.Actor)
@@ -237,20 +227,20 @@ func (s *server) postProductionEvent(w http.ResponseWriter, r *http.Request) {
 	event.Actor = actor
 	event.ProjectKey = r.PathValue("key")
 	if _, err := s.loadProject(r.Context(), s.deps.Store.Pool, event.ProjectKey); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if event.Kind == prodevents.KindFailure {
 		deploy, err := s.blamedDeploy(r.Context(), input)
 		if err != nil {
-			s.writeHandlerError(w, err)
+			s.writeHandlerError(w, r, err)
 			return
 		}
 		event.DeployID = &deploy
 		if person {
 			event.SourceRef = prodevents.PersonSourceRef(deploy, actor.ID)
 			if supplied := strings.TrimSpace(input.SourceRef); supplied != "" && supplied != event.SourceRef {
-				writeError(w, prodevents.CodeInput, http.StatusBadRequest, fmt.Sprintf(
+				writeError(w, r, apicode.ProductionEventInput, fmt.Sprintf(
 					"a person's flag is keyed by the server, %s, so a second flag of one deploy writes nothing; send no source_ref, or that one",
 					event.SourceRef))
 				return
@@ -259,7 +249,7 @@ func (s *server) postProductionEvent(w http.ResponseWriter, r *http.Request) {
 	}
 	stored, created, err := prodevents.Write(r.Context(), s.deps.Store.Pool, event)
 	if err != nil {
-		s.writeProductionEventError(w, err)
+		s.writeProductionEventError(w, r, err)
 		return
 	}
 	status := http.StatusOK
@@ -382,7 +372,7 @@ func (s *server) blamedDeploy(ctx context.Context, input productionEventInput) (
 			return "", err
 		}
 		if !found {
-			return "", errorf(http.StatusConflict, prodevents.CodeNoDeploy, "no deploy row is run %d of %s", run, input.Repo)
+			return "", errorf(apicode.ProductionEventNoDeploy, "no deploy row is run %d of %s", run, input.Repo)
 		}
 		return deploy.ID, nil
 	}
@@ -391,7 +381,7 @@ func (s *server) blamedDeploy(ctx context.Context, input productionEventInput) (
 		return "", err
 	}
 	if !found {
-		return "", errorf(http.StatusConflict, prodevents.CodeNoDeploy, "no deploy row holds commit %s", input.CommitSHA)
+		return "", errorf(apicode.ProductionEventNoDeploy, "no deploy row holds commit %s", input.CommitSHA)
 	}
 	return deploy.ID, nil
 }
@@ -399,7 +389,7 @@ func (s *server) blamedDeploy(ctx context.Context, input productionEventInput) (
 // productionEventInputError is the 400 PRODUCTION_EVENT_INPUT of a body no row can hold, naming
 // the field.
 func productionEventInputError(format string, args ...any) *apiError {
-	return errorf(http.StatusBadRequest, prodevents.CodeInput, format, args...)
+	return errorf(apicode.ProductionEventInput, format, args...)
 }
 
 // PUT /api/v1/projects/{key}/production-events/{id}/state  (a person; a reject or a re-count also
@@ -414,19 +404,19 @@ func (s *server) putProductionEventState(w http.ResponseWriter, r *http.Request)
 	}
 	var input productionEventStateInput
 	if err := decodeJSON(r, &input); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	switch input.State {
 	case prodevents.StateCounted, prodevents.StateRejected, prodevents.StateRestored:
 	default:
-		writeError(w, prodevents.CodeStateInput, http.StatusBadRequest, fmt.Sprintf(
+		writeError(w, r, apicode.ProductionEventStateInput, fmt.Sprintf(
 			"state must be counted, rejected or restored, not %q", input.State))
 		return
 	}
 	project, id := r.PathValue("key"), r.PathValue("id")
 	if _, err := s.loadProject(r.Context(), s.deps.Store.Pool, project); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	actor, ok := s.productionEventStateWriter(w, r, project, input.State)
@@ -438,12 +428,12 @@ func (s *server) putProductionEventState(w http.ResponseWriter, r *http.Request)
 		Actor: actor, At: time.Now().UTC(),
 	})
 	if errors.Is(err, prodevents.ErrNotFound) {
-		writeError(w, codeProductionEventNotFound, http.StatusNotFound, fmt.Sprintf(
+		writeError(w, r, apicode.ProductionEventNotFound, fmt.Sprintf(
 			"project %s holds no production event %s", project, id))
 		return
 	}
 	if err != nil {
-		s.writeProductionEventError(w, err)
+		s.writeProductionEventError(w, r, err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, updated)
@@ -460,7 +450,7 @@ func (s *server) productionEventStateWriter(w http.ResponseWriter, r *http.Reque
 		return s.actingPerson(w, r)
 	}
 	if state == prodevents.StateRestored {
-		writeError(w, codeProductionEventStateForbidden, http.StatusForbidden,
+		writeError(w, r, apicode.ProductionEventStateForbidden,
 			"a restore is a person's: send it with a credential that holds the person scope")
 		return model.Actor{}, false
 	}
@@ -468,35 +458,39 @@ func (s *server) productionEventStateWriter(w http.ResponseWriter, r *http.Reque
 	if proven {
 		controller, named, err := legion.ControllerSession(r.Context(), s.deps.Store.Pool, project)
 		if err != nil {
-			s.writeHandlerError(w, err)
+			s.writeHandlerError(w, r, err)
 			return model.Actor{}, false
 		}
 		if named && controller == session {
 			return s.requireActor(w, r, nil)
 		}
-		writeError(w, codeProductionEventStateForbidden, http.StatusForbidden, fmt.Sprintf(
+		writeError(w, r, apicode.ProductionEventStateForbidden, fmt.Sprintf(
 			"a %s is a person's (the person scope) or the controller's of %s, and session %s is not the session %s's Legion daemon names as its controller",
 			state, project, session, project))
 		return model.Actor{}, false
 	}
-	writeError(w, codeProductionEventStateForbidden, http.StatusForbidden, fmt.Sprintf(
+	writeError(w, r, apicode.ProductionEventStateForbidden, fmt.Sprintf(
 		"a %s is a person's (the person scope) or the controller's of %s, proven by the broker-issued token of the session %s's Legion daemon names as its controller; this request's credential proves neither",
 		state, project, project))
 	return model.Actor{}, false
 }
 
 // writeProductionEventError answers a refusal of the store (*prodevents.Error) as {code, error}:
-// 409 for a deploy no deploy row is (PRODUCTION_EVENT_NO_DEPLOY), 400 for every other; anything
-// else as writeHandlerError does.
-func (s *server) writeProductionEventError(w http.ResponseWriter, err error) {
+// 409 for a deploy no deploy row is (PRODUCTION_EVENT_NO_DEPLOY), 400 for a state change no row
+// takes (PRODUCTION_EVENT_STATE_INPUT) and for every other (PRODUCTION_EVENT_INPUT); anything else
+// as writeHandlerError does.
+func (s *server) writeProductionEventError(w http.ResponseWriter, r *http.Request, err error) {
 	var refused *prodevents.Error
 	if !errors.As(err, &refused) {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
-	status := http.StatusBadRequest
-	if refused.Code == prodevents.CodeNoDeploy {
-		status = http.StatusConflict
+	code := apicode.ProductionEventInput
+	switch refused.Code {
+	case prodevents.CodeNoDeploy:
+		code = apicode.ProductionEventNoDeploy
+	case prodevents.CodeStateInput:
+		code = apicode.ProductionEventStateInput
 	}
-	writeError(w, refused.Code, status, refused.Message)
+	writeError(w, r, code, refused.Message)
 }

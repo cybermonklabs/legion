@@ -18,6 +18,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -336,8 +337,8 @@ func TestTheProjectDeliverySettingsAreTheDeploymentsWrite(t *testing.T) {
 	}
 
 	refused := rig.serve(caller.presenting(t, http.MethodPut, path, token, settings))
-	if refused.Code != http.StatusForbidden || decodeBody[refusalAnswer](t, refused).Code != codeProjectScopeDeployment {
-		t.Fatalf("a project-scoped token: status=%d body=%s, want 403 %s", refused.Code, refused.Body.String(), codeProjectScopeDeployment)
+	if refused.Code != http.StatusForbidden || decodeBody[refusalAnswer](t, refused).Code != apicode.ProjectScopeDeployment.V1Name() {
+		t.Fatalf("a project-scoped token: status=%d body=%s, want 403 %s", refused.Code, refused.Body.String(), apicode.ProjectScopeDeployment.V1Name())
 	}
 	read := rig.serve(caller.presenting(t, http.MethodGet, path, token, nil))
 	if read.Code != http.StatusOK || strings.TrimSpace(read.Body.String()) != "null" {

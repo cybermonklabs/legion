@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/evals"
 )
 
@@ -61,7 +62,7 @@ func parseDeliveryWindowView(spec *deliveryLiveSpec, view DeliveryLiveView) *Liv
 		return refusal
 	}
 	if err := repeatedQueryKey(spec.query, deliveryWindowOneValueKeys); err != nil {
-		return invalidLiveView("INVALID_QUERY", err.Error())
+		return invalidLiveView(apicode.InvalidQuery.V1Name(), err.Error())
 	}
 	spec.key = view.Kind + "|" + named + "|" + spec.query.Encode()
 	return nil
@@ -81,7 +82,7 @@ func (spec *deliveryLiveSpec) readWindowAndQuery(view DeliveryLiveView, what str
 	if view.Query != nil {
 		query, err := url.ParseQuery(*view.Query)
 		if err != nil {
-			return "", invalidLiveView("INVALID_QUERY", "query does not parse: "+err.Error())
+			return "", invalidLiveView(apicode.InvalidQuery.V1Name(), "query does not parse: "+err.Error())
 		}
 		spec.query = query
 	}
@@ -104,7 +105,7 @@ func parsePipelineLiveView(spec *deliveryLiveSpec, view DeliveryLiveView) *LiveE
 	if view.At != nil {
 		at, err := parsePipelineAt(url.Values{"at": {*view.At}}, time.Time{})
 		if err != nil {
-			return invalidLiveView("INVALID_QUERY", err.Error())
+			return invalidLiveView(apicode.InvalidQuery.V1Name(), err.Error())
 		}
 		spec.at = &at
 		spec.key = "pipeline|" + at.Format(time.RFC3339Nano) + "|"
@@ -115,17 +116,17 @@ func parsePipelineLiveView(spec *deliveryLiveSpec, view DeliveryLiveView) *LiveE
 // parseLegionLiveView reads a legion view or a legion-read view: it names the project whose board,
 // or whose daemon's newest read, it shows and nothing else, since neither has a window and the
 // project is the whole of what GET /api/v1/projects/{key}/legion/board and
-// GET /api/v1/projects/{key}/legion/read read. A badly spelled key is refused with the code and
-// the words those routes answer it with (legionProject), which are every project route's
-// (INVALID_PROJECT, projectKeyProblem), so a person who meets the mistake at either door learns
-// one name for it. A project that does not exist is the read's to refuse, as the route's is
-// (readLegionBoardView, readLegionReadView, loadProject).
+// GET /api/v1/projects/{key}/legion/read read, and their /api/v2 paths. A badly spelled key is
+// refused with the code and the words those routes answer it with (legionProject), which are
+// every project route's (INVALID_PROJECT, projectKeyProblem), so a person who meets the mistake at
+// either door learns one name for it. A project that does not exist is the read's to refuse, as
+// the route's is (readLegionBoardView, readLegionReadView, loadProject).
 func parseLegionLiveView(spec *deliveryLiveSpec, view DeliveryLiveView) *LiveError {
 	what := "a " + view.Kind + " view"
 	if view.Window != nil || view.At != nil || view.Query != nil {
 		return invalidLiveView("INVALID_FRAME", what+" names a project, not a window, an at or a query")
 	}
-	project, refusal := readLiveProject(view, what, "INVALID_PROJECT")
+	project, refusal := readLiveProject(view, what, apicode.InvalidProject.V1Name())
 	if refusal != nil {
 		return refusal
 	}
@@ -149,7 +150,7 @@ func parseLegionLiveView(spec *deliveryLiveSpec, view DeliveryLiveView) *LiveErr
 // a facet but the repository, or the search, is narrowed (deliveryLiveSpec.narrowed), and one whose
 // kind is delivery carries its project's deploy sources' freshness (deliveryLiveSpec.freshness).
 func parseEvalsLiveView(spec *deliveryLiveSpec, view DeliveryLiveView) *LiveError {
-	project, refusal := readLiveProject(view, "an evals view", errProjectNotFound().code)
+	project, refusal := readLiveProject(view, "an evals view", errProjectNotFound().code.V1Name())
 	if refusal != nil {
 		return refusal
 	}
@@ -159,7 +160,7 @@ func parseEvalsLiveView(spec *deliveryLiveSpec, view DeliveryLiveView) *LiveErro
 	}
 	request, err := parseEvalListQuery(spec.evalsQuery(time.Now().UTC()), evalListQueryKeys)
 	if err != nil {
-		return invalidLiveView("INVALID_QUERY", err.Error())
+		return invalidLiveView(apicode.InvalidQuery.V1Name(), err.Error())
 	}
 	spec.project, spec.narrowed, spec.freshness = project, request.narrowing != nil, request.kind == evals.KindDelivery
 	spec.key = evalsView + "|" + project + "|" + named + "|" + spec.query.Encode()
@@ -176,7 +177,7 @@ func parseEvalsLiveView(spec *deliveryLiveSpec, view DeliveryLiveView) *LiveErro
 // parseEvalItemsQuery), before the view is held, as an evals view's is (parseEvalsLiveView). A
 // project or a slug no row holds is the read's to refuse, as the route's is (readEvalItems).
 func parseEvalItemsLiveView(spec *deliveryLiveSpec, view DeliveryLiveView) *LiveError {
-	project, refusal := readLiveProject(view, "an items view", "INVALID_QUERY")
+	project, refusal := readLiveProject(view, "an items view", apicode.InvalidQuery.V1Name())
 	if refusal != nil {
 		return refusal
 	}
@@ -188,7 +189,7 @@ func parseEvalItemsLiveView(spec *deliveryLiveSpec, view DeliveryLiveView) *Live
 		return refusal
 	}
 	if _, err := parseEvalItemsQuery(spec.evalsQuery(time.Now().UTC())); err != nil {
-		return invalidLiveView("INVALID_QUERY", err.Error())
+		return invalidLiveView(apicode.InvalidQuery.V1Name(), err.Error())
 	}
 	spec.project, spec.slug = project, *view.Slug
 	spec.key = evalItemsView + "|" + project + "|" + url.PathEscape(spec.slug) + "|" + named + "|" + spec.query.Encode()
@@ -270,7 +271,7 @@ func (spec *deliveryLiveSpec) readWindow(window *DeliveryLiveWindow) (string, *L
 	case window.Preset == nil && window.From != nil && window.To != nil:
 		from, to, err := parseDeliveryWindow(url.Values{"from": {*window.From}, "to": {*window.To}})
 		if err != nil {
-			return refuse("INVALID_QUERY", err.Error())
+			return refuse(apicode.InvalidQuery.V1Name(), err.Error())
 		}
 		spec.from, spec.to = from.UTC(), to.UTC()
 		return spec.from.Format(time.RFC3339Nano) + "," + spec.to.Format(time.RFC3339Nano), nil

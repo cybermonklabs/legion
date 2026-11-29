@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -186,8 +188,8 @@ func TestTheDefaultRepositoryIsADeploymentWrite(t *testing.T) {
 		t.Fatalf("a project-scoped token: status=%d body=%s, want 403", refused.Code, refused.Body.String())
 	}
 	refusal := decodeBody[refusalAnswer](t, refused)
-	if refusal.Code != codeProjectScopeDeployment {
-		t.Fatalf("refusal = %+v, want %s", refusal, codeProjectScopeDeployment)
+	if refusal.Code != apicode.ProjectScopeDeployment.V1Name() {
+		t.Fatalf("refusal = %+v, want %s", refusal, apicode.ProjectScopeDeployment.V1Name())
 	}
 	if !strings.Contains(refusal.Error, brokerTestProject) || !strings.Contains(refusal.Error, "PUT /api/v1/projects/{key}/default-repository") {
 		t.Fatalf("refusal %q names neither the project the credential covers nor the route", refusal.Error)
@@ -471,5 +473,58 @@ func TestTheDefaultRepositoryOfADeliveryProjectKeepsEachRepositoryOneProjects(t 
 	}
 	if _, read := rules.For("acme/alpha"); read {
 		t.Fatal("after the move a source still reads acme/alpha")
+	}
+}
+
+// PATCH /api/v2/projects/{key} writes the default repository through the write PUT
+// /api/v1/projects/{key}/default-repository makes (writeProjectDefaultRepository), so a delivery-on
+// project whose deploy source reads its default is held to the same two refusals on /api/v2, each
+// a refusal the row declares, answered with the delivery settings' own body under the code /api/v2
+// names it: 409 DELIVERY_REPOSITORY_SHARED for a repository another source of the project or
+// another delivery-on project reads, and 409 DELIVERY_NEEDS_REPOSITORY for a clear. Each leaves the
+// settings and the default as they were, and a move the rules allow is answered 200.
+func TestV2PatchHoldsTheDefaultRepositoryOfADeliveryProjectToItsSources(t *testing.T) {
+	handler, database := newTestHandlerWithStore(t)
+	createTestProject(t, handler, "ALPHA", "BETA")
+	setDefaultRepository(t, handler, "ALPHA", "acme/alpha")
+	setDefaultRepository(t, handler, "BETA", "acme/beta")
+	saveProjectRules(t, database, "ALPHA", deployRule("acme/alpha", "alpha / release"), deployRule("acme/alpha-deploy", "explicit / release"))
+	saveProjectRules(t, database, "BETA", deployRule("acme/beta-deploy", "beta / release"))
+	var declared []apicode.Refusal
+	for _, row := range (&server{}).routeRows() {
+		if row.Method == http.MethodPatch && row.Pattern == "/projects/{key}" {
+			declared = row.Refusals
+		}
+	}
+	for _, row := range []struct {
+		name    string
+		code    apicode.Code
+		project string
+		repo    any
+		source  int
+	}{
+		{"a repository another source of ALPHA reads", apicode.DeliveryRepositoryShared, "ALPHA", "acme/alpha-deploy", 1},
+		{"a repository a source of BETA reads", apicode.DeliveryRepositoryShared, "BETA", "acme/beta-deploy", 0},
+		{"clearing the default", apicode.DeliveryNeedsRepository, "ALPHA", nil, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if !slices.ContainsFunc(declared, func(refusal apicode.Refusal) bool { return refusal.Code == row.code }) {
+				t.Fatalf("PATCH /api/v2/projects/{key} declares %v, and no refusal of %s", declared, row.code)
+			}
+			alpha := readProjectDelivery(t, handler, "ALPHA")
+			beta := readProjectDelivery(t, handler, "BETA")
+			got := refusedSettings(t, patchDefaultRepositoryV2(t, handler, "ALPHA", row.repo), http.StatusConflict, row.code.Name())
+			if got.Project != row.project || got.Source == nil || *got.Source != row.source || got.Field != "repo" {
+				t.Errorf("refusal %+v, want project %s, source %d and field repo named", got, row.project, row.source)
+			}
+			for project, before := range map[string][]byte{"ALPHA": alpha, "BETA": beta} {
+				if after := readProjectDelivery(t, handler, project); string(after) != string(before) {
+					t.Errorf("refused patch left %s's settings and default %s, want %s", project, after, before)
+				}
+			}
+		})
+	}
+	if moved, _ := patchedDefaultRepository(t, "ALPHA's move to acme/alpha-two", patchDefaultRepositoryV2(t, handler, "ALPHA", "acme/alpha-two")); moved != `"acme/alpha-two"` {
+		t.Fatalf("ALPHA's move answered default_repository %s, want acme/alpha-two", moved)
 	}
 }

@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/evals"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -59,7 +60,7 @@ type projectDeliverySettings struct {
 	ExcludedRepos         []string              `json:"excluded_repos"`
 	FailureSources        []string              `json:"failure_sources"`
 	FailuresMeasuredSince *string               `json:"failures_measured_since"`
-	Targets               json.RawMessage       `json:"targets"`
+	Targets               json.RawMessage       `json:"targets" required:"true"`
 	UpdatedBy             model.Actor           `json:"updated_by"`
 	UpdatedAt             time.Time             `json:"updated_at"`
 }
@@ -114,7 +115,7 @@ func (s *server) getProjectDeliverySettings(w http.ResponseWriter, r *http.Reque
 	}
 	key := r.PathValue("key")
 	if _, err := s.loadProject(r.Context(), s.deps.Store.Pool, key); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	answer, err := s.readProjectDeliverySettings(r.Context(), key)
@@ -123,7 +124,7 @@ func (s *server) getProjectDeliverySettings(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, answer)
@@ -221,7 +222,7 @@ func (s *server) putProjectDeliverySettings(w http.ResponseWriter, r *http.Reque
 	var input projectDeliverySettingsInput
 	body, err := decodeJSONBody(r, &input)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	actor, ok := s.requireActor(w, r, input.Actor)
@@ -230,18 +231,18 @@ func (s *server) putProjectDeliverySettings(w http.ResponseWriter, r *http.Reque
 	}
 	present, err := topLevelJSONMembers(body)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	ctx := r.Context()
 	key := r.PathValue("key")
 	if _, err := s.loadProject(ctx, s.deps.Store.Pool, key); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	named, refusal := s.projectSettingsSave(key, input)
 	if refusal != nil {
-		s.writeSettingsRefusal(w, refusal)
+		s.writeHandlerError(w, r, refusal)
 		return
 	}
 	targets, targetRefusal := parseDeliveryTargets(input.Targets)
@@ -253,17 +254,17 @@ func (s *server) putProjectDeliverySettings(w http.ResponseWriter, r *http.Reque
 		var settingsRefusal *delivery.SettingsError
 		switch {
 		case errors.As(err, &settingsRefusal):
-			s.writeSettingsRefusal(w, settingsRefusal)
+			s.writeHandlerError(w, r, settingsRefusal)
 		case errors.Is(err, delivery.ErrProjectNotFound):
-			writeError(w, "PROJECT_NOT_FOUND", http.StatusNotFound, "no project has the key "+key)
+			writeError(w, r, apicode.ProjectNotFound, "no project has the key "+key)
 		default:
-			s.writeEvalError(w, err)
+			s.writeEvalError(w, r, err)
 		}
 		return
 	}
 	answer, err := s.readProjectDeliverySettings(ctx, key)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, answer)
@@ -649,18 +650,18 @@ func (s *server) deliveryTargetChanges(ctx context.Context, project string, targ
 	return changes, nil, nil
 }
 
-// writeSettingsRefusal answers a refused save with its own body (delivery.SettingsError: its code,
-// its reason, and the field, the source and the other project where it names them): 400 for
-// DELIVERY_SETTINGS_INPUT and 409 for every other code. Any other error is writeHandlerError's.
-func (s *server) writeSettingsRefusal(w http.ResponseWriter, err error) {
-	var refusal *delivery.SettingsError
-	if !errors.As(err, &refusal) {
-		s.writeHandlerError(w, err)
-		return
-	}
-	status := http.StatusConflict
-	if refusal.Code == delivery.CodeDeliverySettingsInput {
-		status = http.StatusBadRequest
-	}
-	WriteJSON(w, status, refusal)
+// deliverySettingsCodes is the code each refusal of a delivery settings save, or of a move of the
+// default repository a source of it reads (delivery.SettingsError), answers under, by the code the
+// refusal names. writeHandlerError writes such a refusal whole, its field, its source's index and
+// the other project beside its code and reason, under the name and the status the request's
+// version gives that code (refusalPair): 400 for DELIVERY_SETTINGS_INPUT and 409 for every other,
+// alike in both versions. A code the map does not hold answers 500 INTERNAL (renderCode), the
+// server's own mistake.
+var deliverySettingsCodes = map[string]apicode.Code{
+	delivery.CodeDeliveryRepositoryShared:    apicode.DeliveryRepositoryShared,
+	delivery.CodeDeliveryNoDefaultRepository: apicode.DeliveryNoDefaultRepository,
+	delivery.CodeDeliveryNeedsRepository:     apicode.DeliveryNeedsRepository,
+	delivery.CodeDeliverySettingsInput:       apicode.DeliverySettingsInput,
+	delivery.CodeDeliverySettingsAccess:      apicode.DeliverySettingsAccess,
+	codeDeliverySettingsChanged:              apicode.DeliverySettingsChanged,
 }

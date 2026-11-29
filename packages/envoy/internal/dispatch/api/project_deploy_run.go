@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/evals"
 	"github.com/sjawhar/envoy/internal/dispatch/prodevents"
@@ -47,27 +48,27 @@ func (s *server) getProjectDeployRun(w http.ResponseWriter, r *http.Request) {
 	}
 	project := strings.TrimSpace(r.PathValue("key"))
 	if !projectKeyPattern.MatchString(project) {
-		writeError(w, "INVALID_PROJECT", http.StatusBadRequest, projectKeyProblem("project", project))
+		writeError(w, r, apicode.InvalidProject, projectKeyProblem("project", project))
 		return
 	}
 	runID, err := parseDeliveryRunID(r.PathValue("id"))
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	query := r.URL.Query()
 	if err := namedOnce(query, "repo"); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	repo := strings.TrimSpace(query.Get("repo"))
 	if repo == "" {
-		writeError(w, "INVALID_QUERY", http.StatusBadRequest, "repo is required: the owner/name of the repository the run is in, as the project timeline's run rows name it")
+		writeError(w, r, apicode.InvalidQuery, "repo is required: the owner/name of the repository the run is in, as the project timeline's run rows name it")
 		return
 	}
 	detail, err := s.readProjectDeployRun(r.Context(), project, repo, runID)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, detail)
@@ -92,10 +93,10 @@ func (s *server) readProjectDeployRun(ctx context.Context, project, repo string,
 	rules := delivery.DeployRules(projects)
 	index := slices.IndexFunc(rules, func(rule delivery.DeliverySettings) bool { return strings.EqualFold(rule.DeployRepo, repo) })
 	if index < 0 {
-		return projectDeployRunView{}, errorf(http.StatusNotFound, "NOT_FOUND", "%s is the deploy source of no project with delivery on", repo)
+		return projectDeployRunView{}, errorf(apicode.NotFound, "%s is the deploy source of no project with delivery on", repo)
 	}
 	rule := rules[index]
-	run, err := readDeliveryRun(ctx, pool, []string{rule.DeployRepo}, runID)
+	run, err := readDeliveryRun(ctx, pool, []string{rule.DeployRepo}, runID, apicode.NotFound)
 	if err != nil {
 		return projectDeployRunView{}, err
 	}
@@ -104,7 +105,7 @@ func (s *server) readProjectDeployRun(ctx context.Context, project, repo string,
 		return projectDeployRunView{}, err
 	}
 	if !counts {
-		return projectDeployRunView{}, errorf(http.StatusNotFound, "NOT_FOUND",
+		return projectDeployRunView{}, errorf(apicode.NotFound,
 			"run %d of %s is no deploy project %s counts, so no row of its timeline lists it", runID, rule.DeployRepo, project)
 	}
 	detail, err := deliveryRunDetail(ctx, pool, run)

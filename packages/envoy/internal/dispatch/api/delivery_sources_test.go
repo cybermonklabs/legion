@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/evals"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -93,7 +94,7 @@ func TestTheDeliveryRoutesReadEachSourceRepositoryUnderItsOwnRule(t *testing.T) 
 	for _, path := range []string{"/api/v1/delivery/timeline?" + window, "/api/v1/delivery/measures?" + window, "/api/v1/delivery/pipeline", "/api/v1/delivery/runs/1002"} {
 		response := dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
 		refusal := decodeBody[refusalAnswer](t, response)
-		if response.Code != http.StatusNotFound || refusal.Code != deliveryNotConfiguredCode || !strings.Contains(refusal.Error, "PUT /api/v1/projects/{key}/settings/delivery") {
+		if response.Code != http.StatusNotFound || refusal.Code != apicode.DeliveryNotConfigured.V1Name() || !strings.Contains(refusal.Error, "PUT /api/v1/projects/{key}/settings/delivery") {
 			t.Errorf("GET %s with no delivery-on project: status=%d body=%s, want 404 DELIVERY_NOT_CONFIGURED naming the project route", path, response.Code, response.Body.String())
 		}
 	}

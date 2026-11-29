@@ -18,6 +18,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
 
@@ -46,10 +47,10 @@ func (s *server) getLegionRead(w http.ResponseWriter, r *http.Request) {
 	answer, err := s.readLegionRead(r.Context(), project)
 	if err != nil {
 		if errors.Is(err, legion.ErrNoSettings) {
-			writeError(w, legionNotConfiguredCode, http.StatusNotFound, legionNotConfiguredMessage)
+			writeError(w, r, apicode.LegionNotConfigured, legionNotConfigured(requestAPIVersion(r)))
 			return
 		}
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, answer)

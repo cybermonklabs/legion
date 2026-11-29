@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/evals"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
@@ -135,7 +136,7 @@ func TestTheLegionReadOfAProjectWithNoDaemonIsRefusedAsTheBoardIs(t *testing.T) 
 		status  int
 		code    string
 	}{
-		{"INFRA", http.StatusNotFound, legionNotConfiguredCode},
+		{"INFRA", http.StatusNotFound, apicode.LegionNotConfigured.V1Name()},
 		{"NOPE", http.StatusNotFound, "PROJECT_NOT_FOUND"},
 		{"infra", http.StatusBadRequest, "INVALID_PROJECT"},
 	} {
@@ -149,8 +150,8 @@ func TestTheLegionReadOfAProjectWithNoDaemonIsRefusedAsTheBoardIs(t *testing.T) 
 	}
 	conn := newFakeLiveConn()
 	rig.hub.Subscribe(conn, subscribeFrame("r", legionReadSubscription("INFRA")))
-	if refusal := conn.refusal(t, "r", legionNotConfiguredCode); refusal.Message != legionNotConfiguredMessage {
-		t.Errorf("the view of a project with no daemon is refused %q, want the route's %q", refusal.Message, legionNotConfiguredMessage)
+	if refusal := conn.refusal(t, "r", apicode.LegionNotConfigured.V1Name()); refusal.Message != legionNotConfigured(apiV2) {
+		t.Errorf("the view of a project with no daemon is refused %q, want the route's %q", refusal.Message, legionNotConfigured(apiV2))
 	}
 	rig.requireNothingSent(t, conn, "the refusal of a project with no daemon")
 }

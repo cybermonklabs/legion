@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/evals"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -336,7 +337,7 @@ func TestAPersonFlagsAFailureAndPostsNoDeploy(t *testing.T) {
 	deployed := dispatchRequest(t, handler, http.MethodPost, productionEventsPath("PRD"), map[string]any{
 		"kind": "deploy", "source_ref": "by-hand", "finished_at": time.Now().UTC(),
 	}, "alice")
-	expectRefusal(t, "a person's deploy", deployed, http.StatusForbidden, codeProductionEventDeployForbidden)
+	expectRefusal(t, "a person's deploy", deployed, http.StatusForbidden, apicode.ProductionEventDeployForbidden.V1Name())
 	if rows := countRows(t, database, `select count(*) from production_events`); rows != 2 {
 		t.Fatalf("the record holds %d rows, want the deploy and the one flag", rows)
 	}
@@ -435,7 +436,7 @@ func TestEveryOtherCallerOfTheWritesIsRefusedAndWritesNothing(t *testing.T) {
 		}, http.StatusUnauthorized, "NO_IDENTITY", false},
 		{"a broker token scoped to another project", func(method, path string, body any) *httptest.ResponseRecorder {
 			return rig.serve(caller.presenting(t, method, path, scoped, body))
-		}, http.StatusForbidden, codeProjectScope, true},
+		}, http.StatusForbidden, apicode.ProjectScope.V1Name(), true},
 		{"a machine's service-only broker token", func(method, path string, body any) *httptest.ResponseRecorder {
 			return rig.serve(caller.presenting(t, method, path, serviceOnly, body))
 		}, http.StatusForbidden, contracts.DispatchSignInRequired, false},
@@ -629,20 +630,20 @@ func TestTheStateRouteTakesAPersonAndTheProvenControllerAlone(t *testing.T) {
 	// Before any read names it, the controller's session is no controller.
 	expectRefusal(t, "a session no read names", asController(map[string]any{
 		"state": "counted", "reason": "It was real.",
-	}), http.StatusForbidden, codeProductionEventStateForbidden, brokerTestSession)
+	}), http.StatusForbidden, apicode.ProductionEventStateForbidden.V1Name(), brokerTestSession)
 	readDaemon(now.Add(-2*time.Minute), brokerTestSession)
 	setState("the controller's reject", asController, prodevents.StateRejected, "A duplicate of the first alert.", session)
 	requireChangeFailRate("after the controller's reject", 0)
 	setState("the controller's re-count", asController, prodevents.StateCounted, "It was real.", session)
 	requireChangeFailRate("after the controller's re-count", 1)
 	expectRefusal(t, "the controller's restore", asController(map[string]any{"state": "restored"}),
-		http.StatusForbidden, codeProductionEventStateForbidden)
+		http.StatusForbidden, apicode.ProductionEventStateForbidden.V1Name())
 	expectRefusal(t, "a session that is neither", rig.serve(caller.presenting(t, http.MethodPut, path, neither, map[string]any{
 		"state": "rejected", "reason": "Says another session.",
-	})), http.StatusForbidden, codeProductionEventStateForbidden, "ses_neither")
+	})), http.StatusForbidden, apicode.ProductionEventStateForbidden.V1Name(), "ses_neither")
 	expectRefusal(t, "the shared token", rig.serve(brokerRequest(t, http.MethodPut, path, map[string]any{
 		"state": "rejected", "reason": "Says the shared token.",
-	}, "Bearer agent-token", "")), http.StatusForbidden, codeProductionEventStateForbidden)
+	}, "Bearer agent-token", "")), http.StatusForbidden, apicode.ProductionEventStateForbidden.V1Name())
 
 	// A reader is neither a person nor the controller: a read-only token reads the record and is
 	// refused both writes of a reason, with the row as it was.
@@ -662,7 +663,7 @@ func TestTheStateRouteTakesAPersonAndTheProvenControllerAlone(t *testing.T) {
 	readDaemon(now.Add(-time.Minute), "ses_successor")
 	expectRefusal(t, "the controller after a read names another session", asController(map[string]any{
 		"state": "rejected", "reason": "Too late.",
-	}), http.StatusForbidden, codeProductionEventStateForbidden, brokerTestSession)
+	}), http.StatusForbidden, apicode.ProductionEventStateForbidden.V1Name(), brokerTestSession)
 	if row := stateOf(); row.State != prodevents.StateCounted || row.StateBy == nil || row.StateBy.ID != brokerTestSession {
 		t.Fatalf("the refused writes moved the failure to %s by %v, want the controller's re-count to stand", row.State, row.StateBy)
 	}
@@ -675,7 +676,7 @@ func TestTheStateRouteTakesAPersonAndTheProvenControllerAlone(t *testing.T) {
 	otherDeploy := writeProductionDeploy(t, rig.database, "OTHER", 2, now.Add(-time.Hour))
 	otherFailure := writeProductionFailure(t, rig.database, "OTHER", "alerts:2", otherDeploy.ID, now.Add(-time.Minute))
 	expectRefusal(t, "a row of another project", rig.asPerson(t, http.MethodPut, productionEventStatePath(brokerTestProject, otherFailure.ID),
-		map[string]any{"state": "rejected", "reason": "Not this project's."}), http.StatusNotFound, codeProductionEventNotFound)
+		map[string]any{"state": "rejected", "reason": "Not this project's."}), http.StatusNotFound, apicode.ProductionEventNotFound.V1Name())
 	if row := readProductionEvent(t, rig.database, "OTHER", otherFailure.ID); row.State != prodevents.StateCounted {
 		t.Fatalf("the refused write moved OTHER's failure to %s, want counted", row.State)
 	}

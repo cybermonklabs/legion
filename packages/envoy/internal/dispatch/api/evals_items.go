@@ -351,7 +351,7 @@ func (s *server) listProjectEvalItems(w http.ResponseWriter, r *http.Request) {
 	}
 	answer, err := s.readProjectEvalItems(r.Context(), r.URL.Query(), r.PathValue("key"), r.PathValue("slug"), false)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, answer.body)

@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/evals"
@@ -68,10 +69,6 @@ const (
 	// statementBytes), as a slug's 512 bytes keep each statement of a write under it.
 	evalRepoMax   = 100
 	evalRepoBytes = 512
-
-	codeEvalNotFound           = "EVAL_NOT_FOUND"
-	codeIdempotencyKeyRequired = "IDEMPOTENCY_KEY_REQUIRED"
-	codeReadingAppendOnly      = "READING_APPEND_ONLY"
 
 	// evalSessionQueryKey is the one query key every eval route takes beside those its shape
 	// declares: the `session` parameter every operation carries (actingPerson, openapi.go's
@@ -156,9 +153,9 @@ func undeclaredQueryKey(query url.Values, declared []string) error {
 		// The key is the request's, of any length, and the refusal of a write is the answer its
 		// idempotency key keeps, so it names the key cut to a field's bound.
 		if len(declared) == 0 {
-			return errorf(http.StatusBadRequest, "INVALID_QUERY", "%q is no query key of this route, which takes none but %s", evals.BoundedField(key), evalSessionQueryKey)
+			return errorf(apicode.InvalidQuery, "%q is no query key of this route, which takes none but %s", evals.BoundedField(key), evalSessionQueryKey)
 		}
-		return errorf(http.StatusBadRequest, "INVALID_QUERY", "%q is no query key of this route, which takes %s and %s",
+		return errorf(apicode.InvalidQuery, "%q is no query key of this route, which takes %s and %s",
 			evals.BoundedField(key), strings.Join(declared, ", "), evalSessionQueryKey)
 	}
 	return nil
@@ -243,7 +240,7 @@ func unspelledBodyKey(raw json.RawMessage, keys bodyKeys, at string) error {
 			if !spelled {
 				// The key is the body's, of any length; the refusal names it cut to a field's
 				// bound, so the answer an idempotency key keeps stays bounded whatever the body.
-				return errorf(http.StatusBadRequest, "INVALID_JSON", "%s holds the key %q, which is none of the keys it takes, each spelled exactly so: %s",
+				return errorf(apicode.InvalidJSON, "%s holds the key %q, which is none of the keys it takes, each spelled exactly so: %s",
 					where, evals.BoundedField(key), strings.Join(slices.Sorted(maps.Keys(keys)), ", "))
 			}
 			if inner == nil {
@@ -280,7 +277,7 @@ func decodeEvalBody(r *http.Request, value any, keys bodyKeys) (json.RawMessage,
 		if errors.As(err, &typed) {
 			typed.Value = evals.BoundedField(typed.Value)
 		}
-		return nil, errorf(http.StatusBadRequest, "INVALID_JSON", "%s", evals.BoundedError("invalid JSON body: "+err.Error()))
+		return nil, errorf(apicode.InvalidJSON, "%s", evals.BoundedError("invalid JSON body: "+err.Error()))
 	}
 	if err := unspelledBodyKey(raw, keys, ""); err != nil {
 		return nil, err
@@ -658,7 +655,7 @@ func parseEvalReadQuery(query url.Values, keys evalQueryKeys) (evalReadQuery, er
 
 // invalidEvalQuery is err as the 400 INVALID_QUERY an eval read answers a malformed key with.
 func invalidEvalQuery(err error) error {
-	return errorf(http.StatusBadRequest, "INVALID_QUERY", "%s", err.Error())
+	return errorf(apicode.InvalidQuery, "%s", err.Error())
 }
 
 // repeatedQueryKey refuses a query naming more than once a key its route takes one value of: 400
@@ -685,7 +682,7 @@ func repeatedQueryKey(query url.Values, oneValue []string) error {
 // key once or not at all.
 func namedOnce(query url.Values, key string) error {
 	if named := len(query[key]); named > 1 {
-		return errorf(http.StatusBadRequest, "INVALID_QUERY", "%q is named %d times, and this route reads one value of it", key, named)
+		return errorf(apicode.InvalidQuery, "%q is named %d times, and this route reads one value of it", key, named)
 	}
 	return nil
 }
@@ -769,7 +766,7 @@ func (s *server) listProjectEvals(w http.ResponseWriter, r *http.Request) {
 	}
 	answer, _, err := s.readProjectEvalList(r.Context(), r.URL.Query(), r.PathValue("key"), time.Now().UTC(), nil)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, answer)
@@ -867,12 +864,12 @@ func (s *server) listEvals(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	request, err := parseEvalListQuery(query, evalsQueryKeys)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	named := query["project"]
 	if slices.Contains(named, "") {
-		writeError(w, "INVALID_QUERY", http.StatusBadRequest, "project names a project, and an empty project names none")
+		writeError(w, r, apicode.InvalidQuery, "project names a project, and an empty project names none")
 		return
 	}
 	request.projectsIn = func(ctx context.Context, tx pgx.Tx) ([]string, error) {
@@ -880,7 +877,7 @@ func (s *server) listEvals(w http.ResponseWriter, r *http.Request) {
 	}
 	answer, err := s.readEvalList(r.Context(), request, time.Now().UTC())
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, answer)
@@ -900,7 +897,7 @@ func evalProjectsIn(ctx context.Context, tx pgx.Tx, named []string) ([]string, e
 	var projects []string
 	for _, key := range named {
 		if !slices.Contains(keys, key) {
-			return nil, errorf(http.StatusNotFound, "PROJECT_NOT_FOUND", "no project has the key %q", key)
+			return nil, errorf(apicode.ProjectNotFound, "no project has the key %q", key)
 		}
 		if !slices.Contains(projects, key) {
 			projects = append(projects, key)
@@ -1203,7 +1200,7 @@ func (s *server) getProjectEval(w http.ResponseWriter, r *http.Request) {
 	}
 	read, err := parseEvalReadQuery(r.URL.Query(), evalDetailQueryKeys)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	ctx := r.Context()
@@ -1212,31 +1209,31 @@ func (s *server) getProjectEval(w http.ResponseWriter, r *http.Request) {
 	evalID := evals.EvalID(project, slug)
 	snapshot, err := store.ForConcurrentRead(ctx)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	tx, err := registry.BeginSnapshot(snapshot)
 	if err != nil {
-		s.writeHandlerError(w, fmt.Errorf("begin the read of eval %s: %w", evalID, err))
+		s.writeHandlerError(w, r, fmt.Errorf("begin the read of eval %s: %w", evalID, err))
 		return
 	}
 	defer tx.Rollback(snapshot)
 	if _, err := s.loadProject(snapshot, tx, project); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	entry, versions, found, err := evals.EvalVersionsIn(snapshot, tx, evalID, read.limit, read.offset)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if !found {
-		s.writeHandlerError(w, evalNotFound(project, slug))
+		s.writeHandlerError(w, r, evalNotFound(project, slug))
 		return
 	}
 	deployRepos, err := evals.DeployReposIn(snapshot, tx)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	answer := evalDetailResponse{
@@ -1266,7 +1263,7 @@ func (s *server) getProjectEval(w http.ResponseWriter, r *http.Request) {
 			return err
 		},
 	); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	newest, freshness := values.items()
@@ -1290,7 +1287,7 @@ func (s *server) getProjectEval(w http.ResponseWriter, r *http.Request) {
 
 // evalNotFound is the 404 EVAL_NOT_FOUND of a slug no eval of project holds.
 func evalNotFound(project, slug string) error {
-	return errorf(http.StatusNotFound, codeEvalNotFound, "project %s holds no eval %q", project, slug)
+	return errorf(apicode.EvalNotFound, "project %s holds no eval %q", project, slug)
 }
 
 // writeEvalError answers err: a registry refusal (*evals.Error) as its own body, {code, error}
@@ -1299,10 +1296,10 @@ func evalNotFound(project, slug string) error {
 // idempotency key keeps stays within the statement bound whatever the body; 404 for a project no
 // row holds, 409 for a project whose `evals-md` slug names a file and 400 for every other;
 // anything else as writeHandlerError does.
-func (s *server) writeEvalError(w http.ResponseWriter, err error) {
+func (s *server) writeEvalError(w http.ResponseWriter, r *http.Request, err error) {
 	var refused *evals.Error
 	if !errors.As(err, &refused) {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	status := http.StatusBadRequest
@@ -1334,22 +1331,22 @@ func (s *server) logEvalReadings(w http.ResponseWriter, r *http.Request) {
 	}
 	query := r.URL.Query()
 	if err := undeclaredQueryKey(query, nil); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if err := repeatedQueryKey(query, []string{evalSessionQueryKey}); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if _, present, _ := requestKeyHeader(r); !present {
-		writeError(w, codeIdempotencyKeyRequired, http.StatusBadRequest, fmt.Sprintf(
+		writeError(w, r, apicode.IdempotencyKeyRequired, fmt.Sprintf(
 			"a readings write names its intent in an %s header, so a retry is answered with the first write's answer rather than stored twice",
 			contracts.IdempotencyKeyHeader))
 		return
 	}
 	var body evalReadingsBody
 	if _, err := decodeEvalBody(r, &body, evalReadingsBodyKeys); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	actor, ok := s.requireActor(w, r, body.Actor)
@@ -1360,7 +1357,7 @@ func (s *server) logEvalReadings(w http.ResponseWriter, r *http.Request) {
 		Project: r.PathValue("key"), Slug: r.PathValue("slug"), Rows: body.Readings, Caller: actor, BuiltBy: s.deps.Build,
 	})
 	if err != nil {
-		s.writeEvalError(w, err)
+		s.writeEvalError(w, r, err)
 		return
 	}
 	stored := len(written.Readings)
@@ -1370,7 +1367,7 @@ func (s *server) logEvalReadings(w http.ResponseWriter, r *http.Request) {
 	}
 	listed, err := answerPrefix(answer, written.Readings)
 	if err != nil {
-		s.writeHandlerError(w, fmt.Errorf("encode the answer of a readings write of %d readings: %w", stored, err))
+		s.writeHandlerError(w, r, fmt.Errorf("encode the answer of a readings write of %d readings: %w", stored, err))
 		return
 	}
 	answer.Items, answer.Limit = listed, len(listed)
@@ -1386,7 +1383,7 @@ func (s *server) refuseReadingChange(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Allow", "")
-	writeError(w, codeReadingAppendOnly, http.StatusMethodNotAllowed,
+	writeError(w, r, apicode.ReadingAppendOnly,
 		"a reading is append-only: a correction is a new reading, POSTed to the eval's readings with replaces naming the reading it corrects")
 }
 
@@ -1410,7 +1407,7 @@ func (s *server) registerEval(w http.ResponseWriter, r *http.Request) {
 	}
 	change, supplied, err := decodeEvalRegistration(r)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	actor, ok := s.requireActor(w, r, supplied)
@@ -1420,7 +1417,7 @@ func (s *server) registerEval(w http.ResponseWriter, r *http.Request) {
 	change.Project, change.Caller = r.PathValue("key"), actor
 	registered, err := s.registry().Register(r.Context(), change)
 	if err != nil {
-		s.writeEvalError(w, err)
+		s.writeEvalError(w, r, err)
 		return
 	}
 	status := http.StatusOK
@@ -1433,7 +1430,7 @@ func (s *server) registerEval(w http.ResponseWriter, r *http.Request) {
 	}
 	listed, err := answerPrefix(answer, registered.Series)
 	if err != nil {
-		s.writeHandlerError(w, fmt.Errorf("encode the answer of a register write of %s: %w", registered.Definition.EvalID, err))
+		s.writeHandlerError(w, r, fmt.Errorf("encode the answer of a register write of %s: %w", registered.Definition.EvalID, err))
 		return
 	}
 	answer.Items[0].Series = listed
@@ -1483,7 +1480,7 @@ func decodeEvalRegistration(r *http.Request) (evals.Registration, *model.Actor, 
 	}
 	var named map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &named); err != nil {
-		return evals.Registration{}, nil, errorf(http.StatusBadRequest, "INVALID_JSON", "invalid JSON body: %v", err)
+		return evals.Registration{}, nil, errorf(apicode.InvalidJSON, "invalid JSON body: %v", err)
 	}
 	change := evals.Registration{
 		Slug:            input.Slug,
@@ -1513,7 +1510,7 @@ func decodeEvalRegistration(r *http.Request) (evals.Registration, *model.Actor, 
 	if len(input.Series) > 0 {
 		var namedSeries []map[string]json.RawMessage
 		if err := json.Unmarshal(named["series"], &namedSeries); err != nil {
-			return evals.Registration{}, nil, errorf(http.StatusBadRequest, "INVALID_JSON", "invalid JSON body: series: %v", err)
+			return evals.Registration{}, nil, errorf(apicode.InvalidJSON, "invalid JSON body: series: %v", err)
 		}
 		for index, series := range input.Series {
 			keys := namedSeries[index]

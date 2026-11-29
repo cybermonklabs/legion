@@ -23,7 +23,7 @@ The window and filters in the old address are kept, so an old link shows the sam
 ## Delivery settings
 
 Each project holds its own delivery settings.
-Its **Settings** tab, `/projects/<KEY>/settings`, edits them through `GET` and `PUT /api/v1/projects/{key}/settings/delivery`.
+Its **Settings** tab, `/projects/<KEY>/settings`, edits them through `GET` and `PUT /api/v2/projects/{key}/settings/delivery`.
 They are:
 
 - **Delivery**, on or off.
@@ -50,7 +50,7 @@ They are:
 
 A repository is the deploy source of one delivery-on project at most, and of one source of that project, so each repository has one rule and one owner.
 The save checks this under a lock of each repository involved, taken in name order, so two saves cannot both take one repository.
-A move of the default repository of a delivery-on project whose `github_workflow` source names no repository, and so reads the default, is held to the same rule: `PUT /api/v1/projects/{key}/default-repository` refuses a move onto a repository that another delivery-on project's source reads or that another source of the project names (`409 DELIVERY_REPOSITORY_SHARED`), and refuses to clear it (`409 DELIVERY_NEEDS_REPOSITORY`).
+A move of the default repository of a delivery-on project whose `github_workflow` source names no repository, and so reads the default, is held to the same rule: `PATCH /api/v2/projects/{key}` with `default_repository`, and the deprecated `PUT /api/v1/projects/{key}/default-repository`, refuse a move onto a repository that another delivery-on project's source reads or that another source of the project names (`409 DELIVERY_REPOSITORY_SHARED`), and refuse to clear it (`409 DELIVERY_NEEDS_REPOSITORY`).
 Any other project moves its default repository freely.
 
 A save replaces the project's sources.
@@ -84,7 +84,7 @@ An agent whose credential proves no session opens the tab at `/projects/<KEY>/se
 Opened with neither, the tab sends no save: **Save delivery settings** says to open the page with `?session=<your session>`, since Dispatch would refuse the save `400 ACTOR_KIND`.
 The agent's shell has no **Sign out** and no **Settings** link, and shows none of a person's own lists (the Inbox's asks and threads, pinned issues and pinned agents), since each needs a person's sign-in or the `person` scope.
 
-The deployment-wide delivery record of the release before this one, `GET` and `PUT /api/v1/settings/delivery`, still answers for one release, because a route is removed only in the release after the one that stops calling it; nothing in the web app calls it, this release reads that record nowhere else, and the next release removes the route.
+The deployment-wide delivery record of the release before this one, `GET` and `PUT /api/v2/settings/delivery`, still answers for one release, because a route is removed only in the release after the one that stops calling it; nothing in the web app calls it, this release reads that record nowhere else, and the next release removes the route.
 
 ## The window and filters
 
@@ -181,7 +181,7 @@ The three failure measures follow the UTC days the window touches, and no filter
 
 Each card judges the eval of the project whose tab it is on, so a change to that eval's target, to whether the target itself counts as met, or to the statistics it judges moves the card's verdict and its label.
 A project sets the targets of its delivery evals on its settings tab (Delivery settings, above).
-Each project's evals start with these targets, and `GET /api/v1/delivery/measures` (For agents, below) takes them too where two or more projects own the deploy repositories, where no repository is read, and where that project has no such eval yet:
+Each project's evals start with these targets, and `GET /api/v2/delivery/measures` (For agents, below) takes them too where two or more projects own the deploy repositories, where no repository is read, and where that project has no such eval yet:
 
 | Figure | Eval | Target |
 | --- | --- | --- |
@@ -209,7 +209,7 @@ A coloured figure, and the value a coloured bar writes in its hover title, takes
 
 ## The record of deploys and failed changes
 
-Each project keeps one record of its deploys and failed changes, whatever wrote them: the table `production_events`, read and written through `/api/v1/projects/{key}/production-events` (For agents, below).
+Each project keeps one record of its deploys and failed changes, whatever wrote them: the table `production_events`, read and written through `/api/v2/projects/{key}/production-events` (For agents, below).
 A deploy row is one deploy that reached production.
 A failure row is one failure signal, and it names the deploy it blames, which may be a deploy row of any project.
 Each row carries `source_ref`, its writer's own key, and a project holds one row for each `source_ref`, so a signal that arrives twice writes one row.
@@ -224,7 +224,7 @@ Deploy rows come from two writers:
   A `dropped` row counts in no failure measure, and no signal finds it by a commit, a run or a pull request.
   Where the rule calls its run a deploy of the same project again, the row is `succeeded` again, and the failures it lost stay rejected until someone counts them again.
 
-- A system posts a deploy, `kind: deploy`, to `POST /api/v1/projects/{key}/production-events` with an agent or service token; its `source` is `api`.
+- A system posts a deploy, `kind: deploy`, to `POST /api/v2/projects/{key}/production-events` with an agent or service token; its `source` is `api`.
 
 Failure rows come from five signals.
 A project's failure measures count each signal where the project has the failure source named beside it on, and a person's flag under any failure source:
@@ -234,7 +234,7 @@ A project's failure measures count each signal where the project has the failure
   Its `source_ref` is `check:<check document id>/<check block id>@<deploy id>`: block ids are per document, so two documents' checks of one block id on one deploy write two rows.
   The result route writes it as soon as the result commits, and the production signals loop, which reads the `result.recorded` event, writes it where that write was lost.
   A result whose commit no deploy row holds yet makes its row when such a deploy row lands, and a result that no deploy ever ships makes none.
-  A retraction of the result (`POST /api/v1/results/{id}/retract`) rejects the row with the retraction's reason and actor, unless another `fail` of the same check that is not retracted, whose commit the same deploy first shipped, still stands behind it.
+  A retraction of the result (`PUT /api/v2/results/{id}/state` with `retracted`, or the deprecated `POST /api/v1/results/{id}/retract`) rejects the row with the retraction's reason and actor, unless another `fail` of the same check that is not retracted, whose commit the same deploy first shipped, still stands behind it.
 
 - `revert` (failure source `reverts`): a merged pull request of a source repository whose body says `Reverts <owner>/<repo>#<n>`, the line GitHub's revert button writes, whoever wrote it.
   The pull-request intake records the revert as it merges, and the reconcile's search records one the intake missed.
@@ -257,7 +257,7 @@ A project's failure measures count each signal where the project has the failure
 
 Every signal counts when it arrives, and no step waits for a person.
 A failure leaves the numbers only when it is rejected.
-A person or the project's controller rejects one with `PUT /api/v1/projects/{key}/production-events/{id}/state` and `{"state": "rejected", "reason": "…"}`.
+A person or the project's controller rejects one with `PUT /api/v2/projects/{key}/production-events/{id}/state` and `{"state": "rejected", "reason": "…"}`.
 The row stays, with the reason, who rejected it and when (`state_reason`, `state_by`, `state_at`), and `{"state": "counted", "reason": "…"}` puts it back with its own reason.
 A person is a credential that holds the `person` scope.
 The project's controller is the session that the project's Legion daemon names as its registered controller, calling with that session's own broker-issued token.
@@ -299,9 +299,9 @@ A default-repository move changes which projects count a deploy only after the r
 In the same pass it updates the affected projects' failure rows and figures.
 A source move, a repository's source moved to another project, or delivery turned off or on is published the same way: from that commit, the Evals page answers the periods the move touched from the day rows until the refresher has stored their figures again, so the numbers move once, to the new sources' values.
 
-`GET /api/v1/projects/{key}/evals/{slug}/items` of each of the three lists the rows of the record behind its numbers, `deploy` and `failure` rows, each with its `relation` to the numbers: `failed`, `restoring`, `deployed` or `blamed` for a deploy, and `counted`, `restored` or `not_restored` for a failure.
+`GET /api/v2/projects/{key}/evals/{slug}/items` of each of the three lists the rows of the record behind its numbers, `deploy` and `failure` rows, each with its `relation` to the numbers: `failed`, `restoring`, `deployed` or `blamed` for a deploy, and `counted`, `restored` or `not_restored` for a failure.
 
-`GET /api/v1/delivery/measures` shows the three for the UTC days the window touches, from the stored rows of the one project that has delivery on; the Evals tab shows each project's own.
+`GET /api/v2/delivery/measures` shows the three for the UTC days the window touches, from the stored rows of the one project that has delivery on; the Evals tab shows each project's own.
 Where two or more projects have delivery on, or that project's failure measures are off, the three read "no data" there, since a deploy that counts for two projects would count twice in a sum of theirs; each project's own evals still answer.
 A window that starts before that project's `failures_measured_since` reads "no data" there too, as its evals read it.
 
@@ -331,40 +331,41 @@ Each series of an eval read carries `via_repository`: how many of the rows its w
 
 ## For agents
 
-The Evals tab reads `GET /api/v1/projects/{key}/evals` (the project's evals, their numbers and their verdicts), `GET /api/v1/projects/{key}/evals/{slug}/items` (the rows behind a number), `GET /api/v1/projects/{key}/timeline` (the merge timeline) and `GET /api/v1/projects/{key}/deploy-runs/{id}` (a run's details), the first three through the live views `evals`, `items` and `project-timeline`, and an agent reads the same routes.
-The routes the Delivery and Pipeline pages read, `GET /api/v1/delivery/measures`, `GET /api/v1/delivery/timeline`, `GET /api/v1/delivery/pipeline` and `GET /api/v1/delivery/runs/{id}`, still answer for one release, for the pages of the release before this one that are still open; no page of this release reads them, and the next release removes them.
+The Evals tab reads `GET /api/v2/projects/{key}/evals` (the project's evals, their numbers and their verdicts), `GET /api/v2/projects/{key}/evals/{slug}/items` (the rows behind a number), `GET /api/v2/projects/{key}/timeline` (the merge timeline) and `GET /api/v2/projects/{key}/deploy-runs/{id}` (a run's details), the first three through the live views `evals`, `items` and `project-timeline`, and an agent reads the same routes.
+The routes the Delivery and Pipeline pages read, `GET /api/v2/delivery/measures`, `GET /api/v2/delivery/timeline`, `GET /api/v2/delivery/pipeline` and `GET /api/v2/deploy-runs/{id}`, still answer for one release, for the pages of the release before this one that are still open; no page of this release reads them, and the next release removes them.
+Every `/api/v2` route this page names answers alike at the same path under the deprecated `/api/v1` until a deployment ends it ([The HTTP API](/legion/dispatch/running-dispatch/#the-http-api)), but those it names beside their own `/api/v1` route, and `GET /api/v2/deploy-runs/{id}`, which `/api/v1` serves as `GET /api/v1/delivery/runs/{id}`.
 
-`GET /api/v1/delivery/measures?from=<RFC 3339>&to=<RFC 3339>` answers the delivery figures, the targets, whether each is met, and the unowned P0 issues.
+`GET /api/v2/delivery/measures?from=<RFC 3339>&to=<RFC 3339>` answers the delivery figures, the targets, whether each is met, and the unowned P0 issues.
 Each target is `{"value", "inclusive", "direction", "judges"}`, or null when the eval's target is off: `inclusive` says whether the value itself is met, `direction` is the eval's, `higher_better` or `lower_better`, and `judges` lists the statistics the verdict judges, each `<series>.<stat>`, in the order they are judged (the eval's `target_judges`, or its primary series' headline statistic when it names none).
 Each verdict under `status` is true, false, or null when there is no target or nothing to judge.
-The verdicts are the eval's own, judged by the same code as `GET /api/v1/projects/{key}/evals`.
+The verdicts are the eval's own, judged by the same code as `GET /api/v2/projects/{key}/evals`.
 One of them is the verdict of one statistic the eval's target judges rather than of all of them: `merge_to_production_median` is the median's (`minutes.median` of `merge-to-production`), null where the eval's `judges` do not name that statistic, and with the catalogue's judges it has a verdict.
 The route takes the timeline's parameters: `from` and `to` (the last seven days when both are left out, at most 84 days apart), `q` for the search, and any filter repeated for several values, such as `&repo=acme/widgets&priority=P0`.
 `from`, `to` and `q`, and the Pipeline route's `at`, take one value each, and a query naming one of them twice is `400 INVALID_QUERY`, as it is on the eval routes.
 Any signed-in person or agent token reads it.
-`GET /api/v1/delivery/timeline` carries the same answer as its `measures` for its own window and filters, so an agent reading both needs only the timeline.
+`GET /api/v2/delivery/timeline` carries the same answer as its `measures` for its own window and filters, so an agent reading both needs only the timeline.
 The routes and the live views compute from the same stored facts with the same code, so they agree.
 The three failure measures are `change_failure_rate` (`{failed, total, rate}`), `failed_deployment_recovery` (`{n, median_minutes, not_restored}`) and `deployment_rework_rate` (`{restoring, total, rate}`).
 Where no stored day row of a measure's eval holds a part of the window, it reads "no data" with no verdict (The failure measures, above): `failed_deployment_recovery` and `deployment_rework_rate` are null, and `change_failure_rate` is still an object, with `failed`, `total` and `rate` null.
 While a release rolls, the Delivery page of the release before this one is still served, and it reads three members of `measures` with no null guard.
 So the answer keeps `change_failure_rate.per_pr` and `change_failure_rate.per_deploy`, and `time_to_restore`, as objects whose every leaf is null in every window: no release counts what they held, and nothing computes them.
 `time_to_restore` is not the recovery time, which is `failed_deployment_recovery`.
-No reader reads a figure from those members, and they are removed in the next release, with `GET` and `PUT /api/v1/settings/delivery`.
-A project's own figures, its failure measures among them, are its evals: `GET /api/v1/projects/{key}/evals`.
+No reader reads a figure from those members, and they are removed in the next release, with `GET` and `PUT /api/v2/settings/delivery`.
+A project's own figures, its failure measures among them, are its evals: `GET /api/v2/projects/{key}/evals`.
 
 The record has three routes, each of a project:
 
-- `GET /api/v1/projects/{key}/production-events` reads one page of the project's rows, `{items, total, limit, offset}`, newest first: a deploy by its `finished_at` and a failure by its `detected_at`, in `[from, to)` (the last seven days by default, at most 84).
+- `GET /api/v2/projects/{key}/production-events` reads one page of the project's rows, `{items, total, limit, offset}`, newest first: a deploy by its `finished_at` and a failure by its `detected_at`, in `[from, to)` (the last seven days by default, at most 84).
   `kind`, `state` and `deploy_id` keep the deploys or the failures, the counted or the rejected rows, and the failures that blame one deploy.
   Every reader of the project reads it, a read-only token included.
 
-- `POST /api/v1/projects/{key}/production-events` writes one deploy or failure, `{kind, source_ref, environment?, status?, url?, started_at?, finished_at?, detected_at?, repo?, commits?, pull_requests?, deploy_id?, commit_sha?, note?, actor?}`, and takes OpenTelemetry's `deployment.environment.name`, `deployment.status` and `cicd.pipeline.run.url.full` for `environment`, `status` and `url` (one name of a field, or both alike) and `cicd.pipeline.run.id` for a failure's GitHub run.
+- `POST /api/v2/projects/{key}/production-events` writes one deploy or failure, `{kind, source_ref, environment?, status?, url?, started_at?, finished_at?, detected_at?, repo?, commits?, pull_requests?, deploy_id?, commit_sha?, note?, actor?}`, and takes OpenTelemetry's `deployment.environment.name`, `deployment.status` and `cicd.pipeline.run.url.full` for `environment`, `status` and `url` (one name of a field, or both alike) and `cicd.pipeline.run.id` for a failure's GitHub run.
   It answers `201` with the new row, or `200` with the row the project already holds under that `source_ref`, writing nothing.
   A deploy needs `finished_at`, and only an agent or service token posts one: a credential that holds the `person` scope is refused `403 PRODUCTION_EVENT_DEPLOY_FORBIDDEN`.
   A failure names the deploy it blames, a deploy row of any project, one way, by `deploy_id`, by `cicd.pipeline.run.id` with `repo`, or by `commit_sha`, and one no deploy row matches is `409 PRODUCTION_EVENT_NO_DEPLOY`.
   A system's post needs `source_ref`, and a field no row can hold is `400 PRODUCTION_EVENT_INPUT`, naming it.
 
-- `PUT /api/v1/projects/{key}/production-events/{id}/state` rejects, counts again or restores one failure, `{state, reason, restored_by_deploy?}` (The record of deploys and failed changes, above), and answers the row.
+- `PUT /api/v2/projects/{key}/production-events/{id}/state` rejects, counts again or restores one failure, `{state, reason, restored_by_deploy?}` (The record of deploys and failed changes, above), and answers the row.
   A row the project does not hold is `404 PRODUCTION_EVENT_NOT_FOUND`, a deploy's row or a reject without a reason `400 PRODUCTION_EVENT_STATE_INPUT`, and a `restored_by_deploy` that is no deploy row `409 PRODUCTION_EVENT_NO_DEPLOY`.
 
 Each of the three answers `404 PROJECT_NOT_FOUND` for no such project, and a credential the broker scoped to another project is refused either write with `403 PROJECT_SCOPE`.
@@ -379,7 +380,7 @@ Every client message is one JSON object:
 
 `sub` identifies that subscription in every response.
 `unsubscribe` with the same `sub` ends it.
-A delivery view is `timeline` or `measures` with its window and GET-route query; `pipeline` with an optional `at`; `legion` with the `project` whose Legion board it shows (the body of `GET /api/v1/projects/{key}/legion/board`) and nothing else; `evals` with the `project` whose evals it shows, its window, and the query `GET /api/v1/projects/{key}/evals` would be sent without `from` and `to` (`compare_from` and `compare_to`, `repo`, `kind`, `limit`, `offset`); or `items` with the `project` and the `slug` of the eval whose rows it shows, its window, and the query `GET /api/v1/projects/{key}/evals/{slug}/items` would be sent without `from` and `to` (`compare_from` and `compare_to`, `series`, `row_kind`, `row`, `repo`, `sort`, `limit`, `offset`).
+A delivery view is `timeline` or `measures` with its window and GET-route query; `pipeline` with an optional `at`; `legion` with the `project` whose Legion board it shows (the body of `GET /api/v2/projects/{key}/legion/board`) and nothing else; `evals` with the `project` whose evals it shows, its window, and the query `GET /api/v2/projects/{key}/evals` would be sent without `from` and `to` (`compare_from` and `compare_to`, `repo`, `kind`, `limit`, `offset`); or `items` with the `project` and the `slug` of the eval whose rows it shows, its window, and the query `GET /api/v2/projects/{key}/evals/{slug}/items` would be sent without `from` and `to` (`compare_from` and `compare_to`, `series`, `row_kind`, `row`, `repo`, `sort`, `limit`, `offset`).
 A delivery view may resume with `{"seq":"…","revs":{…}}`.
 An event-feed view is `{"kind":"events"}` and resumes with `{"since":"<event id>"}`.
 An agent view is `{"kind":"agent","session_id":"<uuid>"}` and never has a resume.
@@ -444,7 +445,8 @@ Each of these is a usage error: the probe writes `--reconnect-spread-ms is a num
 Of what this section says of the probe's lines and of `--reconnect-spread-ms`, these rest on a reading of the probe's code alone, because no row of its test drives or reads them: that a frame's line carries `at`; what it says of the silent socket; that an `open` line comes only for a connection the probe still holds; that the connection held when the watch ends writes no close line when it had not yet opened; that a negative value and one that is not a number are refused; and the usage error's text after `--reconnect-spread-ms`.
 
 A session group's Parent agent value is `group:<id>`, so a rename keeps every filter and link that names it; the timeline's `session_groups` lists every group with its name and sessions, beside `session_titles` and `session_pr_counts` for the window's sessions.
-`POST /api/v1/delivery/session-groups` (`{name, sessions}`) makes a group, `PATCH /api/v1/delivery/session-groups/{id}` (`{name?, add?, remove?}`) changes one, and `DELETE` removes it.
+`POST /api/v2/session-groups` (`{name, sessions}`) makes a group, `PATCH /api/v2/session-groups/{id}` (`{name?, add?, remove?}`) changes one, and `DELETE` removes it; a `PATCH` or `DELETE` whose id names no group answers `404 SESSION_GROUP_NOT_FOUND`.
+`/api/v1` serves them as `/api/v1/delivery/session-groups` until it ends, where such an id answers `404 NOT_FOUND` and one that is not a UUID `400 SESSION_GROUP_ID_INPUT`.
 Any signed-in person or agent token may write them.
 A session another group holds is `409 SESSION_IN_GROUP`, a name another group has `409 SESSION_GROUP_NAME_TAKEN`, and a name that is the title of a session outside the group `409 SESSION_GROUP_NAME_IS_SESSION_TITLE`, each naming what it refers to.
 The [HTTP API reference](/legion/dispatch/reference/api/) lists them with every other route.
@@ -483,8 +485,8 @@ Only jobs of runs that ended in success or failure are counted.
 **PR CI: jobs that failed in the last 24 hours** lists every job that failed in a run completed in the 24 hours before the window ends, most failures first, with how many of its results there failed and a link to the run of its latest failure.
 A cancelled run's jobs are not counted, and neither is the roll-up job a deploy source names, which only reports the other jobs' result and fails whenever any of them does, nor a notification or guard step.
 
-For agents, each chart is the eval of its slug (`pr-ci`, `staging-e2e`, `staging-deploy`, `production-deploy`) in `GET /api/v1/projects/{key}/evals?kind=ci`, and the two lists are `GET /api/v1/projects/{key}/evals/pr-ci/items` with `sort=median` and `sort=failures`.
-`GET /api/v1/delivery/pipeline`, the Pipeline page's route, still answers the seven days' numbers for one release (For agents, above).
+For agents, each chart is the eval of its slug (`pr-ci`, `staging-e2e`, `staging-deploy`, `production-deploy`) in `GET /api/v2/projects/{key}/evals?kind=ci`, and the two lists are `GET /api/v2/projects/{key}/evals/pr-ci/items` with `sort=median` and `sort=failures`.
+`GET /api/v2/delivery/pipeline`, the Pipeline page's route, still answers the seven days' numbers for one release (For agents, above).
 Its optional `at` (RFC 3339) names the day the seven days end on and the moment the failing jobs look back from; left out, it is now.
 `pr_checks.slowest_min_results` is the number of timed results a job needed to be ranked among the slowest, `targets` holds the same targets as the measures route, and `status` the verdicts of its two lead-time cards.
 Any signed-in person or agent token reads it.

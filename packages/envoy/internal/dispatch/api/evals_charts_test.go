@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/evals"
 	"github.com/sjawhar/envoy/internal/dispatch/evals/charts"
@@ -356,8 +357,8 @@ func TestAChartsWriteByATokenOfAnotherProjectIsRefused(t *testing.T) {
 		return response.Code, decodeBody[evalRefusal](t, response)
 	}
 	status, refused := send("OTH", "charts-oth")
-	if status != http.StatusForbidden || refused.Code != codeProjectScope {
-		t.Fatalf("the token's write to OTH answers %d %s %q, want 403 %s", status, refused.Code, refused.Error, codeProjectScope)
+	if status != http.StatusForbidden || refused.Code != apicode.ProjectScope.V1Name() {
+		t.Fatalf("the token's write to OTH answers %d %s %q, want 403 %s", status, refused.Code, refused.Error, apicode.ProjectScope.V1Name())
 	}
 	versions := countRows(t, rig.database, `select count(*) from eval_versions where eval_id = 'OTH/wait-time'`)
 	var kept bool

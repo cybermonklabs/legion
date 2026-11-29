@@ -19,6 +19,7 @@ import (
 
 	"github.com/swaggest/jsonschema-go"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/evals"
@@ -227,8 +228,8 @@ func TestEveryLiveKindDeclaresItsBehaviourOnItsEntry(t *testing.T) {
 	if projectTimeline.unownedP0 || len(projectTimeline.evalVersions) > 0 {
 		t.Errorf("project-timeline: unownedP0 = %t, evalVersions = %v; want neither, since it carries no measures", projectTimeline.unownedP0, projectTimeline.evalVersions)
 	}
-	if code, _, refused := projectTimeline.reads.refusal(delivery.ErrNoSettings); !refused || code != deliveryNotConfiguredCode {
-		t.Errorf("project-timeline: a deployment with no delivery settings is refused %q (%t), want %s", code, refused, deliveryNotConfiguredCode)
+	if code, _, refused := projectTimeline.reads.refusal(delivery.ErrNoSettings); !refused || code != apicode.DeliveryNotConfigured.V1Name() {
+		t.Errorf("project-timeline: a deployment with no delivery settings is refused %q (%t), want %s", code, refused, apicode.DeliveryNotConfigured.V1Name())
 	}
 	for _, kind := range []string{deliveryLiveTimeline, deliveryLiveMeasures, deliveryLivePipeline} {
 		if deliveryLiveKinds[kind].namesProject() {
@@ -1320,8 +1321,8 @@ func TestTheLiveFixturesAreWhatTheDiffWrites(t *testing.T) {
 			Stale:     deliveryReconciledSources,
 		},
 		"error.json": LiveError{
-			Type: "error", Sub: "timeline-1", Code: deliveryNotConfiguredCode,
-			Message: deliveryNotConfiguredMessage,
+			Type: "error", Sub: "timeline-1", Code: apicode.DeliveryNotConfigured.V1Name(),
+			Message: deliveryNotConfigured(apiV2),
 		},
 		"events_start.json":            liveEventsStart("events-1", 41, true),
 		"event.json":                   event,
