@@ -96,7 +96,7 @@ func (h *harness) headWithStatuses(permissions map[string]string, statuses ...ob
 		checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-17T05:00:00Z"),
 	)
 	h.github.setCheckSuites(gitHubRepository, headSHA,
-		checkSuite(900, "completed", "success", otherApp, "2026-11-17T05:00:05Z"),
+		checkSuite(900, "completed", "success", actionsApp, "2026-11-17T05:00:05Z"),
 	)
 	h.github.setStatuses(gitHubRepository, headSHA, statuses...)
 }
@@ -405,7 +405,7 @@ func TestReconcileKeepsAHeadsChecksWhenItsStatusesAreRefused(t *testing.T) {
 				atHead(gitHubRepository, pull.sha, checkRun(10+pull.number, "ci-ok", "completed", "success", otherApp, "2026-11-17T05:00:00Z")),
 			)
 			h.github.setCheckSuites(gitHubRepository, pull.sha,
-				atHead(gitHubRepository, pull.sha, checkSuite(900, "completed", "success", otherApp, "2026-11-17T05:00:05Z")),
+				atHead(gitHubRepository, pull.sha, checkSuite(900, "completed", "success", actionsApp, "2026-11-17T05:00:05Z")),
 			)
 			h.github.setStatuses(gitHubRepository, pull.sha, commitStatus(100+pull.number, "ci/build", "failure", "2026-11-17T05:01:00Z"))
 		}

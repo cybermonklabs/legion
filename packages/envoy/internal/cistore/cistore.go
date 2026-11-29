@@ -1265,15 +1265,6 @@ func (s *Store) markOverflowed(key string) error {
 	return err
 }
 
-// githubActionsAppID is the id of the GitHub App GitHub Actions runs as (15368), the same on every
-// repository. An Actions suite that is not completed holds the head, run or none (suiteHolds). No
-// path records such a suite, before or after this change: a repository or organization webhook
-// receives only completed check suites, a check_run delivery records its run and not its suite,
-// and Dispatch's CI reconcile skips every suite that is not completed. So the rule guards only a
-// record written before this change, should one hold such a suite. Keeping a head from settling
-// before its workflow's first run is a separate change.
-const githubActionsAppID = "15368"
-
 // settlementReady reports whether st can settle: every check it holds is terminal, one check has
 // a run id, no suite holds it (suiteHolds), and the record holds every check of its commit, which
 // an overflowed one does not.
@@ -1292,13 +1283,15 @@ func settlementReady(st State) bool {
 	return true
 }
 
-// suiteHolds reports whether suite holds its head from settling: it is not completed, and it is
-// GitHub Actions' (githubActionsAppID) or the record names no App for it, which fails safe, since
-// such a suite may be Actions'; no writer records one today. Every recorded run holds the head
-// until it finishes, whatever its suite (terminal). Another App's suite that is not completed
-// holds nothing: GitHub creates a suite for each App that may write checks, on every push,
-// whether or not the App ever adds a run, and a suite completes only through its runs, so the
-// suite of an App that adds none stays queued for ever.
+// suiteHolds reports whether suite holds its head from settling: it is not completed, and its App
+// can hold a head (contracts.GithubSuiteCanHold): GitHub Actions' (contracts.GithubActionsAppID),
+// or the record names no App for it, which fails safe, since such a suite may be Actions'; no
+// writer records one today. Every recorded run holds the head until it finishes, whatever its
+// suite (terminal). Another App's suite that is not completed holds nothing: GitHub creates a
+// suite for each App that may write checks, on every push, whether or not the App ever adds a run,
+// and a suite completes only through its runs, so the suite of an App that adds none stays queued
+// for ever. Neither writer records another App's suite now (contracts.GithubSuiteCanHold), so
+// only a record written before that holds one.
 //
 // No new suite that is not completed enters a record: the webhook route takes no requested or
 // rerequested check_suite delivery (contracts.GithubCIObservations), which is the only delivery
@@ -1310,7 +1303,7 @@ func suiteHolds(suite Suite) bool {
 	if suite.Status == "completed" {
 		return false
 	}
-	return suite.AppID == "" || suite.AppID == githubActionsAppID
+	return contracts.GithubSuiteCanHold(suite.AppID)
 }
 
 // hasCheckRunID reports whether one of st's checks has a run id; a record whose checks have none

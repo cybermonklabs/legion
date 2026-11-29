@@ -376,9 +376,12 @@ is the listener's `ENVOY_REVIEWER_APP_ID` and Dispatch's `DISPATCH_REVIEWER_APP_
 because with `DISPATCH_REVIEWER_APP_ID` unset Dispatch's CI reconcile pass records no `tester` or
 `architect` check run. The id of the App that writes `legion-verdict` is the listener's
 `ENVOY_VERDICT_APP_ID` and Dispatch's `DISPATCH_VERDICT_APP_ID`; set both to one value, because
-the listener leaves that App's check suites out of the CI record and Dispatch's CI reconcile pass
-would otherwise write the App's completed suite back, which publishes a settled head a second
-time. Store the private keys where `github_apps.<role>` and
+each leaves that App's check suites out of the CI record. Whatever those two settings hold, the
+listener and Dispatch's CI reconcile pass both record only the check suites whose App can hold a
+head: GitHub Actions' (App 15368) or a suite that names no App, by the suite's own `app.id`. Any
+other App's suite, the Envoy App's own among them, is left out, because written into a settled
+record it would publish the head a second time; every check run is still recorded. Store the
+private keys where `github_apps.<role>` and
 Dispatch read them, delete the files, then install every App from
 `https://github.com/apps/<slug>/installations/new` on the same repositories.
 

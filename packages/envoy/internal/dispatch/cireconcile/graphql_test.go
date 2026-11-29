@@ -403,7 +403,7 @@ func (f *fakeGitHub) checkSuiteNodes(repository, sha string, all bool) map[strin
 		}
 		nodes = append(nodes, map[string]any{
 			"databaseId": held.suite["id"],
-			"app":        map[string]any{"databaseId": nested(held.suite, "app")["id"]},
+			"app":        suiteApp(held.suite),
 			"status":     enum(held.suite["status"]),
 			"conclusion": enum(held.suite["conclusion"]),
 			"updatedAt":  nullable(held.suite["updated_at"]),
@@ -417,6 +417,16 @@ func (f *fakeGitHub) checkSuiteNodes(repository, sha string, all bool) map[strin
 		"pageInfo": map[string]any{"hasNextPage": len(groups) > suitesPerQuery},
 		"nodes":    nodes,
 	}
+}
+
+// suiteApp is a suite's app as GitHub's GraphQL answers it: null for a suite that names no App,
+// which the pass then records with no App, as the REST listing's suite with no app field.
+func suiteApp(suite object) any {
+	id, named := nested(suite, "app")["id"]
+	if !named {
+		return nil
+	}
+	return map[string]any{"databaseId": id}
 }
 
 // statusNode is one commit's status field as GitHub answers it: null for a commit no status was

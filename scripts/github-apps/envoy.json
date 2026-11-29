@@ -2,19 +2,21 @@
   "url": "https://github.com/cybermonklabs/legion",
   "default_permissions": {
     "actions": "read",
-    "checks": "read",
+    "checks": "write",
     "contents": "read",
     "issues": "read",
+    "merge_queues": "read",
     "metadata": "read",
     "pull_requests": "read",
     "statuses": "read"
   },
-  "description": "Envoy and Dispatch: delivers repository webhooks to the Envoy listener and reads GitHub for Dispatch.",
+  "description": "Envoy and Dispatch: delivers repository webhooks to the Envoy listener, reads GitHub for Dispatch, and posts the merge window's check run.",
   "default_events": [
     "check_run",
     "check_suite",
     "issues",
     "issue_comment",
+    "merge_group",
     "pull_request",
     "pull_request_review",
     "pull_request_review_comment",

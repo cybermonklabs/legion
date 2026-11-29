@@ -501,13 +501,21 @@ func (r *Reconciler) recordRuns(ctx context.Context, writer Writer, head pullHea
 	return len(runs), changed, true
 }
 
-// recordSuites writes each completed check suite of the pages GitHub answered 200 with, and
-// answers for the suites what record answers for the head. A suite is recorded only once it has
-// completed: a suite that is not completed can hold the head as a queued run does (cistore's
-// suiteHolds), and one left queued with no run of its own would hold it for ever. A suite that
-// is running holds the head through its runs only once GitHub has created them: between one job's
-// end and its dependants' runs a record of finished runs is ready, and with ENVOY_CI_VERIFY on the
-// verify read holds its answer while such a suite runs (runningSuite).
+// recordSuites writes each completed check suite of the pages GitHub answered 200 with whose App
+// can hold a head, and answers for the suites what record answers for the head. A suite is
+// recorded only once it has completed: a suite that is not completed can hold the head as a
+// queued run does (cistore's suiteHolds), and one left queued with no run of its own would hold it
+// for ever. A suite that is running holds the head through its runs only once GitHub has created
+// them: between one job's end and its dependants' runs a record of finished runs is ready, and
+// with ENVOY_CI_VERIFY on the verify read holds its answer while such a suite runs
+// (runningSuite).
+//
+// A suite whose App cannot hold a head (contracts.GithubSuiteCanHold: any App but GitHub
+// Actions', of a suite that names one) is left out, as the listener leaves it out of the
+// record, by the App id of the suite object GitHub answers. The verdict App's suite is left out
+// too (contracts.VerdictAppsOwnSuite). Written here, either one's change to a settled record
+// re-arms it (cistore's rearm), and the head would be published a second time once the App's run
+// completes its suite: the merge window's App completes its own suite when it posts its run.
 func (r *Reconciler) recordSuites(ctx context.Context, writer Writer, head pullHead, pages []pageOf[object]) (wanted int, changedRecord, ok bool) {
 	ok = true
 	for _, page := range pages {
@@ -519,11 +527,7 @@ func (r *Reconciler) recordSuites(ctx context.Context, writer Writer, head pullH
 			if !mapped || observation.Status != "completed" {
 				continue
 			}
-			// The verdict App's suite is no CI result, and the listener leaves it out of the
-			// record (contracts.VerdictAppsOwnSuite). Written here, a change to a settled record
-			// re-arms it (cistore's rearm), and the head would be published a second time once
-			// the App's run completes its suite.
-			if contracts.VerdictAppsOwnSuite(observation, r.VerdictAppID) {
+			if !contracts.GithubSuiteCanHold(observation.AppID) || contracts.VerdictAppsOwnSuite(observation, r.VerdictAppID) {
 				continue
 			}
 			wanted++

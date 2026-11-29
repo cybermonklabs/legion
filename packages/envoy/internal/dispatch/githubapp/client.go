@@ -779,8 +779,20 @@ func (c *Client) RepositoryToken(ctx context.Context, owner, repo string) (strin
 // while a token lives, so a caller still meets a refused status read, which costs the head its
 // statuses alone.
 func (c *Client) RepositoryTokenWithStatuses(ctx context.Context, owner, repo string) (string, bool, error) {
+	token, permissions, err := c.RepositoryTokenWithPermissions(ctx, owner, repo)
+	if err != nil {
+		return "", false, err
+	}
+	return token, permissions.Statuses == "read" || permissions.Statuses == "write", nil
+}
+
+// RepositoryTokenWithPermissions is RepositoryToken with the permissions GitHub's access_tokens
+// answer named for that token, kept beside it in the one cache entry: what the token in hand
+// may do, which RepositoryTokenWithStatuses reads for Commit statuses and the merge window for
+// Checks.
+func (c *Client) RepositoryTokenWithPermissions(ctx context.Context, owner, repo string) (string, auth.AppPerms, error) {
 	if c == nil {
-		return "", false, ErrNoAppKey
+		return "", auth.AppPerms{}, ErrNoAppKey
 	}
 	name := owner + "/" + repo
 	installationID, err := c.repositories.get(ctx, name, func(ctx context.Context) (int64, error) {
@@ -788,15 +800,14 @@ func (c *Client) RepositoryTokenWithStatuses(ctx context.Context, owner, repo st
 		return installation.ID, err
 	})
 	if err != nil {
-		return "", false, err
+		return "", auth.AppPerms{}, err
 	}
 	minted, err := c.token(ctx, installationID)
 	if err != nil {
 		c.repositories.forget(name)
-		return "", false, err
+		return "", auth.AppPerms{}, err
 	}
-	statuses := minted.permissions.Statuses == "read" || minted.permissions.Statuses == "write"
-	return minted.token, statuses, nil
+	return minted.token, minted.permissions, nil
 }
 
 // installationRepositoriesPerPage is GitHub's own page size for GET /installation/repositories.
@@ -1138,9 +1149,10 @@ func (c *Client) doLimited(ctx context.Context, scope, method, target, authoriza
 
 // request performs one API call under scope asking for the accept media type and returns its
 // complete body when it fits within limit, status and headers. body is nil for every GET call;
-// GraphQL is this package's only POST with a body. A non-empty ifNoneMatch sends that ETag as
-// If-None-Match, so GitHub answers 304 Not Modified when its answer has not changed since the
-// caller read it, and charges the rate limit nothing for it; an empty one sends no such header.
+// a check run's create and patch (writeRepositoryJSON) carry one. A non-empty ifNoneMatch sends
+// that ETag as If-None-Match, so GitHub answers 304 Not Modified when its answer has not changed
+// since the caller read it, and charges the rate limit nothing for it; an empty one sends no such
+// header.
 //
 // It is send with GitHub's own REST limit read, once (keepAnsweredLimit). Every REST call of this
 // package goes through here but ReadPastHold's, which keeps the limit its answer names the same

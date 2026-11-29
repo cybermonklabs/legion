@@ -32,7 +32,7 @@ func TestAPassSettlesAHeadNoWebhookReached(t *testing.T) {
 		checkRun(2, "pr-title", "completed", "success", otherApp, "2026-11-05T03:01:10Z"),
 	)
 	h.github.setCheckSuites(gitHubRepository, headSHA,
-		checkSuite(900, "completed", "failure", otherApp, "2026-11-05T03:01:20Z"),
+		checkSuite(900, "completed", "failure", actionsApp, "2026-11-05T03:01:20Z"),
 	)
 	settlements := h.subscribe()
 
@@ -124,7 +124,7 @@ func TestAPassSettlesAHeadWhoseCompletionWebhookNeverCame(t *testing.T) {
 		checkRun(1, "ci-ok", "completed", "failure", otherApp, "2026-11-05T03:05:00Z"),
 	)
 	h.github.setCheckSuites(gitHubRepository, headSHA,
-		checkSuite(900, "completed", "failure", otherApp, "2026-11-05T03:05:10Z"),
+		checkSuite(900, "completed", "failure", actionsApp, "2026-11-05T03:05:10Z"),
 	)
 
 	h.pass()
@@ -185,9 +185,9 @@ func TestAPassReadsEachCoveredRepositoryOnce(t *testing.T) {
 	}
 }
 
-// A check suite of another App that is still queued, with no run of its own, is not recorded: a
-// record holding it would never settle, since cistore holds a head while any suite it holds is
-// not completed.
+// A check suite that is still queued, with no run of its own, is not recorded, even GitHub
+// Actions', whose completed suites the record keeps: a record holding it would never settle, since
+// cistore holds a head while an Actions suite it holds is not completed.
 func TestAQueuedSuiteIsNotRecordedAndTheHeadStillSettles(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, reviewerAppID)
@@ -197,8 +197,8 @@ func TestAQueuedSuiteIsNotRecordedAndTheHeadStillSettles(t *testing.T) {
 		checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:01:00Z"),
 	)
 	h.github.setCheckSuites(gitHubRepository, headSHA,
-		checkSuite(900, "completed", "success", otherApp, "2026-11-05T03:01:05Z"),
-		checkSuite(901, "queued", "", 4321, "2026-11-05T03:01:06Z"),
+		checkSuite(900, "completed", "success", actionsApp, "2026-11-05T03:01:05Z"),
+		checkSuite(901, "queued", "", actionsApp, "2026-11-05T03:01:06Z"),
 	)
 	settlements := h.subscribe()
 
@@ -262,7 +262,7 @@ func TestAPassOverRecordedChecksChangesNothing(t *testing.T) {
 	h.seedProjectDefault(rowRepository)
 	h.listHead()
 	run := checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:01:00Z")
-	suite := checkSuite(900, "completed", "success", otherApp, "2026-11-05T03:01:05Z")
+	suite := checkSuite(900, "completed", "success", actionsApp, "2026-11-05T03:01:05Z")
 	h.github.setCheckRuns(gitHubRepository, headSHA, run)
 	h.github.setCheckSuites(gitHubRepository, headSHA, suite)
 	settlements := h.subscribe()
@@ -425,7 +425,7 @@ func TestThePassLineCountsWhatThePassDid(t *testing.T) {
 		checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:01:00Z"),
 	)
 	h.github.setCheckSuites(gitHubRepository, headSHA,
-		checkSuite(900, "completed", "success", otherApp, "2026-11-05T03:01:05Z"),
+		checkSuite(900, "completed", "success", actionsApp, "2026-11-05T03:01:05Z"),
 	)
 
 	h.pass()
@@ -514,7 +514,7 @@ func TestThePassLineTellsItsPagesHeadsAndRecordsApart(t *testing.T) {
 		checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:01:00Z"),
 	)
 	h.github.setCheckSuites(gitHubRepository, headSHA,
-		checkSuite(900, "completed", "success", otherApp, "2026-11-05T03:01:05Z"),
+		checkSuite(900, "completed", "success", actionsApp, "2026-11-05T03:01:05Z"),
 	)
 	h.github.setCheckRuns(gitHubRepository, unchangedHeadSHA,
 		atHead(gitHubRepository, unchangedHeadSHA, checkRun(2, "build", "completed", "success", otherApp, "2026-11-05T03:01:10Z")),

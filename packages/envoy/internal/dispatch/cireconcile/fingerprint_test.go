@@ -102,7 +102,7 @@ func unchangingHeads(h *harness, count int64) []fakePull {
 	h.listHeads(pulls...)
 	for _, pull := range pulls {
 		h.github.setCheckSuites(gitHubRepository, pull.sha,
-			atHead(gitHubRepository, pull.sha, checkSuite(900, "completed", "success", otherApp, "2026-11-10T05:53:02Z")),
+			atHead(gitHubRepository, pull.sha, checkSuite(900, "completed", "success", actionsApp, "2026-11-10T05:53:02Z")),
 		)
 		h.github.setCheckRuns(gitHubRepository, pull.sha,
 			atHead(gitHubRepository, pull.sha, checkRun(100+pull.number, "ci-ok", "completed", "success", otherApp, "2026-11-10T05:53:00Z")),
@@ -196,7 +196,7 @@ func TestAHeadGitHubHasMoreForIsWrittenThroughTheFingerprint(t *testing.T) {
 	h.seedProjectDefault(rowRepository)
 	h.listHead()
 	h.github.setCheckSuites(gitHubRepository, headSHA,
-		checkSuite(900, "in_progress", "", otherApp, "2026-11-10T05:53:01Z"),
+		checkSuite(900, "in_progress", "", actionsApp, "2026-11-10T05:53:01Z"),
 	)
 	h.github.setCheckRuns(gitHubRepository, headSHA,
 		checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-10T05:53:00Z"),
@@ -208,7 +208,7 @@ func TestAHeadGitHubHasMoreForIsWrittenThroughTheFingerprint(t *testing.T) {
 	counted.forget()
 	// The second run ends, and the suite ends with it.
 	h.github.setCheckSuites(gitHubRepository, headSHA,
-		checkSuite(900, "completed", "success", otherApp, "2026-11-10T05:55:01Z"),
+		checkSuite(900, "completed", "success", actionsApp, "2026-11-10T05:55:01Z"),
 	)
 	h.github.setCheckRuns(gitHubRepository, headSHA,
 		checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-10T05:53:00Z"),

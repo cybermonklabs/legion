@@ -94,7 +94,7 @@ func (h *harness) answerNoRunWriteCarrying(check string, failures int) {
 }
 
 // A pass whose write of a head's runs failed writes nothing more of that head. The head settled
-// on its first run; GitHub then holds a queued run no webhook carried, and a suite of another App
+// on its first run; GitHub then holds a queued run no webhook carried, and a GitHub Actions suite
 // that has completed. The bus does not answer the write of the runs. Had the pass gone on to write
 // the completed suite, that write would re-arm the settled record, which holds the first run
 // alone, and the listener would settle the head again while GitHub runs the queued one. The next
@@ -117,7 +117,7 @@ func TestAPassWhoseRunWriteFailedWritesNothingMoreOfTheHead(t *testing.T) {
 		unfinished(checkRun(2, "test", "queued", "", otherApp, "2026-11-22T00:02:06Z")),
 	)
 	h.github.setCheckSuites(gitHubRepository, headSHA,
-		checkSuite(901, "completed", "success", 4321, "2026-11-22T00:02:07Z"),
+		checkSuite(901, "completed", "success", actionsApp, "2026-11-22T00:02:07Z"),
 	)
 	h.answerNoRunWriteCarrying("test", 1)
 
@@ -175,7 +175,7 @@ func TestAPassOverRunsNoWebhookCarriedSettlesNothingWhileGitHubStillRunsSome(t *
 		unfinished(checkRun(4, "lint", "in_progress", "", otherApp, "2026-11-22T00:02:07Z")),
 	)
 	h.github.setCheckSuites(gitHubRepository, headSHA,
-		checkSuite(900, "in_progress", "", otherApp, "2026-11-22T00:02:07Z"),
+		checkSuite(900, "in_progress", "", actionsApp, "2026-11-22T00:02:07Z"),
 	)
 
 	h.pass()
@@ -205,7 +205,7 @@ func TestAPassOverRunsNoWebhookCarriedSettlesNothingWhileGitHubStillRunsSome(t *
 		checkRun(4, "lint", "completed", "failure", otherApp, "2026-11-22T00:09:30Z"),
 	)
 	h.github.setCheckSuites(gitHubRepository, headSHA,
-		checkSuite(900, "completed", "failure", otherApp, "2026-11-22T00:09:30Z"),
+		checkSuite(900, "completed", "failure", actionsApp, "2026-11-22T00:09:30Z"),
 	)
 
 	h.pass()

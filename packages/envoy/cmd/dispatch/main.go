@@ -132,7 +132,8 @@ type bootConfig struct {
 	// VerdictAppID is DISPATCH_VERDICT_APP_ID, the id of the App that writes `legion-verdict`, as
 	// the text of the number GitHub's own objects carry it as. The CI reconcile pass leaves that
 	// App's check suites out of the record, as the listener does (ENVOY_VERDICT_APP_ID). Empty
-	// means the pass records every App's completed suite.
+	// leaves out no suite by this setting; set or empty, the pass records only the suites whose App
+	// can hold a head (contracts.GithubSuiteCanHold).
 	VerdictAppID string
 	// MergeWindowRepos is DISPATCH_MERGE_WINDOW_REPOS, the repositories whose merge window facts
 	// the intake records and the merge window reconcile reads (mergeWindowRepos); empty turns
@@ -1296,7 +1297,7 @@ func main() {
 			slog.Info("dispatch: the CI reconcile pass records no tester or architect check run: DISPATCH_REVIEWER_APP_ID is unset, so no App's verdict checks are trusted")
 		}
 		if boot.VerdictAppID == "" {
-			slog.Info("dispatch: the CI reconcile pass leaves no App's check suites out: DISPATCH_VERDICT_APP_ID is unset; give it the listener's ENVOY_VERDICT_APP_ID")
+			slog.Info("dispatch: the CI reconcile pass leaves out no verdict App's check suites by name: DISPATCH_VERDICT_APP_ID is unset; give it the listener's ENVOY_VERDICT_APP_ID. It still records only the suites of GitHub Actions or of no App")
 		}
 		reconciler.GitHubReads = recordGitHubRead
 		// The period argument is what makes one process serve each period (duty_passes): the

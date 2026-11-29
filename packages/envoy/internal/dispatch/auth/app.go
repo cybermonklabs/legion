@@ -47,6 +47,9 @@ type AppConfig struct {
 // permissions come in this shape too: githubapp's unexported Client.token decodes them from the
 // access_tokens answer and keeps them beside the token, and
 // githubapp.Client.RepositoryTokenWithStatuses answers from them.
+//
+// Checks is Checks: the merge window posts its check run only with a token that writes them
+// (githubapp.Client.RepositoryTokenWithPermissions).
 type AppPerms struct {
 	Issues       string `json:"issues,omitempty"`
 	PullRequests string `json:"pull_requests,omitempty"`
@@ -54,6 +57,7 @@ type AppPerms struct {
 	Metadata     string `json:"metadata,omitempty"`
 	Actions      string `json:"actions,omitempty"`
 	Statuses     string `json:"statuses,omitempty"`
+	Checks       string `json:"checks,omitempty"`
 }
 
 // ReadApp returns (nil, nil) when the file does not exist so callers can

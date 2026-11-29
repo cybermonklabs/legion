@@ -94,8 +94,13 @@ var (
 // GitHubHandler returns the HTTP handler for GitHub webhook events, which reads its bodies against
 // bodies, the listener's one body budget. reviewerAppID is the App whose verdict check runs the CI
 // record takes (contracts.ReviewerVerdictDecision), and verdictAppID the App whose own check suites
-// it leaves out (contracts.VerdictAppsOwnSuite), none when empty. Each handler remembers the failed
-// deliveries it has logged (failedDeliveries).
+// it leaves out (contracts.VerdictAppsOwnSuite), none when empty. Whatever verdictAppID holds, the
+// CI record takes only a check suite whose App can hold a head, GitHub Actions' or one naming no
+// App (contracts.GithubSuiteCanHold). That App is the signed body's check_suite.app.id, never the
+// delivery's target headers: the signature does not cover them, and one signed suite can reach the
+// listener through several Apps' webhooks or a repository's, so the webhook that delivered it
+// cannot say whose suite it is. Each handler remembers the failed deliveries it has logged
+// (failedDeliveries).
 func GitHubHandler(secret, mentionTrigger, reviewerAppID, verdictAppID string, publisher Publisher, ci CIRecorder, bodies *BodyBudget) http.HandlerFunc {
 	failures := newFailedDeliveries(githubFailuresKept, githubFailureAge)
 	return func(w http.ResponseWriter, r *http.Request) {

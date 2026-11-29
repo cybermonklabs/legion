@@ -150,7 +150,7 @@ func TestNothingChangedSoNothingIsReadInFull(t *testing.T) {
 		checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:01:00Z"),
 	)
 	h.github.setCheckSuites(gitHubRepository, headSHA,
-		checkSuite(900, "completed", "success", otherApp, "2026-11-05T03:01:05Z"),
+		checkSuite(900, "completed", "success", actionsApp, "2026-11-05T03:01:05Z"),
 	)
 	settlements := h.subscribe()
 
@@ -252,7 +252,7 @@ func TestGitHubsOwnNewsIsWrittenOnce(t *testing.T) {
 		checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:01:00Z"),
 	)
 	h.github.setCheckSuites(gitHubRepository, headSHA,
-		checkSuite(900, "completed", "success", otherApp, "2026-11-05T03:01:05Z"),
+		checkSuite(900, "completed", "success", actionsApp, "2026-11-05T03:01:05Z"),
 	)
 	settlements := h.subscribe()
 
@@ -264,7 +264,7 @@ func TestGitHubsOwnNewsIsWrittenOnce(t *testing.T) {
 	// GitHub stamps the suite again with nothing else changed, which changes the ETag of the
 	// listing and so is read in full.
 	h.github.setCheckSuites(gitHubRepository, headSHA,
-		checkSuite(900, "completed", "success", otherApp, "2026-11-05T03:09:00Z"),
+		checkSuite(900, "completed", "success", actionsApp, "2026-11-05T03:09:00Z"),
 	)
 
 	h.pass()

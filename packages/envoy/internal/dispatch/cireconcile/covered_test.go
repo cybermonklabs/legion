@@ -223,7 +223,7 @@ func TestAHeadSettlesInARepositoryOnlyAnIssueNames(t *testing.T) {
 		checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-12T04:01:00Z"),
 	)
 	h.github.setCheckSuites(gitHubRepository, headSHA,
-		checkSuite(900, "completed", "success", otherApp, "2026-11-12T04:01:20Z"),
+		checkSuite(900, "completed", "success", actionsApp, "2026-11-12T04:01:20Z"),
 	)
 	var defaults int
 	if err := h.pool.QueryRow(h.ctx, `select count(*) from projects where default_repo is not null`).Scan(&defaults); err != nil {

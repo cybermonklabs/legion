@@ -22,12 +22,13 @@ func inSuite(run object, suite int64) object {
 	return run
 }
 
-// suitesOfHead is count completed check suites of one head, ids from first upwards: a head with
-// more of them than one query reads is a head the pass must read over REST.
+// suitesOfHead is count completed check suites of one head, ids from first upwards, each GitHub
+// Actions', whose suites the record keeps: a head with more of them than one query reads is a head
+// the pass must read over REST.
 func suitesOfHead(sha string, first int64, count int) []object {
 	made := make([]object, 0, count)
 	for i := range count {
-		suite := checkSuite(first+int64(i), "completed", "success", otherApp, "2026-11-05T03:01:00Z")
+		suite := checkSuite(first+int64(i), "completed", "success", actionsApp, "2026-11-05T03:01:00Z")
 		suite["head_sha"] = sha
 		made = append(made, suite)
 	}
@@ -39,7 +40,7 @@ func suitesOfHead(sha string, first int64, count int) []object {
 func runsOfSuite(repository, sha string, suite int64, count int) []object {
 	made := make([]object, 0, count)
 	for i := range count {
-		run := checkRun(suite*1000+int64(i)+1, fmt.Sprintf("run-%03d", i+1), "completed", "success", otherApp, "2026-11-05T03:01:00Z")
+		run := checkRun(suite*1000+int64(i)+1, fmt.Sprintf("run-%03d", i+1), "completed", "success", actionsApp, "2026-11-05T03:01:00Z")
 		made = append(made, inSuite(atHead(repository, sha, run), suite))
 	}
 	return made
@@ -78,7 +79,7 @@ func newBatched(t *testing.T) *batched {
 
 	h.github.setCheckSuites(gitHubRepository, b.manySuites.sha, suitesOfHead(b.manySuites.sha, 9001, suitesPerQuery+1)...)
 	h.github.setCheckSuites(gitHubRepository, b.manyRuns.sha,
-		atHead(gitHubRepository, b.manyRuns.sha, checkSuite(9100, "completed", "success", otherApp, "2026-11-05T03:01:00Z")))
+		atHead(gitHubRepository, b.manyRuns.sha, checkSuite(9100, "completed", "success", actionsApp, "2026-11-05T03:01:00Z")))
 	h.github.setCheckRuns(gitHubRepository, b.manyRuns.sha, runsOfSuite(gitHubRepository, b.manyRuns.sha, 9100, runsPerQuery+1)...)
 	h.github.setCheckRuns(gitHubRepository, b.reRun.sha,
 		atHead(gitHubRepository, b.reRun.sha, checkRun(31, "flaky", "completed", "success", otherApp, "2026-11-05T03:01:00Z")),

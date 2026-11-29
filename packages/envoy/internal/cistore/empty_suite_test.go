@@ -17,7 +17,8 @@ import (
 var emptySuiteApps = []string{"5789269", "5341243", "5447700"}
 
 // actionsApp is GitHub Actions' public App id, written out rather than read from
-// githubActionsAppID, so a change of the constant fails the test instead of moving with it.
+// contracts.GithubActionsAppID, so a change of the constant fails the test instead of moving with
+// it.
 const actionsApp = "15368"
 
 // A record written before the webhook route stopped taking suite requests, whose runs have all
@@ -25,8 +26,8 @@ const actionsApp = "15368"
 // of GitHub Actions (App 15368) holds it, and so does a queued suite the record names no App for.
 // A recorded run that is not finished holds it, whichever App's suite stands beside it.
 func TestAQueuedSuiteHoldsAHeadOnlyIfItIsActionsOrOfNoApp(t *testing.T) {
-	if githubActionsAppID != actionsApp {
-		t.Fatalf("githubActionsAppID is %q, want GitHub Actions' App id %q", githubActionsAppID, actionsApp)
+	if contracts.GithubActionsAppID != actionsApp {
+		t.Fatalf("contracts.GithubActionsAppID is %q, want GitHub Actions' App id %q", contracts.GithubActionsAppID, actionsApp)
 	}
 	queued := func(id, app string) Suite {
 		return Suite{ID: id, AppID: app, Status: "queued", ObservedAt: "2026-11-22T01:00:00Z"}
@@ -197,7 +198,7 @@ func putRecord(t *testing.T, s *Store, h head, edit func(st *State)) {
 			"test":  {Name: "test", CheckRunID: 802, URL: "https://example-host/runs/802", Status: "completed", Conclusion: "success", ObservedAt: "2026-11-22T01:00:00Z"},
 		},
 		Suites: map[string]Suite{
-			"100": {ID: "100", AppID: githubActionsAppID, Status: "completed", Conclusion: "success", ObservedAt: "2026-11-22T01:00:00Z"},
+			"100": {ID: "100", AppID: contracts.GithubActionsAppID, Status: "completed", Conclusion: "success", ObservedAt: "2026-11-22T01:00:00Z"},
 		},
 		Generation: 1,
 		Schema:     recordSchema,
